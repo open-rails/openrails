@@ -68,15 +68,17 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		_, err = a.alpha.ResumeSubscription(t.Context(), sub.ID)
 		require.Error(t, err)
 		p.money(t, 1, 1000)
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.provider_cancel.held"})
+		// The delete waits on the merchant's destructive arming, under its
+		// one finding.
+		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.destructive"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
-		require.Equal(t, sub.ID.String(), findings.Items[0].Evidence["subscription_id"])
-		require.Equal(t, *sub.RailSubscriptionID, findings.Items[0].Evidence["rail_subscription_id"])
-		require.Equal(t, true, findings.Items[0].Evidence["account_deletion"])
+		require.Equal(t, "merchant.destructive", findings.Items[0].CauseKey)
+		require.Equal(t, map[string]any{"nmi_delete_subscription": float64(1)}, findings.Items[0].Evidence["by_type"])
 		// This documented operator SQL changes only the owned fixture's
-		// deployment switch. The retained financial operation is never edited;
-		// the actual registered workers must finish its original provider delete.
+		// deployment switch, and releases what waited on it. The retained
+		// financial operation is never edited; the actual registered workers
+		// must finish its original provider delete.
 		enableLifecycleMaintenance(t, a)
 		a.clock.Advance(20 * time.Minute)
 		third := startWorkerProcess(t, a.world, nil)
@@ -115,6 +117,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		var revoked billing.AgreementRevocation
 		require.NoError(t, json.Unmarshal(raw, &revoked))
 		require.Equal(t, "revoked", string(revoked.Agreement.Status))
+		requireTypedHostFacts(t, eventLog(t, a.alpha))
 		require.NotNil(t, revoked.Subscription)
 		require.Equal(t, billing.SubscriptionCanceled, revoked.Subscription.Status)
 		object := p.core.PaymentIntent(p.effects(t)[0].Operation)

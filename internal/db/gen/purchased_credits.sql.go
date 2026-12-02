@@ -17,7 +17,7 @@ FROM billing.payments
 WHERE merchant_id = $2::uuid
   AND refunded_payment_id = $3::uuid
   AND id <> $4::uuid AND status = 'succeeded'
-  AND deleted_at IS NULL AND amount < 0 AND credit_adjustment_units IS NOT NULL
+  AND deleted_at IS NULL AND amount < 0
 `
 
 type PreviousCreditReversalCashParams struct {
@@ -27,8 +27,8 @@ type PreviousCreditReversalCashParams struct {
 	ReversalID uuid.UUID
 }
 
-// Only settled debit events already evaluated for this purchase count
-// toward its unit entitlement. A won dispute never reissues the units.
+// The cash a purchase's earlier settled debits took back: each was weighed
+// against its units as it settled. A won dispute never reissues the units.
 func (q *Queries) PreviousCreditReversalCash(ctx context.Context, arg PreviousCreditReversalCashParams) (int64, error) {
 	row := q.db.QueryRow(ctx, previousCreditReversalCash,
 		arg.PaidAmount,
@@ -39,25 +39,4 @@ func (q *Queries) PreviousCreditReversalCash(ctx context.Context, arg PreviousCr
 	var cash int64
 	err := row.Scan(&cash)
 	return cash, err
-}
-
-const recordCreditAdjustment = `-- name: RecordCreditAdjustment :execrows
-UPDATE billing.payments
-SET credit_adjustment_units = $1::bigint
-WHERE merchant_id = $2::uuid AND id = $3::uuid
-  AND credit_adjustment_units IS NULL
-`
-
-type RecordCreditAdjustmentParams struct {
-	Units      int64
-	MerchantID uuid.UUID
-	ReversalID uuid.UUID
-}
-
-func (q *Queries) RecordCreditAdjustment(ctx context.Context, arg RecordCreditAdjustmentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recordCreditAdjustment, arg.Units, arg.MerchantID, arg.ReversalID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }

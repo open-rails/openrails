@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/balancedeadline"
 
 	"github.com/open-rails/openrails/internal/billingfact"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/intents/wake"
@@ -57,12 +58,13 @@ var kinds = map[string]time.Duration{
 	merchants.SecretCleanupArgs{}.Kind(): DefaultTimeout,
 	merchants.UsagePurgeArgs{}.Kind():    DefaultTimeout,
 	destructive.DrainErasuresKind:        DefaultTimeout,
-	subscriptions.KindPriceMigration:     DefaultTimeout,
 	KindCleanupExpiredData:               time.Hour,
 	KindProviderRefreshRequested:         time.Hour,
 	KindPacedProviderRefresh:             time.Hour,
 	KindMerchantHealth:                   time.Hour,
 	KindFindingAlerts:                    DefaultTimeout,
+	KindBlockRecheck:                     DefaultTimeout,
+	blocks.DueKind:                       DefaultTimeout,
 	reconcile.KindCCBillHistory:          time.Hour,
 	reconcile.KindPSPCatchUp:             time.Hour,
 	reconcile.KindPSPReads:               time.Hour,
@@ -71,6 +73,9 @@ var kinds = map[string]time.Duration{
 	KindStripeWebhookReconcile:           DefaultTimeout,
 	KindBillingPass:                      BillingPassTimeout(),
 	KindImport:                           2 * time.Hour,
+
+	// A run sends at most a bounded number of pages, then queues the next.
+	subscriptions.KindPriceMigrationNotices: DefaultTimeout,
 }
 
 // Timeout is kind's budget; zero for a kind that is not OpenRails'.

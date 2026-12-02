@@ -14,95 +14,55 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-type InvoiceAttemptRepo struct {
+type CollectionAttemptRepo struct {
 	db *db.DB
 }
 
-func NewInvoiceAttemptRepo(d *db.DB) *InvoiceAttemptRepo {
-	return &InvoiceAttemptRepo{db: d}
+func NewCollectionAttemptRepo(d *db.DB) *CollectionAttemptRepo {
+	return &CollectionAttemptRepo{db: d}
 }
 
-func invoiceAttemptJSONB(s *models.InvoiceAttempt) (meta, fields, state []byte, err error) {
-	if meta, err = models.ToJSONB(s.Metadata); err != nil {
-		return nil, nil, nil, err
-	}
-	if fields, err = models.ToJSONB(s.RailFields); err != nil {
-		return nil, nil, nil, err
-	}
-	if state, err = models.ToJSONB(s.RailState); err != nil {
-		return nil, nil, nil, err
-	}
-	return meta, fields, state, nil
-}
-
-func (r *InvoiceAttemptRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.InvoiceAttempt, error) {
+func (r *CollectionAttemptRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.CollectionAttempt, error) {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return nil, queryScopeErr
 	}
 
-	row, err := r.db.Gen(ctx).GetInvoiceAttemptByID(ctx, gen.GetInvoiceAttemptByIDParams{MerchantID: queryMerchant.UUID(), ID: id})
+	row, err := r.db.Gen(ctx).GetCollectionAttemptByID(ctx, gen.GetCollectionAttemptByIDParams{MerchantID: queryMerchant.UUID(), ID: id})
 	if err != nil {
 		return nil, err
 	}
-	return models.InvoiceAttemptFromGen(row)
+	return models.CollectionAttemptFromGen(row)
 }
 
-func (r *InvoiceAttemptRepo) Update(ctx context.Context, session *models.InvoiceAttempt) error {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return queryScopeErr
-	}
-
-	if err := session.ValidateTerms(); err != nil {
-		return err
-	}
-	meta, fields, state, err := invoiceAttemptJSONB(session)
+func (r *CollectionAttemptRepo) SaveSolanaSubscriptionPDA(ctx context.Context, id uuid.UUID, reference, wallet, pda string, now time.Time) error {
+	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	rows, err := r.db.Gen(ctx).UpdateInvoiceAttempt(ctx, gen.UpdateInvoiceAttemptParams{MerchantID: queryMerchant.UUID(),
-		ID:         session.ID,
-		CustomerID: session.CustomerID,
-
-		Rail:           string(session.Rail),
-		Status:         string(session.Status),
-		Amount:         session.Amount,
-		Currency:       session.Currency,
-		ExpiresAt:      session.ExpiresAt,
-		Reference:      session.Reference,
-		TransactionID:  session.TransactionID,
-		PaymentID:      session.PaymentID,
-		SubscriptionID: session.SubscriptionID,
-		Metadata:       meta,
-		RailFields:     fields,
-		RailState:      state,
-		PspID:          session.PspID,
-		UpdatedAt:      models.UpdateTimestamp(session.UpdatedAt),
+	n, err := r.db.Gen(ctx).SaveSolanaSubscriptionPDA(ctx, gen.SaveSolanaSubscriptionPDAParams{
+		MerchantID: mid.UUID(), ID: id, Reference: reference, Wallet: wallet, SubscriptionPda: pda, UpdatedAt: now,
 	})
-	if err != nil {
-		return err
+	if err == nil && n != 1 {
+		return ErrCollectionAttemptConflict
 	}
-	if rows < 1 {
-		return errors.New("no rows affected")
-	}
-	return nil
+	return err
 }
 
-func (r *InvoiceAttemptRepo) BindSolanaTransactionRequest(ctx context.Context, session *models.InvoiceAttempt, payer string, now time.Time) error {
+func (r *CollectionAttemptRepo) BindSolanaTransactionRequest(ctx context.Context, session *models.CollectionAttempt, payer string, now time.Time) error {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return queryScopeErr
 	}
 
 	if session == nil {
-		return errors.New("invoice attempt is nil")
+		return errors.New("collection attempt is nil")
 	}
 	if session.Reference == nil || strings.TrimSpace(*session.Reference) == "" {
-		return errors.New("invoice attempt reference is required")
+		return errors.New("collection attempt reference is required")
 	}
 	if session.RailState == nil {
-		return errors.New("invoice attempt rail state is required")
+		return errors.New("collection attempt rail state is required")
 	}
 	ref := strings.TrimSpace(*session.Reference)
 	payer = strings.TrimSpace(payer)
@@ -117,7 +77,7 @@ func (r *InvoiceAttemptRepo) BindSolanaTransactionRequest(ctx context.Context, s
 	if err != nil {
 		return err
 	}
-	rows, err := r.db.Gen(ctx).BindSolanaInvoiceAttempt(ctx, gen.BindSolanaInvoiceAttemptParams{MerchantID: queryMerchant.UUID(),
+	rows, err := r.db.Gen(ctx).BindSolanaCollectionAttempt(ctx, gen.BindSolanaCollectionAttemptParams{MerchantID: queryMerchant.UUID(),
 		ID:        session.ID,
 		Reference: &ref,
 		RailState: state,
@@ -128,7 +88,7 @@ func (r *InvoiceAttemptRepo) BindSolanaTransactionRequest(ctx context.Context, s
 		return err
 	}
 	if rows < 1 {
-		return fmt.Errorf("solana invoice attempt binding conflict")
+		return fmt.Errorf("solana collection attempt binding conflict")
 	}
 	return nil
 }

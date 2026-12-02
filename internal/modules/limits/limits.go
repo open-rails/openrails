@@ -110,8 +110,8 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // Customer reads one customer's limits: what usage took of them from its
 // consumptions and the event store (Events, else the one bound to Q's
 // transaction; Loaded when already read), the rest from PostgreSQL.
-// ExceptLease leaves one lease's in-flight report out of what it reads as
-// held. Exact reads the store with Pending, the customer's usage awaiting
+// ExceptLease leaves one lease's usage holds out of what it reads as held.
+// Exact reads the store with Pending, the customer's usage awaiting
 // delivery under the caller's lock, instead of refusing while it waits.
 // Tiers are the customer's trust tiers in every currency, the default
 // always; CurrencyTiers each currency's.
@@ -654,5 +654,5 @@ func (c Customer) Next(ctx context.Context, def Definition, w Window) (*Window, 
 }
 
 // MaxUnits bounds the units one usage item can count toward a limit and
-// one in-flight report can hold.
+// one usage hold can claim.
 const MaxUnits = int64(1) << 53

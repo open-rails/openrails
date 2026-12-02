@@ -47,6 +47,8 @@ type RenewalTerms struct {
 	CalendarAccessDefault   bool       `json:"calendar_access_default,omitempty"`
 	// ScheduledChangeID is the scheduled change this renewal applies.
 	ScheduledChangeID *uuid.UUID `json:"scheduled_change_id,omitempty"`
+	// PriceMigrationID is the price migration whose move this renewal makes.
+	PriceMigrationID *uuid.UUID `json:"price_migration_id,omitempty"`
 }
 
 // RenewalQuote is one charge a due renewal or retry would make: its terms,
@@ -102,8 +104,11 @@ func (t RenewalTerms) Validate() error {
 	} else if _, err := moneyutil.NativeToRailMinorExact(t.Currency, t.Amount); err != nil {
 		return fmt.Errorf("renewal amount: %w", err)
 	}
-	if t.ScheduledChangeID != nil && *t.ScheduledChangeID == uuid.Nil {
-		return errors.New("renewal names an empty scheduled change")
+	if t.ScheduledChangeID != nil && *t.ScheduledChangeID == uuid.Nil || t.PriceMigrationID != nil && *t.PriceMigrationID == uuid.Nil {
+		return errors.New("renewal names an empty scheduled change or price migration")
+	}
+	if t.ScheduledChangeID != nil && t.PriceMigrationID != nil {
+		return errors.New("renewal applies a scheduled change and a price migration")
 	}
 	return nil
 }
@@ -176,8 +181,19 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 		if change.Quantity != nil {
 			terms.Quantity = CloneQuantity(change.Quantity)
 		}
+	} else if change == nil && sub.CollectionPolicy == models.CollectionPolicyEngine {
+		// No change of its own pending: a price migration moves it at its
+		// first renewal from the move's instant.
+		move, err := migrationMove(ctx, d, sub)
+		if err != nil {
+			return terms, fmt.Errorf("prepare renewal price migration: %w", err)
+		}
+		if move != nil && move.Blocked == "" && !move.EffectiveAt.After(terms.PeriodStart) {
+			terms.PriceMigrationID = &move.Migration.ID
+			terms.PriceID = move.Migration.ToPriceID
+		}
 	}
-	if sub.CollectionPolicy == models.CollectionPolicyEngine && terms.ScheduledChangeID == nil {
+	if sub.CollectionPolicy == models.CollectionPolicyEngine && terms.ScheduledChangeID == nil && terms.PriceMigrationID == nil {
 		return terms, terms.Validate()
 	}
 	price, err := catalog.NewPriceService(d).GetByID(ctx, terms.PriceID)

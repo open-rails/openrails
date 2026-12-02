@@ -47,23 +47,6 @@ const (
 	CancelTypeUnknown    CancelType = "unknown"    // Its source recorded the end, not why
 )
 
-// MRRCause is the MRR cause of a cancel of this type (mrrhistory.CancelCause).
-func (c CancelType) MRRCause() string {
-	switch c {
-	case CancelTypeUser:
-		return "canceled"
-	case CancelTypeMerchant:
-		return "merchant_canceled"
-	case CancelTypeChargeback:
-		return "chargeback"
-	case CancelTypeUpgrade:
-		return "upgrade"
-	case CancelTypeExpired, CancelTypeAbandoned:
-		return "expired"
-	}
-	return "unknown"
-}
-
 // CancelFinal reports a canceled subscription no resume undoes: a merchant's
 // cancel (account deletion included), a chargeback's, one its provider
 // confirmed, a start that never paid, or one OpenRails ended at its provider.
@@ -160,9 +143,8 @@ type Subscription struct {
 	RailSubscriptionID string `json:"rail_subscription_id"` // Subscription ID from rail
 	// PspID is the PSP that owns this subscription.
 	PspID uuid.UUID `json:"psp_id"`
-	// PaymentMethodID is the subscription's own card. nil on a card
-	// subscription follows the customer's default for its currency
-	// (subscriptions.PaymentMethodOf).
+	// PaymentMethodID is the subscription's own card. nil on a priced card
+	// subscription follows the customer's default (subscriptions.PaymentMethodOf).
 	PaymentMethodID *uuid.UUID `json:"payment_method_id"`
 
 	// Manual rebill attempt fields for NMI
@@ -217,6 +199,10 @@ type Subscription struct {
 	loaded          lifecycleFields
 	decision        string
 	historyDecision string
+	// cancelReason is a staff member's or the system's reason for the cancel
+	// being saved: its cancel decision keeps it (mrr_log), never
+	// CancelFeedback, which is the customer's own words.
+	cancelReason string
 
 	// Relationships
 	Price         *Price         `json:"price,omitempty"`
@@ -337,7 +323,7 @@ func (s *Subscription) lifecycle() lifecycleFields {
 // RememberLifecycle records the lifecycle state as persisted: after a read,
 // an insert or a saved decision.
 func (s *Subscription) RememberLifecycle() {
-	s.loaded, s.decision, s.historyDecision = s.lifecycle(), "", ""
+	s.loaded, s.decision, s.historyDecision, s.cancelReason = s.lifecycle(), "", "", ""
 }
 
 // StoppedBilling reports whether the lifecycle being saved ends a
@@ -365,6 +351,14 @@ func (s *Subscription) LifecycleDecision() string { return s.decision }
 
 // RecordHistoryDecision names an observed billing change without deciding lifecycle state.
 func (s *Subscription) RecordHistoryDecision(name string) { s.historyDecision = name }
+
+// SetCancelReason names a staff member's or the system's reason for the
+// cancel being saved.
+func (s *Subscription) SetCancelReason(reason string) { s.cancelReason = reason }
+
+// CancelReason is the reason SetCancelReason named.
+func (s *Subscription) CancelReason() string { return s.cancelReason }
+
 func (s *Subscription) HistoryDecision() string {
 	if s.decision != "" {
 		return s.decision

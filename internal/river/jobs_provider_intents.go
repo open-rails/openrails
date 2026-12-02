@@ -79,13 +79,15 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 		}
 	}
 	delay := time.Duration(0)
-	terminal := false
+	// done: nothing is left for this job: the operation is terminal, or it
+	// waits on a cause whose release wakes it.
+	done := false
 	err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(args.MerchantID), "provider operation", func(ctx context.Context) error {
 		now := workerNow(w.Clock)
 		row, err := store.PrepareDispatch(ctx, args.IntentID, now)
 		if errors.Is(err, pgx.ErrNoRows) {
 			// A purged operation leaves its wake nothing to run.
-			terminal = true
+			done = true
 			return nil
 		}
 		if err != nil {
@@ -95,27 +97,29 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 			if err := runner.CompleteTerminalAction(ctx, row); err != nil {
 				return err
 			}
-			terminal = true
+			done = true
 			return nil
+		}
+		if row.BlockedBy != nil {
+			// It waits on its cause: the cause's release wakes it.
+			done = true
+			return nil
+		}
+		if job.Args.Released && intents.ManualPaymentMethodDelete(row) {
+			// A request the cause held runs on its release, as that request.
+			ctx = intents.AsReleased(ctx, row.ID)
 		}
 		wake := row.NextAttemptAt
 		if row.LeaseExpiresAt != nil && (row.Status == intents.StatusInFlight || row.LeaseExpiresAt.After(wake)) {
 			wake = *row.LeaseExpiresAt
 		}
-		// One the write posture held runs once the posture admits it: a
-		// change of writes wakes it before its recheck.
-		lifted := wake.After(now) && runner.HoldLifted(ctx, row)
-		if wake.After(now) && !lifted {
+		if wake.After(now) {
 			delay = wake.Sub(now)
 			return nil
 		}
 		switch row.Status {
 		case intents.StatusPending, intents.StatusFailedRetryable:
-			if lifted {
-				row, err = runner.ExecuteNowByID(ctx, row.ID)
-			} else {
-				row, err = runner.ExecuteDueByID(ctx, row.ID)
-			}
+			row, err = runner.ExecuteDueByID(ctx, row.ID)
 		case intents.StatusUnknownNeedsVerify:
 			row, err = runner.VerifyByID(ctx, row.ID)
 		case intents.StatusInFlight:
@@ -132,7 +136,11 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 			if err := runner.CompleteTerminalAction(ctx, row); err != nil {
 				return err
 			}
-			terminal = true
+			done = true
+			return nil
+		}
+		if row.BlockedBy != nil {
+			done = true
 			return nil
 		}
 		wake = row.NextAttemptAt
@@ -162,7 +170,7 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 		return river.JobSnooze(operationInfrastructureRetry)
 	}
 	unresolvedNoted.Clear(args.IntentID)
-	if terminal {
+	if done {
 		return nil
 	}
 	if delay <= 0 {

@@ -115,32 +115,24 @@ func PaymentFromGen(p gen.BillingPayment) (*Payment, error) {
 		CustomerID:        p.CustomerID,
 		SubscriptionID:    p.SubscriptionID,
 		InvoiceID:         p.InvoiceID,
+		CheckoutSessionID: p.CheckoutSessionID,
 		RefundedPaymentID: p.RefundedPaymentID,
 		Channel:           Channel(p.Channel),
 		TransactionID:     p.TransactionID,
 		Amount:            p.Amount,
-		ListAmount:        p.ListAmount,
 		Currency:          p.Currency,
-		Status:            string(p.Status),
 		PspID:             p.PspID,
 		CardBrand:         p.CardBrand,
 		CardLast4:         p.CardLast4,
-		AttemptKind:       p.AttemptKind,
-		FailureCode:       p.FailureCode,
-		FailureReason:     p.FailureReason,
 		ReversalKind:      p.ReversalKind,
 		RefundReason:      p.RefundReason,
 		PaymentMethodID:   p.PaymentMethodID,
 		TokenType:         p.TokenType,
-		MoneyMovement:     MoneyMovement(p.MoneyMovement),
-		Quantity:          DerefIntPtr(p.Quantity),
-		DiscountCode:      p.DiscountCode,
-		DiscountReason:    p.DiscountReason,
-		PurchasedAt:       p.PurchasedAt,
+		OccurredAt:        p.OccurredAt,
 		CreatedAt:         p.CreatedAt,
 	}
-	if err := FromJSONB(p.DiscountMetadata, &m.DiscountMetadata, "payments.discount_metadata"); err != nil {
-		return nil, err
+	if p.Status != nil {
+		m.Status = *p.Status
 	}
 	if err := FromJSONB(p.Metadata, &m.Metadata, "payments.metadata"); err != nil {
 		return nil, err
@@ -340,31 +332,32 @@ func PaymentMethodsFromGen(rows []gen.BillingPaymentMethod) ([]*PaymentMethod, e
 	return out, nil
 }
 
-func InvoiceAttemptFromGen(c gen.BillingInvoiceAttempt) (*InvoiceAttempt, error) {
-	m := &InvoiceAttempt{
-		ID:             c.ID,
-		CustomerID:     c.CustomerID,
-		InvoiceID:      c.InvoiceID,
-		Rail:           Rail(c.Rail),
-		Status:         InvoiceAttemptStatus(c.Status),
-		Amount:         c.Amount,
-		Currency:       c.Currency,
-		ExpiresAt:      c.ExpiresAt,
-		Reference:      c.Reference,
-		TransactionID:  c.TransactionID,
-		PaymentID:      c.PaymentID,
-		SubscriptionID: c.SubscriptionID,
-		PspID:          c.PspID,
-		CreatedAt:      c.CreatedAt,
-		UpdatedAt:      c.UpdatedAt,
+func CollectionAttemptFromGen(c gen.BillingCollectionAttempt) (*CollectionAttempt, error) {
+	m := &CollectionAttempt{
+		ID:                c.ID,
+		CustomerID:        c.CustomerID,
+		InvoiceID:         c.InvoiceID,
+		CheckoutSessionID: c.CheckoutSessionID,
+		Rail:              Rail(c.Rail),
+		Status:            CollectionAttemptStatus(c.Status),
+		Amount:            c.Amount,
+		Currency:          c.Currency,
+		ExpiresAt:         c.ExpiresAt,
+		Reference:         c.Reference,
+		TransactionID:     c.TransactionID,
+		PaymentID:         c.PaymentID,
+		SubscriptionID:    c.SubscriptionID,
+		PspID:             c.PspID,
+		CreatedAt:         c.CreatedAt,
+		UpdatedAt:         c.UpdatedAt,
 	}
-	if err := FromJSONB(c.Metadata, &m.Metadata, "invoice_attempts.metadata"); err != nil {
+	if err := FromJSONB(c.Metadata, &m.Metadata, "collection_attempts.metadata"); err != nil {
 		return nil, err
 	}
-	if err := FromJSONB(c.RailFields, &m.RailFields, "invoice_attempts.rail_fields"); err != nil {
+	if err := FromJSONB(c.RailFields, &m.RailFields, "collection_attempts.rail_fields"); err != nil {
 		return nil, err
 	}
-	if err := FromJSONB(c.RailState, &m.RailState, "invoice_attempts.rail_state"); err != nil {
+	if err := FromJSONB(c.RailState, &m.RailState, "collection_attempts.rail_state"); err != nil {
 		return nil, err
 	}
 	if err := m.ValidateTerms(); err != nil {

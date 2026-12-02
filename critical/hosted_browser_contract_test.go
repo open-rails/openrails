@@ -59,7 +59,23 @@ func hostedBrowser(t *testing.T, browserCase string) (*authorityWorld, *provider
 	first, _ := hostPayInvoice(t, a, "browser-first", true)
 	second, _ := hostPayInvoice(t, a, "browser-second", true)
 	require.Contains(t, *first.PayURL, page.URL)
-	fixture.Store(map[string]any{"urls": []string{*first.PayURL, *second.PayURL}, "invoices": []string{first.ID.String(), second.ID.String()}, "attacker": attacker.URL})
+	data := map[string]any{"urls": []string{*first.PayURL, *second.PayURL}, "invoices": []string{first.ID.String(), second.ID.String()}, "attacker": attacker.URL}
+	if browserCase == "OR-HOSTED-03" {
+		price := hostProduct(t, a.alpha, "browser-checkout")
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, map[string]any{
+			"lines":   []billing.LineParams{{PriceID: price.ID}},
+			"pay_url": map[string]bool{"embedded": true},
+		}, map[string]string{"Idempotency-Key": "browser-checkout", "Origin": merchant.URL})
+		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
+		var session billing.CheckoutSession
+		require.NoError(t, json.Unmarshal(raw, &session))
+		require.NotNil(t, session.PayURL)
+		require.Nil(t, session.InvoiceID)
+		require.Contains(t, *session.PayURL, page.URL+"/pay/"+session.ID.String())
+		data["urls"] = []string{*session.PayURL, *second.PayURL}
+		data["checkoutSession"] = session.ID.String()
+	}
+	fixture.Store(data)
 	results := t.TempDir()
 	if root := os.Getenv("OPENRAILS_CRITICAL_REPORT_DIR"); root != "" {
 		root, err = filepath.Abs(root)
@@ -105,5 +121,9 @@ func TestHostedBrowser(t *testing.T) {
 		invoice, err := a.alpha.GetInvoice(t.Context(), invoices[0])
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
+	})
+	t.Run("OR-J03-S09/the-payment-page-binds-the-frame-to-its-checkout", func(t *testing.T) {
+		_, p, _ := hostedBrowser(t, "OR-HOSTED-03")
+		require.Empty(t, p.effects(t), "a read and frame messages move no money")
 	})
 }

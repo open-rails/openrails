@@ -131,30 +131,30 @@ func TestFindingAlerts(t *testing.T) {
 		a := newAuthorityWorld(t)
 		fleet := hostFleet(t, a.world)
 		database := incidentDB(t, a.world)
-		const kind = "life.price_migration.stopped"
-		mig1 := raiseSubject(t, a.world, database, kind, "mig-1", "")
+		const kind = "life.payment_page.unreachable"
+		page1 := raiseSubject(t, a.world, database, kind, "page-1", "")
 		sweepAlerts(t, a.world, database)
-		require.Equal(t, 1, fleetFindingAlerts(t, fleet, mig1))
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, page1))
 
-		mig2 := raiseSubject(t, a.world, database, kind, "mig-2", "")
-		mig3 := raiseSubject(t, a.world, database, kind, "mig-3", "")
+		page2 := raiseSubject(t, a.world, database, kind, "page-2", "")
+		page3 := raiseSubject(t, a.world, database, kind, "page-3", "")
 		sweepAlerts(t, a.world, database)
-		require.Zero(t, fleetFindingAlerts(t, fleet, mig2), "the group alerted while mig-1 stays open")
-		require.Zero(t, fleetFindingAlerts(t, fleet, mig3))
+		require.Zero(t, fleetFindingAlerts(t, fleet, page2), "the group alerted while page-1 stays open")
+		require.Zero(t, fleetFindingAlerts(t, fleet, page3))
 
-		_, err := a.alpha.ResolveFinding(t.Context(), mig1, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Migration repaired"})
+		_, err := a.alpha.ResolveFinding(t.Context(), page1, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Page repaired"})
 		require.NoError(t, err)
-		mig4 := raiseSubject(t, a.world, database, kind, "mig-4", "")
+		page4 := raiseSubject(t, a.world, database, kind, "page-4", "")
 		sweepAlerts(t, a.world, database)
-		require.Zero(t, fleetFindingAlerts(t, fleet, mig4), "mig-2 and mig-3 still stand for the group's alert")
+		require.Zero(t, fleetFindingAlerts(t, fleet, page4), "page-2 and page-3 still stand for the group's alert")
 
-		for _, id := range []billing.FindingID{mig2, mig3, mig4} {
-			_, err := a.alpha.ResolveFinding(t.Context(), id, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Migration repaired"})
+		for _, id := range []billing.FindingID{page2, page3, page4} {
+			_, err := a.alpha.ResolveFinding(t.Context(), id, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Page repaired"})
 			require.NoError(t, err)
 		}
-		mig5 := raiseSubject(t, a.world, database, kind, "mig-5", "")
+		page5 := raiseSubject(t, a.world, database, kind, "page-5", "")
 		sweepAlerts(t, a.world, database)
-		require.Equal(t, 1, fleetFindingAlerts(t, fleet, mig5), "with none of the group open, a new record alerts")
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, page5), "with none of the group open, a new record alerts")
 	})
 
 	t.Run("OR-J06-S129/a-record-graver-than-its-groups-alert-alerts-again", func(t *testing.T) {
@@ -165,43 +165,43 @@ func TestFindingAlerts(t *testing.T) {
 		})
 		fleet := hostFleet(t, a.world)
 		database := incidentDB(t, a.world)
-		const kind = "life.price_migration.stopped"
-		mig1 := raiseSubject(t, a.world, database, kind, "mig-1", findings.SeverityHigh)
+		const kind = "life.payment_page.unreachable"
+		page1 := raiseSubject(t, a.world, database, kind, "page-1", findings.SeverityHigh)
 		sweepAlerts(t, a.world, database)
-		require.Equal(t, 1, fleetFindingAlerts(t, fleet, mig1))
-		mig2 := raiseSubject(t, a.world, database, kind, "mig-2", findings.SeverityHigh)
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, page1))
+		page2 := raiseSubject(t, a.world, database, kind, "page-2", findings.SeverityHigh)
 		sweepAlerts(t, a.world, database)
-		require.Zero(t, fleetFindingAlerts(t, fleet, mig2), "as grave as the group's alert")
-		mig3 := raiseSubject(t, a.world, database, kind, "mig-3", findings.SeverityCritical)
+		require.Zero(t, fleetFindingAlerts(t, fleet, page2), "as grave as the group's alert")
+		page3 := raiseSubject(t, a.world, database, kind, "page-3", findings.SeverityCritical)
 		sweepAlerts(t, a.world, database)
-		require.Equal(t, 1, fleetFindingAlerts(t, fleet, mig3), "graver than the group's alert")
-		mig4 := raiseSubject(t, a.world, database, kind, "mig-4", findings.SeverityCritical)
-		raiseSubject(t, a.world, database, kind, "mig-2", findings.SeverityCritical)
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, page3), "graver than the group's alert")
+		page4 := raiseSubject(t, a.world, database, kind, "page-4", findings.SeverityCritical)
+		raiseSubject(t, a.world, database, kind, "page-2", findings.SeverityCritical)
 		sweepAlerts(t, a.world, database)
-		require.Zero(t, fleetFindingAlerts(t, fleet, mig4), "the group alerted at critical")
-		require.Zero(t, fleetFindingAlerts(t, fleet, mig2), "mig-2 grew only as grave as the group's alert")
+		require.Zero(t, fleetFindingAlerts(t, fleet, page4), "the group alerted at critical")
+		require.Zero(t, fleetFindingAlerts(t, fleet, page2), "page-2 grew only as grave as the group's alert")
 
 		// Records first seen together alert once, at the gravest of them,
 		// naming it first.
-		for _, id := range []billing.FindingID{mig1, mig2, mig3, mig4} {
-			_, err := a.alpha.ResolveFinding(t.Context(), id, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Migration repaired"})
+		for _, id := range []billing.FindingID{page1, page2, page3, page4} {
+			_, err := a.alpha.ResolveFinding(t.Context(), id, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Page repaired"})
 			require.NoError(t, err)
 		}
-		mig5 := raiseSubject(t, a.world, database, kind, "mig-5", findings.SeverityHigh)
-		mig6 := raiseSubject(t, a.world, database, kind, "mig-6", findings.SeverityCritical)
+		page5 := raiseSubject(t, a.world, database, kind, "page-5", findings.SeverityHigh)
+		page6 := raiseSubject(t, a.world, database, kind, "page-6", findings.SeverityCritical)
 		sweepAlerts(t, a.world, database)
-		require.Zero(t, fleetFindingAlerts(t, fleet, mig5))
-		require.Equal(t, 1, fleetFindingAlerts(t, fleet, mig6))
+		require.Zero(t, fleetFindingAlerts(t, fleet, page5))
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, page6))
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool { return mail.count("Price migration stopped: 2 affected") == 1 }, 20*time.Second, 20*time.Millisecond)
+		require.Eventually(t, func() bool { return mail.count("Payment page unreachable: 2 affected") == 1 }, 20*time.Second, 20*time.Millisecond)
 		alertsSettled(t, fleet)
-		require.Equal(t, 1, mail.count("Price migration stopped"), "closed records' alerts send nothing")
+		require.Equal(t, 1, mail.count("Payment page unreachable"), "closed records' alerts send nothing")
 		for _, email := range mail.all() {
-			if strings.Contains(email.Subject, "Price migration stopped") {
+			if strings.Contains(email.Subject, "Payment page unreachable") {
 				require.True(t, strings.HasPrefix(email.Subject, "[CRITICAL]"), email.Subject)
-				require.Contains(t, email.Text, "Affected (2): mig-6, mig-5")
+				require.Contains(t, email.Text, "Affected (2): page-6, page-5")
 			}
 		}
 	})
@@ -350,7 +350,10 @@ func TestFindingAlerts(t *testing.T) {
 			paidExternally(t, a, alice, lines, fmt.Sprintf("alert-capped-%02d", i))
 		}
 		fleet := startFleet(t, a.world)
-		settledMessages(t, a.world, alice, 12)
+		require.Eventually(t, func() bool {
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
+			return err == nil && len(jobs.Jobs) == 2
+		}, 30*time.Second, 20*time.Millisecond, "both messages past the cap wait")
 		limited, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.messages_rate_limited"})
 		require.NoError(t, err)
 		require.Len(t, limited.Items, 1)
@@ -391,13 +394,12 @@ func TestFindingAlerts(t *testing.T) {
 		}
 		var subs []*billing.Subscription
 		for i, token := range tokens {
-			input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
-				Payment: &billing.InvoicePaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
-			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", token, input, map[string]string{"Idempotency-Key": fmt.Sprintf("wave-%d", i)})
+			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+				Payment: &billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": fmt.Sprintf("wave-%d", i)})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
-			require.Equal(t, billing.InvoiceComplete, invoice.Status)
+			invoice := paidCheckoutInvoice(t, a, raw)
+			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			require.NotNil(t, invoice.Lines[0].SubscriptionID)
 			sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
 			require.NoError(t, err)
@@ -483,13 +485,15 @@ func TestFindingAlerts(t *testing.T) {
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
 		a.clock.Advance(waiting.Dunning.FinalRetryAt.Add(2 * time.Hour).Sub(a.clock.Now()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return mail.count("life.terminal_outcome.held") == 1 }, 20*time.Second, 20*time.Millisecond,
+		// It waits on the merchant's destructive arming, under that cause's
+		// finding.
+		require.Eventually(t, func() bool { return mail.count("life.block.destructive") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the held outcome alerts its operator")
 		subscriptionState(t, a, sub.ID, "awaiting_method")
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		alertsSettled(t, fleet)
-		require.Equal(t, 1, mail.count("life.terminal_outcome.held"), "once per case")
+		require.Equal(t, 1, mail.count("life.block.destructive"), "once per case")
 	})
 }
 

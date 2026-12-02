@@ -41,7 +41,7 @@ SET cancel_type = CASE WHEN b.unstated THEN COALESCE(b.cancel_type, s.cancel_typ
 FROM book b
 WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid
   AND s.cancel_type IS DISTINCT FROM 'chargeback'
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
 type ApplyPendingImportEndParams struct {
@@ -106,7 +106,7 @@ func (q *Queries) ApplyPendingImportEnd(ctx context.Context, arg ApplyPendingImp
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
+			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ResumedAt,
@@ -172,7 +172,7 @@ WITH d AS (
     SELECT d.id, LEAST(d.created_at,
         (SELECT min(s.started_at) FROM billing.subscriptions s
           WHERE s.merchant_id = $1::uuid AND s.customer_id = d.id AND s.deleted_at IS NULL),
-        (SELECT min(p.purchased_at) FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.customer_id = d.id),
+        (SELECT min(p.occurred_at) FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.customer_id = d.id),
         (SELECT min(a.starts_at) FROM billing.product_access a WHERE a.merchant_id = $1::uuid AND a.customer_id = d.id)) AS at
     FROM d
 )
@@ -194,36 +194,6 @@ func (q *Queries) DateCustomers(ctx context.Context, arg DateCustomersParams) er
 	return err
 }
 
-const dateImportedCancellations = `-- name: DateImportedCancellations :exec
-WITH dated AS (
-    UPDATE billing.subscription_cancellations c
-    SET decided_at = COALESCE(s.canceled_at, LEAST(s.ended_at, c.decided_at))
-    FROM billing.subscriptions s
-    WHERE c.merchant_id = $1::uuid AND c.subscription_id = ANY($2::uuid[]) AND c.reversed_at IS NULL
-      AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id
-    RETURNING c.subscription_id
-)
-INSERT INTO billing.subscription_cancellations (merchant_id, subscription_id, cancel_type, decided_at)
-SELECT s.merchant_id, s.id, s.cancel_type, COALESCE(s.canceled_at, LEAST(s.ended_at, s.updated_at))
-FROM billing.subscriptions s
-WHERE s.merchant_id = $1::uuid AND s.id = ANY($2::uuid[])
-  AND s.status = 'canceled' AND s.deleted_at IS NULL
-  AND NOT EXISTS (SELECT 1 FROM dated d WHERE d.subscription_id = s.id)
-`
-
-type DateImportedCancellationsParams struct {
-	MerchantID      uuid.UUID
-	SubscriptionIds []uuid.UUID
-}
-
-// The cancel decisions those ends recorded are dated as their source dated
-// them, else by the earliest evidence: the end, or when it was recorded. A
-// row that landed already ended records its decision here.
-func (q *Queries) DateImportedCancellations(ctx context.Context, arg DateImportedCancellationsParams) error {
-	_, err := q.db.Exec(ctx, dateImportedCancellations, arg.MerchantID, arg.SubscriptionIds)
-	return err
-}
-
 const endUnreadSubscriptions = `-- name: EndUnreadSubscriptions :many
 UPDATE billing.subscriptions s
 SET status = 'canceled', ended_at = e.ended_at, canceled_at = e.canceled_at, cancel_type = e.cancel_type,
@@ -232,7 +202,7 @@ SET status = 'canceled', ended_at = e.ended_at, canceled_at = e.canceled_at, can
 FROM jsonb_to_recordset($3::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
 WHERE s.merchant_id = $2::uuid AND s.id = e.id AND s.status = 'unverified'
   AND s.provider_read_at IS NULL AND s.deleted_at IS NULL
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
 type EndUnreadSubscriptionsParams struct {
@@ -290,7 +260,7 @@ func (q *Queries) EndUnreadSubscriptions(ctx context.Context, arg EndUnreadSubsc
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
+			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ResumedAt,
@@ -308,11 +278,11 @@ func (q *Queries) EndUnreadSubscriptions(ctx context.Context, arg EndUnreadSubsc
 
 const fillImportedCancels = `-- name: FillImportedCancels :many
 WITH book AS (
-    SELECT r.id, r.ended_at, r.canceled_at, r.cancel_type, r.cancel_feedback
-    FROM jsonb_to_recordset($2::jsonb) AS r(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
+    SELECT r.id, r.ended_at, r.canceled_at, r.cancel_type, r.cancel_feedback, COALESCE(r.older, false) AS older
+    FROM jsonb_to_recordset($2::jsonb) AS r(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text, older boolean)
 ), ended AS (
-    SELECT s.id, e.cancel_type, e.cancel_feedback, e.canceled_at,
-        CASE WHEN s.provider_read_at IS NULL AND e.ended_at IS NOT NULL AND e.ended_at >= COALESCE(e.canceled_at, s.canceled_at, e.ended_at)
+    SELECT s.id, e.cancel_type, e.cancel_feedback, e.canceled_at, e.older,
+        CASE WHEN NOT e.older AND s.provider_read_at IS NULL AND e.ended_at IS NOT NULL AND e.ended_at >= COALESCE(e.canceled_at, s.canceled_at, e.ended_at)
                 AND NOT EXISTS (SELECT 1 FROM billing.subscription_changes c
                     WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'access')
             THEN e.ended_at ELSE s.ended_at END AS ended_at
@@ -321,10 +291,18 @@ WITH book AS (
 ), n AS (
     SELECT s.id,
         -- A chargeback's end is never another kind's.
-        CASE WHEN x.cancel_type <> '' AND s.cancel_type IS DISTINCT FROM 'chargeback' THEN x.cancel_type ELSE s.cancel_type END AS cancel_type,
-        CASE WHEN x.cancel_feedback <> '' THEN x.cancel_feedback ELSE s.cancel_feedback END AS cancel_feedback,
+        CASE WHEN COALESCE(x.cancel_type, '') = '' OR s.cancel_type = 'chargeback' THEN s.cancel_type
+            WHEN NOT x.older THEN x.cancel_type
+            WHEN x.cancel_type <> 'unknown' AND (s.cancel_type IS NULL OR s.cancel_type IN ('provider', 'unknown')) THEN x.cancel_type
+            ELSE s.cancel_type END AS cancel_type,
+        CASE WHEN COALESCE(x.cancel_feedback, '') = '' THEN s.cancel_feedback
+            WHEN NOT x.older THEN x.cancel_feedback
+            WHEN s.cancel_type IS DISTINCT FROM 'chargeback' AND (s.cancel_feedback IS NULL OR starts_with(s.cancel_feedback, $3::text)) THEN x.cancel_feedback
+            ELSE s.cancel_feedback END AS cancel_feedback,
         x.ended_at,
-        CASE WHEN x.canceled_at IS NOT NULL AND x.canceled_at <= COALESCE(x.ended_at, x.canceled_at) THEN x.canceled_at ELSE s.canceled_at END AS canceled_at
+        CASE WHEN x.canceled_at IS NULL OR x.canceled_at > COALESCE(x.ended_at, x.canceled_at) THEN s.canceled_at
+            WHEN NOT x.older OR s.canceled_at IS NULL AND s.cancel_type IS DISTINCT FROM 'chargeback' THEN x.canceled_at
+            ELSE s.canceled_at END AS canceled_at
     FROM billing.subscriptions s JOIN ended x ON x.id = s.id
     WHERE s.merchant_id = $1::uuid
 )
@@ -340,14 +318,19 @@ RETURNING s.id
 type FillImportedCancelsParams struct {
 	MerchantID uuid.UUID
 	Rows       []byte
+	Note       string
 }
 
 // What a book owns of ended subscriptions: why they ended, the customer's
 // feedback and when the cancel was decided, as the book records them; and,
 // on a row no read of its provider has settled or dated paid through (an
-// access change), when it ended. A decision never lands after the end.
+// access change), when it ended. A decision never lands after the end. A
+// book older than the row's latest declaration (older) moves no end and, as
+// a pending end would, fills only a reason the row lacks (provider, unknown),
+// missing feedback (the provider-confirmed note is none) and a missing
+// decision date; a chargeback keeps all its own.
 func (q *Queries) FillImportedCancels(ctx context.Context, arg FillImportedCancelsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, fillImportedCancels, arg.MerchantID, arg.Rows)
+	rows, err := q.db.Query(ctx, fillImportedCancels, arg.MerchantID, arg.Rows, arg.Note)
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +350,7 @@ func (q *Queries) FillImportedCancels(ctx context.Context, arg FillImportedCance
 }
 
 const getImportRecordOf = `-- name: GetImportRecordOf :one
-SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, created_at, updated_at FROM billing.import_records
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at FROM billing.import_records
 WHERE merchant_id = $1::uuid AND object_id = $2::uuid AND kind = 'subscription'
 FOR UPDATE
 `
@@ -402,6 +385,7 @@ func (q *Queries) GetImportRecordOf(ctx context.Context, arg GetImportRecordOfPa
 		&i.ManualCustomerID,
 		&i.ManualPriceID,
 		&i.PendingEnd,
+		&i.AppliedAsOf,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -504,7 +488,7 @@ FROM jsonb_to_recordset($3::jsonb) AS r(ord int, id uuid, customer_id uuid, prod
     psp_id uuid, collection_policy text)
 ORDER BY r.ord
 ON CONFLICT DO NOTHING
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_session_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
 `
 
 type LandImportedSubscriptionsParams struct {
@@ -564,7 +548,7 @@ func (q *Queries) LandImportedSubscriptions(ctx context.Context, arg LandImporte
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
+			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ResumedAt,
@@ -660,7 +644,7 @@ func (q *Queries) LockImportSubscriptions(ctx context.Context, arg LockImportSub
 const resolveImportedSchedule = `-- name: ResolveImportedSchedule :many
 UPDATE billing.subscriptions SET rail_subscription_id = $1::text, row_version = row_version + 1, updated_at = now()
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND rail_subscription_id IS NULL AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_session_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
 `
 
 type ResolveImportedScheduleParams struct {
@@ -718,7 +702,7 @@ func (q *Queries) ResolveImportedSchedule(ctx context.Context, arg ResolveImport
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
+			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ResumedAt,
@@ -732,24 +716,6 @@ func (q *Queries) ResolveImportedSchedule(ctx context.Context, arg ResolveImport
 		return nil, err
 	}
 	return items, nil
-}
-
-const setCancellationTypes = `-- name: SetCancellationTypes :exec
-UPDATE billing.subscription_cancellations c SET cancel_type = s.cancel_type
-FROM billing.subscriptions s
-WHERE c.merchant_id = $1::uuid AND c.subscription_id = ANY($2::uuid[]) AND c.reversed_at IS NULL
-  AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id AND c.cancel_type IS DISTINCT FROM s.cancel_type
-`
-
-type SetCancellationTypesParams struct {
-	MerchantID      uuid.UUID
-	SubscriptionIds []uuid.UUID
-}
-
-// The open cancel decisions of these subscriptions take their reason.
-func (q *Queries) SetCancellationTypes(ctx context.Context, arg SetCancellationTypesParams) error {
-	_, err := q.db.Exec(ctx, setCancellationTypes, arg.MerchantID, arg.SubscriptionIds)
-	return err
 }
 
 const setImportScheduleResolved = `-- name: SetImportScheduleResolved :exec

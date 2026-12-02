@@ -17,16 +17,20 @@ UPDATE billing.merchants SET tier_rules_revision = sqlc.arg(revision)::bigint,
         + (tier_rules_digest IS DISTINCT FROM NULLIF(sqlc.arg(digest)::text, ''))::int
 WHERE id = sqlc.arg(merchant_id)::uuid;
 
--- name: MerchantHasCustomerTiers :one
-SELECT EXISTS (SELECT 1 FROM billing.customer_tiers WHERE merchant_id = sqlc.arg(merchant_id)::uuid)::boolean;
+-- name: MerchantHasEarnedTiers :one
+-- Accounts the rules evaluated or will.
+SELECT (EXISTS (SELECT 1 FROM billing.money_accounts WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND tier_rules_generation IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM billing.money_accounts WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND tier_next_at IS NOT NULL))::boolean;
 
--- name: LockCustomerTierAccounts :exec
--- Serialize receipt writes before reading their aggregate from a fresh snapshot.
-INSERT INTO billing.customer_tiers (merchant_id, customer_id, currency)
+-- name: LockTierAccounts :exec
+-- Serialize receipt writes before reading their aggregate from a fresh
+-- snapshot. The no-op update locks the row without the key lock that
+-- intakes' key-share holds conflict with.
+INSERT INTO billing.money_accounts AS a (merchant_id, customer_id, currency)
 SELECT sqlc.arg(merchant_id)::uuid, p.customer_id, p.currency
 FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS p(customer_id uuid, currency text)
 ORDER BY p.customer_id, p.currency
-ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET currency = EXCLUDED.currency;
+ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET tier_next_at = a.tier_next_at;
 
 -- name: ListPaymentTierInputs :many
 -- Settled receipts and the signed reversals of rail or merchant receipts.
@@ -38,49 +42,44 @@ SELECT k.customer_id::uuid AS customer_id, k.currency::text AS currency,
 FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS k(customer_id uuid, currency text)
 LEFT JOIN LATERAL (
     SELECT sum(p.amount) AS net_paid_amount,
-        min(p.purchased_at) FILTER (WHERE p.reversal_kind IS NULL) AS first_paid_at
+        min(p.occurred_at) FILTER (WHERE p.reversal_kind IS NULL) AS first_paid_at
     FROM billing.payments p
     WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.customer_id = k.customer_id AND p.currency = k.currency
       AND p.deleted_at IS NULL AND (
-        (p.reversal_kind IS NULL AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
-          AND (p.channel = 'manual' OR p.money_movement = 'rail' AND p.psp_id IS NOT NULL))
-        OR (p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0
-          AND EXISTS (
-              SELECT 1 FROM billing.payments o WHERE o.merchant_id = p.merchant_id AND o.id = p.refunded_payment_id
-                AND (o.channel = 'manual' OR o.money_movement = 'rail' AND o.psp_id IS NOT NULL)))
-      )
+        (p.reversal_kind IS NULL AND p.amount > 0)
+        OR (p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0))
 ) t ON true;
 
--- name: SetCustomerEarnedTiers :exec
-UPDATE billing.customer_tiers t SET earned_tier = p.tier, next_tier_at = p.next_at, rules_generation = sqlc.arg(generation)::bigint
+-- name: SetEarnedTiers :exec
+UPDATE billing.money_accounts t SET earned_tier = p.tier, tier_next_at = p.next_at, tier_rules_generation = sqlc.arg(generation)::bigint
 FROM jsonb_to_recordset(sqlc.arg(tiers)::jsonb) AS p(customer_id uuid, currency text, tier text, next_at timestamptz)
 WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency;
 
--- name: MarkCustomerTiersDue :exec
+-- name: MarkEarnedTiersDue :exec
 -- A writer that cannot evaluate the active rules keeps each account's last
--- tier and leaves it due now.
-UPDATE billing.customer_tiers t SET next_tier_at = sqlc.arg(at)::timestamptz
+-- tier and leaves it due now: with none, its first is pending.
+UPDATE billing.money_accounts t SET tier_next_at = sqlc.arg(at)::timestamptz
 FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS p(customer_id uuid, currency text)
 WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency;
 
 -- name: ListStaleTierAccounts :many
 -- Tiers computed under rules since replaced, a page at a time.
-SELECT customer_id, currency FROM billing.customer_tiers
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rules_generation < sqlc.arg(generation)::bigint
-ORDER BY rules_generation LIMIT sqlc.arg(row_limit)::int
-FOR UPDATE SKIP LOCKED;
+SELECT customer_id, currency FROM billing.money_accounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND tier_rules_generation < sqlc.arg(generation)::bigint
+ORDER BY tier_rules_generation LIMIT sqlc.arg(row_limit)::int
+FOR NO KEY UPDATE SKIP LOCKED;
 
 -- name: ListDueTierMerchants :many
 -- CROSS-MERCHANT: directory of merchants with a tier due, or computed under
 -- rules since replaced: one indexed probe of each per merchant.
 SELECT m.id FROM billing.merchants m
 WHERE m.id > sqlc.arg(after_merchant)::uuid AND (
-    EXISTS (SELECT 1 FROM billing.customer_tiers t WHERE t.merchant_id = m.id AND t.next_tier_at <= sqlc.arg(at)::timestamptz)
-    OR EXISTS (SELECT 1 FROM billing.customer_tiers t WHERE t.merchant_id = m.id AND t.rules_generation < m.tier_rules_generation))
+    EXISTS (SELECT 1 FROM billing.money_accounts t WHERE t.merchant_id = m.id AND t.tier_next_at <= sqlc.arg(at)::timestamptz)
+    OR EXISTS (SELECT 1 FROM billing.money_accounts t WHERE t.merchant_id = m.id AND t.tier_rules_generation < m.tier_rules_generation))
 ORDER BY m.id LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListDueTierAccounts :many
-SELECT customer_id, currency FROM billing.customer_tiers
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND next_tier_at <= sqlc.arg(at)::timestamptz
-ORDER BY next_tier_at, customer_id, currency LIMIT sqlc.arg(row_limit)::int
-FOR UPDATE SKIP LOCKED;
+SELECT customer_id, currency FROM billing.money_accounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND tier_next_at <= sqlc.arg(at)::timestamptz
+ORDER BY tier_next_at, customer_id, currency LIMIT sqlc.arg(row_limit)::int
+FOR NO KEY UPDATE SKIP LOCKED;

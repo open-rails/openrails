@@ -288,13 +288,13 @@ type stripeCheckoutInlinePrice struct {
 }
 
 type stripeCheckoutParams struct {
-	InlinePrice      stripeCheckoutInlinePrice
-	SuccessURL       string
-	CancelURL        string
-	UserID           string
-	CustomerID       string // resolved Stripe customer (cus_...); takes precedence over CustomerEmail
-	CustomerEmail    string
-	InvoiceAttemptID string
+	InlinePrice         stripeCheckoutInlinePrice
+	SuccessURL          string
+	CancelURL           string
+	UserID              string
+	CustomerID          string // resolved Stripe customer (cus_...); takes precedence over CustomerEmail
+	CustomerEmail       string
+	CollectionAttemptID string
 	// InvoiceID names the invoice a payment-mode session pays.
 	InvoiceID      string
 	IdempotencyKey string
@@ -340,8 +340,8 @@ func (s *PurchaseService) createStripeCheckoutSession(ctx context.Context, param
 	values.Set("line_items[0][price_data][product_data][name]", params.InlinePrice.Name)
 	values.Set("line_items[0][quantity]", "1")
 	values.Set("metadata[user_id]", params.UserID)
-	if strings.TrimSpace(params.InvoiceAttemptID) != "" {
-		values.Set("metadata[order_attempt_id]", strings.TrimSpace(params.InvoiceAttemptID))
+	if strings.TrimSpace(params.CollectionAttemptID) != "" {
+		values.Set("metadata[order_attempt_id]", strings.TrimSpace(params.CollectionAttemptID))
 	}
 	if params.InvoiceID != "" {
 		values.Set("metadata[order_id]", params.InvoiceID)

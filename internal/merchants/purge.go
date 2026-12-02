@@ -30,7 +30,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // The customer_contacts inventory key counts the directory fields on customers.
 //
 // The order is load-bearing, not cosmetic. prices→products, subscriptions→prices
-// and invoice_attempts→payments are all RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
+// and collection_attempts→payments are all RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
 // whole purge (SQLSTATE 23001) for any merchant that owned a product with a
 // price — i.e. every real one. Nothing caught it because the only test seeded a
 // single entitlement row.
@@ -39,18 +39,21 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // below (#334: each table has a STATIC generated count/purge query — no runtime
 // SQL assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
-	// eventlog_events: the customers' notification facts; host facts expire.
-	"eventlog_events", delivery.Table, "usage_deliveries",
-	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates",
+	delivery.Table, "usage_deliveries",
+	"payment_attempts", "rebill_cycles", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
-	"invoice_attempts", "product_access", "consumptions", "stripe_fee_reads", "disputes", "payments", "customer_tiers", "subscriptions",
-	"money_settings", "payment_methods", "psp_customers",
+	"collection_attempts", "product_access", "consumptions", "disputes", "payments", "subscriptions",
+	// money_accounts: its settings and earned tier; the balance stays.
+	"money_accounts", "payment_methods", "psp_customers",
 	// The directory's copy of the merchant's customers and the tokens it
 	// pushes them with.
 	"customer_contacts", "provisioning_tokens",
-	// The append-only balance_transactions and credit_lots (and the balances
-	// and processor fees beside them) are immutable and intentionally NOT
+	// eventlog_events: the customers' notification facts, cleared under the
+	// stream lock, which billing takes last too; host facts expire.
+	"eventlog_events",
+	// The append-only balance_transactions and credit_lots (and the money
+	// accounts' balances beside them) are immutable and intentionally NOT
 	// row-purged here — which is also why a merchant whose credit lots pin
 	// payments/products cannot be purged at all; see
 	// ErrPurgeBlockedByRetainedHistory. Products, prices and their owner bindings are retained
@@ -77,18 +80,12 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsPayments(ctx, id)
 	case "disputes":
 		return q.CountMerchantRowsDisputes(ctx, id)
-	case "stripe_fee_reads":
-		return q.CountMerchantRowsStripeFeeReads(ctx, id)
-	case "customer_tiers":
-		return q.CountMerchantRowsCustomerTiers(ctx, id)
 	case "consumptions":
 		return q.CountMerchantRowsConsumptions(ctx, id)
 	case "payment_attempts":
 		return q.CountMerchantRowsPaymentAttempts(ctx, id)
 	case "rebill_cycles":
 		return q.CountMerchantRowsRebillCycles(ctx, id)
-	case "payment_method_versions":
-		return q.CountMerchantRowsPaymentMethodVersions(ctx, id)
 	case "mandates":
 		return q.CountMerchantRowsMandates(ctx, id)
 	case "solana_pay_receipts":
@@ -97,13 +94,13 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsSolanaPayReferences(ctx, id)
 	case "psp_customers":
 		return q.CountMerchantRowsRailCustomers(ctx, id)
-	case "invoice_attempts":
-		return q.CountMerchantRowsInvoiceAttempts(ctx, id)
+	case "collection_attempts":
+		return q.CountMerchantRowsCollectionAttempts(ctx, id)
 	case "operation_log":
 		return q.CountMerchantRowsOperationLog(ctx, id)
 	case "provider_intents":
 		return q.CountMerchantRowsProviderIntents(ctx, id)
-	case "money_settings":
+	case "money_accounts":
 		return q.CountMerchantRowsMoneyAccounts(ctx, id)
 	case "customer_contacts":
 		return q.CountMerchantRowsCustomerContacts(ctx, id)
@@ -118,12 +115,18 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uuid.UUID) error {
 	switch table {
 	case "eventlog_events":
+		if err := q.LockEventLogStream(ctx, id); err != nil {
+			return err
+		}
 		return q.PurgeMerchantNotificationFacts(ctx, id)
 	case delivery.Table:
 		return db.MessageReceipts(q).DeleteScope(ctx, q.DBTX(), id)
 	case "usage_deliveries":
 		return q.PurgeMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
+		if err := q.ClearAbandonedCheckoutPaymentMethods(ctx, id); err != nil {
+			return err
+		}
 		return q.PurgeMerchantRowsPaymentMethods(ctx, id)
 	case "subscriptions":
 		return q.PurgeMerchantRowsSubscriptions(ctx, id)
@@ -133,18 +136,12 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsPayments(ctx, id)
 	case "disputes":
 		return q.PurgeMerchantRowsDisputes(ctx, id)
-	case "stripe_fee_reads":
-		return q.PurgeMerchantRowsStripeFeeReads(ctx, id)
-	case "customer_tiers":
-		return q.PurgeMerchantRowsCustomerTiers(ctx, id)
 	case "consumptions":
 		return q.PurgeMerchantRowsConsumptions(ctx, id)
 	case "payment_attempts":
 		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
 	case "rebill_cycles":
 		return q.PurgeMerchantRowsRebillCycles(ctx, id)
-	case "payment_method_versions":
-		return q.PurgeMerchantRowsPaymentMethodVersions(ctx, id)
 	case "mandates":
 		return q.PurgeMerchantRowsMandates(ctx, id)
 	case "solana_pay_receipts":
@@ -153,13 +150,13 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsSolanaPayReferences(ctx, id)
 	case "psp_customers":
 		return q.PurgeMerchantRowsRailCustomers(ctx, id)
-	case "invoice_attempts":
-		return q.PurgeMerchantRowsInvoiceAttempts(ctx, id)
+	case "collection_attempts":
+		return q.PurgeMerchantRowsCollectionAttempts(ctx, id)
 	case "operation_log":
 		return q.PurgeMerchantRowsOperationLog(ctx, id)
 	case "provider_intents":
 		return q.PurgeMerchantRowsProviderIntents(ctx, id)
-	case "money_settings":
+	case "money_accounts":
 		return q.PurgeMerchantRowsMoneyAccounts(ctx, id)
 	case "customer_contacts":
 		return q.PurgeMerchantRowsCustomerContacts(ctx, id)
@@ -179,8 +176,8 @@ func notCaptured(counts map[string]int, secrets int) []string {
 		fmt.Sprintf("CONFIGURATION. %d Vault configuration documents are listed by name; no credential is ever read or written out. "+
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
-		"THE APPEND-ONLY SPINE. balance_transactions, balances, credit_lots, processor_fees, " +
-			"subscription_changes and the configuration history (merchant_config_changes) are not purged (the app role holds no DELETE on them) " +
+		"THE APPEND-ONLY SPINE. balance_transactions, money_accounts' balances, credit_lots, " +
+			"subscription_changes, the MRR log (mrr_log) and the configuration history (merchant_config_changes) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",
 	}
@@ -589,7 +586,7 @@ func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*events
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		store = db.EventStoreOf(q)
-		rows, err := q.ListMerchantUsagePending(ctx, id.UUID())
+		rows, err := q.ListMerchantUsagePostings(ctx, id.UUID())
 		if err != nil || len(rows) == 0 {
 			return err
 		}

@@ -81,7 +81,8 @@ type ErrorDetails struct {
 	Metadata  map[string]any `json:"metadata,omitempty"`
 	// Invoice is the invoice a declined payment left open (402 card_error), as
 	// Stripe's error carries its PaymentIntent.
-	Invoice *Invoice `json:"invoice,omitempty"`
+	Invoice         *Invoice         `json:"invoice,omitempty"`
+	CheckoutSession *CheckoutSession `json:"checkout_session,omitempty"`
 }
 
 // StatusError preserves the full server error and relevant response headers.

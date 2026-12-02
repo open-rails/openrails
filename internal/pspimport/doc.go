@@ -30,18 +30,16 @@
 // psp_credentials_rejected and psp_not_readable fail at once. One import per
 // PSP pulls or applies at a time (psp_import_in_progress). Apply is
 // person-only (person_required for an API key) and lands what is linked, a
-// few customers per book, then approves the import's safe corrections.
+// few customers per book.
 //
 // Reconcile: every import compares what it read with what OpenRails holds of
 // the PSP, against row versions recorded before the roster read. An object
 // already held is held, never landed twice; a rule naming another customer is
-// a conflict. Differences become pull.* proposals tagged with the import:
-// Apply approves record_charge, update_card, renewal and period-end
-// adopt_subscription, and access-keeping correct_subscription ones; cancels,
-// refunds, revokes and product moves wait for a person. An NMI roster under a
-// tenth of the live book fails with pull_roster_implausible. Provider facts
-// outrank a host's book: a subscription's authority moves one way, host to
-// provider (a host book skips provider rows with provider_authority).
+// a conflict. Differences become pull.* proposals a person approves or
+// dismisses. An NMI roster under a tenth of the live book fails with
+// pull_roster_implausible. Provider facts outrank a host's book: a
+// subscription's authority moves one way, host to provider (a host book
+// skips provider rows with provider_authority).
 //
 // Observed catalog (ListProviderCatalog): Stripe products and prices and NMI
 // plans as last observed, never written. An object is deleted only on the

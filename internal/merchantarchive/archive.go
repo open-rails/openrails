@@ -293,7 +293,8 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 				return err
 			}
 		}
-		// Usage accounts are due again at their bill dates.
+		// Usage accounts are due again at their exported due dates, their bill
+		// dates if sooner.
 		if err := q.RebuildUsageDue(ctx, gen.RebuildUsageDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
 			return err
 		}
@@ -307,12 +308,6 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 		}
 		if err := landReadonly(ctx, q, id, restoreNow); err != nil {
 			return err
-		}
-		// Hold the inbox in the same transaction as the restored book.
-		if n, err := q.RequireInboxRestore(ctx, id.UUID()); err != nil {
-			return err
-		} else if n != 1 {
-			return fmt.Errorf("restore: merchant %s inbox hold was not written", id)
 		}
 		// The archive carries no payment rollups: they are rebuilt from the
 		// payments it restored. Balances are proved at commit.
@@ -465,11 +460,6 @@ func exportWhere(table string) string {
 	// Consumptions that still count, or replay.
 	if table == "consumptions" {
 		where += " AND (t.window_ends_at IS NULL OR t.window_ends_at > now())"
-	}
-	// An interrupted bulk verification is the source's read in progress; the
-	// destination verifies again.
-	if table == "psp_refresh_watermarks" {
-		where += " AND t.event_domain <> 'bulk_verify'"
 	}
 	return where
 }

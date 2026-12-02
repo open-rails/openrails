@@ -9,6 +9,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/cadence"
@@ -59,7 +60,7 @@ const (
 type Family string
 
 const (
-	FamPayments       Family = "payments"        // flow over billing.payments (purchased_at) and processor_fees (occurred_at)
+	FamPayments       Family = "payments"        // flow over billing.payments (occurred_at)
 	FamGrants         Family = "grants"          // flow over credit-purchase grant lots (created_at)
 	FamUsage          Family = "usage"           // flow over the event store's usage history (day)
 	FamUsageCharged   Family = "usage_charged"   // flow over usage history, one row per charge (day)
@@ -76,17 +77,17 @@ const (
 	FamPurchases      Family = "purchases"       // flow over purchases, one per purchase_id (first attempt)
 	FamRebillCycles   Family = "rebill_cycles"   // cohort over rebill_cycles (due_at: the period that came due)
 	FamFindings       Family = "findings"        // snapshot over operator_findings: open at t
-	FamCheckouts      Family = "checkouts"       // flow over checkouts: invoices started for a customer to pay (created_at)
+	FamCheckouts      Family = "checkouts"       // flow over checkouts: purchases frozen for a customer (created_at)
 	FamSales          Family = "sales"           // flow over paid checkouts (completed_at)
 	FamDisputes       Family = "disputes"        // flow over disputes but fraud warnings (a chargeback when it became one, else disputed_at)
 	FamFraudWarnings  Family = "fraud_warnings"  // flow over the fraud warnings in disputes (disputed_at)
 	FamNetwork        Family = "network"         // flow over card sales, chargebacks and fraud warnings, by UTC day
 	FamNetworkPrior   Family = "network_prior"   // the same, each fact counted a month later
-	FamRisk           Family = "risk"            // at-risk MRR at t: risk episodes before t, state at or after the as-of instant
-	FamRiskFlows      Family = "risk_flows"      // flow over closed mrr_risk_cases (closed_at)
-	FamRiskMoves      Family = "risk_moves"      // flow over at-risk episodes entering (entered_at) and leaving (left_at)
+	FamRisk           Family = "risk"            // at-risk MRR at t: its moves before t, state at or after the as-of instant
+	FamRiskFlows      Family = "risk_flows"      // flow over at-risk cases as they closed (closed_at)
+	FamRiskMoves      Family = "risk_moves"      // flow over at-risk MRR's moves (at)
 	FamMRR            Family = "mrr"             // the movements before t; by product their lines, without a currency the customer-level logos
-	FamMRRFlows       Family = "mrr_movements"   // flow over mrr_movements by kind (occurred_at)
+	FamMRRFlows       Family = "mrr_movements"   // flow over the movements by kind (occurred_at)
 	FamMRRBase        Family = "mrr_base"        // flow over the movements of the customers with MRR at each period's start: its opening base
 	FamMRRTrailing    Family = "mrr_trailing"    // the opening base and its churn over the three months ending at each bucket's end
 	FamExpansion      Family = "expansion"       // the opening base's expansion and contraction movements; by product their lines
@@ -99,7 +100,7 @@ const (
 	FamMembers        Family = "members"         // customers holding access at t, each in one state
 	FamMemberMoves    Family = "member_moves"    // flow over customers' joins and leaves of holding access
 	FamCohort         Family = "mrr_cohort"      // movements by cohort month and months since it
-	FamCancellations  Family = "cancellations"   // flow over subscription_cancellations (decided_at)
+	FamCancellations  Family = "cancellations"   // flow over cancel decisions (decided_at)
 	FamRenewalsDue    Family = "renewals_due"    // flow over live subscriptions' renewals still ahead (each cycle from current_period_ends_at)
 	FamForecast       Family = "forecast"        // the same renewals at the rates of the months before the range, read after them (runForecast)
 	FamFirstPayments  Family = "first_payments"  // first-purchase attempts, card testing left out (compileFirstPayments)
@@ -233,12 +234,22 @@ func typedDimValue(parse func(string) (fmt.Stringer, error)) func(string) (strin
 	}
 }
 
+// billKindSQL is what a charge's bill was, from its invoice inv (payments.BillKind):
+// initial (a sale, or a subscription's first bill or seat increase), renewal,
+// or unknown; money held on a checkout session is a sale's.
+func billKindSQL(p, inv string) string {
+	return `CASE WHEN ` + p + `.checkout_session_id IS NOT NULL OR ` + inv + `.origin IN ('checkout', 'merchant')
+		OR ` + inv + `.subscription_bill_kind IN ('initial', 'adjustment') THEN 'initial'
+		WHEN ` + inv + `.subscription_bill_kind = 'renewal' THEN 'renewal' ELSE 'unknown' END`
+}
+
 const (
-	// A sale row has no refunded_payment_id; a reversal (refund, chargeback,
-	// won dispute) names its sale and its reversal_kind. Settled rows count;
-	// a pending or failed refund does not.
-	settledRow     = `p.status IN ('succeeded','refunded')`
-	reversalKindOf = `CASE WHEN p.fee THEN 'fee' WHEN p.refunded_payment_id IS NULL THEN '%s'
+	// A charge has no reversal_kind and exists only once its money moved; a
+	// reversal (refund, chargeback, won dispute) names its charge, its kind
+	// and its status. Charges and settled reversals count; a pending or
+	// failed refund does not.
+	settledRow     = `(p.reversal_kind IS NULL OR p.status = 'succeeded')`
+	reversalKindOf = `CASE WHEN p.refunded_payment_id IS NULL THEN '%s'
 		WHEN p.reversal_kind = 'refund' THEN 'refund'
 		WHEN p.reversal_kind = 'chargeback' THEN 'chargeback'
 		ELSE 'dispute_won' END`
@@ -253,7 +264,7 @@ var Dimensions = []Dimension{
 	{Name: "currency", Description: "currency code; added implicitly when a money measure is grouped without a single-currency filter"},
 	{Name: "rail", Description: "payment rail: nmi, ccbill, stripe or solana"},
 	{Name: "psp", Description: "the PSP's id (psp_…), empty when none"},
-	{Name: "account", Description: "where the money sits. On recognized_revenue: subscription_revenue | one_time_revenue | usage_revenue (usage owed as it accrued, and credit spent at its lot's rate) | breakage_revenue (credit that lapsed or a reversal withdrew) (revenue, adding) | refunds | chargebacks | revenue_adjustments (non-cash settlement, usage given back, owed written off, owed repaid from credit below its face) (contra revenue, subtracting). On balance: deferred_revenue (paid service not yet delivered) | deferred_revenue_credit (prepaid credit, in money) | usage_receivable (usage owed) | customer_units (credit held, per unit at face). On cash and payments the revenue account the payment's bill funds: subscription_revenue | one_time_revenue | usage_revenue (a usage invoice or a bill of credit only; empty on a fee)", Values: accountValues},
+	{Name: "account", Description: "where the money sits. On recognized_revenue: subscription_revenue | one_time_revenue | usage_revenue (usage owed as it accrued, and credit spent at its lot's rate) | breakage_revenue (credit that lapsed or a reversal withdrew) (revenue, adding) | refunds | chargebacks | revenue_adjustments (non-cash settlement, usage given back, owed written off, owed repaid from credit below its face) (contra revenue, subtracting). On balance: deferred_revenue (paid service not yet delivered) | deferred_revenue_credit (prepaid credit, in money) | usage_receivable (usage owed) | customer_units (credit held, per unit at face). On cash and payments the revenue account the payment's bill funds: subscription_revenue | one_time_revenue | usage_revenue (a usage invoice or a bill of credit only)", Values: accountValues},
 	{Name: "product_id", Description: "product id (prod_<uuid>, the catalog's spelling)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseProductID(s) })},
 	{Name: "product_group", Description: "what a customer holds as one product: a tier group, whose tiers are one product (tier_group:<name>), else the product (prod_<uuid>)"},
 	{Name: "price_id", Description: "immutable price id (product:price:v1)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParsePriceID(s) })},
@@ -276,7 +287,7 @@ var Dimensions = []Dimension{
 	// Checkouts: from a checkout's creation to its payment, and who paid.
 	{Name: "step", Description: "how far a checkout got as of the range end: created | opened (its payment form loaded) | submitted (its customer asked to pay) | paid", Values: checkoutSteps},
 	{Name: "surface", Description: "where a checkout was paid: direct (the merchant's page, billing-ui or its own) | pay_url (the hosted payment page) | embedded (the payment page framed on the merchant's site)", Values: []string{"direct", "pay_url", "embedded"}},
-	{Name: "origin", Description: "who started a checkout: customer (their own invoice) | merchant (an invoice the merchant created for them)", Values: []string{"customer", "merchant"}},
+	{Name: "origin", Description: "who started a checkout: customer | merchant", Values: []string{"customer", "merchant"}},
 	{Name: "purchase_number", Description: "which paid purchase a checkout is for its customer: 1 (their first) | 2 | 3 | 4 | 5+", Values: []string{"1", "2", "3", "4", "5+"}},
 	{Name: "country", Description: "the customer's ISO 3166-1 alpha-2 country: the billing address's, else the card's, else the IP's a Cloudflare proxy reported; empty when none. On cash, the country of the checkout that bought the subscription"},
 	{Name: "country_source", Description: "which evidence gave country: billing_address | card | ip (empty when none)", Values: []string{"", "billing_address", "card", "ip"}},
@@ -286,7 +297,7 @@ var Dimensions = []Dimension{
 	{Name: "attribution_campaign", Description: "the merchant's attribution campaign (utm_campaign), empty when none"},
 	{Name: "attribution_referrer", Description: "the host of the referrer the merchant reported, empty when none"},
 	{Name: "attribution_affiliate", Description: "the affiliate the merchant reported, empty when none"},
-	{Name: "cash_kind", Description: "what moved the cash: payment | refund | chargeback | dispute_won (a won dispute's return) | fee (a processor fee a processor reported: Stripe's, on charges, refunds and disputes)", Values: []string{"payment", "refund", "chargeback", "dispute_won", "fee"}},
+	{Name: "cash_kind", Description: "what moved the cash: payment | refund | chargeback | dispute_won (a won dispute's return)", Values: []string{"payment", "refund", "chargeback", "dispute_won"}},
 	{Name: "payment_kind", Description: "sale | refund | chargeback | dispute_won", Values: []string{"sale", "refund", "chargeback", "dispute_won"}},
 	{Name: "charge", Description: "priced usage: charged (billed to the customer) | forgiven (failed usage the customer's grace absorbed)", Values: []string{"charged", "forgiven"}},
 	{Name: "rate_card", Description: "metered event type (the usage's event_type; the key rate cards price)"},
@@ -294,9 +305,8 @@ var Dimensions = []Dimension{
 	{Name: "token_type", Description: "credential form presented at charge time: network_token | pan_via_proxy (custodian-held FPAN via proxy) | psp_token (the PSP's own stored credential) | unknown (legacy/non-card); authorization_rate by token_type = the network-token uplift", Values: []string{"network_token", "pan_via_proxy", "psp_token", "unknown"}},
 	{Name: "customer_type", Description: "who bought, when the checkout was created: new (a first purchase, never a subscriber) | returning (bought before, or subscribes now) | reactivated (subscribed before, to nothing now); on cash, the payment's own checkout's, empty for renewals", Values: []string{"", "new", "returning", "reactivated"}},
 	{Name: "entitlement", Description: "entitlement key string (e.g. premium)"},
-	{Name: "discount_code", Description: "discount code on the payment (empty = none)"},
 	{Name: "owner", Description: "who collects the subscription: engine (OpenRails) | nmi_schedule (NMI charges, OpenRails duns) | provider (Stripe Billing, CCBill) | none (no subscription)", Values: []string{"engine", "nmi_schedule", "provider", "none"}},
-	{Name: "kind", Description: "what was charged; on attempts verify ($0 card verification) | initial | upgrade | rebill (a cycle's first try) | dunning_retry | customer_retry | collection (a usage invoice's); on cash, payments and disputes (the disputed charge) initial | renewal | unknown (imported or pre-instrumentation rows)"},
+	{Name: "kind", Description: "what was charged; on attempts verify ($0 card verification) | initial | upgrade | rebill (a cycle's first try) | dunning_retry | customer_retry | collection (a usage invoice's); on cash, payments and disputes (the disputed charge) what its invoice billed: initial (a sale, or a subscription's first bill or seat increase) | renewal | unknown (a provider's bill no read dated)"},
 	{Name: "network", Description: "card network: visa | mastercard | amex | discover | jcb | diners | unionpay | other | unknown", Values: networkValues},
 	{Name: "refund_reason", Description: "why a refund was made (empty on other rows): requested_by_customer | duplicate | fraudulent | fraud_warning (an issuer's fraud report) | dispute_prevention (an RDR resolution) | charged_after_cancel | other | unknown", Values: refundReasonValues},
 	{Name: "dispute_kind", Description: "what a dispute case is: inquiry (nothing withdrawn) | chargeback | prevented (resolved before it was filed) | unknown", Values: []string{"inquiry", "chargeback", "prevented", "unknown"}},
@@ -336,7 +346,11 @@ var Dimensions = []Dimension{
 // non-catalog bills remain unassigned rather than multiplying payment money.
 const paymentPriceJoin = `LEFT JOIN LATERAL (
   SELECT min(l.price_id::text)::uuid AS price_id
-  FROM billing.invoice_lines l WHERE l.merchant_id=p.merchant_id AND l.invoice_id=p.invoice_id
+  FROM (
+    SELECT il.price_id FROM billing.invoice_lines il WHERE il.merchant_id=p.merchant_id AND il.invoice_id=p.invoice_id
+    UNION ALL
+    SELECT sl.price_id FROM billing.checkout_session_lines sl WHERE sl.merchant_id=p.merchant_id AND sl.checkout_session_id=p.checkout_session_id
+  ) l
   HAVING count(*) = count(l.price_id) AND count(DISTINCT l.price_id)=1
 ) paid_line ON true
 LEFT JOIN billing.prices pr ON pr.merchant_id=p.merchant_id AND pr.id=paid_line.price_id`
@@ -350,7 +364,7 @@ var (
 	disputeReasonValues = []string{"fraud", "unrecognized", "not_received", "canceled_recurring", "not_as_described", "credit_not_processed", "duplicate", "processing_error", "authorization", "other", "unknown"}
 )
 
-// A checkout's facts as dimensions of the invoice aliased o.
+// checkoutFacts projects a checkout's recorded reporting dimensions.
 func checkoutFacts(o string) map[string]string {
 	return map[string]string{
 		"customer_type": `COALESCE(` + o + `.customer_type, '')`,
@@ -366,19 +380,31 @@ func checkoutFacts(o string) map[string]string {
 	}
 }
 
-// checkoutOf is the checkout a payment's money is reported under: its own
-// invoice when that is a checkout, else the checkout that bought the
-// subscription its invoice bills.
+// checkoutRows are the checkout sessions as the funnel reads them: paid once
+// complete, and expiring only while no payment is processing.
+const checkoutRows = `(
+	SELECT id, merchant_id, customer_id, origin, currency, total, created_at, completed_at,
+		expired_at, CASE WHEN payment_status <> 'processing' THEN expires_at END AS expires_at,
+		opened_at, submitted_at, embedded, pay_url_secret_hash, purchase_number, customer_type, billing_country,
+		card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign,
+		attribution_referrer, attribution_affiliate, invoice_id, status = 'complete' AS paid
+	FROM billing.checkout_sessions
+) o`
+
+// checkoutOf selects the checkout a payment is reported under: the session it
+// paid (its invoice, or money held on it), or the one that bought the
+// subscription a renewal's invoice bills.
 const checkoutOf = `LEFT JOIN billing.invoices paid_invoice ON paid_invoice.merchant_id = p.merchant_id AND paid_invoice.id = p.invoice_id
-LEFT JOIN billing.invoices co ON co.merchant_id = p.merchant_id
-	AND co.id = COALESCE(paid_invoice.checkout_invoice_id, CASE WHEN paid_invoice.purchase_number IS NOT NULL THEN paid_invoice.id END)`
+LEFT JOIN billing.checkout_sessions co ON co.merchant_id = p.merchant_id
+	AND co.id = COALESCE(p.checkout_session_id, paid_invoice.checkout_session_id)`
 
 // checkoutPriceJoin attributes a checkout to a price when every line names
 // the same one, as payments do.
 const checkoutPriceJoin = `LEFT JOIN LATERAL (
-  SELECT min(l.price_id::text)::uuid AS price_id
-  FROM billing.invoice_lines l WHERE l.merchant_id=o.merchant_id AND l.invoice_id=o.id
-  HAVING count(*) = count(l.price_id) AND count(DISTINCT l.price_id)=1
+  SELECT min(sl.price_id::text)::uuid AS price_id
+  FROM billing.checkout_session_lines sl
+  WHERE sl.merchant_id=o.merchant_id AND sl.checkout_session_id=o.id
+  HAVING count(DISTINCT sl.price_id)=1
 ) checkout_line ON true
 LEFT JOIN billing.prices opr ON opr.merchant_id=o.merchant_id AND opr.id=checkout_line.price_id`
 
@@ -410,7 +436,7 @@ const (
 	checkoutStep = `CASE WHEN o.completed_at <= @to THEN 'paid' WHEN o.submitted_at <= @to THEN 'submitted'
 		WHEN o.opened_at <= @to THEN 'opened' ELSE 'created' END`
 	checkoutOutcome = `CASE WHEN o.completed_at <= @to THEN 'paid'
-		WHEN COALESCE(o.canceled_at, o.expired_at, o.expires_at) <= @to THEN 'abandoned' ELSE 'open' END`
+		WHEN COALESCE(o.expired_at, o.expires_at) <= @to THEN 'abandoned' ELSE 'open' END`
 )
 
 func checkoutJoins() map[string]string {
@@ -420,7 +446,7 @@ func checkoutJoins() map[string]string {
 // paymentJoins are the payments family's joins: the price a payment's invoice
 // sold, and the checkout it is reported under.
 func paymentJoins() map[string]string {
-	out := map[string]string{"product_id": paymentPriceJoin, "price_id": paymentPriceJoin, "billing_cycle": paymentPriceJoin}
+	out := map[string]string{"product_id": paymentPriceJoin, "price_id": paymentPriceJoin, "billing_cycle": paymentPriceJoin, "kind": checkoutOf}
 	for d := range checkoutFacts("co") {
 		out[d] = checkoutOf
 	}
@@ -441,14 +467,13 @@ func paymentDimExprs() map[string]string {
 		"billing_cycle": billingCycleExpr,
 		"card_brand":    `COALESCE(p.card_brand, '')`,
 		"token_type":    `COALESCE(p.token_type, 'unknown')`,
-		"kind":          `COALESCE(p.attempt_kind, 'unknown')`,
-		"discount_code": `COALESCE(p.discount_code, '')`,
+		"kind":          billKindSQL("p", "paid_invoice"),
 		"cash_kind":     fmt.Sprintf(reversalKindOf, "payment"),
 		"payment_kind":  fmt.Sprintf(reversalKindOf, "sale"),
 		"network":       disputerules.NetworkSQL("p.card_brand"),
 		"refund_reason": `COALESCE(p.refund_reason, '')`,
 		// A renewal's payment bought nothing new: no customer type.
-		"customer_type": `COALESCE(CASE WHEN co.id = paid_invoice.id THEN co.customer_type END, '')`,
+		"customer_type": `COALESCE(CASE WHEN co.invoice_id = paid_invoice.id OR p.checkout_session_id IS NOT NULL THEN co.customer_type END, '')`,
 	} {
 		out[k] = v
 	}
@@ -460,11 +485,11 @@ func paymentDimExprs() map[string]string {
 // chargeback when it became one, a fraud warning when it was reported. at
 // is the fact's instant; the range bounds each part on its own time index.
 func networkFacts(alias string) string {
-	return `(SELECT p.merchant_id, p.psp_id, p.rail, ` + disputerules.NetworkSQL("p.card_brand") + ` AS network, p.purchased_at AS at,
+	return `(SELECT p.merchant_id, p.psp_id, p.rail, ` + disputerules.NetworkSQL("p.card_brand") + ` AS network, p.occurred_at AS at,
 		1 AS sales, 0 AS chargebacks, 0 AS fraud_warnings
 	FROM billing.payments p
 	WHERE p.psp_id IS NOT NULL AND p.channel = 'rail' AND p.rail IN ('nmi', 'stripe', 'ccbill') AND p.deleted_at IS NULL
-		AND p.reversal_kind IS NULL AND p.money_movement = 'rail' AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
+		AND p.reversal_kind IS NULL AND p.amount > 0
 	UNION ALL
 	SELECT d.merchant_id, d.psp_id, d.rail, d.network, d.chargeback_at, 0, 1, 0
 	FROM billing.disputes d WHERE d.chargeback_at IS NOT NULL
@@ -473,26 +498,17 @@ func networkFacts(alias string) string {
 	FROM billing.disputes d WHERE d.kind = 'fraud_warning') ` + alias
 }
 
-// riskProductJoins join an at-risk row's subscription for its product.
-func riskProductJoins(alias string) map[string]string {
-	join := `JOIN billing.subscription_mrr sm ON sm.merchant_id = ` + alias + `.merchant_id AND sm.subscription_id = ` + alias + `.subscription_id`
-	return map[string]string{"product_id": join, "product_group": join}
-}
-
 // families declares each family's SQL skeleton inputs.
 var families = map[Family]familySpec{
-	// At-risk MRR's moves: each risk episode's MRR as it entered, less it as it
-	// left. Without risk_reason, each case's episodes of reason any, so a
-	// subscription counts once; by it, each status reason's (compileRiskMoves).
+	// At-risk MRR's moves: what enters at risk less what leaves it. Without
+	// risk_reason, those of reason any, so a subscription counts once; by it,
+	// each status reason's.
 	FamRiskMoves: {
-		Kind: "risk_moves",
-		From: `(SELECT e.merchant_id, e.subscription_id, e.currency, e.reason, e.entered_at AS at, e.mrr_at_entry AS amount FROM billing.mrr_risk_episodes e
-		UNION ALL
-		SELECT e.merchant_id, e.subscription_id, e.currency, e.reason, e.left_at, -e.mrr_at_entry FROM billing.mrr_risk_episodes e WHERE e.left_at IS NOT NULL) x`,
+		Kind:     "risk_moves",
+		From:     `mrr_rk x`,
 		TimeExpr: `x.at`,
 		AsOf:     true,
-		DimJoins: riskProductJoins("x"),
-		DimExprs: map[string]string{"currency": `x.currency`, "risk_reason": `x.reason`, "product_id": `'prod_' || sm.product_id::text`, "product_group": productGroupKey("sm")},
+		DimExprs: map[string]string{"currency": `x.currency`, "risk_reason": `x.reason`, "product_id": `'prod_' || x.product_id::text`, "product_group": productGroupKey("x")},
 	},
 	// MRR at t is the movements dated before it: a scheduled movement (a
 	// cancellation at period end) counts once its date passes. By product it
@@ -500,12 +516,12 @@ var families = map[Family]familySpec{
 	// sees every subscriber, so a rate by it divides by all.
 	FamMRR: {
 		Kind:     "mrr",
-		From:     `billing.mrr_movements m`,
+		From:     `mrr_mv m`,
 		DimExprs: map[string]string{"currency": `m.currency`, "churn_type": `ct.churn_type`, "product_id": `'prod_' || l.product_id::text`, "psp": `'psp_' || s.psp_id::text`},
 	},
 	FamMRRFlows: {
 		Kind:     "flow",
-		From:     `billing.mrr_movements m`,
+		From:     `mrr_mv m`,
 		TimeExpr: `m.occurred_at`,
 		DimExprs: map[string]string{"currency": `m.currency`, "movement": `m.kind`, "churn_type": movementChurnType, "product_id": `m.product`, "product_group": `m.product`},
 		AsOf:     true,
@@ -516,7 +532,7 @@ var families = map[Family]familySpec{
 	// movement lines.
 	FamMRRBase: {
 		Kind:     "mrr_base",
-		From:     `billing.mrr_movements m`,
+		From:     `mrr_mv m`,
 		TimeExpr: `m.occurred_at`,
 		DimExprs: map[string]string{"currency": `mv.currency`, "churn_type": `ct.churn_type`, "psp": `mv.psp`, "product_id": `mv.product`, "product_group": `mv.product`},
 	},
@@ -548,12 +564,12 @@ var families = map[Family]familySpec{
 	// the bucket.
 	FamMRRTrailing: {
 		Kind:     "trailing",
-		From:     `billing.mrr_movements m`,
+		From:     `mrr_mv m`,
 		DimExprs: map[string]string{"currency": `s.currency`, "product_id": `s.product`, "product_group": `s.product`},
 	},
 	FamScheduled: {
 		Kind:      "scheduled",
-		From:      `billing.mrr_movements m`,
+		From:      `mrr_mv m`,
 		DimExprs:  map[string]string{"currency": `x.currency`, "movement": `x.kind`, "product_id": `x.product`, "product_group": `x.product`},
 		DimValues: map[string][]string{"movement": {"churn", "contraction", "expansion"}},
 	},
@@ -610,15 +626,14 @@ var families = map[Family]familySpec{
 	},
 	FamCohort: {
 		Kind:     "cohort",
-		From:     `billing.mrr_movements m`,
+		From:     `mrr_mv m`,
 		DimExprs: map[string]string{"currency": `m.currency`},
 	},
 	// A cancel decision is a subscription's move into canceled, dated by its
-	// writer's clock or its source (an undated one is in no range); a resume
-	// reverses it.
+	// source, else the earliest evidence; a resume reverses it.
 	FamCancellations: {
 		Kind: "flow",
-		From: `billing.subscription_cancellations sc
+		From: `mrr_ep sc
 		JOIN billing.subscriptions s ON s.merchant_id = sc.merchant_id AND s.id = sc.subscription_id`,
 		TimeExpr: `sc.decided_at`,
 		DimJoins: map[string]string{
@@ -635,12 +650,12 @@ var families = map[Family]familySpec{
 			"reversed":    `CASE WHEN sc.reversed_at IS NULL THEN 'false' ELSE 'true' END`,
 		},
 	},
-	// At-risk MRR at a past t is its episodes open at t (reason any counts a
+	// At-risk MRR at a past t is its moves before t (reason any counts a
 	// subscription once); at t from the as-of instant on, state says
-	// (riskNowSQL), card_expiring and delinquent included.
+	// (mrrhistory.RiskNowSQL), card_expiring and delinquent included.
 	FamRisk: {
 		Kind: "risk",
-		From: `billing.mrr_risk_episodes e`,
+		From: `mrr_rk e`,
 		DimExprs: map[string]string{
 			"currency":    `x.currency`,
 			"risk_reason": `x.reason`,
@@ -648,21 +663,20 @@ var families = map[Family]familySpec{
 	},
 	FamRiskFlows: {
 		Kind:      "flow",
-		From:      `billing.mrr_risk_cases c`,
+		From:      `mrr_rc c`,
 		TimeExpr:  `c.closed_at`,
 		BaseWhere: `c.outcome IN ('recovered', 'churned')`,
-		DimJoins:  riskProductJoins("c"),
 		DimExprs: map[string]string{
 			"currency":      `c.currency`,
 			"risk_reason":   `c.entry_reason`,
-			"product_id":    `'prod_' || sm.product_id::text`,
-			"product_group": productGroupKey("sm"),
+			"product_id":    `'prod_' || c.product_id::text`,
+			"product_group": productGroupKey("c"),
 		},
 		AsOf: true,
 	},
 	FamCheckouts: {
 		Kind:     "flow",
-		From:     `billing.invoices o`,
+		From:     checkoutRows,
 		TimeExpr: `o.created_at`,
 		// Checkouts from their instrumentation, with something to pay.
 		BaseWhere: `o.purchase_number IS NOT NULL AND o.total > 0`,
@@ -672,16 +686,16 @@ var families = map[Family]familySpec{
 	},
 	FamSales: {
 		Kind:      "flow",
-		From:      `billing.invoices o`,
+		From:      checkoutRows,
 		TimeExpr:  `o.completed_at`,
-		BaseWhere: `o.purchase_number IS NOT NULL AND o.status = 'complete'`,
+		BaseWhere: `o.paid AND o.purchase_number IS NOT NULL AND o.completed_at IS NOT NULL`,
 		DimJoins:  checkoutJoins(),
 		DimExprs:  checkoutDimExprs(nil),
 	},
 	FamPayments: {
 		Kind:      "flow",
-		From:      paymentsFrom,
-		TimeExpr:  `p.purchased_at`,
+		From:      `billing.payments p`,
+		TimeExpr:  `p.occurred_at`,
 		DimJoins:  paymentJoins(),
 		DimExprs:  paymentDimExprs(),
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "account": paymentAccounts},
@@ -692,14 +706,15 @@ var families = map[Family]familySpec{
 		TimeExpr:  `COALESCE(d.chargeback_at, d.disputed_at)`,
 		BaseWhere: `d.kind <> 'fraud_warning'`,
 		DimJoins: map[string]string{
-			"kind": `LEFT JOIN billing.payments dp ON dp.merchant_id = d.merchant_id AND dp.id = d.payment_id`,
+			"kind": `LEFT JOIN billing.payments dp ON dp.merchant_id = d.merchant_id AND dp.id = d.payment_id
+				LEFT JOIN billing.invoices di ON di.merchant_id = dp.merchant_id AND di.id = dp.invoice_id`,
 		},
 		DimExprs: map[string]string{
 			"currency":       `COALESCE(d.currency, '')`,
 			"rail":           `d.rail`,
 			"psp":            `'psp_' || d.psp_id::text`,
 			"network":        `d.network`,
-			"kind":           `COALESCE(dp.attempt_kind, 'unknown')`,
+			"kind":           `CASE WHEN dp.id IS NULL THEN 'unknown' ELSE ` + billKindSQL("dp", "di") + ` END`,
 			"dispute_kind":   `d.kind`,
 			"dispute_reason": `d.reason`,
 			"outcome":        `d.status`,
@@ -965,12 +980,12 @@ var families = map[Family]familySpec{
 		From: `billing.operator_findings f`,
 		// Open at t: seen by t and unresolved then. A finding that reopened
 		// counts from its first sighting.
-		BaseWhere: `f.created_at <= edge.bucket AND ((f.resolved_at IS NULL AND f.status IN ('requires_review','reconcile_required')) OR f.resolved_at > edge.bucket)`,
+		BaseWhere: `f.created_at <= edge.bucket AND (f.resolved_at IS NULL OR f.resolved_at > edge.bucket)`,
 		DimExprs: map[string]string{
 			"finding_type":   `f.finding_type`,
 			"finding_group":  findingGroup,
 			"severity":       `f.severity`,
-			"finding_status": `CASE WHEN f.status IN ('reconcile_required','auto_fixed') THEN 'reconcile_required' ELSE 'requires_review' END`,
+			"finding_status": `CASE WHEN f.resolved_at IS NULL AND f.requires_review OR f.resolved_at IS NOT NULL AND f.resolution <> 'enforced' THEN 'requires_review' ELSE 'reconcile_required' END`,
 		},
 	},
 }
@@ -1027,10 +1042,9 @@ var rebillCyclesFrom = `(SELECT c.merchant_id, c.id, c.psp_id, c.rail, c.owner, 
 		LEAST(w.attempted_at, CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') AS closed_at,
 		CASE WHEN w.id IS NULL OR NOT (c.missed_at IS NOT NULL OR COALESCE(f.outcome <> 'approved', false)) THEN ''
 			WHEN w.source = 'provider_schedule' THEN 'late_provider_charge'
-			WHEN EXISTS (SELECT 1 FROM billing.payment_method_versions u
-				WHERE u.merchant_id = c.merchant_id AND u.payment_method_id = w.payment_method_id
-				AND u.kind IN ('updated', 'brand_changed')
-				AND u.effective_at >= COALESCE(c.missed_at, f.attempted_at) AND u.effective_at <= w.attempted_at) THEN 'updated_card'
+			WHEN EXISTS (SELECT 1 FROM billing.payment_methods u
+				WHERE u.merchant_id = c.merchant_id AND u.id = w.payment_method_id
+				AND u.card_changed_at >= COALESCE(c.missed_at, f.attempted_at) AND u.card_changed_at <= w.attempted_at) THEN 'updated_card'
 			WHEN w.kind = 'customer_retry' THEN 'customer_retry'
 			ELSE 'dunning_retry' END AS recovered_by,
 		s.product_id
@@ -1108,7 +1122,7 @@ var (
 	attemptDims  = []string{"currency", "rail", "psp", "owner", "kind", "card_entry", "source", "observed_via", "decline_cause", "reason", "response_code", "issuer_code", "avs_result", "cvv_result", "card_brand", "card_bin", "token_type", "advice_code", "network_advice_code", "visa_category", "network_transaction_id"}
 	purchaseDims = []string{"currency", "rail", "psp", "owner", "card_entry"}
 	cycleDims    = []string{"currency", "rail", "psp", "owner", "first_outcome", "first_decline_cause", "first_failure_reason", "miss_reason", "recovered_by", "recovery_attempt", "days_to_recover", "card_brand", "card_bin", "token_type", "network_transaction_id", "product_id", "product_group"}
-	cashDims     = append([]string{"currency", "rail", "psp", "account", "product_id", "price_id", "billing_cycle", "card_brand", "network", "kind", "discount_code"}, checkoutFactDims...)
+	cashDims     = append([]string{"currency", "rail", "psp", "account", "product_id", "price_id", "billing_cycle", "card_brand", "network", "kind"}, checkoutFactDims...)
 	disputeDims  = []string{"currency", "rail", "psp", "network", "kind", "dispute_kind", "dispute_reason", "outcome"}
 	networkDims  = []string{"rail", "psp"}
 	// A checkout's facts, on checkouts, sales and the cash they brought.
@@ -1143,9 +1157,10 @@ const decidedBefore = `COALESCE(ev.decided_at < w.starts_at, false)`
 // renewalsFrom is each renewal still ahead of a live subscription: at its
 // period's end and every cycle after it until the range's end (@to), its
 // price's cycle as mrrhistory.PriceCycle reads it, d.k counting them from 0,
-// each with the scheduled change in force at it.
+// each with the scheduled change, or the price migration's move, in force at
+// it.
 const renewalsFrom = `billing.subscriptions s
-		JOIN billing.subscription_mrr sm ON sm.merchant_id = s.merchant_id AND sm.subscription_id = s.id
+		JOIN mrr_now sm ON sm.subscription_id = s.id
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 		CROSS JOIN LATERAL (
 			SELECT COALESCE(NULLIF(mo.n, 0), CASE ho.n WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END) AS months, ho.n AS hours
@@ -1163,7 +1178,8 @@ const renewalsFrom = `billing.subscriptions s
 			ELSE make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
 		LEFT JOIN billing.scheduled_changes sc ON sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
 			AND sc.status = 'scheduled' AND sc.effective_at <= d.due_at
-		LEFT JOIN billing.prices np ON np.merchant_id = sc.merchant_id AND np.id = sc.price_id`
+		LEFT JOIN LATERAL ` + mrrhistory.MigrationMoveOfS + ` mv ON mv.effective_at <= d.due_at
+		LEFT JOIN billing.prices np ON np.merchant_id = s.merchant_id AND np.id = COALESCE(sc.price_id, mv.price_id)`
 
 // monthSeconds is a month's seconds, 30.4375 days: a forecast's month.
 const monthSeconds = "2629800.0"
@@ -1173,9 +1189,10 @@ const monthSeconds = "2629800.0"
 const renewalsWhere = `s.deleted_at IS NULL AND sm.mrr > 0 AND s.current_period_ends_at > @as_of AND (sm.ends_at IS NULL OR sm.ends_at > @as_of)`
 
 // renewalNet is what a renewal will charge as scheduled: none at or after a
-// scheduled end, a scheduled change's price and seats where it applies.
+// scheduled end, a scheduled change's or migration move's price and seats
+// where it applies.
 const renewalNet = `CASE WHEN sm.ends_at IS NOT NULL AND d.due_at >= sm.ends_at THEN 0
-		ELSE COALESCE(np.amount, pr.amount) * greatest(COALESCE(sc.quantity, s.quantity), 1) END`
+		ELSE COALESCE(np.amount, pr.amount) * greatest(COALESCE(sc.quantity, mv.quantity, s.quantity), 1) END`
 
 // UnitMoney marks a measure whose cells are MoneyCell values: exact native
 // units of the row's currency (the registry scale, not always millionths).
@@ -1232,9 +1249,9 @@ var Measures = registry(declared)
 var declared = []Measure{
 	// --- cash and payments ------------------------------------------------------
 	{Name: "cash", Class: ClassAdditive, Family: FamPayments, Money: true, Unit: UnitMoney, Direction: UpIsGood,
-		Description: "cash income: money received less money returned and processor fees, signed by cash_kind: payment and dispute_won add, refund, chargeback and fee subtract; the total is net cash. The cash basis of revenue (recognized_revenue is the accrual basis), by account as the payment's bill funds it",
-		Formula:     "SUM(signed amount) over settled payments, their reversals and the processor fees reported",
-		Agg:         sum(`p.amount`, `(`+settledRow+`) OR p.fee`),
+		Description: "cash income: money received less money returned, gross of processor fees, signed by cash_kind: payment and dispute_won add, refund and chargeback subtract; the total is net cash. The cash basis of revenue (recognized_revenue is the accrual basis), by account as the payment's bill funds it",
+		Formula:     "SUM(signed amount) over settled payments and their reversals",
+		Agg:         sum(`p.amount`, settledRow),
 		Dims:        with(cashDims, "cash_kind", "refund_reason")},
 	{Name: "payments", Class: ClassAdditive, Family: FamPayments, Unit: "count", Direction: Neutral,
 		Description: "settled payments and reversals, by payment_kind: sale, refund, chargeback, dispute_won",
@@ -1253,7 +1270,7 @@ var declared = []Measure{
 		Dims:        reversalRateDims},
 	// --- checkouts: from opening a checkout to paying it, and who buys --------------
 	{Name: "checkouts", Class: ClassAdditive, Family: FamCheckouts, Unit: "count", Direction: Neutral,
-		Description: "checkouts (invoices OpenRails started for a customer to pay, with a total) created in the bucket, by the step they reached (created, opened, submitted, paid) and their outcome as of the range end (paid, abandoned, open)",
+		Description: "checkouts with a payable amount created in the bucket, by the step they reached (created, opened, submitted, paid) and their outcome as of the range end (paid, abandoned, open)",
 		Formula:     "COUNT(checkouts)",
 		Agg:         count(""),
 		Dims:        with(checkoutDims, "step", "outcome")},
@@ -1722,10 +1739,10 @@ var Deferred = []string{
 
 // Caveats are documented limitations surfaced verbatim in /schema.
 var Caveats = []string{
-	"money is gross of processor fees but for cash's fee kind: the fees processors report (Stripe's, on charges, refunds and disputes; NMI's and CCBill's are not read)",
+	"money is gross of processor fees on every rail: OpenRails records no fees",
 	"recognized_revenue, scheduled_revenue and balance are computed on read from paid invoice lines, payments, credit lots and their balance transactions; a past month reads the same once later activity lands. A balance movement is dated when it happened, usage owed as it accrued",
 	"money never sums across currencies; when a money measure is grouped without a single-currency filter, 'currency' is added as an implicit group-by dimension",
-	"cash is signed: refunds, chargebacks and fees are negative, a won dispute's return positive; its total is net cash. recognized_revenue is signed by account the same way; its total is net revenue",
+	"cash is signed: refunds and chargebacks are negative, a won dispute's return positive; its total is net cash. recognized_revenue is signed by account the same way; its total is net revenue",
 	"MRR measures read the MRR movements as of the query, cached for 60 seconds: a cancellation at period end is a movement dated at its end, counted once it passes; netted per customer and currency per transaction. At-risk MRR now reads state; its past reads cases of the subscriptions' own status, so card_expiring and delinquent have no history",
 	"a level's series (a snapshot: mrr, members, balance, at-risk MRR) reads each bucket as it ends, the range's end for the last and never after the query's instant, so its last point is its figure; without a time grouping it reads the range's end. A rate's opening base reads each bucket's start",
 	"token_type exists from its instrumentation onward: NULL/legacy rows read 'unknown' and are excluded from token_type-filtered analyses; kind on payments exists from instrumentation onward; older and imported rows read 'unknown'. Declines are measured on attempts, not payments: Stripe- and CCBill-owned renewals are recorded as their providers report them",

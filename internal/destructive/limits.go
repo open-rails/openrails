@@ -26,10 +26,12 @@ type Windows struct{ Hour, Day Quota }
 // cancellations, payment-method removal, access and credit revocation,
 // write-offs, changes that archive or remove a catalog object's billable,
 // access or routing terms); and an irreversible provider write no admitted
-// action owns. A command counts once whatever it touches (a price
-// migration's subscribers, a catalog or configuration change's objects): the
-// irreversible provider writes it causes are each gated as they execute. A
-// batch counts each of its commands; replays and proven no-ops spend nothing.
+// action owns. A command is admitted once and spends one unit per item it
+// affects (a catalog or configuration change's objects, each approved
+// cancel); the irreversible provider writes it causes are not counted again,
+// but are held while their scope is tripped. A price migration is no
+// destructive command. A batch counts each of its commands; replays and
+// proven no-ops spend nothing.
 // Past a quota the action is refused (429) and the scope trips: a critical
 // finding alerts staff, every new destructive action in the scope is
 // refused and queued irreversible provider writes are held. The trip holds

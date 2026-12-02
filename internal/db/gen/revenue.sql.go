@@ -140,13 +140,11 @@ func (q *Queries) GetPurchaseAccessByPayment(ctx context.Context, arg GetPurchas
 }
 
 const listInvoiceReceipts = `-- name: ListInvoiceReceipts :many
-SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.list_amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.credit_adjustment_units, p.discount_code, p.discount_reason, p.discount_metadata, p.metadata, p.purchased_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.attempt_kind, p.failure_code, p.failure_reason, p.reversal_kind, p.token_type, p.deleted_at, p.money_movement, p.invoice_id, p.quantity, p.refund_reason, p.payment_method_id FROM billing.payments p
+SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.metadata, p.occurred_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.reversal_kind, p.token_type, p.deleted_at, p.invoice_id, p.checkout_session_id, p.refund_reason, p.payment_method_id FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id
 WHERE p.merchant_id = $1::uuid AND p.invoice_id = $2::uuid
-  AND p.amount > 0 AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL
-  AND p.status IN ('succeeded', 'refunded') AND p.deleted_at IS NULL
-  AND (p.money_movement = 'rail' OR p.channel = 'manual')
-ORDER BY COALESCE(p.id = o.payment_id, false) DESC, p.purchased_at, p.id
+  AND p.amount > 0 AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+ORDER BY COALESCE(p.id = o.payment_id, false) DESC, p.occurred_at, p.id
 `
 
 type ListInvoiceReceiptsParams struct {
@@ -172,32 +170,23 @@ func (q *Queries) ListInvoiceReceipts(ctx context.Context, arg ListInvoiceReceip
 			&i.Rail,
 			&i.TransactionID,
 			&i.Amount,
-			&i.ListAmount,
 			&i.Currency,
 			&i.Status,
 			&i.SubscriptionID,
 			&i.RefundedPaymentID,
-			&i.CreditAdjustmentUnits,
-			&i.DiscountCode,
-			&i.DiscountReason,
-			&i.DiscountMetadata,
 			&i.Metadata,
-			&i.PurchasedAt,
+			&i.OccurredAt,
 			&i.CreatedAt,
 			&i.CardBrand,
 			&i.CardLast4,
 			&i.MerchantID,
 			&i.CustomerID,
 			&i.PspID,
-			&i.AttemptKind,
-			&i.FailureCode,
-			&i.FailureReason,
 			&i.ReversalKind,
 			&i.TokenType,
 			&i.DeletedAt,
-			&i.MoneyMovement,
 			&i.InvoiceID,
-			&i.Quantity,
+			&i.CheckoutSessionID,
 			&i.RefundReason,
 			&i.PaymentMethodID,
 		); err != nil {

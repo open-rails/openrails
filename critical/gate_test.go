@@ -543,9 +543,9 @@ func TestGate(t *testing.T) {
 		require.NoError(t, err)
 		gateAdmit(t, g, gateWork(customer, "open", 3))
 		gateAdmit(t, g, gateWork(customer, "near", 50))
-		// The open ticket is reported once a sync has passed it.
+		// The open ticket is a usage hold once a sync has passed it.
 		time.Sleep(2500 * time.Millisecond)
-		require.EqualValues(t, 53, customerLimit(t, a.alpha, customer, "daily").Held, "the gate reports its open tickets in flight")
+		require.EqualValues(t, 53, customerLimit(t, a.alpha, customer, "daily").Held, "the gate's open tickets are usage holds")
 		require.NoError(t, g.Close(t.Context()))
 		daily := customerLimit(t, a.alpha, customer, "daily")
 		require.EqualValues(t, 2, daily.Used)

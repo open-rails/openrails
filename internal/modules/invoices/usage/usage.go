@@ -41,7 +41,7 @@ func changed(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, no
 // the last one.
 const maxLines = 100
 
-// Line is a period's pending charges from one accrual source.
+// Line is the owed one invoice line bills.
 type Line struct {
 	Source string
 	Amount int64
@@ -53,6 +53,9 @@ type Invoice struct {
 	Currency    string
 	PeriodStart time.Time
 	PeriodEnd   time.Time
+	// OwedThrough is the cutoff: when the last owed transaction it bills
+	// was stored.
+	OwedThrough time.Time
 	DueAt       time.Time
 	// Paid is what a funded balance already repaid of the lines' total.
 	Paid             int64
@@ -72,7 +75,7 @@ func Create(ctx context.Context, d *db.DB, merchantID uuid.UUID, u Invoice, now 
 	for _, l := range u.Lines {
 		total += l.Amount
 	}
-	if u.CustomerID == uuid.Nil || len(u.Lines) == 0 || total <= 0 || u.Paid < 0 || u.Paid > total || !u.PeriodEnd.After(u.PeriodStart) {
+	if u.CustomerID == uuid.Nil || len(u.Lines) == 0 || total <= 0 || u.Paid < 0 || u.Paid > total || !u.PeriodEnd.After(u.PeriodStart) || u.OwedThrough.IsZero() {
 		return gen.BillingInvoice{}, errors.New("a usage invoice needs its customer, period and charges")
 	}
 	if err := db.EnsureCustomerRowQ(ctx, q, merchantID, u.CustomerID); err != nil {
@@ -101,7 +104,7 @@ func Create(ctx context.Context, d *db.DB, merchantID uuid.UUID, u Invoice, now 
 	}
 	id := uuidutil.NewV7()
 	if err := q.CreateUsageInvoice(ctx, gen.CreateUsageInvoiceParams{MerchantID: merchantID, ID: id, CustomerID: u.CustomerID, Currency: u.Currency,
-		Total: total, AmountPaid: u.Paid, Number: number, PeriodStartsAt: u.PeriodStart.UTC(), PeriodEndsAt: u.PeriodEnd.UTC(), DueAt: u.DueAt.UTC(),
+		Total: total, AmountPaid: u.Paid, Number: number, PeriodStartsAt: u.PeriodStart.UTC(), PeriodEndsAt: u.PeriodEnd.UTC(), OwedThroughAt: u.OwedThrough.UTC(), DueAt: u.DueAt.UTC(),
 		CollectionMethod: u.CollectionMethod, PoNumber: u.PONumber, Memo: u.Memo, Tax: tax, BillingContacts: contacts, Now: now}); err != nil {
 		return gen.BillingInvoice{}, err
 	}
@@ -118,7 +121,7 @@ func Create(ctx context.Context, d *db.DB, merchantID uuid.UUID, u Invoice, now 
 	if number == nil {
 		return invoice, changed(ctx, d, gen.BillingInvoice{}, invoice, now)
 	}
-	return invoice, invoiceevent.Enqueue(ctx, q, &invoice, "invoice.completed", now, map[string]any{"number": *number})
+	return invoice, invoiceevent.Enqueue(ctx, q, &invoice, "invoice.paid", now, billing.InvoiceHostEvent{Number: number})
 }
 
 // foldLines keeps the first maxLines-1 sources and folds the rest
@@ -144,7 +147,7 @@ func nonNilMap(m map[string]any) map[string]any {
 
 // Pay applies amount to a usage invoice, completing it when that pays it
 // in full: numbered, with payment (nil for a balance repayment) and
-// invoice.completed. attempt is the live collection that paid it, nil for any
+// invoice.paid. attempt is the live collection that paid it, nil for any
 // other payment, which a live collection's claim refuses.
 func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount int64, payment, attempt *uuid.UUID, now time.Time) (gen.BillingInvoice, error) {
 	q := d.Gen(ctx)
@@ -168,15 +171,15 @@ func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount 
 	if c, err := q.CompleteUsageInvoice(ctx, gen.CompleteUsageInvoiceParams{MerchantID: merchantID, ID: invoiceID, Number: number, PaymentID: payment, Now: now}); err != nil || c != 1 {
 		return invoice, errors.Join(err, fmt.Errorf("usage invoice %s did not complete", invoiceID))
 	}
-	invoice.Status, invoice.PaymentStatus, invoice.Number = string(billing.InvoiceComplete), string(billing.InvoicePaymentSucceeded), &number
-	extra := map[string]any{"number": number}
+	invoice.Status, invoice.PaymentStatus, invoice.Number = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded), &number
+	data := billing.InvoiceHostEvent{Number: &number}
 	if payment != nil {
-		extra["payment_id"] = payment.String()
+		data.PaymentID = (*billing.PaymentID)(payment)
 	}
-	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.completed", now, extra); err != nil {
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.paid", now, data); err != nil {
 		return invoice, err
 	}
-	if err := notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID); err != nil {
+	if err := notificationinbox.WithdrawInvoice(ctx, d, before); err != nil {
 		return invoice, err
 	}
 	return invoice, changed(ctx, d, before, invoice, now)
@@ -190,7 +193,7 @@ func StartCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, 
 	if err != nil {
 		return err
 	}
-	if err := q.CreateInvoiceAttempt(ctx, gen.CreateInvoiceAttemptParams{ID: operation, MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, InvoiceID: invoice.ID,
+	if err := q.CreateCollectionAttempt(ctx, gen.CreateCollectionAttemptParams{ID: operation, MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, InvoiceID: invoice.ID,
 		Rail: rail, Status: "processing", Amount: amount, Currency: invoice.Currency, ExpiresAt: now.AddDate(1, 0, 0), RailState: state, PspID: psp, Now: now}); err != nil {
 		return err
 	}
@@ -203,7 +206,7 @@ func StartCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, 
 	}
 	// Collecting an uncollectible invoice reopens it.
 	after := invoice
-	after.Status, after.AttemptID = string(billing.InvoiceProcessing), &operation
+	after.Status, after.AttemptID = string(billing.InvoiceOpen), &operation
 	return changed(ctx, d, invoice, after, now)
 }
 
@@ -216,7 +219,7 @@ func EndCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt
 	if succeeded {
 		status = "succeeded"
 	}
-	if _, err := q.SetInvoiceAttemptStatus(ctx, gen.SetInvoiceAttemptStatusParams{MerchantID: merchantID, ID: attempt, Status: status, Now: now}); err != nil {
+	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: merchantID, ID: attempt, Status: status, Now: now}); err != nil {
 		return err
 	}
 	n, err := q.EndUsageCollection(ctx, gen.EndUsageCollectionParams{MerchantID: merchantID, ID: invoiceID, AttemptID: attempt, NextAttemptAt: next, Now: now})
@@ -235,7 +238,7 @@ func EndCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt
 // customer acts), or uncollectible when terminal.
 func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt uuid.UUID, failure billing.PaymentFailure, terminal bool, next *time.Time, now time.Time) error {
 	q := d.Gen(ctx)
-	if _, err := q.SetInvoiceAttemptStatus(ctx, gen.SetInvoiceAttemptStatusParams{MerchantID: merchantID, ID: attempt, Status: "failed", Now: now}); err != nil {
+	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: merchantID, ID: attempt, Status: "failed", Now: now}); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(failure)
@@ -251,7 +254,7 @@ func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, att
 	if err != nil {
 		return err
 	}
-	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.payment_failed", now, map[string]any{"reason": failure.Reason}); err != nil {
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.payment_failed", now, billing.InvoiceHostEvent{Reason: failure.Reason}); err != nil {
 		return err
 	}
 	return changed(ctx, d, inCollection(invoice), invoice, now)
@@ -259,7 +262,7 @@ func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, att
 
 // inCollection is invoice as it stood while its collection ran.
 func inCollection(invoice gen.BillingInvoice) gen.BillingInvoice {
-	invoice.Status = string(billing.InvoiceProcessing)
+	invoice.Status = string(billing.InvoiceOpen)
 	return invoice
 }
 
@@ -286,11 +289,11 @@ func VoidInvoice(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now 
 		return false, err
 	}
 	before := invoice
-	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.InvoicePaymentRequiresPaymentMethod)
-	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, nil); err != nil {
+	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, billing.InvoiceHostEvent{}); err != nil {
 		return false, err
 	}
-	if err := notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID); err != nil {
+	if err := notificationinbox.WithdrawInvoice(ctx, d, before); err != nil {
 		return false, err
 	}
 	return true, changed(ctx, d, before, invoice, now)

@@ -173,7 +173,7 @@ func directoryError(id billing.MerchantID, err error) error {
 
 // softDeleteIdle tombstones id in one transaction with the check that its
 // billing no longer runs, under the merchant's row lock: a subscription, an
-// invoice or an operation created meanwhile waits for it. A row reopened by an
+// invoice, checkout or operation created meanwhile waits for it. A row reopened by an
 // update (a resumed subscription) takes no such lock; its route refuses a
 // deleted merchant.
 func (s *Service) softDeleteIdle(ctx context.Context, id billing.MerchantID) (gen.SoftDeletePlatformMerchantRow, error) {
@@ -191,7 +191,7 @@ func (s *Service) softDeleteIdle(ctx context.Context, id billing.MerchantID) (ge
 			}
 			var running []string
 			for name, on := range map[string]bool{"live subscriptions": live.Subscriptions, "paid access still running": live.PaidAccess,
-				"open invoices": live.Invoices, "unfinished provider operations": live.Operations} {
+				"open invoices": live.Invoices, "open checkouts": live.Checkouts, "unfinished provider operations": live.Operations} {
 				if on {
 					running = append(running, name)
 				}

@@ -1,17 +1,26 @@
 package payments
 
 import (
+	"context"
 	"strings"
 
+	"github.com/google/uuid"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
 
-// Attempt kinds stamped on payments at write time.
+// What a charge's bill was, read from its invoice (BillKind).
 const (
 	AttemptInitial = "initial"
 	AttemptRenewal = "renewal"
 )
+
+// BillKind is what charge id's invoice billed: AttemptInitial (a sale, or a
+// subscription's first bill or seat increase), AttemptRenewal, or unknown.
+func BillKind(ctx context.Context, q *gen.Queries, merchantID, id uuid.UUID) (string, error) {
+	return q.GetPaymentBillKind(ctx, gen.GetPaymentBillKindParams{MerchantID: merchantID, ID: id})
+}
 
 // DefaultTokenType is the token_type stamp for a charge recorded off the seam
 // (provider renewals, webhook and converge folds), where no charge.Result

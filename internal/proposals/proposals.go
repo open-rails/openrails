@@ -86,66 +86,6 @@ func (e *Executor) Approve(ctx context.Context, req Request) (billing.ProposalRe
 	return out, nil
 }
 
-// ApproveSet approves a listed set of proposals of any size, each in its own
-// transaction, under one approval run in actor's name: a PSP import's
-// corrections, approved when a person applies it. ids must name pull.*
-// findings of the merchant in ctx. A proposal whose change is of a kind
-// approved does not list stays open.
-func (e *Executor) ApproveSet(ctx context.Context, ids []uuid.UUID, actor, notes string, admissionActor *destructive.Actor, approved []billing.ChangeKind) (billing.ProposalResults, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return billing.ProposalResults{}, err
-	}
-	if ids, err = e.ofKinds(ctx, mid.UUID(), ids, approved); err != nil {
-		return billing.ProposalResults{}, err
-	}
-	if strings.TrimSpace(actor) == "" {
-		return billing.ProposalResults{}, errors.New("proposals: an approval names who decided")
-	}
-	call := &approval{e: e, mid: mid.UUID(), notes: strings.TrimSpace(notes), actor: actor, ids: len(ids), admissionActor: admissionActor, allowed: approved, Log: e.Log}
-	out := billing.ProposalResults{Data: make([]billing.ProposalResult, 0, len(ids))}
-	for _, id := range ids {
-		out.Data = append(out.Data, call.one(ctx, id))
-	}
-	if call.run != uuid.Nil {
-		if err := call.finish(ctx); err != nil {
-			return out, err
-		}
-		run := billing.RunID(call.run)
-		out.RunID = &run
-	}
-	return out, nil
-}
-
-// ofKinds are the proposals among ids whose change is of a kind kinds lists,
-// in ids' order.
-func (e *Executor) ofKinds(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, kinds []billing.ChangeKind) ([]uuid.UUID, error) {
-	if len(ids) == 0 {
-		return ids, nil
-	}
-	rows, err := e.DB.Gen(ctx).ListReconciliationFindingsByIDs(ctx, gen.ListReconciliationFindingsByIDsParams{MerchantID: mid, Ids: ids})
-	if err != nil {
-		return nil, err
-	}
-	keep := map[uuid.UUID]bool{}
-	for _, row := range rows {
-		change, err := reconcile.DecodeChange(row.Change)
-		if err != nil {
-			return nil, err
-		}
-		if change != nil && slices.Contains(kinds, change.Kind) {
-			keep[row.ID] = true
-		}
-	}
-	out := make([]uuid.UUID, 0, len(keep))
-	for _, id := range ids {
-		if keep[id] {
-			out = append(out, id)
-		}
-	}
-	return out, nil
-}
-
 // Dismiss closes each listed open proposal without applying it; notes are
 // required. A dismissed proposal is raised again only on other evidence.
 func (e *Executor) Dismiss(ctx context.Context, req Request) (billing.ProposalResults, error) {
@@ -163,7 +103,7 @@ func (e *Executor) Dismiss(ctx context.Context, req Request) (billing.ProposalRe
 			if err != nil {
 				return err
 			}
-			if !open(row.Status) {
+			if !findings.Open(row) {
 				result.Outcome = billing.ProposalAlreadyResolved
 				return nil
 			}
@@ -204,8 +144,8 @@ func (e *Executor) Foreign(ctx context.Context, req Request) (billing.ProposalRe
 			if err != nil {
 				return err
 			}
-			dismissed := row.Status == string(reconcile.FindingStatusIgnored) && deref(row.Resolution) == "dismissed"
-			if !open(row.Status) && !dismissed {
+			dismissed := deref(row.Resolution) == "dismissed"
+			if !findings.Open(row) && !dismissed {
 				result.Outcome = billing.ProposalAlreadyResolved
 				return nil
 			}
@@ -285,11 +225,18 @@ func (e *Executor) List(ctx context.Context, p billing.ProposalListParams) (bill
 		if err != nil {
 			return billing.ListPage[billing.Finding]{}, err
 		}
-		var page billing.ListPage[billing.Finding]
+		var records []reconcile.FindingRecord
 		for _, row := range rows {
 			if strings.HasPrefix(row.FindingType, "pull.") {
-				page.Items = append(page.Items, reconcile.FindingRecordFromRow(row, e.now()).View())
+				records = append(records, reconcile.FindingRecordFromRow(row, e.now()))
 			}
+		}
+		if err := reconcile.Tally(ctx, q, mid.UUID(), records); err != nil {
+			return billing.ListPage[billing.Finding]{}, err
+		}
+		var page billing.ListPage[billing.Finding]
+		for _, rec := range records {
+			page.Items = append(page.Items, rec.View())
 		}
 		return page, nil
 	}
@@ -333,6 +280,9 @@ func (e *Executor) List(ctx context.Context, p billing.ProposalListParams) (bill
 	cut := pagination.Cut(records, limit, func(f reconcile.FindingRecord) any {
 		return position{Rank: severityRank(f.Severity), At: f.CreatedAt, ID: f.ID}
 	})
+	if err := reconcile.Tally(ctx, q, mid.UUID(), cut.Items); err != nil {
+		return billing.ListPage[billing.Finding]{}, err
+	}
 	return pagination.Map(cut, reconcile.FindingRecord.View), nil
 }
 
@@ -427,12 +377,7 @@ func deref(s *string) string {
 	return *s
 }
 
-func open(status string) bool {
-	return status == string(reconcile.FindingStatusReconcileRequired) || status == string(reconcile.FindingStatusRequiresReview)
-}
-
-// resolve closes an open proposal: approved and superseded as fixed,
-// dismissed as ignored.
+// resolve closes an open proposal as approved, superseded or dismissed.
 func resolve(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, resolution, notes, actor string, run *uuid.UUID, evidence map[string]any, now time.Time) error {
 	return resolveFrom(ctx, q, mid, id, resolution, notes, actor, run, evidence, now, false)
 }
@@ -462,9 +407,14 @@ func resolveFrom(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, resolut
 
 // attachFinding reloads the finding a result reports.
 func (e *Executor) attachFinding(ctx context.Context, mid uuid.UUID, r *billing.ProposalResult) {
-	rows, err := e.DB.Gen(ctx).ListReconciliationFindingsByIDs(ctx, gen.ListReconciliationFindingsByIDsParams{MerchantID: mid, Ids: []uuid.UUID{r.ID.UUID()}})
-	if err == nil && len(rows) == 1 {
-		f := reconcile.FindingRecordFromRow(rows[0], e.now()).View()
+	q := e.DB.Gen(ctx)
+	rows, err := q.ListReconciliationFindingsByIDs(ctx, gen.ListReconciliationFindingsByIDsParams{MerchantID: mid, Ids: []uuid.UUID{r.ID.UUID()}})
+	if err != nil || len(rows) != 1 {
+		return
+	}
+	recs := []reconcile.FindingRecord{reconcile.FindingRecordFromRow(rows[0], e.now())}
+	if reconcile.Tally(ctx, q, mid, recs) == nil {
+		f := recs[0].View()
 		r.Finding = &f
 	}
 }

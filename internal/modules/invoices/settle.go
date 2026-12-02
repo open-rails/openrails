@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -25,8 +25,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	paycharge "github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/servicelog"
-	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -83,26 +83,36 @@ func (c *Charge) lineage() *paycharge.Mandate {
 type Outcome string
 
 const (
-	// OutcomeComplete: the invoice is complete (now, or by an earlier delivery).
-	OutcomeComplete Outcome = "complete"
-	// OutcomeRefunded: the invoice had closed and what it bought is owned
-	// meanwhile, or another payment holds it; the payment is recorded and its
-	// refund queued.
+	// OutcomePaid: the invoice is paid (now, or by an earlier delivery).
+	OutcomePaid Outcome = "paid"
+	// OutcomeRefunded: the invoice is void, or another payment holds it; the
+	// payment is recorded and its refund queued.
 	OutcomeRefunded Outcome = "refunded"
 )
 
 // Paid settles an invoice a charge paid, in d's transaction (the caller's
-// provider-intent completion): the payment, the number, the claims handed
-// to what the lines produce, fulfilment and the invoice.completed event. A charge
-// on a canceled or expired invoice, or one past its expiry, revives it while its
-// claims are free; otherwise the payment is refunded with a finding, as is one
-// on an invoice another payment holds.
+// provider-intent completion), under its customer's lock: the payment, the
+// number, fulfilment and the invoice.paid event. A sale's lines the customer
+// already owns are not delivered and their amounts are refunded; when it owns
+// them all the bill closes void instead. A charge on a void invoice, or on
+// one another payment holds, is recorded and refunded with a finding; a void
+// invoice is never revived.
 func (s *Service) Paid(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charge Charge) (Outcome, error) {
 	if d == nil || d.Pool() != nil {
 		return "", errors.New("an invoice is settled in its charge's transaction")
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
+		return "", err
+	}
+	head, err := d.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: invoiceID})
+	if db.IsNotFound(err) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: head.CustomerID}); err != nil {
 		return "", err
 	}
 	invoice, err := s.load(ctx, d.Gen(ctx), mid.UUID(), invoiceID, true)
@@ -116,7 +126,7 @@ func (s *Service) Paid(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charg
 }
 
 // PaidAgain records, in d's transaction, a charge on an invoice another payment
-// completed, or closed holding an earlier late payment: the payment is recorded
+// paid, or a void one holding an earlier late payment: the payment is recorded
 // against the invoice, grants nothing, and its refund is queued with a finding.
 // It reports whether it recorded the charge; a replay records nothing.
 func (s *Service) PaidAgain(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charge Charge) (bool, error) {
@@ -132,7 +142,7 @@ func (s *Service) PaidAgain(ctx context.Context, d *db.DB, invoiceID uuid.UUID, 
 	if err != nil {
 		return false, err
 	}
-	held := invoice.Status == string(billing.InvoiceComplete) || invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired)
+	held := invoice.Status == string(billing.InvoicePaid) || invoice.Status == string(billing.InvoiceVoid)
 	if !held || invoice.PaymentID == nil || *invoice.PaymentID == charge.PaymentID {
 		return false, fmt.Errorf("invoice %s is not paid by another payment", invoiceID)
 	}
@@ -158,14 +168,14 @@ func (s *Service) holdBeside(ctx context.Context, d *db.DB, invoice *Invoice, ch
 	if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, s.now()); err != nil {
 		return false, err
 	}
-	return true, intents.RefundLateInvoicePayment(ctx, d, payment, s.Clock)
+	return true, intents.RefundLatePayment(ctx, d, payment, s.Clock)
 }
 
 // settle is Paid for a locked invoice; charge is nil for a free invoice.
 func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge *Charge) (Outcome, error) {
 	q := d.Gen(ctx)
 	now := s.now()
-	if invoice.Status == string(billing.InvoiceComplete) {
+	if invoice.Status == string(billing.InvoicePaid) {
 		if charge != nil && uuidOf(invoice.PaymentID) != charge.PaymentID {
 			// Another payment completed it: this one is held for refund.
 			_, err := s.holdBeside(ctx, d, invoice, charge)
@@ -176,19 +186,12 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 				return "", err
 			}
 		}
-		return OutcomeComplete, nil
-	}
-	if Expired(invoice.BillingInvoice, now) {
-		// Its expiry closed it before the money landed; the money moved, so
-		// nothing is left to abandon.
-		if _, err := s.closeLocked(ctx, d, invoice, billing.InvoiceExpired, now); err != nil {
-			return "", err
-		}
+		return OutcomePaid, nil
 	}
 	var payment *models.Payment
 	if charge != nil {
 		if invoice.PaymentID != nil {
-			// It closed holding an earlier late payment: this one is held
+			// It is void holding an earlier late payment: this one is held
 			// beside it.
 			if *invoice.PaymentID != charge.PaymentID {
 				_, err := s.holdBeside(ctx, d, invoice, charge)
@@ -201,22 +204,30 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 			return "", err
 		}
 	}
-	if invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired) {
-		free, err := s.reclaim(ctx, q, invoice, now)
+	if invoice.Status == string(billing.InvoiceVoid) {
+		if payment == nil {
+			return "", fmt.Errorf("void invoice %s cannot be paid", invoice.ID)
+		}
+		if _, err := q.SetInvoiceLatePayment(ctx, gen.SetInvoiceLatePaymentParams{MerchantID: invoice.MerchantID, ID: invoice.ID, PaymentID: payment.ID, Now: now}); err != nil {
+			return "", err
+		}
+		if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, now); err != nil {
+			return "", err
+		}
+		return OutcomeRefunded, intents.RefundLatePayment(ctx, d, payment, s.Clock)
+	}
+	var owned []intents.OwnedLine
+	if payment != nil && (invoice.Origin == string(billing.InvoiceOriginMerchant) || invoice.Origin == string(billing.InvoiceOriginCheckout)) {
+		taken, err := Owned(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Lines, now)
 		if err != nil {
 			return "", err
 		}
-		if !free {
-			if payment == nil {
-				return "", fmt.Errorf("free invoice %s cannot be paid late", invoice.ID)
-			}
-			if _, err := q.SetInvoiceLatePayment(ctx, gen.SetInvoiceLatePaymentParams{MerchantID: invoice.MerchantID, ID: invoice.ID, PaymentID: payment.ID, Now: now}); err != nil {
-				return "", err
-			}
-			if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, now); err != nil {
-				return "", err
-			}
-			return OutcomeRefunded, intents.RefundLateInvoicePayment(ctx, d, payment, s.Clock)
+		if len(taken) == len(invoice.Lines) {
+			return s.closeOwned(ctx, d, invoice, payment, charge, now)
+		}
+		for _, i := range taken {
+			line := invoice.Lines[i]
+			owned = append(owned, intents.OwnedLine{Position: line.Position, ProductID: models.DerefUUID(line.ProductID), Description: line.Description, Amount: line.Amount})
 		}
 	}
 	number, err := q.NextInvoiceNumber(ctx)
@@ -227,18 +238,22 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	if payment != nil {
 		paymentID = &payment.ID
 	}
-	if n, err := q.SetInvoiceComplete(ctx, gen.SetInvoiceCompleteParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Number: number, PaymentID: paymentID, Now: now}); err != nil || n != 1 {
+	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Number: number, PaymentID: paymentID, Now: now}); err != nil || n != 1 {
 		if err == nil {
 			err = fmt.Errorf("invoice %s did not complete", invoice.ID)
 		}
 		return "", err
 	}
-	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceComplete), string(billing.InvoicePaymentSucceeded)
-	if err := subscriptions.WithdrawInvoicePaymentNotices(ctx, d, invoice.CustomerID, invoice.ID); err != nil {
+	before := invoice.BillingInvoice
+	invoice.Status, invoice.PaymentStatus = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded)
+	if err := subscriptions.WithdrawInvoicePaymentNotices(ctx, d, before); err != nil {
 		return "", err
 	}
 	services := map[uuid.UUID]revenue.Service{}
 	for _, line := range invoice.Lines {
+		if slices.ContainsFunc(owned, func(o intents.OwnedLine) bool { return o.Position == line.Position }) {
+			continue
+		}
 		if err := s.fulfil(ctx, d, invoice, line, charge, services, now); err != nil {
 			return "", fmt.Errorf("fulfil invoice line %s: %w", line.ID, err)
 		}
@@ -248,12 +263,9 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	}
 	if charge != nil && !charge.Manual && charge.Reuse {
 		if err := mandates.RecordStored(ctx, q, mandates.Stored{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
-			Rail: charge.Rail, Currency: invoice.Currency, Lineage: *charge.lineage(), AcceptedAt: now}); err != nil {
+			Rail: charge.Rail, Lineage: *charge.lineage(), AcceptedAt: now}); err != nil {
 			return "", err
 		}
-	}
-	if _, err := q.ReleaseInvoiceClaims(ctx, gen.ReleaseInvoiceClaimsParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, InvoiceID: invoice.ID}); err != nil {
-		return "", err
 	}
 	if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, now); err != nil {
 		return "", err
@@ -264,93 +276,87 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 			return "", err
 		}
 	}
-	extra := map[string]any{"number": number}
+	data := billing.InvoiceHostEvent{Number: &number}
 	if paymentID != nil {
-		extra["payment_id"] = paymentID.String()
+		data.PaymentID = (*billing.PaymentID)(paymentID)
 	}
-	return OutcomeComplete, s.event(ctx, q, &invoice.BillingInvoice, "invoice.completed", now, extra)
+	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.paid", now, data); err != nil {
+		return "", err
+	}
+	if len(owned) > 0 {
+		return OutcomePaid, intents.RefundOwnedLines(ctx, d, payment, owned, s.Clock)
+	}
+	return OutcomePaid, nil
 }
 
-// reclaim takes a closed invoice's claims again: it reports false when what a
-// unique line buys is held meanwhile.
-func (s *Service) reclaim(ctx context.Context, q *gen.Queries, invoice *Invoice, now time.Time) (bool, error) {
-	for _, l := range invoice.Lines {
-		if l.ClaimKey == nil {
-			continue
-		}
-		n, err := q.ClaimOwnership(ctx, gen.ClaimOwnershipParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, ClaimKey: *l.ClaimKey, InvoiceID: invoice.ID, Now: now})
-		if err != nil {
-			return false, err
-		}
-		if n == 0 {
-			held, err := q.GetOwnershipClaim(ctx, gen.GetOwnershipClaimParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, ClaimKey: *l.ClaimKey})
-			if err != nil {
-				return false, err
-			}
-			if held.InvoiceID != invoice.ID {
-				return false, nil
-			}
-		}
+// closeOwned closes a bill its payment settled after the customer came to own
+// every line: void, holding the payment, which is refunded. A checkout holds
+// such a payment before it issues an invoice.
+func (s *Service) closeOwned(ctx context.Context, d *db.DB, invoice *Invoice, payment *models.Payment, charge *Charge, now time.Time) (Outcome, error) {
+	if invoice.Origin != string(billing.InvoiceOriginMerchant) {
+		return "", fmt.Errorf("invoice %s: its customer owns every line it sells", invoice.ID)
 	}
-	refused, err := s.claimRefusal(ctx, q, invoice, now)
-	return refused == nil, err
+	q := d.Gen(ctx)
+	if n, err := q.VoidOwnedInvoice(ctx, gen.VoidOwnedInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, PaymentID: payment.ID, Now: now}); err != nil || n != 1 {
+		return "", errors.Join(err, fmt.Errorf("invoice %s did not close", invoice.ID))
+	}
+	if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, now); err != nil {
+		return "", err
+	}
+	before := invoice.BillingInvoice
+	invoice.Status, invoice.PaymentStatus, invoice.PaymentID = string(billing.InvoiceVoid), string(billing.PaymentIntentSucceeded), &payment.ID
+	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, billing.InvoiceHostEvent{PaymentID: (*billing.PaymentID)(&payment.ID)}); err != nil {
+		return "", err
+	}
+	if err := notificationinbox.WithdrawInvoice(ctx, d, before); err != nil {
+		return "", err
+	}
+	return OutcomeRefunded, intents.RefundLatePayment(ctx, d, payment, s.Clock)
 }
 
-// StillBuyable refuses paying an open invoice whose unique lines the customer
-// came to hold, or started buying elsewhere, since it was created, or whose
+// StillBuyable refuses starting a payment of an open invoice whose unique
+// lines the customer owns, or another purchase of theirs is paying, or whose
 // products require entitlements the customer no longer holds. q is the
 // caller's transaction, holding the customer lock.
 func (s *Service) StillBuyable(ctx context.Context, q *gen.Queries, invoice *Invoice, at time.Time) error {
-	refused, err := s.claimRefusal(ctx, q, invoice, at)
+	// Renewals and usage are not new sales.
+	return s.stillBuyable(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.ID, invoice.Origin == string(billing.InvoiceOriginMerchant), invoice.Lines, at)
+}
+
+// CheckoutStillBuyable is StillBuyable for a checkout's frozen lines.
+func (s *Service) CheckoutStillBuyable(ctx context.Context, q *gen.Queries, session gen.BillingCheckoutSession, checkoutLines []gen.BillingCheckoutSessionLine, at time.Time) error {
+	return s.stillBuyable(ctx, q, session.MerchantID, session.CustomerID, session.ID, true, CheckoutLines(checkoutLines), at)
+}
+
+func (s *Service) stillBuyable(ctx context.Context, q *gen.Queries, merchantID, customerID, payable uuid.UUID, sale bool, lines []gen.BillingInvoiceLine, at time.Time) error {
+	held, err := frozen(ctx, q, merchantID, lines)
 	if err != nil {
 		return err
 	}
-	if refused != nil {
-		return apperr.Conflictf("%s", refused.Message)
+	if err := refuseHeld(ctx, q, merchantID, customerID, held, payable, true, at); err != nil {
+		return err
 	}
-	return entitled(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Origin, invoice.Lines, at)
-}
-
-// claimRefusal is why another purchase holds one of invoice's unique lines,
-// nil when none does.
-func (s *Service) claimRefusal(ctx context.Context, q *gen.Queries, invoice *Invoice, at time.Time) (*billing.InvoiceLineRefusal, error) {
-	held := &Quote{Lines: make([]QuotedLine, 0, len(invoice.Lines))}
-	for _, l := range invoice.Lines {
-		if l.ClaimKey == nil {
-			continue
-		}
-		product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: invoice.MerchantID, ID: models.DerefUUID(l.ProductID)})
-		if err != nil {
-			return nil, err
-		}
-		p, err := models.ProductFromGen(product)
-		if err != nil {
-			return nil, err
-		}
-		held.Lines = append(held.Lines, QuotedLine{Product: p, ClaimKey: *l.ClaimKey})
-	}
-	if err := s.refuseOwned(ctx, q, invoice.MerchantID, invoice.CustomerID, held, invoice.ID, at); err != nil {
-		return nil, err
-	}
-	for _, l := range held.Lines {
+	for i, l := range held {
 		if l.Refusal != nil {
-			return l.Refusal, nil
+			return &LineError{Index: i, Refusal: *l.Refusal}
 		}
 	}
-	return nil, nil
+	if !sale {
+		return nil
+	}
+	return entitled(ctx, q, merchantID, customerID, lines, at)
 }
 
 // recordPayment writes the charge as the invoice's payment.
 func (s *Service) recordPayment(ctx context.Context, d *db.DB, invoice *Invoice, charge *Charge) (*models.Payment, error) {
 	payment := &models.Payment{
 		ID: charge.PaymentID, CustomerID: invoice.CustomerID, InvoiceID: &invoice.ID, TransactionID: charge.TransactionID,
-		Amount: charge.Amount, ListAmount: invoice.Total, Currency: invoice.Currency, Status: payments.PaymentStatusSucceededValue,
-		PurchasedAt: charge.PurchasedAt, CreatedAt: s.now(), Metadata: charge.Metadata,
-		Channel: models.ChannelManual, MoneyMovement: models.MoneyMovementNone,
+		Amount: charge.Amount, Currency: invoice.Currency, OccurredAt: charge.PurchasedAt, CreatedAt: s.now(), Metadata: charge.Metadata,
+		Channel: models.ChannelManual,
 	}
 	if !charge.Manual {
-		psp, kind := charge.PSPID, payments.AttemptInitial
-		payment.Channel, payment.Rail, payment.PspID, payment.AttemptKind, payment.MoneyMovement = models.ChannelRail, models.Rail(charge.Rail), &psp, &kind, models.MoneyMovementRail
+		psp := charge.PSPID
+		payment.Channel, payment.Rail, payment.PspID = models.ChannelRail, models.Rail(charge.Rail), &psp
 	}
 	if charge.TokenType != "" {
 		payment.TokenType = &charge.TokenType
@@ -384,8 +390,6 @@ func linePaid(invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge) *su
 // first period is the service its line's revenue is recognised over.
 func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, services map[uuid.UUID]revenue.Service, now time.Time) error {
 	q := d.Gen(ctx)
-	var holderType string
-	var holder uuid.UUID
 	switch {
 	case line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil:
 		if charge == nil || s.Memberships == nil {
@@ -435,7 +439,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 			return err
 		}
 		// Its bills name the checkout that bought it.
-		if invoice.PurchaseNumber != nil {
+		if invoice.Origin == string(billing.InvoiceOriginCheckout) {
 			if _, err := subscriptionlog.Write(ctx, q, invoice.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 				return q.SetSubscriptionCheckout(ctx, gen.SetSubscriptionCheckoutParams{MerchantID: invoice.MerchantID, ID: sub.ID, InvoiceID: invoice.ID})
 			}); err != nil {
@@ -449,7 +453,6 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 				return err
 			}
 		}
-		holderType, holder = "subscription", sub.ID
 		services[line.ID] = revenue.Service{Starts: terms.PeriodStart, Ends: terms.PeriodEnd}
 		if line.BillingIntervalMonths != nil {
 			services[line.ID] = revenue.Service{Starts: terms.PeriodStart, Ends: terms.PeriodEnd, Months: int(*line.BillingIntervalMonths)}
@@ -472,8 +475,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 			}
 		}
 		if len(invoice.Lines) == 1 && charge.PaymentID != uuid.Nil {
-			if err := q.SetPaymentSubscription(ctx, gen.SetPaymentSubscriptionParams{MerchantID: invoice.MerchantID, ID: charge.PaymentID, SubscriptionID: sub.ID,
-				PeriodStart: terms.PeriodStart.UTC().Format(time.RFC3339)}); err != nil {
+			if err := q.SetPaymentSubscription(ctx, gen.SetPaymentSubscriptionParams{MerchantID: invoice.MerchantID, ID: charge.PaymentID, SubscriptionID: sub.ID}); err != nil {
 				return err
 			}
 		}
@@ -497,7 +499,6 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 			return err
 		}
 		if access != nil {
-			holderType, holder = "product_access", access.ID
 			if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: invoice.MerchantID, ID: line.ID, ProductAccessID: &access.ID}); err != nil {
 				return err
 			}
@@ -511,12 +512,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 			return err
 		}
 	}
-	if line.ClaimKey == nil || holderType == "" || catalog.Ownership(models.DerefStr(line.Ownership)) != catalog.OwnershipUnique {
-		return nil
-	}
-	_, err := q.HandOverOwnershipClaim(ctx, gen.HandOverOwnershipClaimParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID,
-		ClaimKey: *line.ClaimKey, InvoiceID: invoice.ID, HolderType: holderType, HolderID: holder, Now: now})
-	return err
+	return nil
 }
 
 // seats is a line's quantity as a count; a recurring line without seats bills
@@ -533,11 +529,11 @@ func (s *Service) attemptDone(ctx context.Context, q *gen.Queries, invoice *Invo
 	if charge == nil || charge.AttemptID == uuid.Nil {
 		return nil
 	}
-	params := gen.SetInvoiceAttemptStatusParams{MerchantID: invoice.MerchantID, ID: charge.AttemptID, Status: status, Now: now}
+	params := gen.SetCollectionAttemptStatusParams{MerchantID: invoice.MerchantID, ID: charge.AttemptID, Status: status, Now: now}
 	if status == "succeeded" {
 		params.PaymentID, params.TransactionID = &charge.PaymentID, &charge.TransactionID
 	}
-	_, err := q.SetInvoiceAttemptStatus(ctx, params)
+	_, err := q.SetCollectionAttemptStatus(ctx, params)
 	return err
 }
 
@@ -554,7 +550,7 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, attemptID u
 		return err
 	}
 	now := s.now()
-	if _, err := q.SetInvoiceAttemptStatus(ctx, gen.SetInvoiceAttemptStatusParams{MerchantID: invoice.MerchantID, ID: attemptID, Status: "failed", Now: now}); err != nil {
+	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: invoice.MerchantID, ID: attemptID, Status: "failed", Now: now}); err != nil {
 		return err
 	}
 	if invoice.AttemptID == nil || *invoice.AttemptID != attemptID || !invoice.Live() {
@@ -570,13 +566,13 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, attemptID u
 	if _, err := q.SetInvoiceDeclined(ctx, gen.SetInvoiceDeclinedParams{MerchantID: invoice.MerchantID, ID: invoice.ID, AttemptID: attemptID, LastPaymentError: raw, Now: now}); err != nil {
 		return err
 	}
-	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.InvoicePaymentRequiresPaymentMethod)
-	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.payment_failed", now, map[string]any{"reason": failure.Reason})
+	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.PaymentIntentRequiresPaymentMethod)
+	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.payment_failed", now, billing.InvoiceHostEvent{Reason: failure.Reason})
 }
 
 // Pending records that the invoice's live attempt waits for the customer
 // (requires_action) or the provider (processing).
-func (s *Service) Pending(ctx context.Context, invoiceID, attemptID uuid.UUID, status billing.InvoicePaymentStatus) error {
+func (s *Service) Pending(ctx context.Context, invoiceID, attemptID uuid.UUID, status billing.PaymentIntentStatus) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -587,17 +583,17 @@ func (s *Service) Pending(ctx context.Context, invoiceID, attemptID uuid.UUID, s
 	if err != nil || n == 0 {
 		return err
 	}
-	if _, err := q.SetInvoiceAttemptStatus(ctx, gen.SetInvoiceAttemptStatusParams{MerchantID: mid.UUID(), ID: attemptID, Status: string(status), Now: now}); err != nil {
+	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: mid.UUID(), ID: attemptID, Status: string(status), Now: now}); err != nil {
 		return err
 	}
-	if status != billing.InvoicePaymentRequiresAction {
+	if status != billing.PaymentIntentRequiresAction {
 		return nil
 	}
 	invoice, err := s.load(ctx, q, mid.UUID(), invoiceID, false)
 	if err != nil {
 		return err
 	}
-	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.requires_action", now, nil)
+	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.requires_action", now, billing.InvoiceHostEvent{})
 }
 
 // Remittance is money the merchant received for an invoice outside OpenRails.
@@ -647,7 +643,7 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 		prior, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: mid.UUID(), Channel: string(models.ChannelManual), TransactionID: in.TransactionID})
 		switch {
 		case err == nil:
-			if prior.InvoiceID == nil || *prior.InvoiceID != in.InvoiceID || prior.Amount != in.Amount || in.PaidAt != nil && !prior.PurchasedAt.Equal(in.PaidAt.UTC().Truncate(time.Microsecond)) {
+			if prior.InvoiceID == nil || *prior.InvoiceID != in.InvoiceID || prior.Amount != in.Amount || in.PaidAt != nil && !prior.OccurredAt.Equal(in.PaidAt.UTC().Truncate(time.Microsecond)) {
 				return billing.ErrIdempotencyKeyReused
 			}
 			payment, err = models.PaymentFromGen(prior)
@@ -659,9 +655,9 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 		switch {
 		case invoice.HasRecurring():
 			return ErrRecurringLine
-		case invoice.AwaitsCustomer() || invoice.Status == string(billing.InvoiceProcessing):
+		case invoice.AwaitsCustomer() || invoice.PaymentStatus == string(billing.PaymentIntentProcessing):
 			return ErrInProgress
-		case !Payable(invoice.BillingInvoice, now):
+		case !Payable(invoice.BillingInvoice):
 			return ErrNotPayable
 		case in.Amount != invoice.Total:
 			return ErrAmountNotTotal
@@ -689,4 +685,24 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 		return nil, false, err
 	}
 	return payment, created, nil
+}
+
+// SettleCheckoutInvoice applies a checkout's provider charge, funded balance or
+// zero total to the bill made from its frozen lines in this transaction.
+func (s *Service) SettleCheckoutInvoice(ctx context.Context, d *db.DB, id uuid.UUID, charge *Charge) (Outcome, error) {
+	if charge != nil {
+		return s.Paid(ctx, d, id, *charge)
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return "", err
+	}
+	invoice, err := s.load(ctx, d.Gen(ctx), mid.UUID(), id, true)
+	if err != nil {
+		return "", err
+	}
+	if invoice.Total > 0 {
+		return s.payFromBalance(ctx, d, invoice)
+	}
+	return s.settle(ctx, d, invoice, nil)
 }

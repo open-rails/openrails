@@ -98,8 +98,8 @@ func SettleBookAccess(ctx context.Context, d *db.DB, sub *models.Subscription, c
 }
 
 // settleBookEnd ends a canceled subscription whose book ran past its
-// paid-through there, dates its cancel decision by it when no source did, and
-// writes its MRR history again: its churn moves to the new end.
+// paid-through there (its cancel decision, amended, dates the end and the
+// decision by it when no source did) and writes its MRR history again.
 func settleBookEnd(ctx context.Context, q *gen.Queries, sub *models.Subscription, through, now time.Time) error {
 	moved, err := subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, DecisionProviderPaidThrough), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.SettleBookEnd(ctx, gen.SettleBookEndParams{EndedAt: through, Now: now.UTC(), MerchantID: sub.MerchantID, ID: sub.ID})
@@ -107,11 +107,7 @@ func settleBookEnd(ctx context.Context, q *gen.Queries, sub *models.Subscription
 	if err != nil || len(moved) == 0 {
 		return err
 	}
-	ids := []uuid.UUID{sub.ID}
-	if err := q.DateImportedCancellations(ctx, gen.DateImportedCancellationsParams{MerchantID: sub.MerchantID, SubscriptionIds: ids}); err != nil {
-		return err
-	}
-	return mrrhistory.Restate(ctx, q, sub.MerchantID, ids, now)
+	return mrrhistory.Restate(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, now)
 }
 
 // chargePaysThrough is the latest a charge at start pays access through: a

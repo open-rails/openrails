@@ -103,7 +103,7 @@ func (w *dupWorld) read(t *testing.T, schedules ...string) {
 	require.Eventually(t, func() bool {
 		for _, s := range schedules {
 			if w.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", s) == 0 ||
-				w.count(t, "psp_reads", "subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", s) > 0 {
+				w.count(t, "psp_reads", "reason <> 'unverified' AND subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", s) > 0 {
 				return false
 			}
 		}
@@ -236,7 +236,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		dup := w.stored(t, claimed{schedule: w.second})
 		require.Equal(t, string(billing.SubscriptionCanceled), dup.Status)
 		require.Equal(t, "merchant", dup.CancelType)
-		require.Contains(t, *dup.Feedback, "duplicate of "+w.keptSub.String())
+		require.Contains(t, cancelReason(t, w.a.world, w.a.alpha.MerchantID().UUID(), w.dupSub.UUID()), "duplicate of "+w.keptSub.String())
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status)
 		require.True(t, w.entitled(t), "access continues through the kept subscription")
 		settle(t, w.fleet, "openrails.customer_converge")

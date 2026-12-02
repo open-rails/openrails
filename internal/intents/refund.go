@@ -176,7 +176,7 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 			if existing.RefundedPaymentID == nil || *existing.RefundedPaymentID != original.ID {
 				return fmt.Errorf("provider refund %s is recorded against another payment", providerRefundID)
 			}
-			return svc.MarkFailed(ctx, p.ReservationID)
+			return svc.MarkRefundFailed(ctx, p.ReservationID)
 		} else if err != nil && !db.IsNotFound(err) {
 			return err
 		}
@@ -276,7 +276,7 @@ func (r refundReservations) knownReceipt(ctx context.Context, intent gen.Billing
 func (r refundReservations) terminally(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, reason string, evidence map[string]any) Outcome {
 	if err := r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := r.DB.NewWithPgxTx(tx)
-		if err := payments.NewPaymentService(txDB, r.Clock).MarkFailed(ctx, p.ReservationID); err != nil {
+		if err := payments.NewPaymentService(txDB, r.Clock).MarkRefundFailed(ctx, p.ReservationID); err != nil {
 			return err
 		}
 		_, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, RefundUnresolvedFinding, intent.ID.String())
@@ -331,7 +331,7 @@ func (h *NMIRefundHandler) Execute(ctx context.Context, intent gen.BillingProvid
 	}
 	client, ok, err := resolveIntentNMIClient(ctx, h.Resolver, intent)
 	if err != nil {
-		return parkedBeforeEffect("nmi rail not armable (fail closed): " + err.Error())
+		return beforeEffect(ParkedOn("nmi rail not armable (fail closed): "+err.Error(), err))
 	}
 	if !ok || client == nil {
 		return parkedBeforeEffect(fmt.Sprintf("nmi rail is not armed for provider %q", intent.Rail))

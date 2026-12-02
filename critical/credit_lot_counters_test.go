@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -155,13 +154,12 @@ func lotViewEqualsTransactions(t *testing.T) {
 func refundedPackRaisesNoGrantFinding(t *testing.T) {
 	m := newMixedSale(t)
 	a := m.a
-	input := billing.CreateMyInvoiceParams{Lines: m.lines[:1], ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
-		Payment: &billing.InvoicePaymentParams{Token: m.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "pack-only"})
+	input := billing.CreateMyCheckoutSessionParams{Lines: m.lines[:1], ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		Payment: &billing.PaymentParams{Token: m.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "pack-only"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	invoice := paidCheckoutInvoice(t, a, raw)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	refund, err := a.alpha.RefundPayment(t.Context(), "pack-return", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Return the pack"})
 	require.NoError(t, err)
@@ -238,7 +236,7 @@ func usageInvoiceChangeIsBought(t *testing.T) {
 	runUsageDue(t, fleet)
 	require.Eventually(t, func() bool {
 		rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
+		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
 	require.EqualValues(t, 3_703_701, invoice.Total)

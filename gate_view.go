@@ -80,7 +80,9 @@ type span struct {
 	local        bool
 }
 
-func (s *span) inFlight() int64 { return s.open + s.unsent }
+// held is what the gate holds in the window: its open tickets' takes and
+// its unsettled usage.
+func (s *span) held() int64 { return s.open + s.unsent }
 
 // take is what a decision took from one window of one limit; limit and
 // unit name it without the view's lock.
@@ -150,7 +152,7 @@ func (l *lineState) spanAt(now time.Time) (*span, bool) {
 }
 
 // room is what the window leaves for a request at now: the answered
-// remaining, less what the gate has in flight in it, drained by running
+// remaining, less what the gate holds in it, drained by running
 // charges or refilled by a rate limit since the answer. The balance also has
 // its credit line.
 func (l *lineState) room(s *span, now time.Time, creditLine int64) int64 {
@@ -163,7 +165,7 @@ func (l *lineState) room(s *span, now time.Time, creditLine int64) int64 {
 		r = satAdd(r, -drained(l.line.DrainPerHour, now.Sub(l.asOf)))
 		r = satAdd(r, creditLine)
 	}
-	return satAdd(r, -s.inFlight())
+	return satAdd(r, -s.held())
 }
 
 func drained(perHour int64, d time.Duration) int64 {
@@ -218,7 +220,7 @@ type decision struct {
 }
 
 // decide takes a request's costs from every limit its set claims, or from
-// none, against the view less what the gate has in flight: a limit refuses
+// none, against the view less what the gate holds: a limit refuses
 // a request that does not fit it, and the first refusal in the set's order
 // wins. Nothing is decided on the server, so what other gates admit unseen
 // may take a limit past its line, by about what they admit in four sync
@@ -267,7 +269,7 @@ func (v *custView) decide(set billing.LimitSet, costs []int64, now time.Time, do
 				out.verdict = verdictShort
 				continue
 			}
-			spent := satAdd(s.inFlight(), -s.base)
+			spent := satAdd(s.held(), -s.base)
 			share := l.share(s, set, now, down.gates)
 			if awp && spent >= share || !awp && satAdd(spent, c) > share {
 				out.verdict = verdictShort
@@ -361,7 +363,7 @@ func (v *custView) apply(view billing.View, sent time.Time) {
 		l.cur, l.line, l.asOf = cur, nl, sent
 		for _, s := range []*span{cur, l.next} {
 			if s != nil {
-				s.base, s.avail = s.inFlight(), l.room(s, sent, 0)
+				s.base, s.avail = s.held(), l.room(s, sent, 0)
 			}
 		}
 	}
@@ -375,7 +377,7 @@ func sameTime(a, b *time.Time) bool {
 }
 
 // display is the customer's resource quotas in the last view, including
-// what the gate has in flight.
+// what the gate holds.
 func (v *custView) display() []billing.CustomerLimit {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -388,7 +390,7 @@ func (v *custView) display() []billing.CustomerLimit {
 		l := v.lines[key]
 		remaining, held := l.line.Remaining, l.line.Held
 		if s, ok := l.spanAt(now); ok {
-			remaining = satAdd(s.remaining, -s.inFlight())
+			remaining = satAdd(s.remaining, -s.held())
 			held = satAdd(held, s.open)
 		}
 		resets := l.line.WindowEndsAt

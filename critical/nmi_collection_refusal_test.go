@@ -117,7 +117,7 @@ func TestNMICollectionRefusal(t *testing.T) {
 				require.EqualValues(t, 30_000_000, invoice.Usage.AmountDue)
 				restore()
 				runUsageDue(t, fleet)
-				require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoiceComplete }, 15*time.Second, 20*time.Millisecond)
+				require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 				runUsageDue(t, fleet)
 				p.money(t, 1, 3000)
 			})

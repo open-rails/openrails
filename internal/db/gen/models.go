@@ -11,19 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// A customer's balance and what it owes in one currency or unit, read in one row on the admission path: amount is its lots' remaining units, owed the sum of its owed transactions. Moved only by balance.Post with each transaction.
-type BillingBalance struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	Amount     int64
-	// What the customer owes in arrears (positive); nothing is owed in a merchant's own unit.
-	Owed int64
-	// When the customer first held or owed in the currency: the anchor of its anniversary usage periods.
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
 // Every movement of a customer's balance and of what it owes, single-entry and append-only: amount moves the balance (and the lot it names), owed what the customer owes in arrears. Never updated: a reversal is a new row. Retention: permanent, never pruned.
 type BillingBalanceTransaction struct {
 	MerchantID uuid.UUID
@@ -43,10 +30,14 @@ type BillingBalanceTransaction struct {
 	Source    string
 	SourceID  string
 	Invoker   *string
-	Resource  *string
-	// When the movement happened on the clock of the write that made it, as payments and owed items are dated: revenue and balances are read at it. created_at is when it was stored.
+	// What the movement charged for; on owed, the usage invoice line that bills it (a posting's metered:<meter> or running_charge, a chargeback's chargeback), else its source.
+	Resource *string
+	// When the charges an owed accrual bills began (its pricing period, or its running charges' last posting): where the usage invoice that bills it starts. NULL: when it occurred.
+	PeriodStartsAt *time.Time
+	// When the movement happened on the clock of the write that made it, as payments are dated; owed a posting accrues is dated in its pricing period: revenue and balances are read at it.
 	OccurredAt time.Time
-	CreatedAt  time.Time
+	// When it was stored, under the customer's lock: strictly increasing per customer and currency (balance.Post), so a usage invoice's cutoff (invoices.owed_through_at) divides what it billed from what the next one bills.
+	CreatedAt time.Time
 }
 
 // This database's billing book, one row: the PostgreSQL cluster, database and schema it was armed in, and the id tagged on provider objects it creates. A copy found anywhere else writes nothing to providers until armed.
@@ -133,6 +124,98 @@ type BillingCatalogMeter struct {
 	GroupBy []byte
 	// Advances on every change to the meter definition.
 	Revision int64
+}
+
+// Frozen terms for a purchase in progress. Settlement makes a paid invoice. Retention: an expired session with no collection attempt or payment is deleted 397 days after expiry; all other sessions are permanent.
+type BillingCheckoutSession struct {
+	MerchantID           uuid.UUID
+	ID                   uuid.UUID
+	CustomerID           uuid.UUID
+	Origin               string
+	Status               string
+	Currency             string
+	Total                int64
+	IdempotencyKey       *string
+	RequestDigest        []byte
+	LinesDigest          []byte
+	InvoiceID            *uuid.UUID
+	AttemptID            *uuid.UUID
+	PaymentID            *uuid.UUID
+	PaymentMethodID      *uuid.UUID
+	PspID                *uuid.UUID
+	PaymentStatus        string
+	LastPaymentError     []byte
+	ExpiresAt            time.Time
+	CompletedAt          *time.Time
+	ExpiredAt            *time.Time
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	PayUrlSecretHash     []byte
+	SuccessUrl           *string
+	CancelUrl            *string
+	SavedPaymentMethods  *bool
+	Embedded             *bool
+	CustomerType         *string
+	PurchaseNumber       *int32
+	OpenedAt             *time.Time
+	SubmittedAt          *time.Time
+	BillingCountry       *string
+	CardCountry          *string
+	IpCountry            *string
+	Language             *string
+	AttributionSource    *string
+	AttributionMedium    *string
+	AttributionCampaign  *string
+	AttributionTerm      *string
+	AttributionContent   *string
+	AttributionReferrer  *string
+	AttributionAffiliate *string
+}
+
+// Frozen catalog terms copied to invoice lines at settlement. Retention: deleted with their checkout session.
+type BillingCheckoutSessionLine struct {
+	MerchantID            uuid.UUID
+	CheckoutSessionID     uuid.UUID
+	Position              int32
+	PriceID               uuid.UUID
+	ProductID             uuid.UUID
+	Description           string
+	Quantity              *int32
+	UnitAmount            int64
+	Amount                int64
+	Ownership             string
+	ClaimKey              *string
+	BillingIntervalHours  *int32
+	BillingIntervalMonths *int32
+	AccessDurationHours   *int32
+	CreditGrant           []byte
+	ProviderAccessDefault bool
+}
+
+// One attempt to pay an invoice or checkout session through one PSP. Each invoice or session has at most one live attempt. Retention: invoice attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.
+type BillingCollectionAttempt struct {
+	ID             uuid.UUID
+	Rail           string
+	Status         string
+	Amount         *int64
+	Currency       *string
+	ExpiresAt      *time.Time
+	Reference      *string
+	TransactionID  *string
+	PaymentID      *uuid.UUID
+	SubscriptionID *uuid.UUID
+	RailFields     []byte
+	RailState      []byte
+	Metadata       []byte
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	MerchantID     uuid.UUID
+	CustomerID     uuid.UUID
+	PspID          uuid.UUID
+	// Set by openrails prune.
+	DeletedAt         *time.Time
+	InvoiceID         *uuid.UUID
+	CheckoutSessionID *uuid.UUID
 }
 
 // Units an exact Consume took of a customer's limits: one row per limit counting it, sharing the consumption's id. Retention: rows are deleted a day after window_ends_at; a lifetime limit's go with the customer.
@@ -237,19 +320,10 @@ type BillingCustomer struct {
 	ContactDirectoryUpdatedAt *time.Time
 	// The last write to the kept directory contact, served as SCIM meta.lastModified. NULL until a contact is kept.
 	ContactUpdatedAt *time.Time
-}
-
-// The resolved earned trust tier and next evaluation per customer and currency.
-type BillingCustomerTier struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	// The last tier earned under the merchant rules; it serves while a refresh is due. NULL until first computed.
-	EarnedTier *string
-	// The next age threshold, or when a refresh fell due.
-	NextTierAt *time.Time
-	// The merchants.tier_rules_generation earned_tier was computed under; NULL until first computed.
-	RulesGeneration *int64
+	// Collects the customer's usage invoices in every fiat currency and pays its card subscriptions that have no card of their own.
+	DefaultPaymentMethodID *uuid.UUID
+	// When the customer revoked its collection agreement; each balance then spends only what it holds until a default card is set again.
+	CollectionRevokedAt *time.Time
 }
 
 // A merchant's saved staff-dashboard layout (which widgets, where); a merchant without a row sees the built-in overview.
@@ -387,7 +461,7 @@ type BillingEventlogEvent struct {
 	SubjectType string
 	SubjectID   *string
 	Data        []byte
-	// When the customer's erasure cleared the fact's subject and data; its position and id stay for cursors and deduplication, and no read lists it.
+	// When a customer's erasure or merchant purge cleared the fact's subject and data; its position and id stay for cursors and deduplication, and no read lists it.
 	ErasedAt *time.Time
 }
 
@@ -471,18 +545,20 @@ type BillingImportRecord struct {
 	ManualPriceID *uuid.UUID
 	// A book's end reason and feedback, held while a provider read keeps the subscription live. When its provider ends it, the reason applies where the end states none (provider, unknown) and the feedback where it has none, never to a chargeback; any other cancel that says why drops it.
 	PendingEnd []byte
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// Evidence time of the latest applied declaration of a subscription.
+	AppliedAsOf *time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
-// Every bill a customer pays or owes (purchase, merchant invoice, renewal whoever collects it, usage bill): its frozen total in one currency and its payment state. Retention: unpaid canceled and expired invoices that never started a payment attempt are deleted 397 days after they closed; every other invoice is permanent.
+// Every bill a customer pays or owes (a paid checkout's invoice, a merchant invoice, a renewal whoever collects it, a usage bill): its frozen total in one currency and its payment state. Retention: permanent, never pruned.
 type BillingInvoice struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	CustomerID uuid.UUID
-	// customer (the customer's own purchase), merchant (an unpaid invoice the merchant created for them), subscription (a renewal of an engine-owned subscription) or usage (owed charges billed in arrears for a period).
+	// checkout (issued paid when its checkout session completed), merchant (a bill the merchant created for the customer), subscription (a renewal of a subscription) or usage (owed charges billed in arrears for a period).
 	Origin string
-	// open (takes payment, or awaits the customer's action on it), processing (the provider has its payment), complete (paid and fulfilled), canceled or expired (a purchase closed unpaid), void (a renewal its subscription's end left unowed, or a usage invoice the merchant voided), uncollectible (a usage invoice the merchant wrote off; collecting it reopens it).
+	// open (the bill awaits payment or its payment is in progress), paid (paid and fulfilled), void (withdrawn by the merchant, or a renewal its subscription's end left unowed), uncollectible (a usage invoice the merchant wrote off; collecting it reopens it).
 	Status   string
 	Currency string
 	Total    int64
@@ -493,24 +569,20 @@ type BillingInvoice struct {
 	// The card the latest attempt charged; a card the attempt saved from the customer's token stays as evidence after it is removed.
 	PaymentMethodID *uuid.UUID
 	PspID           *uuid.UUID
-	// The invoice attempt last started for the invoice.
+	// The collection attempt last started for the invoice.
 	AttemptID        *uuid.UUID
 	PaymentID        *uuid.UUID
 	LastPaymentError []byte
-	// When a customer's unpaid purchase (origin customer) expires; no other invoice expires.
-	ExpiresAt   *time.Time
-	CompletedAt *time.Time
-	CanceledAt  *time.Time
-	ExpiredAt   *time.Time
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	// The payment's own status: requires_payment_method (none yet, or the last declined: last_payment_error), requires_action, processing or succeeded. A closed invoice paid late is succeeded with its payment refunded.
+	CompletedAt      *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	// The payment's own status: requires_payment_method (none yet, or the last declined: last_payment_error), requires_action, processing or succeeded. A void invoice paid late is succeeded with its payment refunded.
 	PaymentStatus string
-	// sha256 of the pay URL's secret; the secret is never stored. Set once on a merchant invoice; on a customer's own invoice, again each time the customer asks for its pay URL, which ends the last.
+	// sha256 of a merchant invoice's pay URL secret, set once; the secret is never stored.
 	PayUrlSecretHash []byte
-	// When the pay URL stops working: a customer purchase's with the purchase, a merchant invoice's on its own while the invoice stays open.
+	// When the pay URL stops working; the invoice stays open after it.
 	PayUrlExpiresAt *time.Time
-	// Where a merchant invoice's pay URL returns once paid. NULL on a customer's own embedded pay URL, which returns nowhere: the frame tells its page.
+	// Where a merchant invoice's pay URL returns once paid.
 	SuccessUrl          *string
 	CancelUrl           *string
 	SavedPaymentMethods *bool
@@ -538,61 +610,12 @@ type BillingInvoice struct {
 	CollectionOwner string
 	// Initial observed enrollment, renewal, or a separate adjustment bill; NULL on a provider receipt of a subscription no read has dated, or one before its start (it may be the initial). Provider bills use scoped provider identity rather than period timestamps as document identity.
 	SubscriptionBillKind *string
-	// sha256 of a customer invoice's lines (prices, quantities, amounts), which POST /v1/me/invoices finds its open invoice by. NULL on a cart's invoice and every other origin.
-	LinesDigest []byte
 	// The merchant's page frames the pay URL, only on its registered origins (settings payment_page.embed_origins); otherwise the customer is sent to it.
 	Embedded *bool
-	// Set on a checkout when it was created: reactivated when the customer had MRR with the merchant and has none now, new on a first purchase without MRR history, returning otherwise.
-	CustomerType *string
-	// Set on a checkout (an invoice OpenRails started for its customer to pay): 1 + the customer's paid purchases when it was created. Two checkouts open at once can share one. NULL on every other invoice and on checkouts created before it was recorded.
-	PurchaseNumber *int32
-	// When the customer first read the open checkout in person (the payment form loaded), or created it with its payment.
-	OpenedAt *time.Time
-	// When the customer first asked to pay the checkout, whatever the answer.
-	SubmittedAt *time.Time
-	// ISO 3166-1 alpha-2 country of the billing address the latest pay request gave, or of the saved card it charged.
-	BillingCountry *string
-	// ISO 3166-1 alpha-2 issuing country of the card; not recorded yet.
-	CardCountry *string
-	// ISO 3166-1 alpha-2 country a Cloudflare proxy reported for the customer's first request in person. The address itself is never stored.
-	IpCountry *string
-	// The language the customer's first request in person preferred (Accept-Language), as language[-region].
-	Language            *string
-	AttributionSource   *string
-	AttributionMedium   *string
-	AttributionCampaign *string
-	AttributionTerm     *string
-	AttributionContent  *string
-	// The host of the referrer the merchant reported; never its path or query.
-	AttributionReferrer  *string
-	AttributionAffiliate *string
-	// On a subscription's bill: the checkout that bought the subscription, whose facts its money is reported under.
-	CheckoutInvoiceID *uuid.UUID
-}
-
-// One try at paying an invoice through one PSP (a card charge, a hosted payment, a Solana Pay transfer) and its status; an invoice has at most one live attempt. Retention: attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.
-type BillingInvoiceAttempt struct {
-	ID             uuid.UUID
-	Rail           string
-	Status         string
-	Amount         *int64
-	Currency       *string
-	ExpiresAt      *time.Time
-	Reference      *string
-	TransactionID  *string
-	PaymentID      *uuid.UUID
-	SubscriptionID *uuid.UUID
-	RailFields     []byte
-	RailState      []byte
-	Metadata       []byte
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	MerchantID     uuid.UUID
-	CustomerID     uuid.UUID
-	PspID          uuid.UUID
-	// Set by openrails prune.
-	DeletedAt *time.Time
-	InvoiceID *uuid.UUID
+	// The checkout session whose completion issued the invoice (origin checkout), or that bought the subscription a renewal bills.
+	CheckoutSessionID *uuid.UUID
+	// A usage invoice's cutoff: it bills the customer's owed transactions in its currency stored after the previous usage invoice's cutoff, through this one (their created_at).
+	OwedThroughAt *time.Time
 }
 
 // The lines of an invoice (price, quantity, amount, what it grants), frozen with the invoice, and what paying each produced (access, subscription, credit). Retention: deleted with their invoice.
@@ -610,7 +633,7 @@ type BillingInvoiceLine struct {
 	UnitAmount  int64
 	Amount      int64
 	Ownership   *string
-	// The ownership a unique line claims while its invoice is live.
+	// The product or tier group a unique line buys; a customer holds one live copy of it.
 	ClaimKey             *string
 	BillingIntervalHours *int32
 	AccessDurationHours  *int32
@@ -633,7 +656,7 @@ type BillingInvoiceLine struct {
 	ServiceEndedAt *time.Time
 }
 
-// A connection from a host's usage gate (or batch job) that reports usage and in-flight work against limits; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
+// A connection from a host's usage gate (or batch job) that reports usage and usage holds against limits; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
 type BillingLease struct {
 	MerchantID uuid.UUID
 	// The UUID the client chose; lse_ on the wire.
@@ -646,17 +669,6 @@ type BillingLease struct {
 	ClosedAt *time.Time
 	// The latest settlements' receipts, oldest first.
 	Receipts []byte
-}
-
-// Work a gate has admitted but not yet settled, per lease and customer limit or spend window; other gates count it against the window's capacity. Retention: rows; each sync replaces its lease's rows, close clears them, and they go with the lease.
-type BillingLeaseInFlight struct {
-	MerchantID uuid.UUID
-	LeaseID    uuid.UUID
-	CustomerID uuid.UUID
-	LimitKey   string
-	Unit       string
-	Amount     int64
-	UpdatedAt  time.Time
 }
 
 // Window starts the clock and subscription cannot place: a session or first-use window's, and a staff reset's inside a calendar week or month. Usage is counted in the event store and consumptions. Retention: rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at.
@@ -703,10 +715,9 @@ type BillingMandate struct {
 	// The gateway account its references belong to; a charge through another account never cites them.
 	PspID uuid.UUID
 	Rail  string
-	// recurring covers one subscription, unscheduled collection in one currency, card_on_file one-click reuse.
+	// recurring covers one subscription, unscheduled the customer's collection on its default card, card_on_file one-click reuse.
 	Kind           string
 	SubscriptionID *uuid.UUID
-	Currency       *string
 	// requires_reconsent: merchant-initiated charges wait for fresh consent.
 	Status    string
 	EndReason *string
@@ -757,8 +768,6 @@ type BillingMerchant struct {
 	DestructiveArmed bool
 	// When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.
 	FirstPullCompletedAt *time.Time
-	// Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.
-	InboxRestoreRequired bool
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
@@ -780,118 +789,89 @@ type BillingMerchantConfigChange struct {
 	OperationID *uuid.UUID
 }
 
-// A customer's billing settings per currency: prepaid or billed in arrears, credit limit, default card, trust tier, and when its usage is next billed.
-type BillingMoneySetting struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	BillingMode string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	Tier        *string
-	Currency    string
-	// The arrears credit line; 0 allows no arrears.
-	CreditLimitAmount int64
-	// Collects the customer's invoices and pays its card subscriptions in this currency that have no card of their own.
-	DefaultPaymentMethodID *uuid.UUID
-	// When the customer revoked collection in this currency; admission then spends only the balance until a new default card.
-	CollectionRevokedAt *time.Time
-	// False inherits the merchant's usage-billing limit; true uses credit_limit_amount, even zero.
-	CreditLimitOverride bool
-	// Monthly UTC anchor of usage pricing and invoicing; threshold payments never move it.
-	UsageBillingAnchor *time.Time
-	// The next monthly usage bill; NULL while nothing is pending.
-	UsageNextBillAt           *time.Time
-	UsageMinimumInvoiceAmount *int64
-	UsageCollectionDue        bool
-	// When the usage account is next checked; NULL while nothing is pending.
-	UsageDueAt *time.Time
-}
-
-// Each change in a customer's MRR in one currency (new, expansion, contraction, churn, reactivation, correction): the history MRR reports sum. Retention: permanent, never pruned.
-type BillingMrrMovement struct {
+// A customer's money in one currency or unit, read in one row on the admission path: its balance and what it owes, its billing settings, its trust tier and when its usage next posts and bills. Any writer opens it with the defaults.
+type BillingMoneyAccount struct {
 	MerchantID uuid.UUID
-	ID         uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
-	Kind       string
-	Delta      int64
-	MrrBefore  int64
-	MrrAfter   int64
-	// 1 when the customer gains MRR from none, -1 when it loses all, 0 otherwise.
-	LogoDelta int32
-	// When the customer first had MRR in the currency in the record: its cohort.
-	CohortAt  time.Time
-	Cause     string
-	Voluntary *bool
-	// The business instant of the change: its writer's, or the end a cancellation at period end runs to.
-	OccurredAt time.Time
-	CreatedAt  time.Time
-	// Dated at a period end decided earlier: a later settlement of the customer deletes and writes it again while its date is ahead.
-	Scheduled bool
-	// 1 when the customer gains MRR in a first currency, -1 when it loses it in its last, 0 otherwise: distinct customers.
-	CustomerLogoDelta int32
-	// Written from its subscriptions' history by a read of their provider: the next history of the customer writes its imported movements again with its own.
-	Imported bool
+	// Its lots' remaining units. Moved only by balance.Post with each transaction, as owed is.
+	Balance int64
+	// What the customer owes in arrears (positive), the sum of its owed transactions; nothing is owed in a merchant's own unit.
+	Owed int64
+	// When the customer first held or owed in the currency, NULL before: the anchor of its anniversary usage periods.
+	BalanceOpenedAt *time.Time
+	// Prepaid or billed in arrears; NULL until a settings write chooses it, read as prepaid.
+	BillingMode *string
+	// The account's own arrears credit line, 0 allowing no arrears; NULL follows its billing policy's cap, else the merchant's usage terms.
+	CreditLimitAmount *int64
+	// The trust tier staff assigned; NULL for none.
+	AssignedTier *string
+	// The last tier earned under the merchant's rules; it serves while a refresh is due. NULL until first computed.
+	EarnedTier *string
+	// When the earned tier is next evaluated: its next age threshold, or when a refresh fell due. Set with no earned tier, its first evaluation is pending.
+	TierNextAt *time.Time
+	// The merchants.tier_rules_generation earned_tier was computed under; NULL until first computed.
+	TierRulesGeneration *int64
+	// Monthly UTC anchor of a usage-billed currency's pricing and invoicing; threshold payments never move it.
+	UsageBillingAnchor *time.Time
+	// The next monthly usage bill, past until its check runs; NULL while nothing is pending.
+	UsageNextBillAt           *time.Time
+	UsageMinimumInvoiceAmount *int64
+	// When the usage account is next checked: its bill date, unless a threshold or a reopened debt pulled it to then. NULL while nothing is pending.
+	UsageDueAt *time.Time
+	// When its unposted usage and running charges next post: the end of the accounting-zone day of the oldest. NULL with none.
+	UsagePostDueAt *time.Time
+	// When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.
+	LowAlertedAt *time.Time
+	// When its depleted alert was told, nothing left to spend; NULL while armed: spending capacity back.
+	DepletedAlertedAt *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
-// Each subscription's part of an MRR movement: its product, price and change of MRR. Retention: permanent, never pruned.
-type BillingMrrMovementLine struct {
-	MerchantID      uuid.UUID
-	ID              uuid.UUID
-	MovementID      *uuid.UUID
-	SubscriptionID  uuid.UUID
-	ProductID       uuid.UUID
-	PriceID         uuid.UUID
-	Delta           int64
-	MrrBefore       int64
-	MrrAfter        int64
-	SubscriberDelta int32
-	Cause           string
-	OccurredAt      time.Time
-	Currency        string
-	// A subscription's change its history wrote: the next history of the customer writes it again.
-	Imported bool
-}
-
-// Stretches when a subscription's MRR was at risk (past due, needs a card, unverified...), from first reason to recovery or churn; recovery rates come from these. Retention: permanent, never pruned.
-type BillingMrrRiskCase struct {
+// Each subscription's monthly recurring revenue (MRR) facts as they change: its level, its cancel decisions and the reason its MRR is at risk. Movements, churn, cancellations and at-risk MRR are computed from it when read. Retention: permanent, never pruned.
+type BillingMrrLog struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
 	SubscriptionID uuid.UUID
 	CustomerID     uuid.UUID
-	Currency       string
-	EntryReason    string
-	OpenedAt       time.Time
-	MrrAtEntry     int64
-	ClosedAt       *time.Time
-	Outcome        *string
-	// The MRR recovered, or the MRR at risk when it churned.
-	MrrAtExit *int64
-	Voluntary *bool
+	// level: what the subscription adds while live changed; cancel: a cancel decided, reversed (a resume) or amended; risk: the reason its MRR is at risk changed.
+	Kind string
+	// The business instant of the change: its writer's, a subscription's start, or a bill's period start in history a read of its provider wrote. Never ahead of the write.
+	OccurredAt time.Time
+	RecordedAt time.Time
+	// One per writing transaction: a customer's rows of one transaction at one instant are one movement.
+	ChangeID  uuid.UUID
+	Currency  *string
+	ProductID *uuid.UUID
+	PriceID   *uuid.UUID
+	MrrBefore *int64
+	// What the subscription adds to MRR while live, in currency for product_id, after the change; mrr_before before it. A move to another product or currency leaves one (mrr 0) and enters the other.
+	Mrr   *int64
+	Cause *string
+	// History a read of its provider wrote: its next restate replaces it.
+	Imported *bool
+	// Entering from none, the customer had paid for an earlier subscription: a first MRR then is a reactivation. Kept because the payments that show it are pruned.
+	Returned   *bool
+	Action     *string
+	CancelType *string
+	// When the cancel was decided: as its source dates it, else the earliest evidence (its end, or when it was recorded).
+	DecidedAt *time.Time
+	// When the canceled subscription's MRR ends; NULL when no source dated it, which ends it at decided_at. An upgrade ends it at decided_at. Nothing is written then.
+	EndsAt *time.Time
+	// A staff member's or the system's reason for the cancel.
+	Reason *string
+	Actor  *string
+	Origin *string
+	// Why its MRR is at risk from its status from now on: past_due, needs_payment_method or unverified (unconfirmed by a read); NULL when healthy. Canceled at its period end it keeps the reason until its MRR ends.
+	RiskReason *string
 }
 
-// Each reason within an MRR risk case, from when it began to when it ended, at the MRR then at risk. Retention: permanent, never pruned.
-type BillingMrrRiskEpisode struct {
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	CaseID         uuid.UUID
-	SubscriptionID uuid.UUID
-	Currency       string
-	Reason         string
-	EnteredAt      time.Time
-	MrrAtEntry     int64
-	LeftAt         *time.Time
-	MrrAtExit      *int64
-}
-
-// A revision counter per customer inbox notice (e.g. a failed payment on one subscription), so its publishes and withdrawals reach the account inbox in order.
-type BillingNotificationIssueRevision struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	IssueKey    string
-	Revision    int64
-	Withdrawn   bool
-	SourceEvent *uuid.UUID
+// User Intelligence's inbox queue (notify/river): the last version it numbered for each customer notice OpenRails publishes or withdraws, by inbox recipient. Written only by the queue in the billing transaction; erased with its recipient.
+type BillingNotificationVersion struct {
+	Recipient uuid.UUID
+	ID        string
+	Version   int64
 }
 
 // History of every write OpenRails sends to a PSP or card vault: one row per phase (attempting, succeeded, failed...), the first written before the call. Retention: rows are deleted 25 months (761 days) after occurred_at.
@@ -918,7 +898,7 @@ type BillingOperationLog struct {
 	SubscriptionID *uuid.UUID
 }
 
-// Problems needing attention or a decision (a mismatch with a PSP, a stuck operation, a proposed fix...), one per cause, with its alerts and resolution. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
+// Problems needing attention or a decision (a mismatch with a PSP, a stuck operation, a proposed fix...), one incident per cause, with its alerts and resolution; its records are in operator_finding_records. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
 type BillingOperatorFinding struct {
 	ID          uuid.UUID
 	MerchantID  uuid.UUID
@@ -927,12 +907,11 @@ type BillingOperatorFinding struct {
 	// Part of the identity; a pull.* finding's absence is proven only by a complete read of this PSP.
 	PspID *uuid.UUID
 	// What the finding stands for within its type and PSP: empty for one per type and PSP, else a cause or a record.
-	CauseKey          string
-	Severity          string
-	Status            string
+	CauseKey string
+	Severity string
+	// Whether the episode needs a person; false while OpenRails repairs it. Open while resolved_at is NULL.
+	RequiresReview    bool
 	RecommendedAction *string
-	// The pass that first saw it (names no row); NULL when raised outside a pass.
-	FirstSeenRun *uuid.UUID
 	// A pass resolves the findings it did not see again.
 	LastSeenRun *uuid.UUID
 	LastSeenAt  time.Time
@@ -949,7 +928,7 @@ type BillingOperatorFinding struct {
 	NotifiedAt *time.Time
 	// The severity notified_episode alerted at; a graver one alerts again.
 	NotifiedSeverity *string
-	// A pull.* proposal's change and what approving it executes; NULL on findings only dismissing resolves.
+	// A pull.* proposal's change and what approving it executes; NULL on findings only dismissing resolves. A proposal is its own finding of one record.
 	Change []byte
 	// What raised a pull.* finding: a PSP read (pull) or a by-id read of an uncertain record (verification).
 	Source *string
@@ -959,16 +938,12 @@ type BillingOperatorFinding struct {
 	ApprovalRunID *uuid.UUID
 	// The import an import.* finding names; NULL once it is deleted.
 	ImportID *uuid.UUID
-	// The last dismissal, kept on reopening: an import's Apply never approves a dismissed proposal.
-	DismissedAt *time.Time
 	// 1 when first opened, one more each time it reopens.
 	Episode int32
 	// When the current episode opened.
 	OpenedAt time.Time
 	// When the previous episode closed; reopening soon after one that alerted is a flap.
 	PreviousResolvedAt *time.Time
-	// Open records in operator_finding_records; the finding closes when the last clears.
-	SubjectCount int32
 	// When this episode's alert became pending; it is sent after the digest window.
 	AlertPendingAt *time.Time
 	// The episode last alerted, or claimed silently.
@@ -982,11 +957,9 @@ type BillingOperatorFinding struct {
 	SnoozedEpisode  *int32
 	SnoozedSeverity *string
 	SnoozedBy       *string
-	// The record the finding last saw.
-	LastSubjectKey *string
 }
 
-// The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears. Retention: deleted with their finding.
+// The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears, and counts and names its records from here. Retention: deleted with their finding.
 type BillingOperatorFindingRecord struct {
 	MerchantID uuid.UUID
 	FindingID  uuid.UUID
@@ -1003,34 +976,6 @@ type BillingOperatorFindingRecord struct {
 	// When a person dismissed the record: it stays cleared, and its subject seen again raises nothing.
 	DismissedAt *time.Time
 	DismissedBy *string
-}
-
-// Owed charges awaiting their usage invoice; one with invoice_id is billed. Retention: permanent, never pruned.
-type BillingOwedItem struct {
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	InvoiceID  *uuid.UUID
-	SourceType string
-	SourceID   string
-	AccruedAt  time.Time
-	Amount     int64
-	Metadata   []byte
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-}
-
-// Keeps a customer to at most one live copy of a product (or one product per tier group): each row names the invoice, subscription or access window holding it.
-type BillingOwnershipClaim struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	ClaimKey   string
-	InvoiceID  uuid.UUID
-	HolderType string
-	HolderID   uuid.UUID
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
 }
 
 // Live subscriptions at a PSP that OpenRails cannot take in yet (unmapped price or unlinked customer), kept with why until they land or disappear. Retention: released parks are deleted 90 days after released_at.
@@ -1054,7 +999,7 @@ type BillingParkedProviderSubscription struct {
 	ReleasedBy  *string
 }
 
-// Money that moved: one row per charge, refund, chargeback or dispute reversal at a PSP, or a payment the merchant recorded by hand, each tied to its invoice. Retention: permanent, never pruned.
+// Money that moved: one row per charge, refund, chargeback or won dispute at a PSP, or a payment the merchant recorded by hand, each tied to its invoice or checkout session. A charge is written when it settled, never before its provider call: the collection attempt or payment attempt is the record of trying, and of a decline. What a payment bought is its invoice's lines. Retention: permanent, never pruned.
 type BillingPayment struct {
 	ID uuid.UUID
 	// How the money arrived: rail (through a PSP) or manual (recorded by the merchant). Manual rows have no rail and no PSP.
@@ -1062,45 +1007,32 @@ type BillingPayment struct {
 	Rail          *string
 	TransactionID string
 	Amount        int64
-	ListAmount    int64
 	Currency      string
-	// pending (a refund awaiting its PSP), succeeded, refunded (an NMI same-id refund marks its sale), or failed: a refund the PSP refused, or a decline recorded before declines were payment attempts. No writer records a failed charge.
-	Status string
-	// Links a payment to the subscription that generated it (nullable for one-off payments)
+	// A reversal's state: pending (a refund awaiting its PSP), succeeded or failed (a refund the PSP refused). NULL on a charge, which exists only once its money moved; whether it is refunded is read from its reversals.
+	Status *string
+	// The subscription a charge paid a period or seats of; NULL for one-off payments.
 	SubscriptionID    *uuid.UUID
 	RefundedPaymentID *uuid.UUID
-	// Live units removed when a purchased-credit reversal settled, including zero. A NULL means no credit adjustment has been recorded.
-	CreditAdjustmentUnits *int64
-	DiscountCode          *string
-	DiscountReason        *string
-	DiscountMetadata      []byte
-	Metadata              []byte
-	PurchasedAt           time.Time
-	CreatedAt             time.Time
-	CardBrand             *string
-	CardLast4             *string
-	MerchantID            uuid.UUID
-	CustomerID            uuid.UUID
+	Metadata          []byte
+	// When the money moved at its rail (or the merchant received it): the provider's own time where it reports one.
+	OccurredAt time.Time
+	CreatedAt  time.Time
+	CardBrand  *string
+	CardLast4  *string
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
 	// PSP that took this charge. Set exactly when channel = rail (payments_channel_psp_check).
 	PspID *uuid.UUID
-	// initial|renewal, stamped at write time by the purchase vs rebill paths; NULL = unknown (imported/pre-instrumentation rows).
-	AttemptKind *string
-	// Raw rail decline code, recorded verbatim (no fabrication).
-	FailureCode *string
-	// Normalized decline category, derived deterministically from failure_code per rail.
-	FailureReason *string
-	// Discriminates mirror rows: refund | chargeback | dispute_reversal (dispute won). NULL on sale rows.
+	// Discriminates mirror rows: refund | chargeback | dispute_reversal (dispute won). NULL on a charge.
 	ReversalKind *string
 	// Credential form presented to the network: network_token | pan_via_proxy | psp_token. NULL = unknown/legacy; excluded from token_type-dimensioned metrics.
 	TokenType *string
 	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
 	DeletedAt *time.Time
-	// rail|none — positive marker for real money movement at the payment rail. 'rail' rows carry a rail-issued transaction_id and are the ONLY rows the host settlement feed publishes; 'none' rows are bookkeeping (attempt anchors, declines, placeholders). Fail-closed default: undeclared = 'none'.
-	MoneyMovement string
-	// Required immutable bill identity for every payment and reversal. Prices and products belong to the invoice lines.
+	// The bill a payment or reversal belongs to; exactly one of it and checkout_session_id is set.
 	InvoiceID *uuid.UUID
-	// Seats a per-seat subscription payment billed: a period at that many seats, or the seats a mid-period increase added. NULL otherwise.
-	Quantity *int32
+	// Money that landed on an expired checkout session it could not complete, held for refund; exactly one of it and invoice_id is set.
+	CheckoutSessionID *uuid.UUID
 	// Why a refund was made: requested_by_customer, duplicate, fraudulent, fraud_warning (an issuer's fraud report), dispute_prevention (resolved before a dispute was filed), charged_after_cancel, other or unknown (a provider dashboard refund that names none). Set exactly on refund rows.
 	RefundReason *string
 	// The saved card a charge was taken from, when its writer knows it; NULL on reversals, off-rail payments and charges no saved card names.
@@ -1151,6 +1083,7 @@ type BillingPaymentAttempt struct {
 	// The initial transaction id the attempt sent the provider, verbatim.
 	SentInitialTransactionID *string
 	InvoiceID                *uuid.UUID
+	CheckoutSessionID        *uuid.UUID
 	// approved; declined (the issuer said no); refused (the merchant or its gateway refused it before the issuer); error (it did not complete).
 	Outcome string
 	// Who or what refused it: customer, issuer (discretion), fraud, merchant (or its gateway), processing or unknown. Follows the reason; null on approvals.
@@ -1209,37 +1142,12 @@ type BillingPaymentMethod struct {
 	SetupRef *string
 	// Custodian card-save binding: the encrypted SDK authorization until completion, then the token hash and method identity; never payment authority.
 	Capture []byte
-}
-
-// History of the card behind each saved card: one row per change learned (new number, expiry, network token or holder handle) and who reported it. Retention: permanent, never pruned.
-type BillingPaymentMethodVersion struct {
-	ID              uuid.UUID
-	MerchantID      uuid.UUID
-	CustomerID      uuid.UUID
-	PaymentMethodID uuid.UUID
-	// Who reported the change; provider_read is OpenRails reading the holder.
-	Source string
-	// updated: a new number, expiry, holder handle or network token under the same brand.
-	Kind string
-	// The source's event, notice or operation.
-	EventRef string
-	// With custodian_id, the holder at this version and the scope of its fingerprint.
-	PspID           *uuid.UUID
-	CustodianID     *uuid.UUID
-	RailCustomerRef *string
-	RailMethodRef   *string
-	CardBrand       *string
-	CardLast4       *string
-	CardExpMonth    *int16
-	CardExpYear     *int16
-	// The holder's fingerprint of the number at this version.
-	Fingerprint        *string
-	NetworkTokenID     *string
-	NetworkTokenStatus *string
-	NetworkTokenPar    *string
-	// When the change was learned.
-	EffectiveAt time.Time
-	CreatedAt   time.Time
+	// When the card last changed after its save: a new number, expiry, brand, holder handle or network token. NULL until then.
+	CardChangedAt *time.Time
+	// Who reported that change; provider_read is OpenRails reading the holder.
+	CardChangeSource *string
+	// Counts the card's changes and advices (closed, contact cardholder): what a decision computed on the card compares.
+	Version int64
 }
 
 // The prices a product sells at, fixed or metered, one immutable row per version; a retired price is archived or soft-deleted, never removed. Retention: permanent, never pruned.
@@ -1285,19 +1193,11 @@ type BillingPrice struct {
 	MeterKey *string
 	// Metered pricing, allowance and filter, as accepted in this price version.
 	MeteredTerms []byte
+	// Changes made to this version in place: archived, sell_via, deleted_at or its PSP links. Its key's revision is its versions plus their edits.
+	Edits int64
 }
 
-// A revision counter per price key of a product, advanced by each new version or PSP link; an edit names the revision it expects, so concurrent edits conflict.
-type BillingPriceKey struct {
-	MerchantID uuid.UUID
-	ProductID  uuid.UUID
-	Key        string
-	Revision   int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-}
-
-// A bulk move of subscribers from one price to another, applied to each subscription at its first renewal on or after effective_at. Retention: permanent, never pruned.
+// A rule moving the subscribers of one price, or of every version of a price key but the target that existed at creation, to another price: each subscription created by created_at moves at its first renewal on or after greatest(effective_at, notice_ends_at). Moves are computed, never stored. Retention: permanent, never pruned.
 type BillingPriceMigration struct {
 	MerchantID    uuid.UUID
 	ID            uuid.UUID
@@ -1305,44 +1205,31 @@ type BillingPriceMigration struct {
 	FromProductID *uuid.UUID
 	FromPriceKey  *string
 	ToPriceID     uuid.UUID
-	EffectiveAt   time.Time
-	// For subscriptions OpenRails cannot move (CCBill, Solana, an unreachable NMI schedule): keep them on the old price, or record that they should end, which OpenRails does not do.
-	FallbackPolicy       string
-	SubscriptionsMatched int32
-	SubscriptionsSkipped int32
-	CreatedAt            time.Time
-	// When its still-scheduled changes were canceled; a canceled migration is never re-driven.
+	// What one seat of to_price_id adds to MRR.
+	UnitMrr     int64
+	EffectiveAt time.Time
+	// The end of the merchant's notice window from created_at when the move raises a source's cost per unit of time unacknowledged: no one moves before it.
+	NoticeEndsAt            *time.Time
+	AcknowledgedShortNotice bool
+	CreatedAt               time.Time
+	// When it stopped: moves not yet applied or pushed never happen.
 	CanceledAt *time.Time
-	// The admitted action; unresolved changes keep its reservation.
-	DestructiveActionID *uuid.UUID
 }
 
 // Links a price to its objects at each PSP: the provider object it mirrors (NMI plan, Stripe price, CCBill FlexForm) or the Solana plan published for it.
 type BillingPricePspBinding struct {
-	MerchantID               uuid.UUID
-	PriceID                  uuid.UUID
-	PspID                    uuid.UUID
-	PlanID                   *string
-	PriceRef                 *string
+	MerchantID uuid.UUID
+	PriceID    uuid.UUID
+	PspID      uuid.UUID
+	Rail       string
+	// The NMI plan, or a Solana plan's on-chain id beside its plan_pda.
+	PlanID   *string
+	PriceRef *string
+	// CCBill's billing option; a CCBill link names it, its FlexForm (flex_id), or both.
 	RecurringBillingOptionID *string
 	PlanPda                  *string
 	FlexID                   *string
 	Configuration            []byte
-}
-
-// Fees a processor reported taking, one per provider balance transaction: processing fees on charges and refunds, dispute fees. A fee given back is negative. Retention: permanent, never pruned.
-type BillingProcessorFee struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	// The provider's balance transaction id (Stripe txn_...): once per PSP.
-	BalanceTransaction string
-	// What the fee was for: the provider's charge, refund or dispute id.
-	Ref        string
-	Kind       string
-	Amount     int64
-	Currency   string
-	OccurredAt time.Time
-	CreatedAt  time.Time
 }
 
 // The things a merchant sells (catalog products): name, tier group, ownership rule, entitlements and the credit a purchase grants; prices belong to a product. A product is archived or soft-deleted, never removed. Retention: permanent, never pruned.
@@ -1505,6 +1392,8 @@ type BillingProviderIntent struct {
 	ApprovedBy *string
 	// When the destructive-action breaker admitted the customer's own card removal this operation is, on the application's clock: the breaker counts the removal by it.
 	AdmittedAt *time.Time
+	// The cause the operation waits on (blocks.Cause: merchant.readonly, breaker:<scope>, psp.credentials:<psp>...): it has no next attempt of its own until the cause's release wakes it.
+	BlockedBy *string
 }
 
 // CCBill rebills listed by a CCBill DataLink read; a rebill a CCBill callback reported is confirmed once a read lists it under its subscription. Retention: rows are deleted 90 days after listed_at.
@@ -1584,7 +1473,7 @@ type BillingPspCustomer struct {
 	UpdatedAt         time.Time
 }
 
-// Subscriptions queued for a read of their PSP (after an import or roster pull, to resolve a schedule, or on request); one job per PSP reads and deletes them.
+// Subscriptions queued for a read of their PSP (after an import or roster pull, to resolve a schedule, on request, or while unverified); one job per PSP reads them and removes resolved work.
 type BillingPspRead struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
@@ -1592,23 +1481,23 @@ type BillingPspRead struct {
 	Reason         string
 	// When the row is next read: at once, or after a failed read's backoff.
 	DueAt time.Time
-	// Failed reads; the backoff grows with it.
-	Attempts  int32
-	LastError *string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	// Reads made while the row was queued. A failed read backs off.
+	Attempts   int32
+	LastReadAt *time.Time
+	LastError  *string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // How far OpenRails has read each PSP's records, one cursor per kind of read (events, history, daily transactions...); a failed or partial read never moves one.
 type BillingPspRefreshWatermark struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
-	// What watermark_at marks: provider-window progress (events, applied_events, completed_events), history read depth (history, history_rows), the daily transaction read, an interrupted bulk verification, or the last walk of the live roster.
+	// What watermark_at marks: provider-window progress (events, applied_events, completed_events), history read depth (history, history_rows), the daily transaction read, or the last walk of the live roster.
 	EventDomain string
 	WatermarkAt time.Time
 	// Transactions the latest daily read answered (transactions only).
 	RowsRead  *int32
-	Page      *int32
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -1685,7 +1574,7 @@ type BillingRunningCharge struct {
 	UpdatedAt    time.Time
 }
 
-// A price or seat-count change to a subscription that waits for its next renewal (from the customer, staff or a price migration), and its outcome. Retention: permanent, never pruned.
+// A customer's or staff's price or seat-count change to a subscription that waits for its next renewal, and its outcome. A price migration's moves are its rule's, never rows here. Retention: permanent, never pruned.
 type BillingScheduledChange struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
@@ -1695,18 +1584,13 @@ type BillingScheduledChange struct {
 	PriceID     uuid.UUID
 	Quantity    *int32
 	// What one seat of price_id adds to MRR.
-	UnitMrr          int64
-	EffectiveAt      time.Time
-	Source           string
-	PriceMigrationID *uuid.UUID
-	Status           string
-	BlockedReason    *string
-	// A price increase inside the merchant's notice window, acknowledged by the request.
-	AcknowledgedShortNotice bool
-	CreatedAt               time.Time
-	AppliedAt               *time.Time
-	CanceledAt              *time.Time
-	// Staff who scheduled it for the customer; NULL for the customer's own change and a migration.
+	UnitMrr     int64
+	EffectiveAt time.Time
+	Status      string
+	CreatedAt   time.Time
+	AppliedAt   *time.Time
+	CanceledAt  *time.Time
+	// Staff who scheduled it for the customer; NULL for the customer's own change.
 	Invoker *string
 	Reason  *string
 }
@@ -1722,42 +1606,42 @@ type BillingSolanaCranker struct {
 
 // Every Solana transaction seen carrying a Solana Pay reference and what OpenRails did with it: credited as a payment, held for review, a duplicate, or ignored. Retention: permanent for credited and review receipts; an ignored receipt goes with its settled reference.
 type BillingSolanaPayReceipt struct {
-	MerchantID       uuid.UUID
-	Reference        string
-	Signature        string
-	InvoiceAttemptID uuid.UUID
-	Disposition      string
-	ReviewReason     *string
-	Recipient        string
-	TokenMint        string
-	ExpectedAmount   int64
-	ReceivedAmount   int64
-	Payer            *string
-	LandedAt         *time.Time
-	PaymentID        *uuid.UUID
-	ResolvedAt       *time.Time
-	Resolution       *string
-	CreatedAt        time.Time
+	MerchantID          uuid.UUID
+	Reference           string
+	Signature           string
+	CollectionAttemptID uuid.UUID
+	Disposition         string
+	ReviewReason        *string
+	Recipient           string
+	TokenMint           string
+	ExpectedAmount      int64
+	ReceivedAmount      int64
+	Payer               *string
+	LandedAt            *time.Time
+	PaymentID           *uuid.UUID
+	ResolvedAt          *time.Time
+	Resolution          *string
+	CreatedAt           time.Time
 }
 
-// One Solana Pay payment request per invoice attempt: the reference a buyer's on-chain transfer must carry, and OpenRails' watch of the chain for it. Retention: settled references are deleted after their 7-day watch window.
+// One Solana Pay payment request per collection attempt: the reference a buyer's on-chain transfer must carry, and OpenRails' watch of the chain for it. Retention: settled references are deleted after their 7-day watch window.
 type BillingSolanaPayReference struct {
-	MerchantID       uuid.UUID
-	Reference        string
-	InvoiceAttemptID uuid.UUID
-	Kind             string
-	Status           string
-	ExpiresAt        time.Time
-	WatchEndsAt      time.Time
-	NextPollAt       time.Time
-	Signature        *string
-	SeenUntil        *string
-	ScanStack        []string
-	ScanBelow        *string
-	BuiltTransaction *string
-	BuiltValidHeight *int64
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	MerchantID          uuid.UUID
+	Reference           string
+	CollectionAttemptID uuid.UUID
+	Kind                string
+	Status              string
+	ExpiresAt           time.Time
+	WatchEndsAt         time.Time
+	NextPollAt          time.Time
+	Signature           *string
+	SeenUntil           *string
+	ScanStack           []string
+	ScanBelow           *string
+	BuiltTransaction    *string
+	BuiltValidHeight    *int64
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 // On-chain state of each Solana subscription: its program accounts, subscriber wallet, token mint, treasury and when its next renewal pull is due.
@@ -1790,20 +1674,6 @@ type BillingStoredCardCheck struct {
 	DueAt           time.Time
 }
 
-// Stripe charges, refunds and disputes whose processing fees have not yet been read from Stripe and recorded in processor_fees; a row goes once read.
-type BillingStripeFeeRead struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	// A charge, payment intent or invoice, a refund, or a dispute.
-	Ref  string
-	Kind string
-	// Next read; backs off on failure and after eight waits (infinity) until fees.unread is fixed.
-	DueAt     time.Time
-	Attempts  int32
-	LastError *string
-	CreatedAt time.Time
-}
-
 // Customers' subscriptions to recurring prices, whether OpenRails or the PSP runs the billing: status, current period, card, retry state and how it ended.
 type BillingSubscription struct {
 	ID uuid.UUID
@@ -1816,7 +1686,7 @@ type BillingSubscription struct {
 	Rail               string
 	CollectionPolicy   string
 	RailSubscriptionID *string
-	// The subscription's own card. NULL on a card subscription (NMI, or Stripe collected by OpenRails) follows its customer's default card for the currency of its price.
+	// The subscription's own card. NULL on a priced card subscription (NMI, or Stripe collected by OpenRails) follows its customer's default card.
 	PaymentMethodID *uuid.UUID
 	// When the current period began; NULL with current_period_ends_at set when no source recorded it (an import knows the paid-through, not the paid cycle's start). Its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time
@@ -1861,8 +1731,8 @@ type BillingSubscription struct {
 	RailSubscriptionKey *string
 	// The earliest retry the network's advice allowed, when that advice set the scheduled retry: at or past the next renewal it deferred every retry, and the case ends at grace_ends_at. NULL when the dunning policy set it.
 	RetryAdvisedAt *time.Time
-	// The checkout whose payment created the subscription; NULL for one bought before checkouts were recorded, imported or started at its provider.
-	CheckoutInvoiceID *uuid.UUID
+	// The checkout session whose payment created the subscription, kept by a membership that replaces it; NULL for one imported or started at its provider.
+	CheckoutSessionID *uuid.UUID
 	// Why an unverified subscription is: awaiting_provider (no read of its provider since it became unverified: our record is stale) or unconfirmed (its provider was read and could not tell). NULL unless unverified.
 	UnverifiedReason *string
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.
@@ -1873,18 +1743,7 @@ type BillingSubscription struct {
 	ProviderReadAt *time.Time
 }
 
-// Each decision to cancel a subscription, with when it was decided and, if it was resumed, when that was undone; cancellation reports count these. Retention: permanent, never pruned.
-type BillingSubscriptionCancellation struct {
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	SubscriptionID uuid.UUID
-	CancelType     *string
-	// When the cancel was decided: as its source dates it, else the earliest evidence (its subscription's end, or when it was recorded).
-	DecidedAt  time.Time
-	ReversedAt *time.Time
-}
-
-// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
+// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
 type BillingSubscriptionChange struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
@@ -1901,7 +1760,6 @@ type BillingSubscriptionChange struct {
 	ToCurrentPeriodEndsAt   *time.Time
 	FromPaymentMethodID     *uuid.UUID
 	ToPaymentMethodID       *uuid.UUID
-	MethodVersionID         *uuid.UUID
 	FromNextRetryAt         *time.Time
 	ToNextRetryAt           *time.Time
 	FromLastRetryAt         *time.Time
@@ -1916,45 +1774,9 @@ type BillingSubscriptionChange struct {
 	Actor                   *string
 	Executor                *string
 	OperationID             *uuid.UUID
-}
-
-// What each subscription adds to monthly recurring revenue (MRR) now, in its currency, and whether that MRR is at risk; MRR movements are settled from it.
-type BillingSubscriptionMrr struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	CustomerID     uuid.UUID
-	Currency       string
-	ProductID      uuid.UUID
-	PriceID        uuid.UUID
-	Mrr            int64
-	// When a cancellation at period end takes the subscription out of MRR; NULL when none is scheduled. Nothing runs then: the scheduled movement written at the cancel counts from that instant.
-	EndsAt *time.Time
-	// The business instant of the change not yet recorded, or of the last one recorded: the writer's updated_at.
-	ChangedAt time.Time
-	// Why the row last changed; the movement it settles into takes the cause of its largest change.
-	Cause             string
-	RecordedCurrency  string
-	RecordedProductID uuid.UUID
-	RecordedPriceID   uuid.UUID
-	RecordedMrr       int64
-	// Why the subscription's MRR is at risk now from its status: past_due, needs_payment_method and unverified (unconfirmed: awaiting its provider is none), in that order; empty when it is not at risk or adds no MRR. Canceled at its period end, it keeps them until its MRR ends. card_expiring and delinquent are read from state when MRR at risk is read.
-	Risk []string
-	// The reasons its open risk episodes record.
-	RecordedRisk []string
-	// The business instant of the latest change of its reasons.
-	RiskChangedAt *time.Time
-	// The end the movements last counted.
-	RecordedEndsAt *time.Time
-}
-
-// Subscriptions now unverified (waiting for their PSP to confirm their state), with when that began and the PSP reads made since; a row goes once verified.
-type BillingSubscriptionVerification struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	UnverifiedAt   time.Time
-	Reads          int32
-	LastReadAt     *time.Time
-	LastError      *string
+	FromPriceID             *uuid.UUID
+	ToPriceID               *uuid.UUID
+	PriceMigrationID        *uuid.UUID
 }
 
 // The price terms each usage print was accepted under, frozen so a later price change never re-rates past usage. Retention: permanent, never pruned.
@@ -1975,14 +1797,15 @@ type BillingUsageDelivery struct {
 	CreatedAt   time.Time
 }
 
-// Queue of customers, per currency, with usage or running charges not yet posted to the balance, and when each is next due to post.
-type BillingUsagePending struct {
+// A gate's upper-bound claims on a customer's limit or spend window for work it admitted and has not settled, per lease; other gates count them against the window's capacity. Retention: rows; each sync replaces its lease's rows, close clears them, and they go with the lease.
+type BillingUsageHold struct {
 	MerchantID uuid.UUID
+	LeaseID    uuid.UUID
 	CustomerID uuid.UUID
-	Currency   string
-	// The end of the accounting-zone day of its oldest unposted usage or running charge.
-	DueAt     time.Time
-	UpdatedAt time.Time
+	LimitKey   string
+	Unit       string
+	Amount     int64
+	UpdatedAt  time.Time
 }
 
 // What each usage posting charged a customer in one currency (per period, meter and running charge, and what was forgiven); never changed. Retention: permanent, never pruned.

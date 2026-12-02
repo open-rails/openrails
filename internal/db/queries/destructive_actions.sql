@@ -43,7 +43,7 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND stat
 
 -- name: DestructiveActionProviderState :one
 SELECT EXISTS(SELECT 1 WHERE EXISTS(SELECT 1 FROM billing.provider_intents WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id=sqlc.arg(id)::uuid AND status NOT IN ('succeeded','failed_terminal','superseded','expired'))
- OR EXISTS(SELECT 1 FROM billing.price_migrations m JOIN billing.scheduled_changes s ON s.merchant_id=m.merchant_id AND s.price_migration_id=m.id WHERE m.merchant_id=sqlc.arg(merchant_id)::uuid AND m.destructive_action_id=sqlc.arg(id)::uuid AND s.status = 'scheduled'))::boolean AS pending,
+)::boolean AS pending,
  EXISTS(SELECT 1 FROM billing.provider_intents WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id=sqlc.arg(id)::uuid AND status='succeeded')::boolean AS succeeded;
 
 -- Directory scope is deliberate: an actor and a deployment cross merchants.
@@ -90,9 +90,10 @@ AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid) ORDER BY
 UPDATE billing.destructive_holds SET cleared_at=sqlc.arg(now)::timestamptz,clear_through_sequence=greatest((SELECT coalesce(max(admission_sequence),0) FROM billing.destructive_actions),(SELECT coalesce(max(completion_sequence),0) FROM billing.destructive_actions)),cleared_by_issuer=sqlc.arg(issuer)::text,cleared_by_id=sqlc.arg(actor_id)::text,clear_reason=sqlc.arg(reason)::text
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND cleared_at IS NULL RETURNING *;
 
+-- A trip's end closes its cause's finding (blocks.Breaker), as its resetter's.
 -- name: ResolveDestructiveHoldFinding :many
-UPDATE billing.operator_findings SET status='auto_fixed',resolution='admin_fixed',resolved_at=sqlc.arg(now)::timestamptz,resolved_by=sqlc.arg(actor)::text,operator_notes=sqlc.arg(reason)::text,updated_at=sqlc.arg(now)::timestamptz
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND finding_type='life.destructive.hold' AND cause_key=sqlc.arg(hold_id)::text AND status IN ('requires_review','reconcile_required')
+UPDATE billing.operator_findings SET resolution=CASE WHEN sqlc.arg(by_person)::boolean THEN 'admin_fixed' ELSE 'enforced' END,resolved_at=sqlc.arg(now)::timestamptz,resolved_by=sqlc.arg(actor)::text,operator_notes=sqlc.arg(reason)::text,updated_at=sqlc.arg(now)::timestamptz
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND finding_type='life.block.breaker' AND cause_key=sqlc.arg(cause_key)::text AND resolved_at IS NULL
 RETURNING id;
 
 -- name: DestructiveArchiveBarrier :one
@@ -118,8 +119,8 @@ SELECT count(*)::bigint AS active FROM (
  UNION
  (SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
  JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
+ WHERE p.occurred_at>=sqlc.arg(since)::timestamptz AND p.reversal_kind IS NULL
+ AND p.amount>0 AND p.deleted_at IS NULL
  AND m.deleted_at IS NULL AND m.status='active' AND p.merchant_id=sqlc.arg(merchant_id)::uuid
  ORDER BY p.merchant_id,p.customer_id LIMIT sqlc.arg(required)::bigint)
  LIMIT sqlc.arg(required)::bigint
@@ -138,8 +139,8 @@ SELECT count(*)::bigint AS active FROM (
  UNION
  (SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
  JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
+ WHERE p.occurred_at>=sqlc.arg(since)::timestamptz AND p.reversal_kind IS NULL
+ AND p.amount>0 AND p.deleted_at IS NULL
  AND m.deleted_at IS NULL AND m.status='active'
  ORDER BY p.merchant_id,p.customer_id LIMIT sqlc.arg(required)::bigint)
  LIMIT sqlc.arg(required)::bigint

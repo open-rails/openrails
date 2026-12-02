@@ -17,10 +17,10 @@ import (
 // Revenue, deferred revenue and credit balances are computed on read from
 // the billing record (internal/modules/money/revenue): paid invoice lines with
 // their service periods and the payments and reversals that fund them, credit
-// lots with their balance transactions, owed items and owed movements. The
-// loaders read by index for the range: lines still earning after it starts,
-// and invoices with a payment or reversal in it; lots open at its first edge;
-// transactions and owed items dated in it.
+// lots with their balance transactions, and owed movements. The loaders read
+// by index for the range: lines still earning after it starts, and invoices
+// with a payment or reversal in it; lots open at its first edge; transactions
+// dated in it.
 
 // incomeAccounts are recognized_revenue's: revenue adds, contra revenue
 // subtracts.
@@ -37,8 +37,8 @@ var incomeAccounts = func() []string {
 var balanceAccounts = []string{"deferred_revenue", "deferred_revenue_credit", "usage_receivable", "customer_units"}
 
 // paymentAccounts are the revenue accounts a payment's bill funds, as cash
-// and payments split by account; a fee funds none.
-var paymentAccounts = []string{"", string(revenue.SubscriptionRevenue), string(revenue.OneTimeRevenue), string(revenue.UsageRevenue)}
+// and payments split by account.
+var paymentAccounts = []string{string(revenue.SubscriptionRevenue), string(revenue.OneTimeRevenue), string(revenue.UsageRevenue)}
 
 // accountValues is the account dimension's vocabulary.
 var accountValues = func() []string {
@@ -54,26 +54,12 @@ var accountValues = func() []string {
 // paymentAccount is the revenue account a payment's bill funds: a usage
 // invoice's or a bill of credit lines only is usage revenue (a lot's money is
 // recognised as it is spent or lapses), a subscription's subscription
-// revenue, any other one-time revenue. A processor fee funds none.
-const paymentAccount = `CASE WHEN p.fee THEN ''
-	WHEN EXISTS (SELECT 1 FROM billing.invoices ui WHERE ui.merchant_id = p.merchant_id AND ui.id = p.invoice_id AND ui.origin = 'usage')
+// revenue, any other one-time revenue.
+const paymentAccount = `CASE WHEN EXISTS (SELECT 1 FROM billing.invoices ui WHERE ui.merchant_id = p.merchant_id AND ui.id = p.invoice_id AND ui.origin = 'usage')
 		OR (SELECT bool_and(cl.credit_grant IS NOT NULL) FROM billing.invoice_lines cl WHERE cl.merchant_id = p.merchant_id AND cl.invoice_id = p.invoice_id)
 		THEN 'usage_revenue'
 	WHEN p.subscription_id IS NOT NULL THEN 'subscription_revenue'
 	ELSE 'one_time_revenue' END`
-
-// paymentsFrom is the payments family's rows: each payment and reversal, and
-// each processor fee a PSP reported, signed as it left the cash (a fee given
-// back adds).
-const paymentsFrom = `(SELECT pm.merchant_id, pm.purchased_at, pm.amount, pm.currency, pm.status, pm.rail, pm.psp_id, pm.subscription_id,
-		pm.invoice_id, pm.refunded_payment_id, pm.reversal_kind, pm.refund_reason, pm.card_brand, pm.token_type, pm.attempt_kind,
-		pm.discount_code, false AS fee
-	FROM billing.payments pm
-	UNION ALL
-	SELECT pf.merchant_id, pf.occurred_at, -pf.amount, pf.currency, NULL, fp.rail, pf.psp_id, NULL, NULL, NULL, NULL, NULL,
-		NULL, NULL, NULL, NULL, true
-	FROM billing.processor_fees pf
-	LEFT JOIN billing.psps fp ON fp.merchant_id = pf.merchant_id AND fp.id = pf.psp_id) p`
 
 // revenueScope is the invoices a range's revenue reads: those with a line
 // still earning from $2 (the earliest instant read), and those with a payment
@@ -83,10 +69,10 @@ const revenueScope = `WITH scope AS (
     WHERE l.merchant_id = $1 AND l.service_starts_at IS NOT NULL AND l.service_ends_at >= $2
     UNION
     SELECT p.invoice_id FROM billing.payments p
-    WHERE p.merchant_id = $1 AND p.purchased_at >= $3 AND p.purchased_at < $4
+    WHERE p.merchant_id = $1 AND p.occurred_at >= $3 AND p.occurred_at < $4
 ), bills AS (
     SELECT i.* FROM scope s JOIN billing.invoices i ON i.merchant_id = $1 AND i.id = s.invoice_id
-    WHERE i.status = 'complete' AND i.completed_at IS NOT NULL AND i.origin <> 'usage' AND i.total > 0
+    WHERE i.status = 'paid' AND i.completed_at IS NOT NULL AND i.origin <> 'usage' AND i.total > 0
 )
 `
 
@@ -106,15 +92,14 @@ ORDER BY b.id, l.position`
 
 	// revenuePaymentsSQL: the payments that brought each bill money (its own
 	// first, then by when taken) and their settled reversals.
-	revenuePaymentsSQL = revenueScope + `SELECT p.invoice_id, p.id, p.amount, p.purchased_at, p.created_at, COALESCE(p.reversal_kind, ''), p.refunded_payment_id,
+	revenuePaymentsSQL = revenueScope + `SELECT p.invoice_id, p.id, p.amount, p.occurred_at, p.created_at, COALESCE(p.reversal_kind, ''), p.refunded_payment_id,
        COALESCE(p.metadata ->> 'reverses_payment_id', ''), COALESCE(b.payment_id = p.id, false),
-       (p.amount > 0 AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL AND p.status IN ('succeeded', 'refunded')
-        AND (p.money_movement = 'rail' OR p.channel = 'manual')),
+       (p.amount > 0 AND p.reversal_kind IS NULL),
        (p.refunded_payment_id IS NOT NULL AND p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0)
 FROM bills b
 JOIN billing.payments p ON p.merchant_id = b.merchant_id AND p.invoice_id = b.id
 WHERE p.deleted_at IS NULL
-ORDER BY p.purchased_at, p.id`
+ORDER BY p.occurred_at, p.id`
 
 	// revenueCreditSQL: the credit lot each payment bought, and the money of
 	// the units each reversal's adjustment withdrew from it.
@@ -162,19 +147,15 @@ LEFT JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payme
 LEFT JOIN billing.invoices ri ON ri.merchant_id = r.merchant_id AND ri.id = r.invoice_id
 WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 
-	// revenueOwedSQL: usage owed as it accrued, dated in [$2, $3).
-	revenueOwedSQL = `SELECT o.currency, o.accrued_at, o.amount FROM billing.owed_items o
-WHERE o.merchant_id = $1 AND o.accrued_at >= $2 AND o.accrued_at < $3 AND o.source_type = 'owed_accrual'`
-
 	// revenueUsageReversalsSQL: the reversals of the usage invoice payments
 	// a reversal dated in [$2, $3) reversed, in the order they were stored,
 	// with the owed each reopened or settled.
 	revenueUsageReversalsSQL = `WITH hit AS (
     SELECT DISTINCT r.refunded_payment_id AS id FROM billing.payments r
     JOIN billing.invoices i ON i.merchant_id = r.merchant_id AND i.id = r.invoice_id AND i.origin = 'usage'
-    WHERE r.merchant_id = $1 AND r.refunded_payment_id IS NOT NULL AND r.purchased_at >= $2 AND r.purchased_at < $3
+    WHERE r.merchant_id = $1 AND r.refunded_payment_id IS NOT NULL AND r.occurred_at >= $2 AND r.occurred_at < $3
 )
-SELECT r.refunded_payment_id, r.currency, r.reversal_kind, r.amount, r.purchased_at,
+SELECT r.refunded_payment_id, r.currency, r.reversal_kind, r.amount, r.occurred_at,
        COALESCE((SELECT sum(abs(x.owed)) FROM billing.balance_transactions x
         WHERE x.merchant_id = r.merchant_id AND x.customer_id = r.customer_id AND x.currency = r.currency
           AND x.source = 'usage_payment:' || r.refunded_payment_id::text AND split_part(x.source_id, ':', 1) = r.id::text), 0)::bigint
@@ -192,17 +173,15 @@ WHERE lot.merchant_id = $1 AND COALESCE(lot.emptied_at, 'infinity'::timestamptz)
 ORDER BY lot.id, x.created_at, x.id`
 
 	// revenueHeldSQL: credit held and usage owed in each currency as each edge
-	// passes: today's balances less what moved from the edge on. Usage owed
-	// is dated as it accrued (its owed items), as revenue reads it; the other
-	// movements as they happened.
-	revenueHeldSQL = `SELECT e.edge, b.currency, (b.amount - COALESCE(f.amount, 0))::bigint, (b.owed - COALESCE(f.owed, 0) - COALESCE(o.owed, 0))::bigint
+	// passes: today's opened balances less what moved from the edge on, usage owed
+	// dated as it accrued, as revenue reads it.
+	revenueHeldSQL = `SELECT e.edge, b.currency, (b.amount - COALESCE(f.amount, 0))::bigint, (b.owed - COALESCE(f.owed, 0))::bigint
 FROM unnest($2::timestamptz[]) AS e(edge)
-CROSS JOIN (SELECT currency, sum(amount)::bigint AS amount, sum(owed)::bigint AS owed FROM billing.balances WHERE merchant_id = $1 GROUP BY currency) b
-LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount, sum(x.owed) FILTER (WHERE x.type <> 'owed_accrual' OR x.owed < 0)::bigint AS owed
+CROSS JOIN (SELECT currency, sum(balance)::bigint AS amount, sum(owed)::bigint AS owed FROM billing.money_accounts
+    WHERE merchant_id = $1 AND balance_opened_at IS NOT NULL GROUP BY currency) b
+LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount, sum(x.owed)::bigint AS owed
     FROM billing.balance_transactions x
-    WHERE x.merchant_id = $1 AND x.occurred_at >= e.edge AND x.currency = b.currency) f ON true
-LEFT JOIN LATERAL (SELECT sum(o.amount)::bigint AS owed FROM billing.owed_items o
-    WHERE o.merchant_id = $1 AND o.accrued_at >= e.edge AND o.currency = b.currency AND o.source_type = 'owed_accrual') o ON true`
+    WHERE x.merchant_id = $1 AND x.occurred_at >= e.edge AND x.currency = b.currency) f ON true`
 )
 
 // revenueRead is what one plan reads of revenue.
@@ -301,7 +280,6 @@ func (r *revenueRead) statements() []stmt {
 	}
 	if r.recognized != nil {
 		add(FamRevenue, revenueMovesSQL, r.merchant, r.plan.From, r.plan.To)
-		add(FamRevenue, revenueOwedSQL, r.merchant, r.plan.From, r.plan.To)
 		add(FamRevenue, revenueUsageReversalsSQL, r.merchant, r.plan.From, r.plan.To)
 	}
 	if r.wants("deferred_revenue_credit") && len(r.edges) > 0 {
@@ -532,28 +510,12 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 			} else {
 				post(currency, m.product, m.at, revenue.UsageRevenue, money-face)
 			}
+		case m.typ == "owed_accrual" && m.owed > 0:
+			// Usage owed is revenue as it accrues.
+			post(currency, "", m.at, revenue.UsageRevenue, m.owed)
 		case m.typ == "owed_writeoff", m.typ == "owed_accrual" && m.owed < 0:
 			post(currency, "", m.at, revenue.RevenueAdjustments, m.owed)
 		}
-	}
-
-	owedRows, err := tx.Query(ctx, revenueOwedSQL, r.merchant, r.plan.From, r.plan.To)
-	if err != nil {
-		return err
-	}
-	for owedRows.Next() {
-		var currency string
-		var at time.Time
-		var amount int64
-		if err := owedRows.Scan(&currency, &at, &amount); err != nil {
-			owedRows.Close()
-			return err
-		}
-		post(currency, "", at, revenue.UsageRevenue, amount)
-	}
-	owedRows.Close()
-	if err := owedRows.Err(); err != nil {
-		return err
 	}
 
 	revRows, err := tx.Query(ctx, revenueUsageReversalsSQL, r.merchant, r.plan.From, r.plan.To)

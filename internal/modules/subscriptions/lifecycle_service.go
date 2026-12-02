@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -650,19 +651,13 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			PspID:         pspIDOf(subscription),
 			TransactionID: params.TransactionID,
 			Amount:        amount,
-			ListAmount:    price.Amount,
 			Currency:      currency,
-			Status:        payments.PaymentStatusSucceededValue,
-			Metadata:      WithPaidPeriod(params.PaymentMetadata, periodStartsAt),
-			AttemptKind:   func() *string { k := payments.AttemptInitial; return &k }(),
-			MoneyMovement: models.MoneyMovementRail, // the signup charge settled at the rail
-			PurchasedAt:   purchasedAt,
+			Metadata:      params.PaymentMetadata,
+			OccurredAt:    purchasedAt,
 			CreatedAt:     now,
-			Quantity:      CloneQuantity(subscription.Quantity),
 		}
 		if params.Prepared != nil {
-			// The accepted period's price for every seat, which its renewal qualifies against.
-			payment.ID, payment.ListAmount = params.Prepared.PaymentID, params.Prepared.RecurringAmount
+			payment.ID = params.Prepared.PaymentID
 			token := charge.TokenTypePSPToken
 			if params.PaymentCustodian != "" {
 				token = payments.DefaultTokenType(string(params.Rail), params.PaymentCustodian)
@@ -758,11 +753,7 @@ func (s *SubscriptionLifecycleService) RecordConfirmedChargeWithoutRenewal(ctx c
 		payment := &models.Payment{
 			ID: uuidutil.NewV7(), CustomerID: subscription.CustomerID, SubscriptionID: &subscription.ID,
 			Rail: params.Rail, PspID: new(renewalPaymentPSPID(params, subscription)), TransactionID: params.TransactionID,
-			Amount: amount, ListAmount: amount, Currency: currency, Status: payments.PaymentStatusSucceededValue,
-			Metadata:      metadata,
-			AttemptKind:   func() *string { k := payments.AttemptRenewal; return &k }(),
-			MoneyMovement: models.MoneyMovementRail, PurchasedAt: now, CreatedAt: now,
-			Quantity: CloneQuantity(subscription.Quantity),
+			Amount: amount, Currency: currency, Metadata: metadata, OccurredAt: now, CreatedAt: now,
 		}
 		if tt := payments.DefaultTokenType(string(params.Rail), renewalPaymentCustodian(params)); tt != "" {
 			payment.TokenType = &tt
@@ -784,11 +775,7 @@ func (s *SubscriptionLifecycleService) RecordConfirmedChargeWithoutRenewal(ctx c
 				return err
 			}
 			// This writer records the original financial fact without granting
-			// access. A later refund may already have changed its mutable status
-			// while the accepted operation still awaits policy-held cancellation.
-			if existing.Status == payments.PaymentStatusRefundedValue && existing.Amount == amount && strings.EqualFold(existing.Currency, currency) {
-				return nil
-			}
+			// access.
 			return validateCompletedPayment(existing, amount, currency)
 		}
 		if created && terminal {
@@ -809,6 +796,10 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			psp = params.PaymentPSPID
 		}
 		ctx = db.WithPSPID(ctx, psp)
+		if id := params.Prepared.PriceMigrationID; id != nil {
+			// The terms bill a price migration's target: the move it makes.
+			ctx = subscriptionlog.WithPriceMigration(ctx, *id)
+		}
 	}
 	renewalApplied := false
 
@@ -933,7 +924,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			}
 			price = &models.Price{ID: terms.PriceID, ProductID: terms.ProductID, Amount: terms.Amount, Currency: terms.Currency}
 			newProduct = &models.Product{ID: terms.ProductID, DisplayName: terms.ProductName}
-			applyingDowngrade = applied != nil && applied.Source == billing.ScheduledChangeChange && applied.PriceID != applied.FromPriceID
+			applyingDowngrade = applied != nil && applied.PriceID != applied.FromPriceID
 		} else if bill := params.ProviderBill; bill != nil {
 			// The provider's finalized line is the paid agreement. A changed
 			// local catalog or scheduled change cannot reprice that receipt.
@@ -978,11 +969,11 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 						return fmt.Errorf("failed to get the scheduled product: %w", err)
 					}
 				}
-				s.Log.DebugContext(ctx, "Applying the scheduled change on renewal", "subscription_id", subscription.ID, "scheduled_change_id", change.ID, "source", change.Source, "old_price_id", subscription.PriceID, "new_price_id", price.ID)
+				s.Log.DebugContext(ctx, "Applying the scheduled change on renewal", "subscription_id", subscription.ID, "scheduled_change_id", change.ID, "old_price_id", subscription.PriceID, "new_price_id", price.ID)
 				if err := ApplyChange(ctx, db, change.ID, s.now()); err != nil {
 					return fmt.Errorf("failed to mark the scheduled change applied: %w", err)
 				}
-				applyingDowngrade = change.Source == billing.ScheduledChangeChange && change.PriceID != subscription.PriceID
+				applyingDowngrade = change.PriceID != subscription.PriceID
 				subscription.PriceID, subscription.ProductID = price.ID, price.ProductID
 			} else if price, err = priceService.GetByID(ctx, subscription.PriceID); err != nil {
 				return fmt.Errorf("failed to get price: %w", err)
@@ -1027,15 +1018,10 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				PspID:          new(renewalPaymentPSPID(params, subscription)),
 				TransactionID:  params.TransactionID,
 				Amount:         amount,
-				ListAmount:     amount,
 				Currency:       currency,
-				Status:         payments.PaymentStatusSucceededValue,
-				Metadata:       WithPaidPeriod(params.PaymentMetadata, renewalPeriodStart(params, subscription, now)),
-				AttemptKind:    func() *string { k := payments.AttemptRenewal; return &k }(),
-				MoneyMovement:  models.MoneyMovementRail, // the rebill settled at the rail
-				PurchasedAt:    purchasedAt,
+				Metadata:       params.PaymentMetadata,
+				OccurredAt:     purchasedAt,
 				CreatedAt:      now,
-				Quantity:       CloneQuantity(subscription.Quantity),
 			}
 			if tt := payments.DefaultTokenType(string(params.Rail), renewalPaymentCustodian(params)); tt != "" {
 				payment.TokenType = &tt
@@ -1109,6 +1095,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 		}
 		notification, err := s.applyRenewalEffects(ctx, db, subscription, renewalEffects{
 			PeriodStart: periodStartsAt, PeriodEnd: periodEndsAt,
+			Amount: amount, Currency: catalogwire.Currency(currency),
 			Downgrade: applyingDowngrade, ProductName: productName,
 			FromProductID: fromProductID, FromProductName: fromProductName,
 			PreserveLifecycle: preserveLifecycle, Reinstate: params.AllowTerminalReactivation, KeepCanceled: params.KeepCanceled,
@@ -1490,6 +1477,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 		EndedAt:       endAt,
 		CancelType:    params.CancelType,
 		Feedback:      params.CancelFeedback,
+		Reason:        params.Reason,
 		RevokeReason:  revokeReason,
 		RevokeAsOf:    now,
 		RevokeSources: revokeSources,
@@ -1563,7 +1551,8 @@ type CancelMembershipTxResult struct {
 type LocalCancellation struct {
 	EndedAt       time.Time                 // subscriptions.ended_at
 	CancelType    models.CancelType         // subscriptions.cancel_type
-	Feedback      *string                   // subscriptions.cancel_feedback
+	Feedback      *string                   // subscriptions.cancel_feedback: the customer's words
+	Reason        *string                   // a staff or system reason, on the cancel decision
 	RevokeReason  models.AccessRevokeReason // entitlement revoke_reason (used only when RevokeSources non-empty)
 	RevokeAsOf    time.Time                 // instant entitlements are revoked as-of (converge-not-replay)
 	RevokeSources []models.AccessSourceType // entitlement sources to revoke; empty = revoke nothing
@@ -1610,7 +1599,10 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 	cancelType := c.CancelType
 	sub.EndedAt = &endedAt
 	sub.CancelType = &cancelType
-	sub.CancelFeedback = c.Feedback
+	if c.Feedback != nil {
+		sub.CancelFeedback = c.Feedback
+	}
+	sub.SetCancelReason(normalize.FromPtr(c.Reason))
 	if !wasCanceled {
 		sub.CanceledAt = &canceledAt
 	}
@@ -2065,7 +2057,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		terminalRefusal := func(leg string) (TerminalHold, error) {
 			switch {
 			case params.TerminalBlocked != "":
-				return TerminalHold{Reason: params.TerminalBlocked, Remedy: SwitchRemedy}, nil
+				return TerminalHold{Reason: params.TerminalBlocked, Remedy: SwitchRemedy, Cause: heldByArming(ctx, db, subscription.MerchantID)}, nil
 			case leg == "":
 				return TerminalHold{Reason: "no certainty leg named (collection.Certainty*): terminal cancellation requires provider truth, a non-retryable decline, or exhausted dunning attempts",
 					Remedy: "Verify it at its provider, or end it by hand."}, nil
@@ -2295,7 +2287,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			if deferred {
 				reason = CancelIssuerDeferred
 			}
-			subscription.CancelFeedback = &reason
+			subscription.SetCancelReason(reason)
 		}
 
 		// A terminal cancel of an NMI-backed subscription must also stop the
@@ -2323,7 +2315,12 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// A terminal outcome the operator's switch (or a missing certainty
 		// leg) refused is a standing finding: the member is neither charged
 		// nor canceled until someone decides.
-		if held.Reason != "" && !held.Stale {
+		if held.Cause != "" {
+			if err := blocks.Raise(ctx, db.Gen(ctx), subscription.MerchantID, held.Cause, heldSubject(subscription.ID),
+				map[string]any{"subscription_id": subscription.ID, "status": subscription.Status, "refusal": held.Reason, "failure_code": normalize.FromPtr(params.FailureCode)}); err != nil {
+				return err
+			}
+		} else if held.Reason != "" && !held.Stale {
 			action := fmt.Sprintf("subscription %s reached a terminal decline but ending it was refused (%s); it waits %s with no further charges. %s", subscription.ID, held.Reason, subscription.Status, held.Remedy)
 			if err := s.raiseTerminalHeld(ctx, db, subscription, held, action, map[string]any{"failure_code": normalize.FromPtr(params.FailureCode)}, now); err != nil {
 				return err
@@ -2428,14 +2425,19 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			data.RetryStatus, data.RecoveryAction = billing.NotificationRetryUnknown, billing.NotificationRecoveryUpdatePaymentMethod
 			data.NextAttemptAt = nil
 		}
-		// One payment-issue notice a case: its first failed attempt's. A
-		// retry, or a later ask for a card, sends nothing more.
+		if data.RetriesLeft, err = retriesLeft(ctx, db, subscription); err != nil {
+			return err
+		}
+		// One payment-issue fact and email a case: its first failed
+		// attempt's. Each attempt while the case lasts updates its inbox
+		// notice in place.
 		notification := &models.NotificationEvent{
 			ID:         PaymentIssueNoticeID(subscription),
 			CustomerID: subscription.CustomerID,
 			EventType:  eventType,
 			Data:       data,
 			CreatedAt:  now,
+			Ongoing:    inDunningStatus(subscription.Status),
 		}
 		if err := notificationRepo.CreateIfAbsent(ctx, notification); err != nil {
 			return fmt.Errorf("create payment failed notification: %w", err)
@@ -2467,9 +2469,8 @@ func validateCompletedPayment(payment *models.Payment, expectedAmount int64, exp
 	if payment == nil {
 		return errors.New("payment is required")
 	}
-	status := strings.TrimSpace(payment.Status)
-	if status != "" && !strings.EqualFold(status, "succeeded") {
-		return fmt.Errorf("payment transaction has not succeeded")
+	if !payment.IsCharge() {
+		return fmt.Errorf("payment transaction is not a charge")
 	}
 	if expectedAmount > 0 && payment.Amount != expectedAmount {
 		return fmt.Errorf("payment transaction amount mismatch")

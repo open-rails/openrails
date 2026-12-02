@@ -35,7 +35,7 @@ func TestLineQuantity(t *testing.T) {
 
 func TestCheckAttribution(t *testing.T) {
 	text := func(s string) *string { return &s }
-	got, drops := CheckAttribution(&billing.InvoiceAttribution{Source: text(" ads "), Medium: text("  "), Campaign: text("spring%2D2026"), Term: text("shoes"), Content: text("banner%20a"), Referrer: text("https://Shop.Example.COM./p?q=1")})
+	got, drops := CheckAttribution(&billing.Attribution{Source: text(" ads "), Medium: text("  "), Campaign: text("spring%2D2026"), Term: text("shoes"), Content: text("banner%20a"), Referrer: text("https://Shop.Example.COM./p?q=1")})
 	require.Empty(t, drops)
 	require.Equal(t, "ads", *got.Source)
 	require.Nil(t, got.Medium, "blank is absent")
@@ -43,11 +43,11 @@ func TestCheckAttribution(t *testing.T) {
 	require.Equal(t, "shoes", *got.Term)
 	require.Equal(t, "banner a", *got.Content)
 	require.Equal(t, "shop.example.com", *got.Referrer)
-	got, drops = CheckAttribution(&billing.InvoiceAttribution{Referrer: text("partner_shop.example.org:8443/landing"), Campaign: text("50%off")})
+	got, drops = CheckAttribution(&billing.Attribution{Referrer: text("partner_shop.example.org:8443/landing"), Campaign: text("50%off")})
 	require.Empty(t, drops)
 	require.Equal(t, "partner_shop.example.org", *got.Referrer)
 	require.Equal(t, "50%off", *got.Campaign, "a lone % stays as written")
-	for want, bad := range map[AttributionDrop]billing.InvoiceAttribution{
+	for want, bad := range map[AttributionDrop]billing.Attribution{
 		{"source", "too_long"}:         {Source: text(strings.Repeat("x", 101))},
 		{"medium", "unprintable"}:      {Medium: text("a\tb")},
 		{"source", "unprintable"}:      {Source: text("zero\u200bwidth")},
@@ -62,14 +62,14 @@ func TestCheckAttribution(t *testing.T) {
 	} {
 		kept, drops := CheckAttribution(&bad)
 		require.Equal(t, []AttributionDrop{want}, drops)
-		require.Equal(t, billing.InvoiceAttribution{}, kept, "%v leaves nothing", want)
+		require.Equal(t, billing.Attribution{}, kept, "%v leaves nothing", want)
 	}
 	for _, digits := range []string{"4242/4242/4242/4242", "\uff14\uff12\uff14\uff12\uff14\uff12\uff14\uff12\uff14\uff12\uff14\uff12\uff14\uff12\uff14\uff12"} {
-		_, drops := CheckAttribution(&billing.InvoiceAttribution{Affiliate: text(digits)})
+		_, drops := CheckAttribution(&billing.Attribution{Affiliate: text(digits)})
 		require.Equal(t, []AttributionDrop{{"affiliate", "personal_data"}}, drops, digits)
 	}
 	for _, host := range []string{"https://[2001:db8::1]/", "https://exa%zzmple.com/", "not a host"} {
-		kept, drops := CheckAttribution(&billing.InvoiceAttribution{Referrer: text(host), Source: text("kept")})
+		kept, drops := CheckAttribution(&billing.Attribution{Referrer: text(host), Source: text("kept")})
 		require.Equal(t, []AttributionDrop{{"referrer", "not_a_host"}}, drops, host)
 		require.Equal(t, "kept", *kept.Source)
 	}

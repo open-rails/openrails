@@ -36,11 +36,13 @@ func TestCheckoutBoundaries(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		input := saleInput(t, a, p)
 		p.core.SetDecline("4242", "auth")
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "challenged-purchase"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "challenged-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var waiting billing.Invoice
+		var waiting billing.CheckoutSession
 		require.NoError(t, json.Unmarshal(raw, &waiting))
-		require.Equal(t, billing.InvoicePaymentRequiresAction, waiting.Payment.Status)
+		require.Equal(t, billing.PaymentIntentRequiresAction, waiting.Payment.Status)
+		require.Nil(t, waiting.InvoiceID)
+		requireTypedHostFacts(t, eventLog(t, a.alpha))
 		require.NotNil(t, waiting.Payment.NextAction)
 		require.Empty(t, p.effects(t))
 		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Entitlements: []string{"sale:owned"}})
@@ -53,16 +55,21 @@ func TestCheckoutBoundaries(t *testing.T) {
 		intent, _, ok := strings.Cut(waiting.Payment.NextAction.Payload["client_secret"], "_secret_")
 		require.True(t, ok, "the challenge must carry the provider's client capability")
 		require.True(t, p.core.Authenticate(intent))
-		var completed billing.Invoice
+		var completed billing.CheckoutSession
 		for range 2 {
-			status, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+waiting.ID.String()+"/confirm", a.aliceToken, map[string]any{})
+			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+waiting.ID.String()+"/confirm", a.aliceToken, map[string]any{})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			require.NoError(t, json.Unmarshal(raw, &completed))
-			require.Equal(t, billing.InvoiceComplete, completed.Status)
+			require.Equal(t, billing.CheckoutSessionComplete, completed.Status)
 			require.Equal(t, waiting.ID, completed.ID)
 		}
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 3000, p.effects(t)[0].Amount)
+		require.NotNil(t, completed.InvoiceID)
+		invoice, err := a.alpha.GetInvoice(t.Context(), *completed.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
+		require.Equal(t, &completed.ID, invoice.CheckoutSessionID)
 		payment, err := a.alpha.GetPayment(t.Context(), *completed.Payment.PaymentID)
 		require.NoError(t, err)
 		require.EqualValues(t, 30_000_000, payment.Amount)
@@ -75,14 +82,25 @@ func TestCheckoutBoundaries(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		input := saleInput(t, a, p)
 		p.core.SetDecline("4242", "insufficient_funds")
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "declined-purchase"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "declined-purchase"})
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+		var failure struct {
+			Error struct {
+				CheckoutSession billing.CheckoutSession `json:"checkout_session"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &failure))
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		checkouts, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Len(t, checkouts.Items, 1)
+		require.Equal(t, checkouts.Items[0].ID, failure.Error.CheckoutSession.ID)
+		require.Equal(t, billing.CheckoutSessionOpen, checkouts.Items[0].Status)
+		require.Nil(t, checkouts.Items[0].InvoiceID)
+		require.NotEqual(t, billing.PaymentIntentProcessing, checkouts.Items[0].Payment.Status)
 		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.Len(t, invoices.Items, 1)
-		require.NotEqual(t, billing.InvoiceComplete, invoices.Items[0].Status)
-		require.NotEqual(t, billing.InvoicePaymentProcessing, invoices.Items[0].Payment.Status)
+		require.Empty(t, invoices.Items)
 		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
 		for _, payment := range payments.Items {
@@ -92,7 +110,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["sale:owned"])
 		require.Empty(t, p.effects(t))
-		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, facts.Events)
 
@@ -104,22 +122,19 @@ func TestCheckoutBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		cheap, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: pass.ID, Key: "nmi-pass-test", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 500_000}})
 		require.NoError(t, err)
-		dear, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: pass.ID, Key: "nmi-pass", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.
-
-			// As BuyButton buys: the customer's invoice of the lines, then its payment.
-			FixedPriceTerms{UnitAmount: 23_000_000}})
+		dear, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: pass.ID, Key: "nmi-pass", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 23_000_000}})
 		require.NoError(t, err)
 
-		buy := func(price billing.PriceID, total int64, card nmimock.Card, key string) (int, billing.Invoice) {
+		// Match BuyButton's flow by opening the session before paying.
+		buy := func(price billing.PriceID, total int64, card nmimock.Card, key string) (int, billing.CheckoutSession) {
 			t.Helper()
-			status, raw := nmi.request(t, http.MethodPost, "/v1/me/invoices", nmi.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}})
+			status, raw := nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}})
 			require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
-			pay := billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: journal.core.Tokenize(card), BillingDetails: billedTo("US", "10001")}, ExpectedTotal: total, Reusable: ptr(false)}
-			status, raw = nmi.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", nmi.aliceToken, pay, map[string]string{"Idempotency-Key": key})
+			session := readCheckout(t, raw)
+			pay := billing.PayParams{Payment: billing.PaymentParams{Token: journal.core.Tokenize(card), BillingDetails: billedTo("US", "10001")}, ExpectedTotal: total, Reusable: ptr(false)}
+			status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", nmi.aliceToken, pay, map[string]string{"Idempotency-Key": key})
 			require.Contains(t, []int{http.StatusOK, http.StatusPaymentRequired}, status, string(raw))
-			current, err := nmi.alpha.GetInvoice(t.Context(), invoice.ID)
+			current, err := nmi.alpha.GetCheckoutSession(t.Context(), session.ID)
 			require.NoError(t, err)
 			return status, *current
 		}
@@ -127,7 +142,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		declined.AVS = "Z" // the ZIP matched; no street was sent
 		_, first := buy(cheap.ID, 500_000, declined, "nmi-decline-zip-matched")
 		require.Equal(t, billing.DeclineGeneric, first.Payment.LastPaymentError.Reason, "a matched ZIP is no address fault")
-		tried, err := nmi.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{InvoiceID: first.ID})
+		tried, err := nmi.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{CustomerID: first.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, tried.Items, 1)
 		require.NotNil(t, tried.Items[0].Card, "the declined new card is named from NMI's report")
@@ -135,56 +150,54 @@ func TestCheckoutBoundaries(t *testing.T) {
 		require.Equal(t, "1111", *tried.Items[0].Card.Last4)
 		declined.AVS = "N"
 		_, again := buy(cheap.ID, 500_000, declined, "nmi-decline-zip-unmatched")
-		require.Equal(t, first.ID, again.ID, "the same price pays the same invoice")
+		require.Equal(t, first.ID, again.ID, "the same price pays the same session")
 		require.Equal(t, billing.DeclineIncorrectZip, again.Payment.LastPaymentError.Reason, "an unmatched ZIP is named")
-		// The preview agrees: the customer's unpaid invoice is no conflict for
-		// another price, but still one for the merchant, who replaces nothing.
-		status, raw = nmi.request(t, http.MethodPost, "/v1/me/invoices/preview", nmi.aliceToken, billing.PreviewMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: dear.ID}}})
+		// An open checkout holds nothing: the buyer and the merchant can preview
+		// another price of the product.
+		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", nmi.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: dear.ID}}})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var preview billing.InvoicePreview
+		var preview billing.Preview
 		require.NoError(t, json.Unmarshal(raw, &preview))
-		require.Nil(t, preview.Lines[0].Refusal, "the unpaid invoice of the other price is replaced")
+		require.Nil(t, preview.Lines[0].Refusal, "the unpaid checkout for the other price can be replaced")
 		require.EqualValues(t, 23_000_000, preview.Total)
 		require.NotEmpty(t, preview.PaymentOptions)
 		aliceID := billing.CustomerID(uuid.MustParse(nmi.alice.ID))
-		merchantPreview, err := nmi.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewInvoiceParams{CustomerID: aliceID, Lines: []billing.InvoiceLineParams{{PriceID: dear.ID}}})
+		merchantPreview, err := nmi.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: aliceID, Lines: []billing.LineParams{{PriceID: dear.ID}}})
 		require.NoError(t, err)
-		require.NotNil(t, merchantPreview.Lines[0].Refusal)
-		require.Equal(t, "already_owned", merchantPreview.Lines[0].Refusal.Code)
-		// An invoice the merchant made is not the customer's to replace.
+		require.Nil(t, merchantPreview.Lines[0].Refusal, "an open checkout holds nothing")
+		// Nor does an open bill the merchant made.
 		extra, err := nmi.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-extra", DisplayName: "NMI extra", Entitlements: []string{"extra:owned"}})
 		require.NoError(t, err)
 		extraA, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: extra.ID, Key: "nmi-extra-a", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 500_000}})
 		require.NoError(t, err)
 		extraB, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: extra.ID, Key: "nmi-extra-b", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 900_000}})
 		require.NoError(t, err)
-		_, err = nmi.alphaRemote.CreateInvoice(t.Context(), "nmi-merchant-extra", billing.CreateInvoiceParams{CustomerID: aliceID, Lines: []billing.InvoiceLineParams{{PriceID: extraA.ID}}})
+		_, err = nmi.alphaRemote.CreateInvoice(t.Context(), "nmi-merchant-extra", billing.CreateInvoiceParams{CustomerID: aliceID, Lines: []billing.LineParams{{PriceID: extraA.ID}}})
 		require.NoError(t, err)
-		status, raw = nmi.request(t, http.MethodPost, "/v1/me/invoices/preview", nmi.aliceToken, billing.PreviewMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: extraB.ID}}})
+		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", nmi.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: extraB.ID}}})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NoError(t, json.Unmarshal(raw, &preview))
-		require.NotNil(t, preview.Lines[0].Refusal, "the merchant's invoice still holds it")
-		require.Equal(t, "already_owned", preview.Lines[0].Refusal.Code)
+		require.Nil(t, preview.Lines[0].Refusal, "an open bill holds nothing until its payment starts")
 		// Another price, by BuyButton's two calls, then by one: each pays the
-		// price chosen and releases the unpaid invoice of the other.
+		// price chosen; the other price's checkout stays open beside it.
 		_, other := buy(dear.ID, 23_000_000, declined, "nmi-other-price")
 		require.NotEqual(t, first.ID, other.ID)
 		require.EqualValues(t, 23_000_000, other.Total)
-		replaced, err := nmi.alpha.GetInvoice(t.Context(), first.ID)
+		replaced, err := nmi.alpha.GetCheckoutSession(t.Context(), first.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceCanceled, replaced.Status, "the unpaid invoice of the other price is released")
-		in := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: cheap.ID}}, ExpectedTotal: ptr(int64(500_000)), Reusable: ptr(false),
-			Payment: &billing.InvoicePaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "mastercard", Last4: "5454", AVS: "Z", CVV: "M"}), BillingDetails: billedTo("US", "10001")}}
-		status, raw = nmi.request(t, http.MethodPost, "/v1/me/invoices", nmi.aliceToken, in, map[string]string{"Idempotency-Key": "nmi-one-call"})
+		require.Equal(t, billing.CheckoutSessionOpen, replaced.Status, "the unpaid session of the other price stays open")
+		in := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: cheap.ID}}, ExpectedTotal: ptr(int64(500_000)), Reusable: ptr(false),
+			Payment: &billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "mastercard", Last4: "5454", AVS: "Z", CVV: "M"}), BillingDetails: billedTo("US", "10001")}}
+		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, in, map[string]string{"Idempotency-Key": "nmi-one-call"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var paid billing.Invoice
+		var paid billing.CheckoutSession
 		require.NoError(t, json.Unmarshal(raw, &paid))
-		require.Equal(t, billing.InvoiceComplete, paid.Status)
+		require.Equal(t, billing.CheckoutSessionComplete, paid.Status)
 		require.EqualValues(t, 500_000, paid.Total, "the customer pays the price they chose")
 		require.Equal(t, "0.50", journal.core.LastSale().Amount)
-		replaced, err = nmi.alpha.GetInvoice(t.Context(), other.ID)
+		replaced, err = nmi.alpha.GetCheckoutSession(t.Context(), other.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceCanceled, replaced.Status)
+		require.Equal(t, billing.CheckoutSessionOpen, replaced.Status)
 		fleet := hostFleet(t, nmi.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, nmi.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
@@ -197,7 +210,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 	})
 	t.Run("OR-J09-S05/lost-sale-answer-settles-from-the-provider", func(t *testing.T) {
 		// A sale whose answer is lost waits for NMI's own record: a decline
-		// there reopens the invoice for another card, and a charge NMI can't yet
+		// there reopens the checkout for another card, and a charge NMI can't yet
 		// show stays unknown as an operator finding until its receipt appears.
 		nmi, journal := newNMIWorld(t)
 		fleet := hostFleet(t, nmi.world)
@@ -208,39 +221,38 @@ func TestCheckoutBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		lostPrice, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: lost.ID, Key: "nmi-lost", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 700_000}})
 		require.NoError(t, err)
-		settle := func(invoice billing.InvoiceID, done func(billing.Invoice) bool) billing.Invoice {
+		settle := func(invoice billing.CheckoutSessionID, done func(billing.CheckoutSession) bool) billing.CheckoutSession {
 			t.Helper()
 			nmi.clock.Advance(6 * time.Minute)
-			var current *billing.Invoice
+			var current *billing.CheckoutSession
 			require.Eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
-				current, err = nmi.alpha.GetInvoice(t.Context(), invoice)
+				current, err = nmi.alpha.GetCheckoutSession(t.Context(), invoice)
 				return err == nil && done(*current)
 			}, 20*time.Second, 50*time.Millisecond)
 			return *current
 		}
-		unresolved := func(invoice billing.Invoice) []billing.Finding {
+		unresolved := func(invoice billing.CheckoutSession) []billing.Finding {
 			t.Helper()
 			findings, err := nmi.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.sale.unresolved"})
 			require.NoError(t, err)
 			var out []billing.Finding
 			for _, f := range findings.Items {
-				if f.Evidence["invoice_id"] == invoice.ID.String() {
+				if f.Evidence["checkout_session_id"] == invoice.ID.String() {
 					out = append(out, f)
 				}
 			}
 			return out
 		}
-		buy := func(price billing.PriceID, total int64, card nmimock.Card, key string) (int, billing.Invoice) {
+		buy := func(price billing.PriceID, total int64, card nmimock.Card, key string) (int, billing.CheckoutSession) {
 			t.Helper()
-			status, raw := nmi.request(t, http.MethodPost, "/v1/me/invoices", nmi.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}})
+			status, raw := nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}})
 			require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
-			pay := billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: journal.core.Tokenize(card), BillingDetails: billedTo("US", "10001")}, ExpectedTotal: total, Reusable: ptr(false)}
-			status, raw = nmi.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", nmi.aliceToken, pay, map[string]string{"Idempotency-Key": key})
+			session := readCheckout(t, raw)
+			pay := billing.PayParams{Payment: billing.PaymentParams{Token: journal.core.Tokenize(card), BillingDetails: billedTo("US", "10001")}, ExpectedTotal: total, Reusable: ptr(false)}
+			status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", nmi.aliceToken, pay, map[string]string{"Idempotency-Key": key})
 			require.Equal(t, http.StatusOK, status, string(raw))
-			current, err := nmi.alpha.GetInvoice(t.Context(), invoice.ID)
+			current, err := nmi.alpha.GetCheckoutSession(t.Context(), session.ID)
 			require.NoError(t, err)
 			return status, *current
 		}
@@ -248,10 +260,23 @@ func TestCheckoutBoundaries(t *testing.T) {
 		journal.core.DropSaleResponses(1)
 		status, waiting := buy(lostPrice.ID, 700_000, declined, "nmi-lost-decline")
 		require.Equal(t, http.StatusOK, status)
-		require.Equal(t, billing.InvoiceProcessing, waiting.Status)
-		status, raw := nmi.request(t, http.MethodPost, "/v1/me/invoices", nmi.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: lostPrice.ID}}})
-		require.Equal(t, http.StatusConflict, status, "the unknown sale still holds its invoice: %s", raw)
-		reopened := settle(waiting.ID, func(o billing.Invoice) bool { return o.Status == billing.InvoiceOpen })
+		require.Equal(t, billing.CheckoutSessionOpen, waiting.Status)
+		require.Nil(t, waiting.InvoiceID)
+		require.Equal(t, billing.PaymentIntentProcessing, waiting.Payment.Status)
+		status, raw := nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: lostPrice.ID}}})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		resumed := readCheckout(t, raw)
+		require.Equal(t, waiting.ID, resumed.ID)
+		require.Equal(t, billing.PaymentIntentProcessing, resumed.Payment.Status)
+		secondPay := billing.PayParams{ExpectedTotal: resumed.Total, Payment: billing.PaymentParams{
+			Token: journal.core.Tokenize(declined), BillingDetails: billedTo("US", "10001"),
+		}, Reusable: ptr(false)}
+		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+resumed.ID.String()+"/pay", nmi.aliceToken, secondPay, map[string]string{"Idempotency-Key": "while-processing"})
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"payment_in_progress"`)
+		reopened := settle(waiting.ID, func(o billing.CheckoutSession) bool {
+			return o.Payment.Status == billing.PaymentIntentRequiresPaymentMethod
+		})
 		require.NotNil(t, reopened.Payment.LastPaymentError)
 		require.Equal(t, billing.DeclineGeneric, reopened.Payment.LastPaymentError.Reason)
 		require.Empty(t, unresolved(waiting), "NMI's decline settles the sale; nobody has to")
@@ -259,18 +284,20 @@ func TestCheckoutBoundaries(t *testing.T) {
 		journal.core.HideSales(1)
 		status, waiting = buy(lostPrice.ID, 700_000, nmimock.Card{Brand: "visa", Last4: "4242", AVS: "Z", CVV: "M"}, "nmi-lost-charge")
 		require.Equal(t, http.StatusOK, status)
-		require.Equal(t, waiting.ID, reopened.ID, "the declined invoice is paid again")
-		require.Equal(t, billing.InvoiceProcessing, waiting.Status)
-		settle(waiting.ID, func(o billing.Invoice) bool { return len(unresolved(o)) == 1 })
+		require.Equal(t, waiting.ID, reopened.ID, "the declined session is paid again")
+		require.Equal(t, billing.CheckoutSessionOpen, waiting.Status)
+		require.Equal(t, billing.PaymentIntentProcessing, waiting.Payment.Status)
+		settle(waiting.ID, func(o billing.CheckoutSession) bool { return len(unresolved(o)) == 1 })
 		raised := unresolved(waiting)[0]
 		require.Equal(t, "high", raised.Severity)
 		require.Equal(t, billing.FindingStatus("requires_review"), raised.Status)
 		require.Contains(t, *raised.RecommendedAction, "openrails intents resolve")
-		current, err := nmi.alpha.GetInvoice(t.Context(), waiting.ID)
+		current, err := nmi.alpha.GetCheckoutSession(t.Context(), waiting.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceProcessing, current.Status, "a charge NMI can't show is never assumed absent")
+		require.Equal(t, billing.CheckoutSessionOpen, current.Status)
+		require.Equal(t, billing.PaymentIntentProcessing, current.Payment.Status, "a charge NMI can't show is never assumed absent")
 		journal.core.Reveal()
-		settle(waiting.ID, func(o billing.Invoice) bool { return o.Status == billing.InvoiceComplete })
+		settle(waiting.ID, func(o billing.CheckoutSession) bool { return o.Status == billing.CheckoutSessionComplete })
 		require.Empty(t, unresolved(waiting), "the receipt closes the finding")
 		closed, err := nmi.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.sale.unresolved", Status: "fixed"})
 		require.NoError(t, err)
@@ -284,17 +311,18 @@ func TestCheckoutBoundaries(t *testing.T) {
 		journal.core.HideSales(1)
 		status, waiting = buy(latePrice.ID, 700_000, nmimock.Card{Brand: "visa", Last4: "4242", AVS: "Z", CVV: "M"}, "nmi-late-receipt")
 		require.Equal(t, http.StatusOK, status)
-		require.Equal(t, billing.InvoiceProcessing, waiting.Status)
+		require.Equal(t, billing.CheckoutSessionOpen, waiting.Status)
+		require.Equal(t, billing.PaymentIntentProcessing, waiting.Payment.Status)
 		wakeJobs(t, fleet, "openrails.provider_operation")
 		require.Never(t, func() bool { return len(unresolved(waiting)) > 0 }, time.Second, 100*time.Millisecond, "no finding inside the observation delay")
 		journal.core.Reveal()
-		settle(waiting.ID, func(o billing.Invoice) bool { return o.Status == billing.InvoiceComplete })
+		settle(waiting.ID, func(o billing.CheckoutSession) bool { return o.Status == billing.CheckoutSessionComplete })
 		require.Empty(t, unresolved(waiting))
 		journal.money(t, 2, 140) // neither sale is ever resent
 	})
 	t.Run("OR-J09-S06/partial-approval-never-pays-the-invoice", func(t *testing.T) {
 		// An issuer approving part of a sale is no payment: NMI is asked to
-		// settle it only in full, the invoice stays unpaid, an operator finding
+		// settle it only in full, the checkout stays unpaid, an operator finding
 		// stands, and the sale is never resent.
 		nmi, journal := newNMIWorld(t)
 		fleet := hostFleet(t, nmi.world)
@@ -307,18 +335,19 @@ func TestCheckoutBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(nmi.alice.ID))
 		journal.core.ApprovePartially("4242", "0.30")
-		status, raw := nmi.request(t, http.MethodPost, "/v1/me/invoices", nmi.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		status, raw := nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		pay := billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", AVS: "Z", CVV: "M"}), BillingDetails: billedTo("US", "10001")}, ExpectedTotal: 700_000, Reusable: ptr(false)}
-		status, raw = nmi.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", nmi.aliceToken, pay, map[string]string{"Idempotency-Key": "nmi-partial-approval"})
+		session := readCheckout(t, raw)
+		pay := billing.PayParams{Payment: billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", AVS: "Z", CVV: "M"}), BillingDetails: billedTo("US", "10001")}, ExpectedTotal: 700_000, Reusable: ptr(false)}
+		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", nmi.aliceToken, pay, map[string]string{"Idempotency-Key": "nmi-partial-approval"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		unpaid := func() {
 			t.Helper()
-			current, err := nmi.alpha.GetInvoice(t.Context(), invoice.ID)
+			current, err := nmi.alpha.GetCheckoutSession(t.Context(), session.ID)
 			require.NoError(t, err)
-			require.Equal(t, billing.InvoiceProcessing, current.Status, "a partial approval is neither a payment nor a decline")
+			require.Equal(t, billing.CheckoutSessionOpen, current.Status)
+			require.Nil(t, current.InvoiceID)
+			require.Equal(t, billing.PaymentIntentProcessing, current.Payment.Status, "a partial approval is neither a payment nor a decline")
 			payments, err := nmi.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
 			require.NoError(t, err)
 			for _, payment := range payments.Items {
@@ -343,7 +372,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 			}
 			raised = raised[:0]
 			for _, f := range findings.Items {
-				if f.Evidence["invoice_id"] == invoice.ID.String() {
+				if f.Evidence["checkout_session_id"] == session.ID.String() {
 					raised = append(raised, f)
 				}
 			}
@@ -382,18 +411,19 @@ func TestCheckoutBoundaries(t *testing.T) {
 		}))
 		defer proxy.Close()
 		a.server = proxy
-		_, _, err := a.do(t.Context(), http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "lost-client-answer"})
+		_, _, err := a.do(t.Context(), http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "lost-client-answer"})
 		a.server = origin
 		require.Error(t, err, "the client must actually lose the committed answer")
 		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Len(t, invoices.Items, 1)
-		require.Equal(t, billing.InvoiceComplete, invoices.Items[0].Status)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "lost-client-answer"})
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		var replay billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &replay))
-		require.Equal(t, invoices.Items[0].ID, replay.ID)
+		require.Equal(t, billing.InvoicePaid, invoices.Items[0].Status)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "lost-client-answer"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		replay := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, replay.Status)
+		require.Equal(t, invoices.Items[0].CheckoutSessionID, &replay.ID)
+		require.Equal(t, &invoices.Items[0].ID, replay.InvoiceID)
 		require.Equal(t, invoices.Items[0].Payment.PaymentID, replay.Payment.PaymentID)
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 3000, p.effects(t)[0].Amount)
@@ -424,14 +454,14 @@ func nmiCheckoutPrice(t *testing.T, a *authorityWorld, key string, recurring boo
 // expires.
 func nmiCheckoutInvoice(t *testing.T, a *authorityWorld, key string, recurring bool) billing.Invoice {
 	t.Helper()
-	invoice, err := a.alpha.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: nmiCheckoutPrice(t, a, key, recurring)}}})
+	invoice, err := a.alpha.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: nmiCheckoutPrice(t, a, key, recurring)}}})
 	require.NoError(t, err)
 	return *invoice
 }
 
 func payNMICheckout(t *testing.T, a *authorityWorld, invoice billing.Invoice, token string, save bool) billing.Invoice {
 	t.Helper()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: invoice.Total, Payment: billing.InvoicePaymentParams{Token: token, BillingDetails: billedTo("US", "10001")}, Reusable: ptr(save)}, map[string]string{"Idempotency-Key": invoice.ID.String()})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: invoice.Total, Payment: billing.PaymentParams{Token: token, BillingDetails: billedTo("US", "10001")}, Reusable: ptr(save)}, map[string]string{"Idempotency-Key": invoice.ID.String()})
 	require.Contains(t, []int{http.StatusOK, http.StatusPaymentRequired}, status, string(raw))
 	current, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
 	require.NoError(t, err)
@@ -440,12 +470,17 @@ func payNMICheckout(t *testing.T, a *authorityWorld, invoice billing.Invoice, to
 
 func nmiCheckoutOperation(t *testing.T, a *authorityWorld, invoice billing.Invoice, verify bool) gen.BillingProviderIntent {
 	t.Helper()
+	return nmiCheckoutOperationFor(t, a, invoice.ID.UUID(), verify)
+}
+
+func nmiCheckoutOperationFor(t *testing.T, a *authorityWorld, payableID uuid.UUID, verify bool) gen.BillingProviderIntent {
+	t.Helper()
 	rt := embedded.Graph(a.engine).Runtime
 	var row gen.BillingProviderIntent
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		var id uuid.UUID
-		err := a.pool.QueryRow(ctx, "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE payload->>'order_id'=$1", invoice.ID.UUID().String()).Scan(&id)
+		err := a.pool.QueryRow(ctx, "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND (payload->>'order_id'=$2 OR payload->>'checkout_session_id'=$2)", a.alpha.MerchantID().UUID(), payableID.String()).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -536,7 +571,8 @@ func testNMISaleBoundaries(t *testing.T) {
 			invoice := nmiCheckoutInvoice(t, a, fmt.Sprintf("lost-refusal-%t", resolve), false)
 			p.core.DropSaleResponses(1)
 			invoice = payNMICheckout(t, a, invoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Decline: "410"}), false)
-			require.Equal(t, billing.InvoiceProcessing, invoice.Status)
+			require.Equal(t, billing.InvoiceOpen, invoice.Status)
+			require.Equal(t, billing.PaymentIntentProcessing, invoice.Payment.Status)
 			row := nmiCheckoutOperation(t, a, invoice, false)
 			a.clock.Advance(intents.LostSubmissionSettle)
 			if resolve {
@@ -654,7 +690,7 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		current, err = a.alpha.GetInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceComplete, current.Status)
+		require.Equal(t, billing.InvoicePaid, current.Status)
 
 		p.core.RemoveVault(vaults[0].ID)
 		p.core.Intercept(func(r *http.Request) bool {
@@ -712,7 +748,7 @@ func testNMISaleBoundaries(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, _, err := a.do(ctx, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: invoice.Total, Payment: billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}, Reusable: ptr(false)}, map[string]string{"Idempotency-Key": "disconnect"})
+			_, _, err := a.do(ctx, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: invoice.Total, Payment: billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}, Reusable: ptr(false)}, map[string]string{"Idempotency-Key": "disconnect"})
 			done <- err
 		}()
 		select {
@@ -726,7 +762,7 @@ func testNMISaleBoundaries(t *testing.T) {
 		hold.Release()
 		require.Eventually(t, func() bool {
 			current, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
-			return err == nil && current.Status == billing.InvoiceComplete
+			return err == nil && current.Status == billing.InvoicePaid
 		}, 5*time.Second, 20*time.Millisecond)
 		require.Equal(t, intents.StatusSucceeded, nmiCheckoutOperation(t, a, invoice, false).Status)
 		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
@@ -741,22 +777,28 @@ func testNMISaleBoundaries(t *testing.T) {
 		expiring := openPurchase(t, a, nmiCheckoutPrice(t, a, "released-expiring", false), 1)
 		p.core.FailRequests(nmiSaleRequest, http.StatusBadGateway, 2)
 		first = payNMICheckout(t, a, first, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false)
-		expiring = payNMICheckout(t, a, expiring, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+expiring.ID.String()+"/pay", a.aliceToken,
+			billing.PayParams{ExpectedTotal: expiring.Total, Payment: billing.PaymentParams{
+				Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001"),
+			}, Reusable: ptr(false)}, map[string]string{"Idempotency-Key": "expiring-checkout"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		expiring = readCheckout(t, raw)
 		a.clock.Advance(23 * time.Hour)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperation(t, a, first, true).Status)
-		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperation(t, a, expiring, true).Status)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, a, expiring.ID.UUID(), true).Status)
 		rt := embedded.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error { _, err := rt.Invoices.ExpireDue(ctx, 100); return err }))
-		current, err := a.alpha.GetInvoice(t.Context(), expiring.ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceProcessing, current.Status)
 		a.clock.Advance(time.Hour)
+		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error { return rt.Checkouts.ExpireDue(ctx, a.clock.Now(), 100) }))
+		currentCheckout, err := a.alpha.GetCheckoutSession(t.Context(), expiring.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionOpen, currentCheckout.Status)
+		require.Equal(t, billing.PaymentIntentProcessing, currentCheckout.Payment.Status)
 		p.core.QueryUnavailable(true)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperation(t, a, first, true).Status)
 		p.core.QueryUnavailable(false)
-		for _, invoice := range []billing.Invoice{first, expiring} {
-			row := nmiCheckoutOperation(t, a, invoice, true)
+		for _, id := range []uuid.UUID{first.ID.UUID(), expiring.ID.UUID()} {
+			row := nmiCheckoutOperationFor(t, a, id, true)
 			require.Equal(t, intents.StatusFailedTerminal, row.Status)
 			var evidence map[string]any
 			require.NoError(t, json.Unmarshal(row.ResultEvidence, &evidence))
@@ -765,24 +807,25 @@ func testNMISaleBoundaries(t *testing.T) {
 			require.NotContains(t, evidence, "not_executed")
 			require.NoError(t, intents.ValidateNMISaleTerminal(row))
 		}
-		current, err = a.alpha.GetInvoice(t.Context(), first.ID)
+		current, err := a.alpha.GetInvoice(t.Context(), first.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, current.Status)
 		require.Equal(t, billing.DeclineProcessingError, current.Payment.LastPaymentError.Reason)
-		_, err = a.alpha.CancelInvoice(t.Context(), first.ID)
+		_, err = a.alpha.VoidInvoice(t.Context(), first.ID)
 		require.NoError(t, err)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: *first.Lines[0].PriceID}}})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *first.Lines[0].PriceID}}})
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
-		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error { _, err := rt.Invoices.ExpireDue(ctx, 100); return err }))
-		current, err = a.alpha.GetInvoice(t.Context(), expiring.ID)
+		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error { return rt.Checkouts.ExpireDue(ctx, a.clock.Now(), 100) }))
+		currentCheckout, err = a.alpha.GetCheckoutSession(t.Context(), expiring.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceExpired, current.Status)
+		require.Equal(t, billing.CheckoutSessionExpired, currentCheckout.Status)
+		require.Nil(t, currentCheckout.InvoiceID)
 		// One finding of each cause, each sale's operation a record of it.
 		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: payment.SaleReleasedFinding})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
 		require.Equal(t, "high", findings.Items[0].Severity)
-		require.ElementsMatch(t, []string{nmiCheckoutOperation(t, a, first, false).ID.String(), nmiCheckoutOperation(t, a, expiring, false).ID.String()},
+		require.ElementsMatch(t, []string{nmiCheckoutOperation(t, a, first, false).ID.String(), nmiCheckoutOperationFor(t, a, expiring.ID.UUID(), false).ID.String()},
 			findingRecords(t, a.alpha, findings.Items[0].ID))
 		unresolved, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: payment.SaleUnresolvedFinding, Status: "fixed"})
 		require.NoError(t, err)
@@ -831,7 +874,7 @@ func testNMISaleBoundaries(t *testing.T) {
 			return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
 		}, http.StatusServiceUnavailable, 1)
 		paid = payNMICheckout(t, a, paid, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "5454"}), true)
-		require.Equal(t, billing.InvoiceComplete, paid.Status)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
 		row = nmiCheckoutOperation(t, a, paid, false)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 		_, retained, err := intents.LoadCollectedReceipt(row)
@@ -863,7 +906,7 @@ func testNMISaleBoundaries(t *testing.T) {
 				return response.Result(), nil
 			})
 			invoice = payNMICheckout(t, a, invoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), true)
-			require.Equal(t, billing.InvoiceComplete, invoice.Status)
+			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			require.Nil(t, invoice.Payment.PaymentMethodID)
 			require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperation(t, a, invoice, false).Status)
 			customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
@@ -954,10 +997,10 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sub-cent", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 999}})
 		require.NoError(t, err)
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "sub-cent", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.CreateInvoice(t.Context(), "sub-cent", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		require.EqualValues(t, 999, invoice.Total)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: invoice.Total, Payment: billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}, Reusable: ptr(false)}, map[string]string{"Idempotency-Key": invoice.ID.String()})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: invoice.Total, Payment: billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}, Reusable: ptr(false)}, map[string]string{"Idempotency-Key": invoice.ID.String()})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_option_unavailable"`)
 		current, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
@@ -969,34 +1012,34 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.Empty(t, p.core.Attempts())
 		p.money(t, 0, 0)
 
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, billing.CreateMyInvoiceParams{
-			Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(999)),
-			Payment: &billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}, Reusable: ptr(false),
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(999)),
+			Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}, Reusable: ptr(false),
 		}, map[string]string{"Idempotency-Key": "sub-cent-buy"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_option_unavailable"`)
-		bobs, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.bob.ID))})
+		bobs, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.bob.ID))})
 		require.NoError(t, err)
 		require.Empty(t, bobs.Items)
 		require.Empty(t, p.core.Attempts())
 
 		whole, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "whole", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 1_000_000}})
 		require.NoError(t, err)
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: whole.ID}}}, nil)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: whole.ID}}}, nil)
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var held billing.Invoice
+		var held billing.CheckoutSession
 		require.NoError(t, json.Unmarshal(raw, &held))
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, billing.CreateMyInvoiceParams{
-			Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(999)),
-			Payment: &billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}, Reusable: ptr(false),
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(999)),
+			Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}, Reusable: ptr(false),
 		}, map[string]string{"Idempotency-Key": "sub-cent-buy-held"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_option_unavailable"`)
-		bobs, err = a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.bob.ID))})
+		bobs, err = a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.bob.ID))})
 		require.NoError(t, err)
 		require.Len(t, bobs.Items, 1)
 		require.Equal(t, held.ID, bobs.Items[0].ID)
-		require.Equal(t, billing.InvoiceOpen, bobs.Items[0].Status)
+		require.Equal(t, billing.CheckoutSessionOpen, bobs.Items[0].Status)
 		require.Empty(t, p.core.Attempts())
 	})
 	t.Run("OR-J09-S78/sub-cent-hosted-checkout-is-refused-before-any-session", func(t *testing.T) {
@@ -1005,10 +1048,10 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sub-cent", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 999}})
 		require.NoError(t, err)
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "sub-cent", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.CreateInvoice(t.Context(), "sub-cent", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		require.EqualValues(t, 999, invoice.Total)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: invoice.Total, Payment: billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": invoice.ID.String()})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: invoice.Total, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": invoice.ID.String()})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_option_unavailable"`)
 		current, err := a.alpha.GetInvoice(t.Context(), invoice.ID)

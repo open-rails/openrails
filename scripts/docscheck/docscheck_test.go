@@ -20,7 +20,7 @@ func fixtureIndex(t *testing.T) *Index {
 		Paths:       [][]string{{"v1", "me", "invoices"}},
 		Codes:       map[string]int{"merchant_unresolved": 403},
 		Permissions: map[string]bool{"merchant:catalog:read": true},
-		Events:      map[string]bool{"invoice.completed": true},
+		Events:      map[string]bool{"invoice.paid": true},
 		JSONFields:  map[string]bool{},
 		Schema:      map[string]map[string]bool{},
 		Go:          parseGoTxt(string(goTxt)),

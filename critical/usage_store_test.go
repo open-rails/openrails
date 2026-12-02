@@ -418,7 +418,7 @@ func TestUsageStore(t *testing.T) {
 		unposted, posted, quantity := rows()
 		require.Equal(t, [3]int64{0, 1, 12}, [3]int64{unposted, posted, quantity}, "it folded the gates' totals into the period's posted row")
 		var queued int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_pending"}.Sanitize()+" WHERE merchant_id = $1",
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND usage_post_due_at IS NOT NULL",
 			w.alpha.MerchantID().UUID()).Scan(&queued))
 		require.Zero(t, queued, "nothing is left to post")
 	})
@@ -758,6 +758,12 @@ products:
 		otherMerchantUsage := "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"
 		require.NoError(t, target.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+target.schema+"`.usage_events (merchant_id, event_id, customer_id, currency, event_type, outcome, occurred_at, admitted_at, ingested_at) VALUES (toUUID(?), generateUUIDv4(), toUUID(?), 'USD', 'compute', 'succeeded', now64(6), now64(6), now64(6))",
 			target.alpha.MerchantID().String(), customer.String()))
+		controlChanges := func() (n int) {
+			require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{target.schema, "merchant_config_changes"}.Sanitize()+
+				" WHERE merchant_id=$1", client.MerchantID().UUID()).Scan(&n))
+			return n
+		}
+		changesBefore := controlChanges()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		ctx = db.WithCommitGuard(ctx, func(context.Context, pgx.Tx) error {
@@ -768,10 +774,7 @@ products:
 		runtime := engine.Graph(target.engine).Runtime
 		_, err = merchantarchive.Restore(ctx, runtime.DB, client.MerchantID(), bytes.NewReader(archive))
 		require.ErrorIs(t, err, context.Canceled)
-		var inboxHeld bool
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT inbox_restore_required FROM "+pgx.Identifier{target.schema, "merchants"}.Sanitize()+
-			" WHERE id=$1", client.MerchantID().UUID()).Scan(&inboxHeld))
-		require.False(t, inboxHeld, "a canceled restore leaves the controls as they were")
+		require.Equal(t, changesBefore, controlChanges(), "a canceled restore leaves the controls as they were")
 		require.Zero(t, storeCount(t, target, events), "a canceled restore leaves no imported usage")
 		require.EqualValues(t, 1, storeCount(t, target, otherMerchantUsage), "cleanup preserves another merchant's usage")
 

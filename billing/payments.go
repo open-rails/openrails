@@ -16,10 +16,10 @@ const (
 	PaymentDisputeReversal PaymentKind = "dispute_reversal"
 )
 
-// PaymentStatus is where a payment stands. A charge with refunds against it
-// reads refunded or partially_refunded. A charge never fails: a decline is a
-// PaymentAttempt. A refund the PSP refused is failed, as is an older decline
-// record.
+// PaymentStatus is where a payment stands. A charge exists once its money
+// moved: it reads succeeded, or refunded or partially_refunded by its
+// reversals. A decline is a PaymentAttempt, never a payment. A reversal reads
+// pending, succeeded, or failed (a refund the PSP refused).
 type PaymentStatus string
 
 const (
@@ -56,17 +56,14 @@ type Payment struct {
 	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
 	SubscriptionID  *SubscriptionID  `json:"subscription_id"`
 	// InvoiceID is the invoice the charge paid; its lines say what it bought.
-	InvoiceID *InvoiceID `json:"invoice_id"`
-	// Quantity is the seats a subscription payment billed; null on a payment
-	// that bills no seats.
-	Quantity          *int            `json:"quantity"`
-	Channel           PaymentChannel  `json:"channel"`
-	Rail              *Rail           `json:"rail"`
-	PSPID             *PSPID          `json:"psp_id"`
-	TransactionID     string          `json:"transaction_id"`
-	Card              *CardDetails    `json:"card"`
-	Failure           *PaymentFailure `json:"failure"`
-	RefundedPaymentID *PaymentID      `json:"refunded_payment_id"`
+	InvoiceID         *InvoiceID         `json:"invoice_id"`
+	CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id"`
+	Channel           PaymentChannel     `json:"channel"`
+	Rail              *Rail              `json:"rail"`
+	PSPID             *PSPID             `json:"psp_id"`
+	TransactionID     string             `json:"transaction_id"`
+	Card              *CardDetails       `json:"card"`
+	RefundedPaymentID *PaymentID         `json:"refunded_payment_id"`
 	// Reason is the merchant's stated reason for a refund, or for a change
 	// staff charged at the customer's request.
 	Reason *string `json:"reason"`

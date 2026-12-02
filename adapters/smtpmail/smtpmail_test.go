@@ -2,6 +2,7 @@ package smtpmail
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/open-rails/helpers/smtp/smtptest"
 
 	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/internal/config"
 )
 
 func TestEmailSenderFrom(t *testing.T) {
@@ -36,7 +38,7 @@ func TestEmailSenderFrom(t *testing.T) {
 		t.Fatalf("merchant From header = %q, want the default name with the merchant's address", h)
 	}
 
-	if err := newSender("").Send(ctx, openrails.Email{To: "a@example.test", Subject: "none", Text: "x"}); err == nil {
-		t.Fatal("a message with no from address was sent")
+	if err := newSender("").Send(ctx, openrails.Email{To: "a@example.test", Subject: "none", Text: "x"}); !errors.Is(err, config.ErrNoFromAddress) {
+		t.Fatalf("a message with no from address: %v, want config.ErrNoFromAddress", err)
 	}
 }

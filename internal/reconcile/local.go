@@ -100,12 +100,13 @@ type LocalPayment struct {
 	AmountNative  int64
 	ReversalKind  string
 	Currency      string
-	Status        string
+	// Status is a reversal's; empty on a charge.
+	Status string
 	// UsageInvoiceID is the usage invoice an owed_payment settled.
 	UsageInvoiceID    *uuid.UUID
 	SubscriptionID    *uuid.UUID
 	RefundedPaymentID *uuid.UUID
-	PurchasedAt       time.Time
+	OccurredAt        time.Time
 }
 
 // LocalPaymentMethod is the slice of billing.payment_methods the diff engine
@@ -119,8 +120,8 @@ type LocalPaymentMethod struct {
 	// id); empty when the rail has one instrument per customer ref.
 	RailMethodRef string
 	Card          models.Card
-	// CardVersionID is the card's latest version; uuid.Nil when it has none.
-	CardVersionID uuid.UUID
+	// CardVersion is the card's version (payment_methods.version).
+	CardVersion int64
 }
 
 // LocalPrice is the slice of billing.prices the subscription materializer
@@ -304,7 +305,7 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 			Rail:            row.Rail,
 			RailCustomerRef: models.DerefStr(row.RailCustomerRef),
 			RailMethodRef:   models.DerefStr(row.RailMethodRef),
-			CardVersionID:   row.CardVersionID,
+			CardVersion:     row.Version,
 		}
 		pm.Card = models.CardFromColumns(row.CardBrand, row.CardLast4, row.CardExpMonth, row.CardExpYear)
 		state.PaymentMethods = append(state.PaymentMethods, pm)
@@ -395,10 +396,10 @@ func (l *PGLocalStateLoader) PaymentsByTransactionIDs(ctx context.Context, provi
 			AmountCents:       row.Amount / moneyutil.MicrosPerCent,
 			AmountNative:      row.Amount,
 			Currency:          row.Currency,
-			Status:            string(row.Status),
+			Status:            models.DerefStr(row.Status),
 			SubscriptionID:    row.SubscriptionID,
 			RefundedPaymentID: row.RefundedPaymentID,
-			PurchasedAt:       row.PurchasedAt,
+			OccurredAt:        row.OccurredAt,
 		}
 		if row.ReversalKind != nil {
 			p.ReversalKind = *row.ReversalKind
@@ -510,7 +511,7 @@ func SolanaDueSubscriptionSourceFromDB(d *db.DB) SolanaDueSubscriptionSource {
 }
 
 // SolanaLocalRecordResolverFromDB resolves pull-intent memo ids. Invoice
-// transfers settle through their reference ledger and invoice attempts; the
+// transfers settle through their reference ledger and collection attempts; the
 // retired price-purchase backfill is not reconstructed. (nil,nil) leaves an
 // unmatched wallet scan for operator review.
 func SolanaLocalRecordResolverFromDB(d *db.DB) SolanaLocalRecordResolver {

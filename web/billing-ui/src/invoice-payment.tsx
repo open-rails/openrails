@@ -13,12 +13,13 @@ import {
   appearanceTheme,
   type BillingAppearance,
 } from "./appearance"
-import type { BillingClient, InvoiceResult } from "./client/client"
+import type { BillingClient } from "./client/client"
 import { BillingError, isBillingError } from "./client/errors"
 import type {
   Invoice,
-  InvoicePaymentAttempt,
-  InvoicePaymentInput,
+  CheckoutSession,
+  CollectionAttempt,
+  PaymentInput,
   PaymentMethod,
 } from "./client/types"
 import { PayButton, TrustLine } from "./components/pay-button"
@@ -49,13 +50,7 @@ import type { SavedPaymentMethod } from "./types"
 import { cn } from "cn"
 import { useBillingStyles } from "./styles"
 
-export interface InvoicePaymentProps {
-  invoiceId: string
-  /**
-   * The invoice as already read (just created, or read by the page): shown at
-   * once instead of read again. Ignored unless its id is `invoiceId`.
-   */
-  invoice?: Invoice
+interface PaymentFormProps {
   /** The client to pay through; default: the provider's. */
   client?: BillingClient
   /** Where a redirect PSP will return to; card PSPs need none. */
@@ -79,18 +74,75 @@ export interface InvoicePaymentProps {
    * payment isn't working?". `{ ccbill: { for: ["mobius"], afterFailures: 2 } }`.
    */
   fallbacks?: PaymentFallbacks
-  /** Once the invoice is complete, or processing on an asynchronous rail. */
-  onSettled?: (invoice: Invoice) => void
   appearance?: BillingAppearance
   className?: string
+}
+
+export interface InvoicePaymentProps extends PaymentFormProps {
+  invoiceId: string
+  /** A previously read invoice with the same id is used for the first render. */
+  invoice?: Invoice
+  onSettled?: (invoice: Invoice) => void
+}
+
+export interface CheckoutPaymentProps extends PaymentFormProps {
+  sessionId: string
+  /** A previously read checkout with the same id is used for the first render. */
+  session?: CheckoutSession
+  onSettled?: (session: CheckoutSession) => void
+}
+
+type Payable = Invoice | CheckoutSession
+type PaymentResult<T extends Payable> = { payable: T; error?: BillingError }
+type CollectionInput = Parameters<BillingClient["payInvoice"]>[1]
+type ConfirmInput = Parameters<BillingClient["confirmInvoice"]>[1]
+
+interface CollectionCommands<T extends Payable> {
+  read(client: BillingClient, id: string, signal?: AbortSignal): Promise<T>
+  attempt(client: BillingClient, id: string, key: string): Promise<CollectionAttempt>
+  pay(client: BillingClient, id: string, input: CollectionInput): Promise<PaymentResult<T>>
+  confirm(client: BillingClient, id: string, input?: ConfirmInput): Promise<PaymentResult<T>>
+}
+
+const invoiceCollection: CollectionCommands<Invoice> = {
+  read: (client, id, signal) => client.getInvoice(id, signal),
+  attempt: (client, id, key) => client.getInvoiceCollectionAttempt(id, key),
+  pay: async (client, id, input) => {
+    const { invoice, error } = await client.payInvoice(id, input)
+    return { payable: invoice, error }
+  },
+  confirm: async (client, id, input) => {
+    const { invoice, error } = await client.confirmInvoice(id, input)
+    return { payable: invoice, error }
+  },
+}
+
+const checkoutCollection: CollectionCommands<CheckoutSession> = {
+  read: (client, id, signal) => client.getCheckoutSession(id, signal),
+  attempt: (client, id, key) => client.getCheckoutSessionCollectionAttempt(id, key),
+  pay: async (client, id, input) => {
+    const { session, error } = await client.payCheckoutSession(id, input)
+    return { payable: session, error }
+  },
+  confirm: async (client, id, input) => {
+    const { session, error } = await client.confirmCheckoutSession(id, input)
+    return { payable: session, error }
+  },
 }
 
 const platformCard = (psp: PspConfig) =>
   psp.custodian === "platform" && psp.rail === "nmi" &&
   psp.flow === "tokenize" && !psp.status && !!psp.config?.public_api_key
 
-const settled = (invoice: Invoice) =>
-  invoice.status === "complete" || invoice.status === "processing"
+const paid = (payable: Payable) =>
+  payable.status === "paid" || payable.status === "complete"
+
+const settled = (payable: Payable) =>
+  paid(payable) || payable.payment.status === "processing"
+
+const canCollect = (payable?: Payable) =>
+  payable !== undefined &&
+  ("invoice_id" in payable || payable.collection_owner === "engine")
 
 // pageURL is where a hosted payment page returns the customer: this page,
 // without its query or fragment, which may hold what a URL must not carry.
@@ -108,7 +160,7 @@ const SOLANA_CONFIRM_MS = 30000
 const SOLANA_WAIT_MS = 20 * 60_000
 // A pay whose answer never arrived may still have been taken: these answers
 // and a lost one are read back under the same key.
-const UNANSWERED = new Set(["idempotency_key_in_use", "idempotency_key_reused", "invoice_payment_in_progress"])
+const UNANSWERED = new Set(["idempotency_key_in_use", "idempotency_key_reused", "payment_in_progress"])
 const unanswered = (cause: unknown) =>
   !isBillingError(cause) || cause.type === "local" || cause.status >= 500 || UNANSWERED.has(cause.code)
 // An attempt that ended without the payment: the next one takes a new key.
@@ -120,9 +172,35 @@ const PROCESSING_POLL_MS = 10000
 const PROCESSING_POLL_MAX_MS = 60000
 
 /** Pays one invoice. Requires `BillingProvider`. */
-export function InvoicePayment({
-  invoiceId,
-  invoice: read,
+export function InvoicePayment({ invoiceId, invoice, ...props }: InvoicePaymentProps) {
+  return (
+    <CollectionPayment
+      key={invoiceId}
+      {...props}
+      payableId={invoiceId}
+      initial={invoice}
+      commands={invoiceCollection}
+    />
+  )
+}
+
+/** Pays one checkout session. Requires `BillingProvider`. */
+export function CheckoutPayment({ sessionId, session, ...props }: CheckoutPaymentProps) {
+  return (
+    <CollectionPayment
+      key={sessionId}
+      {...props}
+      payableId={sessionId}
+      initial={session}
+      commands={checkoutCollection}
+    />
+  )
+}
+
+function CollectionPayment<T extends Payable>({
+  payableId,
+  initial,
+  commands,
   client: given,
   returnUrl,
   savedPaymentMethods = true,
@@ -132,7 +210,12 @@ export function InvoicePayment({
   onSettled,
   appearance,
   className,
-}: InvoicePaymentProps) {
+}: PaymentFormProps & {
+  payableId: string
+  initial?: T
+  onSettled?: (payable: T) => void
+  commands: CollectionCommands<T>
+}) {
   useBillingStyles()
   const m = useMessages()
   const context = useBillingContext()
@@ -144,11 +227,12 @@ export function InvoicePayment({
     refetch: refetchMerchant,
   } = useCustomerConfig()
   const scales = useCurrencyScales()
-  const [invoice, setInvoice] = React.useState(() =>
-    read?.id === invoiceId ? read : undefined
+  const [payable, setPayable] = React.useState(() =>
+    initial?.id === payableId ? initial : undefined
   )
-  // The invoice it was given stands for the first read only.
-  const supplied = React.useRef(invoice)
+  // The payable it was given stands for the first read only.
+  const supplied = React.useRef(payable)
+  const collectible = canCollect(payable)
   const [methods, setMethods] = React.useState<PaymentMethod[]>([])
   const [choice, setChoice] = React.useState<string>(NEW_CARD_VALUE)
   const [pspID, setPspID] = React.useState<string>()
@@ -168,44 +252,44 @@ export function InvoicePayment({
   })
 
   React.useEffect(() => {
-    if (supplied.current?.id === invoiceId) {
+    if (supplied.current?.id === payableId) {
       supplied.current = undefined
       return
     }
     const abort = new AbortController()
-    client.getInvoice(invoiceId, abort.signal).then(setInvoice, (cause: unknown) => {
+    commands.read(client, payableId, abort.signal).then(setPayable, (cause: unknown) => {
       if (!abort.signal.aborted) setError(m.error(cause))
     })
     return () => abort.abort()
-  }, [client, invoiceId, m])
+  }, [client, commands, payableId, m])
 
   React.useEffect(() => {
-    if (!savedPaymentMethods || invoice?.collection_owner !== "engine") return
+    if (!savedPaymentMethods || !collectible) return
     const abort = new AbortController()
     client.listPaymentMethods({ signal: abort.signal }).then(
       (page) => setMethods(page.data),
       () => undefined
     )
     return () => abort.abort()
-  }, [client, savedPaymentMethods, invoice?.collection_owner])
+  }, [client, savedPaymentMethods, collectible])
 
   React.useEffect(() => {
-    if (invoice && settled(invoice)) settledRef.current?.(invoice)
-  }, [invoice])
+    if (payable && settled(payable)) settledRef.current?.(payable)
+  }, [payable])
 
-  // A Solana invoice awaits its wallet until the transfer lands: read it, and
+  // A Solana payable awaits its wallet until the transfer lands: read it, and
   // now and then ask OpenRails to confirm it.
   const awaitingWallet =
-    invoice?.collection_owner === "engine" &&
-    invoice?.payment.status === "requires_action" &&
-    invoice.payment.next_action?.type === "solana_pay"
-  const awaitedInvoice = awaitingWallet ? invoice?.id : undefined
+    collectible &&
+    payable?.payment.status === "requires_action" &&
+    payable.payment.next_action?.type === "solana_pay"
+  const awaitedPayable = awaitingWallet ? payable?.id : undefined
   // A new quote is waited for anew.
   const quote = awaitingWallet
-    ? invoice?.payment.next_action?.payload?.quote_expires_at
+    ? payable?.payment.next_action?.payload?.quote_expires_at
     : undefined
   React.useEffect(() => {
-    if (!awaitedInvoice) return
+    if (!awaitedPayable) return
     const abort = new AbortController()
     const { signal } = abort
     const confirmEvery = SOLANA_CONFIRM_MS / SOLANA_READ_MS
@@ -216,10 +300,10 @@ export function InvoicePayment({
       for (let read = 1; Date.now() < until; read++) {
         await visibleDelay(SOLANA_READ_MS, signal)
         try {
-          setInvoice(
+          setPayable(
             read % confirmEvery === 0
-              ? (await client.confirmInvoice(awaitedInvoice, { signal })).invoice
-              : await client.getInvoice(awaitedInvoice, signal)
+              ? (await commands.confirm(client, awaitedPayable, { signal })).payable
+              : await commands.read(client, awaitedPayable, signal)
           )
         } catch {
           if (signal.aborted) return
@@ -227,12 +311,12 @@ export function InvoicePayment({
       }
     })().catch(() => undefined)
     return () => abort.abort()
-  }, [awaitedInvoice, quote, client])
+  }, [awaitedPayable, quote, client, commands])
 
-  // A processing invoice is confirmed later: show the decline or the receipt
+  // A processing payable is confirmed later: show the decline or the receipt
   // once OpenRails has it.
   const confirming =
-    invoice?.collection_owner === "engine" && invoice.status === "processing"
+    collectible && payable?.payment.status === "processing"
   React.useEffect(() => {
     if (!confirming) return
     const abort = new AbortController()
@@ -240,15 +324,15 @@ export function InvoicePayment({
     void (async () => {
       for (let wait = PROCESSING_POLL_MS; ; wait = Math.min(wait * 2, PROCESSING_POLL_MAX_MS)) {
         await visibleDelay(wait, signal)
-        let next: Invoice
+        let next: T
         try {
-          next = await client.getInvoice(invoiceId, signal)
+          next = await commands.read(client, payableId, signal)
         } catch {
           if (signal.aborted) return
           continue
         }
-        if (next.status === "processing") continue
-        setInvoice(next)
+        if (next.payment.status === "processing") continue
+        setPayable(next)
         // Declined after all: say why, and pay again under a new key.
         if (next.status === "open") {
           const failure = next.payment.last_payment_error?.message
@@ -259,12 +343,12 @@ export function InvoicePayment({
       }
     })().catch(() => undefined)
     return () => abort.abort()
-  }, [confirming, client, invoiceId])
+  }, [confirming, client, commands, payableId])
 
-  // What the invoice offers here, less the fallbacks still kept back.
+  // What the payable offers here, less the fallbacks still kept back.
   const offered = React.useMemo(
-    () => (invoice?.collection_owner === "engine" ? invoice.payment_options : []),
-    [invoice]
+    () => (collectible ? (payable?.payment_options ?? []) : []),
+    [collectible, payable]
   )
   const known = React.useMemo(
     () =>
@@ -276,7 +360,7 @@ export function InvoicePayment({
   const hidden = hiddenFallbacks(fallbacks, offered, known)
   const options = offered.filter((option) => !hidden.has(option.psp_id))
   const psps = known.filter((psp) => !hidden.has(psp.psp_id))
-  // New cards: PSPs whose own fields make a token, where the invoice takes
+  // New cards: PSPs whose own fields make a token, where the payable takes
   // one (a renewal takes saved cards only).
   const cardPsps = psps.filter((psp) => {
     const driver = cardSetupDriver(psp)
@@ -313,7 +397,7 @@ export function InvoicePayment({
   const psp: PspConfig | undefined =
     cardPsps.find((item) => item.psp_id === pspID) ?? cardPsps[0]
   const solana = options.find((option) => option.accepts.includes("solana_pay"))
-  // A PSP with no fields in this page takes the invoice on its hosted page.
+  // A PSP with no fields in this page takes the payable on its hosted page.
   const redirects = psps.filter(
     (item) =>
       cardSetupDriver(item) === null &&
@@ -329,7 +413,7 @@ export function InvoicePayment({
     )
   const hosted = redirects.filter((item) => !fallsBack(item))
   const revealed = redirects.filter(fallsBack)
-  const recurring = invoice?.lines.some((line) => !!(line.billing_interval_hours || line.billing_interval_months)) ?? false
+  const recurring = payable?.lines.some((line) => !!(line.billing_interval_hours || line.billing_interval_months)) ?? false
   const tokens = solana
     ? (merchant?.payment.solana?.tokens ?? []).filter(
         (token) => !recurring || token.recurring_eligible === true
@@ -343,7 +427,7 @@ export function InvoicePayment({
       )
     : undefined
 
-  if (!invoice)
+  if (!payable)
     return error ? (
       <p role="alert" className="text-sm text-destructive">
         {error}
@@ -352,37 +436,38 @@ export function InvoicePayment({
       <LoadingSkeleton />
     )
 
-  const decimals = scales[invoice.currency.toUpperCase()] ?? 2
+  const usage = "usage" in payable ? payable.usage : undefined
+  const decimals = scales[payable.currency.toUpperCase()] ?? 2
   const money = (amount: string) =>
-    formatAmount(amount, invoice.currency, decimals)
+    formatAmount(amount, payable.currency, decimals)
   const currency = config?.currencies?.find(
-    (item) => item.code.toUpperCase() === invoice.currency.toUpperCase()
+    (item) => item.code.toUpperCase() === payable.currency.toUpperCase()
   )
   // Stripe takes the total in minor units; a total that is not a whole
   // number of them is offered no wallet.
   const walletAmount =
     walletPsp && currency?.minor_decimals != null
       ? amountToMinorUnits(
-          invoice.total,
+          payable.total,
           currency.decimals,
           currency.minor_decimals
         )
       : null
 
-  // answer applies an invoice request's answer: settle, run the bank's
+  // answer applies an payable request's answer: settle, run the bank's
   // challenge, or show why the payment failed.
-  const answer = async (result: InvoiceResult): Promise<boolean> => {
-    setInvoice(result.invoice)
+  const answer = async (result: PaymentResult<T>): Promise<boolean> => {
+    setPayable(result.payable)
     if (result.error) {
       setError(
-        result.invoice.payment.last_payment_error?.message ?? result.error.message
+        result.payable.payment.last_payment_error?.message ?? result.error.message
       )
       setKey(crypto.randomUUID())
       return false
     }
-    const next = result.invoice.payment.next_action
-    if (result.invoice.collection_owner !== "engine" || result.invoice.payment.status !== "requires_action" || !next) return true
-    // The page shows the wallet's request and reads the invoice until it lands.
+    const next = result.payable.payment.next_action
+    if (!canCollect(result.payable) || result.payable.payment.status !== "requires_action" || !next) return true
+    // The page shows the wallet's request and reads the payable until it lands.
     if (next.type === "solana_pay") return true
     if (next.type === "redirect_to_url" && next.url) {
       window.location.assign(next.url)
@@ -404,14 +489,14 @@ export function InvoicePayment({
       const answered = await stripe.handleNextAction({ clientSecret: secret })
       if (answered.error) throw new Error(answered.error.message)
     }
-    let confirmed: InvoiceResult
+    let confirmed: PaymentResult<T>
     try {
-      confirmed = await client.confirmInvoice(invoice.id)
+      confirmed = await commands.confirm(client, payable.id)
     } catch (cause) {
       // The challenge passed and only its confirmation was lost: the same
       // payment, under the same key, read again.
-      const current = await client.getInvoice(invoice.id).catch(() => undefined)
-      if (current) setInvoice(current)
+      const current = await commands.read(client, payable.id).catch(() => undefined)
+      if (current) setPayable(current)
       setError(message(cause))
       return false
     }
@@ -424,44 +509,44 @@ export function InvoicePayment({
       : m.error(cause)
 
   // recover reads back what a pay under key did when its answer was lost:
-  // the invoice as the pay would have answered it, or undefined when nothing
+  // the payable as the pay would have answered it, or undefined when nothing
   // was taken under the key or it cannot be read now, and the key stays for
   // the retry.
-  const recover = async (): Promise<InvoiceResult | undefined> => {
-    let attempt: InvoicePaymentAttempt
-    let current: Invoice
+  const recover = async (): Promise<PaymentResult<T> | undefined> => {
+    let attempt: CollectionAttempt
+    let current: T
     try {
-      attempt = await client.getInvoicePaymentAttempt(invoice.id, key)
-      current = await client.getInvoice(invoice.id)
+      attempt = await commands.attempt(client, payable.id, key)
+      current = await commands.read(client, payable.id)
     } catch {
       return undefined
     }
-    if (!ENDED.has(attempt.state)) return { invoice: current }
+    if (!ENDED.has(attempt.state)) return { payable: current }
     const failure = current.payment.last_payment_error?.message ?? m.t("errors.generic")
-    return { invoice: current, error: new BillingError(402, { type: "card_error", code: "payment_failed", message: failure }) }
+    return { payable: current, error: new BillingError(402, { type: "card_error", code: "payment_failed", message: failure }) }
   }
 
   // pay answers whether the payment went through (or awaits its rail).
   const pay = async (
-    payment: () => Promise<InvoicePaymentInput>,
+    payment: () => Promise<PaymentInput>,
     preserveUnconfirmed = false,
     reusable?: boolean
   ): Promise<boolean> => {
     if (
       busy ||
-      invoice.collection_owner !== "engine" ||
+      !collectible ||
       (pendingSaved && !preserveUnconfirmed)
     )
       return false
     setBusy(true)
     setError(undefined)
     try {
-      let result: InvoiceResult | undefined
+      let result: PaymentResult<T> | undefined
       try {
         const input = await payment()
-        result = await client.payInvoice(invoice.id, {
+        result = await commands.pay(client, payable.id, {
           payment: input,
-          expectedTotal: invoice.total,
+          expectedTotal: payable.total,
           idempotencyKey: key,
           ...(reusable === undefined ? {} : { reusable }),
         })
@@ -496,11 +581,11 @@ export function InvoicePayment({
   // A payment the bank asks the customer to authenticate before they came
   // here (a renewal charged while they were away).
   const authenticate = async () => {
-    if (busy || invoice.collection_owner !== "engine") return
+    if (busy || !collectible) return
     setBusy(true)
     setError(undefined)
     try {
-      await answer({ invoice })
+      await answer({ payable })
     } catch (cause) {
       setError(
         !isBillingError(cause) && cause instanceof Error && cause.message
@@ -512,22 +597,22 @@ export function InvoicePayment({
     }
   }
   const awaitingAuthentication =
-    invoice.collection_owner === "engine" &&
-    invoice.status === "open" &&
-    invoice.payment.status === "requires_action" &&
-    invoice.payment.next_action?.type === "authenticate"
+    collectible &&
+    payable.status === "open" &&
+    payable.payment.status === "requires_action" &&
+    payable.payment.next_action?.type === "authenticate"
   // Back from a PSP's page before it reported the payment.
   const awaitingRedirect =
-    invoice.collection_owner === "engine" &&
-    invoice.status === "open" &&
-    invoice.payment.status === "requires_action" &&
-    invoice.payment.next_action?.type === "redirect_to_url" &&
-    !!invoice.payment.next_action.url
+    collectible &&
+    payable.status === "open" &&
+    payable.payment.status === "requires_action" &&
+    payable.payment.next_action?.type === "redirect_to_url" &&
+    !!payable.payment.next_action.url
   const redirectPsp = merchant?.payment.psps.find(
-    (item) => item.psp_id === invoice.payment.next_action?.psp_id
+    (item) => item.psp_id === payable.payment.next_action?.psp_id
   )
 
-  // A usage invoice is paid for what it still owes; a written-off one too.
+  // A usage payable is paid for what it still owes; a written-off one too.
   const payLabel = recurring ? "Subscribe" : "Pay"
   const profile = merchant?.merchant
   const terms =
@@ -549,10 +634,10 @@ export function InvoicePayment({
       </>
     ) : undefined
   const open =
-    invoice.collection_owner === "engine" &&
-    (invoice.status === "open" ||
-      (invoice.status === "uncollectible" && !!invoice.usage)) &&
-    invoice.payment.status === "requires_payment_method"
+    collectible &&
+    (payable.status === "open" ||
+      (payable.status === "uncollectible" && !!usage)) &&
+    payable.payment.status === "requires_payment_method"
 
   return (
     <div
@@ -561,9 +646,9 @@ export function InvoicePayment({
       style={appearanceStyle(appearance)}
     >
       <div className="grid">
-        {invoice.lines.map((line) => (
+        {payable.lines.map((line, index) => (
           <div
-            key={line.id}
+            key={"id" in line ? line.id : index}
             className="flex items-start justify-between gap-4 py-2 text-[13.5px]"
           >
             <span>
@@ -578,14 +663,14 @@ export function InvoicePayment({
         <div className="flex items-start justify-between gap-4 border-t border-border pt-3 text-[13.5px] font-semibold">
           <span>Total</span>
           <span className="whitespace-nowrap tabular-nums">
-            {money(invoice.total)}
+            {money(payable.total)}
           </span>
         </div>
-        {invoice.usage && invoice.usage.amount_paid !== "0" && (
+        {usage && usage.amount_paid !== "0" && (
           <div className="flex items-start justify-between gap-4 pt-1 text-[13.5px]">
             <span>Due</span>
             <span className="whitespace-nowrap tabular-nums">
-              {money(invoice.usage.amount_due)}
+              {money(usage.amount_due)}
             </span>
           </div>
         )}
@@ -593,33 +678,33 @@ export function InvoicePayment({
 
       {awaitingWallet ? (
         <SolanaBody
-          amountLabel={`${invoice.payment.next_action?.payload?.token_amount ?? ""} ${invoice.payment.next_action?.payload?.token_symbol ?? ""}`.trim()}
-          payload={invoice.payment.next_action?.url ?? undefined}
+          amountLabel={`${payable.payment.next_action?.payload?.token_amount ?? ""} ${payable.payment.next_action?.payload?.token_symbol ?? ""}`.trim()}
+          payload={payable.payment.next_action?.url ?? undefined}
           statusLine="Waiting for your wallet's payment"
         />
-      ) : invoice.status === "complete" ? (
+      ) : paid(payable) ? (
         <p role="status" className="text-sm font-semibold">
           Payment complete
         </p>
-      ) : invoice.collection_owner !== "engine" ? (
+      ) : !collectible ? (
         <p role="status" className="text-sm text-muted-foreground">
           This bill is collected by the payment provider. No payment is needed here.
         </p>
-      ) : invoice.status === "processing" ? (
+      ) : payable.payment.status === "processing" ? (
         <p role="status" className="text-sm text-muted-foreground">
           We're confirming this payment with the payment provider. You won't be
           charged twice, and this page updates once the provider answers.
         </p>
-      ) : invoice.status !== "open" ? (
+      ) : payable.status !== "open" ? (
         <p role="status" className="text-sm text-muted-foreground">
-          This invoice can no longer be paid.
+          {"invoice_id" in payable ? "This checkout has expired." : "This invoice can no longer be paid."}
         </p>
       ) : awaitingRedirect ? (
         <form
           className="grid gap-4"
           onSubmit={(event) => {
             event.preventDefault()
-            window.location.assign(invoice.payment.next_action!.url!)
+            window.location.assign(payable.payment.next_action!.url!)
           }}
         >
           <p className="text-sm text-muted-foreground">
@@ -655,7 +740,7 @@ export function InvoicePayment({
             <StripeWallets
               publishableKey={walletPsp.config!.publishable_key!}
               amount={walletAmount}
-              currency={invoice.currency}
+              currency={payable.currency}
               onAvailable={setWalletShown}
               onPaymentMethod={(method) =>
                 pay(async () => ({ token: method, psp_id: walletPsp.psp_id }))
@@ -673,7 +758,7 @@ export function InvoicePayment({
               value={choice}
               onChange={setChoice}
               disabled={busy || !open || !!pendingSaved}
-              idPrefix={`orck-invoice-${invoice.id}`}
+              idPrefix={`orck-payable-${payable.id}`}
             />
           ) : null}
           {choice !== NEW_CARD_VALUE ? (

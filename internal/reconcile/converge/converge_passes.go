@@ -12,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/catalogrules"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
@@ -104,28 +106,6 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Provider:   "self",
 			Evidence:   map[string]any{"subscription_id": billing.SubscriptionID(s.ID).String(), "customer_id": s.CustomerID.String(), "status": string(s.Status), "cause": "subscription_without_grant"},
 			Repair:     func(ctx context.Context) error { return p.lockedDeriveSubscription(ctx, scope, s) },
-		})
-	}
-
-	// derive.wallet.missing — a completed solana wallet payment with a stored
-	// access window and no grant. AUTO-repaired (the stored expiration is the
-	// window). A no-op for live payments; it fires on imported ones.
-	ungrantedWallet, err := access.UngrantedWalletPayments(ctx, customer, scanSince, convergeScanCap)
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan ungranted wallet payments: %w", err)
-	}
-	markTruncated(ctx, len(ungrantedWallet), "derive.wallet.missing")
-	for i := range ungrantedWallet {
-		w := ungrantedWallet[i]
-		out = append(out, ConvergeFinding{
-			Type:       "derive.wallet.missing",
-			Shape:      ShapeMissing,
-			Class:      ClassAuto,
-			Severity:   "high",
-			SubjectKey: "payment:" + w.ID.String(),
-			Provider:   "self",
-			Evidence:   map[string]any{"payment_id": billing.PaymentID(w.ID).String(), "customer_id": w.CustomerID.String(), "cause": "wallet_payment_without_grant"},
-			Repair:     func(ctx context.Context) error { return access.DeriveWalletGrant(ctx, w) },
 		})
 	}
 
@@ -317,11 +297,9 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	// life.provider_intent.stuck — a rail intent sitting non-terminal beyond
 	// the stuck thresholds; a pending one counts from its next attempt until it
 	// is parked, so one scheduled ahead or deferred is not stuck, and from its
-	// creation once parked. Mode/kill-switch parks are informational (the
-	// intent's job runs it once the blocker lifts), except a customer's card
-	// deletion, which no job runs; anything else means
-	// provider failures, bad credentials or a lost job. Never repaired here:
-	// the intent's job owns it.
+	// creation once parked. One blocked on a cause is that cause's finding;
+	// anything else means provider failures or a lost job. Never repaired
+	// here: the intent's job owns it.
 	actionCutoff, verifyCutoff := now.Add(-stuckActionableAge), now.Add(-stuckVerifyAge)
 	stuck, err := q.ListStuckProviderIntents(ctx, gen.ListStuckProviderIntentsParams{
 		MerchantID: mid, ActionCutoff: actionCutoff, VerifyCutoff: verifyCutoff, RowLimit: convergeScanCap,
@@ -353,13 +331,6 @@ const (
 	stuckActionableAge = 24 * time.Hour // pending / failed_retryable
 	stuckVerifyAge     = 2 * time.Hour  // in_flight / unknown_needs_verify
 )
-
-// isPostureParkedReason reports whether last_failure_reason records a
-// deliberate park by the merchant's write posture (intents.GateExecution and
-// the wire chokes name it). Parked is not broken — each intent's job runs it
-// when the posture lifts — so the finding is informational, not the admin
-// queue; a card removal has no job and stays in it.
-func isPostureParkedReason(reason string) bool { return strings.Contains(reason, "write posture") }
 
 // cardDeletionTarget names the card and customer a card removal acts on,
 // from its payload: customer_id, or user_id on a native vault removal; and
@@ -441,18 +412,6 @@ func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFi
 		f.RecommendedAction = fmt.Sprintf("NMI cannot confirm card removal %s (payment method %s, customer %s) under the key that saw the card, and no retry will. Once NMI shows, under the PSP's current key, that vault %s no longer holds the card, finish it: openrails intents resolve --merchant id:%s --intent %s --receipt %s --reason <evidence>", ref, card, customer, vault, si.MerchantID, ref, vault)
 		return f
 	}
-	if si.LastFailureReason != nil && isPostureParkedReason(*si.LastFailureReason) {
-		// A card removal runs only when a customer or staff asks for it: no
-		// job runs it when the posture lifts, so it stays with a person.
-		if intents.ManualPaymentMethodDelete(*si) {
-			card, customer, _ := target()
-			f.RecommendedAction = fmt.Sprintf("Card removal %s (payment method %s, customer %s) was held while provider writes were off, and nothing retries it: it runs only when a removal is asked for again. Once writes are on, ask the customer to remove the card again, or remove it with DELETE /v1/admin/customers/%s/payment-methods/%s.", si.ID, card, customer, customer, card)
-			f.Severity = "low" // stays in review, sends no email per held card
-			return f
-		}
-		f.Class = ClassAuto // no Repair → reconcile_required (informational)
-		f.Severity = "low"
-	}
 	return f
 }
 
@@ -465,7 +424,8 @@ const accessLapseLookback = 25 * time.Hour
 
 // notifyPass sends access-ended notices for grant and purchase ends and payment
 // reversals, and finds missing notices only for subscription and grace ends.
-// Any premium_ended event at or after the close deduplicates the notice.
+// A premium_ended event for the same product at or after the close
+// deduplicates the notice.
 type notifyPass struct {
 	e        *ConvergeEngine
 	lookback time.Duration
@@ -491,7 +451,7 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		}
 		closedAt := c.ClosedAt.UTC()
 		already, err := q.PremiumEndedNotificationExistsSince(ctx, gen.PremiumEndedNotificationExistsSinceParams{
-			MerchantID: scope.Merchant.UUID(), CustomerID: c.CustomerID, Since: closedAt,
+			MerchantID: scope.Merchant.UUID(), CustomerID: c.CustomerID, ProductID: billing.ProductID(c.ProductID).String(), Since: closedAt,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("notify: check premium_ended dedupe: %w", err)
@@ -819,8 +779,8 @@ func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now ti
 		b.count++
 		// A row no record dates entering unverified has no known age.
 		since := r.UnverifiedAt
-		if since != nil && (b.oldest.IsZero() || since.Before(b.oldest)) {
-			b.oldest = *since
+		if !since.IsZero() && (b.oldest.IsZero() || since.Before(b.oldest)) {
+			b.oldest = since
 		}
 		// A row awaiting its provider is our stale record, reported as its
 		// PSP's known-through; only a read that could not tell escalates.
@@ -828,7 +788,7 @@ func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now ti
 			b.awaiting++
 			continue
 		}
-		if since == nil || now.Sub(*since) < unverifiedUnresolvedAfter {
+		if since.IsZero() || now.Sub(since) < unverifiedUnresolvedAfter {
 			continue
 		}
 		evidence := map[string]any{"subscription_id": billing.SubscriptionID(r.ID).String(), "rail": r.Rail, "unverified_since": since.UTC(), "reads": r.Reads}
@@ -872,7 +832,7 @@ const (
 
 func (*derivePass) Standing() []string {
 	return []string{"derive.grant.missing", "derive.grant.excess",
-		"derive.subscription.missing", "derive.wallet.missing", "derive.grant_effect.mismatch", reconcile.FindingAccessUnjustified}
+		"derive.subscription.missing", "derive.grant_effect.mismatch", reconcile.FindingAccessUnjustified}
 }
 
 // Standing leaves out the stuck and abandoned provider operations, which
@@ -894,17 +854,49 @@ func (*conPass) Standing() []string {
 	return []string{"consistency.reference.source_reference", findingDuplicateCharge, "consistency.duplicate.ownership", FindingDuplicateSubscription}
 }
 
+// heldRenewals is held renewals' record under the finding of the control
+// that holds them.
+const heldRenewals = "renewals"
+
 // heldRenewalsFinding reports engine renewals with no outcome past their
-// allowance: collection is stopped (fleet halted, rebills held, breaker,
-// readonly). Members keep access by default, so the backlog is the operator's
-// signal. It resolves once collection resumes and the renewals are attempted.
+// allowance: collection is stopped. Members keep access by default, so the
+// backlog is the operator's signal. Renewals the merchant's held rebills or
+// writes hold are that cause's (its finding, its release); any other stop
+// (a halted fleet, a breaker) raises this, which resolves once collection
+// resumes and the renewals are attempted.
 func (p *healthPass) heldRenewalsFinding(ctx context.Context, scope Scope, now time.Time) (*ConvergeFinding, error) {
-	h, err := p.e.DB.Gen(ctx).SummarizeHeldEngineRenewals(ctx, gen.SummarizeHeldEngineRenewalsParams{MerchantID: scope.Merchant.UUID(), Now: now})
+	q := p.e.DB.Gen(ctx)
+	h, err := q.SummarizeHeldEngineRenewals(ctx, gen.SummarizeHeldEngineRenewalsParams{MerchantID: scope.Merchant.UUID(), Now: now})
 	if err != nil {
 		return nil, fmt.Errorf("life: summarize held renewals: %w", err)
 	}
+	mid := scope.Merchant.UUID()
+	var cause blocks.Cause
+	if c, err := controls.Load(ctx, q, mid); err == nil && h.Held > 0 {
+		switch p := c.Posture(); {
+		case p.ReadOnly():
+			cause = blocks.MerchantReadonly
+		case c.RebillsHeld:
+			cause = blocks.MerchantRebills
+		case p.Limited():
+			cause = blocks.MerchantLimited
+		}
+	}
+	// Renewals a control no longer holds leave its finding.
+	for _, t := range []string{blocks.MerchantReadonly.FindingType(), blocks.MerchantRebills.FindingType()} {
+		if cause != "" && cause.FindingType() == t {
+			continue
+		}
+		if _, err := findings.Clear(ctx, q, mid, t, heldRenewals); err != nil {
+			return nil, fmt.Errorf("life: clear held renewals: %w", err)
+		}
+	}
 	if h.Held == 0 {
 		return nil, nil
+	}
+	if cause != "" {
+		return nil, blocks.Raise(ctx, q, mid, cause, heldRenewals,
+			map[string]any{"renewals": h.Held, "oldest_paid_through": h.OldestDueAt.UTC()})
 	}
 	age := max(now.Sub(h.OldestDueAt), 0)
 	return &ConvergeFinding{

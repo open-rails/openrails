@@ -1,11 +1,11 @@
 // Package subscriptionlog writes what a subscription write changed, in the
-// writer's transaction: its change log (status, card and retry changes), its
-// cancellations and the pending import end a decided cancel supersedes, its
-// verification, the ownership claims it releases, the stored-card check it
-// needs, the park it closes, its MRR (mrrhistory), its revenue schedules' end
-// (books) and its ended renewals (renewals). Every writer of
-// billing.subscriptions goes through Write; a merchant archive restore writes
-// rows as archived and calls none of it.
+// writer's transaction: its change log (status, price, card and retry
+// changes), the pending import end a decided cancel supersedes, its
+// verification, the stored-card check it needs, the park it closes, its MRR
+// facts and cancel decisions (mrrhistory), its revenue schedules' end (books)
+// and its ended renewals (renewals). Every writer of billing.subscriptions
+// goes through Write; a merchant archive restore writes rows as archived and
+// calls none of it.
 package subscriptionlog
 
 import (
@@ -35,15 +35,32 @@ type Attribution struct {
 	// ProviderEnd is a cancel its provider decided: a read's or notice's end
 	// (subscriptions.WithProviderRead), not OpenRails' dunning or a person's.
 	ProviderEnd bool
+	// PriceMigrationID is the migration whose move a price change is.
+	PriceMigrationID *uuid.UUID
+	// CancelReason is a staff member's or the system's reason for a cancel
+	// the write decides, kept on its cancel decision.
+	CancelReason string
 }
 
 // By is the context's attribution with decision.
 func By(ctx context.Context, decision string) Attribution {
-	return Attribution{Attribution: history.FromContext(ctx), Decision: decision}
+	by := Attribution{Attribution: history.FromContext(ctx), Decision: decision}
+	if id, ok := ctx.Value(priceMigrationKey{}).(uuid.UUID); ok {
+		by.PriceMigrationID = &id
+	}
+	return by
+}
+
+type priceMigrationKey struct{}
+
+// WithPriceMigration names the price migration whose move the writes under
+// ctx make: their price changes are its applied moves.
+func WithPriceMigration(ctx context.Context, id uuid.UUID) context.Context {
+	return context.WithValue(ctx, priceMigrationKey{}, id)
 }
 
 // UnverifiedChannel prefixes the per-schema channel a subscription becoming
-// unverified is announced on, "<merchant>:<subscription>".
+// unverified is announced on, "<merchant>:<psp>".
 const UnverifiedChannel = "openrails_unverified:"
 
 // Write locks the rows ids name, runs write (a statement returning the rows
@@ -101,20 +118,12 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if err := billingChanges(ctx, q, old, s, by); err != nil {
 		return err
 	}
-	if err := cancellation(ctx, q, old, s); err != nil {
-		return err
-	}
 	if err := dropPendingImportEnd(ctx, q, old, s, by); err != nil {
 		return err
 	}
 	if old == nil || old.Status != s.Status || !sameTime(old.DeletedAt, s.DeletedAt) {
 		if err := verification(ctx, q, s); err != nil {
 			return err
-		}
-	}
-	if old != nil && (old.Status != s.Status || !sameTime(old.DeletedAt, s.DeletedAt)) && (s.Status == "canceled" || s.DeletedAt != nil) {
-		if err := q.ReleaseOwnershipClaims(ctx, gen.ReleaseOwnershipClaimsParams{MerchantID: s.MerchantID, HolderType: "subscription", HolderIds: []uuid.UUID{s.ID}}); err != nil {
-			return fmt.Errorf("release ownership claims of %s: %w", s.ID, err)
 		}
 	}
 	if err := storedCardCheck(ctx, q, old, s); err != nil {
@@ -125,7 +134,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 			return err
 		}
 	}
-	if err := mrrhistory.Track(ctx, q, old, s); err != nil {
+	if err := mrrhistory.Record(ctx, q, old, s, mrrhistory.Who{Origin: by.Origin, Actor: by.Actor, Reason: by.CancelReason}); err != nil {
 		return err
 	}
 	if old == nil {
@@ -162,11 +171,18 @@ func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 	return nil
 }
 
-// billingChanges records a change of the subscription's own card and of its
-// retry schedule.
+// billingChanges records a change of the subscription's price, of its own
+// card and of its retry schedule.
 func billingChanges(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
 	if old == nil {
 		return nil
+	}
+	if s.PriceID != nil && !sameID(old.PriceID, s.PriceID) {
+		p := change(s, "price", by)
+		p.FromPriceID, p.ToPriceID, p.PriceMigrationID = old.PriceID, s.PriceID, by.PriceMigrationID
+		if err := q.InsertSubscriptionChange(ctx, p); err != nil {
+			return fmt.Errorf("record price change of %s: %w", s.ID, err)
+		}
 	}
 	if !sameID(old.PaymentMethodID, s.PaymentMethodID) {
 		p := change(s, "card_selection", by)
@@ -194,36 +210,6 @@ func billingChanges(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubs
 func change(s *gen.BillingSubscription, kind string, by Attribution) gen.InsertSubscriptionChangeParams {
 	return gen.InsertSubscriptionChangeParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, Kind: kind, OccurredAt: s.UpdatedAt,
 		Decision: text(by.Decision), Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor), OperationID: by.OperationID}
-}
-
-// cancellation opens a cancel decision when a subscription becomes
-// canceled, and reverses the open one when it leaves canceled. An inserted
-// row canceled is a decision when it says when it was decided or ends later.
-func cancellation(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription) error {
-	open := func(at time.Time) error {
-		if err := q.OpenSubscriptionCancellation(ctx, gen.OpenSubscriptionCancellationParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, CancelType: s.CancelType, DecidedAt: at}); err != nil {
-			return fmt.Errorf("record cancellation of %s: %w", s.ID, err)
-		}
-		return nil
-	}
-	switch {
-	case old == nil:
-		if s.Status == "canceled" && s.DeletedAt == nil && (s.CanceledAt != nil || s.EndedAt != nil && s.EndedAt.After(s.UpdatedAt)) {
-			at := s.UpdatedAt
-			if s.CanceledAt != nil {
-				at = *s.CanceledAt
-			}
-			return open(at)
-		}
-	case old.Status == s.Status:
-	case s.Status == "canceled":
-		return open(s.UpdatedAt)
-	case old.Status == "canceled":
-		if err := q.ReverseSubscriptionCancellation(ctx, gen.ReverseSubscriptionCancellationParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, ReversedAt: s.UpdatedAt}); err != nil {
-			return fmt.Errorf("reverse cancellation of %s: %w", s.ID, err)
-		}
-	}
-	return nil
 }
 
 // dropPendingImportEnd drops the end a book left pending on a subscription
@@ -254,7 +240,7 @@ func verification(ctx context.Context, q *gen.Queries, s *gen.BillingSubscriptio
 	if err != nil || n == 0 {
 		return err
 	}
-	return db.Notify(ctx, q, UnverifiedChannel, s.MerchantID.String()+":"+s.ID.String())
+	return db.Notify(ctx, q, UnverifiedChannel, s.MerchantID.String()+":"+s.PspID.String())
 }
 
 // storedCardCheck makes the card a live subscription renews on due for a
@@ -274,8 +260,8 @@ func storedCardCheck(ctx context.Context, q *gen.Queries, old, s *gen.BillingSub
 	return q.MarkStoredCardCheck(ctx, gen.MarkStoredCardCheckParams{MerchantID: s.MerchantID, PaymentMethodID: *card})
 }
 
-// Card is the card a subscription renews on: its own, else, engine-collected
-// on NMI or Stripe, its customer's default card in its price's currency.
+// Card is the card a subscription renews on: its own, else, a priced card
+// subscription on NMI or Stripe, its customer's default card.
 func Card(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) (*uuid.UUID, error) {
 	if s.PaymentMethodID != nil {
 		return s.PaymentMethodID, nil
@@ -283,7 +269,7 @@ func Card(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) (*uuid
 	if s.PriceID == nil || (s.Rail != "nmi" && s.Rail != "stripe") || (s.CollectionPolicy != "engine" && s.CollectionPolicy != "nmi_schedule") {
 		return nil, nil
 	}
-	card, err := q.GetSubscriptionDefaultCard(ctx, gen.GetSubscriptionDefaultCardParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID, PriceID: *s.PriceID})
+	card, err := q.GetSubscriptionDefaultCard(ctx, gen.GetSubscriptionDefaultCardParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID})
 	if db.IsNotFound(err) {
 		return nil, nil
 	}
@@ -359,9 +345,9 @@ func AccessShortened(ctx context.Context, q *gen.Queries, merchantID, subscripti
 	return nil
 }
 
-// CardVersion records a new version of a card as a change of every live
+// CardVersion records a change to a card as a change of every live
 // subscription renewing on it, attributed to by (else to source).
-func CardVersion(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, versionID uuid.UUID, kind, source string, by Attribution) error {
+func CardVersion(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID uuid.UUID, kind, source string, by Attribution) error {
 	origin, executor := by.Origin, by.Executor
 	if origin == "" {
 		origin = source
@@ -370,17 +356,17 @@ func CardVersion(ctx context.Context, q *gen.Queries, merchantID, customerID, me
 		executor = source
 	}
 	return q.RecordCardVersionChanges(ctx, gen.RecordCardVersionChangesParams{MerchantID: merchantID, CustomerID: customerID, PaymentMethodID: methodID,
-		VersionID: versionID, Kind: kind, Origin: text(origin), Actor: text(by.Actor), Executor: text(executor), OperationID: by.OperationID})
+		Kind: kind, Origin: text(origin), Actor: text(by.Actor), Executor: text(executor), OperationID: by.OperationID})
 }
 
-// DefaultCardChanged records a customer's default card in a currency moving
-// from one card to another as a change of every live subscription following
-// it, and makes the new default due for a check.
-func DefaultCardChanged(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, from, to *uuid.UUID, by Attribution) error {
+// DefaultCardChanged records a customer's default card moving from one card
+// to another as a change of every live subscription following it, and makes
+// the new default due for a check.
+func DefaultCardChanged(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, from, to *uuid.UUID, by Attribution) error {
 	if sameID(from, to) {
 		return nil
 	}
-	if err := q.RecordDefaultCardChanges(ctx, gen.RecordDefaultCardChangesParams{MerchantID: merchantID, CustomerID: customerID, Currency: currency,
+	if err := q.RecordDefaultCardChanges(ctx, gen.RecordDefaultCardChangesParams{MerchantID: merchantID, CustomerID: customerID,
 		FromPaymentMethodID: from, ToPaymentMethodID: to, Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor), OperationID: by.OperationID}); err != nil {
 		return fmt.Errorf("record default card change: %w", err)
 	}
@@ -390,16 +376,16 @@ func DefaultCardChanged(ctx context.Context, q *gen.Queries, merchantID, custome
 	return q.MarkStoredCardCheck(ctx, gen.MarkStoredCardCheckParams{MerchantID: merchantID, PaymentMethodID: *to})
 }
 
-// ReleaseInactiveDefault clears the card from every currency it is a
-// customer's default in once it is no longer active. Every writer that moves
-// a card out of active calls it in the same transaction.
+// ReleaseInactiveDefault clears the card as its customer's default once it is
+// no longer active. Every writer that moves a card out of active calls it in
+// the same transaction.
 func ReleaseInactiveDefault(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID) error {
 	released, err := q.ReleaseInactiveDefaults(ctx, gen.ReleaseInactiveDefaultsParams{MerchantID: merchantID, PaymentMethodID: methodID})
 	if err != nil {
 		return fmt.Errorf("release inactive default card %s: %w", methodID, err)
 	}
-	for _, r := range released {
-		if err := DefaultCardChanged(ctx, q, merchantID, r.CustomerID, r.Currency, &methodID, nil, Attribution{}); err != nil {
+	for _, customer := range released {
+		if err := DefaultCardChanged(ctx, q, merchantID, customer, &methodID, nil, Attribution{}); err != nil {
 			return err
 		}
 	}

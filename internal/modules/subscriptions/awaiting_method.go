@@ -7,6 +7,9 @@ import (
 	"maps"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
@@ -41,8 +44,7 @@ func (e DueEnd) decision(now time.Time) (lifecycle.Event, EffectOptions, Premise
 			if !locked.AdviceDeferred() || locked.GraceEndsAt.After(now) {
 				return false, nil
 			}
-			reason := CancelIssuerDeferred
-			locked.CancelFeedback = &reason
+			locked.SetCancelReason(CancelIssuerDeferred)
 			return true, nil
 		}
 	case EndHeldOutcome:
@@ -64,10 +66,16 @@ func (e DueEnd) heldAction(sub *models.Subscription, blocked string) string {
 	return fmt.Sprintf("subscription %s reached a held terminal outcome but ending it was refused (%s); it keeps access. %s", sub.ID, blocked, SwitchRemedy)
 }
 
-// EndDue applies the end e to sub. With the operator's destructive switch off
-// (blocked) the row keeps waiting, access intact, under a standing finding.
-func (s *SubscriptionLifecycleService) EndDue(ctx context.Context, d *db.DB, sub *models.Subscription, e DueEnd, blocked string) (bool, error) {
+// EndDue applies the end e to sub. One blocked keeps waiting, access intact:
+// under the finding of its cause (heldBy, the merchant's writes or destructive
+// arming), whose release runs the due pass again, else under a standing
+// finding of its own.
+func (s *SubscriptionLifecycleService) EndDue(ctx context.Context, d *db.DB, sub *models.Subscription, e DueEnd, heldBy blocks.Cause, blocked string) (bool, error) {
 	now := s.now()
+	if heldBy != "" {
+		return false, blocks.Raise(ctx, d.Gen(ctx), sub.MerchantID, heldBy, heldSubject(sub.ID),
+			map[string]any{"subscription_id": sub.ID, "status": sub.Status, "refusal": blocked})
+	}
 	if blocked != "" {
 		held := TerminalHold{Reason: blocked, Remedy: SwitchRemedy}
 		return false, s.raiseTerminalHeld(ctx, d, sub, held, e.heldAction(sub, blocked), nil, now)
@@ -83,23 +91,16 @@ func (s *SubscriptionLifecycleService) PreviewDueEnd(ctx context.Context, d *db.
 	return s.PreviewDecide(ctx, d, sub, ev, opts, premise, now)
 }
 
-// ExpireAwaitingMethod ends a membership whose wait for a new card outlived
-// its dunning window, as a spent schedule would: its ending's reason is
-// expired.
-func (s *SubscriptionLifecycleService) ExpireAwaitingMethod(ctx context.Context, d *db.DB, sub *models.Subscription, blocked string) (bool, error) {
-	return s.EndDue(ctx, d, sub, EndAwaitingMethod, blocked)
-}
+// heldSubject is a held outcome's record under the finding of its cause.
+func heldSubject(id uuid.UUID) string { return "subscription:" + id.String() }
 
-// EndAdviceDeferred ends, at the next renewal, a case the network's advice
-// deferred there: exhausted, its ending issuer_deferred.
-func (s *SubscriptionLifecycleService) EndAdviceDeferred(ctx context.Context, d *db.DB, sub *models.Subscription, blocked string) (bool, error) {
-	return s.EndDue(ctx, d, sub, EndAdviceDeferred, blocked)
-}
-
-// EndHeldOutcome ends an engine case whose terminal outcome waited for the
-// merchant's destructive arming, as a spent schedule would.
-func (s *SubscriptionLifecycleService) EndHeldOutcome(ctx context.Context, d *db.DB, sub *models.Subscription, blocked string) (bool, error) {
-	return s.EndDue(ctx, d, sub, EndHeldOutcome, blocked)
+// heldByArming is the merchant's destructive arming when it is disarmed: the
+// cause a terminal outcome its gate refused waits on.
+func heldByArming(ctx context.Context, d *db.DB, merchantID uuid.UUID) blocks.Cause {
+	if c, err := controls.Load(ctx, d.Gen(ctx), merchantID); err == nil && !c.DestructiveArmed {
+		return blocks.MerchantDestructive
+	}
+	return ""
 }
 
 // raiseTerminalHeld records a terminal outcome a hold refused as a standing

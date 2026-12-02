@@ -54,7 +54,7 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 	}
 	clock = timeutil.FirstClock(clock)
 	refund := ""
-	if clock.Now().Sub(payment.PurchasedAt) <= ChargeAfterCancelRefundWindow {
+	if clock.Now().Sub(payment.OccurredAt) <= ChargeAfterCancelRefundWindow {
 		key := RefundIdempotencyKey(payment.ID, chargeAfterCancelRefundKey)
 		if refund, err = queueChargeAfterCancelRefund(ctx, d, mid.UUID(), payment, key, clock); err != nil {
 			return err
@@ -159,7 +159,15 @@ func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *models.Paym
 // payment; it answers the intent key and the reservation, or "" when the rail
 // cannot refund automatically or nothing remains.
 func queueFullRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
-	if payment.Rail == models.RailCCBill || payment.PspID == nil {
+	return queueRefund(ctx, d, merchantID, payment, 0, key, kind, reason, why, metadata, clock)
+}
+
+// queueRefund is queueFullRefund for part of payment: amount, at most what
+// remains (0 is all of it). NMI and Stripe refund any amount; CCBill and
+// Solana refund nothing automatically, and neither does a part the rail's
+// minor unit cannot express.
+func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, amount int64, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
+	if payment.Rail == models.RailCCBill || payment.Rail == models.RailSolana || payment.PspID == nil {
 		return "", uuid.Nil, nil
 	}
 	svc := payments.NewPaymentService(d, clock)
@@ -167,11 +175,17 @@ func queueFullRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, paymen
 	if err != nil {
 		return "", uuid.Nil, err
 	}
-	amount := payment.Amount - refunded
+	remaining := payment.Amount - refunded
+	if amount <= 0 || amount > remaining {
+		amount = remaining
+	}
 	if amount <= 0 {
 		return "", uuid.Nil, nil
 	}
 	cents, err := moneyutil.NativeToRailMinorExact(payment.Currency, amount)
+	if err != nil && amount < remaining {
+		return "", uuid.Nil, nil
+	}
 	if err != nil {
 		return "", uuid.Nil, fmt.Errorf("%s refund amount: %w", kind, err)
 	}

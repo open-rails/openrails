@@ -20,15 +20,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
 -- name: CreateObservedInvoice :one
 -- A subscription's bill names the checkout that bought it.
 INSERT INTO billing.invoices (merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    psp_id, collection_owner, subscription_bill_kind, subscription_id, period_starts_at, period_ends_at, due_at, expires_at, created_at, updated_at,
-    checkout_invoice_id)
+    psp_id, collection_owner, subscription_bill_kind, subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at,
+    checkout_session_id)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(origin)::text,
     'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint, sqlc.arg(psp_id)::uuid,
     sqlc.arg(collection_owner)::text, sqlc.narg(subscription_bill_kind)::text, sqlc.narg(subscription_id)::uuid,
     sqlc.narg(period_starts_at)::timestamptz, sqlc.narg(period_ends_at)::timestamptz, sqlc.narg(due_at)::timestamptz,
-    sqlc.narg(expires_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz,
-    CASE WHEN sqlc.arg(origin)::text = 'subscription' THEN
-        (SELECT s.checkout_invoice_id FROM billing.subscriptions s WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.narg(subscription_id)::uuid) END)
+    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz,
+    (SELECT s.checkout_session_id FROM billing.subscriptions s
+     WHERE sqlc.arg(origin)::text = 'subscription' AND s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.narg(subscription_id)::uuid))
 RETURNING *;
 
 -- name: BindObservedInvoiceOwner :execrows
@@ -36,7 +36,7 @@ UPDATE billing.invoices o SET collection_owner = sqlc.arg(collection_owner)::tex
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.id = sqlc.arg(invoice_id)::uuid
   AND ((o.collection_owner = sqlc.arg(collection_owner)::text AND (o.psp_id IS NULL OR o.psp_id = sqlc.arg(psp_id)::uuid)) OR
       -- A checkout no provider bill holds is the provider's whose charge paid it, whichever PSP its last attempt used.
-      (o.origin IN ('customer', 'merchant') AND NOT EXISTS (
+      (o.origin IN ('checkout', 'merchant') AND NOT EXISTS (
        SELECT 1 FROM billing.provider_bills b WHERE b.merchant_id = o.merchant_id AND b.invoice_id = o.id)));
 
 -- name: CreateObservedInvoiceLine :exec
@@ -51,8 +51,7 @@ VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::u
 -- name: ObservedInvoiceCaptured :one
 SELECT COALESCE(sum(amount), 0)::bigint FROM billing.payments
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid
-  AND refunded_payment_id IS NULL AND money_movement = 'rail' AND amount > 0
-  AND status IN ('succeeded', 'refunded') AND deleted_at IS NULL;
+  AND reversal_kind IS NULL AND channel = 'rail' AND amount > 0 AND deleted_at IS NULL;
 
 -- name: LinkAcceptedRenewalPaymentInvoice :execrows
 UPDATE billing.payments p SET invoice_id = sqlc.arg(invoice_id)::uuid

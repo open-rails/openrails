@@ -34,35 +34,36 @@ func (id *LeaseID) UnmarshalText(text []byte) error {
 const (
 	MaxSyncUsageItems = 1000
 	MaxSyncViews      = 1000
-	MaxSyncInFlight   = 10_000
+	MaxSyncHolds      = 10_000
 )
 
 // MaxUsageMetadataBytes bounds a usage item's metadata, as compact JSON: a
 // longer one is refused (invalid_param, metadata).
 const MaxUsageMetadataBytes = 1024
 
-// SyncLeasesParams is one sync of a lease: the usage it settles, what its
-// gate has in flight beyond it, and the views it asks for. The first sync
-// under a new LeaseID creates the lease (its id must be a UUIDv7 no older
-// than the replay horizon); every later one renews it, until one with Close:
-// that sync settles its usage, clears its in-flight report and ends it.
-// Usage against a closed lease still settles. A process resending an earlier
-// lease's usage sends Close.
+// SyncLeasesParams is one sync of a lease: the usage it settles, its gate's
+// usage holds beyond it, and the views it asks for. The first sync under a
+// new LeaseID creates the lease (its id must be a UUIDv7 no older than the
+// replay horizon); every later one renews it, until one with Close: that
+// sync settles its usage, clears its usage holds and ends it. Usage against
+// a closed lease still settles. A process resending an earlier lease's usage
+// sends Close.
 type SyncLeasesParams struct {
 	LeaseID LeaseID      `json:"lease_id"`
 	Usage   []LeaseUsage `json:"usage"`
-	// InFlight replaces the lease's last report; null or empty clears it.
-	InFlight []InFlight   `json:"in_flight"`
-	Views    []ViewParams `json:"views"`
-	Close    bool         `json:"close,omitempty"`
+	// Holds replace the lease's last holds; null or empty clears them.
+	Holds []UsageHold  `json:"holds"`
+	Views []ViewParams `json:"views"`
+	Close bool         `json:"close,omitempty"`
 }
 
-// InFlight is what a gate has had in flight for one customer's declared
-// limit or spend window across at least one sync: tickets open since before
-// its previous sync, and usage a previous sync left unsettled. Other leases'
-// views count it as held while the lease is live. The balance is never
-// reported: a sync refuses it.
-type InFlight struct {
+// UsageHold is a gate's upper-bound claim on one customer's declared limit
+// or spend window, for work it has had open across at least one sync:
+// tickets admitted before its previous sync, at their estimates, and usage a
+// previous sync left unsettled. The usage replaces it once it settles. Other
+// leases' views count it as held while the lease is live. The balance takes
+// no usage hold: a sync refuses one.
+type UsageHold struct {
 	CustomerID CustomerID `json:"customer_id"`
 	// Limit is a declared limit or a spend window's key; Unit is its unit.
 	Limit  string `json:"limit"`
@@ -183,9 +184,9 @@ type View struct {
 }
 
 // ViewLimit is one limit of a view in its current window. Held is what other
-// live leases' in-flight reports set aside; Remaining is Capacity − Used −
-// Held (for balance, what the customer may spend before any credit line). A
-// session not yet open has no window.
+// live leases' usage holds claim; Remaining is Capacity − Used − Held (for
+// balance, what the customer may spend before any credit line). A session
+// not yet open has no window.
 type ViewLimit struct {
 	Limit          string              `json:"limit"`
 	Meter          string              `json:"meter"`

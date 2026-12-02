@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -24,6 +23,8 @@ const (
 // {CHECKOUT_SESSION_ID}).
 const InvoiceIDPlaceholder = "{INVOICE_ID}"
 
+const checkoutIDPlaceholder = "{CHECKOUT_SESSION_ID}"
+
 const maxReturnURLBytes = 2048
 
 var (
@@ -33,18 +34,26 @@ var (
 	ErrExpired = errors.New("paymentpage: pay URL expired")
 )
 
-// PayURL is an invoice's pay URL as stored on it: the merchant's, or the
-// customer's own.
+// PayURL is the stored capability for a single checkout session or invoice.
 type PayURL struct {
-	MerchantID billing.MerchantID
-	InvoiceID  billing.InvoiceID
-	CustomerID billing.CustomerID
-	Embedded   bool
-	ExpiresAt  time.Time
+	MerchantID        billing.MerchantID
+	InvoiceID         billing.InvoiceID
+	CheckoutSessionID billing.CheckoutSessionID
+	CustomerID        billing.CustomerID
+	Embedded          bool
+	ExpiresAt         time.Time
 	// SuccessURL is a merchant invoice's return; nil on a customer's.
 	SuccessURL          *string
 	CancelURL           *string
 	SavedPaymentMethods bool
+}
+
+// DocumentID names the resource the secret authorizes.
+func (p PayURL) DocumentID() string {
+	if !p.CheckoutSessionID.IsZero() {
+		return p.CheckoutSessionID.String()
+	}
+	return p.InvoiceID.String()
 }
 
 // Expired reports whether the pay URL is past its expiry at now.
@@ -85,14 +94,35 @@ func Plan(p billing.InvoicePayURLParams, invoice billing.InvoiceID, now time.Tim
 	return out, nil
 }
 
+// PlanCheckout resolves validated return URLs for a merchant's session.
+func PlanCheckout(p billing.CheckoutPayURLParams, id billing.CheckoutSessionID, allowed []string) (PayURL, error) {
+	success, err := returnURLFor("pay_url.success_url", p.SuccessURL, checkoutIDPlaceholder, id.String(), allowed)
+	if err != nil {
+		return PayURL{}, err
+	}
+	out := PayURL{CheckoutSessionID: id, Embedded: p.Embedded, SuccessURL: &success, SavedPaymentMethods: p.SavedPaymentMethods}
+	if p.CancelURL != nil {
+		cancel, err := returnURLFor("pay_url.cancel_url", *p.CancelURL, checkoutIDPlaceholder, id.String(), allowed)
+		if err != nil {
+			return PayURL{}, err
+		}
+		out.CancelURL = &cancel
+	}
+	return out, nil
+}
+
 // returnURL checks one return URL and fills in the invoice id. It is https, or
 // http on a loopback host, on one of the merchant's return origins.
 func returnURL(field, raw string, invoice billing.InvoiceID, allowed []string) (string, error) {
+	return returnURLFor(field, raw, InvoiceIDPlaceholder, invoice.String(), allowed)
+}
+
+func returnURLFor(field, raw, placeholder, id string, allowed []string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > maxReturnURLBytes {
 		return "", apperr.Invalidf("%s is required, at most %d bytes", field, maxReturnURLBytes).WithParam(field)
 	}
-	filled := strings.ReplaceAll(raw, InvoiceIDPlaceholder, invoice.String())
+	filled := strings.ReplaceAll(raw, placeholder, id)
 	u, err := url.Parse(filled)
 	if err != nil || u.User != nil || u.Opaque != "" || u.Host == "" || !(u.Scheme == "https" || u.Scheme == "http" && loopback(u.Hostname())) {
 		return "", apperr.Invalidf("%s must be an absolute https URL (http on loopback) without credentials", field).WithParam(field)
@@ -123,7 +153,7 @@ func SavedCards(methods []billing.PaymentMethod) []billing.PaymentMethod {
 		out = append(out, billing.PaymentMethod{
 			ID: m.ID, CustomerID: m.CustomerID, Rail: m.Rail, PSPID: m.PSPID, Status: m.Status, Card: m.Card,
 			Health: m.Health, Reusable: true, Mandates: []billing.Mandate{}, Subscriptions: []billing.PaymentMethodSubscription{},
-			DefaultCurrencies: []catalog.Currency{}, CreatedAt: m.CreatedAt,
+			CreatedAt: m.CreatedAt,
 		})
 	}
 	return out

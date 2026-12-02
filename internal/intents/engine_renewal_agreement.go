@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -58,8 +59,8 @@ func PrepareEngineRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 			}
 			return agreement, err
 		}
-		if payment.AttemptKind == nil || *payment.AttemptKind != payments.AttemptInitial {
-			return agreement, fmt.Errorf("%w: engine predecessor is not its initial payment", ErrRebillNotRetryable)
+		if kind, err := payments.BillKind(ctx, d.Gen(ctx), op.MerchantID, payment.ID); err != nil || kind != payments.AttemptInitial {
+			return agreement, errors.Join(fmt.Errorf("%w: engine predecessor is not its initial payment", ErrRebillNotRetryable), err)
 		}
 	case subscriptions.TypeSubscriptionCollection:
 		if err := ValidateSubscriptionCollectionTerminal(op); err != nil {
@@ -82,8 +83,8 @@ func PrepareEngineRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 			return agreement, err
 		}
 		accepted = subscriptions.InitialMembershipTerms{PaymentID: payment.ID, PSPID: p.Instrument.PSPID, SubscriptionID: agreement.SubscriptionID, CustomerID: agreement.CustomerID, PriceID: agreement.PriceID, ProductID: agreement.ProductID, Amount: agreement.Amount, RecurringAmount: agreement.Amount, Currency: agreement.Currency}
-		if payment.AttemptKind == nil || *payment.AttemptKind != payments.AttemptRenewal {
-			return agreement, fmt.Errorf("%w: engine predecessor is not a recurring payment", ErrRebillNotRetryable)
+		if kind, err := payments.BillKind(ctx, d.Gen(ctx), op.MerchantID, payment.ID); err != nil || kind != payments.AttemptRenewal {
+			return agreement, errors.Join(fmt.Errorf("%w: engine predecessor is not a recurring payment", ErrRebillNotRetryable), err)
 		}
 	case payments.TypeNMISale:
 		agreement, payment, err = invoiceAgreement(ctx, d, sub, op)
@@ -121,9 +122,8 @@ func PrepareEngineRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 	return terms, err
 }
 
-// invoiceAgreement is the first period a paid invoice bought for the subscription
-// its recurring line made: the line's frozen price, seats and interval from
-// the moment the invoice was paid.
+// invoiceAgreement uses the paid invoice's frozen recurring line. A checkout
+// sale identifies the session that issued the invoice.
 func invoiceAgreement(ctx context.Context, d *db.DB, sub *models.Subscription, op gen.BillingProviderIntent) (subscriptions.RenewalTerms, gen.BillingPayment, error) {
 	var agreement subscriptions.RenewalTerms
 	var payment gen.BillingPayment
@@ -131,25 +131,42 @@ func invoiceAgreement(ctx context.Context, d *db.DB, sub *models.Subscription, o
 		return agreement, payment, fmt.Errorf("%w: %w", ErrRebillNotRetryable, err)
 	}
 	p, err := payments.DecodeNMISalePayload(op)
-	if err != nil || p.InvoiceID == uuid.Nil || !p.Recurring || op.Origin != string(OriginUser) {
-		return agreement, payment, fmt.Errorf("%w: engine predecessor is not an invoice's customer payment", ErrRebillNotRetryable)
+	if err != nil || !p.Recurring || op.Origin != string(OriginUser) || p.UserID != sub.CustomerID.String() {
+		return agreement, payment, fmt.Errorf("%w: engine predecessor lacks its customer's recurring payment", ErrRebillNotRetryable)
 	}
 	q := d.Gen(ctx)
-	line, err := q.GetInvoiceLineBySubscription(ctx, gen.GetInvoiceLineBySubscriptionParams{MerchantID: sub.MerchantID, InvoiceID: p.InvoiceID, SubscriptionID: sub.ID})
+	invoiceID := p.InvoiceID
+	if p.CheckoutSessionID != uuid.Nil {
+		session, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: sub.MerchantID, ID: p.CheckoutSessionID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return agreement, payment, err
+		}
+		if err != nil || session.Status != string(billing.CheckoutSessionComplete) || session.CustomerID != sub.CustomerID ||
+			session.InvoiceID == nil || session.PaymentID == nil || *session.PaymentID != p.PaymentID {
+			return agreement, payment, fmt.Errorf("%w: checkout does not prove its initial payment and invoice", ErrRebillNotRetryable)
+		}
+		invoiceID = *session.InvoiceID
+	}
+	line, err := q.GetInvoiceLineBySubscription(ctx, gen.GetInvoiceLineBySubscriptionParams{MerchantID: sub.MerchantID, InvoiceID: invoiceID, SubscriptionID: sub.ID})
 	if err != nil {
 		return agreement, payment, fmt.Errorf("%w: %w", ErrRebillNotRetryable, err)
 	}
-	invoice, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: sub.MerchantID, ID: p.InvoiceID})
+	invoice, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: sub.MerchantID, ID: invoiceID})
 	if err != nil {
 		return agreement, payment, fmt.Errorf("%w: %w", ErrRebillNotRetryable, err)
 	}
 	if line.InvoiceID != invoice.ID || line.PriceID == nil || line.ProductID == nil || invoice.CompletedAt == nil || invoice.PaymentID == nil || *invoice.PaymentID != p.PaymentID || (line.BillingIntervalHours == nil && line.BillingIntervalMonths == nil) || invoice.CustomerID != sub.CustomerID {
 		return agreement, payment, fmt.Errorf("%w: invoice line contradicts its subscription", ErrRebillNotRetryable)
 	}
+	if p.CheckoutSessionID != uuid.Nil && (invoice.Origin != string(billing.InvoiceOriginCheckout) ||
+		invoice.CheckoutSessionID == nil || *invoice.CheckoutSessionID != p.CheckoutSessionID) {
+		return agreement, payment, fmt.Errorf("%w: the paid invoice contradicts its checkout", ErrRebillNotRetryable)
+	}
 	if payment, err = q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: op.MerchantID, ID: p.PaymentID}); err != nil {
 		return agreement, payment, fmt.Errorf("%w: paid agreement payment is missing", ErrRebillNotRetryable)
 	}
-	if payment.InvoiceID == nil || *payment.InvoiceID != invoice.ID || payment.AttemptKind == nil || *payment.AttemptKind != payments.AttemptInitial || payment.Amount != invoice.Total || payment.Status != payments.PaymentStatusSucceededValue {
+	if payment.InvoiceID == nil || *payment.InvoiceID != invoice.ID || payment.Amount != invoice.Total || payment.ReversalKind != nil ||
+		invoice.Origin != string(billing.InvoiceOriginCheckout) && invoice.Origin != string(billing.InvoiceOriginMerchant) {
 		return agreement, payment, fmt.Errorf("%w: invoice payment contradicts its invoice", ErrRebillNotRetryable)
 	}
 	var access *int

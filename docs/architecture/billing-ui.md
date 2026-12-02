@@ -22,18 +22,9 @@ npm with provenance. Guides: [frontend](../client.md#invoices-and-checkout),
 
 **Customer client.** `createBillingClient({ baseUrl, fetch | getToken })` gives one method per customer route and public config. Responses are parsed by zod schemas (`src/client/types.ts`) typed against `generated/wire.ts`; an amount must be an int64 string (`isAmount`). Only a GET is retried: once, on a network error, a 502, 503 or 504, or a 429 naming its wait, within `RETRY_BUDGET_MS` (2 s). A write is sent again only after `401 credential_expired`, which the gate answers before the route runs. `tokenSource` keeps the token in memory, fetches the next one `skew` seconds (60) before expiry once for every waiting call, and drives that single resend. Payments and card saves carry the caller's `Idempotency-Key`. Failures become `BillingError` with the server's registry code or a local one (`network_error`, …).
 
-**Customer components.** `BuyButton`, `ProductList`, `InvoicePayment`,
-`EmbeddedPayment` and `Cart` buy through invoices (`BuyButton`, `ProductList` and `Cart` pass the host's `attribution` to the invoice, and requests carry the provider's `locale` as `Accept-Language`); `AccountBilling` shows
-subscriptions, payment methods, history and (`UsagePanel`) usage over time by interval in a zone the customer picks, and runs cancel, resume, plan and card
-changes. A live subscription whose renewal date has passed shows when it was last paid ("Active, last payment …"), never a renewal date in the past: its provider's next charge may not be known yet. Card data is tokenized in the PSP's own fields (Collect.js, Stripe
-Elements, Basis Theory) and never enters the host page. `InvoicePayment` pays with
-`expectedTotal` set to the invoice's total, and shows an invoice its page already read (`invoice`: `BuyButton`'s and `Cart`'s new invoice, the payment page's) without reading it again. Amounts are formatted with BigInt
-(`amountUnits`, `formatAmount`) at the scale from `OPENRAILS_CURRENCY_SCALES`
-merged with `GET /v1/config`'s currencies (`useCurrencyScales`); a Stripe wallet
-gets the total in minor units (`amountToMinorUnits`), and none is offered when the
-total is not a whole number of them. `BillingNotification` and
-`isBillingNotification` word billing notices inside AuthKit UI's inbox;
-billing-ui owns no inbox.
+**Customer components.** `BuyButton`, `ProductList` and `Cart` use checkout sessions and pass the host's attribution. `BuyButton` sends no `Idempotency-Key`: OpenRails answers the customer's open checkout of the same lines, so a second click, a closed dialog or a reload reopens it. `CheckoutPayment` pays a session using `sessionId` and can display an already-read `session`. `InvoicePayment` pays an issued bill using `invoiceId` or an already-read `invoice`. `EmbeddedPayment` frames either pay link on an allowed origin. It checks the iframe origin, source and document ID before forwarding completion. A bill's completion carries its invoice ID. A checkout's completion carries its session ID and can include the resulting invoice ID. `onPaid` on purchase components receives the completed session. The host confirms access through its server.
+
+`AccountBilling` shows subscriptions, payment methods, history and usage, and runs cancel, resume, plan and card changes. Payment forms send the total the customer saw and tokenize card data in the PSP's fields. Amounts use BigInt and the currency registry, and a Stripe wallet is offered when the total converts exactly into minor units. `BillingNotification` and `isBillingNotification` render billing notices in AuthKit UI's inbox.
 
 **Staff console.** `BillingAdmin` takes `baseUrl`, `auth` (`authFetch`, or
 `resourceFetch` with `exchange`), `basePath`, `navigation`, `merchant`,
@@ -57,7 +48,7 @@ administration (optional peer `@openrails/auth-ui`) and billing in it. The dashb
 shows a setup step while none of the merchant's PSPs is `armed`: to its PSPs page
 where Vault holds configuration, else what to declare in the file.
 
-**Consumers in this repository.** `web/console` composes `AdminShell`, `BillingAdmin`'s pages and AuthKit's members, roles, API keys and account panels into the `/admin` console, and adds the first run's merchant step and root operators' New merchant (`POST /admin/merchants`); `task admin-build` builds it into `web/console/dist`, which the binary embeds. `web/pay` (`@openrails/payment-page`) wraps `InvoicePayment` in the hosted pay page; its build in `web/pay/dist` is embedded by `web/pay/embed.go` (`pay.FS`) and served by `Engine.CheckoutPage` from `Deps.CheckoutAssets`. Its `captchaFetch` resends a pay refused `403 captcha_required` once with the solved token.
+**Consumers in this repository.** `web/console` composes `AdminShell`, `BillingAdmin`'s pages and AuthKit's members, roles, API keys and account panels into the `/admin` console, and adds the first run's merchant step and root operators' New merchant (`POST /admin/merchants`); `task admin-build` builds it into `web/console/dist`, which the binary embeds. `web/pay` (`@openrails/payment-page`) renders `CheckoutPayment` or `InvoicePayment` in the hosted pay page; its build in `web/pay/dist` is embedded by `web/pay/embed.go` (`pay.FS`) and served by `Engine.CheckoutPage` from `Deps.CheckoutAssets`. Its `captchaFetch` resends a pay refused `403 captcha_required` once with the solved token.
 
 **Build checks.** `pnpm build` runs `tooling/check-admin-entry.mjs`, which fails
 when the customer entry pulls in admin modules or styles.
@@ -75,10 +66,7 @@ when the customer entry pulls in admin modules or styles.
 
 ### 1. Exactly-once provider calls
 The client retries only GETs; its one write resend, after `401 credential_expired`,
-is safe because the gate refused before the route ran. Pays and card saves carry an
-`Idempotency-Key`; `InvoicePayment` mints a new one after a failed pay, and the invoice
-refuses a second charge (`invoice_payment_in_progress`, `invoice_not_payable`).
-`getInvoicePaymentAttempt` reads a lost pay's outcome; no component calls it.
+is safe because the gate refused before the route ran. Pays and card saves carry an `Idempotency-Key`. The payment form can read the original collection attempt after a lost response. A deliberate new attempt after a failure uses a new key.
 
 Checks:
 - `send()` in `src/client/client.ts` sets one retry for GET and none for any other method.
@@ -97,7 +85,7 @@ offered.
 Checks:
 - `formatAmount` and `amountUnits` in `src/lib/money.ts` never convert an amount to `Number`.
 - The zod `amount` schema refines `isAmount`.
-- `src/invoice-payment.tsx` sends `expectedTotal: invoice.total` and offers no wallet when `amountToMinorUnits` returns null.
+- `src/invoice-payment.tsx` sends `expectedTotal: payable.total` and offers no wallet when `amountToMinorUnits` returns null.
 - `currencies.ts` is generated from `catalog.Currencies`.
 
 ### 4. Access control and tenant isolation
@@ -127,11 +115,11 @@ Checks:
 Does not apply: the library owns no tables.
 
 ### 7. Work scales with activity
-Does not apply: no background jobs. An open console polls a running import's progress and the findings count; `InvoicePayment` polls a processing invoice (GET, 10 s) and confirms a Solana invoice awaiting its wallet (`POST …/confirm`, 3 s).
+Does not apply: no background jobs. An open console polls running imports and findings. Payment forms read a session or invoice while it is processing and confirm pending Solana payments.
 
 ### 8. Abuse protection
 The client retries a 429 only for a GET and only when it names its wait; the only
-repeated write is `InvoicePayment`'s Solana confirm poll; `captcha_required` reaches
+repeated write is the Solana confirm poll; `captcha_required` reaches
 the caller as a typed error, and the pay page resends once with a solved token.
 
 Checks:

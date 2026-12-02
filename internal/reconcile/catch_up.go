@@ -11,11 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 // catchUpPage is how many subscriptions a catch-up reads at a time.
@@ -31,6 +28,10 @@ var ErrPSPConfigUnavailable = errors.New("merchant configuration unavailable")
 // subscription the overdue detector skipped and every unverified one, before
 // detection resumes; the episode then ends with what the gap hid. Its queued
 // reads that are due (an import's) come first: it wakes their job and waits.
+// The gap is read by the decision read (PSPReader.Verify), a batch at a time.
+// A row whose read fails is deferred with its error and the rest read on; a
+// provider that answers no batch records the PSP's failed read and ends the
+// run, its episode open for the next catch-up.
 func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) error {
 	v.init()
 	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
@@ -47,14 +48,15 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 			return err
 		}
 		lc := v.lifecycle()
-		if rows[0].StaleSince == nil {
+		reader := v.pspReader(provider, armed, mid.UUID(), psp, false)
+		if reader == nil || rows[0].StaleSince == nil {
 			return nil
 		}
 		// Reads the PSP's queue holds due are its gap's first: they are read
 		// now, and their job (a rail with a batch reader) queues the catch-up
 		// again once they are.
-		if provider == ProviderNMI {
-			at, err := v.DB.Gen(ctx).NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
+		{
+			at, err := v.DB.Gen(ctx).NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
 			if err == nil && !at.After(now) {
 				return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 					return WakePSPReads(ctx, v.DB.NewWithPgxTx(tx), mid.UUID(), psp)
@@ -78,15 +80,29 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 			if len(page) == 0 {
 				break
 			}
-			subs, err := loadSubscriptions(ctx, v.DB, page)
-			if err != nil {
-				return err
+			due := make([]gen.ListDuePSPReadsRow, 0, len(page))
+			for _, row := range page {
+				due = append(due, gen.ListDuePSPReadsRow{SubscriptionID: row.ID, Verification: true})
 			}
-			if readErr := readPSP(ctx, v.DB, lc, armed, provider, psp, subs, now); readErr != nil {
-				recordReads(ctx, v.DB, mid, subs, now, readErr)
-				return RecordPSPRead(ctx, v.DB, mid.UUID(), psp, now, readErr)
+			for len(due) > 0 {
+				n := min(reader.Batch(), len(due))
+				_, err := v.readBatch(ctx, lc, reader, provider, psp, due[:n], now, readCatchUp)
+				if until, ok := BackoffUntil(err); ok {
+					// The account's pacing holds it: the batch is read once it
+					// may be, the pages read so far kept.
+					if err := sleepUntil(ctx, until); err != nil {
+						return err
+					}
+					continue
+				}
+				if errors.Is(err, errPSPUnread) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				due = due[n:]
 			}
-			recordReads(ctx, v.DB, mid, subs, now, nil)
 			last := page[len(page)-1]
 			afterID = last.ID
 			afterAt = time.Time{}
@@ -146,16 +162,14 @@ func (v *Verifier) completeCatchUp(ctx context.Context, mid, psp uuid.UUID, epis
 	})
 }
 
-// loadSubscriptions loads the catch-up page's rows.
-func loadSubscriptions(ctx context.Context, database *db.DB, page []gen.ListCatchUpSubscriptionsRow) ([]*models.Subscription, error) {
-	repo := subscriptions.NewSubscriptionRepo(database)
-	out := make([]*models.Subscription, 0, len(page))
-	for _, r := range page {
-		sub, err := repo.GetByID(ctx, r.ID)
-		if err != nil {
-			return nil, fmt.Errorf("catch-up: load %s: %w", r.ID, err)
-		}
-		out = append(out, sub)
+// sleepUntil waits until at, on the wall clock, or ctx's end.
+func sleepUntil(ctx context.Context, at time.Time) error {
+	t := time.NewTimer(max(time.Until(at), 0))
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	return out, nil
 }

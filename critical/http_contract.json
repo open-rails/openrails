@@ -291,7 +291,7 @@
     },
     {
       "method": "POST",
-      "path": "/v1/app/invoices/{id}/cancel",
+      "path": "/v1/app/invoices/{id}/void",
       "auth": "application",
       "feature": ""
     },
@@ -591,7 +591,7 @@
     },
     {
       "method": "PUT",
-      "path": "/v1/me/default-payment-methods/{currency}",
+      "path": "/v1/me/default-payment-method",
       "auth": "customer",
       "feature": ""
     },
@@ -1071,13 +1071,13 @@
     },
     {
       "method": "GET",
-      "path": "/v1/app/invoices/{id}/payment-attempt",
+      "path": "/v1/app/invoices/{id}/collection-attempt",
       "auth": "application",
       "feature": ""
     },
     {
       "method": "GET",
-      "path": "/v1/me/invoices/{id}/payment-attempt",
+      "path": "/v1/me/invoices/{id}/collection-attempt",
       "auth": "customer",
       "feature": ""
     }

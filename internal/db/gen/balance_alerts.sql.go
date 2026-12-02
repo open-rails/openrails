@@ -12,21 +12,31 @@ import (
 	"github.com/google/uuid"
 )
 
-const closeBalanceAlerts = `-- name: CloseBalanceAlerts :exec
-UPDATE billing.notification_issue_revisions SET revision=revision+1, withdrawn=true, source_event=NULL
+const getBalanceAlerts = `-- name: GetBalanceAlerts :one
+SELECT low_alerted_at, depleted_alerted_at FROM billing.money_accounts
 WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
-  AND issue_key=ANY($3::text[]) AND NOT withdrawn
+  AND currency=$3::text
+FOR NO KEY UPDATE
 `
 
-type CloseBalanceAlertsParams struct {
+type GetBalanceAlertsParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	IssueKeys  []string
+	Currency   string
 }
 
-func (q *Queries) CloseBalanceAlerts(ctx context.Context, arg CloseBalanceAlertsParams) error {
-	_, err := q.db.Exec(ctx, closeBalanceAlerts, arg.MerchantID, arg.CustomerID, arg.IssueKeys)
-	return err
+type GetBalanceAlertsRow struct {
+	LowAlertedAt      *time.Time
+	DepletedAlertedAt *time.Time
+}
+
+// An account's alert state, locked for its check: when each alert was told
+// in its current crossing, NULL while armed.
+func (q *Queries) GetBalanceAlerts(ctx context.Context, arg GetBalanceAlertsParams) (GetBalanceAlertsRow, error) {
+	row := q.db.QueryRow(ctx, getBalanceAlerts, arg.MerchantID, arg.CustomerID, arg.Currency)
+	var i GetBalanceAlertsRow
+	err := row.Scan(&i.LowAlertedAt, &i.DepletedAlertedAt)
+	return i, err
 }
 
 const listBalanceDeadlineAccounts = `-- name: ListBalanceDeadlineAccounts :many
@@ -63,40 +73,8 @@ func (q *Queries) ListBalanceDeadlineAccounts(ctx context.Context, merchantID uu
 	return items, nil
 }
 
-const listOpenBalanceAlerts = `-- name: ListOpenBalanceAlerts :many
-SELECT issue_key FROM billing.notification_issue_revisions
-WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
-  AND issue_key=ANY($3::text[]) AND NOT withdrawn
-`
-
-type ListOpenBalanceAlertsParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	IssueKeys  []string
-}
-
-func (q *Queries) ListOpenBalanceAlerts(ctx context.Context, arg ListOpenBalanceAlertsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listOpenBalanceAlerts, arg.MerchantID, arg.CustomerID, arg.IssueKeys)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var issue_key string
-		if err := rows.Scan(&issue_key); err != nil {
-			return nil, err
-		}
-		items = append(items, issue_key)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listUsageBalanceAccounts = `-- name: ListUsageBalanceAccounts :many
-SELECT b.customer_id::uuid FROM billing.balances b
+SELECT b.customer_id::uuid FROM billing.money_accounts b
 WHERE b.merchant_id=$1::uuid AND b.customer_id=ANY($2::uuid[])
   AND b.currency=$3::text
   AND (EXISTS (
@@ -172,30 +150,46 @@ func (q *Queries) NextBalanceCreditExpiry(ctx context.Context, arg NextBalanceCr
 	return expires_at, err
 }
 
-const openBalanceAlert = `-- name: OpenBalanceAlert :execrows
-INSERT INTO billing.notification_issue_revisions AS r (merchant_id, customer_id, issue_key, revision, withdrawn, source_event)
-VALUES ($1::uuid, $2::uuid, $3::text, 1, false, $4::uuid)
-ON CONFLICT (merchant_id, customer_id, issue_key) DO UPDATE
-SET revision=r.revision+1, withdrawn=false, source_event=EXCLUDED.source_event
-WHERE r.withdrawn
+const rearmLowBalanceAlerts = `-- name: RearmLowBalanceAlerts :exec
+UPDATE billing.money_accounts SET low_alerted_at=NULL
+WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
+  AND currency=ANY($3::text[]) AND low_alerted_at IS NOT NULL
 `
 
-type OpenBalanceAlertParams struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	IssueKey    string
-	SourceEvent uuid.UUID
+type RearmLowBalanceAlertsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currencies []string
 }
 
-func (q *Queries) OpenBalanceAlert(ctx context.Context, arg OpenBalanceAlertParams) (int64, error) {
-	result, err := q.db.Exec(ctx, openBalanceAlert,
+// A changed low line re-arms its currency's low alert.
+func (q *Queries) RearmLowBalanceAlerts(ctx context.Context, arg RearmLowBalanceAlertsParams) error {
+	_, err := q.db.Exec(ctx, rearmLowBalanceAlerts, arg.MerchantID, arg.CustomerID, arg.Currencies)
+	return err
+}
+
+const setBalanceAlerts = `-- name: SetBalanceAlerts :exec
+UPDATE billing.money_accounts
+SET low_alerted_at=$1::timestamptz, depleted_alerted_at=$2::timestamptz
+WHERE merchant_id=$3::uuid AND customer_id=$4::uuid
+  AND currency=$5::text
+`
+
+type SetBalanceAlertsParams struct {
+	LowAlertedAt      *time.Time
+	DepletedAlertedAt *time.Time
+	MerchantID        uuid.UUID
+	CustomerID        uuid.UUID
+	Currency          string
+}
+
+func (q *Queries) SetBalanceAlerts(ctx context.Context, arg SetBalanceAlertsParams) error {
+	_, err := q.db.Exec(ctx, setBalanceAlerts,
+		arg.LowAlertedAt,
+		arg.DepletedAlertedAt,
 		arg.MerchantID,
 		arg.CustomerID,
-		arg.IssueKey,
-		arg.SourceEvent,
+		arg.Currency,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	return err
 }

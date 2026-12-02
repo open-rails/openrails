@@ -11,12 +11,25 @@ import (
 	"github.com/google/uuid"
 )
 
-const countMerchantRowsCustomerContacts = `-- name: CountMerchantRowsCustomerContacts :one
-SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL
+const clearAbandonedCheckoutPaymentMethods = `-- name: ClearAbandonedCheckoutPaymentMethods :exec
+UPDATE billing.checkout_sessions
+SET payment_method_id = NULL
+WHERE merchant_id = $1 AND status = 'expired' AND payment_id IS NULL AND payment_method_id IS NOT NULL
 `
 
-func (q *Queries) CountMerchantRowsCustomerContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsCustomerContacts, merchantID)
+// An abandoned session keeps its funnel history without pinning a card that
+// could no longer be charged through it.
+func (q *Queries) ClearAbandonedCheckoutPaymentMethods(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearAbandonedCheckoutPaymentMethods, merchantID)
+	return err
+}
+
+const countMerchantRowsCollectionAttempts = `-- name: CountMerchantRowsCollectionAttempts :one
+SELECT count(*) FROM billing.collection_attempts WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsCollectionAttempts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCollectionAttempts, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -33,12 +46,12 @@ func (q *Queries) CountMerchantRowsConsumptions(ctx context.Context, merchantID 
 	return count, err
 }
 
-const countMerchantRowsCustomerTiers = `-- name: CountMerchantRowsCustomerTiers :one
-SELECT count(*) FROM billing.customer_tiers WHERE merchant_id = $1
+const countMerchantRowsCustomerContacts = `-- name: CountMerchantRowsCustomerContacts :one
+SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL
 `
 
-func (q *Queries) CountMerchantRowsCustomerTiers(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsCustomerTiers, merchantID)
+func (q *Queries) CountMerchantRowsCustomerContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCustomerContacts, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -50,17 +63,6 @@ SELECT count(*) FROM billing.disputes WHERE merchant_id = $1
 
 func (q *Queries) CountMerchantRowsDisputes(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsDisputes, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countMerchantRowsInvoiceAttempts = `-- name: CountMerchantRowsInvoiceAttempts :one
-SELECT count(*) FROM billing.invoice_attempts WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsInvoiceAttempts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsInvoiceAttempts, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -81,9 +83,12 @@ func (q *Queries) CountMerchantRowsMandates(ctx context.Context, merchantID uuid
 }
 
 const countMerchantRowsMoneyAccounts = `-- name: CountMerchantRowsMoneyAccounts :one
-SELECT count(*) FROM billing.money_settings WHERE merchant_id = $1
+SELECT count(*) FROM billing.money_accounts WHERE merchant_id = $1
+  AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL)
 `
 
+// The accounts whose settings or earned tier a purge clears; their balances
+// stay with the transactions.
 func (q *Queries) CountMerchantRowsMoneyAccounts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsMoneyAccounts, merchantID)
 	var count int64
@@ -108,17 +113,6 @@ SELECT count(*) FROM billing.payment_attempts WHERE merchant_id = $1
 
 func (q *Queries) CountMerchantRowsPaymentAttempts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsPaymentAttempts, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countMerchantRowsPaymentMethodVersions = `-- name: CountMerchantRowsPaymentMethodVersions :one
-SELECT count(*) FROM billing.payment_method_versions WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsPaymentMethodVersions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsPaymentMethodVersions, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -223,17 +217,6 @@ func (q *Queries) CountMerchantRowsSolanaPayReferences(ctx context.Context, merc
 	return count, err
 }
 
-const countMerchantRowsStripeFeeReads = `-- name: CountMerchantRowsStripeFeeReads :one
-SELECT count(*) FROM billing.stripe_fee_reads WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsStripeFeeReads(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsStripeFeeReads, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countMerchantRowsSubscriptions = `-- name: CountMerchantRowsSubscriptions :one
 SELECT count(*) FROM billing.subscriptions WHERE merchant_id = $1
 `
@@ -243,6 +226,24 @@ func (q *Queries) CountMerchantRowsSubscriptions(ctx context.Context, merchantID
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const purgeMerchantRowsCollectionAttempts = `-- name: PurgeMerchantRowsCollectionAttempts :exec
+DELETE FROM billing.collection_attempts WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsCollectionAttempts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsCollectionAttempts, merchantID)
+	return err
+}
+
+const purgeMerchantRowsConsumptions = `-- name: PurgeMerchantRowsConsumptions :exec
+DELETE FROM billing.consumptions WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsConsumptions(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsConsumptions, merchantID)
+	return err
 }
 
 const purgeMerchantRowsCustomerContacts = `-- name: PurgeMerchantRowsCustomerContacts :exec
@@ -256,39 +257,12 @@ func (q *Queries) PurgeMerchantRowsCustomerContacts(ctx context.Context, merchan
 	return err
 }
 
-const purgeMerchantRowsConsumptions = `-- name: PurgeMerchantRowsConsumptions :exec
-DELETE FROM billing.consumptions WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsConsumptions(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsConsumptions, merchantID)
-	return err
-}
-
-const purgeMerchantRowsCustomerTiers = `-- name: PurgeMerchantRowsCustomerTiers :exec
-DELETE FROM billing.customer_tiers WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsCustomerTiers(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerTiers, merchantID)
-	return err
-}
-
 const purgeMerchantRowsDisputes = `-- name: PurgeMerchantRowsDisputes :exec
 DELETE FROM billing.disputes WHERE merchant_id = $1
 `
 
 func (q *Queries) PurgeMerchantRowsDisputes(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsDisputes, merchantID)
-	return err
-}
-
-const purgeMerchantRowsInvoiceAttempts = `-- name: PurgeMerchantRowsInvoiceAttempts :exec
-DELETE FROM billing.invoice_attempts WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsInvoiceAttempts(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsInvoiceAttempts, merchantID)
 	return err
 }
 
@@ -302,7 +276,10 @@ func (q *Queries) PurgeMerchantRowsMandates(ctx context.Context, merchantID uuid
 }
 
 const purgeMerchantRowsMoneyAccounts = `-- name: PurgeMerchantRowsMoneyAccounts :exec
-DELETE FROM billing.money_settings WHERE merchant_id = $1
+UPDATE billing.money_accounts SET billing_mode = NULL, credit_limit_amount = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
+    usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_minimum_invoice_amount = NULL,
+    usage_due_at = NULL, updated_at = now()
+WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL)
 `
 
 func (q *Queries) PurgeMerchantRowsMoneyAccounts(ctx context.Context, merchantID uuid.UUID) error {
@@ -325,15 +302,6 @@ DELETE FROM billing.payment_attempts WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsPaymentAttempts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsPaymentAttempts, merchantID)
-	return err
-}
-
-const purgeMerchantRowsPaymentMethodVersions = `-- name: PurgeMerchantRowsPaymentMethodVersions :exec
-DELETE FROM billing.payment_method_versions WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsPaymentMethodVersions(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsPaymentMethodVersions, merchantID)
 	return err
 }
 
@@ -415,15 +383,6 @@ DELETE FROM billing.solana_pay_references WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsSolanaPayReferences(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsSolanaPayReferences, merchantID)
-	return err
-}
-
-const purgeMerchantRowsStripeFeeReads = `-- name: PurgeMerchantRowsStripeFeeReads :exec
-DELETE FROM billing.stripe_fee_reads WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsStripeFeeReads(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsStripeFeeReads, merchantID)
 	return err
 }
 

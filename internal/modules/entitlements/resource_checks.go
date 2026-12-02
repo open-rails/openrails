@@ -3,6 +3,8 @@ package entitlements
 import (
 	"bytes"
 	"context"
+	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -150,13 +153,14 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 		if err := customPlans(ctx, gq); err != nil {
 			return err
 		}
-		granted, err := gq.ListGrantedEntitlements(ctx, gen.ListGrantedEntitlementsParams{MerchantID: mid.UUID(), CustomerIds: customers,
-			DefaultTier: merchantconfig.DefaultTrustLevel, Keys: append([]string{}, keys...), LowKey: q.Prefix, BeforeKey: before})
+		granted, err := s.grantedKeys(ctx, gq, mid.UUID(), customers, keys, q.Prefix, before)
 		if err != nil {
 			return err
 		}
-		for _, g := range granted {
-			rows = append(rows, Held{Customer: g.CustomerID, Key: g.Entitlement})
+		for customer, held := range granted {
+			for _, key := range held {
+				rows = append(rows, Held{Customer: customer, Key: key})
+			}
 		}
 		if keys != nil {
 			found, err := gq.CheckDerivedEntitlements(ctx, gen.CheckDerivedEntitlementsParams{
@@ -194,6 +198,64 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 		return rows[:q.Limit], true, nil
 	}
 	return rows, false, nil
+}
+
+// grantedKeys are the keys catalog_grants give each customer: every
+// customer's, and its trust tiers' in any currency (the default always).
+// keys narrows to exact keys, low and before (” none) to a prefix's range.
+func (s *EntitlementService) grantedKeys(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, keys []string, low, before string) (map[uuid.UUID][]string, error) {
+	tiers := make(map[uuid.UUID][]string, len(customers))
+	for _, c := range customers {
+		tiers[c] = []string{"", merchantconfig.DefaultTrustLevel}
+	}
+	tiered, err := q.ListTierGrantedKeys(ctx, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	if len(tiered) > 0 {
+		settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
+		if err != nil && !errors.Is(err, merchantconfig.ErrNoSettings) {
+			return nil, err
+		}
+		rows, err := q.ListCustomersTrust(ctx, gen.ListCustomersTrustParams{MerchantID: merchantID, CustomerIds: customers,
+			RowLimit: int32(min(len(customers)*len(catalog.Currencies()), math.MaxInt32))}) // #nosec G115 -- clamped to int32
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			tier, _, err := settings.EffectiveTier(r.AssignedTier, r.EarnedTier, r.TierWaiting)
+			switch {
+			case errors.Is(err, merchantconfig.ErrTierPending):
+			case err != nil:
+				return nil, err
+			case !slices.Contains(tiers[r.CustomerID], tier):
+				tiers[r.CustomerID] = append(tiers[r.CustomerID], tier)
+			}
+		}
+	}
+	var all []string
+	for _, held := range tiers {
+		for _, t := range held {
+			if !slices.Contains(all, t) {
+				all = append(all, t)
+			}
+		}
+	}
+	rows, err := q.ListGrantKeys(ctx, gen.ListGrantKeysParams{MerchantID: merchantID, Tiers: all, Keys: append([]string{}, keys...), LowKey: low, BeforeKey: before})
+	if err != nil {
+		return nil, err
+	}
+	byTier := map[string][]string{}
+	for _, r := range rows {
+		byTier[r.Tier] = append(byTier[r.Tier], r.Entitlement)
+	}
+	out := make(map[uuid.UUID][]string, len(customers))
+	for c, held := range tiers {
+		for _, t := range held {
+			out[c] = append(out[c], byTier[t]...)
+		}
+	}
+	return out, nil
 }
 
 // foldHeld makes sorted rows of one customer and key one row with the most
@@ -328,10 +390,9 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 			}
 		}
 		// A granted key has no scheduled end.
-		granted, err := q.ListGrantedEntitlements(ctx, gen.ListGrantedEntitlementsParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer},
-			DefaultTier: merchantconfig.DefaultTrustLevel, Keys: keys})
-		for _, g := range granted {
-			out.Entitlements[g.Entitlement] = true
+		granted, err := s.grantedKeys(ctx, q, mid.UUID(), []uuid.UUID{customer}, keys, "", "")
+		for _, key := range granted[customer] {
+			out.Entitlements[key] = true
 		}
 		return err
 	})

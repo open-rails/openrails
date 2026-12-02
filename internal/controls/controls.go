@@ -19,11 +19,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/history"
-	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -260,9 +260,27 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 		}
 	}
 	// What the change lifts runs now: raised writes, armed destructive
-	// actions, released rebills.
-	if after.Writes > before.Writes || after.DestructiveArmed && !before.DestructiveArmed || before.RebillsHeld && !after.RebillsHeld {
-		if err := wakeHeld(wake.Merchant(ctx, q, merchantID)); err != nil {
+	// actions, released rebills, and the due work they held.
+	lifts := false
+	for _, lift := range []struct {
+		cause  blocks.Cause
+		lifted bool
+	}{
+		{blocks.MerchantReadonly, before.Writes == ReadOnly && after.Writes > ReadOnly},
+		{blocks.MerchantLimited, before.Writes < Full && after.Writes == Full},
+		{blocks.MerchantDestructive, after.DestructiveArmed && !before.DestructiveArmed},
+		{blocks.MerchantRebills, before.RebillsHeld && !after.RebillsHeld},
+	} {
+		if !lift.lifted {
+			continue
+		}
+		lifts = true
+		if _, err := blocks.Release(ctx, q, merchantID, lift.cause, at); err != nil {
+			return Controls{}, false, err
+		}
+	}
+	if lifts {
+		if err := blocks.QueueDue(ctx, q, merchantID); err != nil {
 			return Controls{}, false, err
 		}
 	}
@@ -314,15 +332,11 @@ func ArmBook(ctx context.Context, q *gen.Queries, by string, at time.Time) error
 	if err := disputejob.Wake(ctx, q); err != nil {
 		return err
 	}
-	return wakeHeld(wake.All(ctx, q))
-}
-
-// wakeHeld is the outcome of waking the operations writes held, which wait for
-// a change of writes with no timer but a daily recheck. Without a River
-// producer in the transaction they wake on that recheck.
-func wakeHeld(err error) error {
-	if err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
-		return fmt.Errorf("wake held operations: %w", err)
+	// A copy of the book held every merchant's writes.
+	for _, cause := range []blocks.Cause{blocks.MerchantReadonly, blocks.MerchantLimited} {
+		if _, err := blocks.ReleaseEverywhere(ctx, q, cause, armedAt); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -19,10 +19,12 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// A subscription's one pending change (Subscription.scheduled_change): a
-// price, a seat count, or both, applied at its first renewal on or after
-// EffectiveAt. Every writer holds the subscription's row lock, the same lock
-// renewal admission and completion take.
+// A subscription's one pending change of its own (Subscription.scheduled_change):
+// a price, a seat count, or both, applied at its first renewal on or after
+// EffectiveAt, from the customer or staff. Every writer holds the
+// subscription's row lock, the same lock renewal admission and completion
+// take. A price migration's move is its rule's (price_migration.go), read
+// beside it.
 
 var (
 	ErrChangeAlreadyScheduled = apperr.New(http.StatusConflict, billing.CodeScheduledChangeExists, "the subscription already has a scheduled change")
@@ -40,10 +42,7 @@ type NewScheduledChange struct {
 	// Quantity is the seats from then on; nil keeps the subscription's.
 	Quantity *int
 	// EffectiveAt zero is now: the next renewal.
-	EffectiveAt             time.Time
-	Source                  billing.ScheduledChangeSource
-	PriceMigrationID        *uuid.UUID
-	AcknowledgedShortNotice bool
+	EffectiveAt time.Time
 	// Staff scheduled the change at the customer's request.
 	Staff *StaffChange
 }
@@ -91,7 +90,7 @@ func ScheduleChange(ctx context.Context, d *db.DB, sub *models.Subscription, c N
 // schedule was moved when the change was accepted), in the caller's
 // transaction on the locked subscription.
 func RecordProviderChange(ctx context.Context, d *db.DB, sub *models.Subscription, priceID uuid.UUID, now time.Time) (*models.ScheduledChange, error) {
-	return insertChange(ctx, d, sub, NewScheduledChange{PriceID: priceID, Source: billing.ScheduledChangeChange}, now)
+	return insertChange(ctx, d, sub, NewScheduledChange{PriceID: priceID}, now)
 }
 
 // insertChange records a change whose provider side was already decided
@@ -100,8 +99,7 @@ func insertChange(ctx context.Context, d *db.DB, sub *models.Subscription, c New
 	if err := requireTx(d); err != nil {
 		return nil, err
 	}
-	if c.PriceID == uuid.Nil || (c.Source == billing.ScheduledChangeMigration) != (c.PriceMigrationID != nil) ||
-		(c.Source != billing.ScheduledChangeChange && c.Source != billing.ScheduledChangeMigration) || (c.Quantity != nil && *c.Quantity < 1) || (c.Staff != nil && (!c.Staff.valid() || c.Source != billing.ScheduledChangeChange)) {
+	if c.PriceID == uuid.Nil || (c.Quantity != nil && *c.Quantity < 1) || (c.Staff != nil && !c.Staff.valid()) {
 		return nil, errors.New("scheduled change is incomplete")
 	}
 	pending, err := PendingChange(ctx, d, sub.ID)
@@ -126,11 +124,10 @@ func insertChange(ctx context.Context, d *db.DB, sub *models.Subscription, c New
 	}
 	row, err := d.Gen(ctx).CreateScheduledChange(ctx, gen.CreateScheduledChangeParams{
 		MerchantID: sub.MerchantID, SubscriptionID: sub.ID, FromPriceID: sub.PriceID, PriceID: c.PriceID,
-		Quantity: quantity, UnitMrr: unit, EffectiveAt: effective.UTC(), Source: string(c.Source), PriceMigrationID: c.PriceMigrationID,
-		AcknowledgedShortNotice: c.AcknowledgedShortNotice,
-		Invoker:                 staffField(c.Staff, func(s *StaffChange) string { return s.Invoker }),
-		Reason:                  staffField(c.Staff, func(s *StaffChange) string { return s.Reason }),
-		CreatedAt:               now.UTC(),
+		Quantity: quantity, UnitMrr: unit, EffectiveAt: effective.UTC(),
+		Invoker:   staffField(c.Staff, func(s *StaffChange) string { return s.Invoker }),
+		Reason:    staffField(c.Staff, func(s *StaffChange) string { return s.Reason }),
+		CreatedAt: now.UTC(),
 	})
 	if db.IsUniqueViolation(err) {
 		return nil, ErrChangeAlreadyScheduled
@@ -159,7 +156,7 @@ func staffField(s *StaffChange, field func(*StaffChange) string) *string {
 	return &v
 }
 
-// PendingChange is the subscription's scheduled change, or nil.
+// PendingChange is the subscription's own scheduled change, or nil.
 func PendingChange(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) (*models.ScheduledChange, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -175,7 +172,7 @@ func PendingChange(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) (*mo
 	return models.ScheduledChangeFromGen(row), nil
 }
 
-// PendingChanges are the scheduled changes of several subscriptions, by
+// PendingChanges are the own scheduled changes of several subscriptions, by
 // subscription.
 func PendingChanges(ctx context.Context, d *db.DB, subscriptionIDs []uuid.UUID) (map[uuid.UUID]*models.ScheduledChange, error) {
 	out := map[uuid.UUID]*models.ScheduledChange{}
@@ -205,7 +202,8 @@ func PendingChanges(ctx context.Context, d *db.DB, subscriptionIDs []uuid.UUID) 
 	return out, nil
 }
 
-// LoadScheduledChanges fills each subscription's ScheduledChange for the wire.
+// LoadScheduledChanges fills each subscription's ScheduledChange for the
+// wire: its own change, else its price migration's move.
 func LoadScheduledChanges(ctx context.Context, d *db.DB, subs []*models.Subscription) error {
 	ids := make([]uuid.UUID, 0, len(subs))
 	for _, sub := range subs {
@@ -217,9 +215,17 @@ func LoadScheduledChanges(ctx context.Context, d *db.DB, subs []*models.Subscrip
 	if err != nil {
 		return err
 	}
+	moves, err := MigrationMoves(ctx, d, subs)
+	if err != nil {
+		return err
+	}
 	for _, sub := range subs {
-		if sub != nil {
-			sub.ScheduledChange = pending[sub.ID]
+		if sub == nil {
+			continue
+		}
+		sub.ScheduledChange = pending[sub.ID]
+		if move := moves[sub.ID]; sub.ScheduledChange == nil && move != nil && move.Blocked == "" {
+			sub.ScheduledChange = move.Change()
 		}
 	}
 	return nil
@@ -227,8 +233,7 @@ func LoadScheduledChanges(ctx context.Context, d *db.DB, subs []*models.Subscrip
 
 // CancelPendingChange cancels sub's scheduled change in the caller's
 // transaction (sub locked) and answers it, or ErrScheduledChangeNotFound. A
-// change back to the subscription's current price and seats calls it; it
-// also excludes one subscriber from a price migration.
+// change back to the subscription's current price and seats calls it.
 func CancelPendingChange(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (*models.ScheduledChange, error) {
 	if err := requireTx(d); err != nil {
 		return nil, err
@@ -260,13 +265,12 @@ func ApplyChange(ctx context.Context, d *db.DB, id uuid.UUID, now time.Time) err
 	if err != nil {
 		return err
 	}
-	return resolved(ctx, d.Gen(ctx), now)(d.Gen(ctx).ApplyScheduledChange(ctx, gen.ApplyScheduledChangeParams{MerchantID: mid.UUID(), ID: id, Now: now.UTC()}))
+	return resolved(d.Gen(ctx).ApplyScheduledChange(ctx, gen.ApplyScheduledChangeParams{MerchantID: mid.UUID(), ID: id, Now: now.UTC()}))
 }
 
 // ProviderMovedPrice settles the pending change when the provider (Stripe)
-// moved the subscription to priceID: the change asking for it is applied; a
-// tier change asking for another price is dropped. A migration's move to
-// another price stays.
+// moved the subscription to priceID: the change asking for it is applied; one
+// asking for another price is dropped.
 func ProviderMovedPrice(ctx context.Context, d *db.DB, subscriptionID, priceID uuid.UUID, now time.Time) error {
 	if err := requireTx(d); err != nil {
 		return err
@@ -277,10 +281,8 @@ func ProviderMovedPrice(ctx context.Context, d *db.DB, subscriptionID, priceID u
 		return err
 	case pending.PriceID == priceID:
 		return ApplyChange(ctx, d, pending.ID, now)
-	case pending.Source == billing.ScheduledChangeChange:
-		return cancelChange(ctx, d, pending.ID, now)
 	}
-	return nil
+	return cancelChange(ctx, d, pending.ID, now)
 }
 
 // dropPendingChange cancels sub's scheduled change, if any, when the
@@ -298,25 +300,16 @@ func cancelChange(ctx context.Context, d *db.DB, id uuid.UUID, now time.Time) er
 	if err != nil {
 		return err
 	}
-	return resolved(ctx, d.Gen(ctx), now)(d.Gen(ctx).CancelScheduledChange(ctx, gen.CancelScheduledChangeParams{MerchantID: mid.UUID(), ID: id, Now: now.UTC()}))
+	return resolved(d.Gen(ctx).CancelScheduledChange(ctx, gen.CancelScheduledChangeParams{MerchantID: mid.UUID(), ID: id, Now: now.UTC()}))
 }
 
 // resolved follows a status-predicated transition out of scheduled. A
-// transition that matched no row lost to another. A migration's move drops
-// its push still waiting, and settles its migration when it was the last.
-func resolved(ctx context.Context, q *gen.Queries, now time.Time) func(gen.BillingScheduledChange, error) error {
-	return func(row gen.BillingScheduledChange, err error) error {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errChangeNotScheduled
-		}
-		if err != nil || row.PriceMigrationID == nil {
-			return err
-		}
-		if err := q.SupersedeMovePushes(ctx, gen.SupersedeMovePushesParams{MerchantID: row.MerchantID, SubscriptionID: row.SubscriptionID, ScheduledChangeID: row.ID}); err != nil {
-			return err
-		}
-		return q.SettlePriceMigration(ctx, gen.SettlePriceMigrationParams{MerchantID: row.MerchantID, PriceMigrationID: *row.PriceMigrationID, Now: now.UTC()})
+// transition that matched no row lost to another.
+func resolved(_ gen.BillingScheduledChange, err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errChangeNotScheduled
 	}
+	return err
 }
 
 // ScheduleChange locks the subscription, checks it still bills expectedPrice

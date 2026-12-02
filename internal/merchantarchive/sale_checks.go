@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 )
@@ -69,18 +70,45 @@ func validateSaleReference(ctx context.Context, q *gen.Queries, op gen.BillingPr
 		return err
 	}
 	customer, _ := uuid.Parse(p.UserID)
-	bought := observed.InvoiceID != nil && *observed.InvoiceID == p.InvoiceID
-	subscribed, err := invoiceSubscription(ctx, q, op.MerchantID, p.InvoiceID, observed.SubscriptionID)
+	bought, err := salePaymentMatches(ctx, q, op.MerchantID, p, observed)
 	if err != nil {
 		return err
 	}
-	if observed.MerchantID != op.MerchantID || observed.CustomerID != customer || observed.PspID == nil || *observed.PspID != p.Instrument.PSPID || !bought || observed.Rail == nil || *observed.Rail != op.Rail || observed.Amount != p.Amount || observed.ListAmount != p.ListAmount || observed.Currency != p.Currency || !subscribed {
+	if observed.MerchantID != op.MerchantID || observed.CustomerID != customer || observed.PspID == nil || *observed.PspID != p.Instrument.PSPID || !bought || observed.Rail == nil || *observed.Rail != op.Rail || observed.Amount != p.Amount || observed.Currency != p.Currency {
 		return errors.New("sale result points to another payment or commercial decision")
 	}
-	if !payments.PaymentStatusSucceeded(string(observed.Status)) || observed.MoneyMovement != "rail" || observed.TransactionID != evidence.TransactionID {
+	if observed.ReversalKind != nil || observed.Channel != string(models.ChannelRail) || observed.TransactionID != evidence.TransactionID {
 		return errors.New("sale result is not its exact completed payment")
 	}
 	return nil // The invoice's lines are what it bought.
+}
+
+// salePaymentMatches validates the frozen sale's payable and any subscription
+// it created. A held checkout payment belongs directly to the session.
+// Successful fulfillment and duplicate charges on a completed checkout belong
+// to its issued invoice.
+func salePaymentMatches(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, terms payments.NMISalePayload, observed gen.BillingPayment) (bool, error) {
+	invoiceID := terms.InvoiceID
+	if terms.CheckoutSessionID != uuid.Nil {
+		session, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: merchantID, ID: terms.CheckoutSessionID})
+		if err != nil {
+			return false, err
+		}
+		if session.CustomerID != observed.CustomerID {
+			return false, nil
+		}
+		if observed.CheckoutSessionID != nil {
+			return *observed.CheckoutSessionID == session.ID && observed.InvoiceID == nil && observed.SubscriptionID == nil, nil
+		}
+		if session.InvoiceID == nil {
+			return false, nil
+		}
+		invoiceID = *session.InvoiceID
+	}
+	if observed.InvoiceID == nil || *observed.InvoiceID != invoiceID || observed.CheckoutSessionID != nil {
+		return false, nil
+	}
+	return invoiceSubscription(ctx, q, merchantID, invoiceID, observed.SubscriptionID)
 }
 
 // invoiceSubscription reports whether a sale payment's subscription is absent or

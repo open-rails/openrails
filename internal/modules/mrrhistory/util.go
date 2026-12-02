@@ -54,10 +54,3 @@ func sameString(a, b *string) bool { return a == nil && b == nil || a != nil && 
 func sameUUID(a, b *uuid.UUID) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 
 func sameInt32(a, b *int32) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
-
-func nonNil(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
-}

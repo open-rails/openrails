@@ -1,7 +1,8 @@
 -- Findings are incidents: one row per cause, keyed by (merchant, finding_type,
 -- psp_id, cause_key), the records it affects in operator_finding_records, and an
--- episode per opening. internal/findings raises, clears and resolves them,
--- keeps subject_count and closes a finding with its last record.
+-- episode per opening. A finding is open while resolved_at is NULL; its count
+-- and latest record are read from its records. internal/findings raises,
+-- clears and resolves them and closes a finding with its last record.
 
 -- name: LockFindings :exec
 -- Locks findings in id order, before any of their records.
@@ -37,22 +38,23 @@ RETURNING s.*;
 -- name: UpsertReconciliationFinding :one
 -- Opens, or observes again, the finding of a cause. A closed finding opens a
 -- new episode whose alert is pending (the sweep sends it after the digest
--- window);
--- a dismissed or foreign proposal stays so while its evidence is unchanged.
--- An aggregate finding keeps the gravest status of its episode, so one record
--- repaired as it was seen never closes the others; a finding of one subject
--- takes the status it is seen with.
+-- window); a dismissed or foreign proposal stays so while its evidence is
+-- unchanged (muted below). An aggregate finding keeps the gravest severity of
+-- its episode and needs a person once any record did, so one record repaired
+-- as it was seen never closes the others; a finding of one subject takes what
+-- it is seen with. status is requires_review, reconcile_required or auto_fixed
+-- (repaired as it was seen).
 INSERT INTO billing.operator_findings AS f (
-    merchant_id, finding_type, cause_key, last_subject_key, severity, status,
+    merchant_id, finding_type, cause_key, severity, requires_review,
     recommended_action, evidence, resolved_at, resolution,
-    first_seen_run, last_seen_run, psp_id, rail, change, source, evidence_digest, import_id, alert_pending_at
+    last_seen_run, psp_id, rail, change, source, evidence_digest, import_id, alert_pending_at
 ) VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(finding_type)::text, sqlc.arg(cause_key)::text, sqlc.arg(subject_key)::text,
-    sqlc.arg(severity)::text, sqlc.arg(status)::text, sqlc.narg(recommended_action)::text,
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(finding_type)::text, sqlc.arg(cause_key)::text,
+    sqlc.arg(severity)::text, sqlc.arg(status)::text = 'requires_review', sqlc.narg(recommended_action)::text,
     sqlc.narg(evidence)::jsonb,
     CASE WHEN sqlc.arg(status)::text = 'auto_fixed' THEN now() END,
     CASE WHEN sqlc.arg(status)::text = 'auto_fixed' THEN 'enforced' END,
-    sqlc.narg(run_id)::uuid, sqlc.narg(run_id)::uuid, sqlc.narg(psp_id)::uuid,
+    sqlc.narg(run_id)::uuid, sqlc.narg(psp_id)::uuid,
     -- A finding on a PSP carries its rail (the psps FK checks they agree).
     (SELECT p.rail FROM billing.psps p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.narg(psp_id)::uuid),
     sqlc.narg(change)::jsonb, sqlc.narg(source)::text, sqlc.narg(evidence_digest)::text, sqlc.narg(import_id)::uuid,
@@ -62,86 +64,81 @@ ON CONFLICT (merchant_id, finding_type, psp_id, cause_key) DO UPDATE SET
     import_id = COALESCE(EXCLUDED.import_id, f.import_id),
     -- An open aggregate keeps the gravest severity of its episode.
     severity = CASE
-        WHEN f.status IN ('reconcile_required', 'requires_review') AND sqlc.arg(aggregate)::boolean
+        WHEN f.resolved_at IS NULL AND sqlc.arg(aggregate)::boolean
              AND array_position(ARRAY['critical', 'high', 'medium', 'low'], f.severity) < array_position(ARRAY['critical', 'high', 'medium', 'low'], EXCLUDED.severity) THEN f.severity
         ELSE EXCLUDED.severity
     END,
-    status = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.status
-        WHEN f.status IN ('reconcile_required', 'requires_review') AND sqlc.arg(aggregate)::boolean
-            THEN CASE WHEN EXCLUDED.status = 'requires_review' THEN 'requires_review' ELSE f.status END
-        ELSE EXCLUDED.status
+    requires_review = CASE
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.requires_review
+        WHEN f.resolved_at IS NULL AND sqlc.arg(aggregate)::boolean THEN f.requires_review OR EXCLUDED.requires_review
+        ELSE EXCLUDED.requires_review
     END,
     recommended_action = EXCLUDED.recommended_action,
     evidence = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest) THEN f.evidence
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest) THEN f.evidence
         ELSE EXCLUDED.evidence
     END,
     change = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest) THEN f.change
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest) THEN f.change
         ELSE EXCLUDED.change
     END,
     evidence_digest = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest) THEN f.evidence_digest
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest) THEN f.evidence_digest
         ELSE EXCLUDED.evidence_digest
     END,
     source = COALESCE(EXCLUDED.source, f.source),
     -- Seen as repaired: a closed finding, or one of one subject, closes as
     -- enforced; an open aggregate stays open.
     resolved_at = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.resolved_at
-        WHEN EXCLUDED.status = 'auto_fixed' AND NOT (f.status IN ('reconcile_required', 'requires_review') AND sqlc.arg(aggregate)::boolean) THEN now()
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.resolved_at
+        WHEN sqlc.arg(status)::text = 'auto_fixed' AND NOT (f.resolved_at IS NULL AND sqlc.arg(aggregate)::boolean) THEN now()
     END,
     resolution = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.resolution
-        WHEN EXCLUDED.status = 'auto_fixed' AND NOT (f.status IN ('reconcile_required', 'requires_review') AND sqlc.arg(aggregate)::boolean) THEN 'enforced'
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.resolution
+        WHEN sqlc.arg(status)::text = 'auto_fixed' AND NOT (f.resolved_at IS NULL AND sqlc.arg(aggregate)::boolean) THEN 'enforced'
     END,
     -- The previous resolver and approval run belong to the episode they closed.
     resolved_by = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.resolved_by
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.resolved_by
     END,
     approval_run_id = NULL,
     -- A closed finding seen open again is a new episode: unacknowledged,
     -- unalerted, its alert pending.
     episode = CASE
-        WHEN f.status NOT IN ('reconcile_required', 'requires_review', 'ignored') AND EXCLUDED.status IN ('reconcile_required', 'requires_review') THEN f.episode + 1
-        WHEN f.status = 'ignored' AND NOT (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') AND EXCLUDED.status IN ('reconcile_required', 'requires_review') THEN f.episode + 1
+        WHEN f.resolved_at IS NOT NULL AND sqlc.arg(status)::text <> 'auto_fixed'
+             AND NOT (f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign')) THEN f.episode + 1
         ELSE f.episode
     END,
     opened_at = CASE
-        WHEN f.status NOT IN ('reconcile_required', 'requires_review', 'ignored') AND EXCLUDED.status IN ('reconcile_required', 'requires_review') THEN now()
-        WHEN f.status = 'ignored' AND NOT (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') AND EXCLUDED.status IN ('reconcile_required', 'requires_review') THEN now()
+        WHEN f.resolved_at IS NOT NULL AND sqlc.arg(status)::text <> 'auto_fixed'
+             AND NOT (f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign')) THEN now()
         ELSE f.opened_at
     END,
     previous_resolved_at = CASE
-        WHEN f.status NOT IN ('reconcile_required', 'requires_review') AND NOT (f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign'))
-             AND EXCLUDED.status IN ('reconcile_required', 'requires_review') THEN f.resolved_at
+        WHEN f.resolved_at IS NOT NULL AND sqlc.arg(status)::text <> 'auto_fixed'
+             AND NOT (f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign')) THEN f.resolved_at
         ELSE f.previous_resolved_at
     END,
     -- An episode alerts when it opens needing a person, when it comes to need
     -- one before it alerted, and again when it grows graver than it alerted.
     alert_pending_at = CASE
-        WHEN f.status = 'ignored' AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.alert_pending_at
-        WHEN EXCLUDED.status <> 'requires_review' THEN f.alert_pending_at
-        WHEN f.status NOT IN ('reconcile_required', 'requires_review') THEN now()
-        WHEN f.status = 'reconcile_required' AND f.notified_episode IS DISTINCT FROM f.episode THEN COALESCE(f.alert_pending_at, now())
+        WHEN f.resolution IN ('dismissed', 'foreign') AND (EXCLUDED.evidence_digest IS NULL OR f.evidence_digest IS NOT DISTINCT FROM EXCLUDED.evidence_digest OR f.resolution = 'foreign') THEN f.alert_pending_at
+        WHEN sqlc.arg(status)::text <> 'requires_review' THEN f.alert_pending_at
+        WHEN f.resolved_at IS NOT NULL THEN now()
+        WHEN NOT f.requires_review AND f.notified_episode IS DISTINCT FROM f.episode THEN COALESCE(f.alert_pending_at, now())
         WHEN f.notified_episode = f.episode
              AND array_position(ARRAY['critical', 'high', 'medium', 'low'], EXCLUDED.severity) < array_position(ARRAY['critical', 'high', 'medium', 'low'], COALESCE(f.notified_severity, 'low')) THEN COALESCE(f.alert_pending_at, now())
         ELSE f.alert_pending_at
     END,
-    last_subject_key = EXCLUDED.last_subject_key,
     last_seen_run = COALESCE(EXCLUDED.last_seen_run, f.last_seen_run),
     last_seen_at = now(),
     updated_at = now()
--- A finding an import raised is the import's: a writer naming none leaves it
--- (defer_to_pull), and gets no row back.
-WHERE NOT (sqlc.arg(defer_to_pull)::boolean AND f.import_id IS NOT NULL)
 RETURNING *;
 
 -- name: UpsertFindingSubject :exec
 -- Records one affected record of a finding, open or cleared as its finding
 -- is. A record seen again is open again. The caller locks all affected findings
--- in id order before touching records, then recounts (RecountFindingSubjects).
+-- in id order before touching records, then settles them (SettleFindings).
 INSERT INTO billing.operator_finding_records AS s (merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(finding_id)::uuid, sqlc.arg(finding_type)::text, sqlc.arg(subject_key)::text, now(),
         CASE WHEN sqlc.arg(cleared)::boolean THEN now() END, sqlc.narg(evidence)::jsonb)
@@ -176,35 +173,36 @@ UPDATE billing.operator_finding_records SET cleared_at = now(), updated_at = now
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_id = ANY(sqlc.arg(finding_ids)::uuid[]) AND cleared_at IS NULL
 RETURNING *;
 
--- name: ShiftFindingSubjectCounts :exec
--- Moves each finding's open-record count by its delta; an open finding whose
--- count reaches zero closes (auto_vanished). The caller already holds all
--- affected finding locks, taken in id order before touching records.
+-- name: SettleFindings :exec
+-- The findings whose records a statement just raised or cleared are touched,
+-- and an open one with no open record left closes (auto_vanished). The
+-- caller holds their locks, taken in id order before touching records, so
+-- this snapshot sees every committed record write.
 UPDATE billing.operator_findings f
-   SET subject_count = f.subject_count + d.delta,
-       status = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'fixed' ELSE f.status END,
-       resolution = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'auto_vanished' ELSE f.resolution END,
-       resolved_at = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN now() ELSE f.resolved_at END,
-       alert_pending_at = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN NULL ELSE f.alert_pending_at END,
+   SET resolution = CASE WHEN f.resolved_at IS NULL AND NOT c.held THEN 'auto_vanished' ELSE f.resolution END,
+       resolved_at = CASE WHEN f.resolved_at IS NULL AND NOT c.held THEN now() ELSE f.resolved_at END,
+       alert_pending_at = CASE WHEN f.resolved_at IS NULL AND NOT c.held THEN NULL ELSE f.alert_pending_at END,
        updated_at = now()
-  FROM unnest(sqlc.arg(finding_ids)::uuid[], sqlc.arg(deltas)::int[]) AS d (finding_id, delta)
- WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.id = d.finding_id AND d.delta <> 0;
-
--- name: RecountFindingSubjects :exec
--- Sets each finding's open-record count from its records. The caller holds
--- findings' row locks, taken in id order before touching records, so this
--- snapshot sees every committed record write; an open finding at zero closes.
-UPDATE billing.operator_findings f
-   SET subject_count = c.n,
-       status = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'fixed' ELSE f.status END,
-       resolution = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'auto_vanished' ELSE f.resolution END,
-       resolved_at = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN now() ELSE f.resolved_at END,
-       alert_pending_at = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN NULL ELSE f.alert_pending_at END,
-       updated_at = now()
-  FROM (SELECT i.id, (SELECT count(*) FROM billing.operator_finding_records s
-                       WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_id = i.id AND s.cleared_at IS NULL)::int AS n
+  FROM (SELECT i.id, EXISTS (SELECT 1 FROM billing.operator_finding_records s
+                WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_id = i.id AND s.cleared_at IS NULL) AS held
           FROM unnest(sqlc.arg(finding_ids)::uuid[]) AS i (id)) c
- WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.id = c.id AND f.subject_count <> c.n;
+ WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.id = c.id;
+
+-- name: TallyFindingRecords :many
+-- What each finding's records say now: how many are open, and the record it
+-- holds open last seen, else the one last seen.
+SELECT i.id AS finding_id,
+    (SELECT count(*) FROM billing.operator_finding_records s
+      WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_id = i.id AND s.cleared_at IS NULL)::bigint AS open_records,
+    COALESCE(
+      (SELECT s.subject_key FROM billing.operator_finding_records s
+        WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_id = i.id AND s.cleared_at IS NULL
+        ORDER BY s.last_seen_at DESC, s.subject_key LIMIT 1),
+      (SELECT s.subject_key FROM billing.operator_finding_records s
+        WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_id = i.id
+        ORDER BY s.last_seen_at DESC, s.subject_key LIMIT 1),
+      '')::text AS last_subject_key
+FROM unnest(sqlc.arg(finding_ids)::uuid[]) AS i (id);
 
 -- name: AttributeFindingClose :exec
 -- A person cleared the last record of findings this transaction closed: the
@@ -212,16 +210,16 @@ UPDATE billing.operator_findings f
 UPDATE billing.operator_findings
    SET resolution = 'admin_fixed', resolved_by = sqlc.arg(resolved_by)::text, operator_notes = sqlc.narg(operator_notes)::text
  WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(finding_ids)::uuid[])
-   AND status = 'fixed' AND resolution = 'auto_vanished' AND resolved_at = now();
+   AND resolution = 'auto_vanished' AND resolved_at = now();
 
 -- name: ResolveFindingCause :many
 -- A cause that no longer holds closes with every record it holds
 -- (findings.Closed clears them); its next episode alerts again.
 UPDATE billing.operator_findings
-   SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), alert_pending_at = NULL, updated_at = now()
+   SET resolution = 'auto_vanished', resolved_at = now(), alert_pending_at = NULL, updated_at = now()
  WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
    AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND cause_key = sqlc.arg(cause_key)::text
-   AND status IN ('reconcile_required', 'requires_review')
+   AND resolved_at IS NULL
 RETURNING id;
 
 -- name: ListFindingSubjects :many
@@ -241,7 +239,7 @@ UPDATE billing.operator_findings
    SET acknowledged_episode = episode, acknowledged_at = sqlc.arg(now)::timestamptz, acknowledged_by = sqlc.arg(actor)::text,
        updated_at = sqlc.arg(now)::timestamptz
  WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
-   AND status IN ('reconcile_required', 'requires_review')
+   AND resolved_at IS NULL
 RETURNING *;
 
 -- name: SnoozeFindings :many
@@ -254,7 +252,7 @@ UPDATE billing.operator_findings
        snoozed_by = sqlc.arg(actor)::text,
        updated_at = sqlc.arg(now)::timestamptz
  WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
-   AND status IN ('reconcile_required', 'requires_review')
+   AND resolved_at IS NULL
 RETURNING *;
 
 -- name: CountFindingsNeedingAttention :one
@@ -263,7 +261,7 @@ RETURNING *;
 SELECT count(*)::bigint AS total,
        count(*) FILTER (WHERE f.severity IN ('critical', 'high'))::bigint AS urgent
 FROM billing.operator_findings f
-WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.status = 'requires_review'
+WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.resolved_at IS NULL AND f.requires_review
   AND f.finding_type = ANY(sqlc.arg(finding_types)::text[])
   AND f.acknowledged_episode IS DISTINCT FROM f.episode
   AND NOT COALESCE(f.snoozed_until > sqlc.arg(now)::timestamptz AND f.snoozed_episode = f.episode
@@ -303,7 +301,7 @@ UPDATE billing.operator_findings
 SELECT COALESCE((SELECT notified_severity FROM billing.operator_findings
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
       AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND id <> sqlc.arg(id)::uuid
-      AND status IN ('reconcile_required', 'requires_review') AND notified_episode = episode
+      AND resolved_at IS NULL AND notified_episode = episode
     ORDER BY array_position(ARRAY['critical', 'high', 'medium', 'low'], notified_severity)
     LIMIT 1), '')::text AS severity;
 
@@ -312,20 +310,27 @@ SELECT COALESCE((SELECT notified_severity FROM billing.operator_findings
 -- the digest of a group alert.
 SELECT cause_key, count(*) OVER ()::bigint AS total FROM billing.operator_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND status IN ('reconcile_required', 'requires_review')
+  AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND resolved_at IS NULL
 ORDER BY id = sqlc.arg(id)::uuid DESC, opened_at, id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListFindingQueue :many
 -- The operator work list: open findings of the given types (a class's)
 -- unless a status is named, snoozed ones only when asked, most severe first,
--- then oldest; keyset-paged.
+-- then oldest; keyset-paged. A status is read from the finding's open state
+-- and resolution (findings.Status); each branch names the column its index
+-- holds, so a plan for a known status uses it.
 SELECT * FROM billing.operator_findings f
 WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid
   AND f.finding_type = ANY(sqlc.arg(finding_types)::text[])
-  AND (CASE
-         WHEN sqlc.narg(status)::text IS NULL THEN f.status IN ('reconcile_required', 'requires_review')
-         ELSE f.status = sqlc.narg(status)::text
+  AND (CASE COALESCE(sqlc.narg(status)::text, 'open')
+         WHEN 'open' THEN f.resolved_at IS NULL
+         WHEN 'requires_review' THEN f.resolved_at IS NULL AND f.requires_review
+         WHEN 'reconcile_required' THEN f.resolved_at IS NULL AND NOT f.requires_review
+         WHEN 'auto_fixed' THEN f.resolution = 'enforced'
+         WHEN 'ignored' THEN f.resolution IN ('dismissed', 'foreign')
+         WHEN 'fixed' THEN f.resolution NOT IN ('enforced', 'dismissed', 'foreign')
+         ELSE false
        END)
   AND (sqlc.narg(severity)::text IS NULL OR f.severity = sqlc.narg(severity)::text)
   AND (sqlc.narg(psp_id)::uuid IS NULL OR f.psp_id = sqlc.narg(psp_id)::uuid)

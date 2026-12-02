@@ -25,21 +25,21 @@ func (c *Client) GetPublicConfig(ctx context.Context) (*billing.PublicConfig, er
 
 // PreviewInvoice prices lines for one customer, as a merchant invoice would
 // freeze them: per-line refusals, the total and what can pay it.
-func (c *Client) PreviewInvoice(ctx context.Context, params billing.PreviewInvoiceParams) (*billing.InvoicePreview, error) {
-	var out billing.InvoicePreview
+func (c *Client) PreviewInvoice(ctx context.Context, params billing.PreviewParams) (*billing.Preview, error) {
+	var out billing.Preview
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/invoices/preview", body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// GetInvoicePaymentAttempt reads one retained purchase payment attempt by
+// GetInvoiceCollectionAttempt reads one retained purchase payment attempt by
 // idempotencyKey, its original POST /me/invoices/{id}/pay Idempotency-Key.
 // It does not look up create-invoice-with-payment or renewal/usage keys,
 // retry or perform a provider write.
-func (c *Client) GetInvoicePaymentAttempt(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.InvoicePaymentAttempt, error) {
-	var out billing.InvoicePaymentAttempt
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/invoices/{id}/payment-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
+func (c *Client) GetInvoiceCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.CollectionAttempt, error) {
+	var out billing.CollectionAttempt
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/invoices/{id}/collection-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -59,17 +59,17 @@ func (c *Client) CreateInvoice(ctx context.Context, idempotencyKey string, param
 	return &out, nil
 }
 
-// CancelInvoice withdraws an open invoice you created.
-func (c *Client) CancelInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
+// VoidInvoice voids an open invoice you issued.
+func (c *Client) VoidInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
 	var out billing.Invoice
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/invoices/{id}/cancel", args: []string{id.String()}}, &out); err != nil {
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/invoices/{id}/void", args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
 // ListInvoices is one page of the merchant's invoices, newest first. Status
-// complete with PriceID answers whether a customer bought a price.
+// paid with PriceID answers whether a customer bought a price.
 func (c *Client) ListInvoices(ctx context.Context, params billing.InvoiceListParams) (*billing.ListPage[billing.Invoice], error) {
 	var out billing.ListPage[billing.Invoice]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/invoices", query: params}, &out); err != nil {
@@ -103,6 +103,61 @@ func (c *Client) WaiveInvoiceBalance(ctx context.Context, id billing.InvoiceID) 
 func (c *Client) MarkInvoiceUncollectible(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
 	var out billing.Invoice
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/invoices/{id}/mark-uncollectible", args: []string{id.String()}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateCheckoutSession prepares a customer's purchase.
+func (c *Client) CreateCheckoutSession(ctx context.Context, idempotencyKey string, params billing.CreateCheckoutSessionParams) (*billing.CheckoutSession, error) {
+	var out billing.CheckoutSession
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/checkout-sessions", idempotencyKey: idempotencyKey, body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PreviewCheckoutSession prices a customer's purchase before creating it.
+func (c *Client) PreviewCheckoutSession(ctx context.Context, params billing.PreviewParams) (*billing.Preview, error) {
+	var out billing.Preview
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/checkout-sessions/preview", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetCheckoutSessionCollectionAttempt reads the attempt for the original
+// checkout payment key.
+func (c *Client) GetCheckoutSessionCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.CheckoutSessionID) (*billing.CollectionAttempt, error) {
+	var out billing.CollectionAttempt
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/checkout-sessions/{id}/collection-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ExpireCheckoutSession abandons an open purchase.
+func (c *Client) ExpireCheckoutSession(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+	var out billing.CheckoutSession
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/checkout-sessions/{id}/expire", args: []string{id.String()}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListCheckoutSessions pages the merchant's purchases, newest first.
+func (c *Client) ListCheckoutSessions(ctx context.Context, params billing.CheckoutSessionListParams) (*billing.ListPage[billing.CheckoutSession], error) {
+	var out billing.ListPage[billing.CheckoutSession]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/checkout-sessions", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetCheckoutSession reads a customer purchase.
+func (c *Client) GetCheckoutSession(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+	var out billing.CheckoutSession
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/checkout-sessions/{id}", args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -377,9 +432,9 @@ func (c *Client) PreviewSubscriptionChange(ctx context.Context, id billing.Subsc
 
 // SetSubscriptionPaymentMethod gives a subscription its own card, another of
 // the customer's saved cards, or with a nil PaymentMethodID makes it follow
-// the customer's default card for its currency, and returns the
-// subscription. Staff selection preserves the retry schedule and does not
-// resume stopped dunning; it is not an immediate collection request.
+// the customer's default card, and returns the subscription. Staff selection
+// preserves the retry schedule and does not resume stopped dunning; it is
+// not an immediate collection request.
 func (c *Client) SetSubscriptionPaymentMethod(ctx context.Context, id billing.SubscriptionID, params billing.SetSubscriptionPaymentMethodParams) (*billing.Subscription, error) {
 	var out billing.Subscription
 	if err := c.send(ctx, routeCall{method: http.MethodPut, path: "/v1/admin/subscriptions/{id}/payment-method", args: []string{id.String()}, body: params}, &out); err != nil {
@@ -389,9 +444,9 @@ func (c *Client) SetSubscriptionPaymentMethod(ctx context.Context, id billing.Su
 }
 
 // CreatePriceMigration moves the subscribers of one price, or of every
-// version of a price key, to another price at each one's renewal. It admits
-// every subscriber it counts before reading any and reaches them a page at a
-// time: preparing is true until the last page.
+// version of a price key, to another price at each one's renewal: one rule,
+// applied as each renews. The same request again answers the same migration;
+// prices a live migration already moves are refused.
 func (c *Client) CreatePriceMigration(ctx context.Context, params billing.CreatePriceMigrationParams) (*billing.PriceMigration, error) {
 	var out billing.PriceMigration
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/catalog/price-migrations", body: params}, &out); err != nil {
@@ -428,7 +483,8 @@ func (c *Client) GetPriceMigration(ctx context.Context, id billing.PriceMigratio
 	return &out, nil
 }
 
-// CancelPriceMigration cancels the migration's still-scheduled moves.
+// CancelPriceMigration stops the migration's moves not yet applied or
+// pushed.
 func (c *Client) CancelPriceMigration(ctx context.Context, id billing.PriceMigrationID) (*billing.PriceMigrationCancel, error) {
 	var out billing.PriceMigrationCancel
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/catalog/price-migrations/{id}/cancel", args: []string{id.String()}}, &out); err != nil {
@@ -509,9 +565,8 @@ func (c *Client) ListCustomers(ctx context.Context, params billing.CustomerListP
 	return &out, nil
 }
 
-// GetCustomer reads one customer: its contact, its settings, and per
-// currency its balance, the card that pays its invoices and its effective
-// trust tier.
+// GetCustomer reads one customer: its contact, its settings, its default
+// card, and per currency its balance and its effective trust tier.
 func (c *Client) GetCustomer(ctx context.Context, customerID billing.CustomerID) (*billing.Customer, error) {
 	var out billing.Customer
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/customers/{customer_id}", args: []string{customerID.String()}}, &out); err != nil {
@@ -748,16 +803,17 @@ func (c *Client) ReleaseConsumption(ctx context.Context, id billing.ConsumptionI
 }
 
 // SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate).
-// A sync carries the lease's usage, numbered within the lease, what its gate
-// has had in flight across a sync and the customers whose views it asks for;
-// it settles all the usage it carries and answers how far the usage settled
-// (a resend is matched by lease and number), each view (where the customer
-// stands on its limits, reserving nothing), the limit set of each invoker's
-// attributes, the pricing a gate costs requests with, and how many of the
-// merchant's leases are live. The first sync under a new LeaseID creates the
-// lease; a lease answers resends for 61 days after its last sync. Settled
-// usage posts to the balance daily, once its day ends in the merchant's
-// accounting zone, and before any other movement of the customer's balance.
+// A sync carries the lease's usage, numbered within the lease, its gate's
+// usage holds (what it has had open across a sync) and the customers whose
+// views it asks for; it settles all the usage it carries and answers how far
+// the usage settled (a resend is matched by lease and number), each view
+// (where the customer stands on its limits, reserving nothing), the limit
+// set of each invoker's attributes, the pricing a gate costs requests with,
+// and how many of the merchant's leases are live. The first sync under a new
+// LeaseID creates the lease; a lease answers resends for 61 days after its
+// last sync. Settled usage posts to the balance daily, once its day ends in
+// the merchant's accounting zone, and before any other movement of the
+// customer's balance.
 func (c *Client) SyncLeases(ctx context.Context, params billing.SyncLeasesParams) (*billing.SyncLeasesResult, error) {
 	var out billing.SyncLeasesResult
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/leases/sync", body: params}, &out); err != nil {
@@ -1117,6 +1173,17 @@ func (c *Client) ImportBilling(ctx context.Context, params billing.DeclaredBilli
 	return &out, nil
 }
 
+// PreviewBillingImport evaluates a book with the normal import rules and
+// rolls back the result. It reports the source rows that would be created,
+// updated, skipped or blocked. Apply rechecks the current billing state.
+func (c *Client) PreviewBillingImport(ctx context.Context, params billing.DeclaredBilling) (*billing.BillingImportResult, error) {
+	var out billing.BillingImportResult
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/billing-import/preview", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CreatePSPImport pulls a PSP: OpenRails observes its catalog, pulls its
 // customers, saved cards, live subscriptions and transaction history (reads
 // only), and links them to customers by the import's rules. One import per
@@ -1356,8 +1423,8 @@ func (c *Client) ListDisputePrograms(ctx context.Context, params billing.Dispute
 // GetRevenueReport is the figures of the accounting month params.Month names
 // (YYYY-MM in the merchant's accounting timezone), per currency and product:
 // recognised revenue by account, deferred revenue, unspent credit and usage
-// owed as it opens and closes, credits sold and processor fees. A past month
-// reads the same every time; the console downloads it as CSV.
+// owed as it opens and closes, and credits sold. A past month reads the same
+// every time; the console downloads it as CSV.
 func (c *Client) GetRevenueReport(ctx context.Context, params billing.GetRevenueReportParams) (*billing.RevenueReport, error) {
 	var out billing.RevenueReport
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/metrics/revenue-report", query: params}, &out); err != nil {

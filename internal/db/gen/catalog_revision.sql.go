@@ -151,6 +151,11 @@ SELECT EXISTS (
       AND s.status IN ('active', 'pending', 'past_due', 'awaiting_method', 'unverified')
       AND (EXISTS (SELECT 1 FROM billing.scheduled_changes c
                    WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+        OR EXISTS (SELECT 1 FROM billing.prices p
+                   JOIN billing.price_migrations m ON m.merchant_id = p.merchant_id AND m.canceled_at IS NULL AND m.created_at >= s.created_at
+                     AND (m.from_price_id = p.id
+                          OR (m.from_product_id = p.product_id AND m.from_price_key = p.key AND m.to_price_id <> p.id AND m.created_at >= p.created_at))
+                   WHERE p.merchant_id = s.merchant_id AND p.id = s.price_id)
         OR EXISTS (SELECT 1 FROM billing.provider_intents i
                    WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
                      AND i.intent_type IN ('nmi_upgrade', 'stripe_tier_change', 'initial_membership')
@@ -164,7 +169,8 @@ type ProductTierGroupBlockedParams struct {
 }
 
 // Whether a live subscription of the product has a plan change in flight: a
-// scheduled change or an open tier intent. Its tier group cannot move then.
+// scheduled change, a live price migration of its price or an open tier
+// intent. Its tier group cannot move then.
 func (q *Queries) ProductTierGroupBlocked(ctx context.Context, arg ProductTierGroupBlockedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, productTierGroupBlocked, arg.MerchantID, arg.ProductID)
 	var blocked bool
@@ -176,7 +182,7 @@ const setSubscriptionsTierGroup = `-- name: SetSubscriptionsTierGroup :many
 UPDATE billing.subscriptions SET tier_group = $1::text, row_version = row_version + 1
 WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[]) AND product_id = $4::uuid
   AND deleted_at IS NULL AND tier_group IS DISTINCT FROM $1::text
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_session_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
 `
 
 type SetSubscriptionsTierGroupParams struct {
@@ -239,7 +245,7 @@ func (q *Queries) SetSubscriptionsTierGroup(ctx context.Context, arg SetSubscrip
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
+			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ResumedAt,
@@ -253,25 +259,4 @@ func (q *Queries) SetSubscriptionsTierGroup(ctx context.Context, arg SetSubscrip
 		return nil, err
 	}
 	return items, nil
-}
-
-const stepPriceKeys = `-- name: StepPriceKeys :exec
-INSERT INTO billing.price_keys AS k (merchant_id, product_id, key, revision)
-SELECT $1::uuid, s.product_id, s.key, count(*)
-FROM unnest($2::uuid[], $3::text[]) AS s (product_id, key)
-GROUP BY s.product_id, s.key
-ON CONFLICT (merchant_id, product_id, key) DO UPDATE SET revision = k.revision + EXCLUDED.revision, updated_at = now()
-`
-
-type StepPriceKeysParams struct {
-	MerchantID uuid.UUID
-	ProductIds []uuid.UUID
-	Keys       []string
-}
-
-// Each version or PSP link of a price key written advances the key's revision
-// by one; a key's first version starts it.
-func (q *Queries) StepPriceKeys(ctx context.Context, arg StepPriceKeysParams) error {
-	_, err := q.db.Exec(ctx, stepPriceKeys, arg.MerchantID, arg.ProductIds, arg.Keys)
-	return err
 }

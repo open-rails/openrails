@@ -34,9 +34,9 @@ type NMIInitialScheduleTerms struct {
 
 // InitialMembershipPayload is one accepted operation with mutually exclusive
 // native-schedule and engine-custody legs. Terms and Instrument own payment and
-// access authority; InvoiceAttemptID binds only the terminal session projection.
+// access authority; CollectionAttemptID binds only the terminal session projection.
 type InitialMembershipPayload struct {
-	InvoiceAttemptID       *uuid.UUID                 `json:"order_attempt_id,omitempty"`
+	CollectionAttemptID    *uuid.UUID                 `json:"order_attempt_id,omitempty"`
 	Terms                  InitialMembershipTerms     `json:"terms"`
 	Instrument             charge.FrozenInstrument    `json:"instrument"`
 	RequestFingerprint     string                     `json:"request_fingerprint"`
@@ -67,6 +67,9 @@ func (c *StaffChange) valid() bool {
 // Metadata records the change's staff member and reason on its payment.
 func (c *StaffChange) Metadata(into map[string]any) map[string]any {
 	if c != nil {
+		if into == nil {
+			into = map[string]any{}
+		}
 		into["changed_by"], into["staff_invoker"], into["reason"] = "staff", c.Invoker, c.Reason
 	}
 	return into
@@ -101,11 +104,11 @@ func DecodeInitialMembershipPayload(in gen.BillingProviderIntent) (InitialMember
 		return p, errors.New("initial membership payload has trailing data")
 	}
 
-	if p.InvoiceAttemptID != nil && (*p.InvoiceAttemptID == uuid.Nil || p.Terms.CollectionPolicy != models.CollectionPolicyEngine) {
+	if p.CollectionAttemptID != nil && (*p.CollectionAttemptID == uuid.Nil || p.Terms.CollectionPolicy != models.CollectionPolicyEngine) {
 		return p, errors.New("initial membership has invalid quoted-session binding")
 	}
 	changed, change := p.Terms.Changed()
-	if (p.Upgrade() && p.RequestedPrice == "") || (!change && p.RequestedPrice != "") || (change && (p.InvoiceAttemptID != nil || !strings.HasPrefix(p.PurchaseIdempotencyKey, TierChangeKeyPrefix) || in.SubscriptionID == nil || *in.SubscriptionID != changed)) {
+	if (p.Upgrade() && p.RequestedPrice == "") || (!change && p.RequestedPrice != "") || (change && (p.CollectionAttemptID != nil || !strings.HasPrefix(p.PurchaseIdempotencyKey, TierChangeKeyPrefix) || in.SubscriptionID == nil || *in.SubscriptionID != changed)) {
 		return p, errors.New("engine change has no exact subscription-change binding")
 	}
 	if err := p.Terms.Validate(); err != nil {

@@ -1,22 +1,20 @@
-// BuyButton buys one price the host's page carries: it creates the signed-in
-// customer's invoice and pays it, in InvoicePayment on the page, or, on a site
-// the merchant registered to frame its pay URLs, in the invoice's embedded
-// pay URL on the checkout origin. The app never handles the invoice itself.
+// BuyButton prepares a checkout for the signed-in customer. It pays on the
+// host page or in the checkout's pay URL on a registered merchant origin.
 import * as React from "react"
 import { cn } from "cn"
 
 import type { BillingAppearance } from "#orck/appearance"
 import { isBillingError, localError, toBillingError } from "#orck/client/errors"
 import type {
+  CheckoutSession,
   FixedPrice,
-  Invoice,
-  InvoiceAttribution,
+  Attribution,
 } from "#orck/client/types"
 import type { PaymentFallbacks } from "#orck/fallbacks"
 import { Button } from "#orck/components/ui/button"
 import { useMessages } from "#orck/i18n/context"
 import { priceLabel } from "#orck/lib/price-label"
-import { EmbeddedModal, InvoiceModal } from "#orck/modal"
+import { CheckoutModal, EmbeddedModal } from "#orck/modal"
 import { useCurrencyScales } from "#orck/react/config"
 import { useBillingContext } from "#orck/react/context"
 import { useScopeProps } from "#orck/scope-props"
@@ -33,20 +31,19 @@ export interface BuyButtonProps {
   label?: string
   /**
    * A customer-chosen deposit, in the price currency's native units, for a
-   * price with `customer_amount`; the invoice charges exactly this.
+   * price with `customer_amount`; checkout charges exactly this.
    */
   amount?: string
   /** Where a redirect PSP (Stripe's hosted page) returns the buyer: one of the app's return origins. */
   returnUrl?: string
-  /** PSPs kept back until others fail on the invoice; see InvoicePayment. */
+  /** Payment providers kept back until others fail on the checkout. */
   fallbacks?: PaymentFallbacks
   /** Where the host's page says the customer came from (utm_*, referrer). */
-  attribution?: InvoiceAttribution
+  attribution?: Attribution
   /**
-   * The invoice is paid. A hint: the host's own gate decides access, so send
-   * the buyer to the content it guards.
+   * The checkout completed. The host's own access gate decides entitlement.
    */
-  onPaid: (invoice: Invoice) => void
+  onPaid: (session: CheckoutSession) => void
   /**
    * Buying needs a signed-in customer: called instead of paying when
    * `signedIn` is false or OpenRails answers 401.
@@ -58,27 +55,17 @@ export interface BuyButtonProps {
   className?: string
 }
 
-// An unpaid invoice of the customer's that holds what is being bought: the
-// refusal names it, and the customer pays that one instead.
-function heldBy(err: unknown): string | undefined {
-  if (!isBillingError(err) || err.code !== "already_owned") return undefined
-  const owner = err.metadata.owned_by
-  return typeof owner === "string" && owner.startsWith("in_")
-    ? owner
-    : undefined
-}
-
-// Where the invoice is paid: on this page, or framed from the checkout origin.
+// Where checkout is paid on the host page or at the checkout origin.
 type Paying =
-  | { kind: "inline"; invoiceId: string; invoice?: Invoice }
-  | { kind: "embedded"; invoiceId: string; url: string }
+  | { kind: "inline"; sessionId: string; session?: CheckoutSession }
+  | { kind: "embedded"; sessionId: string; url: string }
 
 // A page on an origin the merchant registered to frame its pay URLs pays
 // there; any other pays on the page.
 const framesCheckout = (origins: string[]) =>
   typeof window !== "undefined" && origins.includes(window.location.origin)
 
-/** One price's button and its invoice. Requires `BillingProvider`. */
+/** One price's button and its checkout. Requires `BillingProvider`. */
 export function BuyButton({
   price,
   label,
@@ -100,10 +87,10 @@ export function BuyButton({
   const [paying, setPaying] = React.useState<Paying>()
   const [starting, setStarting] = React.useState(false)
   const [failure, setFailure] = React.useState<string>()
-  const paid = (invoice: Invoice) => {
-    if (invoice.status !== "complete") return
+  const paid = (session: CheckoutSession) => {
+    if (session.status !== "complete") return
     setPaying(undefined)
-    onPaid(invoice)
+    onPaid(session)
   }
 
   const buy = async () => {
@@ -113,31 +100,22 @@ export function BuyButton({
     try {
       const { merchant } = await customerConfig.get()
       const embedded = framesCheckout(merchant.embed_origins)
-      let invoice: Invoice
-      try {
-        // No key: OpenRails answers the customer's open invoice of these lines,
-        // so a second click, a reopened dialog or a reload pays the same one.
-        ;({ invoice } = await client.createInvoice({
-          lines: [{ price_id: price.id, ...(amount ? { amount } : {}) }],
-          ...(embedded ? { payUrl: { embedded: true } } : {}),
-          ...(attribution ? { attribution } : {}),
-        }))
-      } catch (err) {
-        const held = heldBy(err)
-        // Only an invoice made with a pay URL answers its URL.
-        if (!held || embedded) throw err
-        setPaying({ kind: "inline", invoiceId: held })
-        return
-      }
-      if (invoice.status === "complete") return paid(invoice)
+      // No key: OpenRails answers the customer's open checkout of these
+      // lines, so a second click, a closed dialog or a reload reopens it.
+      const session: CheckoutSession = await client.createCheckoutSession({
+        lines: [{ price_id: price.id, ...(amount ? { amount } : {}) }],
+        ...(embedded ? { payUrl: { embedded: true } } : {}),
+        ...(attribution ? { attribution } : {}),
+      })
+      if (session.status === "complete") return paid(session)
       if (!embedded) {
-        setPaying({ kind: "inline", invoiceId: invoice.id, invoice })
+        setPaying({ kind: "inline", sessionId: session.id, session })
         return
       }
-      const url = invoice.pay_url
+      const url = session.pay_url
       if (!url)
-        throw localError("invalid_response", "the invoice answered no pay URL")
-      setPaying({ kind: "embedded", invoiceId: invoice.id, url })
+        throw localError("invalid_response", "the checkout answered no pay URL")
+      setPaying({ kind: "embedded", sessionId: session.id, url })
     } catch (err) {
       if (isBillingError(err) && err.status === 401) onSignInRequired()
       else setFailure(m.error(toBillingError(err)))
@@ -163,11 +141,11 @@ export function BuyButton({
         </span>
       ) : null}
       {paying?.kind === "inline" ? (
-        <InvoiceModal
+        <CheckoutModal
           open
           onOpenChange={close}
-          invoiceId={paying.invoiceId}
-          invoice={paying.invoice}
+          sessionId={paying.sessionId}
+          session={paying.session}
           returnUrl={returnUrl}
           fallbacks={fallbacks}
           appearance={appearance}
@@ -181,13 +159,13 @@ export function BuyButton({
           url={paying.url}
           fallbacks={fallbacks}
           appearance={appearance}
-          // The frame's word is a hint: the invoice says whether it is paid.
+          // Confirm checkout completion with OpenRails.
           onComplete={() =>
-            void client.getInvoice(paying.invoiceId).then(paid, () => undefined)
+            void client.getCheckoutSession(paying.sessionId).then(paid, () => undefined)
           }
           onLoadFailure={() =>
             void client
-              .reportPayURLFailure(paying.invoiceId)
+              .reportCheckoutPayURLFailure(paying.sessionId)
               .catch(() => undefined)
           }
         />

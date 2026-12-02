@@ -56,7 +56,7 @@ var opsRoutes = []Route{
 	{Method: GET, Path: "/v1/metrics/revenue-report", Group: Metrics, Auth: AuthMerchant, Name: "GetRevenueReport",
 		Doc: "GetRevenueReport is the figures of the accounting month params.Month names (YYYY-MM in the merchant's " +
 			"accounting timezone), per currency and product: recognised revenue by account, deferred revenue, unspent " +
-			"credit and usage owed as it opens and closes, credits sold and processor fees. A past month reads the same " +
+			"credit and usage owed as it opens and closes, and credits sold. A past month reads the same " +
 			"every time; the console downloads it as CSV.",
 		Query: billing.GetRevenueReportParams{}, Responses: []Reply{{200, billing.RevenueReport{}}}, Errors: codes("invalid_param", "service_unavailable"), Handler: h(handlers.MerchantRevenueReport)},
 	{Method: GET, Path: "/v1/metrics/dashboard", Group: Metrics, Auth: AuthMerchant, Name: "GetDashboard",
@@ -104,5 +104,5 @@ var opsRoutes = []Route{
 			"(params.SubjectKey), or resolves the finding's episode: a person handled its cause. Approving a " +
 			"refund, cancellation or product-access recommendation also needs what that action's own route " +
 			"needs: merchant:customer:manage.",
-		Request: billing.ResolveFindingParams{}, Responses: []Reply{{200, billing.FindingResolution{}}}, Errors: codes("finding_action_failed", "finding_not_actionable", "finding_requires_merchant_config", "idempotency_key_reused", "invalid_param", "payment_not_found", "payment_not_refundable", "provider_cancel_held", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"), Bind: func(e *Env) router.Handler { return h(handlers.AdminResolveFinding(e.staffCan)) }},
+		Request: billing.ResolveFindingParams{}, Responses: []Reply{{200, billing.FindingResolution{}}}, Errors: codes("finding_action_failed", "finding_not_actionable", "finding_requires_merchant_config", "idempotency_key_reused", "invalid_param", "payment_not_found", "payment_not_refundable", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"), Bind: func(e *Env) router.Handler { return h(handlers.AdminResolveFinding(e.staffCan)) }},
 }

@@ -6,9 +6,9 @@ package subscriptions
 // change stays internal.
 //
 // NMI has no future-dated schedule, so the push is the next-rebill flip: it
-// happens only in the period before the first new-price rebill (pushNMI's
-// early-flip guard). The internal move accompanies the read-back-verified push;
-// the rebill date never moves and nothing is charged off-cycle.
+// happens only in the period before the first new-price rebill (PushMove).
+// The internal move accompanies the read-back-verified push; the rebill date
+// never moves and nothing is charged off-cycle.
 
 import (
 	"context"
@@ -22,9 +22,8 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// NMIPlanPusher pushes a migration to an NMI gateway schedule. CanPush doubles
-// as the NMI-family rail detector, so custom-named NMI PSPs classify without
-// code changes.
+// NMIPlanPusher pushes a migration's move to an NMI gateway schedule. A
+// schedule no declared account reaches is refused when pushed.
 type NMIPlanPusher struct {
 	resolver railresolve.NMIClientResolver
 }
@@ -32,18 +31,6 @@ type NMIPlanPusher struct {
 // NewNMIPlanPusher builds the pusher over the merchant's NMI client resolver.
 func NewNMIPlanPusher(resolver railresolve.NMIClientResolver) *NMIPlanPusher {
 	return &NMIPlanPusher{resolver: resolver}
-}
-
-// CanPush reports whether sub is an addressable gateway-native NMI recurring
-// record: the merchant declares an armable NMI account for it and the
-// subscription carries a rail reference. An error is a read that failed,
-// which says nothing either way.
-func (p *NMIPlanPusher) CanPush(ctx context.Context, sub *models.Subscription) (bool, error) {
-	if p == nil || p.resolver == nil || sub == nil || strings.TrimSpace(sub.RailSubscriptionID) == "" {
-		return false, nil
-	}
-	_, _, ok, err := NMIClientForExistingSubscription(ctx, p.resolver, sub)
-	return ok, err
 }
 
 // PushPlanAmount sets the remote record's plan_amount to amountNative

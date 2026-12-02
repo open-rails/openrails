@@ -3,16 +3,13 @@
 package hostevents
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -72,21 +69,24 @@ func check(f Fact) error {
 	var want shape
 	switch billing.HostEventType(f.EventType) {
 	case billing.HostEventPaymentSettled:
-		if f.PaymentID == nil || *f.PaymentID != f.SubjectID || (f.Amount != nil && *f.Amount <= 0) || (len(f.Data) > 0 && !bytes.Equal(bytes.TrimSpace(f.Data), []byte("{}"))) {
-			return fmt.Errorf("host event %s: names its payment, a positive amount and no data", f.EventType)
+		if f.PaymentID == nil || *f.PaymentID != f.SubjectID || (f.Amount != nil && *f.Amount <= 0) {
+			return fmt.Errorf("host event %s: names its payment and a positive amount", f.EventType)
 		}
 		want = shape{"payment", true, true, true}
 	case billing.HostEventDelinquencyGrace, billing.HostEventDelinquencyEntered, billing.HostEventDelinquencyCleared, billing.HostEventBalanceLow, billing.HostEventBalanceDepleted:
 		want = shape{subject: "customer", currency: true}
-	case billing.HostEventInvoiceCompleted, billing.HostEventInvoiceRequiresAction, billing.HostEventInvoicePaymentFailed, billing.HostEventInvoiceCanceled, billing.HostEventInvoiceExpired, billing.HostEventInvoiceVoided:
+	case billing.HostEventInvoicePaid, billing.HostEventInvoiceRequiresAction, billing.HostEventInvoicePaymentFailed, billing.HostEventInvoiceVoided:
 		if f.Amount != nil && *f.Amount < 0 {
 			return fmt.Errorf("host event %s: a negative amount", f.EventType)
 		}
 		want = shape{subject: "invoice", amount: true, currency: true}
+	case billing.HostEventCheckoutSessionCompleted, billing.HostEventCheckoutSessionExpired:
+		if f.Amount != nil && *f.Amount < 0 {
+			return fmt.Errorf("host event %s: a negative amount", f.EventType)
+		}
+		want = shape{subject: "checkout_session", amount: true, currency: true}
 	case billing.HostEventProductEntitlementsChanged:
 		want = shape{subject: "product"}
-	case "customer.network_linked", "customer.network_unlinked":
-		want = shape{subject: "customer"}
 	case billing.HostEventMandateRevoked:
 		want = shape{subject: "mandate"}
 	case billing.HostEventDestructiveHoldOpened, billing.HostEventDestructiveHoldCleared:
@@ -104,8 +104,7 @@ func check(f Fact) error {
 }
 
 // event is a host fact as the log publishes it: its payload with its
-// amount, its subject's id, a payment's customer, subscription and invoice,
-// and an account snapshot of the customer it names.
+// amount, its subject's id and an account snapshot of the customer it names.
 func event(ctx context.Context, q *gen.Queries, f Fact) (eventlog.Event, error) {
 	payload, err := eventlog.Payload(f.Data)
 	if err != nil {
@@ -122,6 +121,8 @@ func event(ctx context.Context, q *gen.Queries, f Fact) (eventlog.Event, error) 
 		payload["customer_id"] = f.SubjectID.String()
 	case "invoice":
 		payload["invoice_id"] = "in_" + f.SubjectID.String()
+	case "checkout_session":
+		payload["checkout_session_id"] = billing.CheckoutSessionID(f.SubjectID).String()
 	case "product":
 		payload["product_id"] = "prod_" + f.SubjectID.String()
 	case "mandate":
@@ -129,34 +130,16 @@ func event(ctx context.Context, q *gen.Queries, f Fact) (eventlog.Event, error) 
 	}
 	if f.PaymentID != nil {
 		payload["payment_id"] = "pay_" + f.PaymentID.String()
-		refs, err := q.GetEventPaymentRefs(ctx, gen.GetEventPaymentRefsParams{MerchantID: f.MerchantID, PaymentID: *f.PaymentID})
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-		case err != nil:
-			return eventlog.Event{}, err
-		default:
-			payload["customer_id"] = refs.CustomerID.String()
-			if refs.SubscriptionID != nil {
-				payload["subscription_id"] = refs.SubscriptionID.String()
-			}
-			if refs.InvoiceID != nil {
-				payload["invoice_id"] = refs.InvoiceID.String()
-			}
-		}
 	}
-	// A fact naming another account (a network account linked to this
-	// merchant's customer) keeps it; only a missing snapshot is filled.
 	if customer, ok := payload["customer_id"]; ok {
-		if _, named := payload["account_id"]; !named {
-			id, err := uuid.Parse(fmt.Sprint(customer))
-			if err != nil {
-				return eventlog.Event{}, fmt.Errorf("host event %s: customer_id %v is not an id", f.DedupeKey, customer)
-			}
-			payload["account_id"] = id.String()
-			payload["account_issuer"], err = eventlog.AccountIssuer(ctx, q, f.MerchantID, id)
-			if err != nil {
-				return eventlog.Event{}, err
-			}
+		id, err := uuid.Parse(fmt.Sprint(customer))
+		if err != nil {
+			return eventlog.Event{}, fmt.Errorf("host event %s: customer_id %v is not an id", f.DedupeKey, customer)
+		}
+		payload["account_id"] = id.String()
+		payload["account_issuer"], err = eventlog.AccountIssuer(ctx, q, f.MerchantID, id)
+		if err != nil {
+			return eventlog.Event{}, err
 		}
 	}
 	data, err := eventlog.PublicData(payload)

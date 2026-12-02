@@ -19,15 +19,6 @@ WHERE id = sqlc.arg(merchant_id)::uuid
   AND set_config('openrails.catalog_revision_merchant_ids',
       concat_ws(',', NULLIF(current_setting('openrails.catalog_revision_merchant_ids', true), ''), sqlc.arg(merchant_id)::text), true) IS NOT NULL;
 
--- name: StepPriceKeys :exec
--- Each version or PSP link of a price key written advances the key's revision
--- by one; a key's first version starts it.
-INSERT INTO billing.price_keys AS k (merchant_id, product_id, key, revision)
-SELECT sqlc.arg(merchant_id)::uuid, s.product_id, s.key, count(*)
-FROM unnest(sqlc.arg(product_ids)::uuid[], sqlc.arg(keys)::text[]) AS s (product_id, key)
-GROUP BY s.product_id, s.key
-ON CONFLICT (merchant_id, product_id, key) DO UPDATE SET revision = k.revision + EXCLUDED.revision, updated_at = now();
-
 -- name: GetPriceIdentityBasis :one
 -- What a new price version's identity is made of: its product's key and its
 -- revision, one past its key's last.
@@ -50,7 +41,8 @@ FOR UPDATE OF p;
 
 -- name: ProductTierGroupBlocked :one
 -- Whether a live subscription of the product has a plan change in flight: a
--- scheduled change or an open tier intent. Its tier group cannot move then.
+-- scheduled change, a live price migration of its price or an open tier
+-- intent. Its tier group cannot move then.
 SELECT EXISTS (
     SELECT 1 FROM billing.subscriptions s
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.product_id = sqlc.arg(product_id)::uuid
@@ -58,6 +50,11 @@ SELECT EXISTS (
       AND s.status IN ('active', 'pending', 'past_due', 'awaiting_method', 'unverified')
       AND (EXISTS (SELECT 1 FROM billing.scheduled_changes c
                    WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+        OR EXISTS (SELECT 1 FROM billing.prices p
+                   JOIN billing.price_migrations m ON m.merchant_id = p.merchant_id AND m.canceled_at IS NULL AND m.created_at >= s.created_at
+                     AND (m.from_price_id = p.id
+                          OR (m.from_product_id = p.product_id AND m.from_price_key = p.key AND m.to_price_id <> p.id AND m.created_at >= p.created_at))
+                   WHERE p.merchant_id = s.merchant_id AND p.id = s.price_id)
         OR EXISTS (SELECT 1 FROM billing.provider_intents i
                    WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
                      AND i.intent_type IN ('nmi_upgrade', 'stripe_tier_change', 'initial_membership')

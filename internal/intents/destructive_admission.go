@@ -117,8 +117,10 @@ func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingPr
 func cancelIntent(kind string) bool {
 	return kind == TypeNMIDeleteSubscription || kind == TypeCCBillCancelSubscription || kind == TypeStripeCancelSubscription
 }
-func parkedBeforeEffect(reason string) Outcome {
-	out := Parked(reason)
+func parkedBeforeEffect(reason string) Outcome { return beforeEffect(Parked(reason)) }
+
+// beforeEffect marks a park of a destructive write that sent nothing.
+func beforeEffect(out Outcome) Outcome {
 	out.Evidence = map[string]any{"destructive_before_effect": true}
 	return out
 }

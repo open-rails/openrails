@@ -56,16 +56,17 @@ const (
 	// deployment does not have (Deps.ClickHouse).
 	CodeEventStoreRequired ErrorCode = "event_store_required"
 	// Invoices.
-	CodeAlreadyOwned             ErrorCode = "already_owned"
-	CodeEntitlementRequired      ErrorCode = "entitlement_required"
-	CodeInvoiceLineUnavailable   ErrorCode = "invoice_line_unavailable"
-	CodeQuantityNotAllowed       ErrorCode = "quantity_not_allowed"
-	CodeInvoiceTotalChanged      ErrorCode = "invoice_total_changed"
-	CodeInvoicePaymentInProgress ErrorCode = "invoice_payment_in_progress"
-	CodeInvoiceNotPayable        ErrorCode = "invoice_not_payable"
-	CodeInvoiceNotCancelable     ErrorCode = "invoice_not_cancelable"
-	CodeInvoiceActionNotAllowed  ErrorCode = "invoice_action_not_allowed"
-	CodePaymentOptionUnavailable ErrorCode = "payment_option_unavailable"
+	CodeAlreadyOwned                ErrorCode = "already_owned"
+	CodeEntitlementRequired         ErrorCode = "entitlement_required"
+	CodeLineUnavailable             ErrorCode = "line_unavailable"
+	CodeQuantityNotAllowed          ErrorCode = "quantity_not_allowed"
+	CodeTotalChanged                ErrorCode = "total_changed"
+	CodeInvoiceNotPayable           ErrorCode = "invoice_not_payable"
+	CodeInvoiceNotVoidable          ErrorCode = "invoice_not_voidable"
+	CodeCheckoutSessionNotPayable   ErrorCode = "checkout_session_not_payable"
+	CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
+	CodeInvoiceActionNotAllowed     ErrorCode = "invoice_action_not_allowed"
+	CodePaymentOptionUnavailable    ErrorCode = "payment_option_unavailable"
 	// Payments recorded outside OpenRails.
 	CodePaymentExceedsDue       ErrorCode = "payment_exceeds_due"
 	CodeInvoiceHasRecurringLine ErrorCode = "invoice_has_recurring_line"
@@ -87,7 +88,6 @@ const (
 	CodePriceMigrationInProgress    ErrorCode = "price_migration_in_progress"
 	CodePriceChangeCurrencyMismatch ErrorCode = "price_change_currency_mismatch"
 	CodePriceChangeTargetArchived   ErrorCode = "price_change_target_archived"
-	CodePriceIncreaseNoticeTooShort ErrorCode = "price_increase_notice_too_short"
 )
 
 // CodeCatalogBenefitOverlap: two recurring products would grant one
@@ -212,15 +212,15 @@ const (
 	CodeRefundFailed                   ErrorCode = "refund_failed"
 )
 
-// Pay URL and invoice attempt codes.
+// Pay URL and collection attempt codes.
 const (
-	CodePayURLNotFound          ErrorCode = "pay_url_not_found"
-	CodePayURLExpired           ErrorCode = "pay_url_expired"
-	CodePayURLUnavailable       ErrorCode = "pay_url_unavailable"
-	CodePayURLAttemptsExhausted ErrorCode = "pay_url_attempts_exhausted"
-	CodeEmbedOriginsRequired    ErrorCode = "embed_origins_required"
-	CodeInvoiceAttemptClosed    ErrorCode = "invoice_attempt_closed"
-	CodeInvoiceAttemptExpired   ErrorCode = "invoice_attempt_expired"
+	CodePayURLNotFound           ErrorCode = "pay_url_not_found"
+	CodePayURLExpired            ErrorCode = "pay_url_expired"
+	CodePayURLUnavailable        ErrorCode = "pay_url_unavailable"
+	CodePayURLAttemptsExhausted  ErrorCode = "pay_url_attempts_exhausted"
+	CodeEmbedOriginsRequired     ErrorCode = "embed_origins_required"
+	CodeCollectionAttemptClosed  ErrorCode = "collection_attempt_closed"
+	CodeCollectionAttemptExpired ErrorCode = "collection_attempt_expired"
 )
 
 // Subscription codes.
@@ -407,18 +407,19 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePayURLUnavailable, 400, invalid, "This deployment serves no checkout origin, or the invoice cannot take a pay URL."},
 	{CodePayURLAttemptsExhausted, 409, invalid, "The pay URL took its most card attempts; the merchant creates a new invoice."},
 	{CodeEmbedOriginsRequired, 400, invalid, "An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins."},
-	{CodeInvoiceAttemptClosed, 409, invalid, "The invoice attempt already completed or was canceled."},
-	{CodeInvoiceAttemptExpired, 410, invalid, "The invoice attempt expired before it was paid."},
+	{CodeCollectionAttemptClosed, 409, invalid, "The collection attempt already completed or was canceled."},
+	{CodeCollectionAttemptExpired, 410, invalid, "The collection attempt expired before it was paid."},
 
 	// Invoices.
 	{CodeAlreadyOwned, 409, invalid, "The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume."},
 	{CodeEntitlementRequired, 403, invalid, "A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks."},
-	{CodeInvoiceLineUnavailable, 422, invalid, "A line cannot be bought; param names it and metadata.code says why."},
+	{CodeLineUnavailable, 422, invalid, "A line cannot be bought; param names it and metadata.code says why."},
 	{CodeQuantityNotAllowed, 422, invalid, "A quantity was sent for a price that is not sold per seat."},
-	{CodeInvoiceTotalChanged, 409, invalid, "The invoice's total is not expected_total; preview it again."},
-	{CodeInvoicePaymentInProgress, 409, invalid, "A payment on this invoice is unresolved; read the invoice."},
-	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid, canceled or expired."},
-	{CodeInvoiceNotCancelable, 409, invalid, "Only an open invoice, or one awaiting the customer's action, can be canceled."},
+	{CodeTotalChanged, 409, invalid, "The total changed. Preview it again."},
+	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid or void."},
+	{CodeInvoiceNotVoidable, 409, invalid, "An open merchant invoice can be voided while its payment is idle or awaiting the customer."},
+	{CodeCheckoutSessionNotPayable, 409, invalid, "The checkout is complete or expired."},
+	{CodeCheckoutSessionNotExpirable, 409, invalid, "The checkout is complete or its payment is processing."},
 	{CodeInvoiceActionNotAllowed, 409, invalid, "The invoice's origin or status does not allow this action."},
 	{CodePaymentOptionUnavailable, 422, invalid, "No PSP that can take the invoice's lines accepts this payment."},
 	{CodeInvoiceHasRecurringLine, 409, invalid, "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid."},
@@ -429,7 +430,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeSubscriptionNotFound, 404, invalid, "The subscription does not exist."},
 	{CodeSubscriptionNotActive, 409, invalid, "The subscription is not active."},
 	{CodeCancelUnsupportedOnRail, 400, invalid, "This rail has no cancel operation."},
-	{CodeProviderCancelHeld, 409, invalid, "Canceling needs a destructive provider action that is not armed for this merchant."},
 	{CodeSubscriptionResumable, 409, invalid, "A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again."},
 	{CodeSubscriptionPaidThrough, 409, invalid, "A canceled subscription to this product is still paid; buy again once its paid period ends."},
 	{CodeRebillTermsCommitted, 409, invalid, "An accepted recurring payment owns the pending price terms."},
@@ -453,14 +453,13 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeSolanaRPCUnavailable, 502, fault, "The Solana RPC endpoints did not answer; retry."},
 	{CodeScheduledChangeExists, 409, invalid, "The subscription already has a scheduled change."},
 	{CodePriceMigrationNotFound, 404, invalid, "The price migration does not exist."},
-	{CodePriceMigrationInProgress, 409, invalid, "The same price migration is being created by another request; retry once it answers."},
+	{CodePriceMigrationInProgress, 409, invalid, "A live price migration already moves these prices' subscribers; cancel it first."},
 	{CodePriceChangeCurrencyMismatch, 422, invalid, "The target price must be in the subscription's currency."},
 	{CodePriceChangeTargetArchived, 422, invalid, "The target price is archived."},
-	{CodePriceIncreaseNoticeTooShort, 422, invalid, "effective_at is inside the merchant's notice window for a price increase."},
 
 	// Collection.
-	{CodeDefaultPaymentMethodRequired, 400, invalid, "The customer has no default card for the currency."},
-	{CodeDefaultPaymentMethodInvalid, 400, invalid, "The card cannot be the customer's default for the currency."},
+	{CodeDefaultPaymentMethodRequired, 400, invalid, "The customer has no default card."},
+	{CodeDefaultPaymentMethodInvalid, 400, invalid, "The card cannot be the customer's default."},
 
 	// Credits and admission.
 	{CodeCreditGrantNotFound, 404, invalid, "The credit grant does not exist."},

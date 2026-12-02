@@ -14,7 +14,7 @@ import (
 const resolveConfigFinding = `-- name: ResolveConfigFinding :many
 
 UPDATE billing.operator_findings
-SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
+SET resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND cause_key = $3::text AND psp_id IS NULL AND resolved_at IS NULL
 RETURNING id

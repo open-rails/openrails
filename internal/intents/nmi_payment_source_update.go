@@ -343,7 +343,7 @@ func (h *NMIPaymentSourceUpdateHandler) loadSubscription(ctx context.Context, in
 func (h *NMIPaymentSourceUpdateHandler) resolveClient(ctx context.Context, intent gen.BillingProviderIntent, sub *models.Subscription) (*nmi.NMIClient, Outcome, bool) {
 	client, key, ok, err := subscriptions.NMIClientForExistingSubscription(ctx, h.Resolver, sub)
 	if err != nil {
-		return nil, Parked(fmt.Sprintf("resolve nmi client for provider %q: %v", intent.Rail, err)), false
+		return nil, ParkedOn(fmt.Sprintf("resolve nmi client for provider %q: %v", intent.Rail, err), err), false
 	}
 	if !ok {
 		return nil, Parked(fmt.Sprintf("nmi rail is not armed for PSP %q", key)), false

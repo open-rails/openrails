@@ -5,9 +5,6 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
-	"github.com/open-rails/openrails/internal/destructive"
-	embedded "github.com/open-rails/openrails/internal/engine"
-	riverjobs "github.com/open-rails/openrails/internal/river"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +12,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/open-rails/openrails/internal/destructive"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/merchant"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -25,6 +27,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/stretchr/testify/require"
 )
 
@@ -173,7 +176,9 @@ func setWritePosture(t *testing.T, w *world, mode string, merchants ...billing.M
 
 // setControl stores one of the merchants' controls (writes, rebills_held or
 // destructive_armed) as fixture setup, outside the history an operator's
-// change records.
+// change records. What it lifts (writes above readonly, rebills released,
+// destructive actions armed) is released, as an operator's change releases
+// it.
 func setControl(t *testing.T, w *world, column string, value any, merchants ...billing.MerchantID) {
 	t.Helper()
 	require.Contains(t, []string{"writes", "rebills_held", "destructive_armed"}, column)
@@ -182,6 +187,31 @@ func setControl(t *testing.T, w *world, column string, value any, merchants ...b
 		tag, err := w.pool.Exec(t.Context(), "UPDATE "+table+" SET "+column+" = $2 WHERE id = $1", id.UUID(), value)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
+	}
+	var lifted []blocks.Cause
+	switch {
+	case column == "writes" && value == "limited":
+		lifted = []blocks.Cause{blocks.MerchantReadonly}
+	case column == "writes" && value == "full":
+		lifted = []blocks.Cause{blocks.MerchantReadonly, blocks.MerchantLimited}
+	case column == "rebills_held" && value == false:
+		lifted = []blocks.Cause{blocks.MerchantRebills}
+	case column == "destructive_armed" && value == true:
+		lifted = []blocks.Cause{blocks.MerchantDestructive}
+	default:
+		return
+	}
+	database, err := producerDB(w.pool, w.schema)
+	require.NoError(t, err)
+	for _, id := range merchants {
+		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), id), func(ctx context.Context, tx pgx.Tx) error {
+			for _, cause := range lifted {
+				if _, err := blocks.Release(ctx, database.NewWithPgxTx(tx).Gen(ctx), id.UUID(), cause, w.clock.Now()); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
 	}
 }
 

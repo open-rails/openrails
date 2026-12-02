@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	KindBillingPass                   = "openrails.billing_pass"
-	KindSubscriptionVerificationRetry = "openrails.subscription_verification_retry"
+	KindBillingPass  = "openrails.billing_pass"
+	KindPSPReadRetry = "openrails.psp_read_retry"
 	// BillingPassInterval is the pass's cadence: what falls due waits at most
 	// this long, and a renewal's access grace covers two of them.
 	BillingPassInterval = time.Hour
@@ -159,23 +159,23 @@ func BillingPassTimeout() time.Duration {
 
 // billingScanBudgets are the scans' budgets.
 var billingScanBudgets = map[string]time.Duration{
-	KindUsageDeliverySweep:            DefaultTimeout,
-	KindEarnedTierRefresh:             DefaultTimeout,
-	KindUsagePosting:                  DefaultTimeout,
-	KindDunning:                       DefaultTimeout,
-	KindSubscriptionVerificationRetry: DefaultTimeout,
-	KindCreditExpiry:                  DefaultTimeout,
-	KindDelinquency:                   DefaultTimeout,
-	KindInvoiceExpiry:                 DefaultTimeout,
-	money.KindUsageInvoices:           DefaultTimeout,
-	KindStoredCardRefreshDue:          time.Hour,
-	KindOperationWakes:                DefaultTimeout,
-	KindStripeFees:                    DefaultTimeout,
+	KindUsageDeliverySweep:   DefaultTimeout,
+	KindEarnedTierRefresh:    DefaultTimeout,
+	KindUsagePosting:         DefaultTimeout,
+	KindDunning:              DefaultTimeout,
+	KindPSPReadRetry:         DefaultTimeout,
+	KindCreditExpiry:         DefaultTimeout,
+	KindDelinquency:          DefaultTimeout,
+	KindCheckoutExpiry:       DefaultTimeout,
+	money.KindUsageInvoices:  DefaultTimeout,
+	KindStoredCardRefreshDue: time.Hour,
+	KindOperationWakes:       DefaultTimeout,
+	KindPriceMigrationPushes: DefaultTimeout,
 }
 
-// KindStripeFees is the scan that reads the processor fees of the Stripe
-// charges, refunds and disputes queued in stripe_fee_reads.
-const KindStripeFees = "openrails.stripe_fees"
+// KindPriceMigrationPushes queues the pushes of live price migrations'
+// provider-run subscribers in their last period before their move.
+const KindPriceMigrationPushes = "openrails.price_migration_pushes"
 
 // ScanBudget is a scan's budget inside the pass.
 func ScanBudget(kind string) time.Duration { return billingScanBudgets[kind] }

@@ -154,11 +154,9 @@ type Finding struct {
 	Apply *ApplyAction `json:"-"`
 
 	// Change is the proposal approving the finding applies; nil when only
-	// dismissing resolves it. Source is what raised a pull.* finding, and
-	// ImportID the import that did.
-	Change   *Change
-	Source   billing.ProposalSource
-	ImportID uuid.UUID
+	// dismissing resolves it. Source is what raised a pull.* finding.
+	Change *Change
+	Source billing.ProposalSource
 }
 
 // ApplyAction is one idempotent local write the enforce mode performs for a
@@ -280,8 +278,6 @@ type AdoptPaymentMethodAction struct {
 	PaymentMethodID uuid.UUID
 	// Card is the rail's record: its last four and expiry are adopted.
 	Card models.Card
-	// EventRef names the pull that read the card; its card version carries it.
-	EventRef string
 }
 
 // GrantAccessAction grants a subscription's product for one window (PS-4

@@ -92,18 +92,18 @@ func recordExecution(ctx context.Context, q *gen.Queries, mid uuid.UUID, b Bill,
 	if result.Payment == nil {
 		return errors.New("verified execution has no recorded payment")
 	}
-	row, err := q.GetInvoiceAttempt(ctx, gen.GetInvoiceAttemptParams{MerchantID: mid, ID: e.AttemptID})
+	row, err := q.GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid, ID: e.AttemptID})
 	if db.IsNotFound(err) {
 		state, encodeErr := json.Marshal(map[string]any{"operation_id": e.IntentID.String(), "solana_execution": e})
 		if encodeErr != nil {
 			return encodeErr
 		}
-		if err := q.CreateInvoiceAttempt(ctx, gen.CreateInvoiceAttemptParams{MerchantID: mid, ID: e.AttemptID, CustomerID: b.CustomerID, InvoiceID: result.Invoice.ID,
+		if err := q.CreateCollectionAttempt(ctx, gen.CreateCollectionAttemptParams{MerchantID: mid, ID: e.AttemptID, CustomerID: b.CustomerID, InvoiceID: result.Invoice.ID,
 			Rail: string(models.RailSolana), Status: "processing", Amount: b.Total, Currency: b.Currency, ExpiresAt: b.PeriodEnd,
 			RailState: state, PspID: b.PSPID, Now: e.SubmittedAt}); err != nil {
 			return err
 		}
-		row, err = q.GetInvoiceAttempt(ctx, gen.GetInvoiceAttemptParams{MerchantID: mid, ID: e.AttemptID})
+		row, err = q.GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid, ID: e.AttemptID})
 	}
 	if err != nil {
 		return err
@@ -120,7 +120,7 @@ func recordExecution(ctx context.Context, q *gen.Queries, mid uuid.UUID, b Bill,
 	if row.Status != "processing" {
 		return ErrConflict
 	}
-	changed, err := q.SetInvoiceAttemptStatus(ctx, gen.SetInvoiceAttemptStatusParams{MerchantID: mid, ID: e.AttemptID, Status: "succeeded", PaymentID: &result.Payment.ID, TransactionID: &e.Signature, Now: now})
+	changed, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: mid, ID: e.AttemptID, Status: "succeeded", PaymentID: &result.Payment.ID, TransactionID: &e.Signature, Now: now})
 	if err != nil {
 		return err
 	}
@@ -128,7 +128,7 @@ func recordExecution(ctx context.Context, q *gen.Queries, mid uuid.UUID, b Bill,
 		return ErrConflict
 	}
 	if result.Invoice.Status == "open" {
-		changed, err := q.StartInvoiceAttempt(ctx, gen.StartInvoiceAttemptParams{MerchantID: mid, ID: result.Invoice.ID, AttemptID: e.AttemptID, PspID: b.PSPID, Now: now})
+		changed, err := q.StartCollectionAttempt(ctx, gen.StartCollectionAttemptParams{MerchantID: mid, ID: result.Invoice.ID, AttemptID: e.AttemptID, PspID: b.PSPID, Now: now})
 		if err != nil {
 			return err
 		}

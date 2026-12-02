@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/user-intelligence/notify"
@@ -23,6 +24,10 @@ type NotificationChannel struct {
 	Sink      notify.Publisher
 	Recipient func(context.Context, NotificationRecipient) (accountID string, deliver bool, err error)
 }
+
+// ErrNoFromAddress is a send refused because neither the message nor the
+// sender names a From address.
+var ErrNoFromAddress = errors.New("no from address")
 
 // EmailSender delivers rendered email and reports whether it can.
 type EmailSender interface {

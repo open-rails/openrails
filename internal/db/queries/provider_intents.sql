@@ -96,12 +96,15 @@ RETURNING *;
 -- wake, once the next attempt and any producer hold are due, so a second wake
 -- never retries early; 'now' is an explicit retry by the operation's owner or
 -- an operator, whatever its backoff. All honor the relevance window and live
--- leases; anything not claimable is left to the scheduled executor.
+-- leases; anything not claimable is left to the scheduled executor. A wake
+-- never claims an operation blocked on a cause: its release does; an
+-- explicit retry clears the block and the gates decide again.
 -- name: ClaimProviderIntentByID :one
 UPDATE billing.provider_intents pi
 SET status = 'in_flight',
     lease_expires_at = sqlc.arg(lease_expires_at)::timestamptz,
     attempts = pi.attempts + 1,
+    blocked_by = NULL,
     updated_at = now()
 WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.id = sqlc.arg(id)
   AND (
@@ -112,7 +115,7 @@ WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.id = sqlc.arg(id)
   AND CASE sqlc.arg(claim)::text
         WHEN 'first' THEN pi.status = 'pending' AND pi.attempts = 0
         WHEN 'due' THEN pi.status = 'in_flight'
-             OR (pi.next_attempt_at <= sqlc.arg(now)::timestamptz
+             OR (pi.next_attempt_at <= sqlc.arg(now)::timestamptz AND pi.blocked_by IS NULL
                  AND (pi.lease_expires_at IS NULL OR pi.lease_expires_at <= sqlc.arg(now)::timestamptz))
         WHEN 'now' THEN true
         ELSE false
@@ -245,10 +248,34 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.a
   AND (intent_type <> 'nmi_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
   AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'));
 
+-- Block: a cause someone else fixes holds the operation (blocks.Cause). It
+-- waits pending with the cause named and no next attempt of its own until the
+-- cause's release. From in_flight with no attempt made it is a park (the
+-- claim's attempt undone, the sent mark cleared); attempted, a failure whose
+-- cause outlasts a retry (its attempt counts); from unknown_needs_verify, a
+-- readback that proved nothing was sent. A submitted payment never blocks:
+-- it stays where it is.
+-- name: BlockProviderIntent :execrows
+UPDATE billing.provider_intents
+SET status = 'pending',
+    blocked_by = sqlc.arg(cause)::text,
+    sent_attempt = NULL,
+    result_evidence = CASE WHEN sqlc.narg(recovery_evidence)::jsonb IS NULL THEN result_evidence
+      ELSE COALESCE(result_evidence, '{}'::jsonb) || sqlc.narg(recovery_evidence)::jsonb END,
+    attempts = CASE WHEN status = 'in_flight' AND NOT sqlc.arg(attempted)::boolean THEN GREATEST(attempts - 1, 0) ELSE attempts END,
+    last_failure_reason = sqlc.arg(reason)::text,
+    lease_expires_at = NULL,
+    updated_at = now()
+WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
+  AND NOT (intent_type IN ('order_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
+  AND (intent_type <> 'nmi_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
+  AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'));
+
 -- name: MarkProviderIntentSuperseded :execrows
 UPDATE billing.provider_intents
 SET status = 'superseded',
     last_failure_reason = sqlc.arg(reason),
+    blocked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
@@ -276,6 +303,7 @@ LIMIT sqlc.arg(row_limit)::int;
 UPDATE billing.provider_intents
 SET status = 'superseded',
     last_failure_reason = sqlc.arg(reason)::text,
+    blocked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
@@ -292,6 +320,7 @@ RETURNING *;
 UPDATE billing.provider_intents
 SET status = 'superseded',
     last_failure_reason = sqlc.arg(reason),
+    blocked_by = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND intent_type = sqlc.arg(intent_type)
   AND subscription_id = sqlc.arg(subscription_id)
@@ -304,10 +333,11 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND intent_type
 -- waits for its instant), pending parked or failed_retryable created before
 -- action_cutoff (each re-park or backoff keeps the next attempt near),
 -- in_flight/unknown_needs_verify created before verify_cutoff (a healthy
--- verifier resolves unknowns in minutes).
+-- verifier resolves unknowns in minutes). One blocked on a cause is that
+-- cause's finding, not stuck.
 -- name: ListStuckProviderIntents :many
 SELECT * FROM billing.provider_intents
-WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND ( (status = 'pending' AND last_failure_reason IS NULL AND next_attempt_at <= sqlc.arg(action_cutoff)::timestamptz)
+WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND blocked_by IS NULL AND ( (status = 'pending' AND last_failure_reason IS NULL AND next_attempt_at <= sqlc.arg(action_cutoff)::timestamptz)
    OR ((status = 'failed_retryable' OR status = 'pending' AND last_failure_reason IS NOT NULL) AND created_at <= sqlc.arg(action_cutoff)::timestamptz)
    OR (status IN ('in_flight', 'unknown_needs_verify') AND created_at <= sqlc.arg(verify_cutoff)::timestamptz)
 ) ORDER BY created_at, id
@@ -493,7 +523,7 @@ JOIN billing.provider_intents i ON i.merchant_id=p.merchant_id AND i.psp_id=p.ps
 WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid
   AND p.subscription_id=sqlc.arg(subscription_id)::uuid
   AND p.psp_id=sqlc.arg(psp_id)::uuid
-  AND p.status='succeeded' AND p.deleted_at IS NULL;
+  AND p.reversal_kind IS NULL AND p.deleted_at IS NULL;
 
 -- name: HasUnattributedPaymentAfterRebillBoundary :one
 -- Existing provider-observed payments have no immutable accepted interval.
@@ -504,8 +534,8 @@ SELECT EXISTS (
  WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid
    AND p.subscription_id=sqlc.arg(subscription_id)::uuid
    AND p.psp_id=sqlc.arg(psp_id)::uuid
-   AND p.status='succeeded' AND p.deleted_at IS NULL
-   AND p.purchased_at>=sqlc.arg(period_start)::timestamptz
+   AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+   AND p.occurred_at>=sqlc.arg(period_start)::timestamptz
    AND NOT EXISTS (
      SELECT 1 FROM billing.provider_intents i
      WHERE i.merchant_id=p.merchant_id AND i.psp_id=p.psp_id
@@ -519,7 +549,7 @@ SELECT EXISTS (
 -- previous binding may retain an independent historical deletion obligation.
 -- name: SupersedePendingNMIDelete :execrows
 UPDATE billing.provider_intents
-SET status='superseded', last_failure_reason=sqlc.arg(reason), updated_at=now()
+SET status='superseded', last_failure_reason=sqlc.arg(reason), blocked_by=NULL, updated_at=now()
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid
   AND (idempotency_key=sqlc.arg(idempotency_key)::text
        OR idempotency_key=sqlc.arg(idempotency_key)::text || ':action:' || destructive_action_id::text)
@@ -543,7 +573,7 @@ WHERE i.merchant_id=sqlc.arg(merchant_id)::uuid
       SELECT 1 FROM billing.scheduled_changes c
       WHERE c.merchant_id=i.merchant_id AND c.subscription_id=i.subscription_id
         AND c.merchant_id=sqlc.arg(merchant_id)::uuid
-        AND c.status IN ('scheduled','blocked')
+        AND c.status='scheduled'
         AND c.id::text=i.payload->'renewal'->>'scheduled_change_id'
     )
   );
@@ -629,6 +659,15 @@ ORDER BY id LIMIT sqlc.arg(page_size)::int;
 -- Select by obligation identity and boundary, not mutable catalog/account
 -- filters: an ambiguous or mismatched retained owner must fail qualification.
 -- Each source is its own index read, so a renewal never scans past sales.
+WITH paid_first_period AS (
+    SELECT o.merchant_id, o.id, o.origin, o.checkout_session_id
+    FROM billing.invoice_lines l
+    JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
+    WHERE l.merchant_id=sqlc.arg(merchant_id)::uuid AND l.subscription_id=sqlc.arg(subscription_id)::uuid
+      AND o.status='paid'
+      AND (o.completed_at + make_interval(hours => l.billing_interval_hours)=sqlc.arg(period_end)::timestamptz
+        OR ((o.completed_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC'=sqlc.arg(period_end)::timestamptz)
+)
 SELECT * FROM billing.provider_intents
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id IN (
     SELECT i.id FROM billing.provider_intents i
@@ -643,20 +682,21 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id IN (
       AND i.subscription_id=sqlc.arg(subscription_id)::uuid
       AND (i.payload->'renewal'->>'period_end')::timestamptz=sqlc.arg(period_end)::timestamptz
     UNION ALL
-    -- An invoice's sale paid the first period of the subscription its line made.
-    SELECT i.id FROM billing.invoice_lines l
-    JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
+    -- The first period can come from a card sale on an issued invoice or on
+    -- the session that produced a paid checkout invoice.
+    SELECT i.id FROM paid_first_period o
     JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.payload->>'order_id' = o.id::text
-    WHERE l.merchant_id=sqlc.arg(merchant_id)::uuid AND l.subscription_id=sqlc.arg(subscription_id)::uuid
-      AND o.status='complete'
-      AND (o.completed_at + make_interval(hours => l.billing_interval_hours)=sqlc.arg(period_end)::timestamptz
-        OR ((o.completed_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC'=sqlc.arg(period_end)::timestamptz)
-      AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'order_id')
+    WHERE o.origin <> 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'order_id'
+    UNION ALL
+    SELECT i.id FROM paid_first_period o
+    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.payload->>'checkout_session_id' = o.checkout_session_id::text
+    WHERE o.origin = 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'checkout_session_id')
 ORDER BY id LIMIT 2;
 -- name: ExpireProviderIntentByID :execrows
 UPDATE billing.provider_intents pi
 SET status = 'expired',
     last_failure_reason = 'relevance window elapsed before execution',
+    blocked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
 WHERE pi.id = sqlc.arg(id)::uuid AND pi.merchant_id = sqlc.arg(merchant_id)::uuid AND (pi.status = 'failed_retryable' OR (pi.status = 'pending' AND pi.attempts = 0))
@@ -783,8 +823,8 @@ SELECT EXISTS (
         AND b.settled_at IS NOT NULL AND o.collection_owner='engine'
         AND p.psp_id=i.psp_id AND p.subscription_id=i.subscription_id
         AND p.transaction_id=i.result_evidence->>'transaction_id'
-        AND p.money_movement='rail' AND p.amount > 0 AND p.deleted_at IS NULL
-        AND p.status IN ('succeeded', 'refunded')
+        AND p.channel = 'rail' AND p.amount > 0 AND p.deleted_at IS NULL
+        AND p.reversal_kind IS NULL
     )
 );
 
@@ -811,9 +851,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 -- name: ListOverdueProviderOperations :many
 -- CROSS-MERCHANT: live operations whose next attempt, and any lease, ended
 -- before before, oldest first from the (after_at, after_id) cursor: each one's
--- wake should have run it by then. Request-only operations have no wake.
+-- wake should have run it by then. Request-only operations and those blocked
+-- on a cause have no wake.
 SELECT merchant_id, id, next_attempt_at FROM billing.provider_intents
-WHERE status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+WHERE status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify') AND blocked_by IS NULL
   AND next_attempt_at < sqlc.arg(before)::timestamptz
   AND (next_attempt_at, id) > (sqlc.arg(after_at)::timestamptz, sqlc.arg(after_id)::uuid)
   AND (lease_expires_at IS NULL OR lease_expires_at < sqlc.arg(before)::timestamptz)

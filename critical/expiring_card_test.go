@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -21,13 +20,12 @@ func membershipOnCard(t *testing.T, a *authorityWorld, p *providerLedger, hours 
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "membership-term", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)}})
 	require.NoError(t, err)
-	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
-		Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(card)}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "membership-on-card"})
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(card)}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "membership-on-card"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	invoice := paidCheckoutInvoice(t, a, raw)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
 	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)

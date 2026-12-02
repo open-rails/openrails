@@ -11,8 +11,8 @@ require (
 	github.com/jonboulle/clockwork v0.5.0
 	github.com/open-rails/authkit v1.63.0
 	github.com/open-rails/helpers v1.23.1
-	github.com/open-rails/openrails v0.286.0
-	github.com/open-rails/openrails/server v0.286.0
+	github.com/open-rails/openrails v0.287.0
+	github.com/open-rails/openrails/server v0.287.0
 	github.com/redis/go-redis/v9 v9.23.0
 	github.com/riverqueue/river v0.49.0
 	github.com/riverqueue/river/riverdriver/riverpgxv5 v0.49.0
@@ -78,7 +78,7 @@ require (
 	github.com/nyaruka/phonenumbers v1.8.1 // indirect
 	github.com/oasisprotocol/curve25519-voi v0.0.0-20251114093237-2ab5a27a1729 // indirect
 	github.com/open-rails/migratekit v1.13.0 // indirect
-	github.com/open-rails/user-intelligence v0.2.0 // indirect
+	github.com/open-rails/user-intelligence v0.4.0 // indirect
 	github.com/paulmach/orb v0.14.0 // indirect
 	github.com/philhofer/fwd v1.2.0 // indirect
 	github.com/pierrec/lz4/v4 v4.1.33 // indirect

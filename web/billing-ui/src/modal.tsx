@@ -1,7 +1,5 @@
-// The payment dialogs — hosts, not flows: one Dialog around InvoicePayment, or
-// around the invoice's embedded payment page on the checkout origin. Closing is always
-// possible; an accepted payment settles on the server whether or not the
-// dialog stays open, and the invoice stays the customer's to pay.
+// The payment dialogs work with the local form or the checkout origin. An
+// accepted payment settles on the server even if the dialog is closed.
 import type { ReactNode } from "react"
 
 import {
@@ -19,7 +17,7 @@ import {
   EmbeddedPayment,
   type EmbeddedPaymentProps,
 } from "#orck/embedded-payment"
-import { InvoicePayment, type InvoicePaymentProps } from "#orck/invoice-payment"
+import { CheckoutPayment, type CheckoutPaymentProps } from "#orck/invoice-payment"
 
 interface DialogProps {
   open: boolean
@@ -52,20 +50,12 @@ function PayDialog({
   )
 }
 
-export interface InvoiceModalProps extends InvoicePaymentProps, DialogProps {}
+export interface CheckoutModalProps extends CheckoutPaymentProps, DialogProps {}
 
-export function InvoiceModal({
-  open,
-  onOpenChange,
-  ...payment
-}: InvoiceModalProps) {
+export function CheckoutModal({ open, onOpenChange, ...payment }: CheckoutModalProps) {
   return (
-    <PayDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      appearance={payment.appearance}
-    >
-      <InvoicePayment {...payment} />
+    <PayDialog open={open} onOpenChange={onOpenChange} appearance={payment.appearance}>
+      <CheckoutPayment {...payment} />
     </PayDialog>
   )
 }

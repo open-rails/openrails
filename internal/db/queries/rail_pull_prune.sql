@@ -35,20 +35,20 @@ SELECT id FROM billing.payments
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND deleted_at IS NULL
-  AND status <> 'pending'
+  AND status IS DISTINCT FROM 'pending'
   AND (reversal_kind IS DISTINCT FROM 'chargeback' OR sqlc.arg(covers_chargebacks)::boolean)
   AND cardinality(sqlc.arg(present_txns)::text[]) > 0
   AND transaction_id <> ALL(sqlc.arg(present_txns)::text[])
-  AND (sqlc.narg(since)::timestamptz IS NULL OR purchased_at >= sqlc.narg(since)::timestamptz)
-  AND (sqlc.narg(until)::timestamptz IS NULL OR purchased_at <= sqlc.narg(until)::timestamptz);
+  AND (sqlc.narg(since)::timestamptz IS NULL OR occurred_at >= sqlc.narg(since)::timestamptz)
+  AND (sqlc.narg(until)::timestamptz IS NULL OR occurred_at <= sqlc.narg(until)::timestamptz);
 
 -- name: ListPSPPaymentCandidates :many
 SELECT id FROM billing.payments
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND deleted_at IS NULL
-  AND (sqlc.narg(since)::timestamptz IS NULL OR purchased_at >= sqlc.narg(since)::timestamptz)
-  AND (sqlc.narg(until)::timestamptz IS NULL OR purchased_at <= sqlc.narg(until)::timestamptz);
+  AND (sqlc.narg(since)::timestamptz IS NULL OR occurred_at >= sqlc.narg(since)::timestamptz)
+  AND (sqlc.narg(until)::timestamptz IS NULL OR occurred_at <= sqlc.narg(until)::timestamptz);
 
 -- name: SubscriptionHasGrant :one
 -- A subscription that granted access is retracted through convergence, never
@@ -61,7 +61,7 @@ SELECT EXISTS(
 ) AS has_grant;
 
 -- name: PaymentHasProtectedDependents :one
--- A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or invoice attempt is
+-- A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or collection attempt is
 -- retracted through convergence, never pruned.
 SELECT
   EXISTS(SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid)
@@ -69,11 +69,11 @@ SELECT
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_lots c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = sqlc.arg(payment_id)::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid AND r.deleted_at IS NULL)
-  OR EXISTS(SELECT 1 FROM billing.invoice_attempts cs WHERE cs.merchant_id = sqlc.arg(merchant_id)::uuid AND cs.payment_id = sqlc.arg(payment_id)::uuid AND cs.deleted_at IS NULL)
+  OR EXISTS(SELECT 1 FROM billing.collection_attempts cs WHERE cs.merchant_id = sqlc.arg(merchant_id)::uuid AND cs.payment_id = sqlc.arg(payment_id)::uuid AND cs.deleted_at IS NULL)
   AS protected;
 
--- name: PruneSoftDeleteInvoiceAttemptsBySubscription :execrows
-UPDATE billing.invoice_attempts
+-- name: PruneSoftDeleteCollectionAttemptsBySubscription :execrows
+UPDATE billing.collection_attempts
 SET deleted_at = sqlc.arg(now)::timestamptz,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
@@ -137,4 +137,3 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(kind)::text IS NULL OR kind = sqlc.narg(kind)::text)
 ORDER BY started_at DESC
 LIMIT sqlc.arg(lim)::int;
-

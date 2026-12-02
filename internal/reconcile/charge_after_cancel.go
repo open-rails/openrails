@@ -73,7 +73,7 @@ func ProposeRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.
 		cancelType = string(*sub.CancelType)
 	}
 	remote := map[string]any{"transaction_id": transactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
-		"paid_at": payment.PurchasedAt.UTC().Format(time.RFC3339)}
+		"paid_at": payment.OccurredAt.UTC().Format(time.RFC3339)}
 	f := Finding{Provider: Provider(sub.Rail), PSPID: sub.PspID, Type: FindingChargeAfterCancel, SubjectKey: "payment:" + payment.ID.String(),
 		Severity: SeverityCritical, Status: FindingStatusRequiresReview, RequiresAdmin: true, Source: billing.ProposalSourceVerification, RemoteEvidence: remote,
 		RecommendedAction: fmt.Sprintf("the provider charged subscription %s after it was canceled (%s): the cancel stands and the charge grants nothing; approving queues its full refund",

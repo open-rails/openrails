@@ -28,11 +28,9 @@ func (s *PriceService) UpdatePSPLinks(ctx context.Context, priceID uuid.UUID, li
 	}
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		locked, err := q.LockPriceForBindingUpdate(ctx, gen.LockPriceForBindingUpdateParams{MerchantID: mid.UUID(), PriceID: priceID})
-		if err != nil {
+		if _, err := q.LockPriceForBindingUpdate(ctx, gen.LockPriceForBindingUpdateParams{MerchantID: mid.UUID(), PriceID: priceID}); err != nil {
 			return err
 		}
-		// Each link removed or written advances the price's key.
 		written, err := q.DeletePricePSPBindings(ctx, gen.DeletePricePSPBindingsParams{MerchantID: mid.UUID(), PriceID: priceID})
 		if err != nil {
 			return err
@@ -101,12 +99,10 @@ func (s *PriceService) UpdatePSPLinks(ctx context.Context, priceID uuid.UUID, li
 				}
 			}
 		}
+		// A link removed or written is an edit of the version: its key's
+		// revision moves.
 		if written > 0 {
-			steps := make([]catalogrev.PriceKey, written)
-			for i := range steps {
-				steps[i] = catalogrev.PriceKey{ProductID: locked.ProductID, Key: locked.Key}
-			}
-			if err := catalogrev.StepPriceKeys(ctx, q, mid.UUID(), steps); err != nil {
+			if err := q.CountPriceEdit(ctx, gen.CountPriceEditParams{MerchantID: mid.UUID(), PriceID: priceID}); err != nil {
 				return err
 			}
 			if err := catalogrev.Authored(ctx, q, mid.UUID()); err != nil {
@@ -137,8 +133,8 @@ type boundRef struct {
 }
 
 // checkBinding refuses a PSP link its price cannot take: our prices link only
-// published Solana plans, a provider's price links its one provider's object,
-// named as that rail names it.
+// Solana plans, a provider's price its one provider's object. Which ids a
+// link carries on its rail is the schema's check.
 func checkBinding(ctx context.Context, q *gen.Queries, b gen.InsertPricePSPBindingParams) error {
 	basis, err := q.GetPriceBindingBasis(ctx, gen.GetPriceBindingBasisParams{MerchantID: b.MerchantID, PriceID: b.PriceID, PspID: b.PspID})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -152,19 +148,11 @@ func checkBinding(ctx context.Context, q *gen.Queries, b gen.InsertPricePSPBindi
 		rail = *basis.BindingRail
 	}
 	providerRail := rail == "nmi" || rail == "stripe" || rail == "ccbill"
-	set := func(v *string) bool { return v != nil }
 	switch {
 	case basis.ProviderOwned != providerRail || basis.BindingRail == nil:
 		return fmt.Errorf("price %s cannot bind a %s object: our prices bind only Solana plans, provider prices only their provider's object", b.PriceID, rail)
 	case basis.ProviderOwned && basis.BoundElsewhere:
 		return fmt.Errorf("provider price %s binds one PSP", b.PriceID)
-	case basis.ProviderOwned && (set(b.PlanPda) ||
-		rail == "nmi" && (!set(b.PlanID) || set(b.PriceRef) || set(b.FlexID) || set(b.RecurringBillingOptionID)) ||
-		rail == "stripe" && (!set(b.PriceRef) || set(b.PlanID) || set(b.FlexID) || set(b.RecurringBillingOptionID)) ||
-		rail == "ccbill" && (set(b.PlanID) || set(b.PriceRef) || !set(b.FlexID) && !set(b.RecurringBillingOptionID))):
-		return fmt.Errorf("provider price %s must name its provider object on %s", b.PriceID, rail)
-	case !basis.ProviderOwned && (set(b.PriceRef) || set(b.FlexID) || set(b.RecurringBillingOptionID) || set(b.PlanID) && !set(b.PlanPda)):
-		return fmt.Errorf("our price %s binds only a published Solana plan", b.PriceID)
 	}
 	return nil
 }

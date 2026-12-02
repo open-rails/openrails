@@ -13,11 +13,11 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// BalanceChange records what may have moved a customer's spendable balance.
+// BalanceChange records what may have moved a customer's spendable balance;
+// Expired marks a lapse of its credit.
 type BalanceChange struct {
 	MerchantID, CustomerID uuid.UUID
 	Currency               string
-	Funded, RearmLow       bool
 	Expired                bool
 }
 
@@ -33,8 +33,8 @@ type balanceKey struct {
 type balanceChanges map[balanceKey]BalanceChange
 
 // MarkBalanceChanged checks the final balance once, after its transaction's writes.
-func MarkBalanceChanged(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, funded, rearmLow bool) error {
-	return RecordBalanceChange(ctx, q, BalanceChange{MerchantID: merchantID, CustomerID: customerID, Currency: currency, Funded: funded, RearmLow: rearmLow})
+func MarkBalanceChanged(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string) error {
+	return RecordBalanceChange(ctx, q, BalanceChange{MerchantID: merchantID, CustomerID: customerID, Currency: currency})
 }
 
 func RecordBalanceChange(ctx context.Context, q *gen.Queries, change BalanceChange) error {
@@ -51,10 +51,7 @@ func RecordBalanceChange(ctx context.Context, q *gen.Queries, change BalanceChan
 
 func (b balanceChanges) add(change BalanceChange) {
 	k := balanceKey{change.MerchantID, change.CustomerID, change.Currency}
-	prior := b[k]
-	change.Funded = change.Funded || prior.Funded
-	change.RearmLow = change.RearmLow || prior.RearmLow
-	change.Expired = change.Expired || prior.Expired
+	change.Expired = change.Expired || b[k].Expired
 	b[k] = change
 }
 

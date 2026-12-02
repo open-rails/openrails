@@ -161,7 +161,7 @@ func TestResumedCollection(t *testing.T) {
 		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
 		require.Empty(t, n.p.charges(), "a charge so long after the last is never made")
 		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
-		require.Equal(t, "unpaid_past_resume_cutoff", *ended.CancelFeedback)
+		require.Equal(t, "unpaid_past_resume_cutoff", cancelReason(t, n.a.world, n.a.alpha.MerchantID().UUID(), n.sub.ID.UUID()))
 		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""), "NMI's schedule is stopped")
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"))
 		n.p.money(t, 1, 1000)

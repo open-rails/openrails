@@ -83,7 +83,7 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 		canRefund := left > 0 && models.DerefStr(c.Rail) != string(models.RailCCBill)
 		listed = append(listed, map[string]any{
 			"payment_id": billing.PaymentID(c.ID).String(), "amount": strconv.FormatInt(c.Amount, 10), "returned": strconv.FormatInt(c.Returned, 10),
-			"currency": c.Currency, "purchased_at": c.PurchasedAt.UTC().Format(time.RFC3339), "transaction_id": c.TransactionID, "refundable": canRefund,
+			"currency": c.Currency, "purchased_at": c.OccurredAt.UTC().Format(time.RFC3339), "transaction_id": c.TransactionID, "refundable": canRefund,
 		})
 		totals[c.Currency] += c.Amount
 		if canRefund {

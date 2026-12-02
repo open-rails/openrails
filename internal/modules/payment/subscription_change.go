@@ -401,8 +401,8 @@ func (s *PurchaseService) resolveChange(ctx context.Context, req *SubscriptionCh
 		return nil, errSeatsUnsupported
 	}
 	// What the subscription bills now is a change only while another is
-	// pending; a customer cannot cancel a merchant's price migration.
-	if c.clears() && (c.pending == nil || (c.pending.Source != billing.ScheduledChangeChange && !req.Staff)) {
+	// pending.
+	if c.clears() && c.pending == nil {
 		return nil, errNothingToChange
 	}
 	return c, nil

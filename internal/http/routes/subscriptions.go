@@ -7,11 +7,10 @@ import (
 )
 
 // priceMigrationErrors are a price migration's refusals, created or
-// previewed; a creation is also a destructive command, admitted for every
-// subscriber it counts.
+// previewed; a creation also refuses prices a live migration moves.
 var (
 	priceMigrationErrors       = codes("invalid_param", "price_change_currency_mismatch", "price_change_target_archived", "price_key_not_found", "price_not_found", "product_not_found")
-	priceMigrationCreateErrors = codes("catalog_revision_conflict", "idempotency_key_reused", "invalid_param", "price_change_currency_mismatch", "price_change_target_archived", "price_key_not_found", "price_migration_in_progress", "price_not_found", "product_not_found", "rate_limit_exceeded")
+	priceMigrationCreateErrors = codes("invalid_param", "price_change_currency_mismatch", "price_change_target_archived", "price_key_not_found", "price_migration_in_progress", "price_not_found", "product_not_found")
 )
 
 // subscriptionsRoutes is recurring agreements: reading, canceling, resuming
@@ -39,7 +38,7 @@ var subscriptionsRoutes = []Route{
 		Doc: "CancelSubscription cancels at the end of the paid period or, with RevokeAccess, immediately, and " +
 			"returns the subscription. Both stop provider billing. StopDunning ends a subscription in dunning now as a " +
 			"payment that failed.",
-		Request: handlers.AdminCancelSubscriptionRequest{}, Responses: []Reply{{200, billing.Subscription{}}}, Errors: codes("cancel_unsupported_on_rail", "invalid_param", "payment_in_progress", "provider_cancel_held", "resource_conflict", "subscription_not_active", "subscription_not_found"), Handler: h(handlers.AdminCancelSubscription)},
+		Request: handlers.AdminCancelSubscriptionRequest{}, Responses: []Reply{{200, billing.Subscription{}}}, Errors: codes("cancel_unsupported_on_rail", "invalid_param", "payment_in_progress", "resource_conflict", "subscription_not_active", "subscription_not_found"), Handler: h(handlers.AdminCancelSubscription)},
 	{Method: POST, Path: "/v1/admin/subscriptions/{id}/resume", Group: Admin, Auth: AuthMerchant, Name: "ResumeSubscription", Level: LevelUpdate,
 		Args: []any{billing.SubscriptionID{}},
 		Doc: "ResumeSubscription undoes a scheduled cancel before the paid period ends and returns the " +
@@ -65,14 +64,14 @@ var subscriptionsRoutes = []Route{
 	{Method: PUT, Path: "/v1/admin/subscriptions/{id}/payment-method", Group: Admin, Auth: AuthMerchant, Name: "SetSubscriptionPaymentMethod", Level: LevelUpdate,
 		Args: []any{billing.SubscriptionID{}},
 		Doc: "SetSubscriptionPaymentMethod gives a subscription its own card, another of the customer's saved " +
-			"cards, or with a nil PaymentMethodID makes it follow the customer's default card for its currency, " +
+			"cards, or with a nil PaymentMethodID makes it follow the customer's default card, " +
 			"and returns the subscription. Staff selection preserves the retry schedule and does not resume " +
 			"stopped dunning; it is not an immediate collection request.",
 		Request: handlers.UpdateSubscriptionPaymentMethodBody{}, Responses: []Reply{{200, billing.Subscription{}}}, Errors: codes("card_declined", "default_payment_method_required", "invalid_param", "payment_method_not_psp_vaulted", "payment_method_psp_mismatch", "payment_method_same_vault", "payment_method_stale", "payment_provider_rejected", "rebill_terms_committed", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.AdminUpdateSubscriptionPaymentMethod)},
 	{Method: POST, Path: "/v1/catalog/price-migrations", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreatePriceMigration", Level: LevelUpdate,
 		Doc: "CreatePriceMigration moves the subscribers of one price, or of every version of a price key, to " +
-			"another price at each one's renewal. It admits every subscriber it counts before reading any and " +
-			"reaches them a page at a time: preparing is true until the last page.",
+			"another price at each one's renewal: one rule, applied as each renews. The same request again answers " +
+			"the same migration; prices a live migration already moves are refused.",
 		Request: billing.CreatePriceMigrationParams{}, Responses: []Reply{{201, billing.PriceMigration{}}}, Errors: priceMigrationCreateErrors, Handler: h(handlers.CreatePriceMigration)},
 	{Method: POST, Path: "/v1/catalog/price-migrations/preview", Group: CatalogAdmin, Auth: AuthMerchant, Name: "PreviewPriceMigration", Level: LevelRead,
 		Doc:     "PreviewPriceMigration answers what CreatePriceMigration would do, writing nothing.",
@@ -86,8 +85,8 @@ var subscriptionsRoutes = []Route{
 		Responses: []Reply{{200, billing.PriceMigration{}}}, Errors: codes("invalid_param", "price_migration_not_found"), Handler: h(handlers.GetPriceMigration)},
 	{Method: POST, Path: "/v1/catalog/price-migrations/{id}/cancel", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CancelPriceMigration", Level: LevelUpdate,
 		Args:      []any{billing.PriceMigrationID{}},
-		Doc:       "CancelPriceMigration cancels the migration's still-scheduled moves.",
-		Responses: []Reply{{200, billing.PriceMigrationCancel{}}}, Errors: codes("invalid_param", "price_migration_not_found", "rebill_terms_committed"), Handler: h(handlers.CancelPriceMigration)},
+		Doc:       "CancelPriceMigration stops the migration's moves not yet applied or pushed.",
+		Responses: []Reply{{200, billing.PriceMigrationCancel{}}}, Errors: codes("invalid_param", "price_migration_not_found"), Handler: h(handlers.CancelPriceMigration)},
 	{Method: POST, Path: "/v1/me/subscriptions/{id}/cancel", Group: Customer, Auth: AuthCustomer,
 		Request: handlers.CustomerCancelSubscriptionParams{}, Responses: []Reply{{200, billing.Subscription{}}}, Errors: codes("authentication_required", "cancel_unsupported_on_rail", "invalid_param", "payment_in_progress", "service_unavailable", "solana_rpc_unavailable", "solana_transaction_refused", "subscription_not_active", "subscription_not_found"), Handler: h(handlers.CancelSubscription)},
 	{Method: POST, Path: "/v1/me/subscriptions/{id}/resume", Group: Customer, Auth: AuthCustomer,

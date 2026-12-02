@@ -117,7 +117,7 @@ func billingRoutes(r *gin.Engine, ak *authkit.Client, bill *openrails.Client, s 
 		c.JSON(http.StatusOK, gin.H{"access_token": token.AccessToken, "expires_in": int(time.Until(token.ExpiresAt).Seconds())})
 	})
 	// guide:end
-	// POST /api/checkout {"price_id"} answers the pay URL of a new invoice for
+	// POST /api/checkout {"price_id"} answers a checkout pay URL for
 	// the signed-in user. The browser makes the Idempotency-Key when the
 	// buyer decides and resends it on every retry.
 	r.POST("/api/checkout", authkitgin.Required(ak), func(c *gin.Context) {
@@ -136,19 +136,19 @@ func billingRoutes(r *gin.Engine, ak *authkit.Client, bill *openrails.Client, s 
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
-		invoice, err := bill.CreateInvoice(c, key, billing.CreateInvoiceParams{
+		session, err := bill.CreateCheckoutSession(c, key, billing.CreateCheckoutSessionParams{
 			CustomerID: customer,
-			Lines:      []billing.InvoiceLineParams{{PriceID: price}},
-			PayURL: &billing.InvoicePayURLParams{
-				SuccessURL: s.PublicURL + "/?invoice={INVOICE_ID}", // access follows the invoice, not this redirect
+			Lines:      []billing.LineParams{{PriceID: price}},
+			PayURL: &billing.CheckoutPayURLParams{
+				SuccessURL: s.PublicURL + "/?checkout={CHECKOUT_SESSION_ID}",
 				CancelURL:  new(s.PublicURL + "/"),
 			},
 		})
-		if err != nil || invoice.PayURL == nil {
+		if err != nil || session.PayURL == nil {
 			c.AbortWithStatus(http.StatusServiceUnavailable)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"pay_url": *invoice.PayURL})
+		c.JSON(http.StatusOK, gin.H{"pay_url": *session.PayURL})
 	})
 }
 

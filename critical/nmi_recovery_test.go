@@ -243,12 +243,13 @@ func nmiMember(t *testing.T, p *nmiJournal, book *billing.DeclaredBilling, price
 }
 
 // settleImport runs what alpha's book left its workers, with no fleet: each
-// PSP's queued reads, the Verifier's read of every row still unverified (its
-// listener's work on the book's notifications), each stale PSP's catch-up,
-// which ends the episode the book opened once its reads are done, then a
-// provider refresh, which accepts each live schedule's terms from its
-// provider's record, run again as River runs a job that snoozes until it has
-// read through now (a long cycle's period reads back many windows).
+// PSP's queued reads (its verifications too, the listener's work on the
+// book's notifications), each stale PSP's catch-up, which ends the episode
+// the book opened once its reads are done, then a provider refresh, which
+// accepts each live schedule's terms from its provider's record, run again
+// as River runs a job that snoozes until it has read through now (a long
+// cycle's period reads back many windows). The verifications a refresh makes
+// due are read as their PSP's job reads them.
 func settleImport(t *testing.T, w *world) {
 	t.Helper()
 	rt := embedded.Graph(w.engine).Runtime
@@ -259,20 +260,16 @@ func settleImport(t *testing.T, w *world) {
 	for _, psp := range psps.Items {
 		// Read until its queue drains (a roster gap it lands is read next);
 		// then the catch-up its job queues ends the book's stale episode.
-		var wait *time.Duration
-		for range 10 {
-			wait, err = verifier.ReadQueued(t.Context(), mid, psp.ID.UUID())
-			require.NoError(t, err)
-			if wait == nil || *wait > 0 {
-				break
-			}
-		}
+		wait := drainReads(t, verifier, mid, psp.ID.UUID())
 		// A disarmed PSP runs no catch-up.
 		if wait == nil && psp.Armed {
 			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
 		}
 	}
 	require.NoError(t, verifier.Pass(t.Context(), mid))
+	for _, psp := range psps.Items {
+		drainReads(t, verifier, mid, psp.ID.UUID())
+	}
 	psps, err = w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, psp := range psps.Items {
@@ -288,10 +285,28 @@ func settleImport(t *testing.T, w *world) {
 		var snooze *rivertype.JobSnoozeError
 		if !errors.As(err, &snooze) {
 			require.NoError(t, err)
+			for _, psp := range psps.Items {
+				drainReads(t, verifier, mid, psp.ID.UUID())
+			}
 			return
 		}
 	}
 	t.Fatal("the provider refresh still snoozes after 60 runs")
+}
+
+// drainReads runs the PSP's reads as its job does until none is due now, and
+// answers its last wait: nil when no row waits.
+func drainReads(t *testing.T, v *reconcile.Verifier, mid billing.MerchantID, psp uuid.UUID) *time.Duration {
+	t.Helper()
+	for range 10 {
+		wait, err := v.ReadQueued(t.Context(), mid, psp)
+		require.NoError(t, err)
+		if wait == nil || *wait > 0 {
+			return wait
+		}
+	}
+	t.Fatal("the PSP's reads still have rows due after 10 runs")
+	return nil
 }
 
 // worldVerifier is the Verifier as the runtime's workers build it.
@@ -354,7 +369,7 @@ func verificationRead(t *testing.T, a *authorityWorld, id billing.SubscriptionID
 	t.Helper()
 	var reads int
 	var failed *string
-	err := a.pool.QueryRow(t.Context(), "SELECT reads, last_error FROM "+pgx.Identifier{a.schema, "subscription_verifications"}.Sanitize()+" WHERE subscription_id = $1", id.UUID()).Scan(&reads, &failed)
+	err := a.pool.QueryRow(t.Context(), "SELECT attempts, last_error FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE subscription_id = $1 AND reason = 'unverified'", id.UUID()).Scan(&reads, &failed)
 	if err == pgx.ErrNoRows {
 		return 0, ""
 	}
@@ -397,7 +412,7 @@ func TestNMIRecovery(t *testing.T) {
 
 		cardC := save("1111")
 		p.core.FailScheduleUpdates(1)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
 		require.Equal(t, http.StatusBadGateway, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_update_failed"`)
 		require.Contains(t, string(raw), `"message":"Your default card was changed, but your subscription stays on its current card: the payment provider refused to move it."`)
@@ -415,8 +430,8 @@ func TestNMIRecovery(t *testing.T) {
 		require.GreaterOrEqual(t, c, 0)
 		require.Len(t, methods.Items[b].Subscriptions, 1)
 		require.Equal(t, sub.ID, methods.Items[b].Subscriptions[0].ID)
-		require.Empty(t, methods.Items[b].DefaultCurrencies)
-		require.Equal(t, []catalog.Currency{"USD"}, methods.Items[c].DefaultCurrencies)
+		require.False(t, methods.Items[b].Default)
+		require.True(t, methods.Items[c].Default)
 		require.Empty(t, methods.Items[c].Subscriptions)
 		recurring := slices.IndexFunc(methods.Items[b].Mandates, func(m billing.Mandate) bool { return m.Kind == billing.MandateRecurring })
 		require.GreaterOrEqual(t, recurring, 0)
@@ -468,7 +483,7 @@ func TestNMIRecovery(t *testing.T) {
 		p.core.TooManyRequests(func(r *http.Request) bool {
 			return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "transact.php") && r.FormValue("recurring") == "update_subscription"
 		}, 1, 0)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NotContains(t, string(raw), `"code":"payment_method_update_failed"`)
 		require.Equal(t, vaultB, p.core.Schedule(*sub.RailSubscriptionID).Vault)
@@ -512,7 +527,7 @@ func TestNMIRecovery(t *testing.T) {
 
 		cardC := save("1111")
 		p.core.DeleteSchedule(*sub.RailSubscriptionID)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
 		require.Equal(t, http.StatusBadGateway, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_update_failed"`)
 		require.Contains(t, string(raw), `"message":"Your default card was changed, but your subscription could not be moved to it."`)
@@ -588,7 +603,11 @@ func TestNMIRecovery(t *testing.T) {
 					// A failed read waits for the hourly verification retry, which
 					// reads the charge.
 					a.clock.Advance(time.Hour)
-					runRegistered(t, fleet, "openrails.billing_pass", 2)
+					require.Eventually(t, func() bool {
+						wakeJobs(t, fleet, "openrails.psp_reads")
+						current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+						return err == nil && current.CurrentPeriodEndsAt.Equal(due.Add(7*24*time.Hour))
+					}, 20*time.Second, 100*time.Millisecond, "the due job reads the revealed charge")
 				} else {
 					// NMI's notice of the moved schedule is what reads the charge again.
 					nmiScheduleNotice(t, a, "evt_lagging_index", *sub.RailSubscriptionID)
@@ -621,9 +640,7 @@ func TestNMIRecovery(t *testing.T) {
 				a, p, sub := nmiMembership(t)
 				// The import's history is read before the cycle comes due, as
 				// it is once a book lands, and no daily read runs: what NMI
-				// holds of the cycle is the verifier's to read. A daily read
-				// meeting the off-schedule sale first places it on the vault's
-				// one subscription as the cycle's charge.
+				// holds of the cycle is the verifier's to read.
 				fleet := quietFleet(t, a.world)
 				settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up")
 				due := *sub.CurrentPeriodEndsAt
@@ -635,7 +652,8 @@ func TestNMIRecovery(t *testing.T) {
 					net = 1000
 				} else {
 					schedule := p.core.Schedule(*sub.RailSubscriptionID)
-					p.core.AddSale(nmimock.Sale{Vault: schedule.Vault, OrderID: "external-unrecorded-payment", Amount: "10.00", At: due.Add(time.Hour)})
+					p.core.NameSchedules()
+					p.core.AddSale(nmimock.Sale{Vault: schedule.Vault, ScheduleID: "unrecorded-schedule", OrderID: "external-unrecorded-payment", Amount: "10.00", At: due.Add(time.Hour)})
 				}
 				require.NoError(t, p.persist(t.Context()))
 				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
@@ -652,6 +670,53 @@ func TestNMIRecovery(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, cycles.Items, 1)
 				require.Equal(t, profile, cycles.Items[0].MissReason)
+			})
+		}
+	})
+	t.Run("OR-J15-S123/an-off-schedule-sale-is-attributed-by-either-reader-first", func(t *testing.T) {
+		for _, first := range []string{"verification", "transactions"} {
+			t.Run(first+"-first", func(t *testing.T) {
+				a, p, sub := nmiMembership(t)
+				fleet := quietFleet(t, a.world)
+				settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up")
+				due := *sub.CurrentPeriodEndsAt
+				schedule := p.core.Schedule(*sub.RailSubscriptionID)
+				sale := p.core.AddSale(nmimock.Sale{Vault: schedule.Vault, OrderID: "external-renewal", Amount: "10.00", At: due.Add(time.Hour)})
+				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+				require.NoError(t, p.persist(t.Context()))
+				a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+
+				read := func(path string) {
+					t.Helper()
+					switch path {
+					case "verification":
+						runRegistered(t, fleet, "openrails.billing_pass", 2)
+					case "transactions":
+						runRegistered(t, fleet, "openrails.psp_transactions", 1)
+					}
+				}
+				attributed := func() bool {
+					payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+					if err != nil {
+						return false
+					}
+					var matched int
+					for _, payment := range payments.Items {
+						if payment.TransactionID == sale.TransactionID && payment.Status == billing.PaymentSucceeded {
+							matched++
+						}
+					}
+					return matched == 1
+				}
+				read(first)
+				require.Eventually(t, attributed, 20*time.Second, 20*time.Millisecond, "the first reader records the sole subscription's renewal")
+				if first == "verification" {
+					read("transactions")
+				} else {
+					read("verification")
+				}
+				require.True(t, attributed(), "the second reader records no duplicate")
+				p.money(t, 2, 2000)
 			})
 		}
 	})

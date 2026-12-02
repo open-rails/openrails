@@ -375,7 +375,7 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			if d.Certainty == collection.CertaintyResumeCutoff {
 				feedback = subscriptions.CancelResumeCutoff
 			}
-			cur.CancelFeedback = &feedback
+			cur.SetCancelReason(feedback)
 			// The cancel was decided when the provider says, not when it was read.
 			if at := d.ProviderCanceledAt; at != nil && cur.CanceledAt != nil && at.Before(*cur.CanceledAt) {
 				decided := at.UTC()

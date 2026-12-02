@@ -83,8 +83,8 @@ func (s *Service) Fund(ctx context.Context, p Params) (uuid.UUID, error) {
 		// A lot is in its payment's currency, or is a pack of a merchant's
 		// unit that payment bought.
 		inUnit := payment.Currency != p.Currency
-		if payment.CustomerID != p.CustomerID.UUID() || inUnit && !currency.IsUnitCode(p.Currency) || payment.Status != "succeeded" || payment.RefundedPaymentID != nil {
-			return fmt.Errorf("credit funding does not match completed payment")
+		if payment.CustomerID != p.CustomerID.UUID() || inUnit && !currency.IsUnitCode(p.Currency) || payment.ReversalKind != nil {
+			return fmt.Errorf("credit funding does not match its charge")
 		}
 		line, err := q.GetInvoiceLine(ctx, gen.GetInvoiceLineParams{MerchantID: mid.UUID(), ID: p.InvoiceLineID})
 		if err != nil {
@@ -179,5 +179,5 @@ func (s *Service) lockBalance(ctx context.Context, q *gen.Queries, mid, customer
 	if err != nil {
 		return 0, 0, err
 	}
-	return row.Amount, unposted.Pending + unposted.Accrued, nil
+	return row.Balance, unposted.Pending + unposted.Accrued, nil
 }

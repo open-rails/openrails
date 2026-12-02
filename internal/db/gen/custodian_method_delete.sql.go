@@ -190,7 +190,7 @@ func (q *Queries) LockCustodianDeletionAccount(ctx context.Context, arg LockCust
 }
 
 const lockCustodianMethodDelete = `-- name: LockCustodianMethodDelete :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at, blocked_by FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND id = $2::uuid
   AND intent_type IN ('hyperswitch_method_delete','platform_method_delete')
 FOR UPDATE
@@ -236,6 +236,7 @@ func (q *Queries) LockCustodianMethodDelete(ctx context.Context, arg LockCustodi
 		&i.ApprovedAt,
 		&i.ApprovedBy,
 		&i.AdmittedAt,
+		&i.BlockedBy,
 	)
 	return i, err
 }
@@ -251,7 +252,7 @@ func (q *Queries) LockCustodianMethodHandle(ctx context.Context, lockKey string)
 }
 
 const lockNativeMethodDelete = `-- name: LockNativeMethodDelete :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at, blocked_by FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND id = $2::uuid
   AND intent_type = 'nmi_vault_delete'
 FOR UPDATE
@@ -297,6 +298,7 @@ func (q *Queries) LockNativeMethodDelete(ctx context.Context, arg LockNativeMeth
 		&i.ApprovedAt,
 		&i.ApprovedBy,
 		&i.AdmittedAt,
+		&i.BlockedBy,
 	)
 	return i, err
 }
@@ -351,7 +353,7 @@ type RemoveFencedCustodianPaymentMethodParams struct {
 	ID          uuid.UUID
 }
 
-// Keep the row and its versions as evidence for invoices and payments. Terminal
+// Keep the row as evidence for invoices and payments. Terminal
 // issuer lifecycle states remain final even when the stored token is erased.
 func (q *Queries) RemoveFencedCustodianPaymentMethod(ctx context.Context, arg RemoveFencedCustodianPaymentMethodParams) (int64, error) {
 	result, err := q.db.Exec(ctx, removeFencedCustodianPaymentMethod,
@@ -384,8 +386,8 @@ type RemoveFencedNativePaymentMethodParams struct {
 	ID          uuid.UUID
 }
 
-// The provider credential is gone, but paid invoices and immutable card versions
-// retain their original reference. Keep a nonchargeable completion tombstone.
+// The provider credential is gone, but paid invoices retain their original
+// reference. Keep a nonchargeable completion tombstone.
 func (q *Queries) RemoveFencedNativePaymentMethod(ctx context.Context, arg RemoveFencedNativePaymentMethodParams) (int64, error) {
 	result, err := q.db.Exec(ctx, removeFencedNativePaymentMethod,
 		arg.OperationID,

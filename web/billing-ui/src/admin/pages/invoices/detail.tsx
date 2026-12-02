@@ -33,7 +33,6 @@ import {
 import { useCursorPages } from "#orck/admin/lib/cursor-pages"
 import type {
   Invoice,
-  InvoiceCheckout,
   InvoiceUsage,
   Payment,
 } from "#orck/client/generated/wire"
@@ -130,6 +129,11 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
         </Link>{" "}
         · {invoice.origin} · {invoice.currency}
       </p>
+      {invoice.checkout_session_id && (
+        <Link to={`/checkout-sessions/${invoice.checkout_session_id}`} className="text-sm underline">
+          <AdminMessage id="View checkout session" />
+        </Link>
+      )}
       <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(min(100%,max(10rem,calc((100%_-_2rem)/3))),1fr))]">
         {[
           ["Total", invoice.total],
@@ -151,7 +155,6 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
         ))}
       </div>
       {invoice.usage && <UsageFacts usage={invoice.usage} />}
-      {invoice.checkout && <CheckoutFacts checkout={invoice.checkout} />}
       {invoice.renewal && (
         <Card>
           <CardHeader>
@@ -261,7 +264,7 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
             </p>
           )}
           {invoice.usage && <UsageActions invoice={invoice} />}
-          {!invoice.usage && invoice.status === "processing" && (
+          {!invoice.usage && invoice.payment.status === "processing" && (
             <p role="status">
               <AdminMessage
                 id={
@@ -302,56 +305,6 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
         </CardContent>
       </Card>
     </div>
-  )
-}
-
-// What OpenRails recorded of a checkout: the customer's purchase number,
-// how far they got, where they are and the merchant's attribution.
-function CheckoutFacts({ checkout }: { checkout: InvoiceCheckout }) {
-  const a = checkout.attribution
-  const attribution = [a.source, a.medium, a.campaign, a.term, a.content, a.referrer, a.affiliate]
-    .filter(Boolean)
-    .join(" · ")
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>
-          <AdminMessage id={"Checkout"} />
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="grid gap-3 text-sm @min-[40rem]/page:grid-cols-2">
-        <p>
-          <AdminMessage id={"Customer type: "} />
-          {checkout.customer_type}
-        </p>
-        <p>
-          <AdminMessage id={"Purchase number: "} />
-          {checkout.purchase_number}
-        </p>
-        <p>
-          <AdminMessage id={"Opened: "} />
-          {formatDate(checkout.opened_at)}
-        </p>
-        <p>
-          <AdminMessage id={"Submitted: "} />
-          {formatDate(checkout.submitted_at)}
-        </p>
-        <p>
-          <AdminMessage id={"Country: "} />
-          {checkout.country
-            ? `${checkout.country} (${checkout.country_source})`
-            : "—"}
-        </p>
-        <p>
-          <AdminMessage id={"Language: "} />
-          {checkout.language ?? "—"}
-        </p>
-        <p>
-          <AdminMessage id={"Attribution: "} />
-          {attribution || "—"}
-        </p>
-      </CardContent>
-    </Card>
   )
 }
 
@@ -474,7 +427,7 @@ function UsageActions({ invoice }: { invoice: Invoice }) {
   }
   return (
     <>
-      {invoice.status === "processing" && (
+      {invoice.payment.status === "processing" && (
         <p role="status">
           <AdminMessage
             id={
@@ -497,7 +450,7 @@ function UsageActions({ invoice }: { invoice: Invoice }) {
           </Button>
         ))}
       </div>
-      {!actions.length && invoice.status !== "processing" && (
+      {!actions.length && invoice.payment.status !== "processing" && (
         <p className="text-muted-foreground">
           <AdminMessage
             id={

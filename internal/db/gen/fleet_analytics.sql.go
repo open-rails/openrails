@@ -13,8 +13,10 @@ import (
 )
 
 const fleetMRRByCurrency = `-- name: FleetMRRByCurrency :many
-SELECT m.currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS monthly_amount
-FROM billing.subscription_mrr m
+SELECT m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS monthly_amount
+FROM (SELECT DISTINCT ON (l.merchant_id, l.subscription_id) l.merchant_id, l.subscription_id, l.currency, l.mrr
+      FROM billing.mrr_log l WHERE l.kind = 'level'
+      ORDER BY l.merchant_id, l.subscription_id, l.occurred_at DESC, l.id DESC) m
 JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
 JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 WHERE s.status = 'active' AND s.deleted_at IS NULL AND (pr.billing_interval_hours > 0 OR pr.billing_interval_months > 0)
@@ -29,7 +31,8 @@ type FleetMRRByCurrencyRow struct {
 	MonthlyAmount int64
 }
 
-// Fleet MRR per currency, as the MRR facts count it.
+// Fleet MRR per currency: each active subscription's level, its latest MRR
+// fact.
 func (q *Queries) FleetMRRByCurrency(ctx context.Context, excludeMerchantID *uuid.UUID) ([]FleetMRRByCurrencyRow, error) {
 	rows, err := q.db.Query(ctx, fleetMRRByCurrency, excludeMerchantID)
 	if err != nil {
@@ -58,13 +61,11 @@ SELECT count(*)::bigint AS total,
             WHERE p.merchant_id = m.id AND p.superseded_at IS NULL)))::bigint AS armed,
        (count(*) FILTER (WHERE EXISTS (
            SELECT 1 FROM billing.payments pay
-            WHERE pay.merchant_id = m.id AND pay.status = 'succeeded'
-              AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL)))::bigint AS first_revenue,
+            WHERE pay.merchant_id = m.id AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL)))::bigint AS first_revenue,
        (count(*) FILTER (WHERE EXISTS (
            SELECT 1 FROM billing.payments pay
-            WHERE pay.merchant_id = m.id AND pay.status = 'succeeded'
-              AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL
-              AND pay.purchased_at >= $1::timestamptz)))::bigint AS active_revenue
+            WHERE pay.merchant_id = m.id AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL
+              AND pay.occurred_at >= $1::timestamptz)))::bigint AS active_revenue
 FROM billing.merchants m
 WHERE m.deleted_at IS NULL AND m.status = 'active'
   AND ($2::uuid IS NULL OR m.id <> $2::uuid)
@@ -108,7 +109,7 @@ WITH charges AS (
 ), disputes AS (
     SELECT p.rail AS r, count(*) AS n
       FROM billing.payments p
-     WHERE p.purchased_at >= $1::timestamptz AND p.reversal_kind = 'chargeback' AND p.status = 'succeeded'
+     WHERE p.occurred_at >= $1::timestamptz AND p.reversal_kind = 'chargeback' AND p.status = 'succeeded'
        AND p.deleted_at IS NULL
        AND ($2::uuid IS NULL OR p.merchant_id <> $2::uuid)
      GROUP BY p.rail
@@ -161,8 +162,8 @@ func (q *Queries) FleetRailHealth(ctx context.Context, arg FleetRailHealthParams
 const fleetRevenueByCurrency = `-- name: FleetRevenueByCurrency :many
 SELECT p.currency::text AS currency, count(*)::bigint AS payments, COALESCE(sum(p.amount), 0)::bigint AS settled_amount
 FROM billing.payments p
-WHERE p.status = 'succeeded' AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
-  AND p.purchased_at >= $1::timestamptz
+WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND p.occurred_at >= $1::timestamptz
   AND ($2::uuid IS NULL OR p.merchant_id <> $2::uuid)
 GROUP BY p.currency
 ORDER BY p.currency
@@ -179,8 +180,7 @@ type FleetRevenueByCurrencyRow struct {
 	SettledAmount int64
 }
 
-// Settled sale volume per currency in the window. Sale rows only: reversal
-// mirror rows share status=completed and must never count.
+// Settled sale volume per currency in the window. Sale rows only.
 func (q *Queries) FleetRevenueByCurrency(ctx context.Context, arg FleetRevenueByCurrencyParams) ([]FleetRevenueByCurrencyRow, error) {
 	rows, err := q.db.Query(ctx, fleetRevenueByCurrency, arg.Since, arg.ExcludeMerchantID)
 	if err != nil {
@@ -202,10 +202,10 @@ func (q *Queries) FleetRevenueByCurrency(ctx context.Context, arg FleetRevenueBy
 }
 
 const fleetWeeklyActiveMerchants = `-- name: FleetWeeklyActiveMerchants :many
-SELECT date_trunc('week', p.purchased_at)::timestamptz AS week_start, count(DISTINCT p.merchant_id)::bigint AS merchants
+SELECT date_trunc('week', p.occurred_at)::timestamptz AS week_start, count(DISTINCT p.merchant_id)::bigint AS merchants
 FROM billing.payments p
-WHERE p.status = 'succeeded' AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
-  AND p.purchased_at >= date_trunc('week', $1::timestamptz)
+WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND p.occurred_at >= date_trunc('week', $1::timestamptz)
   AND ($2::uuid IS NULL OR p.merchant_id <> $2::uuid)
 GROUP BY 1
 `
@@ -321,11 +321,11 @@ func (q *Queries) FleetWeeklyNewMerchants(ctx context.Context, arg FleetWeeklyNe
 }
 
 const fleetWeeklyVolume = `-- name: FleetWeeklyVolume :many
-SELECT date_trunc('week', p.purchased_at)::timestamptz AS week_start, p.currency::text AS currency,
+SELECT date_trunc('week', p.occurred_at)::timestamptz AS week_start, p.currency::text AS currency,
        count(*)::bigint AS payments, COALESCE(sum(p.amount), 0)::bigint AS settled_amount
 FROM billing.payments p
-WHERE p.status = 'succeeded' AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
-  AND p.purchased_at >= date_trunc('week', $1::timestamptz)
+WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND p.occurred_at >= date_trunc('week', $1::timestamptz)
   AND ($2::uuid IS NULL OR p.merchant_id <> $2::uuid)
 GROUP BY 1, 2
 ORDER BY 1, 2

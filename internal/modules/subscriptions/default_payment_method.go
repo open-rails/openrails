@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/open-rails/openrails/internal/logx"
 
@@ -26,9 +25,9 @@ import (
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
-// The two-level default (#1168): a card subscription charges its own card,
-// else its customer's default card for the currency of its price. The rule is
-// also billing.subscription_payment_method_id, which SQL reads use.
+// The two-level default: a priced card subscription charges its own card,
+// else its customer's default card. The rule is also
+// billing.subscription_payment_method_id, which SQL reads use.
 
 // FollowsDefault reports whether sub, having no card of its own, charges its
 // customer's default card: an NMI subscription, or a Stripe one OpenRails
@@ -62,8 +61,8 @@ func PaymentMethodOf(ctx context.Context, q *gen.Queries, sub *models.Subscripti
 }
 
 // ownCardAtPurchase is the card a subscription bought with method keeps as
-// its own: none when method is already the customer's default for its
-// currency, which it then follows.
+// its own: none when method is already the customer's default, which it then
+// follows.
 func ownCardAtPurchase(ctx context.Context, d *db.DB, sub *models.Subscription, method uuid.UUID) (*uuid.UUID, error) {
 	if method == uuid.Nil {
 		return nil, nil
@@ -81,9 +80,8 @@ func ownCardAtPurchase(ctx context.Context, d *db.DB, sub *models.Subscription, 
 	return &method, nil
 }
 
-// paymentMethodsOf is the card each of subs charges, by subscription; prices
-// are the subscriptions' prices by id.
-func paymentMethodsOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, subs []*models.Subscription, prices map[uuid.UUID]*models.Price) (map[uuid.UUID]uuid.UUID, error) {
+// paymentMethodsOf is the card each of subs charges, by subscription.
+func paymentMethodsOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, subs []*models.Subscription) (map[uuid.UUID]uuid.UUID, error) {
 	out := make(map[uuid.UUID]uuid.UUID, len(subs))
 	var customers []uuid.UUID
 	seen := map[uuid.UUID]bool{}
@@ -91,7 +89,7 @@ func paymentMethodsOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 		switch {
 		case s.PaymentMethodID != nil:
 			out[s.ID] = *s.PaymentMethodID
-		case FollowsDefault(s) && !seen[s.CustomerID]:
+		case followsPricedDefault(s) && !seen[s.CustomerID]:
 			seen[s.CustomerID] = true
 			customers = append(customers, s.CustomerID)
 		}
@@ -99,42 +97,43 @@ func paymentMethodsOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 	if len(customers) == 0 {
 		return out, nil
 	}
-	rows, err := q.ListDefaultPaymentMethodsByCustomers(ctx, gen.ListDefaultPaymentMethodsByCustomersParams{MerchantID: merchantID, CustomerIds: customers})
+	rows, err := q.ListCustomersDefaultPaymentMethods(ctx, gen.ListCustomersDefaultPaymentMethodsParams{MerchantID: merchantID, CustomerIds: customers})
 	if err != nil {
 		return nil, err
 	}
-	type key struct {
-		customer uuid.UUID
-		currency string
-	}
-	defaults := make(map[key]uuid.UUID, len(rows))
+	defaults := make(map[uuid.UUID]uuid.UUID, len(rows))
 	for _, r := range rows {
-		defaults[key{r.CustomerID, r.Currency}] = r.DefaultPaymentMethodID
+		defaults[r.CustomerID] = r.DefaultPaymentMethodID
 	}
 	for _, s := range subs {
-		price := prices[s.PriceID]
-		if !FollowsDefault(s) || price == nil {
+		if !followsPricedDefault(s) {
 			continue
 		}
-		if id, ok := defaults[key{s.CustomerID, price.Currency}]; ok {
+		if id, ok := defaults[s.CustomerID]; ok {
 			out[s.ID] = id
 		}
 	}
 	return out, nil
 }
 
+// followsPricedDefault: sub follows its customer's default and has a price,
+// as billing.subscription_payment_method_id requires.
+func followsPricedDefault(sub *models.Subscription) bool {
+	return FollowsDefault(sub) && sub.PriceID != uuid.Nil
+}
+
 // ErrDefaultPaymentMethodRequired: the card a subscription would follow does
-// not exist; the customer has no default for its currency.
-var ErrDefaultPaymentMethodRequired = apperr.New(http.StatusBadRequest, billing.CodeDefaultPaymentMethodRequired, "the customer has no default card for the subscription's currency")
+// not exist; the customer has no default.
+var ErrDefaultPaymentMethodRequired = apperr.New(http.StatusBadRequest, billing.CodeDefaultPaymentMethodRequired, "the customer has no default card")
 
 // ErrDefaultPaymentMethodInvalid: the card cannot be the customer's default.
-var ErrDefaultPaymentMethodInvalid = apperr.New(http.StatusBadRequest, billing.CodeDefaultPaymentMethodInvalid, "the card cannot be the customer's default for the currency")
+var ErrDefaultPaymentMethodInvalid = apperr.New(http.StatusBadRequest, billing.CodeDefaultPaymentMethodInvalid, "the card cannot be the customer's default")
 
 // errDefaultNeedsPayment: the card carries no agreement a default can cite.
 var errDefaultNeedsPayment = apperr.New(http.StatusBadRequest, billing.CodeDefaultPaymentMethodInvalid, "Pay once with this card before making it your default.")
 
-// DefaultCandidate is the one rule for a card becoming a customer's default
-// for a currency, and the PSP and lineage it then collects through: the card
+// DefaultCandidate is the one rule for a card becoming a customer's default,
+// and the PSP and lineage it then collects through: the card
 // can be charged now, its rail charges saved cards, one PSP routes it, and
 // cite finds on that PSP an agreement of kinds the customer's unscheduled
 // collection cites. A card that fails is ErrDefaultPaymentMethodInvalid.
@@ -190,11 +189,9 @@ type PaymentSourceSwap struct {
 	Verified string
 }
 
-// DefaultPaymentMethodChange makes a saved card a customer's default for one
-// currency.
+// DefaultPaymentMethodChange makes a saved card a customer's default.
 type DefaultPaymentMethodChange struct {
 	Customer        uuid.UUID
-	Currency        string
 	PaymentMethodID uuid.UUID
 	// Verify runs the one recurring verification the move needs when the
 	// card has no recurring agreement on the subscriptions' account.
@@ -203,21 +200,21 @@ type DefaultPaymentMethodChange struct {
 	Swaps PaymentSourceSwapper
 }
 
-// SetDefaultPaymentMethod makes a saved card the customer's default for one
-// currency: it collects their invoices there (its unscheduled mandate) and
-// pays every card subscription in the currency without a card of its own.
-// One transaction moves those subscriptions' recurring mandates onto it,
-// citing one storing verification run first if the card has no recurring
-// lineage; NMI schedules follow through durable swap intents, run after it
-// commits. A subscription the card cannot pay refuses the change.
+// SetDefaultPaymentMethod makes a saved card the customer's default: it
+// collects their usage invoices in every fiat currency (its unscheduled
+// mandate) and pays every card subscription without a card of its own. One
+// transaction moves those subscriptions' recurring mandates onto it, citing
+// one storing verification run first if the card has no recurring lineage;
+// NMI schedules follow through durable swap intents, run after it commits. A
+// subscription the card cannot pay, such as one on another PSP account,
+// refuses the change. Setting a default restores a revoked collection.
 func (s *SubscriptionLifecycleService) SetDefaultPaymentMethod(ctx context.Context, c DefaultPaymentMethodChange) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	c.Currency = strings.ToUpper(strings.TrimSpace(c.Currency))
-	if c.Customer == uuid.Nil || c.PaymentMethodID == uuid.Nil || c.Currency == "" {
-		return errors.New("default payment method: customer, card and currency are required")
+	if c.Customer == uuid.Nil || c.PaymentMethodID == uuid.Nil {
+		return errors.New("default payment method: customer and card are required")
 	}
 	var verified *charge.Mandate
 	for {
@@ -266,12 +263,19 @@ type followMove struct {
 func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx, merchantID uuid.UUID, c DefaultPaymentMethodChange, verified *charge.Mandate) (*verification, []uuid.UUID, error) {
 	d := s.DB.NewWithPgxTx(tx)
 	q := d.Gen(ctx)
-	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: c.Customer}); err != nil {
+	notFound := apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "payment method not found")
+	// The customer's spend lock, which its default and collection change under.
+	customer, err := q.LockCustomerCollection(ctx, gen.LockCustomerCollectionParams{MerchantID: merchantID, CustomerID: c.Customer})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, notFound
+	}
+	if err != nil {
 		return nil, nil, err
 	}
+	previous := customer.DefaultPaymentMethodID
 	method, err := q.GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: merchantID, ID: c.PaymentMethodID})
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && method.CustomerID != c.Customer) {
-		return nil, nil, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "payment method not found")
+		return nil, nil, notFound
 	}
 	if err != nil {
 		return nil, nil, err
@@ -280,23 +284,15 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 	if err != nil {
 		return nil, nil, err
 	}
-	// The default carries the customer's consent to collection in the
-	// currency: its unscheduled mandate cites the card's own lineage.
+	// The default carries the customer's consent to collection: its
+	// unscheduled mandate cites the card's own lineage.
 	psp, unscheduled, err := DefaultCandidate(ctx, charge.CustodyOf(d), merchantID, card, func(psp uuid.UUID, kinds []string) (*charge.Mandate, error) {
 		return mandates.CitableOf(ctx, q, merchantID, c.Customer, method.ID, psp, kinds)
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	var previous *uuid.UUID
-	settings, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency})
-	switch {
-	case err == nil:
-		previous = settings.DefaultPaymentMethodID
-	case !errors.Is(err, pgx.ErrNoRows):
-		return nil, nil, err
-	}
-	rows, err := q.ListSubscriptionsFollowingDefault(ctx, gen.ListSubscriptionsFollowingDefaultParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency})
+	rows, err := q.ListSubscriptionsFollowingDefault(ctx, gen.ListSubscriptionsFollowingDefaultParams{MerchantID: merchantID, CustomerID: c.Customer})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -342,30 +338,29 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 	}
 
 	now := s.now()
-	if _, err := q.InsertMoneyAccountSettingsIfAbsent(ctx, gen.InsertMoneyAccountSettingsIfAbsentParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency, BillingMode: "prepaid", Now: now}); err != nil {
+	if err := q.SetCustomerDefaultPaymentMethod(ctx, gen.SetCustomerDefaultPaymentMethodParams{MerchantID: merchantID, CustomerID: c.Customer, PaymentMethodID: &method.ID}); err != nil {
 		return nil, nil, err
 	}
-	prior, err := q.SetMoneyAccountDefaultPaymentMethod(ctx, gen.SetMoneyAccountDefaultPaymentMethodParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency, PaymentMethodID: &method.ID, Now: now})
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(prior) != 1 {
-		return nil, nil, errors.New("default payment method: settings row not found")
-	}
-	if err := subscriptionlog.DefaultCardChanged(ctx, q, merchantID, c.Customer, c.Currency, prior[0], &method.ID, subscriptionlog.By(ctx, "")); err != nil {
+	if err := subscriptionlog.DefaultCardChanged(ctx, q, merchantID, c.Customer, previous, &method.ID, subscriptionlog.By(ctx, "")); err != nil {
 		return nil, nil, err
 	}
 	if _, err := mandates.Replace(ctx, q, mandates.Agreement{MerchantID: merchantID, CustomerID: c.Customer, PaymentMethodID: method.ID, PSPID: psp, Rail: method.Rail,
-		Kind: charge.AgreementUnscheduled, Currency: c.Currency, Lineage: unscheduled, AcceptedAt: now}, now); err != nil {
+		Kind: charge.AgreementUnscheduled, Lineage: unscheduled, AcceptedAt: now}, now); err != nil {
 		return nil, nil, err
 	}
-	// A new collection agreement: the merchant's billing mode applies again,
-	// so the balance thresholds can change.
-	if restored, err := q.RestoreMoneyCollection(ctx, gen.RestoreMoneyCollectionParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency, Now: now}); err != nil {
+	// A new collection agreement: the merchant's billing modes apply again,
+	// so every balance's thresholds can change.
+	if restored, err := q.RestoreCustomerCollection(ctx, gen.RestoreCustomerCollectionParams{MerchantID: merchantID, CustomerID: c.Customer}); err != nil {
 		return nil, nil, err
 	} else if restored > 0 {
-		if err := db.MarkBalanceChanged(ctx, q, merchantID, c.Customer, c.Currency, false, false); err != nil {
+		currencies, err := q.ListMoneyAccountCurrencies(ctx, gen.ListMoneyAccountCurrenciesParams{MerchantID: merchantID, CustomerID: c.Customer})
+		if err != nil {
 			return nil, nil, err
+		}
+		for _, currency := range currencies {
+			if err := db.MarkBalanceChanged(ctx, q, merchantID, c.Customer, currency); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	var swaps []uuid.UUID
@@ -387,7 +382,7 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 		swaps = append(swaps, id)
 	}
 	// Choosing a card is what a stopped collection waited for.
-	if _, err := q.ResumeStoppedUsageCollection(ctx, gen.ResumeStoppedUsageCollectionParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency, Now: now}); err != nil {
+	if _, err := q.ResumeStoppedUsageCollection(ctx, gen.ResumeStoppedUsageCollectionParams{MerchantID: merchantID, CustomerID: c.Customer, Now: now}); err != nil {
 		return nil, nil, err
 	}
 	return nil, swaps, nil

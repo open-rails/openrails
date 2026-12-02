@@ -20,7 +20,9 @@ import {
   publicConfigSchema,
   listPageSchema,
   invoiceSchema,
-  invoicePaymentAttemptSchema,
+  checkoutPreviewSchema,
+  checkoutSessionSchema,
+  collectionAttemptSchema,
   cartSchema,
   paymentMethodSchema,
   paymentSchema,
@@ -42,9 +44,11 @@ import {
   type CardCaptureReference,
   type NextAction,
   type Cart,
+  type CheckoutPreview,
+  type CheckoutSession,
   type Invoice,
-  type InvoicePaymentAttempt,
-  type InvoicePaymentInput,
+  type CollectionAttempt,
+  type PaymentInput,
   type Payment,
   type PaymentMethod,
   type Subscription,
@@ -259,6 +263,30 @@ export interface InvoiceResult {
   error?: BillingError
 }
 
+export interface CheckoutSessionResult {
+  session: CheckoutSession
+  error?: BillingError
+}
+
+interface PayInput {
+  payment: PaymentInput
+  expectedTotal: string
+  reusable?: boolean
+  idempotencyKey: string
+}
+
+function paymentRequest(input: PayInput): RequestOptions {
+  return {
+    method: "POST",
+    body: {
+      payment: input.payment,
+      expected_total: input.expectedTotal,
+      ...(input.reusable === undefined ? {} : { reusable: input.reusable }),
+    },
+    headers: { "Idempotency-Key": input.idempotencyKey },
+  }
+}
+
 export function createBillingClient(options: BillingClientOptions = {}) {
   const base = (options.baseUrl ?? "/billing/v1").replace(/\/+$/, "")
   const doFetch =
@@ -373,6 +401,7 @@ export function createBillingClient(options: BillingClientOptions = {}) {
   const methodPage = listPageSchema(paymentMethodSchema)
   const paymentPage = listPageSchema(paymentSchema)
   const invoicePage = listPageSchema(invoiceSchema)
+  const checkoutPage = listPageSchema(checkoutSessionSchema)
   const entitlementPage = listPageSchema(customerEntitlementSchema)
   const limitPage = listPageSchema(customerLimitSchema)
   const changeOptionPage = listPageSchema(subscriptionChangeOptionSchema)
@@ -397,6 +426,21 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     }
   }
 
+  async function checkoutSessionResult(
+    path: string,
+    opts: RequestOptions
+  ): Promise<CheckoutSessionResult> {
+    try {
+      return { session: await json(checkoutSessionSchema, path, opts) }
+    } catch (cause) {
+      if (isBillingError(cause) && cause.status === 402 && cause.checkoutSession) {
+        const session = checkoutSessionSchema.safeParse(cause.checkoutSession)
+        if (session.success) return { session: session.data, error: cause }
+      }
+      throw cause
+    }
+  }
+
   // The BillingProvider's locale, when the client names no language.
   let uiLanguage: string | undefined
 
@@ -406,6 +450,101 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     /** Sets the language sent when `language` is not given (BillingProvider's `locale`). */
     setLanguage(locale: string | undefined) {
       uiLanguage = locale
+    },
+
+    /**
+     * Prepares a checkout from selected lines or the current cart. Without
+     * `idempotencyKey`, OpenRails answers the customer's open checkout of the
+     * same lines, so a second click or a reload reopens it.
+     */
+    createCheckoutSession(input: {
+      lines?: { price_id: string; quantity?: number; amount?: string }[]
+      cart?: boolean
+      expectedTotal?: string
+      payUrl?: wire.MyCheckoutPayURLParams
+      attribution?: Partial<wire.Attribution>
+      idempotencyKey?: string
+    }): Promise<CheckoutSession> {
+      return json(checkoutSessionSchema, "/me/checkout-sessions", {
+        method: "POST",
+        body: {
+          ...(input.cart ? { cart: true } : { lines: input.lines ?? [] }),
+          expected_total: input.expectedTotal,
+          pay_url: input.payUrl,
+          attribution: input.attribution,
+        },
+        headers: input.idempotencyKey
+          ? { "Idempotency-Key": input.idempotencyKey }
+          : undefined,
+      })
+    },
+
+    getCheckoutSession(sessionId: string, signal?: AbortSignal): Promise<CheckoutSession> {
+      return json(checkoutSessionSchema, `/me/checkout-sessions/${id(sessionId)}`, { signal })
+    },
+
+    previewCheckoutSession(input: {
+      lines?: { price_id: string; quantity?: number; amount?: string }[]
+      cart?: boolean
+      signal?: AbortSignal
+    }): Promise<CheckoutPreview> {
+      return json(checkoutPreviewSchema, "/me/checkout-sessions/preview", {
+        method: "POST",
+        body: input.cart ? { cart: true } : { lines: input.lines ?? [] },
+        signal: input.signal,
+      })
+    },
+
+    listCheckoutSessions(opts: CursorOptions & {
+      status?: CheckoutSession["status"]
+      origin?: CheckoutSession["origin"]
+    } = {}): Promise<ListPage<CheckoutSession>> {
+      return json(checkoutPage, "/me/checkout-sessions", {
+        query: { ...cursorQuery(opts, 20), status: opts.status, origin: opts.origin },
+        signal: opts.signal,
+      })
+    },
+
+    getCheckoutSessionCollectionAttempt(
+      sessionId: string,
+      idempotencyKey: string,
+      signal?: AbortSignal
+    ): Promise<CollectionAttempt> {
+      return json(
+        collectionAttemptSchema,
+        `/me/checkout-sessions/${id(sessionId)}/collection-attempt`,
+        { headers: { "Idempotency-Key": idempotencyKey }, signal }
+      )
+    },
+
+    payCheckoutSession(sessionId: string, input: PayInput): Promise<CheckoutSessionResult> {
+      return checkoutSessionResult(
+        `/me/checkout-sessions/${id(sessionId)}/pay`,
+        paymentRequest(input)
+      )
+    },
+
+    confirmCheckoutSession(
+      sessionId: string,
+      input?: { signature?: string; signal?: AbortSignal }
+    ): Promise<CheckoutSessionResult> {
+      return checkoutSessionResult(`/me/checkout-sessions/${id(sessionId)}/confirm`, {
+        method: "POST",
+        body: input?.signature ? { signature: input.signature } : {},
+        signal: input?.signal,
+      })
+    },
+
+    expireCheckoutSession(sessionId: string): Promise<CheckoutSession> {
+      return json(checkoutSessionSchema, `/me/checkout-sessions/${id(sessionId)}/expire`, {
+        method: "POST",
+      })
+    },
+
+    async reportCheckoutPayURLFailure(sessionId: string): Promise<void> {
+      await send(`/me/checkout-sessions/${id(sessionId)}/pay-url-failure`, {
+        method: "POST",
+      })
     },
 
     /** One page of the customer's subscriptions, newest first. */
@@ -617,50 +756,9 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     },
 
     /**
-     * Creates an invoice from `lines` or the cart (`cart: true`), and with
-     * `payment` pays it in the same call; `expectedTotal` is the total the
-     * customer saw; `idempotencyKey`, required with `payment`, names the
-     * payment attempt. A failed payment resolves as payInvoice's does. Without
-     * `payment` the customer's open invoice of the same lines is answered when
-     * there is one. With `payUrl` the invoice answers its embedded pay URL,
-     * `invoice.pay_url` on the checkout origin, for `<EmbeddedPayment>`, fresh
-     * on every answer: the merchant's own signed-in person only.
-     */
-    createInvoice(input: {
-      lines?: { price_id: string; quantity?: number; amount?: string }[]
-      cart?: boolean
-      expectedTotal?: string
-      payment?: InvoicePaymentInput
-      reusable?: boolean
-      payUrl?: wire.MyInvoicePayURLParams
-      /** Where the host's page says the customer came from. */
-      attribution?: Partial<wire.InvoiceAttribution>
-      idempotencyKey?: string
-    }): Promise<InvoiceResult> {
-      return invoiceResult("/me/invoices", {
-        method: "POST",
-        body: {
-          ...(input.cart ? { cart: true } : { lines: input.lines ?? [] }),
-          ...(input.expectedTotal === undefined
-            ? {}
-            : { expected_total: input.expectedTotal }),
-          ...(input.payment === undefined ? {} : { payment: input.payment }),
-          ...(input.reusable === undefined ? {} : { reusable: input.reusable }),
-          ...(input.payUrl === undefined ? {} : { pay_url: input.payUrl }),
-          ...(input.attribution === undefined
-            ? {}
-            : { attribution: input.attribution }),
-        },
-        headers: input.idempotencyKey
-          ? { "Idempotency-Key": input.idempotencyKey }
-          : undefined,
-      })
-    },
-
-    /**
      * The customer's invoices, newest first: `origin: "usage"` their usage
-     * invoices, `overdue` those still owed past their due date. A page leaves
-     * out purchases that expired unpaid; `ids` answers each as it is.
+     * invoices, `overdue` those still owed past their due date. Use `ids` to
+     * read the invoices linked from completed checkouts or payments.
      */
     listInvoices(
       opts: CursorOptions & {
@@ -690,21 +788,20 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       })
     },
 
-    /** One of the customer's invoices: the resumable handle of a purchase. */
+    /** A bill or a paid receipt belonging to the customer. */
     getInvoice(invoiceId: string, signal?: AbortSignal): Promise<Invoice> {
       return json(invoiceSchema, `/me/invoices/${id(invoiceId)}`, { signal })
     },
 
-    /** Read the exact original payInvoice key, without retrying payment. This
-     * does not look up createInvoice payment keys or renewal/usage collections. */
-    getInvoicePaymentAttempt(
+    /** Reads the attempt from the original payInvoice key. */
+    getInvoiceCollectionAttempt(
       invoiceId: string,
       idempotencyKey: string,
       signal?: AbortSignal
-    ): Promise<InvoicePaymentAttempt> {
+    ): Promise<CollectionAttempt> {
       return json(
-        invoicePaymentAttemptSchema,
-        `/me/invoices/${id(invoiceId)}/payment-attempt`,
+        collectionAttemptSchema,
+        `/me/invoices/${id(invoiceId)}/collection-attempt`,
         {
           headers: { "Idempotency-Key": idempotencyKey },
           signal,
@@ -718,24 +815,8 @@ export function createBillingClient(options: BillingClientOptions = {}) {
      * `idempotencyKey` is minted when the pay button renders: a retry with it
      * answers what the first request answered.
      */
-    payInvoice(
-      invoiceId: string,
-      input: {
-        payment: InvoicePaymentInput
-        expectedTotal: string
-        reusable?: boolean
-        idempotencyKey: string
-      }
-    ): Promise<InvoiceResult> {
-      return invoiceResult(`/me/invoices/${id(invoiceId)}/pay`, {
-        method: "POST",
-        body: {
-          payment: input.payment,
-          expected_total: input.expectedTotal,
-          ...(input.reusable === undefined ? {} : { reusable: input.reusable }),
-        },
-        headers: { "Idempotency-Key": input.idempotencyKey },
-      })
+    payInvoice(invoiceId: string, input: PayInput): Promise<InvoiceResult> {
+      return invoiceResult(`/me/invoices/${id(invoiceId)}/pay`, paymentRequest(input))
     },
 
     /** Reports that this page could not frame the invoice's pay URL. */
@@ -789,22 +870,18 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     },
 
     /**
-     * Makes the card the default for one currency: it pays the currency's
-     * usage invoices and every subscription in it without its own card.
+     * Makes the card the customer's default: it pays their usage invoices in
+     * every fiat currency and every subscription without its own card.
      */
     async setDefaultPaymentMethod(input: {
-      currency: string
       paymentMethodId: string
     }): Promise<void> {
-      await send(
-        `/me/default-payment-methods/${id(input.currency.toUpperCase())}`,
-        {
-          method: "PUT",
-          body: {
-            payment_method_id: input.paymentMethodId,
-          } satisfies wire.SetDefaultPaymentMethodParams,
-        }
-      )
+      await send("/me/default-payment-method", {
+        method: "PUT",
+        body: {
+          payment_method_id: input.paymentMethodId,
+        } satisfies wire.SetDefaultPaymentMethodParams,
+      })
     },
 
     /** Charges and refunds, newest first. `rail` filters by rail. */
@@ -832,8 +909,8 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     },
 
     /**
-     * The customer's summary: balance and amount owed per currency, the card
-     * that pays each currency, and the low-balance line of each balance.
+     * The customer's summary: balance and amount owed per currency, the
+     * default card, and the low-balance line of each balance.
      */
     getAccount(signal?: AbortSignal): Promise<Account> {
       return json(accountSchema, "/me", { signal })

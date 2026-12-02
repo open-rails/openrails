@@ -5,10 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"math"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -25,10 +22,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
-	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/opsmetric"
 )
 
@@ -59,16 +54,16 @@ type InvoiceActor struct {
 }
 
 // checkout is what the actor's request tells a checkout of its customer.
-func (a InvoiceActor) checkout() invoices.CheckoutFacts {
+func (a InvoiceActor) checkout() invoices.RequestFacts {
 	if !a.Present {
-		return invoices.CheckoutFacts{}
+		return invoices.RequestFacts{}
 	}
-	return invoices.CheckoutFacts{IPCountry: a.Country, Language: a.Language}
+	return invoices.RequestFacts{IPCountry: a.Country, Language: a.Language}
 }
 
 // attribution is what of given a checkout keeps. A field it leaves out is
 // counted, never the reason to refuse a sale.
-func (s *Service) attribution(ctx context.Context, given *billing.InvoiceAttribution) billing.InvoiceAttribution {
+func (s *Service) attribution(ctx context.Context, given *billing.Attribution) billing.Attribution {
 	kept, drops := invoices.CheckAttribution(given)
 	for _, drop := range drops {
 		mid, _ := merchant.FromContext(ctx)
@@ -78,8 +73,7 @@ func (s *Service) attribution(ctx context.Context, given *billing.InvoiceAttribu
 }
 
 const (
-	invoiceCreateOperation = "invoice_create"
-	invoicePayOperation    = "invoice_pay"
+	invoicePayOperation = "invoice_pay"
 )
 
 // invoiceKeyResult is what a key's request answered: the invoice, and the
@@ -104,48 +98,6 @@ type InvoiceAnswer struct {
 	Replayed bool
 }
 
-// PreviewInvoice prices lines for the customer without writing, as CreateInvoice
-// would buy them: a line held by their own unpaid invoice that CreateInvoice
-// replaces is priced as if that invoice were gone.
-func (s *Service) PreviewInvoice(ctx context.Context, actor InvoiceActor, params billing.PreviewMyInvoiceParams) (*billing.InvoicePreview, error) {
-	return s.previewInvoice(ctx, actor.Customer, &actor, params, !params.Cart)
-}
-
-// previewInvoice prices lines for customer; replacing prices them as
-// FindOrCreate buys them.
-func (s *Service) previewInvoice(ctx context.Context, customer billing.CustomerID, actor *InvoiceActor, params billing.PreviewMyInvoiceParams, replacing bool) (*billing.InvoicePreview, error) {
-	ctx, release, err := s.pin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	rt, err := s.invoiceRuntime()
-	if err != nil {
-		return nil, err
-	}
-	lines, err := invoiceLinesOf(ctx, rt, customer, params.Lines, params.Cart)
-	if err != nil {
-		return nil, err
-	}
-	preview := rt.Invoices.Preview
-	if replacing {
-		preview = rt.Invoices.PreviewToReplace
-	}
-	quote, err := preview(ctx, customer.UUID(), lines)
-	if err != nil {
-		return nil, err
-	}
-	// The balance pays an invoice in a merchant's unit: no PSP takes it.
-	var options []billing.InvoicePaymentOption
-	if !invoices.InMerchantUnit(quote.Currency) {
-		if options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products()); err != nil {
-			return nil, err
-		}
-	}
-	out := quote.Preview(options)
-	return &out, nil
-}
-
 // invoicePayment is a request's payment: a saved card, a card just entered or
 // a Solana wallet.
 type invoicePayment struct {
@@ -155,7 +107,7 @@ type invoicePayment struct {
 	hosted *payment.InvoiceHosted
 }
 
-func readInvoicePayment(p *billing.InvoicePaymentParams, reusable *bool) (invoicePayment, error) {
+func readInvoicePayment(p *billing.PaymentParams, reusable *bool) (invoicePayment, error) {
 	if p == nil {
 		if reusable != nil {
 			return invoicePayment{}, apperr.Invalidf("reusable applies to a new card").WithParam("reusable")
@@ -192,157 +144,6 @@ func readInvoicePayment(p *billing.InvoicePaymentParams, reusable *bool) (invoic
 	return invoicePayment{card: card}, nil
 }
 
-// CreateInvoice answers the customer's open invoice of the lines, or freezes them
-// into a new one, and, with a payment, pays it in the same call, or, with a
-// pay URL, answers a fresh URL where the customer pays it. key, required
-// with a payment, names its attempt: a later request with it answers what
-// the first did.
-func (s *Service) CreateInvoice(ctx context.Context, actor InvoiceActor, params billing.CreateMyInvoiceParams, key string) (InvoiceAnswer, error) {
-	ctx, release, err := s.pin(ctx)
-	if err != nil {
-		return InvoiceAnswer{}, err
-	}
-	defer release()
-	rt, err := s.invoiceRuntime()
-	if err != nil {
-		return InvoiceAnswer{}, err
-	}
-	if params.PayURL == nil {
-		return s.createInvoice(ctx, rt, actor, params, key)
-	}
-	origin, err := s.payURLOrigin(ctx, params)
-	if err != nil {
-		return InvoiceAnswer{}, err
-	}
-	params.PayURL = nil // the pay URL is not part of the invoice or its key
-	answer, err := s.createInvoice(ctx, rt, actor, params, key)
-	if err != nil {
-		return InvoiceAnswer{}, err
-	}
-	return s.attachPayURL(ctx, rt, actor, answer, origin)
-}
-
-// createInvoice is CreateInvoice's invoice, under its key.
-func (s *Service) createInvoice(ctx context.Context, rt *invoiceRuntime, actor InvoiceActor, params billing.CreateMyInvoiceParams, key string) (InvoiceAnswer, error) {
-	if err := checkInvoiceLines(params.Lines, params.Cart); err != nil {
-		return InvoiceAnswer{}, err
-	}
-	pay, err := readInvoicePayment(params.Payment, params.Reusable)
-	if err != nil {
-		return InvoiceAnswer{}, err
-	}
-	if params.Payment != nil && params.ExpectedTotal == nil {
-		return InvoiceAnswer{}, apperr.Invalidf("expected_total is required with a payment").WithParam("expected_total")
-	}
-	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
-		return InvoiceAnswer{}, err
-	}
-	if params.Payment == nil {
-		// The customer's open invoice of these lines is answered: asking again,
-		// from any tab or reload, makes no second invoice.
-		invoice, found, err := s.placeInvoice(ctx, rt, actor, params, key)
-		if err != nil {
-			return InvoiceAnswer{}, err
-		}
-		status := http.StatusCreated
-		if found {
-			status = http.StatusOK
-		}
-		return s.invoiceAnswer(ctx, rt, actor, invoice.ID, status, payment.InvoiceCharge{}, false, nil)
-	}
-	// A one-call buy's key names its payment attempt.
-	if strings.TrimSpace(key) == "" {
-		return InvoiceAnswer{}, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required with a payment")
-	}
-	digest, err := s.invoiceCreationDigest(ctx, params, params.Lines)
-	if err != nil {
-		return InvoiceAnswer{}, err
-	}
-	customer := actor.Customer.UUID()
-	scoped := customer.String() + ":" + key
-	claim, rec, err := rt.Idempotency.Begin(ctx, invoiceCreateOperation, scoped)
-	if err != nil {
-		return InvoiceAnswer{}, err
-	}
-	if claim == nil {
-		return s.replayInvoiceAnswer(ctx, rt, actor, rec, digest)
-	}
-	work, stop := claim.Hold(ctx)
-	work = db.WithCommitGuard(work, claim.InTx)
-	id, replayed, charged, err := s.createClaimed(work, rt, actor, params, pay, key)
-	stop() // before settling: a renewal never races the final state
-	if errors.Is(context.Cause(work), idempotency.ErrClaimLost) || errors.Is(err, idempotency.ErrClaimLost) {
-		return InvoiceAnswer{}, ErrIdempotencyKeyInUse
-	}
-	status := http.StatusCreated
-	if replayed {
-		status = http.StatusOK
-	}
-	answer, err := s.invoiceAnswer(ctx, rt, actor, id, status, charged, replayed, err)
-	s.settleInvoiceClaim(ctx, claim, id, digest, answer, err)
-	return answer, err
-}
-
-// createClaimed runs a one-call buy under its key's claim: the customer's
-// open invoice of the lines (or a new one), paid under the key's attempt.
-func (s *Service) createClaimed(ctx context.Context, rt *invoiceRuntime, actor InvoiceActor, params billing.CreateMyInvoiceParams, pay invoicePayment, key string) (uuid.UUID, bool, payment.InvoiceCharge, error) {
-	customer := actor.Customer.UUID()
-	if params.Payment != nil {
-		// A payment that cannot be made refuses the invoice before it exists.
-		lines, err := invoiceLinesOf(ctx, rt, actor.Customer, params.Lines, params.Cart)
-		if err != nil {
-			return uuid.Nil, false, payment.InvoiceCharge{}, err
-		}
-		quote, err := rt.Invoices.Preview(ctx, customer, lines)
-		if err == nil {
-			err = s.invoicePaymentUsable(ctx, quote, pay, actor.Customer)
-		}
-		if err != nil {
-			return uuid.Nil, false, payment.InvoiceCharge{}, err
-		}
-	}
-	invoice, found, err := s.placeInvoice(ctx, rt, actor, params, "")
-	if err != nil {
-		return uuid.Nil, false, payment.InvoiceCharge{}, err
-	}
-	var charged payment.InvoiceCharge
-	if invoice.Status == string(billing.InvoiceOpen) {
-		charged, err = s.payInvoice(ctx, rt, actor, invoice, pay, "create:"+key)
-	}
-	return invoice.ID, found, charged, err
-}
-
-// placeInvoice answers the customer's open invoice of params' lines (found), or
-// creates it. A cart's invoice is always a new one: buying the cart empties it.
-// key, the request's Idempotency-Key, names an invoice in a merchant's unit,
-// which its balance pays as it is created.
-func (s *Service) placeInvoice(ctx context.Context, rt *invoiceRuntime, actor InvoiceActor, params billing.CreateMyInvoiceParams, key string) (*invoices.Invoice, bool, error) {
-	facts := actor.checkout()
-	facts.Attribution = s.attribution(ctx, params.Attribution)
-	in := invoices.CreateInput{CustomerID: actor.Customer.UUID(), Origin: billing.InvoiceOriginCustomer, Lines: params.Lines, FromCart: params.Cart,
-		ExpectedTotal: params.ExpectedTotal, TTL: invoices.CustomerTTL, Checkout: facts}
-	if key = strings.TrimSpace(key); key != "" {
-		digest, err := s.invoiceCreationDigest(ctx, params, params.Lines)
-		if err != nil {
-			return nil, false, err
-		}
-		in.BalanceKey, in.BalanceDigest = "me:"+actor.Customer.String()+":"+key, digest
-	}
-	if !params.Cart {
-		digest, err := s.invoiceLinesDigest(ctx, params.Lines)
-		if err != nil {
-			return nil, false, err
-		}
-		if in.LinesDigest = digest; digest != nil {
-			return rt.Invoices.FindOrCreate(ctx, in)
-		}
-	}
-	invoice, err := rt.Invoices.Create(ctx, in)
-	return invoice, false, err
-}
-
-// invoiceAnswer reads the invoice a request acted on into its answer: 402 when
-// its payment failed. err passes through.
 func (s *Service) invoiceAnswer(ctx context.Context, rt *invoiceRuntime, actor InvoiceActor, id uuid.UUID, status int, charged payment.InvoiceCharge, replayed bool, err error) (InvoiceAnswer, error) {
 	if err != nil {
 		return InvoiceAnswer{}, err
@@ -352,7 +153,7 @@ func (s *Service) invoiceAnswer(ctx context.Context, rt *invoiceRuntime, actor I
 		return InvoiceAnswer{}, err
 	}
 	out := InvoiceAnswer{Invoice: view, Status: status, Replayed: replayed}
-	if charged.Failed && view.Payment.Status == billing.InvoicePaymentRequiresPaymentMethod {
+	if charged.Failed && view.Payment.Status == billing.PaymentIntentRequiresPaymentMethod {
 		out.Status, out.Code = http.StatusPaymentRequired, billing.CodePaymentFailed
 		if charged.Declined {
 			out.Code = billing.CodeCardDeclined
@@ -377,12 +178,12 @@ func (s *Service) replayInvoiceAnswer(ctx context.Context, rt *invoiceRuntime, a
 	if result.Invoice == nil {
 		return InvoiceAnswer{}, errors.New("idempotency record holds no answer")
 	}
-	if result.Invoice.Payment.Status == billing.InvoicePaymentRequiresAction {
+	if result.Invoice.Payment.Status == billing.PaymentIntentRequiresAction {
 		invoice, err := rt.Invoices.GetForCustomer(ctx, actor.Customer.UUID(), result.InvoiceID)
 		if err != nil {
 			return InvoiceAnswer{}, err
 		}
-		if result.Invoice.Payment.NextAction, err = rt.Attempts.InvoiceNextAction(ctx, invoice.AsOf(s.now()), actor.Principal, s.rt.StripeEngines()); err != nil {
+		if result.Invoice.Payment.NextAction, err = rt.Attempts.InvoiceNextAction(ctx, invoice, actor.Principal, s.rt.StripeEngines()); err != nil {
 			return InvoiceAnswer{}, err
 		}
 	}
@@ -402,7 +203,7 @@ func (s *Service) settleInvoiceClaim(ctx context.Context, claim *idempotency.Cla
 }
 
 // PayInvoice pays the customer's open invoice. One key is one attempt.
-func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing.InvoiceID, params billing.PayInvoiceParams, key string) (InvoiceAnswer, error) {
+func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing.InvoiceID, params billing.PayParams, key string) (InvoiceAnswer, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return InvoiceAnswer{}, err
@@ -455,7 +256,7 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 	case invoice.Origin == string(billing.InvoiceOriginUsage):
 		charged, replayed, err = s.payUsage(work, actor, invoice, pay, key)
 	default:
-		_, attemptErr := rt.DB.Gen(work).GetInvoiceAttempt(work, gen.GetInvoiceAttemptParams{MerchantID: mid.UUID(), ID: payment.InvoiceAttemptID(mid.UUID(), invoice.ID, "pay:"+key)})
+		_, attemptErr := rt.DB.Gen(work).GetCollectionAttempt(work, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: payment.CollectionAttemptID(mid.UUID(), invoice.ID, "pay:"+key)})
 		replayed = attemptErr == nil
 		charged, err = s.payInvoice(work, rt, actor, invoice, pay, "pay:"+key)
 	}
@@ -477,16 +278,6 @@ func (s *Service) payInvoice(ctx context.Context, rt *invoiceRuntime, actor Invo
 	quote, err := s.frozenQuote(ctx, invoice)
 	if err != nil {
 		return payment.InvoiceCharge{}, err
-	}
-	if invoice.PurchaseNumber != nil {
-		// Asking to pay is recorded before anything may refuse it.
-		var country string
-		if pay.card != nil && pay.card.Billing != nil && pay.card.Billing.Address != nil && pay.card.Billing.Address.Country != nil {
-			country = *pay.card.Billing.Address.Country
-		}
-		if err := rt.Invoices.MarkSubmitted(ctx, actor.Customer.UUID(), invoice.ID, actor.checkout(), country, pay.method); err != nil {
-			s.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "invoice_id", invoice.ID.String())
-		}
 	}
 	if err := s.reconsentPaying(ctx, actor.Customer.UUID(), pay.method, key); err != nil {
 		return payment.InvoiceCharge{}, err
@@ -532,7 +323,7 @@ func (s *Service) identify(ctx context.Context, actor InvoiceActor, user *paymen
 
 // ConfirmInvoice reads the provider after the customer completed next_action;
 // an attempt that failed answers 402.
-func (s *Service) ConfirmInvoice(ctx context.Context, actor InvoiceActor, id billing.InvoiceID, params billing.ConfirmInvoiceParams) (InvoiceAnswer, error) {
+func (s *Service) ConfirmInvoice(ctx context.Context, actor InvoiceActor, id billing.InvoiceID, params billing.ConfirmParams) (InvoiceAnswer, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return InvoiceAnswer{}, err
@@ -554,23 +345,6 @@ func (s *Service) ConfirmInvoice(ctx context.Context, actor InvoiceActor, id bil
 	return s.invoiceAnswer(ctx, rt, actor, invoice.ID, http.StatusOK, charged, false, err)
 }
 
-// CancelInvoice cancels the customer's open invoice.
-func (s *Service) CancelInvoice(ctx context.Context, actor InvoiceActor, id billing.InvoiceID) (*billing.Invoice, error) {
-	ctx, release, err := s.pin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	rt, err := s.invoiceRuntime()
-	if err != nil {
-		return nil, err
-	}
-	if _, err := rt.Invoices.Cancel(ctx, actor.Customer.UUID(), id.UUID()); err != nil {
-		return nil, err
-	}
-	return s.invoiceView(ctx, rt, actor, id.UUID())
-}
-
 // GetInvoice reads the customer's own invoice.
 func (s *Service) GetInvoice(ctx context.Context, actor InvoiceActor, id billing.InvoiceID) (*billing.Invoice, error) {
 	ctx, release, err := s.pin(ctx)
@@ -586,30 +360,22 @@ func (s *Service) GetInvoice(ctx context.Context, actor InvoiceActor, id billing
 	if err != nil {
 		return nil, err
 	}
-	// The payment form loading it is the checkout opened.
-	if actor.Present && invoice.PurchaseNumber != nil && invoice.OpenedAt == nil && invoice.Status == string(billing.InvoiceOpen) {
-		if err := rt.Invoices.MarkOpened(ctx, actor.Customer.UUID(), invoice.ID, actor.checkout()); err != nil {
-			s.Log.WarnContext(ctx, "checkout: cannot record its opening", logx.Err(err), "invoice_id", id.String())
-		}
-	}
 	return s.viewOf(ctx, rt, actor, invoice)
 }
 
 // ListInvoices pages the customer's own invoices, newest first. A list carries
 // no next_action or payment options; read the invoice for them.
-// A page leaves out purchases that expired unpaid: they were never bills.
-// Invoices named by id are answered as they are.
 func (s *Service) ListInvoices(ctx context.Context, actor InvoiceActor, params billing.InvoiceListParams) (billing.ListPage[billing.Invoice], error) {
 	if actor.Customer.IsZero() {
 		return billing.ListPage[billing.Invoice]{}, invoices.ErrNotFound
 	}
 	params.CustomerID = actor.Customer
-	return s.listInvoices(ctx, params, false)
+	return s.listInvoices(ctx, params)
 }
 
 // ListMerchantInvoices pages the merchant's invoices for staff, newest first.
 func (s *Service) ListMerchantInvoices(ctx context.Context, params billing.InvoiceListParams) (billing.ListPage[billing.Invoice], error) {
-	return s.listInvoices(ctx, params, true)
+	return s.listInvoices(ctx, params)
 }
 
 // GetMerchantInvoice reads one invoice for staff. Staff never pay, so it carries
@@ -628,13 +394,12 @@ func (s *Service) GetMerchantInvoice(ctx context.Context, id billing.InvoiceID) 
 	if err != nil {
 		return nil, err
 	}
-	view := invoice.AsOf(s.now()).View(nil, nil)
-	view.Checkout = invoice.Checkout()
+	view := invoice.View(nil, nil)
 	return &view, s.markDelinquent(ctx, &view)
 }
 
-// listInvoices pages invoices; merchant reads carry their checkout facts.
-func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListParams, merchant bool) (billing.ListPage[billing.Invoice], error) {
+// listInvoices pages invoices.
+func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListParams) (billing.ListPage[billing.Invoice], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return billing.ListPage[billing.Invoice]{}, err
@@ -656,17 +421,12 @@ func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListPa
 		out := billing.ListPage[billing.Invoice]{Items: make([]billing.Invoice, 0, len(rows))}
 		for _, o := range rows {
 			if params.CustomerID.IsZero() || o.CustomerID == params.CustomerID.UUID() {
-				view := o.AsOf(s.now()).View(nil, nil)
-				if merchant {
-					view.Checkout = o.Checkout()
-				}
-				out.Items = append(out.Items, view)
+				out.Items = append(out.Items, o.View(nil, nil))
 			}
 		}
 		return out, s.markDelinquentPage(ctx, out.Items)
 	}
-	// A customer's page leaves out its purchases that expired unpaid.
-	filter := invoices.ListFilter{OmitExpiredPurchases: !merchant}
+	var filter invoices.ListFilter
 	if !params.CustomerID.IsZero() {
 		filter.CustomerID = new(params.CustomerID.UUID())
 	}
@@ -698,10 +458,7 @@ func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListPa
 	}
 	out := billing.ListPage[billing.Invoice]{Items: make([]billing.Invoice, len(page.Items)), Next: page.Next}
 	for i, o := range page.Items {
-		out.Items[i] = o.AsOf(s.now()).View(nil, nil)
-		if merchant {
-			out.Items[i].Checkout = o.Checkout()
-		}
+		out.Items[i] = o.View(nil, nil)
 	}
 	return out, s.markDelinquentPage(ctx, out.Items)
 }
@@ -719,7 +476,6 @@ func (s *Service) invoiceView(ctx context.Context, rt *invoiceRuntime, actor Inv
 // viewOf is invoiceView of a loaded invoice.
 func (s *Service) viewOf(ctx context.Context, rt *invoiceRuntime, actor InvoiceActor, invoice *invoices.Invoice) (*billing.Invoice, error) {
 	var err error
-	invoice.AsOf(s.now())
 	var next *billing.NextAction
 	if invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) && invoice.AwaitsCustomer() {
 		if next, err = rt.Attempts.InvoiceNextAction(ctx, invoice, actor.Principal, s.rt.StripeEngines()); err != nil {
@@ -736,13 +492,13 @@ func (s *Service) viewOf(ctx context.Context, rt *invoiceRuntime, actor InvoiceA
 
 // openInvoiceOptions are what can pay an open invoice, each with the invoice's
 // failed attempts through it; none for any other invoice.
-func (s *Service) openInvoiceOptions(ctx context.Context, invoice *invoices.Invoice, actor *InvoiceActor) ([]billing.InvoicePaymentOption, error) {
-	var options []billing.InvoicePaymentOption
+func (s *Service) openInvoiceOptions(ctx context.Context, invoice *invoices.Invoice, actor *InvoiceActor) ([]billing.PaymentOption, error) {
+	var options []billing.PaymentOption
 	var err error
 	switch {
 	case invoice.CollectionOwner != string(billing.InvoiceCollectionEngine):
 		return nil, nil
-	case invoice.Status != string(billing.InvoiceOpen):
+	case invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing):
 		return nil, nil
 	case invoice.Origin == string(billing.InvoiceOriginSubscription):
 		options, err = s.renewalOptions(ctx, invoice)
@@ -757,7 +513,7 @@ func (s *Service) openInvoiceOptions(ctx context.Context, invoice *invoices.Invo
 	if err != nil || len(options) == 0 {
 		return options, err
 	}
-	failed, err := s.rt.InvoiceAttemptService.FailedAttempts(ctx, invoice.ID)
+	failed, err := s.rt.CollectionAttemptService.FailedAttempts(ctx, invoice.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -779,36 +535,43 @@ func (s *Service) frozenQuote(ctx context.Context, invoice *invoices.Invoice) (f
 		if l.PriceID == nil || l.ProductID == nil {
 			return out, invoices.ErrNotPayable
 		}
-		price, err := s.rt.PriceService.GetByID(ctx, *l.PriceID)
-		if err != nil {
+		if err := s.frozenLine(ctx, &out, *l.PriceID, *l.ProductID); err != nil {
 			return out, err
 		}
-		product, err := s.rt.ProductService.GetByID(ctx, *l.ProductID)
-		if err != nil {
-			return out, err
-		}
-		out.prices, out.products = append(out.prices, price), append(out.products, product)
 	}
 	return out, nil
 }
 
+func (s *Service) frozenLine(ctx context.Context, out *frozenLines, priceID, productID uuid.UUID) error {
+	price, err := s.rt.PriceService.GetByID(ctx, priceID)
+	if err != nil {
+		return err
+	}
+	product, err := s.rt.ProductService.GetByID(ctx, productID)
+	if err != nil {
+		return err
+	}
+	out.prices, out.products = append(out.prices, price), append(out.products, product)
+	return nil
+}
+
 // invoiceOptions are the PSPs that sell the lines. For customer, the customer
 // reading them, a CCBill option names what its page still needs (identify).
-func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor *InvoiceActor, prices []*models.Price, products []*models.Product) ([]billing.InvoicePaymentOption, error) {
+func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor *InvoiceActor, prices []*models.Price, products []*models.Product) ([]billing.PaymentOption, error) {
 	if page, ok := paymentpage.FromContext(ctx); ok && !page.SavedPaymentMethods {
 		customer = uuid.Nil
 	}
-	options, err := s.rt.InvoiceAttemptService.CustomerInvoiceOptions(ctx, customer, prices, products)
+	options, err := s.rt.CollectionAttemptService.CustomerInvoiceOptions(ctx, customer, prices, products)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]billing.InvoicePaymentOption, 0, len(options))
+	out := make([]billing.PaymentOption, 0, len(options))
 	for _, o := range options {
 		var saved []billing.PaymentMethodID
 		for _, id := range o.SavedPaymentMethodIDs {
 			saved = append(saved, billing.PaymentMethodID(id))
 		}
-		option := billing.InvoicePaymentOption{PSPID: billing.PSPID(o.PSPID), Rail: billing.Rail(o.Rail), Accepts: o.Accepts(), SavedPaymentMethodIDs: saved}
+		option := billing.PaymentOption{PSPID: billing.PSPID(o.PSPID), Rail: billing.Rail(o.Rail), Accepts: o.Accepts(), SavedPaymentMethodIDs: saved}
 		if actor != nil && o.Rail == string(models.RailCCBill) {
 			// A hint only: paying checks again, so a directory outage
 			// leaves the option without it rather than failing the read.
@@ -824,90 +587,10 @@ func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor 
 	return out, nil
 }
 
-// invoicePaymentUsable refuses, before an invoice exists, a saved card no PSP
-// that sells its lines can charge, a new card's PSP that takes none, or a total
-// a card cannot charge in whole minor units.
-func (s *Service) invoicePaymentUsable(ctx context.Context, quote *invoices.Quote, pay invoicePayment, customer billing.CustomerID) error {
-	if invoices.InMerchantUnit(quote.Currency) {
-		return apperr.Invalidf("an invoice in a merchant's unit is paid from the customer's balance: send no payment").WithParam("payment")
-	}
-	total := quote.Total
-	for i := range quote.Lines {
-		l := &quote.Lines[i]
-		if l.Refusal == nil {
-			continue
-		}
-		refused := &invoices.LineError{Index: i, Refusal: *l.Refusal}
-		if _, held := refused.HeldBy(); !held {
-			return refused
-		}
-		// The customer's own unpaid invoice holding the line is FindOrCreate's
-		// to answer or replace; the payment is checked for the line itself.
-		l.Refusal = nil
-		if total > math.MaxInt64-l.Amount {
-			return apperr.Invalidf("the invoice's total is too large").WithParam("lines")
-		}
-		total += l.Amount
-	}
-	// A card is charged in whole minor units; a sub-minor total has no card option.
-	_, inexact := moneyutil.NativeToRailMinorExact(quote.Currency, total)
-	if pay.solana == nil && pay.hosted == nil && inexact != nil {
-		return invoices.ErrOptionMissing
-	}
-	options, err := s.rt.InvoiceAttemptService.CustomerInvoiceOptions(ctx, customer.UUID(), quote.Prices(), quote.Products())
-	if err != nil {
-		return err
-	}
-	if pay.card != nil {
-		option, err := payment.NewCardOption(options, pay.card.PSPID)
-		if err != nil {
-			return err
-		}
-		_, err = s.rt.InvoiceAttemptService.NewCardBilling(ctx, *option, pay.card.Billing)
-		return err
-	}
-	if pay.solana != nil {
-		_, err := payment.SolanaOption(options, pay.solana.PSPID)
-		return err
-	}
-	if pay.hosted != nil {
-		if err := s.rt.InvoiceAttemptService.CheckReturnURL(ctx, pay.hosted.ReturnURL); err != nil {
-			return err
-		}
-		option, err := payment.HostedOption(options, pay.hosted.PSPID)
-		if err != nil {
-			return err
-		}
-		if inexact != nil && models.Rail(option.Rail) != models.RailCCBill {
-			return invoices.ErrOptionMissing
-		}
-		return nil
-	}
-	pm, err := s.rt.PaymentMethodService.ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
-	if err != nil {
-		return fmt.Errorf("%w: %w", payment.ErrPaymentMethodStale, err)
-	}
-	if pm.Status != paymentmethods.StatusActive {
-		return fmt.Errorf("%w: the card is %s", payment.ErrPaymentMethodStale, pm.Status)
-	}
-	for _, o := range options {
-		if pm.Custodian == models.CustodianPlatform {
-			if slices.Contains(o.SavedPaymentMethodIDs, pay.method) {
-				return nil
-			}
-			continue
-		}
-		if strings.EqualFold(string(pm.Rail), o.Rail) && pm.ChargeableOn(o.PSPID) {
-			return nil
-		}
-	}
-	return invoices.ErrOptionMissing
-}
-
 // invoiceCustomerAllowed refuses every customer of a merchant whose provider
 // writes are fenced.
 func (s *Service) invoiceCustomerAllowed(ctx context.Context, _ billing.CustomerID) error {
-	if err := s.rt.InvoiceAttemptService.TakesInvoices(ctx); err != nil {
+	if err := s.rt.CollectionAttemptService.TakesInvoices(ctx); err != nil {
 		if errors.Is(err, payment.ErrProviderWritesDisabled) {
 			return err
 		}
@@ -918,7 +601,7 @@ func (s *Service) invoiceCustomerAllowed(ctx context.Context, _ billing.Customer
 
 type invoiceRuntime struct {
 	Invoices    *invoices.Service
-	Attempts    *payment.InvoiceAttemptService
+	Attempts    *payment.CollectionAttemptService
 	Idempotency *idempotency.Store
 	DB          interface {
 		Gen(context.Context) *gen.Queries
@@ -930,10 +613,10 @@ func (s *Service) invoiceRuntime() (*invoiceRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	if rt.Invoices == nil || rt.InvoiceAttemptService == nil || rt.Idempotency == nil || rt.DB == nil || rt.PriceService == nil || rt.ProductService == nil || rt.PaymentMethodService == nil {
+	if rt.Invoices == nil || rt.CollectionAttemptService == nil || rt.Idempotency == nil || rt.DB == nil || rt.PriceService == nil || rt.ProductService == nil || rt.PaymentMethodService == nil {
 		return nil, errors.New("billing service: invoices unavailable")
 	}
-	return &invoiceRuntime{Invoices: rt.Invoices, Attempts: rt.InvoiceAttemptService, Idempotency: rt.Idempotency, DB: rt.DB}, nil
+	return &invoiceRuntime{Invoices: rt.Invoices, Attempts: rt.CollectionAttemptService, Idempotency: rt.Idempotency, DB: rt.DB}, nil
 }
 
 func invoiceDigest(v any) []byte {
@@ -977,11 +660,11 @@ func (s *Service) RecordPayment(ctx context.Context, params billing.RecordExtern
 // never pay: no merchant route takes a payment.
 
 // PreviewMerchantInvoice prices lines for one customer without writing.
-func (s *Service) PreviewMerchantInvoice(ctx context.Context, params billing.PreviewInvoiceParams) (*billing.InvoicePreview, error) {
+func (s *Service) PreviewMerchantInvoice(ctx context.Context, params billing.PreviewParams) (*billing.Preview, error) {
 	if params.CustomerID.IsZero() {
 		return nil, apperr.Invalidf("customer_id required").WithParam("customer_id")
 	}
-	return s.previewInvoice(ctx, params.CustomerID, nil, billing.PreviewMyInvoiceParams{Lines: params.Lines}, false)
+	return s.previewCheckout(ctx, params.CustomerID, nil, billing.PreviewMyCheckoutSessionParams{Lines: params.Lines})
 }
 
 // CreateMerchantInvoice creates an unpaid invoice for a customer. key is the
@@ -1023,10 +706,6 @@ func (s *Service) CreateMerchantInvoice(ctx context.Context, params billing.Crea
 	if existing != nil {
 		if string(existing.RequestDigest) != string(digest) {
 			return nil, false, errInvoiceKeyReused
-		}
-		existing, err = rt.Invoices.ExpireIfDue(ctx, existing)
-		if err != nil {
-			return nil, true, err
 		}
 		view, err := s.merchantInvoiceView(ctx, existing)
 		if err != nil {
@@ -1087,7 +766,7 @@ func (s *Service) CreateMerchantInvoice(ctx context.Context, params billing.Crea
 		}
 	}
 	invoice, err := rt.Invoices.Create(ctx, invoices.CreateInput{CustomerID: params.CustomerID.UUID(), Origin: billing.InvoiceOriginMerchant, Lines: params.Lines,
-		IdempotencyKey: scoped, RequestDigest: digest, Attach: attach, Checkout: invoices.CheckoutFacts{Attribution: s.attribution(ctx, params.Attribution)}})
+		IdempotencyKey: scoped, RequestDigest: digest, Attach: attach})
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, false, ErrIdempotencyKeyInUse
@@ -1137,14 +816,9 @@ func (s *Service) embedOrigins(ctx context.Context) ([]string, error) {
 var errEmbedOriginsRequired = apperr.New(http.StatusBadRequest, billing.CodeEmbedOriginsRequired,
 	"an embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins")
 
-// payURLOrigin is the checkout origin a customer's invoice's pay URL is on,
-// checked before the invoice exists: the merchant registered the origins that
-// frame it. The request names no URL.
-func (s *Service) payURLOrigin(ctx context.Context, params billing.CreateMyInvoiceParams) (string, error) {
-	switch {
-	case params.Payment != nil:
-		return "", apperr.Invalidf("pay_url and payment are exclusive: the pay URL takes the payment").WithParam("pay_url")
-	case !params.PayURL.Embedded:
+// embeddedCheckoutOrigin validates the merchant origin for a customer's embedded link.
+func (s *Service) embeddedCheckoutOrigin(ctx context.Context, embedded bool) (string, error) {
+	if !embedded {
 		return "", apperr.Invalidf("pay_url.embedded is true: a customer's pay URL is framed by the merchant's registered origins").WithParam("pay_url.embedded")
 	}
 	origin := s.rt.CheckoutOrigin()
@@ -1157,41 +831,8 @@ func (s *Service) payURLOrigin(ctx context.Context, params billing.CreateMyInvoi
 	return origin, nil
 }
 
-// attachPayURL gives the answer's invoice, read as it is now (a retry's
-// answer is the first's), its embedded pay URL in place of the one it had:
-// a fresh URL on every answer. A paid or closed invoice takes none.
-func (s *Service) attachPayURL(ctx context.Context, rt *invoiceRuntime, actor InvoiceActor, answer InvoiceAnswer, origin string) (InvoiceAnswer, error) {
-	live, err := s.invoiceView(ctx, rt, actor, answer.Invoice.ID.UUID())
-	if err != nil {
-		return InvoiceAnswer{}, err
-	}
-	invoice := *live
-	answer.Invoice = &invoice
-	if invoice.Status != billing.InvoiceOpen || invoice.CollectionOwner != billing.InvoiceCollectionEngine {
-		return answer, nil
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return InvoiceAnswer{}, err
-	}
-	c, url, ok, err := paymentpage.AttachMine(ctx, rt.DB.Gen(ctx), origin, mid, actor.Customer, invoice.ID, invoice.ExpiresAt, s.now())
-	switch {
-	case err != nil:
-		return InvoiceAnswer{}, err
-	case !ok:
-		return answer, nil
-	}
-	s.rt.Go("payment domain registration", func(ctx context.Context) {
-		if err := s.rt.RegisterPaymentDomain(ctx, mid); err != nil && ctx.Err() == nil {
-			s.Log.WarnContext(ctx, "payment domain: cannot queue its registration", logx.Err(err), "merchant_id", mid.String())
-		}
-	})
-	c.Show(&invoice, &url)
-	return answer, nil
-}
-
-// CancelMerchantInvoice withdraws an open invoice the merchant created.
-func (s *Service) CancelMerchantInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
+// VoidMerchantInvoice withdraws an open invoice the merchant created.
+func (s *Service) VoidMerchantInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -1201,7 +842,7 @@ func (s *Service) CancelMerchantInvoice(ctx context.Context, id billing.InvoiceI
 	if err != nil {
 		return nil, err
 	}
-	invoice, err := rt.Invoices.CancelMerchantInvoice(ctx, id.UUID())
+	invoice, err := rt.Invoices.VoidMerchantInvoice(ctx, id.UUID())
 	if err != nil {
 		return nil, err
 	}
@@ -1211,12 +852,11 @@ func (s *Service) CancelMerchantInvoice(ctx context.Context, id billing.InvoiceI
 // merchantInvoiceView is an invoice as the merchant reads it: what can pay it,
 // never a next action (only its customer pays).
 func (s *Service) merchantInvoiceView(ctx context.Context, invoice *invoices.Invoice) (*billing.Invoice, error) {
-	options, err := s.openInvoiceOptions(ctx, invoice.AsOf(s.now()), nil)
+	options, err := s.openInvoiceOptions(ctx, invoice, nil)
 	if err != nil {
 		return nil, err
 	}
 	view := invoice.View(nil, options)
-	view.Checkout = invoice.Checkout()
 	return &view, nil
 }
 

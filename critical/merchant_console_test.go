@@ -589,7 +589,7 @@ products:
 
 		dup := w.stored(t, claimed{schedule: w.second})
 		require.Equal(t, string(billing.SubscriptionCanceled), dup.Status, "canceled in OpenRails")
-		require.Contains(t, *dup.Feedback, "duplicate of "+w.keptSub.String())
+		require.Contains(t, cancelReason(t, w.a.world, w.a.alpha.MerchantID().UUID(), w.dupSub.UUID()), "duplicate of "+w.keptSub.String())
 		require.True(t, w.p.core.ScheduleLive(w.second), "read-only: the delete is held")
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "read-only: the refunds are held")
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, claimed{schedule: third}).Status, "a dismissal changes no subscription")
@@ -740,8 +740,8 @@ products:
 		require.NotNil(t, sub.PriceID)
 		// Bob's card is declined buying the same membership.
 		declined := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{Token: declined}}
-		_, _ = a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, input, map[string]string{"Idempotency-Key": "declined-purchase"})
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{Token: declined}}
+		_, _ = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, input, map[string]string{"Idempotency-Key": "declined-purchase"})
 		attempts := func(query string) []map[string]any {
 			t.Helper()
 			status, raw := a.request(t, http.MethodGet, "/v1/admin/payment-attempts?"+query, a.alphaKey.Secret, nil)

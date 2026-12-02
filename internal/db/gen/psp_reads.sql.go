@@ -12,23 +12,44 @@ import (
 	"github.com/google/uuid"
 )
 
-const deferPSPReads = `-- name: DeferPSPReads :exec
-UPDATE billing.psp_reads
-SET due_at = $1::timestamptz, attempts = attempts + 1, last_error = $2::text, updated_at = now()
-WHERE merchant_id = $3::uuid AND subscription_id = ANY($4::uuid[])
+const completeOtherPSPReads = `-- name: CompleteOtherPSPReads :exec
+DELETE FROM billing.psp_reads
+WHERE merchant_id = $1::uuid AND subscription_id = ANY($2::uuid[]) AND (reason <> 'unverified' OR NOT EXISTS (
+    SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = billing.psp_reads.merchant_id
+      AND s.id = billing.psp_reads.subscription_id AND s.status = 'unverified' AND s.deleted_at IS NULL
+))
 `
 
-type DeferPSPReadsParams struct {
-	DueAt      time.Time
-	LastError  string
+type CompleteOtherPSPReadsParams struct {
 	MerchantID uuid.UUID
 	Ids        []uuid.UUID
 }
 
-// The subscriptions a read failed: due again at due_at.
+// A read that leaves verification open still settles its import or request.
+func (q *Queries) CompleteOtherPSPReads(ctx context.Context, arg CompleteOtherPSPReadsParams) error {
+	_, err := q.db.Exec(ctx, completeOtherPSPReads, arg.MerchantID, arg.Ids)
+	return err
+}
+
+const deferPSPReads = `-- name: DeferPSPReads :exec
+UPDATE billing.psp_reads
+SET due_at = $1::timestamptz, attempts = attempts + 1, last_read_at = $2::timestamptz, last_error = $3::text, updated_at = now()
+WHERE merchant_id = $4::uuid AND subscription_id = ANY($5::uuid[])
+`
+
+type DeferPSPReadsParams struct {
+	DueAt      time.Time
+	ReadAt     time.Time
+	LastError  *string
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// The subscriptions whose read was failed or inconclusive, due again at due_at.
 func (q *Queries) DeferPSPReads(ctx context.Context, arg DeferPSPReadsParams) error {
 	_, err := q.db.Exec(ctx, deferPSPReads,
 		arg.DueAt,
+		arg.ReadAt,
 		arg.LastError,
 		arg.MerchantID,
 		arg.Ids,
@@ -52,6 +73,42 @@ func (q *Queries) DeletePSPReads(ctx context.Context, arg DeletePSPReadsParams) 
 	return err
 }
 
+const expeditePSPVerifications = `-- name: ExpeditePSPVerifications :many
+WITH expedited AS (
+    UPDATE billing.psp_reads SET due_at = LEAST(due_at, $1::timestamptz), updated_at = now()
+    WHERE merchant_id = $2::uuid AND reason = 'unverified'
+    RETURNING psp_id
+)
+SELECT DISTINCT psp_id FROM expedited ORDER BY psp_id
+`
+
+type ExpeditePSPVerificationsParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+}
+
+// An operator refresh makes the merchant's queued verifications due now and
+// answers their PSPs, each once.
+func (q *Queries) ExpeditePSPVerifications(ctx context.Context, arg ExpeditePSPVerificationsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, expeditePSPVerifications, arg.Now, arg.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var psp_id uuid.UUID
+		if err := rows.Scan(&psp_id); err != nil {
+			return nil, err
+		}
+		items = append(items, psp_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getPSPRosterMark = `-- name: GetPSPRosterMark :one
 SELECT watermark_at FROM billing.psp_refresh_watermarks
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = 'roster'
@@ -70,14 +127,54 @@ func (q *Queries) GetPSPRosterMark(ctx context.Context, arg GetPSPRosterMarkPara
 	return watermark_at, err
 }
 
+const listDuePSPReadAccounts = `-- name: ListDuePSPReadAccounts :many
+SELECT r.merchant_id, r.psp_id
+FROM billing.psp_reads r
+JOIN billing.merchants m ON m.id = r.merchant_id
+WHERE r.reason = 'unverified' AND r.due_at <= $1::timestamptz
+  AND m.status = 'active' AND m.deleted_at IS NULL
+GROUP BY r.merchant_id, r.psp_id
+ORDER BY min(r.due_at), r.merchant_id, r.psp_id
+LIMIT 500
+`
+
+type ListDuePSPReadAccountsRow struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// CROSS-MERCHANT: recover missed verification wake-ups by merchant and PSP.
+func (q *Queries) ListDuePSPReadAccounts(ctx context.Context, now time.Time) ([]ListDuePSPReadAccountsRow, error) {
+	rows, err := q.db.Query(ctx, listDuePSPReadAccounts, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDuePSPReadAccountsRow
+	for rows.Next() {
+		var i ListDuePSPReadAccountsRow
+		if err := rows.Scan(&i.MerchantID, &i.PspID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDuePSPReads = `-- name: ListDuePSPReads :many
 SELECT s.id AS subscription_id, max(r.attempts)::int AS attempts,
-    bool_or(r.reason IN ('import', 'resolve_schedule'))::boolean AS imported
+    bool_or(r.reason IN ('import', 'resolve_schedule'))::boolean AS imported,
+    bool_or(r.reason = 'unverified')::boolean AS verification,
+    bool_or(r.reason <> 'unverified')::boolean AS preparatory
 FROM billing.psp_reads r
 JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
 WHERE r.merchant_id = $1::uuid AND r.psp_id = $2::uuid AND r.due_at <= $3::timestamptz
 GROUP BY s.merchant_id, s.id
-ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL), min(r.due_at), s.id
+ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL),
+    (bool_or(r.reason = 'unverified' AND r.attempts = 0) AND NOT bool_or(r.reason IN ('import', 'resolve_schedule', 'roster'))) DESC, min(r.due_at), s.id
 LIMIT $4::int
 `
 
@@ -92,6 +189,8 @@ type ListDuePSPReadsRow struct {
 	SubscriptionID uuid.UUID
 	Attempts       int32
 	Imported       bool
+	Verification   bool
+	Preparatory    bool
 }
 
 // The PSP's subscriptions due by now, whatever their reasons: one read
@@ -112,7 +211,13 @@ func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams
 	var items []ListDuePSPReadsRow
 	for rows.Next() {
 		var i ListDuePSPReadsRow
-		if err := rows.Scan(&i.SubscriptionID, &i.Attempts, &i.Imported); err != nil {
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.Attempts,
+			&i.Imported,
+			&i.Verification,
+			&i.Preparatory,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -220,6 +325,26 @@ type NextPSPReadDueParams struct {
 // When the PSP's next row is due; no row when none waits.
 func (q *Queries) NextPSPReadDue(ctx context.Context, arg NextPSPReadDueParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, nextPSPReadDue, arg.MerchantID, arg.PspID)
+	var due_at time.Time
+	err := row.Scan(&due_at)
+	return due_at, err
+}
+
+const nextPreparatoryPSPReadDue = `-- name: NextPreparatoryPSPReadDue :one
+SELECT due_at FROM billing.psp_reads
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND reason <> 'unverified'
+ORDER BY due_at
+LIMIT 1
+`
+
+type NextPreparatoryPSPReadDueParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Imports and requested reads must finish before the PSP's history starts.
+func (q *Queries) NextPreparatoryPSPReadDue(ctx context.Context, arg NextPreparatoryPSPReadDueParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, nextPreparatoryPSPReadDue, arg.MerchantID, arg.PspID)
 	var due_at time.Time
 	err := row.Scan(&due_at)
 	return due_at, err

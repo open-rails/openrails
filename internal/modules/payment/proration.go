@@ -55,7 +55,7 @@ func periodKept(ctx context.Context, database *db.DB, sub *models.Subscription, 
 	}
 	row, err := database.Gen(ctx).GetPeriodChargedAndKept(ctx, gen.GetPeriodChargedAndKeptParams{
 		MerchantID: m.UUID(), SubscriptionID: sub.ID, Currency: moneyutil.NormalizeCurrency(currency),
-		PeriodStart: sub.CurrentPeriodStartsAt.UTC().Format(time.RFC3339),
+		PeriodStart: *sub.CurrentPeriodStartsAt,
 	})
 	if err != nil {
 		return PeriodPaid{}, fmt.Errorf("read the period's kept charges: %w", err)

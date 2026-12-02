@@ -33,7 +33,7 @@ func TeamRoles() []TeamRole {
 		{Name: "admin", Title: "Admin", Permissions: every,
 			Team: []string{"members:read", "members:manage", "credentials:read", "credentials:manage", "roles:read", "roles:manage"}},
 		{Name: "billing-manager", Title: "Billing manager", Permissions: []Permission{
-			MerchantCustomerRead, MerchantCustomerManage, MerchantCatalogRead, MerchantCatalogManage, MerchantInvoicesManage,
+			MerchantCustomerRead, MerchantCustomerManage, MerchantCatalogRead, MerchantCatalogManage, MerchantInvoicesManage, MerchantCheckoutSessionsManage,
 			MerchantPendingActionsRead, MerchantPendingActionsManage, MerchantMetricsRead, MerchantUsageRead}},
 		{Name: "support", Title: "Support", Permissions: []Permission{
 			MerchantCustomerRead, MerchantCustomerManage, MerchantCatalogRead, MerchantPendingActionsRead}},

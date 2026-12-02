@@ -224,7 +224,7 @@ func (q *Queries) CreateDestructiveHold(ctx context.Context, arg CreateDestructi
 
 const destructiveActionProviderState = `-- name: DestructiveActionProviderState :one
 SELECT EXISTS(SELECT 1 WHERE EXISTS(SELECT 1 FROM billing.provider_intents WHERE merchant_id=$1::uuid AND destructive_action_id=$2::uuid AND status NOT IN ('succeeded','failed_terminal','superseded','expired'))
- OR EXISTS(SELECT 1 FROM billing.price_migrations m JOIN billing.scheduled_changes s ON s.merchant_id=m.merchant_id AND s.price_migration_id=m.id WHERE m.merchant_id=$1::uuid AND m.destructive_action_id=$2::uuid AND s.status = 'scheduled'))::boolean AS pending,
+)::boolean AS pending,
  EXISTS(SELECT 1 FROM billing.provider_intents WHERE merchant_id=$1::uuid AND destructive_action_id=$2::uuid AND status='succeeded')::boolean AS succeeded
 `
 
@@ -274,8 +274,8 @@ SELECT count(*)::bigint AS active FROM (
  UNION
  (SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
  JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.purchased_at>=$2::timestamptz AND p.status='succeeded'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
+ WHERE p.occurred_at>=$2::timestamptz AND p.reversal_kind IS NULL
+ AND p.amount>0 AND p.deleted_at IS NULL
  AND m.deleted_at IS NULL AND m.status='active'
  ORDER BY p.merchant_id,p.customer_id LIMIT $1::bigint)
  LIMIT $1::bigint
@@ -307,8 +307,8 @@ SELECT count(*)::bigint AS active FROM (
  UNION
  (SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
  JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.purchased_at>=$3::timestamptz AND p.status='succeeded'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
+ WHERE p.occurred_at>=$3::timestamptz AND p.reversal_kind IS NULL
+ AND p.amount>0 AND p.deleted_at IS NULL
  AND m.deleted_at IS NULL AND m.status='active' AND p.merchant_id=$2::uuid
  ORDER BY p.merchant_id,p.customer_id LIMIT $1::bigint)
  LIMIT $1::bigint
@@ -898,26 +898,29 @@ func (q *Queries) LockErasureAdmissions(ctx context.Context, merchantID uuid.UUI
 }
 
 const resolveDestructiveHoldFinding = `-- name: ResolveDestructiveHoldFinding :many
-UPDATE billing.operator_findings SET status='auto_fixed',resolution='admin_fixed',resolved_at=$1::timestamptz,resolved_by=$2::text,operator_notes=$3::text,updated_at=$1::timestamptz
-WHERE merchant_id=$4::uuid AND finding_type='life.destructive.hold' AND cause_key=$5::text AND status IN ('requires_review','reconcile_required')
+UPDATE billing.operator_findings SET resolution=CASE WHEN $1::boolean THEN 'admin_fixed' ELSE 'enforced' END,resolved_at=$2::timestamptz,resolved_by=$3::text,operator_notes=$4::text,updated_at=$2::timestamptz
+WHERE merchant_id=$5::uuid AND finding_type='life.block.breaker' AND cause_key=$6::text AND resolved_at IS NULL
 RETURNING id
 `
 
 type ResolveDestructiveHoldFindingParams struct {
+	ByPerson   bool
 	Now        time.Time
 	Actor      string
 	Reason     string
 	MerchantID uuid.UUID
-	HoldID     string
+	CauseKey   string
 }
 
+// A trip's end closes its cause's finding (blocks.Breaker), as its resetter's.
 func (q *Queries) ResolveDestructiveHoldFinding(ctx context.Context, arg ResolveDestructiveHoldFindingParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, resolveDestructiveHoldFinding,
+		arg.ByPerson,
 		arg.Now,
 		arg.Actor,
 		arg.Reason,
 		arg.MerchantID,
-		arg.HoldID,
+		arg.CauseKey,
 	)
 	if err != nil {
 		return nil, err

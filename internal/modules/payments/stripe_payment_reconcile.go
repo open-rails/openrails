@@ -23,8 +23,8 @@ import (
 
 // MirrorAttachedStripePaymentMethod fetches the instrument before mirroring it.
 // A stale attached event therefore cannot revive a method Stripe now reports as
-// detached. A method already mirrored takes the card Stripe now holds as a
-// version from source under eventRef.
+// detached. A method already mirrored takes the card Stripe now holds, as
+// source reported it.
 func MirrorAttachedStripePaymentMethod(
 	ctx context.Context,
 	database *db.DB,
@@ -33,7 +33,6 @@ func MirrorAttachedStripePaymentMethod(
 	reader *HTTPStripePaymentStateReader,
 	paymentMethodID string,
 	source paymentmethods.CardSource,
-	eventRef string,
 ) (*models.PaymentMethod, paymentmethods.CardLifecycle, error) {
 	if reader == nil {
 		return nil, paymentmethods.CardLifecycle{}, errors.New("stripe payment state reader is not configured")
@@ -49,7 +48,7 @@ func MirrorAttachedStripePaymentMethod(
 	if err != nil || pm == nil || created {
 		return pm, paymentmethods.CardLifecycle{}, err
 	}
-	life, err := ObserveStripeCard(ctx, database, clock, pm.ID, truth, source, eventRef)
+	life, err := ObserveStripeCard(ctx, database, clock, pm.ID, truth, source)
 	if err != nil {
 		return nil, life, err
 	}
@@ -60,7 +59,7 @@ func MirrorAttachedStripePaymentMethod(
 // ObserveStripeCard applies the card Stripe holds for a mirrored method.
 // Stripe reissues under the same pm_ and reports a brand change the same way,
 // so brand and fingerprint are compared on every observation.
-func ObserveStripeCard(ctx context.Context, database *db.DB, clock clockwork.Clock, methodID uuid.UUID, truth *StripePaymentMethodState, source paymentmethods.CardSource, eventRef string) (paymentmethods.CardLifecycle, error) {
+func ObserveStripeCard(ctx context.Context, database *db.DB, clock clockwork.Clock, methodID uuid.UUID, truth *StripePaymentMethodState, source paymentmethods.CardSource) (paymentmethods.CardLifecycle, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return paymentmethods.CardLifecycle{}, err
@@ -72,11 +71,8 @@ func ObserveStripeCard(ctx context.Context, database *db.DB, clock clockwork.Clo
 	if clock != nil {
 		now = clock.Now().UTC()
 	}
-	if strings.TrimSpace(eventRef) == "" {
-		eventRef = "read:" + now.Format(time.RFC3339Nano)
-	}
 	return paymentmethods.ApplyCardLifecycle(ctx, database.Gen(ctx), paymentmethods.CardEvent{
-		MerchantID: mid.UUID(), PaymentMethodID: methodID, Source: source, EventRef: eventRef, At: now,
+		MerchantID: mid.UUID(), PaymentMethodID: methodID, Source: source, At: now,
 		Card: paymentmethods.Card{Card: *truth.Card, Fingerprint: truth.Fingerprint},
 	})
 }

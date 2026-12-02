@@ -131,17 +131,17 @@ func (s *MoneyService) PostUsage(ctx context.Context, q *gen.Queries, merchantID
 }
 
 // postUsageTx is the one choke point usage and running charges reach the
-// balance through. Under the customer's lock and its queue row's (every
+// balance through. Under the customer's lock and its queued account's (every
 // intake of the customer finished, and later ones wait), it prices each
 // period it takes usage of from the running totals, posts each running
 // charge through through (no later than its stop), writes one receipt of
-// both, folds the totals it took into the posted rows and leaves the queue
-// row due for what is left. A zero cut takes all usage; a cut before now (a
+// both, folds the totals it took into the posted rows and leaves the account
+// due to post what is left. A zero cut takes all usage; a cut before now (a
 // lot's lapse) takes the lapse segments before it, in the periods that began
 // before it.
 func (s *MoneyService) postUsageTx(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, cut, through time.Time, reason string) (bool, error) {
-	key := gen.GetUsagePendingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}
-	if _, err := q.GetUsagePending(ctx, key); errors.Is(err, pgx.ErrNoRows) {
+	key := gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}
+	if _, err := q.GetUsagePosting(ctx, key); errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	} else if err != nil {
 		return false, err
@@ -149,7 +149,7 @@ func (s *MoneyService) postUsageTx(ctx context.Context, q *gen.Queries, merchant
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customer}); err != nil {
 		return false, err
 	}
-	if _, err := q.LockUsagePending(ctx, gen.LockUsagePendingParams(key)); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := q.LockUsagePosting(ctx, gen.LockUsagePostingParams(key)); errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	} else if err != nil {
 		return false, err
@@ -248,10 +248,11 @@ func (s *MoneyService) postUsageTx(ctx context.Context, q *gen.Queries, merchant
 	if usageDue := dayAfter(zone, liveAt); left && (due.IsZero() || usageDue.Before(due)) {
 		due = usageDue
 	}
-	if due.IsZero() {
-		return moved, q.DeleteUsagePending(ctx, gen.DeleteUsagePendingParams(key))
+	var next *time.Time
+	if !due.IsZero() {
+		next = &due
 	}
-	return moved, q.SetUsagePendingDue(ctx, gen.SetUsagePendingDueParams{DueAt: due, Now: now,
+	return moved, q.SetUsagePostingDue(ctx, gen.SetUsagePostingDueParams{DueAt: next, Now: now,
 		MerchantID: merchantID, CustomerID: customer, Currency: currency})
 }
 
@@ -588,7 +589,7 @@ func (s *MoneyService) creditFall(ctx context.Context, q *gen.Queries, merchantI
 	if _, err := balance.New(q, merchantID, func() time.Time { return now }).GiveBack(ctx, customer, currency, amount, coord, receiptID.String()); err != nil {
 		return fmt.Errorf("usage receipt %s: give the usage back: %w", receiptID, err)
 	}
-	return db.MarkBalanceChanged(ctx, q, merchantID, customer, currency, true, false)
+	return db.MarkBalanceChanged(ctx, q, merchantID, customer, currency)
 }
 
 // periodTotals are a customer's running totals a posting prices, by period,

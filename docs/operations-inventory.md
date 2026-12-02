@@ -28,7 +28,6 @@ A **read** retrieves facts or simulates a transaction without submitting it. A *
 | Read | Key prefixes identify the credential environment. Credential validation reads `GET api.stripe.com/v1/account` and `GET api.stripe.com/v1/balance` for declared account identity and `livemode`. Test-key runtime posture can use those reads as well. Checkout can search `api.stripe.com/v1/customers/search` for a customer by OpenRails metadata. Payment-method hydration reads `api.stripe.com/v1/payment_methods/{id}` and `api.stripe.com/v1/customers/{id}`, including default-method evidence. [Stripe posture](../internal/integrations/stripeapi/posture.go) · [Admin credential probe](../internal/merchants/stripe_test_credential.go) · [Customer search](../internal/modules/subscriptions/stripe_service.go) · [Payment-method hydration](../internal/modules/payments/stripe_payment_state.go) |
 | Read | Checkout and card/collection recovery read Checkout Sessions, SetupIntents, PaymentIntents, payment methods, invoices, invoice items, and charges. Subscription liveness and changes read subscriptions and subscription schedules. Billing evidence includes invoice lines and invoice payments. A refund read looks up the provider's result by charge and intent metadata after uncertain submission. [Checkout session reader](../internal/modules/payment/invoice_hosted.go#L299) · [Setup](../internal/modules/subscriptions/stripe_engine_setup.go) · [Engine payments](../internal/modules/subscriptions/stripe_engine_payment.go) · [Invoice collection](../internal/modules/subscriptions/stripe_invoice_collection.go) · [Subscription liveness](../internal/modules/subscriptions/stripe_liveness_source.go) · [Subscription schedules](../internal/modules/subscriptions/stripe_tier_change.go) · [Bills](../internal/modules/subscriptions/stripe_bill_source.go) · [Refund reads](../internal/modules/subscriptions/stripe_refunds.go) |
 | Read | Refresh/reconciliation reads subscription lists and records, charges, refunds, and disputes, including reversal-to-charge lookups. The provider catalog reads or lists products and prices for verification, observation and imports. Thin webhooks can read account, `/v2/core/events/{id}`, a snapshot `api.stripe.com/v1/events/{id}`, or a supported related object such as a charge, dispute, refund, customer, payment method, Checkout Session, subscription, invoice or invoice payment, PaymentIntent, product, or price. [Reconciliation fetcher](../internal/reconcile/stripe.go) · [Catalog readers](../internal/modules/catalog/providerobjects/readers.go) · [Thin webhook hydrator](../internal/http/handlers/webhook_stripe_thin.go) |
-| Read | Processor fees read the balance transactions of recorded charges, refunds and disputes: `GET api.stripe.com/v1/charges/{id}`, `api.stripe.com/v1/payment_intents/{id}` and `api.stripe.com/v1/refunds/{id}` with the balance transaction expanded, `GET api.stripe.com/v1/disputes/{id}` and `GET api.stripe.com/v1/balance_transactions/{id}`, through the read-only client. [Reader](../internal/modules/money/fees/stripe.go) |
 | Write | Checkout can find or create a customer with `POST api.stripe.com/v1/customers`, create a `POST api.stripe.com/v1/checkout/sessions` checkout, and expire an outstanding session with `POST api.stripe.com/v1/checkout/sessions/{id}/expire` when closing an attempt. The invoice path uses a local attempt and Stripe idempotency keys. The customer Portal route creates a `POST api.stripe.com/v1/billing_portal/sessions` session. [Customer and Checkout Session creation](../internal/modules/payment/service.go) · [Hosted attempt and expiry](../internal/modules/payment/invoice_hosted.go) · [Portal route](../internal/http/handlers/stripe_portal.go) · [Portal adapter](../internal/modules/subscriptions/stripe_portal.go) |
 | Write | Card save creates a `POST api.stripe.com/v1/setup_intents` SetupIntent. Card edit can update `POST api.stripe.com/v1/payment_methods/{id}` and create another SetupIntent for reuse consent, then cancel a failed setup through `POST api.stripe.com/v1/setup_intents/{id}/cancel` where needed. These synchronous calls use setup/card state and provider idempotency where supplied. Customer card erasure is wired for NMI, Basis Theory and HyperSwitch. Browser Stripe.js can create the initial payment method and complete required customer authentication. [Engine setup](../internal/modules/subscriptions/stripe_engine_setup.go) · [Card edits and cleanup](../internal/modules/subscriptions/stripe_card_edit.go) · [Save and confirmation routes](../internal/http/handlers/payment_methods.go) · [Browser card setup](../web/billing-ui/src/components/stripe-card.tsx) · [Erasure routes](../internal/modules/paymentmethods/rail_payment_method_service.go#L664) |
 | Write | Engine charges create and confirm a `POST api.stripe.com/v1/payment_intents` PaymentIntent for initial membership, eligible invoice payment, or recurring collection. Decline and abandoned-authentication recovery can cancel it with `POST api.stripe.com/v1/payment_intents/{id}/cancel`. The intent records the operation and handles verification; when Stripe asks for customer authentication, the browser uses the existing PaymentIntent's client secret. [Browser authentication](../web/billing-ui/src/authenticate.ts) · [Engine wire calls and receipt checks](../internal/modules/subscriptions/stripe_engine_payment.go) · [Invoice charge](../internal/modules/payment/stripe_sale.go) · [Initial membership](../internal/modules/payment/initial_membership_stripe.go) · [Renewal](../internal/modules/money/stripe_engine_collection.go) |
@@ -92,12 +91,12 @@ The PostgreSQL examples use the default `billing` and `billing_river` schemas. A
 | Surface | What OpenRails changes locally | Sources |
 | --- | --- | --- |
 | Merchants and customers | Creates and binds merchants, changes display names and slugs, deletes or restores merchants and deletes a deleted merchant's permission group, and creates customer identities and contacts. Sets invoice profiles, low-balance lines, account tiers and collection preferences. Provisions and revokes service tokens. | [Merchants](../internal/db/queries/merchants.sql) · [Merchant binding](../internal/db/queries/merchant_binding.sql) · [Customers](../internal/db/queries/customers.sql) · [Contacts](../internal/db/queries/customer_contacts.sql) · [Money settings](../internal/db/queries/money_accounts.sql) · [Provisioning tokens](../internal/db/queries/provisioning_tokens.sql) |
-| Catalog and checkout setup | Creates, revises, archives, or revives products and prices. Records price keys, PSP bindings, entitlement definitions, meters, rate cards, catalog revisions, import receipts, and scheduled price moves. Creates carts, checkout links and invoice ownership claims. | [Catalog contract](client.md#catalog) · [Products](../internal/db/queries/products.sql) · [Prices](../internal/db/queries/prices.sql) · [Catalog applications](../internal/db/queries/catalog_applications.sql) · [Catalog state](../internal/db/queries/catalog_state.sql) · [Carts](../internal/db/queries/carts.sql) · [Invoice pay URLs](../internal/db/queries/invoice_pay_url.sql) |
-| Subscriptions and renewals | Creates or imports subscriptions, records their collector and accepted terms, updates cycle boundaries and stored instruments, schedules or resolves price changes, defers retries, parks unresolved subscriptions as `unverified`, and applies verified renewals, cancellations and resumptions. Tracks status transitions, billing changes, provider cycle receipts, scheduled changes and verification attempts. Triggers record each subscription's MRR, the movements its changes make, scheduled churn and contraction, its at-risk cases and episodes, and their 15-minute rollups; the billing pass dates a period-end cancellation's churn at its end and re-evaluates the risk a card or delinquency change queued. | [Dunning](client.md) · [Provider-managed invoices](client.md) · [Subscriptions](../internal/db/queries/subscriptions.sql) · [MRR](../internal/db/queries/mrr.sql) · [Subscription history](../internal/db/queries/subscription_history.sql) · [Provider schedules and receipts](../internal/db/queries/provider_schedules.sql) · [Rebill cycles](../internal/db/queries/rebill_cycles.sql) |
+| Catalog and checkout setup | Creates, revises, archives, or revives products and prices. Records PSP bindings, entitlement definitions, meters, rate cards, catalog revisions, import receipts, and scheduled price moves. Creates carts and checkout links. | [Catalog contract](client.md#catalog) · [Products](../internal/db/queries/products.sql) · [Prices](../internal/db/queries/prices.sql) · [Catalog applications](../internal/db/queries/catalog_applications.sql) · [Catalog state](../internal/db/queries/catalog_state.sql) · [Carts](../internal/db/queries/carts.sql) · [Invoice pay URLs](../internal/db/queries/invoice_pay_url.sql) |
+| Subscriptions and renewals | Creates or imports subscriptions, records their collector and accepted terms, updates cycle boundaries and stored instruments, schedules or resolves price changes, defers retries, parks unresolved subscriptions as `unverified`, and applies verified renewals, cancellations and resumptions. Tracks status transitions, billing changes, provider cycle receipts, scheduled changes and verification attempts. Each write appends the subscription's MRR facts (its level, cancel decisions and risk reason) to `mrr_log`; movements, churn and at-risk MRR are computed from it when read. | [Dunning](client.md) · [Provider-managed invoices](client.md) · [Subscriptions](../internal/db/queries/subscriptions.sql) · [MRR](../internal/db/queries/mrr.sql) · [Subscription history](../internal/db/queries/subscription_history.sql) · [Provider schedules and receipts](../internal/db/queries/provider_schedules.sql) · [Rebill cycles](../internal/db/queries/rebill_cycles.sql) |
 | Access and entitlements | Grants customer access windows, one row a grant. Writes new or future access, bounds imported access, ends or revokes existing windows and removes invalid future windows. Purchases, verified renewals, refunds, operator grants, cancellations and reconciliation can all affect access. Effective access comes from the entitlement timeline at a specific time. | [Access model](client.md) · [Access changes](../internal/db/queries/product_access.sql) · [Refund access](../internal/db/queries/refund_access.sql) |
-| Invoices, attempts and payments | Opens checkout, renewal and usage invoices, creates lines and attempts, and records accepted, declined, pending, expired, voided, uncollectible and completed outcomes. Records provider receipts and observational bills, links payments to the relevant invoice or subscription, reserves refundable amounts, records confirmed refunds and applies the selected access effect. | [Invoices](../internal/db/queries/invoices.sql) · [Invoice attempts](../internal/db/queries/invoice_attempts.sql) · [Payment attempts](../internal/db/queries/payment_attempts.sql) · [Payments and refunds](../internal/db/queries/payments.sql) · [Provider bills](../internal/db/queries/provider_bills.sql) · [Usage invoices](../internal/db/queries/usage_invoices.sql) |
-| Stored instruments and agreements | Creates or completes a card setup, records scoped vault references and card metadata, and links a customer to its PSP. Versions a card when it changes, adjusts default methods, records agreement lineage, ends or requires re-consent for mandates, queues account updater checks and fences card removal while awaiting evidence. Records removal or abandonment when the workflow settles. | [Custody](../internal/custodians) · [Payment methods](../internal/db/queries/payment_methods.sql) · [Method versions](../internal/db/queries/payment_method_versions.sql) · [Mandates](../internal/db/queries/mandates.sql) · [Custodial removal](../internal/db/queries/custodian_method_delete.sql) · [Stored card checks](../internal/db/queries/stored_card_refresh.sql) |
-| Money, credits and metering | Issues, spends, withdraws, gives back or expires credit lots, each movement an append-only balance transaction that moves the customer's balance, and records the service each paid invoice line sells. Records and rates usage (its events in the event store, its running totals, pending price and receipts in PostgreSQL), posts running charges with usage, records what live leases report in flight, creates usage debt and collection invoices, updates delinquency, and records balance alerts and settles expired lots. | [Credits](client.md#credits) · [Running charges and usage billing](client.md#usage-and-running-charges) · [Balances](../internal/db/queries/balance.sql) · [Service periods](../internal/db/queries/revenue.sql) · [Usage posting](../internal/db/queries/usage_posting.sql) · [Usage events](../internal/eventstore/usage.go) · [Leases](../internal/db/queries/leases.sql) · [Running charges](../internal/db/queries/running_charges.sql) · [Balance alerts](../internal/db/queries/balance_alerts.sql) |
+| Invoices, attempts and payments | Opens checkout, renewal and usage invoices, creates lines and attempts, and records accepted, declined, pending, expired, voided, uncollectible and completed outcomes. Records provider receipts and observational bills, links payments to the relevant invoice or subscription, reserves refundable amounts, records confirmed refunds and applies the selected access effect. | [Invoices](../internal/db/queries/invoices.sql) · [Collection attempts](../internal/db/queries/collection_attempts.sql) · [Payment attempts](../internal/db/queries/payment_attempts.sql) · [Payments and refunds](../internal/db/queries/payments.sql) · [Provider bills](../internal/db/queries/provider_bills.sql) · [Usage invoices](../internal/db/queries/usage_invoices.sql) |
+| Stored instruments and agreements | Creates or completes a card setup, records scoped vault references and card metadata, and links a customer to its PSP. Updates a card in place when it changes, counting its version, adjusts default methods, records agreement lineage, ends or requires re-consent for mandates, queues account updater checks and fences card removal while awaiting evidence. Records removal or abandonment when the workflow settles. | [Custody](../internal/custodians) · [Payment methods](../internal/db/queries/payment_methods.sql) · [Mandates](../internal/db/queries/mandates.sql) · [Custodial removal](../internal/db/queries/custodian_method_delete.sql) · [Stored card checks](../internal/db/queries/stored_card_refresh.sql) |
+| Money, credits and metering | Issues, spends, withdraws, gives back or expires credit lots, each movement an append-only balance transaction that moves the customer's balance, and records the service each paid invoice line sells. Records and rates usage (its events in the event store, its running totals, pending price and receipts in PostgreSQL), posts running charges with usage, records live leases' usage holds, creates usage debt and collection invoices, updates delinquency, and records balance alerts and settles expired lots. | [Credits](client.md#credits) · [Running charges and usage billing](client.md#usage-and-running-charges) · [Balances](../internal/db/queries/balance.sql) · [Service periods](../internal/db/queries/revenue.sql) · [Usage posting](../internal/db/queries/usage_posting.sql) · [Usage events](../internal/eventstore/usage.go) · [Leases](../internal/db/queries/leases.sql) · [Running charges](../internal/db/queries/running_charges.sql) · [Balance alerts](../internal/db/queries/balance_alerts.sql) |
 | Payment provider configuration | Registers, archives or supersedes PSP and custodian identities. Records credential validation and fingerprints, PSP customer links, provider catalog observations, webhook endpoint identity and rollout digests, Solana references and receipts, and provider refresh watermarks. Merchant configuration documents and provider secrets can be written to Vault when they are managed there. | [Merchant configuration](client.md#merchant-configuration-and-psps) · [Vault](standalone.md#vault) · [PSPs](../internal/db/queries/psps.sql) · [Custodians](../internal/db/queries/custodians.sql) · [Observed provider catalog](../internal/db/queries/provider_catalog_objects.sql) · [Solana references](../internal/db/queries/solana_pay.sql) |
 | Imports and reconciliation | Records each import's source ids and what they landed as, staged provider facts, links and unmatched rows. A book or an explicit apply lands customers, card and customer links, subscriptions awaiting their provider's read and comps; a read of the provider settles them. Provider refresh can recover confirmed receipts and update the local mirror within its gates. Findings can open, resolve, be held for review or be ignored. An unresolved provider subscription can be parked pending attribution or catalog work. | [Batch import](../internal/billingimport) · [Staged import and apply](../internal/pspimport) · [Refresh and convergence](standalone.md#provider-refresh) · [Imports](../internal/db/queries/imports.sql) · [Reconciliation](../internal/db/queries/reconciliation.sql) · [Parking](../internal/db/queries/parking.sql) |
 | Provider operations and holds | Records accepted intent identity, origin, address, prerequisites, expiry, execution claims, evidence, and retry state. Appends attempt, hold and outcome records. Can schedule a verification, park an operation, supersede it, expire it or complete it. Records destructive admissions, budgets and maintenance run references. | [Provider intents](standalone.md#provider-intents) · [Destructive admission](standalone.md#destructive-action-breaker) · [Intent transitions](../internal/db/queries/provider_intents.sql) · [Operations history](../internal/db/queries/operation_log.sql) · [Maintenance runs](../internal/db/queries/rail_pull_prune.sql) |
@@ -161,17 +160,16 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | Query source | Statements with explicit writes | Targets |
 | --- | ---: | --- |
 | [admission_support.sql](../internal/db/queries/admission_support.sql) | 1 | `customers` |
-| [balance.sql](../internal/db/queries/balance.sql) | 4 | `balance_transactions`, `balances`, `credit_lots` |
-| [balance_alerts.sql](../internal/db/queries/balance_alerts.sql) | 2 | `notification_issue_revisions` |
+| [balance.sql](../internal/db/queries/balance.sql) | 5 | `balance_transactions`, `credit_lots`, `money_accounts` |
 | [carts.sql](../internal/db/queries/carts.sql) | 3 | `carts` |
 | [catalog_applications.sql](../internal/db/queries/catalog_applications.sql) | 2 | `catalog_applications`, `merchants` |
 | [catalog_definitions.sql](../internal/db/queries/catalog_definitions.sql) | 1 | `catalog_meters` |
-| [catalog_state.sql](../internal/db/queries/catalog_state.sql) | 4 | `catalog_meters`, `price_keys`, `prices`, `products` |
+| [catalog_state.sql](../internal/db/queries/catalog_state.sql) | 4 | `catalog_meters`, `prices`, `products` |
 | [ccbill_recovery.sql](../internal/db/queries/ccbill_recovery.sql) | 2 | `psp_refresh_watermarks`, `subscriptions` |
 | [merchant_config_changes.sql](../internal/db/queries/merchant_config_changes.sql) | 1 | `merchant_config_changes` |
 | [consumptions.sql](../internal/db/queries/consumptions.sql) | 2 | `consumptions` |
 | [credit_lots.sql](../internal/db/queries/credit_lots.sql) | 1 | `credit_lots` |
-| [custodian_capture.sql](../internal/db/queries/custodian_capture.sql) | 3 | `payment_method_versions`, `payment_methods` |
+| [custodian_capture.sql](../internal/db/queries/custodian_capture.sql) | 3 | `payment_methods` |
 | [custodian_method_delete.sql](../internal/db/queries/custodian_method_delete.sql) | 4 | `payment_methods`, `provider_intents` |
 | [custodians.sql](../internal/db/queries/custodians.sql) | 1 | `custodians` |
 | [customer_contacts.sql](../internal/db/queries/customer_contacts.sql) | 2 | `customers` |
@@ -179,7 +177,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [customer_messages.sql](../internal/db/queries/customer_messages.sql) | 1 | `psps`, `payments`, `invoices`, `subscriptions` |
 | [customers.sql](../internal/db/queries/customers.sql) | 5 | `customers` |
 | [dashboard_configs.sql](../internal/db/queries/dashboard_configs.sql) | 1 | `dashboard_configs` |
-| [delinquency.sql](../internal/db/queries/delinquency.sql) | 5 | `customer_tiers`, `customers`, `invoices`, `merchants`, `money_settings` |
+| [delinquency.sql](../internal/db/queries/delinquency.sql) | 5 | `customers`, `invoices`, `merchants`, `money_accounts` |
 | [destructive_actions.sql](../internal/db/queries/destructive_actions.sql) | 6 | `destructive_actions`, `destructive_holds`, `operator_findings` |
 | [destructive_breaker.sql](../internal/db/queries/destructive_breaker.sql) | 1 | `destructive_holds` |
 | [disputes.sql](../internal/db/queries/disputes.sql) | 12 | `disputes`, `payment_methods` |
@@ -187,13 +185,13 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [event_store.sql](../internal/db/queries/event_store.sql) | 2 | `book_identity`, `prices` |
 | [findings.sql](../internal/db/queries/findings.sql) | 14 | `operator_finding_records`, `operator_findings` |
 | [idempotency_keys.sql](../internal/db/queries/idempotency_keys.sql) | 6 | `idempotency_keys` |
-| [import_landing.sql](../internal/db/queries/import_landing.sql) | 10 | `customers`, `import_records`, `subscription_cancellations`, `subscriptions` |
+| [import_landing.sql](../internal/db/queries/import_landing.sql) | 8 | `customers`, `import_records`, `subscriptions` |
 | [imports.sql](../internal/db/queries/imports.sql) | 19 | `import_records`, `imports`, `subscriptions` |
-| [invoice_attempts.sql](../internal/db/queries/invoice_attempts.sql) | 4 | `invoice_attempts` |
+| [collection_attempts.sql](../internal/db/queries/collection_attempts.sql) | 4 | `collection_attempts` |
 | [invoice_pay_url.sql](../internal/db/queries/invoice_pay_url.sql) | 3 | `idempotency_keys`, `invoices` |
 | [invoice_profiles.sql](../internal/db/queries/invoice_profiles.sql) | 1 | `customers` |
-| [invoices.sql](../internal/db/queries/invoices.sql) | 26 | `invoice_attempts`, `invoice_lines`, `invoices`, `ownership_claims`, `payments`, `subscriptions` |
-| [leases.sql](../internal/db/queries/leases.sql) | 7 | `lease_in_flight`, `leases` |
+| [invoices.sql](../internal/db/queries/invoices.sql) | 26 | `collection_attempts`, `invoice_lines`, `invoices`, `payments`, `subscriptions` |
+| [leases.sql](../internal/db/queries/leases.sql) | 7 | `leases`, `usage_holds` |
 | [limits.sql](../internal/db/queries/limits.sql) | 4 | `catalog_grants`, `catalog_limits`, `limit_windows` |
 | [mandates.sql](../internal/db/queries/mandates.sql) | 7 | `mandates` |
 | [merchant_archive.sql](../internal/db/queries/merchant_archive.sql) | 3 | `maintenance_runs`, `merchants` |
@@ -201,30 +199,28 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [merchant_config.sql](../internal/db/queries/merchant_config.sql) | 1 | `operator_findings` |
 | [merchant_controls.sql](../internal/db/queries/merchant_controls.sql) | 3 | `book_identity`, `merchants` |
 | [merchant_deletion.sql](../internal/db/queries/merchant_deletion.sql) | 1 | `merchants` |
-| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 21 | `consumptions`, `customer_tiers`, `customers`, `disputes`, `invoice_attempts`, `mandates`, `money_settings`, `operation_log`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `provisioning_tokens`, `psp_customers`, `rebill_cycles`, `solana_pay_receipts`, `solana_pay_references`, `stripe_fee_reads`, `subscriptions` |
+| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 19 | `consumptions`, `customers`, `disputes`, `collection_attempts`, `mandates`, `money_accounts`, `operation_log`, `payment_attempts`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `provisioning_tokens`, `psp_customers`, `rebill_cycles`, `solana_pay_receipts`, `solana_pay_references`, `subscriptions` |
 | [merchant_secret_cleanup.sql](../internal/db/queries/merchant_secret_cleanup.sql) | 2 | `maintenance_runs` |
 | [merchants.sql](../internal/db/queries/merchants.sql) | 4 | `maintenance_runs`, `merchants` |
 | [merchants_platform.sql](../internal/db/queries/merchants_platform.sql) | 2 | `merchants` |
 | [metering_catalog.sql](../internal/db/queries/metering_catalog.sql) | 3 | `catalog_meters`, `prices` |
-| [money_accounts.sql](../internal/db/queries/money_accounts.sql) | 7 | `money_settings` |
-| [mrr.sql](../internal/db/queries/mrr.sql) | 12 | `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`, `mrr_risk_episodes`, `subscription_mrr` |
-| [notifications.sql](../internal/db/queries/notifications.sql) | 15 | `eventlog_events`, `merchants`, `notification_issue_revisions`, `product_access`, `subscriptions` |
+| [money_accounts.sql](../internal/db/queries/money_accounts.sql) | 7 | `money_accounts` |
+| [mrr.sql](../internal/db/queries/mrr.sql) | 2 | `mrr_log` |
 | [operation_log.sql](../internal/db/queries/operation_log.sql) | 2 | `operation_log` |
 | [parking.sql](../internal/db/queries/parking.sql) | 3 | `parked_provider_subscriptions`, `operator_findings` |
 | [payment_attempts.sql](../internal/db/queries/payment_attempts.sql) | 2 | `payment_attempts` |
-| [payment_method_versions.sql](../internal/db/queries/payment_method_versions.sql) | 3 | `payment_method_versions`, `payment_methods` |
-| [payment_methods.sql](../internal/db/queries/payment_methods.sql) | 10 | `payment_method_versions`, `payment_methods` |
+| [payment_methods.sql](../internal/db/queries/payment_methods.sql) | 12 | `payment_methods` |
 | [payments.sql](../internal/db/queries/payments.sql) | 10 | `payments` |
 | [pending_actions.sql](../internal/db/queries/pending_actions.sql) | 1 | `provider_intents` |
 | [price_migrations.sql](../internal/db/queries/price_migrations.sql) | 3 | `price_migrations` |
-| [price_psp_bindings.sql](../internal/db/queries/price_psp_bindings.sql) | 2 | `price_psp_bindings` |
+| [price_psp_bindings.sql](../internal/db/queries/price_psp_bindings.sql) | 3 | `price_psp_bindings`, `prices` |
 | [prices.sql](../internal/db/queries/prices.sql) | 6 | `prices` |
 | [product_access.sql](../internal/db/queries/product_access.sql) | 11 | `product_access` |
 | [products.sql](../internal/db/queries/products.sql) | 6 | `products` |
 | [profiles.sql](../internal/db/queries/profiles.sql) | 1 | `merchants` |
 | [provider_bills.sql](../internal/db/queries/provider_bills.sql) | 6 | `invoice_lines`, `invoices`, `payments`, `provider_bills` |
 | [provider_catalog_objects.sql](../internal/db/queries/provider_catalog_objects.sql) | 3 | `provider_catalog_objects` |
-| [provider_facts.sql](../internal/db/queries/provider_facts.sql) | 5 | `import_records`, `subscription_cancellations`, `subscriptions` |
+| [provider_facts.sql](../internal/db/queries/provider_facts.sql) | 4 | `import_records`, `subscriptions` |
 | [provider_intents.sql](../internal/db/queries/provider_intents.sql) | 36 | `provider_intents` |
 | [provider_reads.sql](../internal/db/queries/provider_reads.sql) | 1 | `psp_refresh_watermarks` |
 | [provider_recovery.sql](../internal/db/queries/provider_recovery.sql) | 1 | `psp_refresh_watermarks` |
@@ -236,11 +232,11 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [psp_sync_state.sql](../internal/db/queries/psp_sync_state.sql) | 6 | `psp_sync_state`, `subscriptions` |
 | [psps.sql](../internal/db/queries/psps.sql) | 9 | `psps` |
 | [purchased_credits.sql](../internal/db/queries/purchased_credits.sql) | 2 | `payments` |
-| [rail_pull_prune.sql](../internal/db/queries/rail_pull_prune.sql) | 6 | `invoice_attempts`, `maintenance_runs`, `payments`, `product_access`, `subscriptions` |
+| [rail_pull_prune.sql](../internal/db/queries/rail_pull_prune.sql) | 6 | `collection_attempts`, `maintenance_runs`, `payments`, `product_access`, `subscriptions` |
 | [rebill_cycles.sql](../internal/db/queries/rebill_cycles.sql) | 3 | `rebill_cycles` |
-| [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `operator_finding_records`, `payment_methods`, `provider_listed_rebills`, `psp_refresh_watermarks`, `operator_findings`, `subscription_verifications`, `subscriptions` |
+| [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `operator_finding_records`, `payment_methods`, `provider_listed_rebills`, `psp_refresh_watermarks`, `operator_findings`, `subscriptions` |
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |
-| [retention.sql](../internal/db/queries/retention.sql) | 15 | `consumptions`, `invoice_attempts`, `leases`, `limit_windows`, `operation_log`, `parked_provider_subscriptions`, `provider_intents`, `provider_listed_rebills`, `operator_findings`, `run_leases`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
+| [retention.sql](../internal/db/queries/retention.sql) | 15 | `collection_attempts`, `consumptions`, `leases`, `limit_windows`, `operation_log`, `parked_provider_subscriptions`, `provider_intents`, `provider_listed_rebills`, `operator_findings`, `run_leases`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
 | [revenue.sql](../internal/db/queries/revenue.sql) | 4 | `invoice_lines` |
 | [run_leases.sql](../internal/db/queries/run_leases.sql) | 2 | `run_leases` |
 | [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `running_charges` |
@@ -249,33 +245,32 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [solana_pay.sql](../internal/db/queries/solana_pay.sql) | 10 | `solana_pay_receipts`, `solana_pay_references` |
 | [solana_subscriptions.sql](../internal/db/queries/solana_subscriptions.sql) | 4 | `solana_subscriptions` |
 | [stored_card_refresh.sql](../internal/db/queries/stored_card_refresh.sql) | 4 | `payment_methods`, `operator_findings`, `stored_card_checks` |
-| [stripe_fees.sql](../internal/db/queries/stripe_fees.sql) | 6 | `processor_fees`, `stripe_fee_reads` |
-| [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 13 | `operator_finding_records`, `money_settings`, `ownership_claims`, `parked_provider_subscriptions`, `stored_card_checks`, `subscription_cancellations`, `subscription_changes`, `subscription_verifications` |
+| [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 11 | `money_accounts`, `operator_finding_records`, `parked_provider_subscriptions`, `psp_reads`, `stored_card_checks`, `subscription_changes` |
 | [subscriptions.sql](../internal/db/queries/subscriptions.sql) | 10 | `subscriptions` |
-| [usage_billing.sql](../internal/db/queries/usage_billing.sql) | 7 | `money_settings` |
-| [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 15 | `invoice_lines`, `invoices`, `owed_items`, `payments` |
-| [usage_posting.sql](../internal/db/queries/usage_posting.sql) | 7 | `usage_card_prints`, `usage_pending`, `usage_receipts`, `usage_totals` |
+| [usage_billing.sql](../internal/db/queries/usage_billing.sql) | 7 | `money_accounts` |
+| [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 13 | `invoice_lines`, `invoices`, `payments` |
+| [usage_posting.sql](../internal/db/queries/usage_posting.sql) | 6 | `money_accounts`, `usage_card_prints`, `usage_receipts`, `usage_totals` |
 | [webhook_events.sql](../internal/db/queries/webhook_events.sql) | 2 | `webhook_events` |
 | [webhook_health.sql](../internal/db/queries/webhook_health.sql) | 5 | `psp_refresh_watermarks`, `psp_sync_state`, `webhook_health_daily` |
 
 The list covers the billing tables declared by the migrations. Usage events live in ClickHouse. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
-- `balance_transactions`, `balances`, `book_identity`, `carts`, `catalog_applications`
+- `balance_transactions`, `book_identity`, `carts`, `catalog_applications`
 - `catalog_meters`, `catalog_limits`, `catalog_grants`, `consumptions`, `merchant_config_changes`, `credit_lots`
-- `customer_tiers`, `customers`, `dashboard_configs`, `delivery_receipts`, `destructive_actions`, `destructive_holds`
+- `customers`, `dashboard_configs`, `delivery_receipts`, `destructive_actions`, `destructive_holds`
 - `disputes`, `eventlog_events`, `eventlog_streams`, `operator_finding_records`
-- `idempotency_keys`, `import_records`, `imports`, `invoice_attempts`
-- `invoice_lines`, `invoices`, `lease_in_flight`, `leases`
+- `idempotency_keys`, `import_records`, `imports`, `collection_attempts`
+- `invoice_lines`, `invoices`, `leases`
 - `limit_windows`, `maintenance_runs`, `mandates`
-- `merchants`, `money_settings`, `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`
-- `mrr_risk_episodes`, `notification_issue_revisions`, `operation_log`, `owed_items`
-- `ownership_claims`, `parked_provider_subscriptions`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`
-- `price_keys`, `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `products`
-- `processor_fees`, `provider_bills`, `provider_catalog_objects`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`, `provider_schedules`, `provisioning_tokens`
+- `merchants`, `money_accounts`, `mrr_log`
+- `notification_versions`, `operation_log`
+- `parked_provider_subscriptions`, `payment_attempts`, `payment_methods`, `payments`
+- `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `products`
+- `provider_bills`, `provider_catalog_objects`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`, `provider_schedules`, `provisioning_tokens`
 - `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`, `rebill_cycles`, `operator_findings`
 - `run_leases`, `running_charges`, `scheduled_changes`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
-- `stored_card_checks`, `stripe_fee_reads`, `subscription_cancellations`, `subscription_changes`, `subscription_mrr`
-- `subscription_verifications`, `subscriptions`, `usage_card_prints`, `usage_pending`, `usage_receipts`, `usage_totals`, `webhook_events`
+- `stored_card_checks`, `subscription_changes`
+- `subscriptions`, `usage_card_prints`, `usage_holds`, `usage_receipts`, `usage_totals`, `webhook_events`
 - `webhook_health_daily`
 
 </details>

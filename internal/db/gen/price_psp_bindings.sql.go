@@ -11,6 +11,22 @@ import (
 	"github.com/google/uuid"
 )
 
+const countPriceEdit = `-- name: CountPriceEdit :exec
+UPDATE billing.prices SET edits = edits + 1, updated_at = now()
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+`
+
+type CountPriceEditParams struct {
+	MerchantID uuid.UUID
+	PriceID    uuid.UUID
+}
+
+// Its PSP links changed: an edit of the version.
+func (q *Queries) CountPriceEdit(ctx context.Context, arg CountPriceEditParams) error {
+	_, err := q.db.Exec(ctx, countPriceEdit, arg.MerchantID, arg.PriceID)
+	return err
+}
+
 const deletePricePSPBindings = `-- name: DeletePricePSPBindings :execrows
 DELETE FROM billing.price_psp_bindings
 WHERE merchant_id = $1::uuid AND price_id = $2::uuid
@@ -31,36 +47,38 @@ func (q *Queries) DeletePricePSPBindings(ctx context.Context, arg DeletePricePSP
 
 const insertPricePSPBinding = `-- name: InsertPricePSPBinding :execrows
 INSERT INTO billing.price_psp_bindings
-(merchant_id, price_id, psp_id, plan_id, price_ref, recurring_billing_option_id, plan_pda, flex_id, configuration)
-SELECT $1::uuid, $2::uuid, $3::uuid,
-    $4, $5, $6, $7, $8, $9::jsonb
+(merchant_id, price_id, psp_id, rail, plan_id, price_ref, recurring_billing_option_id, plan_pda, flex_id, configuration)
+SELECT $1::uuid, $2::uuid, psp.id, psp.rail,
+    $3, $4, $5, $6, $7, $8::jsonb
 FROM billing.prices owned_price
+JOIN billing.psps psp ON psp.merchant_id = owned_price.merchant_id AND psp.id = $9::uuid
 WHERE owned_price.merchant_id=$1::uuid AND owned_price.id=$2::uuid
 `
 
 type InsertPricePSPBindingParams struct {
 	MerchantID               uuid.UUID
 	PriceID                  uuid.UUID
-	PspID                    uuid.UUID
 	PlanID                   *string
 	PriceRef                 *string
 	RecurringBillingOptionID *string
 	PlanPda                  *string
 	FlexID                   *string
 	Configuration            []byte
+	PspID                    uuid.UUID
 }
 
+// A link states its PSP's rail.
 func (q *Queries) InsertPricePSPBinding(ctx context.Context, arg InsertPricePSPBindingParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertPricePSPBinding,
 		arg.MerchantID,
 		arg.PriceID,
-		arg.PspID,
 		arg.PlanID,
 		arg.PriceRef,
 		arg.RecurringBillingOptionID,
 		arg.PlanPda,
 		arg.FlexID,
 		arg.Configuration,
+		arg.PspID,
 	)
 	if err != nil {
 		return 0, err
@@ -69,7 +87,7 @@ func (q *Queries) InsertPricePSPBinding(ctx context.Context, arg InsertPricePSPB
 }
 
 const listPricePSPBindings = `-- name: ListPricePSPBindings :many
-SELECT b.merchant_id, b.price_id, b.psp_id, b.plan_id, b.price_ref, b.recurring_billing_option_id, b.plan_pda, b.flex_id, b.configuration, p.rail, p.key AS psp_key, (p.superseded_at IS NOT NULL)::boolean AS superseded,
+SELECT b.merchant_id, b.price_id, b.psp_id, b.rail, b.plan_id, b.price_ref, b.recurring_billing_option_id, b.plan_pda, b.flex_id, b.configuration, p.key AS psp_key, (p.superseded_at IS NOT NULL)::boolean AS superseded,
     COALESCE(NOT o.active OR o.deleted_at IS NOT NULL OR COALESCE(NOT product.active OR product.deleted_at IS NOT NULL, false), false)::boolean AS provider_retired
 FROM billing.price_psp_bindings b
 JOIN billing.psps p ON p.id = b.psp_id AND p.merchant_id = b.merchant_id
@@ -92,13 +110,13 @@ type ListPricePSPBindingsRow struct {
 	MerchantID               uuid.UUID
 	PriceID                  uuid.UUID
 	PspID                    uuid.UUID
+	Rail                     string
 	PlanID                   *string
 	PriceRef                 *string
 	RecurringBillingOptionID *string
 	PlanPda                  *string
 	FlexID                   *string
 	Configuration            []byte
-	Rail                     string
 	PspKey                   string
 	Superseded               bool
 	ProviderRetired          bool
@@ -119,13 +137,13 @@ func (q *Queries) ListPricePSPBindings(ctx context.Context, arg ListPricePSPBind
 			&i.MerchantID,
 			&i.PriceID,
 			&i.PspID,
+			&i.Rail,
 			&i.PlanID,
 			&i.PriceRef,
 			&i.RecurringBillingOptionID,
 			&i.PlanPda,
 			&i.FlexID,
 			&i.Configuration,
-			&i.Rail,
 			&i.PspKey,
 			&i.Superseded,
 			&i.ProviderRetired,
@@ -201,7 +219,7 @@ func (q *Queries) ListProviderObjectHolders(ctx context.Context, arg ListProvide
 }
 
 const lockPriceForBindingUpdate = `-- name: LockPriceForBindingUpdate :one
-SELECT id, product_id, key FROM billing.prices
+SELECT id FROM billing.prices
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -211,17 +229,11 @@ type LockPriceForBindingUpdateParams struct {
 	PriceID    uuid.UUID
 }
 
-type LockPriceForBindingUpdateRow struct {
-	ID        uuid.UUID
-	ProductID uuid.UUID
-	Key       string
-}
-
-func (q *Queries) LockPriceForBindingUpdate(ctx context.Context, arg LockPriceForBindingUpdateParams) (LockPriceForBindingUpdateRow, error) {
+func (q *Queries) LockPriceForBindingUpdate(ctx context.Context, arg LockPriceForBindingUpdateParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, lockPriceForBindingUpdate, arg.MerchantID, arg.PriceID)
-	var i LockPriceForBindingUpdateRow
-	err := row.Scan(&i.ID, &i.ProductID, &i.Key)
-	return i, err
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const resolvePriceBindingPSP = `-- name: ResolvePriceBindingPSP :many

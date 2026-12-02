@@ -4,10 +4,10 @@
 -- cancel decision, its end, its record); an end of a canceled one, the last
 -- (its start, its cancel decision, its paid period, a charge).
 WITH charges AS (
-    SELECT min(p.purchased_at) AS first_at, max(p.purchased_at) AS last_at
+    SELECT min(p.occurred_at) AS first_at, max(p.occurred_at) AS last_at
       FROM billing.payments p
      WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.subscription_id = sqlc.arg(id)::uuid
-       AND p.deleted_at IS NULL AND p.status IN ('succeeded', 'refunded') AND p.amount > 0
+       AND p.deleted_at IS NULL AND p.reversal_kind IS NULL AND p.amount > 0
 )
 UPDATE billing.subscriptions s SET provider_read_at = sqlc.arg(read_at)::timestamptz,
     started_at = COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.ended_at, s.created_at, c.first_at)),
@@ -45,7 +45,7 @@ SET started_at = sqlc.arg(started_at)::timestamptz, lifecycle_rev = s.lifecycle_
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.deleted_at IS NULL
   AND (s.started_at IS NULL OR s.started_at > sqlc.arg(started_at)::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
-                    AND b.origin = 'subscription' AND b.status = 'complete' AND b.period_starts_at < sqlc.arg(started_at)::timestamptz)
+                    AND b.origin = 'subscription' AND b.status = 'paid' AND b.period_starts_at < sqlc.arg(started_at)::timestamptz)
 RETURNING s.*;
 
 -- name: CorrectPaidThrough :many
@@ -59,16 +59,6 @@ SET current_period_starts_at = CASE WHEN status = 'canceled' THEN current_period
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL
   AND status IN ('active', 'past_due', 'awaiting_method', 'unverified', 'canceled')
 RETURNING *;
-
--- name: RecoverCancellationReason :exec
--- The decision takes the recovered reason, and the decision date the
--- subscription now records where it is earlier than the evidence.
-UPDATE billing.subscription_cancellations c
-SET cancel_type = sqlc.arg(cancel_type)::text,
-    decided_at = CASE WHEN c.reversed_at IS NULL THEN LEAST(c.decided_at, s.canceled_at) ELSE c.decided_at END
-FROM billing.subscriptions s
-WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = sqlc.arg(subscription_id)::uuid AND c.cancel_type = 'unknown'
-  AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id;
 
 -- name: SettleBookEnd :many
 -- A read dated a canceled subscription's paid-through before the end its book

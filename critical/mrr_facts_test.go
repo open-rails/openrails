@@ -4,14 +4,18 @@ package critical_test
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
@@ -26,6 +30,11 @@ func TestMRRFacts(t *testing.T) {
 	t.Run("OR-J42-S35/an-add-on-bought-before-the-end-turns-the-churn-into-contraction", addOnTurnsChurnIntoContraction)
 	t.Run("OR-J42-S36/at-risk-mrr-follows-a-price-change-during-a-case", atRiskFollowsAPriceChange)
 	t.Run("OR-J42-S57/a-history-a-provider-read-writes-is-the-history-the-live-changes-wrote", restatedHistoryIsTheLiveOne)
+	t.Run("OR-J42-S60/cancel-resume-cancel-keeps-both-decisions-each-with-its-own-type-reason-and-actor", cancelResumeCancelKeepsBoth)
+	t.Run("OR-J42-S61/nothing-is-written-at-a-period-end-and-no-fact-is-dated-ahead", nothingWrittenAtAnEnd)
+	t.Run("OR-J42-S62/a-restate-writes-the-same-history-twice-and-the-log-refuses-any-other-change", restateIsIdempotent)
+	t.Run("OR-J42-S63/two-subscriptions-of-one-customer-change-at-once-without-waiting-on-each-other", customerChangesDoNotWait)
+	t.Run("OR-J42-S64/a-write-stamped-before-the-latest-fact-lands-after-it", lateStampedWritesLandInOrder)
 }
 
 // usdOnly filters a metrics query to dollars.
@@ -38,14 +47,16 @@ func mrrThrough(t *testing.T, a *authorityWorld, measure string, to time.Time) i
 	return whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{measure}, Range: window, Filters: usdOnly}))[measure])
 }
 
-// subscriptionMRRRow is the subscription's MRR row as its writers left it:
-// its level and its end.
+// subscriptionMRRRow is the subscription's MRR now as its log states it:
+// what it adds while live and the end its cancel states, still ahead.
 func subscriptionMRRRow(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) (int64, *time.Time) {
 	t.Helper()
+	rows := mrrDerived(t, a.world, a.alpha.MerchantID().UUID(), a.clock.Now(), "SELECT level, ends_at FROM mrr_now WHERE subscription_id = $2", sub.UUID())
+	defer rows.Close()
+	require.True(t, rows.Next(), "the subscription has MRR facts")
 	var level int64
 	var ends *time.Time
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT mrr, ends_at FROM "+pgx.Identifier{a.schema, "subscription_mrr"}.Sanitize()+
-		" WHERE merchant_id = $1 AND subscription_id = $2", a.alpha.MerchantID().UUID(), sub.UUID()).Scan(&level, &ends))
+	require.NoError(t, rows.Scan(&level, &ends))
 	return level, ends
 }
 
@@ -157,7 +168,7 @@ func atRiskFollowsAPriceChange(t *testing.T) {
 		t.Helper()
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
 			q, ids := gen.New(tx), []uuid.UUID{sub.ID.UUID()}
-			old, err := q.ListMRRSubscriptions(ctx, gen.ListMRRSubscriptionsParams{MerchantID: a.alpha.MerchantID().UUID(), Ids: ids})
+			old, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: a.alpha.MerchantID().UUID(), Ids: ids})
 			if err != nil {
 				return err
 			}
@@ -165,11 +176,11 @@ func atRiskFollowsAPriceChange(t *testing.T) {
 				append([]any{a.alpha.MerchantID().UUID(), sub.ID.UUID(), at}, args...)...); err != nil {
 				return err
 			}
-			written, err := q.ListMRRSubscriptions(ctx, gen.ListMRRSubscriptionsParams{MerchantID: a.alpha.MerchantID().UUID(), Ids: ids})
+			written, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: a.alpha.MerchantID().UUID(), Ids: ids})
 			if err != nil {
 				return err
 			}
-			return mrrhistory.Track(ctx, q, &old[0], &written[0])
+			return mrrhistory.Record(ctx, q, &old[0], &written[0], mrrhistory.Who{})
 		}))
 	}
 	write(declined, "status = 'past_due'")
@@ -186,10 +197,8 @@ func atRiskFollowsAPriceChange(t *testing.T) {
 	require.Equal(t, map[string]int64{"USD past_due": weeklyTwentyMRR}, at(repriced.Add(30*time.Minute), "risk_reason"))
 	require.Empty(t, at(recovered.Add(30*time.Minute)))
 	require.Equal(t, []string{"past_due recovered [past_due past_due]"}, riskCases(t, a.world, a.alpha, sub.ID), "the change ends its episode at the old amount and begins one at the new")
-	rows, err := a.pool.Query(t.Context(), "SELECT mrr_at_entry FROM "+pgx.Identifier{a.schema, "mrr_risk_episodes"}.Sanitize()+
-		" WHERE merchant_id = $1 AND subscription_id = $2 AND reason = 'any' ORDER BY entered_at", a.alpha.MerchantID().UUID(), sub.ID.UUID())
-	require.NoError(t, err)
-	amounts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	amounts, err := pgx.CollectRows(mrrDerived(t, a.world, a.alpha.MerchantID().UUID(), a.clock.Now(),
+		"SELECT amount::bigint FROM mrr_rk WHERE subscription_id = $2 AND reason = 'any' AND amount > 0 ORDER BY at", sub.ID.UUID()), pgx.RowTo[int64])
 	require.NoError(t, err)
 	require.Equal(t, []int64{weeklyTenMRR, weeklyTwentyMRR}, amounts, "the case's MRR whatever its reasons, at each amount")
 	require.Equal(t, map[string]float64{"USD": 1}, recoveryRate(t, a.alpha, riskWindow(began, a.clock.Now())))
@@ -250,7 +259,7 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			q := gen.New(tx)
 			old := map[uuid.UUID]gen.BillingSubscription{}
-			rows, err := q.ListMRRSubscriptions(ctx, gen.ListMRRSubscriptionsParams{MerchantID: mid, Ids: before})
+			rows, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: mid, Ids: before})
 			if err != nil {
 				return err
 			}
@@ -258,19 +267,20 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 				old[r.ID] = r
 			}
 			ids := write(tx)
-			written, err := q.ListMRRSubscriptions(ctx, gen.ListMRRSubscriptionsParams{MerchantID: mid, Ids: ids})
+			written, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: mid, Ids: ids})
 			if err != nil {
 				return err
 			}
-			var changes []mrrhistory.Change
 			for i := range written {
-				c := mrrhistory.Change{New: &written[i]}
+				var before *gen.BillingSubscription
 				if o, ok := old[written[i].ID]; ok {
-					c.Old = &o
+					before = &o
 				}
-				changes = append(changes, c)
+				if err := mrrhistory.Record(ctx, q, before, &written[i], mrrhistory.Who{}); err != nil {
+					return err
+				}
 			}
-			return mrrhistory.TrackAll(ctx, q, changes)
+			return nil
 		}))
 	}
 	newCustomer := func() uuid.UUID {
@@ -319,4 +329,325 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 	require.Equal(t, []string{mrrKind("USD", "new", memberMRR), mrrKind("USD", "expansion", addOnMRR), mrrKind("USD", "contraction", -memberMRR)}, mrrKinds(liveMoves))
 	require.Equal(t, liveMoves, readMoves, "the read's history is the live one: kinds, causes, levels, logos and instants")
 	require.True(t, readMoves[2].Scheduled && readMoves[2].OccurredAt.Equal(ends), "the cancel's end is ahead, scheduled")
+}
+
+// cancelResumeCancelKeepsBoth: a customer cancels at period end, staff
+// resume it, then staff cancel it with a reason. Each decision is a cancel
+// row of its own, never overwritten: its type, reason and who made it.
+func cancelResumeCancelKeepsBoth(t *testing.T) {
+	a, _, sub := purchasedMembership(t)
+	mid := a.alpha.MerchantID().UUID()
+	began := a.clock.Now()
+	customerCancel(t, a, sub.ID)
+	a.clock.Advance(time.Hour)
+	_, err := a.alpha.ResumeSubscription(t.Context(), sub.ID)
+	require.NoError(t, err)
+	a.clock.Advance(time.Hour)
+	const reason = "S60: account closed by support"
+	_, err = a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: reason})
+	require.NoError(t, err)
+
+	decisions := cancelDecisions(t, a.world, mid, sub.ID.UUID())
+	require.Len(t, decisions, 3, "%+v", decisions)
+	first, resumed, second := decisions[0], decisions[1], decisions[2]
+	require.Equal(t, "decided", first.Action)
+	require.Equal(t, "user", first.CancelType)
+	require.Empty(t, first.Reason, "a customer's own words are not a staff reason")
+	require.Equal(t, "user", first.Origin)
+	require.NotEmpty(t, first.Actor)
+	require.Equal(t, "reversed", resumed.Action)
+	require.Equal(t, "decided", second.Action)
+	require.Equal(t, "merchant", second.CancelType)
+	require.Equal(t, reason, second.Reason)
+	require.NotEqual(t, first.Actor, second.Actor)
+	current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+	require.NoError(t, err)
+	if current.CancelFeedback != nil {
+		require.NotEqual(t, reason, *current.CancelFeedback, "a staff reason stays off the customer's feedback")
+	}
+	counts := split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cancellations"}, By: []string{"reversed"},
+		Range: &billing.MetricsRange{From: began.Add(-time.Hour).Format(time.RFC3339), To: a.clock.Now().Add(time.Second).Format(time.RFC3339)}}), "reversed", "cancellations")
+	require.Equal(t, map[string]int64{"true": 1, "false": 1}, counts, "both decisions count, the first reversed")
+}
+
+// nothingWrittenAtAnEnd: a cancel at period end writes its decision when it
+// is made, dated then; the end passes and the billing pass runs with nothing
+// written, and no fact is ever dated after the clock.
+func nothingWrittenAtAnEnd(t *testing.T) {
+	a, _, sub := purchasedMembership(t)
+	mid := a.alpha.MerchantID().UUID()
+	end := *sub.CurrentPeriodEndsAt
+	ahead := func() int {
+		t.Helper()
+		var n int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "mrr_log")+" WHERE merchant_id = $1 AND occurred_at > $2",
+			mid, a.clock.Now()).Scan(&n))
+		return n
+	}
+	customerCancel(t, a, sub.ID)
+	require.Zero(t, ahead(), "the end ahead is the cancel row's ends_at, no fact dated then")
+	written := mrrLog(t, a.world, mid, sub.ID.UUID())
+	require.Equal(t, "cancel decided user", written[len(written)-1])
+
+	fleet := startFleet(t, a.world)
+	a.clock.Advance(end.Sub(a.clock.Now()) + time.Hour)
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	require.Equal(t, written, mrrLog(t, a.world, mid, sub.ID.UUID()), "nothing is written at the end")
+	require.Zero(t, ahead())
+	require.Zero(t, mrrThrough(t, a, "mrr", a.clock.Now()), "the end counts from the cancel row")
+	require.EqualValues(t, dailyTenMRR, mrrThrough(t, a, "mrr", end))
+}
+
+// rawMRR writes subscriptions of one plan as their writers do, each change
+// recorded in its transaction.
+type rawMRR struct {
+	w                   *world
+	database            *db.DB
+	ctx                 context.Context
+	mid                 uuid.UUID
+	product, price, psp uuid.UUID
+}
+
+func newRawMRR(t *testing.T, key string) rawMRR {
+	t.Helper()
+	a, _ := newPaymentWorld(t)
+	w := a.world
+	id := mrrPlan(t, w.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000, BillingIntervalMonths: ptr(1)}})
+	r := rawMRR{w: w, ctx: merchant.WithID(t.Context(), w.alpha.MerchantID()), mid: w.alpha.MerchantID().UUID()}
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT product_id, id FROM "+booksTable(w, "prices")+" WHERE merchant_id = $1 AND public_id = $2",
+		r.mid, id.String()).Scan(&r.product, &r.price))
+	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	require.NoError(t, err)
+	require.NotEmpty(t, psps.Items)
+	r.psp = psps.Items[0].ID.UUID()
+	r.database, err = producerDB(w.pool, w.schema)
+	require.NoError(t, err)
+	return r
+}
+
+func (r rawMRR) customer(t *testing.T) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := r.w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(r.w, "customers")+" (merchant_id, id) VALUES ($1, $2)", r.mid, id)
+	require.NoError(t, err)
+	return id
+}
+
+// insert writes an active subscription of the customer, started at start
+// (none when nil), and records it.
+func (r rawMRR) insert(t *testing.T, customer uuid.UUID, ref string, start *time.Time, at time.Time) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	require.NoError(t, r.database.MerchantTx(r.ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id,"+
+			" started_at, current_period_starts_at, current_period_ends_at, created_at, updated_at)"+
+			" VALUES ($1, $2, $3, $4, 'active', 'stripe', 'provider', $5, $6, $7, $8, $9, $10, $10) RETURNING id",
+			r.mid, customer, r.product, r.price, ref, r.psp, start, at, at.AddDate(0, 1, 0), at).Scan(&id); err != nil {
+			return err
+		}
+		q := gen.New(tx)
+		written, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: r.mid, Ids: []uuid.UUID{id}})
+		if err != nil {
+			return err
+		}
+		return mrrhistory.Record(ctx, q, nil, &written[0], mrrhistory.Who{})
+	}))
+	return id
+}
+
+// change sets set (its arguments from $4) on the subscription, stamped at at,
+// in tx and records it.
+func (r rawMRR) change(ctx context.Context, tx pgx.Tx, id uuid.UUID, at time.Time, set string, args ...any) error {
+	q, ids := gen.New(tx), []uuid.UUID{id}
+	old, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: r.mid, Ids: ids})
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "UPDATE billing.subscriptions SET "+set+", row_version = row_version + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
+		append([]any{r.mid, id, at}, args...)...); err != nil {
+		return err
+	}
+	written, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: r.mid, Ids: ids})
+	if err != nil {
+		return err
+	}
+	return mrrhistory.Record(ctx, q, &old[0], &written[0], mrrhistory.Who{})
+}
+
+// restateIsIdempotent: a read states a subscription's start and its history
+// is written; a second restate writes the same history. The log refuses any
+// other change: an update, a truncate, and a delete but of the imported
+// levels of the subscription the transaction names.
+func restateIsIdempotent(t *testing.T) {
+	r := newRawMRR(t, "s62-member")
+	w := r.w
+	now := w.clock.Now().Truncate(time.Second)
+	start := now.Add(-20 * 24 * time.Hour)
+	customer := r.customer(t)
+	id := r.insert(t, customer, "s62-member", nil, now.Add(-time.Hour))
+	other := r.insert(t, r.customer(t), "s62-other", nil, now.Add(-time.Hour))
+	for _, sub := range []uuid.UUID{id, other} {
+		require.NoError(t, r.database.MerchantTx(r.ctx, func(ctx context.Context, tx pgx.Tx) error {
+			reason, err := reconcile.FillSubscriptionUnknowns(ctx, r.database.NewWithPgxTx(tx), sub, nil, &start, now, nil)
+			require.Empty(t, reason)
+			return err
+		}))
+	}
+	w.clock.Advance(time.Hour)
+	require.NoError(t, r.database.MerchantTx(r.ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return r.change(ctx, tx, id, w.clock.Now(), "quantity = 2")
+	}))
+	history := func() []string {
+		t.Helper()
+		rows, err := w.pool.Query(t.Context(), `SELECT l.kind || ' ' || l.occurred_at || ' ' || COALESCE(l.currency || ' ' || l.mrr_before || '->' || l.mrr || ' ' || l.cause
+			|| ' ' || l.imported || ' ' || l.returned, '') FROM `+booksTable(w, "mrr_log")+` l
+			WHERE l.merchant_id = $1 AND l.subscription_id = $2 ORDER BY l.occurred_at, l.imported DESC, l.id`, r.mid, id)
+		require.NoError(t, err)
+		out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		return out
+	}
+	written, moves := history(), mrrMoves(t, w, w.alpha, billing.CustomerID(customer))
+	require.Equal(t, []string{mrrKind("USD", "new", 30_000_000), mrrKind("USD", "expansion", 30_000_000)}, mrrKinds(moves))
+	require.NoError(t, r.database.MerchantTx(r.ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return mrrhistory.Restate(ctx, gen.New(tx), r.mid, []uuid.UUID{id}, w.clock.Now())
+	}))
+	require.Equal(t, written, history(), "a second restate writes the same history")
+	require.Equal(t, moves, mrrMoves(t, w, w.alpha, billing.CustomerID(customer)))
+
+	log := booksTable(w, "mrr_log")
+	refused := func(why string, statements ...string) {
+		t.Helper()
+		tx, err := w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+		var last error
+		for _, sql := range statements {
+			args := []any{r.mid, id}
+			if !strings.Contains(sql, "$1") {
+				args = nil
+			}
+			if _, last = tx.Exec(t.Context(), sql, args...); last != nil {
+				break
+			}
+		}
+		var pgErr *pgconn.PgError
+		require.True(t, errors.As(last, &pgErr), "%s: %v", why, last)
+		require.Equal(t, "23514", pgErr.Code, why)
+	}
+	name := func(sub uuid.UUID) string {
+		return "SELECT set_config('openrails.restated_subscription_id', '" + sub.String() + "', true) WHERE $1::uuid IS NOT NULL AND $2::uuid IS NOT NULL"
+	}
+	refused("an update", "UPDATE "+log+" SET mrr = mrr WHERE merchant_id = $1 AND subscription_id = $2")
+	refused("a delete no restate names", "DELETE FROM "+log+" WHERE merchant_id = $1 AND subscription_id = $2 AND imported")
+	refused("a delete of another subscription's history", name(other), "DELETE FROM "+log+" WHERE merchant_id = $1 AND subscription_id = $2 AND imported")
+	refused("a delete of a live level", name(id), "DELETE FROM "+log+" WHERE merchant_id = $1 AND subscription_id = $2 AND NOT imported")
+	refused("a truncate", "TRUNCATE "+log)
+	tx, err := w.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	_, err = tx.Exec(t.Context(), name(id), r.mid, id)
+	require.NoError(t, err)
+	deleted, err := tx.Exec(t.Context(), "DELETE FROM "+log+" WHERE merchant_id = $1 AND subscription_id = $2 AND imported", r.mid, id)
+	require.NoError(t, err, "a restate deletes the history of the subscription it names")
+	require.Positive(t, deleted.RowsAffected())
+}
+
+// customerChangesDoNotWait: one transaction changes a customer's
+// subscription and stays open; another changes the customer's other
+// subscription and commits without waiting on any lock of the first's.
+func customerChangesDoNotWait(t *testing.T) {
+	r := newRawMRR(t, "s63-member")
+	w := r.w
+	now := w.clock.Now().Truncate(time.Second)
+	started := now.Add(-10 * 24 * time.Hour)
+	customer := r.customer(t)
+	first := r.insert(t, customer, "s63-first", &started, started)
+	second := r.insert(t, customer, "s63-second", &started, started)
+	w.clock.Advance(time.Hour)
+	at := w.clock.Now()
+
+	held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- r.database.MerchantTx(r.ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if err := r.change(ctx, tx, first, at, "quantity = 2"); err != nil {
+				close(held)
+				return err
+			}
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	err := r.database.MerchantTx(r.ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '2s'"); err != nil {
+			return err
+		}
+		return r.change(ctx, tx, second, at, "quantity = 2")
+	})
+	close(release)
+	require.NoError(t, err, "the second subscription's change waits on nothing the first's holds")
+	require.NoError(t, <-done)
+	require.Equal(t, []string{mrrKind("USD", "new", 30_000_000), mrrKind("USD", "expansion", 30_000_000), mrrKind("USD", "expansion", 30_000_000),
+		mrrKind("USD", "expansion", 30_000_000)}, mrrKinds(mrrMoves(t, w, w.alpha, billing.CustomerID(customer))), "every change counts, a movement each transaction")
+}
+
+// lateStampedWritesLandInOrder: a writer stamped by an earlier clock (SQL
+// now() at its transaction's start, another instance's) commits after a
+// later write under the subscription's lock. Its facts land after the latest:
+// the level chain counts every seat change in order, and an amended end
+// after its decision moves the end.
+func lateStampedWritesLandInOrder(t *testing.T) {
+	r := newRawMRR(t, "s64-member")
+	w := r.w
+	base := w.clock.Now().Truncate(time.Second)
+	started := base.Add(-10 * 24 * time.Hour)
+	customer := r.customer(t)
+	id := r.insert(t, customer, "s64-member", &started, started)
+	write := func(at time.Time, set string, args ...any) {
+		t.Helper()
+		require.NoError(t, r.database.MerchantTx(r.ctx, func(ctx context.Context, tx pgx.Tx) error { return r.change(ctx, tx, id, at, set, args...) }))
+	}
+	write(base.Add(3*time.Hour), "quantity = 2")
+	write(base.Add(1*time.Hour), "quantity = 3")
+	write(base.Add(4*time.Hour), "quantity = 1")
+	decided, ends, amended := base.Add(6*time.Hour), base.Add(20*24*time.Hour), base.Add(15*24*time.Hour)
+	write(decided, "status = 'canceled', cancel_type = 'user', canceled_at = $4, ended_at = $5", decided, ends)
+	write(base.Add(5*time.Hour), "ended_at = $4", amended)
+	w.clock.Advance(7 * time.Hour)
+
+	var at []time.Time
+	rows, err := w.pool.Query(t.Context(), "SELECT occurred_at FROM "+booksTable(w, "mrr_log")+" WHERE merchant_id = $1 AND subscription_id = $2 ORDER BY id", r.mid, id)
+	require.NoError(t, err)
+	at, err = pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	require.NoError(t, err)
+	for i := 1; i < len(at); i++ {
+		require.False(t, at[i].Before(at[i-1]), "fact %d is dated before the one appended before it: %v", i, at)
+	}
+	decisions := cancelDecisions(t, w, r.mid, id)
+	require.Len(t, decisions, 2)
+	require.Equal(t, "amended", decisions[1].Action)
+	require.True(t, decisions[1].EndsAt.Equal(amended))
+
+	now := mrrDerived(t, w, r.mid, w.clock.Now(), "SELECT level, mrr, ends_at FROM mrr_now WHERE subscription_id = $2", id)
+	defer now.Close()
+	require.True(t, now.Next())
+	var level, mrr int64
+	var endsAt *time.Time
+	require.NoError(t, now.Scan(&level, &mrr, &endsAt))
+	now.Close()
+	require.EqualValues(t, 30_000_000, level, "one seat at the last write")
+	require.EqualValues(t, 30_000_000, mrr, "it adds until its amended end")
+	require.NotNil(t, endsAt)
+	require.True(t, endsAt.Equal(amended), "the amended end is the end: %s", endsAt)
+	sum, err := pgx.CollectExactlyOneRow(mrrDerived(t, w, r.mid, w.clock.Now(), "SELECT COALESCE(sum(delta), 0)::bigint FROM mrr_ln WHERE subscription_id = $2 AND occurred_at <= $3",
+		id, w.clock.Now()), pgx.RowTo[int64])
+	require.NoError(t, err)
+	require.EqualValues(t, 30_000_000, sum, "the level chain sums to the level: no change is counted twice or lost")
+	churn, err := pgx.CollectRows(mrrDerived(t, w, r.mid, settledBy(t, w), "SELECT occurred_at FROM mrr_mv WHERE customer_id = $2 AND kind = 'churn'", customer),
+		pgx.RowTo[time.Time])
+	require.NoError(t, err)
+	require.Len(t, churn, 1)
+	require.True(t, churn[0].Equal(amended), "the churn falls at the amended end: %s", churn[0])
 }

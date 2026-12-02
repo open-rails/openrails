@@ -31,6 +31,10 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `card_requires_https` | 400 | `invalid_request_error` | Card data is accepted only over HTTPS. |
 | `catalog_benefit_overlap` | 409 | `invalid_request_error` | Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group. |
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
+| `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or its payment is processing. |
+| `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired. |
+| `collection_attempt_closed` | 409 | `invalid_request_error` | The collection attempt already completed or was canceled. |
+| `collection_attempt_expired` | 410 | `invalid_request_error` | The collection attempt expired before it was paid. |
 | `consumption_not_found` | 404 | `invalid_request_error` | No consumption has this id. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
@@ -47,8 +51,8 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `customer_tenant_mismatch` | 403 | `authorization_error` | The signed-in account does not belong to this merchant's tenant. |
 | `dashboard_invalid` | 400 | `invalid_request_error` | The dashboard is invalid; metadata.errors lists why. |
 | `database_busy` | 503 | `api_error` | No database connection is available; retry shortly. |
-| `default_payment_method_invalid` | 400 | `invalid_request_error` | The card cannot be the customer's default for the currency. |
-| `default_payment_method_required` | 400 | `invalid_request_error` | The customer has no default card for the currency. |
+| `default_payment_method_invalid` | 400 | `invalid_request_error` | The card cannot be the customer's default. |
+| `default_payment_method_required` | 400 | `invalid_request_error` | The customer has no default card. |
 | `destructive_actions_held` | 409 | `invalid_request_error` | The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open. |
 | `embed_origins_required` | 400 | `invalid_request_error` | An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins. |
 | `entitlement_required` | 403 | `invalid_request_error` | A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks. |
@@ -75,17 +79,13 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `invalid_request_body` | 400 | `invalid_request_error` | The request body could not be read or is not one JSON value. |
 | `invalid_settlement_status_request` | 400 | `invalid_request_error` | A settlement status read needs a customer and a price. |
 | `invoice_action_not_allowed` | 409 | `invalid_request_error` | The invoice's origin or status does not allow this action. |
-| `invoice_attempt_closed` | 409 | `invalid_request_error` | The invoice attempt already completed or was canceled. |
-| `invoice_attempt_expired` | 410 | `invalid_request_error` | The invoice attempt expired before it was paid. |
 | `invoice_has_recurring_line` | 409 | `invalid_request_error` | An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid. |
-| `invoice_line_unavailable` | 422 | `invalid_request_error` | A line cannot be bought; param names it and metadata.code says why. |
-| `invoice_not_cancelable` | 409 | `invalid_request_error` | Only an open invoice, or one awaiting the customer's action, can be canceled. |
-| `invoice_not_payable` | 409 | `invalid_request_error` | The invoice takes no payment: it is paid, canceled or expired. |
-| `invoice_payment_in_progress` | 409 | `invalid_request_error` | A payment on this invoice is unresolved; read the invoice. |
-| `invoice_total_changed` | 409 | `invalid_request_error` | The invoice's total is not expected_total; preview it again. |
+| `invoice_not_payable` | 409 | `invalid_request_error` | The invoice takes no payment: it is paid or void. |
+| `invoice_not_voidable` | 409 | `invalid_request_error` | An open merchant invoice can be voided while its payment is idle or awaiting the customer. |
 | `invoker_scoped_principal` | 403 | `authorization_error` | An invoker-scoped credential spends a customer's balance but may not manage the account. |
 | `lease_not_found` | 404 | `invalid_request_error` | No lease of the merchant has this id, which is older than the replay horizon; start a new lease. |
 | `limit_not_found` | 404 | `invalid_request_error` | The catalog declares no limit under this key. |
+| `line_unavailable` | 422 | `invalid_request_error` | A line cannot be bought; param names it and metadata.code says why. |
 | `merchant_config_read_only` | 409 | `invalid_request_error` | The merchant's configuration is read from a file; change the file. |
 | `merchant_mismatch` | 412 | `invalid_request_error` | The credential is bound to a different merchant than OpenRails-Expected-Merchant; the operation was not executed. |
 | `merchant_unit_unsupported` | 400 | `invalid_request_error` | The currency is one of the merchant's own units, which the operation does not take: it takes a currency from OpenRails' registry. |
@@ -127,10 +127,9 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `platform_vault_unavailable` | 409 | `invalid_request_error` | The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared custodian. |
 | `price_change_currency_mismatch` | 422 | `invalid_request_error` | The target price must be in the subscription's currency. |
 | `price_change_target_archived` | 422 | `invalid_request_error` | The target price is archived. |
-| `price_increase_notice_too_short` | 422 | `invalid_request_error` | effective_at is inside the merchant's notice window for a price increase. |
 | `price_key_cadence_conflict` | 409 | `invalid_request_error` | The product's default price key is held by a price on another cadence. |
 | `price_key_not_found` | 404 | `invalid_request_error` | No price holds this key. |
-| `price_migration_in_progress` | 409 | `invalid_request_error` | The same price migration is being created by another request; retry once it answers. |
+| `price_migration_in_progress` | 409 | `invalid_request_error` | A live price migration already moves these prices' subscribers; cancel it first. |
 | `price_migration_not_found` | 404 | `invalid_request_error` | The price migration does not exist. |
 | `price_not_found` | 404 | `invalid_request_error` | The price does not exist. |
 | `price_not_sellable` | 400 | `invalid_request_error` | None of the price's methods can sell it. |
@@ -138,7 +137,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `product_not_found` | 404 | `invalid_request_error` | The product does not exist. |
 | `product_tier_group_conflict` | 409 | `invalid_request_error` | A customer holds live subscriptions to more than one product of the tier group. |
 | `product_tier_group_in_use` | 409 | `invalid_request_error` | The tier group cannot change while a subscription has a plan change in flight. |
-| `provider_cancel_held` | 409 | `invalid_request_error` | Canceling needs a destructive provider action that is not armed for this merchant. |
 | `provider_outcome_unknown` | 409 | `api_error` | The provider did not confirm the outcome; read the resource before retrying. |
 | `provider_price_unreadable` | 502 | `api_error` | The provider did not answer for the provider price's terms; retry. |
 | `provider_writes_disabled` | 503 | `api_error` | Provider writes are off for the merchant, so it takes no payment. |
@@ -193,6 +191,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `subscription_paid_through` | 409 | `invalid_request_error` | A canceled subscription to this product is still paid; buy again once its paid period ends. |
 | `subscription_resumable` | 409 | `invalid_request_error` | A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again. |
 | `too_many_buckets` | 400 | `invalid_request_error` | The window at the interval holds more buckets than a series answers (a usage series: 1,000); shorten the window or widen the interval. param is interval. |
+| `total_changed` | 409 | `invalid_request_error` | The total changed. Preview it again. |
 | `trial_unsupported_on_rail` | 400 | `invalid_request_error` | This rail cannot run a trial first phase. |
 | `trust_tier_pending` | 503 | `api_error` | The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly. |
 | `unknown_field` | 400 | `invalid_request_error` | The JSON body names a field the route does not accept; param is the field. |

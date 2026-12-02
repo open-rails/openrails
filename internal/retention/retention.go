@@ -31,13 +31,13 @@ const (
 	// PaymentAttempts keeps payment attempts, rebill cycles and NMI history
 	// months 25 months.
 	PaymentAttempts = 761 * Day
-	// ExpiredInvoiceAttempts keeps an invoice attempt that expired without
+	// ExpiredCollectionAttempts keeps a collection attempt that expired without
 	// reaching a provider 90 days past its expiry.
-	ExpiredInvoiceAttempts = 90 * Day
-	// UnpaidInvoices keeps an unpaid closed invoice that never started a payment
-	// attempt 397 days past its close: the checkout funnel compares a month
-	// with the same month a year before.
-	UnpaidInvoices = 397 * Day
+	ExpiredCollectionAttempts = 90 * Day
+	// AbandonedCheckouts keeps an expired checkout session with no payment and
+	// no collection attempt 397 days past its expiry: the checkout funnel
+	// compares a month with the same month a year before.
+	AbandonedCheckouts = 397 * Day
 	// MetricCounters keeps a daily webhook-health count 13 months: a month is
 	// compared with a year before.
 	MetricCounters = 397 * Day

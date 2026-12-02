@@ -377,7 +377,7 @@ type MerchantSettings struct {
 	BillingPeriodBoundary string `json:"billing_period_boundary,omitempty"`
 	// AlertEmail is the one mailbox critical alerts and test messages go to.
 	AlertEmail *string `json:"alert_email,omitempty"`
-	// RepriceNoticeWindowDays is how close to a renewal a price migration may not raise a price unacknowledged: 0 to 3650 days.
+	// RepriceNoticeWindowDays is how long after its creation a price migration that raises a price moves no one, unless short notice is acknowledged (default 30): 0 to 3650 days.
 	RepriceNoticeWindowDays *int `json:"reprice_notice_window_days,omitempty"`
 	// ProviderRefundAccess decides what a refund made in the provider's own
 	// dashboard does to access, on every rail: ProviderRefundRevokeOnFull

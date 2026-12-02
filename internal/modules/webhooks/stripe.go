@@ -32,6 +32,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -51,7 +52,7 @@ type StripeWebhookService struct {
 	MoneyService                 *money.MoneyService
 	DeduplicationService         *DeduplicationService
 	RailCustomerService          *payments.RailCustomerService
-	InvoiceAttemptService        *payment.InvoiceAttemptService
+	CollectionAttemptService     *payment.CollectionAttemptService
 	Clock                        clockwork.Clock
 	// ConvergeEnqueuer: subscription-state events are wake-up signals; the
 	// handler marks the subscription dirty and the coalesced River job fetches
@@ -478,7 +479,7 @@ func (s *StripeWebhookService) foldPaymentMethod(ctx context.Context, eventID st
 	}
 
 	err := s.withStripePaymentStateTx(ctx, pm.Customer, pm.ID, func(txdb *db.DB, tx pgx.Tx) error {
-		_, life, err := payments.MirrorAttachedStripePaymentMethod(ctx, txdb, payments.NewRailCustomerService(txdb), s.Clock, s.StripePaymentState, pm.ID, source, eventID)
+		_, life, err := payments.MirrorAttachedStripePaymentMethod(ctx, txdb, payments.NewRailCustomerService(txdb), s.Clock, s.StripePaymentState, pm.ID, source)
 		if err != nil {
 			return fmt.Errorf("mirror stripe payment method: %w", err)
 		}
@@ -732,7 +733,7 @@ func zeroTimePtr(t time.Time) *time.Time {
 }
 
 func (s *StripeWebhookService) handleCheckoutSessionExpired(ctx context.Context, obj json.RawMessage) error {
-	if s.InvoiceAttemptService == nil {
+	if s.CollectionAttemptService == nil {
 		return nil
 	}
 
@@ -741,7 +742,7 @@ func (s *StripeWebhookService) handleCheckoutSessionExpired(ctx context.Context,
 		return fmt.Errorf("parse checkout session: %w", err)
 	}
 	if invoicePayment(sess) {
-		return s.InvoiceAttemptService.CloseInvoiceHosted(ctx, parseInvoiceAttemptID(sess.Metadata), false)
+		return s.CollectionAttemptService.CloseInvoiceHosted(ctx, parseCollectionAttemptID(sess.Metadata), false)
 	}
 
 	return nil
@@ -778,10 +779,10 @@ func (s *StripeWebhookService) handleCheckoutSessionCompleted(ctx context.Contex
 		return nil
 	}
 	if invoicePayment(sess) {
-		if s.InvoiceAttemptService == nil {
+		if s.CollectionAttemptService == nil {
 			return errors.New("invoice purchase settlement unavailable")
 		}
-		return s.InvoiceAttemptService.SettleInvoiceHosted(ctx, parseInvoiceAttemptID(sess.Metadata), sess.ID, sess.PaymentIntent, sess.Currency, sess.AmountTotal)
+		return s.CollectionAttemptService.SettleInvoiceHosted(ctx, parseCollectionAttemptID(sess.Metadata), sess.ID, sess.PaymentIntent, sess.Currency, sess.AmountTotal)
 	}
 	return nil
 }
@@ -791,25 +792,25 @@ func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx conte
 	if err := json.Unmarshal(obj, &sess); err != nil {
 		return fmt.Errorf("parse checkout session: %w", err)
 	}
-	if s.InvoiceAttemptService == nil {
+	if s.CollectionAttemptService == nil {
 		return nil
 	}
-	sessionID := parseInvoiceAttemptID(sess.Metadata)
+	sessionID := parseCollectionAttemptID(sess.Metadata)
 	if sessionID == uuid.Nil {
 		return nil
 	}
 	if invoicePayment(sess) {
-		return s.InvoiceAttemptService.CloseInvoiceHosted(ctx, sessionID, true)
+		return s.CollectionAttemptService.CloseInvoiceHosted(ctx, sessionID, true)
 	}
 	return nil
 }
 
 // invoicePayment reports a Checkout Session that pays an invoice's attempt.
 func invoicePayment(sess stripeCheckoutSession) bool {
-	return strings.TrimSpace(sess.Metadata["order_id"]) != "" && parseInvoiceAttemptID(sess.Metadata) != uuid.Nil
+	return strings.TrimSpace(sess.Metadata["order_id"]) != "" && parseCollectionAttemptID(sess.Metadata) != uuid.Nil
 }
 
-func parseInvoiceAttemptID(metadata map[string]string) uuid.UUID {
+func parseCollectionAttemptID(metadata map[string]string) uuid.UUID {
 	if metadata == nil {
 		return uuid.Nil
 	}
@@ -1066,7 +1067,7 @@ func (s *StripeWebhookService) preventionRefund(ctx context.Context, original *m
 	}
 	for _, r := range refunds {
 		if r.ReversalKind == nil || *r.ReversalKind != payments.ReversalRefund || r.Status != payments.PaymentStatusSucceededValue ||
-			-r.Amount != amount || !strings.EqualFold(r.Currency, currency) || r.PurchasedAt.Before(rec.DisputedAt.Add(-rdrRefundLead)) ||
+			-r.Amount != amount || !strings.EqualFold(r.Currency, currency) || r.OccurredAt.Before(rec.DisputedAt.Add(-rdrRefundLead)) ||
 			!strings.HasPrefix(r.TransactionID, "re_") || refundInitiatedByOpenRails(r) {
 			continue
 		}
@@ -1211,12 +1212,10 @@ func (s *StripeWebhookService) handleStripeDisputeWon(ctx context.Context, dispu
 			TransactionID:     recoveryID,
 			Metadata:          map[string]any{"reverses_payment_id": disputeReversal.ID.String()},
 			Amount:            -disputeReversal.Amount,
-			ListAmount:        original.ListAmount,
 			Currency:          original.Currency,
 			ReversalKind:      func() *string { k := payments.ReversalDisputeReversal; return &k }(),
 			Status:            payments.PaymentStatusSucceededValue,
-			MoneyMovement:     models.MoneyMovementRail, // Stripe returned the disputed funds.
-			PurchasedAt:       s.now(),
+			OccurredAt:        s.now(),
 			CreatedAt:         s.now(),
 		}
 		if err := s.PaymentService.Create(ctx, recovery); err != nil {
@@ -1262,8 +1261,13 @@ func (s *StripeWebhookService) reactivateStripeSubscriptionAfterWonDispute(ctx c
 	}
 	// Only the cancellation this dispute caused is undone; a user, merchant or
 	// other chargeback cancellation stays terminal.
-	if sub.CancelType == nil || *sub.CancelType != models.CancelTypeChargeback || sub.CancelFeedback == nil ||
-		!strings.HasPrefix(*sub.CancelFeedback, "STRIPE DISPUTE "+disputeID+":") {
+	var reason *string
+	if s.DB != nil && sub.CancelType != nil && *sub.CancelType == models.CancelTypeChargeback {
+		if reason, err = mrrhistory.CancelReason(ctx, s.DB.Gen(ctx), sub.MerchantID, sub.ID); err != nil {
+			return fmt.Errorf("read the cancel decision of %s: %w", sub.ID, err)
+		}
+	}
+	if reason == nil || !strings.HasPrefix(*reason, "STRIPE DISPUTE "+disputeID+":") {
 		s.Log.InfoContext(ctx, "Stripe dispute won; subscription was not canceled by this dispute and stays canceled", "subscription_id", sub.ID, "dispute_id", disputeID)
 		return nil
 	}

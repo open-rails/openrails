@@ -63,15 +63,11 @@ The browser never reads the catalog: your server reads the products it sells
   onSignInRequired={openSignIn} onPaid={() => navigate("/courses/css-101")} />
 ```
 
-- A button creates the signed-in customer's invoice and pays it in a dialog. On
-  a site the merchant registered to frame its pay URLs, it frames the invoice's
-  `pay_url` instead (`<EmbeddedPayment>`). OpenRails answers the customer's open
-  invoice of the same lines, so a second click, a reopened dialog or a reload pays
-  one invoice.
-- `onPaid` is a hint. Grant access from your server's own check, or from the
-  `invoice.completed` event, never from the browser.
+- A button creates the signed-in customer's checkout session and pays it in a dialog. On a registered merchant origin, it frames the session's `pay_url` with `<EmbeddedPayment>`. OpenRails can reuse an open checkout with the same lines.
+- `onPaid` receives the completed session, including its `invoice_id`. Grant access from your server's entitlement check or the `invoice.paid` event.
+- `<CheckoutPayment sessionId>` pays a session using the same form as `InvoicePayment`. Pass `session` to show the result of a prior read or creation.
 - `<InvoicePayment invoiceId>` pays an invoice your server created (`CreateInvoice`): saved cards, a new card, a hosted page, a Solana wallet, Apple and Google Pay through Stripe. `onSettled` follows completion. `returnUrl` must be on one of your app's return origins. Pass `invoice` when your page already read it: the form shows at once instead of reading it again.
-- A rail's own step is the invoice's `payment.next_action`: `redirect_to_url`
+- A rail's next step comes from the bill or checkout's `payment.next_action`. It can be `redirect_to_url`
   (top window), `solana_pay` (a QR code or wallet link) or `authenticate` (the
   bank's challenge, in the page). In the EEA and UK a new card is kept only with
   `reusable: true`, the customer's own opt-in.
@@ -79,10 +75,10 @@ The browser never reads the catalog: your server reads the products it sells
 - `fallbacks` keeps a PSP back until the PSPs it stands in for fail
   (`{ ccbill: { for: ["nmi-main"], afterFailures: 2 } }`), then offers it under
   "Card payment isn't working?". `BuyButton`, `ProductList`, `Cart`,
-  `InvoicePayment` and `EmbeddedPayment` take it.
+  `CheckoutPayment`, `InvoicePayment` and `EmbeddedPayment` take it.
 - A `customer_amount` price takes the buyer's `amount`: parse it with
   `decimalToAmount(text, currency.decimals)` and check the price's bounds with
-  `BigInt`. `<Cart>` sells the customer's cart.
+  `BigInt`. `<Cart>` starts checkout for the customer's cart and can hand the session to a host through `onCheckout`.
 
 The form's fields, autofill and exact money rules: [payment form
 contract](docs/payment-form-contract.md).
@@ -90,7 +86,7 @@ contract](docs/payment-form-contract.md).
 ## Account billing
 
 ```tsx
-<AccountBilling plansHref="/plans" defaultCurrency="USD"
+<AccountBilling plansHref="/plans"
   sendSolanaTransaction={(tx) => wallet.signAndSend(tx)} />
 ```
 

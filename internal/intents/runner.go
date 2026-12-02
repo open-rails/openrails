@@ -5,14 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
-	"sync"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -22,6 +23,9 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/abuse"
+	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/psphold"
 )
 
 const (
@@ -31,10 +35,9 @@ const (
 	// lapsed lease means a dead, partitioned or wedged executor, never a slow
 	// provider call.
 	DefaultLease = 2 * time.Minute
-	// ParkRetryInterval is how soon a parked intent (kill switch, unconfigured
-	// client) is re-checked; the write posture's is PostureHoldRecheck. Parks
-	// are re-evaluated until the blocker lifts or relevance ends; they never
-	// escalate backoff.
+	// ParkRetryInterval is how soon an intent parked for what time fixes (an
+	// unreadable read, a missing handler) is tried again; it never escalates
+	// backoff. One a cause holds (blocks.Cause) waits for its release instead.
 	ParkRetryInterval = 5 * time.Minute
 	// VerifyDelay schedules the verifier's first look at a fresh ambiguous
 	// outcome. Inconclusive reads then use the greater of the handler's backoff
@@ -70,16 +73,15 @@ type Runner struct {
 
 	Store    *Store
 	Registry *Registry
-	// Config gates execution by origin x the merchant's write posture. nil
-	// fails closed: every intent parks, since a runner that cannot tell the
-	// posture must not attempt a provider write.
-	Config ModeView
-	// Destructive is the DB-backed operator kill switch, checked before every
-	// destructive intent. Required: nil denies (destructive.Gate fails closed).
-	Destructive *destructive.Gate
-	Clock       clockwork.Clock
-	Lease       time.Duration
-	Log         *slog.Logger
+	// Controls are the merchants' controls every intent's gates read: its
+	// writes for its acting origin, its rebills for a charge OpenRails
+	// initiates, its destructive arming for a destructive write. Unreadable
+	// controls (or none wired) hold every intent: a runner that cannot tell
+	// them must not attempt a provider write.
+	Controls controls.View
+	Clock    clockwork.Clock
+	Lease    time.Duration
+	Log      *slog.Logger
 }
 
 func (r *Runner) transitionContext(ctx context.Context) context.Context {
@@ -125,19 +127,23 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 	ctx = pinIntentAddress(ctx, intent)
 	ctx = history.WithAttribution(ctx, intentHistoryAttribution(intent, "execution"))
 
-	ctx, handler, hold := r.gates(ctx, intent, r.Config, r.Destructive)
-	switch hold.Kind {
-	case HoldAdmission, HoldHandler, HoldRelevance, HoldDestructive:
-		r.park(withHistoryHold(ctx, string(hold.Kind)), logEntry, stats, intent, now, Parked(hold.Reason))
-		return
-	case HoldSuperseded:
+	c, err := r.Controls.Get(ctx, intent.MerchantID)
+	ctx, handler, hold := r.gates(ctx, intent, c, err)
+	switch {
+	case hold.Superseded:
 		r.supersede(ctx, logEntry, stats, intent.ID, hold.Reason)
 		return
-	case HoldDeferred:
+	case !hold.Until.IsZero():
 		r.park(ctx, logEntry, stats, intent, now, Deferred(hold.Reason, hold.Until))
 		return
-	case HoldWritePosture:
-		r.holdForWritePosture(ctx, logEntry, stats, intent, now, hold.Reason)
+	case hold.Cause == blocks.MerchantReadonly || hold.Cause == blocks.MerchantLimited:
+		r.holdForWritePosture(ctx, logEntry, stats, intent, now, hold)
+		return
+	case hold.Cause != "":
+		r.park(ctx, logEntry, stats, intent, now, Blocked(hold.Cause, hold.Reason))
+		return
+	case hold.Reason != "":
+		r.park(withHistoryHold(ctx, hold.code), logEntry, stats, intent, now, Parked(hold.Reason))
 		return
 	}
 
@@ -154,7 +160,7 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 		var held *destructive.HeldError
 		switch {
 		case errors.As(err, &held):
-			r.park(withHistoryHold(ctx, "destructive_guard"), logEntry, stats, intent, now, Parked(fmt.Sprintf("destructive actions tripped their %s quota (%s, %d of %d); held until %s or a person resets it", held.Hold.Window, held.Hold.Scope, held.Hold.Observed, held.Hold.Limit, held.Hold.OpenedAt.Add(destructive.TripHold).UTC().Format(time.RFC3339))))
+			r.park(ctx, logEntry, stats, intent, now, Blocked(blocks.Breaker(held.Hold.ScopeKey), fmt.Sprintf("destructive actions tripped their %s quota (%s, %d of %d); held until %s or a person resets it", held.Hold.Window, held.Hold.Scope, held.Hold.Observed, held.Hold.Limit, held.Hold.OpenedAt.Add(destructive.TripHold).UTC().Format(time.RFC3339))))
 			return
 		case err != nil:
 			r.park(withHistoryHold(ctx, "breaker_unavailable"), logEntry, stats, intent, now, Parked("destructive-action breaker check failed: "+err.Error()))
@@ -173,78 +179,87 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 	r.record(ctx, logEntry, stats, handler, intent, outcome, outcome.Reason, false)
 }
 
-// HoldKind is what keeps an intent from its provider call at the runner's
-// gates.
-type HoldKind string
-
-const (
-	HoldNone         HoldKind = ""
-	HoldAdmission    HoldKind = "admission_unavailable"
-	HoldHandler      HoldKind = "handler_unavailable"
-	HoldRelevance    HoldKind = "relevance_unavailable"
-	HoldSuperseded   HoldKind = "superseded"
-	HoldDeferred     HoldKind = "deferred"
-	HoldWritePosture HoldKind = "write_posture"
-	HoldDestructive  HoldKind = "destructive_guard"
-)
-
-// Hold is one gate's verdict: none lets the intent on to its breaker and its
-// provider call.
+// Hold is what keeps an intent from its provider call at the runner's
+// gates; the zero Hold lets it on to its breaker and its provider call.
 type Hold struct {
-	Kind   HoldKind
+	// Cause holds it until released (blocks.Release): it waits, polling
+	// nothing.
+	Cause blocks.Cause
+	// Reason says why it waits; with no cause, time fixes it and it is
+	// tried again after ParkRetryInterval.
 	Reason string
 	// Until is when a deferred intent is due.
 	Until time.Time
-}
-
-// destructiveAllower is the merchant's destructive arming as the runner reads
-// it before a destructive intent.
-type destructiveAllower interface {
-	AllowDestructive(ctx context.Context, merchantID uuid.UUID) (bool, string)
+	// Superseded: it no longer applies.
+	Superseded bool
+	// code names a park time fixes in the operation's history.
+	code string
 }
 
 // gates runs the checks before an intent's provider call, in order: its
-// admitted authority, its handler, its relevance, the merchant's writes for
-// its acting origin, and the destructive arming. It writes nothing.
-func (r *Runner) gates(ctx context.Context, intent gen.BillingProviderIntent, mode ModeView, armed destructiveAllower) (context.Context, Handler, Hold) {
-	ctx, err := r.bindIntentAction(ctx, intent)
-	if err != nil {
-		return ctx, nil, Hold{Kind: HoldAdmission, Reason: err.Error()}
+// admitted authority, its handler, its relevance, and the merchant's
+// controls c (read with err) for it. It writes nothing.
+func (r *Runner) gates(ctx context.Context, intent gen.BillingProviderIntent, c controls.Controls, err error) (context.Context, Handler, Hold) {
+	ctx, bindErr := r.bindIntentAction(ctx, intent)
+	if bindErr != nil {
+		return ctx, nil, Hold{Reason: bindErr.Error(), code: "admission_unavailable"}
 	}
 	handler := r.Registry.Lookup(intent.IntentType)
 	if handler == nil {
 		// Likely deploy skew (an intent type from a newer/older build). Keep
 		// it pending — a build that knows the type will drain it.
-		return ctx, nil, Hold{Kind: HoldHandler, Reason: "no handler registered for intent type " + intent.IntentType}
+		return ctx, nil, Hold{Reason: "no handler registered for intent type " + intent.IntentType, code: "handler_unavailable"}
 	}
-	rel, err := handler.CheckRelevance(ctx, intent)
-	if err != nil {
+	rel, relErr := handler.CheckRelevance(ctx, intent)
+	if relErr != nil {
 		// Local read failed; not an attempt — re-check soon without burning
 		// backoff.
-		return ctx, handler, Hold{Kind: HoldRelevance, Reason: "relevance check failed: " + err.Error()}
+		return ctx, handler, Hold{Reason: "relevance check failed: " + relErr.Error(), code: "relevance_unavailable"}
 	}
 	if !rel.Applicable {
-		return ctx, handler, Hold{Kind: HoldSuperseded, Reason: rel.Reason}
+		return ctx, handler, Hold{Superseded: true, Reason: rel.Reason}
 	}
 	if !rel.Until.IsZero() {
-		return ctx, handler, Hold{Kind: HoldDeferred, Reason: rel.Reason, Until: rel.Until}
+		return ctx, handler, Hold{Reason: rel.Reason, Until: rel.Until}
 	}
-	if blocked, reason := GateExecution(ctx, mode, intent.MerchantID, ActingOrigin(intent)); blocked {
-		return ctx, handler, Hold{Kind: HoldWritePosture, Reason: reason}
+	if err != nil {
+		return ctx, handler, Hold{Reason: "merchant controls unreadable; refusing to attempt a provider write: " + err.Error(), code: "controls_unavailable"}
 	}
-	// The maintenance kill switch gates convergence/operator destruction. A
-	// canonical authenticated customer delete is their own stored-card decision,
-	// and a customer's accepted cancel their own billing decision; both still
-	// pass provider mode and the destructive-action breaker.
-	if WaitsOnArming(intent) && !requestedPaymentMethodDelete(ctx, intent) {
-		if armed == nil {
-			return ctx, handler, Hold{Kind: HoldDestructive, Reason: "destructive gate not wired; refusing destructive actions (fail closed)"}
-		}
-		if allowed, reason := armed.AllowDestructive(ctx, intent.MerchantID); !allowed {
-			return ctx, handler, Hold{Kind: HoldDestructive, Reason: reason}
-		}
+	if held := MerchantHolds(ctx, intent, c); len(held) > 0 {
+		return ctx, handler, held[0]
 	}
 	return ctx, handler, Hold{}
+}
+
+// MerchantHolds are the merchant's controls c that hold in, each a cause:
+// its writes (readonly holds every provider write, merchant.readonly; below
+// full a system one no person approved, merchant.limited), its rebills (held,
+// a charge OpenRails initiates) and its destructive arming (disarmed, a
+// destructive write convergence or an operator queued; a customer's own
+// cancel or card removal, or the stop a chargeback requires, never waits on
+// it).
+func MerchantHolds(ctx context.Context, in gen.BillingProviderIntent, c controls.Controls) []Hold {
+	var out []Hold
+	switch p := c.Posture(); {
+	case p.ReadOnly():
+		out = append(out, Hold{Cause: blocks.MerchantReadonly, Reason: postureHoldPrefix + p.Mode.String() + ": " + p.Reason})
+	case postureHolds(p, ActingOrigin(in)):
+		out = append(out, Hold{Cause: blocks.MerchantLimited, Reason: postureHoldPrefix + p.Mode.String() + ": " + p.Reason})
+	}
+	if c.RebillsHeld && ActingOrigin(in) == OriginSystem && slices.Contains(RebillTypes(), in.IntentType) {
+		out = append(out, Hold{Cause: blocks.MerchantRebills, Reason: controls.RebillsHeldReason(c)})
+	}
+	if !c.DestructiveArmed && WaitsOnArming(in) && !requestedPaymentMethodDelete(ctx, in) {
+		out = append(out, Hold{Cause: blocks.MerchantDestructive, Reason: destructive.NotArmedPrefix + in.MerchantID.String() +
+			": what it would remove or stop waits. Review it, then `openrails merchant destructive arm --merchant <name> --by <you> --reason <why>`"})
+	}
+	return out
+}
+
+// RebillTypes are the charges OpenRails initiates, which the merchant's
+// held rebills hold when no person asked for them.
+func RebillTypes() []string {
+	return []string{subscriptions.TypeManualRebill, subscriptions.TypeSubscriptionCollection, TypeInvoiceCollection, solanasubs.PullType}
 }
 
 // WaitsOnArming reports an intent the merchant's destructive arming holds: a
@@ -255,24 +270,14 @@ func WaitsOnArming(in gen.BillingProviderIntent) bool {
 	return armed && !isAcceptedCustomerCancel(in) && !isChargebackStop(in)
 }
 
-// Preview is the runner's gates for intent under mode, with the merchant's
-// destructive actions armed or not: what would hold it, read without a claim
-// and without writing. The breaker's budget, checked after them, is not.
-func (r *Runner) Preview(ctx context.Context, intent gen.BillingProviderIntent, mode ModeView, armed bool) Hold {
+// Preview is the runner's gates for intent under the merchant controls c:
+// what would hold it, read without a claim and without writing. The
+// breaker's budget, checked after them, is not.
+func (r *Runner) Preview(ctx context.Context, intent gen.BillingProviderIntent, c controls.Controls) Hold {
 	ctx = merchant.WithID(ctx, billing.MerchantID(intent.MerchantID))
 	ctx = pinIntentAddress(ctx, intent)
-	_, _, hold := r.gates(ctx, intent, mode, fixedArming(armed))
+	_, _, hold := r.gates(ctx, intent, c, nil)
 	return hold
-}
-
-// fixedArming is arming a preview assumes.
-type fixedArming bool
-
-func (f fixedArming) AllowDestructive(_ context.Context, merchantID uuid.UUID) (bool, string) {
-	if f {
-		return true, ""
-	}
-	return false, "destructive actions are not armed for merchant " + merchantID.String()
 }
 
 // record persists what the handler did — the operation log's result phase and
@@ -484,14 +489,30 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 		if verifying && (intent.IntentType == "subscription_collection" || intent.IntentType == TypeInvoiceCollection) {
 			submitted, malformed := hasSubmissionEvidence(intent)
 			if !submitted && malformed == nil {
-				if blocked, reason := GateExecution(ctx, r.Config, intent.MerchantID, ActingOrigin(intent)); blocked {
-					err = r.Store.MarkUnknown(withHistoryHold(ctx, "write_posture"), intent.ID, now.Add(ParkRetryInterval), reason, nil)
+				// Read back unsent while a control holds it: it waits on the
+				// control, not a re-read.
+				c, cerr := r.Controls.Get(ctx, intent.MerchantID)
+				if cerr != nil {
+					err = r.Store.MarkUnknown(withHistoryHold(ctx, "controls_unavailable"), intent.ID, now.Add(ParkRetryInterval), "merchant controls unreadable: "+cerr.Error(), nil)
 					applied = OutcomeAmbiguous
+					break
+				}
+				if held := MerchantHolds(ctx, intent, c); len(held) > 0 {
+					err = r.block(ctx, logEntry, intent, held[0].Cause, held[0].Reason, nil, false, nil)
+					applied = OutcomeParked
 					break
 				}
 				// Verified-unsubmitted recovery is ready work, not a failed
 				// provider attempt. Execute still rechecks every write guard.
 				next = now
+			}
+		}
+		if !verifying {
+			if cause, unavailable := r.unavailable(ctx, intent, now); unavailable {
+				// Its PSP has not answered for an hour: it waits for an answer.
+				err = r.block(ctx, logEntry, intent, cause, outcome.Reason, nil, true, nil)
+				applied = OutcomeParked
+				break
 			}
 		}
 		err = r.Store.MarkFailedRetryable(ctx, intent.ID, next, outcome.Reason)
@@ -515,7 +536,7 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 			err = r.Store.MarkUnknown(withHistoryHold(ctx, "execution_held"), intent.ID, now.Add(ParkRetryInterval), outcome.Reason, outcome.Evidence)
 			applied = OutcomeAmbiguous
 		} else {
-			if unsent, _ := outcome.Evidence["destructive_before_effect"].(bool); unsent {
+			if unsent, _ := outcome.Evidence["destructive_before_effect"].(bool); unsent && outcome.Cause == "" {
 				if err := r.Store.park(ctx, intent.ID, now.Add(ParkRetryInterval), outcome.Reason, []byte(`{"destructive_before_effect":true}`), true); err != nil {
 					logEntry.ErrorContext(ctx, "cannot persist unsent destructive operation", logx.Err(err))
 				} else {
@@ -621,7 +642,21 @@ type parkKey struct {
 }
 
 // park and supersede are ledger transitions like apply and detach the same way.
+// A park a cause holds blocks on it (block); any other is tried again after
+// ParkRetryInterval, or at a deferral's time.
 func (r *Runner) park(ctx context.Context, logEntry *slog.Logger, stats *Stats, intent gen.BillingProviderIntent, now time.Time, outcome Outcome) {
+	if outcome.Cause != "" {
+		var recovery []byte
+		if unsent, _ := outcome.Evidence["destructive_before_effect"].(bool); unsent {
+			recovery = []byte(`{"destructive_before_effect":true}`)
+		}
+		if err := r.block(ctx, logEntry, intent, outcome.Cause, outcome.Reason, recovery, false, outcome.pspHeld); err != nil {
+			logEntry.ErrorContext(ctx, "intent ledger: block failed; lease expiry will re-surface the intent", logx.Err(err))
+			return
+		}
+		stats.Parked++
+		return
+	}
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
 	ctx = r.transitionContext(ctx)
@@ -632,14 +667,6 @@ func (r *Runner) park(ctx context.Context, logEntry *slog.Logger, stats *Stats, 
 		err = r.Store.Defer(ctx, intent.ID, until)
 	} else {
 		until = now.Add(ParkRetryInterval)
-		if controlHold(outcome.Reason) {
-			// A change of the merchant's controls wakes it; the recheck is a
-			// backstop, and an expiry is kept.
-			until = now.Add(PostureHoldRecheck)
-			if intent.ExpiresAt != nil && intent.ExpiresAt.After(now) && intent.ExpiresAt.Before(until) {
-				until = *intent.ExpiresAt
-			}
-		}
 		err = r.Store.Park(ctx, intent.ID, until, outcome.Reason)
 	}
 	if err != nil {
@@ -655,6 +682,48 @@ func (r *Runner) park(ctx context.Context, logEntry *slog.Logger, stats *Stats, 
 	}
 	logEntry.WarnContext(ctx, "intent parked (stays pending)", "reason", outcome.Reason, "until", until, "merchant_id", intent.MerchantID)
 }
+
+// block makes intent wait on cause, polling nothing, and raises the cause's
+// finding with what waits on it; a PSP whose credentials are missing is
+// noted, so a change of its configuration is watched for. The first block of
+// a merchant's cause logs once.
+func (r *Runner) block(ctx context.Context, logEntry *slog.Logger, intent gen.BillingProviderIntent, cause blocks.Cause, reason string, recovery []byte, attempted bool, held *psphold.Held) error {
+	ctx, cancel := LedgerWriteContext(ctx)
+	defer cancel()
+	ctx = r.transitionContext(ctx)
+	if err := r.Store.Block(ctx, intent.ID, cause, reason, recovery, attempted, r.now()); err != nil {
+		return err
+	}
+	psphold.Note(ctx, r.Log, held)
+	d := r.Store.db
+	if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return blocks.RaiseOnce(ctx, d.NewWithPgxTx(tx).Gen(ctx), intent.MerchantID, cause)
+	}); err != nil {
+		// The recheck raises it.
+		logEntry.WarnContext(ctx, "cause finding not raised; the recheck raises it", logx.Err(err), "cause", cause)
+	}
+	if blocksNoted.Changed(parkKey{intent.MerchantID, string(cause)}, "") {
+		logEntry.WarnContext(ctx, "provider operations wait on a cause; its release runs them", "cause", cause, "reason", reason, "merchant_id", intent.MerchantID)
+	} else {
+		logEntry.DebugContext(ctx, "intent blocked", "cause", cause, "reason", reason)
+	}
+	return nil
+}
+
+// unavailable is the cause of a failure on a PSP that has not answered for
+// blocks.UnavailableAfter, and whether it holds: the PSP's next answer
+// releases what waits on it, not a retry each.
+func (r *Runner) unavailable(ctx context.Context, in gen.BillingProviderIntent, now time.Time) (blocks.Cause, bool) {
+	if in.PspID == nil {
+		return "", false
+	}
+	cause := blocks.PSPUnavailable(*in.PspID)
+	held, err := blocks.InForce(ctx, r.Store.db.Gen(ctx), in.MerchantID, cause, now, false)
+	return cause, err == nil && held
+}
+
+// blocksNoted are the causes each merchant logged.
+var blocksNoted logx.States
 
 func (r *Runner) supersede(ctx context.Context, logEntry *slog.Logger, stats *Stats, id uuid.UUID, reason string) {
 	ctx, cancel := LedgerWriteContext(ctx)
@@ -758,105 +827,22 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 	return r.Store.Get(ctx, id)
 }
 
-// PostureHoldRecheck is how long an operation its merchant's write posture
-// holds waits before the gate looks again; a change of writes wakes it first.
-const PostureHoldRecheck = 24 * time.Hour
-
-// controlHold is a park reason a change of the merchant's controls lifts:
-// destructive actions not armed, or its rebills held.
-func controlHold(reason string) bool {
-	return strings.HasPrefix(reason, destructive.NotArmedPrefix) || strings.HasPrefix(reason, controls.RebillsHeldPrefix)
-}
-
-// HoldLifted reports a pending operation its merchant's write posture or
-// controls held that, read now, they admit: its wake runs it now, not at the
-// recheck. Unreadable controls lift nothing.
-func (r *Runner) HoldLifted(ctx context.Context, in gen.BillingProviderIntent) bool {
-	if r.Config == nil || in.Status != StatusPending || in.LeaseExpiresAt != nil || in.LastFailureReason == nil {
-		return false
-	}
-	switch reason := *in.LastFailureReason; {
-	case strings.HasPrefix(reason, postureHoldPrefix):
-		return r.postureLifted(ctx, in)
-	case strings.HasPrefix(reason, destructive.NotArmedPrefix):
-		allowed, _ := r.Destructive.AllowDestructive(ctx, in.MerchantID) // a nil gate refuses
-		return allowed
-	case strings.HasPrefix(reason, controls.RebillsHeldPrefix):
-		holds, ok := r.Config.(interface {
-			RebillHold(context.Context, uuid.UUID) string
-		})
-		return ok && holds.RebillHold(ctx, in.MerchantID) == ""
-	}
-	return false
-}
-
-// postureLifted is HoldLifted for a write-posture hold.
-func (r *Runner) postureLifted(ctx context.Context, in gen.BillingProviderIntent) bool {
-	var p controls.Posture
-	if reader, ok := r.Config.(interface {
-		Read(context.Context, uuid.UUID) (controls.Posture, error)
-	}); ok {
-		var err error
-		if p, err = reader.Read(ctx, in.MerchantID); err != nil {
-			return false
-		}
-	} else {
-		p = r.Config.Posture(ctx, in.MerchantID)
-	}
-	if postureHolds(p, ActingOrigin(in)) {
-		return false
-	}
-	postureHoldsLogged.Delete(in.MerchantID)
-	return true
-}
-
-// postureHoldsLogged is each merchant's hold last logged in this process.
-var postureHoldsLogged sync.Map
-
-// notePostureHold logs once per merchant, and again when the reason changes,
-// that its operations wait for its writes.
-func (r *Runner) notePostureHold(ctx context.Context, merchantID uuid.UUID, reason string) {
-	if prev, ok := postureHoldsLogged.Swap(merchantID, reason); ok && prev == reason {
-		return
-	}
-	pending := StatusPending
-	n, err := r.Store.db.Gen(ctx).CountProviderIntents(ctx, gen.CountProviderIntentsParams{MerchantID: merchantID, Status: &pending})
-	if err != nil {
-		n = -1
-	}
-	r.Log.WarnContext(ctx, "provider operations wait for the merchant's writes; a change of writes wakes them",
-		"merchant_id", merchantID, "pending", n, "reason", reason)
-}
-
 // A held write must not strand a possibly submitted operation in an execute
 // state. Redispatch it through Verify, which can record positive receipts while
-// the write gate remains closed, without issuing another provider mutation.
-func (r *Runner) holdForWritePosture(ctx context.Context, logger *slog.Logger, stats *Stats, in gen.BillingProviderIntent, now time.Time, reason string) {
-	ctx = withHistoryHold(ctx, "write_posture")
+// the write gate remains closed, without issuing another provider mutation; a
+// readback that proves it unsent then blocks it. Any other waits on the
+// merchant's writes that hold it.
+func (r *Runner) holdForWritePosture(ctx context.Context, logger *slog.Logger, stats *Stats, in gen.BillingProviderIntent, now time.Time, hold Hold) {
 	submitted, malformed := hasSubmissionEvidence(in)
 	if in.IntentType == "subscription_collection" || in.IntentType == TypeInvoiceCollection || submitted || malformed != nil {
-		writeCtx, cancel := LedgerWriteContext(ctx)
+		writeCtx, cancel := LedgerWriteContext(withHistoryHold(ctx, string(hold.Cause)))
 		defer cancel()
-		if err := r.Store.MarkUnknown(r.transitionContext(writeCtx), in.ID, now, reason, nil); err != nil {
+		if err := r.Store.MarkUnknown(r.transitionContext(writeCtx), in.ID, now, hold.Reason, nil); err != nil {
 			logger.ErrorContext(ctx, "cannot schedule held operation readback", logx.Err(err))
 			return
 		}
 		stats.Parked++
 		return
 	}
-	// It waits for a change of writes, which wakes it; the recheck is only
-	// a backstop, and an expiry is kept.
-	until := now.Add(PostureHoldRecheck)
-	if in.ExpiresAt != nil && in.ExpiresAt.After(now) && in.ExpiresAt.Before(until) {
-		until = *in.ExpiresAt
-	}
-	writeCtx, cancel := LedgerWriteContext(ctx)
-	defer cancel()
-	if err := r.Store.Park(r.transitionContext(writeCtx), in.ID, until, reason); err != nil {
-		logger.ErrorContext(ctx, "intent ledger: park failed; lease expiry will re-surface the intent", logx.Err(err))
-		return
-	}
-	stats.Parked++
-	logger.DebugContext(ctx, "intent waits for the merchant's writes", "reason", reason, "until", until)
-	r.notePostureHold(ctx, in.MerchantID, reason)
+	r.park(ctx, logger, stats, in, now, Blocked(hold.Cause, hold.Reason))
 }

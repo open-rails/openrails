@@ -85,6 +85,10 @@ type NotificationEvent struct {
 	EventType  NotificationEventType
 	Data       billing.NotificationData
 	CreatedAt  time.Time
+	// Ongoing marks a notice of state that holds as it is recorded (a renewal
+	// in dunning, a card asked for): the account inbox takes its content now
+	// even when its fact and email were recorded before. Never stored.
+	Ongoing bool
 }
 
 func (n *NotificationEvent) DataJSONB() ([]byte, error) { return json.Marshal(n.Data) }

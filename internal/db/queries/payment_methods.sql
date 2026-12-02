@@ -3,9 +3,7 @@
 -- name: CreatePaymentMethod :execrows
 -- A PSP-held card names its PSP; a custodian-held card names its custodian
 -- and no PSP. A new method is active, or requires_action while setup_ref
--- awaits the customer, and its history starts with the card it was saved
--- with.
-WITH pm AS (
+-- awaits the customer.
 INSERT INTO billing.payment_methods (
     id, merchant_id, customer_id, rail, rail_customer_ref, rail_method_ref,
     card_brand, card_last4, card_exp_month, card_exp_year,
@@ -25,16 +23,7 @@ INSERT INTO billing.payment_methods (
     NULLIF(sqlc.arg(network_token_status)::text, ''), NULLIF(sqlc.arg(network_token_par)::text, ''),
     COALESCE(NULLIF(sqlc.arg(charge_via)::text, ''), 'pan_proxy'),
     CASE WHEN sqlc.narg(setup_ref)::text IS NULL THEN 'active' ELSE 'requires_action' END, sqlc.narg(setup_ref)::text
-)
-RETURNING *
-)
-INSERT INTO billing.payment_method_versions (merchant_id, customer_id, payment_method_id, source, kind, event_ref, psp_id, custodian_id,
-    rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, fingerprint,
-    network_token_id, network_token_status, network_token_par, effective_at)
-SELECT merchant_id, customer_id, id, 'customer_save', 'saved', 'created', psp_id, custodian_id,
-    rail_customer_ref, rail_method_ref, NULLIF(card_brand, ''), card_last4, card_exp_month, card_exp_year, fingerprint,
-    network_token_id, network_token_status, network_token_par, created_at
-FROM pm;
+);
 
 -- name: GetPaymentMethodByID :one
 SELECT * FROM billing.payment_methods WHERE payment_methods.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1;
@@ -65,7 +54,7 @@ FOR SHARE OF p, c;
 
 -- name: DiscardPaymentMethod :execrows
 -- A card deleted at its holder outside an operation (a declined purchase's
--- new card) stays as a removed tombstone: its versions are permanent.
+-- new card) stays as a removed tombstone.
 UPDATE billing.payment_methods
 SET status = CASE WHEN status IN ('active', 'requires_action') THEN 'removed' ELSE status END,
     setup_ref = NULL,
@@ -190,22 +179,17 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
   AND id <> sqlc.arg(exclude_id);
 
 -- name: GetPaymentMethodByFingerprint :one
--- #795: dedup lookup — an intent whose fingerprint matches a stored instrument
--- reuses that instrument instead of minting a duplicate. Scoped by the
+-- Dedup lookup: an intent whose fingerprint matches a stored card's current
+-- number reuses that card instead of minting a duplicate. Scoped by the
 -- custodian, which issues the fingerprint and holds the card, and by the
 -- customer: one customer's charge never reuses another's card or agreement.
--- A number entered again after its reissue finds the method through its
--- history.
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)
   AND pm.customer_id = sqlc.arg(customer_id)::uuid
   AND pm.custodian = sqlc.arg(custodian)
   AND pm.custodian_id = sqlc.arg(custodian_id)::uuid
   AND pm.status = 'active'
-  AND (pm.fingerprint = sqlc.arg(fingerprint)::text
-       OR pm.id IN (SELECT v.payment_method_id FROM billing.payment_method_versions v
-                    WHERE v.merchant_id = sqlc.arg(merchant_id) AND v.customer_id = sqlc.arg(customer_id)::uuid
-                      AND v.fingerprint = sqlc.arg(fingerprint)::text AND v.custodian_id = sqlc.arg(custodian_id)::uuid))
+  AND pm.fingerprint = sqlc.arg(fingerprint)::text
 ORDER BY pm.created_at
 LIMIT 1;
 
@@ -309,3 +293,52 @@ WHERE status = 'requires_action' AND (created_at < sqlc.arg(before)::timestamptz
   AND merchant_id > sqlc.arg(after_merchant_id)::uuid
 ORDER BY merchant_id
 LIMIT sqlc.arg(merchant_limit)::int;
+
+-- name: SetPaymentMethodCard :execrows
+-- The one write of a method's card, holder handles and standing, under the
+-- caller's row lock; each write is a new version.
+UPDATE billing.payment_methods SET
+    rail_customer_ref = sqlc.narg(rail_customer_ref)::text,
+    rail_method_ref = sqlc.narg(rail_method_ref)::text,
+    card_brand = sqlc.narg(card_brand)::text,
+    card_last4 = sqlc.narg(card_last4)::text,
+    card_exp_month = sqlc.narg(card_exp_month)::smallint,
+    card_exp_year = sqlc.narg(card_exp_year)::smallint,
+    fingerprint = sqlc.narg(fingerprint)::text,
+    network_token_id = sqlc.narg(network_token_id)::text,
+    network_token_status = sqlc.narg(network_token_status)::text,
+    network_token_par = sqlc.narg(network_token_par)::text,
+    status = sqlc.arg(status)::text,
+    contact_cardholder_at = sqlc.narg(contact_cardholder_at)::timestamptz,
+    park_reason = sqlc.narg(park_reason)::text,
+    parked_at = sqlc.narg(parked_at)::timestamptz,
+    card_changed_at = sqlc.narg(card_changed_at)::timestamptz,
+    card_change_source = sqlc.narg(card_change_source)::text,
+    version = version + 1,
+    updated_at = sqlc.arg(updated_at)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+
+-- name: ListPaymentMethodsByCustodianRef :many
+-- The methods a custodian token names, live or not.
+SELECT id FROM billing.payment_methods
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND custodian <> 'psp'
+  AND custodian_id = sqlc.arg(custodian_id)::uuid AND custodian = sqlc.arg(custodian)::text
+  AND rail_method_ref = sqlc.arg(rail_method_ref)::text
+ORDER BY created_at, id;
+
+-- name: ListPaymentMethodsByNetworkToken :many
+-- The methods a custodian's network token stands in for.
+SELECT id FROM billing.payment_methods
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND custodian <> 'psp'
+  AND custodian_id = sqlc.arg(custodian_id)::uuid AND custodian = sqlc.arg(custodian)::text
+  AND network_token_id = sqlc.arg(network_token_id)::text
+ORDER BY created_at, id;
+
+-- name: RemoveStripePaymentMethodByRef :one
+-- A Stripe detach is irreversible provider truth: the exact PSP-held method
+-- is removed, its row kept as evidence.
+UPDATE billing.payment_methods SET status = 'removed', updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'stripe'
+  AND psp_id = sqlc.arg(psp_id)::uuid AND rail_method_ref = sqlc.arg(rail_method_ref)::text
+  AND status = 'active'
+RETURNING id;

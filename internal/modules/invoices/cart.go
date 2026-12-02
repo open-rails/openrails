@@ -31,7 +31,7 @@ type cartLine struct {
 // Cart is a customer's cart: its lines in the order added, and when it last
 // changed (zero while it is empty).
 type Cart struct {
-	Lines         []billing.InvoiceLineParams
+	Lines         []billing.LineParams
 	LastChangedAt time.Time
 }
 
@@ -39,9 +39,9 @@ type Cart struct {
 func (c Cart) ExpiresAt() time.Time { return c.LastChangedAt.Add(retention.Carts) }
 
 func cartOf(lines []cartLine, changed time.Time, refs map[uuid.UUID]billing.PriceID) Cart {
-	out := Cart{Lines: make([]billing.InvoiceLineParams, 0, len(lines))}
+	out := Cart{Lines: make([]billing.LineParams, 0, len(lines))}
 	for _, l := range lines {
-		out.Lines = append(out.Lines, billing.InvoiceLineParams{PriceID: refs[l.PriceID], Quantity: l.Quantity, Amount: l.Amount})
+		out.Lines = append(out.Lines, billing.LineParams{PriceID: refs[l.PriceID], Quantity: l.Quantity, Amount: l.Amount})
 	}
 	if len(lines) > 0 {
 		out.LastChangedAt = changed
@@ -164,7 +164,7 @@ func (s *Service) ClearCart(ctx context.Context, customerID uuid.UUID) error {
 
 // takeCart empties the customer's cart into an invoice being created in q's
 // transaction and returns its lines.
-func (s *Service) takeCart(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) ([]billing.InvoiceLineParams, error) {
+func (s *Service) TakeCart(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) ([]billing.LineParams, error) {
 	var taken []cartLine
 	err := s.changeCart(ctx, q, merchantID, customerID, func(lines []cartLine) ([]cartLine, error) {
 		taken = lines

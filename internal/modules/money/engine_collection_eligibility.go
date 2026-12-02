@@ -21,8 +21,8 @@ import (
 var ErrCustomerSessionRequired = errors.New("verified customer session required")
 
 // ErrSubscriptionPaymentMethodMissing refuses a renewal with no card to
-// charge: none of its own, and no customer default for its currency.
-var ErrSubscriptionPaymentMethodMissing = errors.New("subscription has no card of its own and its customer no default for its currency")
+// charge: none of its own, and no customer default.
+var ErrSubscriptionPaymentMethodMissing = errors.New("subscription has no card of its own and its customer no default card")
 
 // ErrEngineMethodUnusable is a renewal refusal only the member can fix: the
 // stored method is gone, parked, being deleted, no longer qualified, or on an

@@ -129,11 +129,11 @@ type ChangeEffects struct {
 }
 
 // ChangeBasis is one of: a subscription's row version, the provider id that
-// must still be unrecorded, or a payment method's current card version.
+// must still be unrecorded, or a payment method's card version.
 type ChangeBasis struct {
-	RowVersion    *int64  `json:"row_version"`
-	AbsentRailID  *string `json:"absent_rail_id"`
-	CardVersionID *string `json:"card_version_id"`
+	RowVersion   *int64  `json:"row_version"`
+	AbsentRailID *string `json:"absent_rail_id"`
+	CardVersion  *int64  `json:"card_version"`
 }
 
 // ChangeEvidence is the provider's record the change rests on, and how it was

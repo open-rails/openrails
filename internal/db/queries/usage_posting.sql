@@ -1,58 +1,58 @@
 -- What the ledger took of usage and running charges: who has either that no
--- posting has taken (the queue), the running totals intake settles and
--- postings price, each posting's usage receipt, and the rate cards usage was
--- priced under.
+-- posting has taken (money_accounts.usage_post_due_at), the running totals
+-- intake settles and postings price, each posting's usage receipt, and the
+-- rate cards usage was priced under.
 
--- name: UpsertUsagePending :exec
+-- name: QueueUsagePosting :exec
 -- Intake queues customers' usage in a currency for posting, in the
 -- transaction that settles it, in customer order, and a running charge's
 -- start its customer: the earliest due date wins.
-INSERT INTO billing.usage_pending AS u (merchant_id, customer_id, currency, due_at, updated_at)
-SELECT sqlc.arg(merchant_id)::uuid, m.customer_id, sqlc.arg(currency)::text, m.due_at, sqlc.arg(now)::timestamptz
+INSERT INTO billing.money_accounts AS u (merchant_id, customer_id, currency, usage_post_due_at, created_at, updated_at)
+SELECT sqlc.arg(merchant_id)::uuid, m.customer_id, sqlc.arg(currency)::text, m.due_at, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(due_ats)::timestamptz[]) AS m(customer_id, due_at)
 ORDER BY m.customer_id
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
-    due_at = LEAST(u.due_at, EXCLUDED.due_at), updated_at = EXCLUDED.updated_at;
+    usage_post_due_at = LEAST(u.usage_post_due_at, EXCLUDED.usage_post_due_at), updated_at = EXCLUDED.updated_at;
 
--- name: ShareUsagePending :many
--- An intake's hold on the queue rows of its customers in a currency, taken
--- before it writes its usage and kept until it commits: a posting, which
--- locks the row FOR UPDATE, waits for every intake that may have settled
--- usage, and later intakes settle theirs after it commits. Intakes never
--- wait on each other here.
-SELECT customer_id, due_at FROM billing.usage_pending
+-- name: ShareUsagePosting :many
+-- An intake's hold on the queued accounts of its customers in a currency,
+-- taken before it writes its usage and kept until it commits: a posting,
+-- which locks the account FOR UPDATE, waits for every intake that may have
+-- settled usage, and later intakes settle theirs after it commits. Intakes
+-- and spends never wait on each other here.
+SELECT customer_id, usage_post_due_at::timestamptz AS due_at FROM billing.money_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND usage_post_due_at IS NOT NULL
 ORDER BY customer_id
 FOR KEY SHARE;
 
--- name: LockUsagePending :one
-SELECT * FROM billing.usage_pending
+-- name: LockUsagePosting :one
+-- FOR UPDATE: it waits for the intakes holding the account by key share.
+SELECT usage_post_due_at::timestamptz AS due_at FROM billing.money_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
+  AND usage_post_due_at IS NOT NULL
 FOR UPDATE;
 
--- name: GetUsagePending :one
-SELECT * FROM billing.usage_pending
+-- name: GetUsagePosting :one
+SELECT usage_post_due_at::timestamptz AS due_at FROM billing.money_accounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
+  AND usage_post_due_at IS NOT NULL;
+
+-- name: SetUsagePostingDue :exec
+-- NULL dequeues the account: nothing is left to post.
+UPDATE billing.money_accounts
+SET usage_post_due_at = sqlc.narg(due_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
 
--- name: SetUsagePendingDue :exec
-UPDATE billing.usage_pending
-SET due_at = sqlc.arg(due_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
-
--- name: DeleteUsagePending :exec
-DELETE FROM billing.usage_pending
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
-
--- name: ListDueUsagePending :many
+-- name: ListDueUsagePostings :many
 -- CROSS-MERCHANT: the daily posting's due work, in due order. An idle pass
 -- reads no row.
-SELECT u.due_at, u.merchant_id, u.customer_id, u.currency
-FROM billing.usage_pending u
-WHERE u.due_at <= sqlc.arg(due_at)::timestamptz
+SELECT u.usage_post_due_at::timestamptz AS due_at, u.merchant_id, u.customer_id, u.currency
+FROM billing.money_accounts u
+WHERE u.usage_post_due_at <= sqlc.arg(due_at)::timestamptz
   AND (sqlc.narg(after_due_at)::timestamptz IS NULL
-       OR (u.due_at, u.merchant_id, u.customer_id, u.currency) > (sqlc.narg(after_due_at)::timestamptz, sqlc.narg(after_merchant_id)::uuid, sqlc.narg(after_customer_id)::uuid, sqlc.narg(after_currency)::text))
-ORDER BY u.due_at, u.merchant_id, u.customer_id, u.currency
+       OR (u.usage_post_due_at, u.merchant_id, u.customer_id, u.currency) > (sqlc.narg(after_due_at)::timestamptz, sqlc.narg(after_merchant_id)::uuid, sqlc.narg(after_customer_id)::uuid, sqlc.narg(after_currency)::text))
+ORDER BY u.usage_post_due_at, u.merchant_id, u.customer_id, u.currency
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: AddUsageTotals :exec
@@ -163,8 +163,8 @@ FROM (SELECT DISTINCT unnest(sqlc.arg(event_types)::text[]) AS event_type ORDER 
 SELECT pg_advisory_xact_lock_shared(hashtextextended('openrails.usage_activity:' || sqlc.arg(merchant_id)::uuid::text || ':' || e.event_type, 0))
 FROM (SELECT DISTINCT unnest(sqlc.arg(event_types)::text[]) AS event_type ORDER BY 1) e;
 
--- name: ListMerchantUsagePending :many
+-- name: ListMerchantUsagePostings :many
 -- One merchant's customers whose usage no posting has taken.
-SELECT customer_id, currency FROM billing.usage_pending
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+SELECT customer_id, currency FROM billing.money_accounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND usage_post_due_at IS NOT NULL
 ORDER BY customer_id, currency;

@@ -36,6 +36,10 @@ func (w *PSPCatchUpWorker) Work(ctx context.Context, job *river.Job[reconcile.Ca
 	if job.Args.MerchantID == uuid.Nil || job.Args.PSPID == uuid.Nil {
 		return river.JobCancel(errors.New("psp catch-up names no merchant and PSP"))
 	}
+	if readingPSP(ctx, job.JobRow, reconcile.KindPSPReads) {
+		// The PSP's reads job is reading: the gap is read after it.
+		return river.JobSnooze(time.Second)
+	}
 	return w.Verifier.CatchUp(ctx, billing.MerchantID(job.Args.MerchantID), job.Args.PSPID)
 }
 

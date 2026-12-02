@@ -63,8 +63,8 @@ export const billingAdminMessages = {
     " days away. Card networks require that much notice before a price goes up. You can change the number in Settings.",
   " days. Pick a shorter range.": " days. Pick a shorter range.",
   " is not a supported currency.": " is not a supported currency.",
-  " left alone because another change was already scheduled for them.":
-    " left alone because another change was already scheduled for them.",
+  " its price: its provider cannot be moved from OpenRails.":
+    " its price: its provider cannot be moved from OpenRails.",
   " linked; ": " linked; ",
   " more": " more",
   " of": " of",
@@ -397,7 +397,6 @@ export const billingAdminMessages = {
   Declines: "Declines",
   "Default price": "Default price",
   "Default rate": "Default rate",
-  "Default · ": "Default · ",
   "Define the event fields OpenRails will aggregate. Your host still reports each event through the usage API.":
     "Define the event fields OpenRails will aggregate. Your host still reports each event through the usage API.",
   "Define usage streams and the default rates charged when usage is recorded. Applications report the events separately.":
@@ -446,7 +445,6 @@ export const billingAdminMessages = {
   Expired: "Expired",
   Expires: "Expires",
   "Expires (optional)": "Expires (optional)",
-  Failure: "Failure",
   Filter: "Filter",
   "Filter meters on this page": "Filter meters on this page",
   "Filter this page…": "Filter this page…",
@@ -701,8 +699,8 @@ export const billingAdminMessages = {
   "Pick a stored payment method": "Pick a stored payment method",
   "Pinned to an archived (prior) version":
     "Pinned to an archived (prior) version",
-  "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card for its currency.":
-    "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card for its currency.",
+  "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card.":
+    "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card.",
   Preview: "Preview",
   "Previous page": "Previous page",
   "Previous period": "Previous period",
@@ -1368,8 +1366,8 @@ export const billingAdminMessages = {
   "How much MRR changed: new, expansion and reactivation, less contraction and churn.":
     "How much MRR changed: new, expansion and reactivation, less contraction and churn.",
   "Revenue earned in the window.": "Revenue earned in the window.",
-  "Cash collected in the window, less refunds, chargebacks and fees.":
-    "Cash collected in the window, less refunds, chargebacks and fees.",
+  "Cash collected in the window, less refunds and chargebacks.":
+    "Cash collected in the window, less refunds and chargebacks.",
   "Everyone holding access: from a subscription, a grant or comp, or a purchase. Each person counts once, in the first state that holds.":
     "Everyone holding access: from a subscription, a grant or comp, or a purchase. Each person counts once, in the first state that holds.",
   "Customers who stopped paying, of those subscribed as the window began.":
@@ -1607,12 +1605,11 @@ export const billingAdminMessages = {
   "This customer's card": "This customer's card",
   "is also on another account:": "is also on another account:",
   "and others": "and others",
-  "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees, per currency and product, for your accountant. A past month reads the same every time.":
-    "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees, per currency and product, for your accountant. A past month reads the same every time.",
+  "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, and credits sold, per currency and product, for your accountant. A past month reads the same every time.":
+    "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, and credits sold, per currency and product, for your accountant. A past month reads the same every time.",
   "Monthly revenue report": "Monthly revenue report",
   "Net revenue": "Net revenue",
   "Deferred revenue": "Deferred revenue",
   "Unspent credit": "Unspent credit",
   "Credits sold": "Credits sold",
-  "Processor fees": "Processor fees",
 } as const

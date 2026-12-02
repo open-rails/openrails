@@ -93,26 +93,26 @@ func usageRefusal(err error) error {
 }
 
 // usageOptions is how a usage invoice is paid: a saved card.
-func (s *Service) usageOptions(ctx context.Context, invoice *invoices.Invoice) ([]billing.InvoicePaymentOption, error) {
+func (s *Service) usageOptions(ctx context.Context, invoice *invoices.Invoice) ([]billing.PaymentOption, error) {
 	methods, err := s.rt.DB.Gen(ctx).ListPaymentMethodsByCustomerRails(ctx, gen.ListPaymentMethodsByCustomerRailsParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, Rails: []string{"nmi"}})
 	if err != nil {
 		return nil, err
 	}
 	seen := map[uuid.UUID]bool{}
-	out := []billing.InvoicePaymentOption{}
+	out := []billing.PaymentOption{}
 	for _, m := range methods {
 		if m.PspID == nil || seen[*m.PspID] || m.Status != "active" {
 			continue
 		}
 		seen[*m.PspID] = true
-		out = append(out, billing.InvoicePaymentOption{PSPID: billing.PSPID(*m.PspID), Rail: billing.Rail(m.Rail), Accepts: []string{"saved_card"}})
+		out = append(out, billing.PaymentOption{PSPID: billing.PSPID(*m.PspID), Rail: billing.Rail(m.Rail), Accepts: []string{"saved_card"}})
 	}
 	return out, nil
 }
 
-// VoidMerchantInvoice voids an unpaid usage invoice: what it still owes is
+// VoidUsageInvoice voids an unpaid usage invoice: what it still owes is
 // written off and no longer collected.
-func (s *Service) VoidMerchantInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
+func (s *Service) VoidUsageInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
 	return s.usageAction(ctx, id, s.moneyService().VoidUsageInvoice)
 }
 

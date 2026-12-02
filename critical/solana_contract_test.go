@@ -310,7 +310,7 @@ func (s *solanaWorld) advance(t *testing.T, d time.Duration) {
 	s.wakePoller(t)
 }
 
-func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
+func (s *solanaWorld) solanaPrice(t *testing.T, recurring bool) billing.PriceID {
 	t.Helper()
 	ownership := catalog.OwnershipConsumable
 	if recurring {
@@ -325,11 +325,20 @@ func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
 	}
 	price, err := s.alpha.CreatePrice(t.Context(), priceInput)
 	require.NoError(t, err)
-	status, raw := s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "solana-invoice"})
-	require.Equal(t, http.StatusCreated, status, string(raw))
+	return price.ID
+}
+
+func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
+	t.Helper()
+	price := s.solanaPrice(t, recurring)
+	bill := billFor(t, s.authorityWorld, "solana-invoice", price)
+	status, raw := s.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", s.aliceToken,
+		billing.PayParams{Payment: billing.PaymentParams{TokenSymbol: "USDC"}, ExpectedTotal: bill.Total},
+		map[string]string{"Idempotency-Key": "solana-invoice"})
+	require.Equal(t, http.StatusOK, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.NotEqual(t, billing.InvoiceComplete, invoice.Status)
+	require.NotEqual(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.NextAction)
 	require.Equal(t, "solana_pay", invoice.Payment.NextAction.Type)
 	return invoice
@@ -337,7 +346,7 @@ func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
 
 func (s *solanaWorld) confirm(t *testing.T, invoice billing.Invoice, signature string) billing.Invoice {
 	t.Helper()
-	status, raw := s.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/confirm", s.aliceToken, billing.ConfirmInvoiceParams{Signature: ptr(signature)})
+	status, raw := s.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/confirm", s.aliceToken, billing.ConfirmParams{Signature: ptr(signature)})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var result billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &result))
@@ -349,11 +358,11 @@ func (s *solanaWorld) noAccess(t *testing.T, invoice billing.Invoice) {
 	t.Helper()
 	current, err := s.alpha.GetInvoice(t.Context(), invoice.ID)
 	require.NoError(t, err)
-	require.NotEqual(t, billing.InvoiceComplete, current.Status)
+	require.NotEqual(t, billing.InvoicePaid, current.Status)
 	access, err := s.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"chain:paid"}})
 	require.NoError(t, err)
 	require.False(t, access.Entitlements["chain:paid"])
-	events, err := s.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+	events, err := s.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 	require.NoError(t, err)
 	require.Empty(t, events.Events)
 }
@@ -362,7 +371,7 @@ func (s *solanaWorld) paid(t *testing.T, invoice billing.Invoice, signature stri
 	t.Helper()
 	require.Eventually(t, func() bool {
 		current, err := s.alpha.GetInvoice(t.Context(), invoice.ID)
-		return err == nil && current.Status == billing.InvoiceComplete
+		return err == nil && current.Status == billing.InvoicePaid
 	}, 20*time.Second, 20*time.Millisecond)
 	payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID))})
 	require.NoError(t, err)
@@ -373,14 +382,19 @@ func (s *solanaWorld) paid(t *testing.T, invoice billing.Invoice, signature stri
 	access, err := s.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"chain:paid"}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements["chain:paid"])
-	events, err := s.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+	events, err := s.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 	require.NoError(t, err)
 	require.Len(t, events.Events, 2)
 }
 
 func (s *solanaWorld) walletTransaction(t *testing.T, invoice billing.Invoice) *solanago.Transaction {
 	t.Helper()
-	status, raw := s.request(t, http.MethodPost, "/v1/invoices/"+invoice.ID.String()+"/solana-pay", s.aliceToken, map[string]string{"account": s.payer.PublicKey().String()})
+	return s.walletPayable(t, "/v1/invoices/"+invoice.ID.String()+"/solana-pay")
+}
+
+func (s *solanaWorld) walletPayable(t *testing.T, path string) *solanago.Transaction {
+	t.Helper()
+	status, raw := s.request(t, http.MethodPost, path, s.aliceToken, map[string]string{"account": s.payer.PublicKey().String()})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var prepared struct {
 		Transaction string `json:"transaction"`
@@ -452,6 +466,112 @@ func (s *solanaWorld) renewed(t *testing.T, sub *billing.Subscription, end time.
 }
 
 func TestSolanaContracts(t *testing.T) {
+	t.Run("OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout", func(t *testing.T) {
+		for _, held := range []bool{false, true} {
+			name := "still-buyable"
+			if held {
+				name = "owned-by-then"
+			}
+			t.Run(name, func(t *testing.T) {
+				s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+				product, err := s.alpha.CreateProduct(t.Context(), billing.CreateProductParams{
+					Key: "chain-session", DisplayName: "Chain checkout", Ownership: catalog.OwnershipUnique, Entitlements: []string{"chain:paid"},
+				})
+				require.NoError(t, err)
+				price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{
+					ProductID: product.ID, Currency: "USD", Kind: "fixed",
+					FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}},
+				})
+				require.NoError(t, err)
+				status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken,
+					billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}})
+				require.Equal(t, http.StatusCreated, status, string(raw))
+				var session billing.CheckoutSession
+				require.NoError(t, json.Unmarshal(raw, &session))
+				path := "/v1/me/checkout-sessions/" + session.ID.String()
+				status, raw = s.request(t, http.MethodPost, path+"/pay", s.aliceToken,
+					billing.PayParams{ExpectedTotal: session.Total, Payment: billing.PaymentParams{TokenSymbol: "USDC"}},
+					map[string]string{"Idempotency-Key": "solana-checkout"})
+				require.Equal(t, http.StatusOK, status, string(raw))
+				require.NoError(t, json.Unmarshal(raw, &session))
+				require.NotNil(t, session.Payment.NextAction)
+				wallet := s.walletPayable(t, "/v1/checkout-sessions/"+session.ID.String()+"/solana-pay")
+				ref := session.Payment.NextAction.Payload["reference"]
+				require.NotEmpty(t, ref)
+				status, raw = s.request(t, http.MethodPost, path+"/expire", s.aliceToken, nil)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				// An open bill holds nothing; owning the product does.
+				billFor(t, s.authorityWorld, "bill-before-transfer", price.ID)
+				if held {
+					_, err := s.alpha.CreateProductAccess(t.Context(), "owned-before-transfer", []billing.CreateProductAccessParams{{CustomerID: customerOf(s.alice), ProductID: product.ID, Reason: billing.GrantReasonComp}})
+					require.NoError(t, err)
+				}
+				s.clock.Advance(time.Second)
+				signature, err := s.node.Pay(solanafake.Transfer{
+					Payer: s.payer.PublicKey(), Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint,
+					Amount: 10_000_000, Reference: ref, BlockTime: s.clock.Now(), Memo: solanaMemo(t, wallet),
+				})
+				require.NoError(t, err)
+				startFleet(t, s.world)
+				var current billing.CheckoutSession
+				require.Eventually(t, func() bool {
+					s.advance(t, time.Second)
+					status, raw, err := s.do(t.Context(), http.MethodGet, path, s.aliceToken, nil)
+					return err == nil && status == http.StatusOK && json.Unmarshal(raw, &current) == nil && current.Payment.PaymentID != nil
+				}, 20*time.Second, 100*time.Millisecond)
+				payment, err := s.alpha.GetPayment(t.Context(), *current.Payment.PaymentID)
+				require.NoError(t, err)
+				require.Equal(t, signature, payment.TransactionID)
+				if held {
+					require.Equal(t, billing.CheckoutSessionExpired, current.Status)
+					require.Nil(t, current.InvoiceID)
+					require.Equal(t, &current.ID, payment.CheckoutSessionID)
+					require.Nil(t, payment.InvoiceID)
+				} else {
+					require.Equal(t, billing.CheckoutSessionComplete, current.Status)
+					require.NotNil(t, current.InvoiceID)
+					require.Equal(t, current.InvoiceID, payment.InvoiceID)
+				}
+			})
+		}
+	})
+
+	t.Run("OR-J08-S83/the-solana-poller-enrolls-the-membership-from-a-finalized-checkout-payment", func(t *testing.T) {
+		s := newSolanaWorld(t, true)
+		price := s.solanaPrice(t, true)
+		status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)),
+			Payment: &billing.PaymentParams{TokenSymbol: "USDC"},
+		}, map[string]string{"Idempotency-Key": "solana-membership-checkout"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		session := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Nil(t, session.InvoiceID)
+		tx := s.walletPayable(t, "/v1/checkout-sessions/"+session.ID.String()+"/solana-pay")
+		sig, err := s.node.Land(tx, s.clock.Now())
+		require.NoError(t, err)
+		startFleet(t, s.world)
+		path := "/v1/me/checkout-sessions/" + session.ID.String()
+		var settled billing.CheckoutSession
+		require.Eventually(t, func() bool {
+			s.advance(t, time.Second)
+			status, raw, err := s.do(t.Context(), http.MethodGet, path, s.aliceToken, nil)
+			return err == nil && status == http.StatusOK && json.Unmarshal(raw, &settled) == nil && settled.Status == billing.CheckoutSessionComplete
+		}, 20*time.Second, 100*time.Millisecond, "the poller settles the purchase without a browser confirmation")
+		require.NotNil(t, settled.InvoiceID)
+		bill, err := s.alpha.GetInvoice(t.Context(), *settled.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, bill.Status)
+		require.Equal(t, &session.ID, bill.CheckoutSessionID)
+		require.NotNil(t, bill.Lines[0].SubscriptionID)
+		sub, err := s.alpha.GetSubscription(t.Context(), *bill.Lines[0].SubscriptionID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, sub.Status)
+		payment, err := s.alpha.GetPayment(t.Context(), *bill.Payment.PaymentID)
+		require.NoError(t, err)
+		require.Equal(t, sig.String(), payment.TransactionID)
+	})
+
 	t.Run("OR-J37-S75/an-unpaid-reference-is-read-less-often-as-it-ages", func(t *testing.T) {
 		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
 		invoice := s.invoice(t, false)
@@ -640,7 +760,7 @@ func TestSolanaContracts(t *testing.T) {
 			require.NoError(t, err)
 			price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 			require.NoError(t, err)
-			status, raw := s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "wrong-chain-purchase"})
+			status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "wrong-chain-purchase"})
 			require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 			require.Contains(t, string(raw), `"code":"payment_option_unavailable"`)
 			payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID))})
@@ -659,7 +779,7 @@ func TestSolanaContracts(t *testing.T) {
 			require.Equal(t, http.StatusConflict, status, string(raw))
 			sig, err := s.node.Pay(solanafake.Transfer{Payer: foreign, Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint, Amount: 10_000_000, Reference: invoice.Payment.NextAction.Payload["reference"], BlockTime: s.clock.Now()})
 			require.NoError(t, err)
-			status, raw = s.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/confirm", s.aliceToken, billing.ConfirmInvoiceParams{Signature: ptr(sig)})
+			status, raw = s.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/confirm", s.aliceToken, billing.ConfirmParams{Signature: ptr(sig)})
 			require.Equal(t, http.StatusBadRequest, status, string(raw))
 			s.noAccess(t, invoice)
 			payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: invoice.CustomerID})
@@ -753,7 +873,7 @@ func TestSolanaContracts(t *testing.T) {
 		require.Eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			current, err := s.alpha.GetInvoice(t.Context(), invoice.ID)
-			return err == nil && current.Status == billing.InvoiceComplete
+			return err == nil && current.Status == billing.InvoicePaid
 		}, 20*time.Second, 100*time.Millisecond)
 		s.paid(t, invoice, sig)
 	})
@@ -779,7 +899,7 @@ func TestSolanaContracts(t *testing.T) {
 		require.Eventually(t, func() bool { return s.wire.historyReads(transfer.Reference) > beforeReads }, 10*time.Second, 20*time.Millisecond)
 		require.Never(t, func() bool {
 			current, err := s.alpha.GetInvoice(t.Context(), invoice.ID)
-			return err == nil && current.Status == billing.InvoiceComplete
+			return err == nil && current.Status == billing.InvoicePaid
 		}, 1200*time.Millisecond, 30*time.Millisecond, "a merely confirmed transfer must not settle before finality")
 		s.noAccess(t, invoice)
 		s.node.Finalize(sig)
@@ -797,7 +917,7 @@ func TestSolanaContracts(t *testing.T) {
 		require.NoError(t, err)
 		sends := s.wire.sends()
 		pending := s.confirm(t, invoice, sig.String())
-		require.NotEqual(t, billing.InvoiceComplete, pending.Status, "a confirmed transaction is landed, its settlement pending")
+		require.NotEqual(t, billing.InvoicePaid, pending.Status, "a confirmed transaction is landed, its settlement pending")
 		s.noAccess(t, invoice)
 		subs, err := s.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: invoice.CustomerID})
 		require.NoError(t, err)

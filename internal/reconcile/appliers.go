@@ -120,7 +120,7 @@ func (w *PGLocalWriter) RecordRefund(ctx context.Context, a RecordRefundAction) 
 			}
 			// Include observations inserted after our snapshot. A date conflict
 			// rolls back any accounting work and preserves the accepted receipt.
-			if !receipt.PurchasedAt.Equal(a.PurchasedAt.UTC().Truncate(time.Microsecond)) {
+			if !receipt.OccurredAt.Equal(a.PurchasedAt.UTC().Truncate(time.Microsecond)) {
 				return observed.ErrConflict
 			}
 			return nil
@@ -134,7 +134,7 @@ func (w *PGLocalWriter) RecordRefund(ctx context.Context, a RecordRefundAction) 
 // AdoptPaymentMethod takes the provider's card onto the method through the
 // card writer every source uses, so the change is a card version
 // (provider_read) and a pull that reads the same card again writes nothing. A
-// method that writer no longer versions (its status is final) keeps the
+// method that writer no longer changes (its status is final) keeps the
 // in-place adoption.
 func (w *PGLocalWriter) AdoptPaymentMethod(ctx context.Context, a AdoptPaymentMethodAction) (bool, error) {
 	tid, err := merchant.Require(ctx)
@@ -145,8 +145,7 @@ func (w *PGLocalWriter) AdoptPaymentMethod(ctx context.Context, a AdoptPaymentMe
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		life, err = paymentmethods.ApplyCardLifecycle(ctx, gen.New(tx), paymentmethods.CardEvent{
 			MerchantID: tid.UUID(), PaymentMethodID: a.PaymentMethodID,
-			Source: paymentmethods.SourceProviderRead, EventRef: a.EventRef,
-			Card: paymentmethods.Card{Card: a.Card}, At: w.now(),
+			Source: paymentmethods.SourceProviderRead, Card: paymentmethods.Card{Card: a.Card}, At: w.now(),
 		})
 		return err
 	})

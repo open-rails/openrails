@@ -79,18 +79,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subject_id = sqlc.arg(custom
   AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL;
 
 -- name: CountMerchantNotificationFacts :one
-SELECT count(*) FROM billing.eventlog_events WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source = 'notification';
+SELECT count(*) FROM billing.eventlog_events WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source = 'notification' AND erased_at IS NULL;
 
 -- name: PurgeMerchantNotificationFacts :exec
--- A merchant purge deletes its customers' notification facts.
-DELETE FROM billing.eventlog_events WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source = 'notification';
+-- A merchant purge clears notification facts, keeping their positions and ids.
+UPDATE billing.eventlog_events SET subject_id = NULL, data = '{}'::jsonb, erased_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source = 'notification' AND erased_at IS NULL;
 
 -- name: GetEventCustomerIssuer :one
 -- The issuer an event's account snapshot names, '' when it has none.
 SELECT COALESCE(issuer, '')::text AS issuer FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
 
--- name: GetEventPaymentRefs :one
--- What a payment's host fact names besides the payment.
-SELECT customer_id, subscription_id, invoice_id FROM billing.payments
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(payment_id)::uuid;

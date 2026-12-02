@@ -37,10 +37,10 @@ type ConfirmTierChangeInput struct {
 	Signature string // the wallet's atomic tier-change tx signature
 
 	// Reference is the address the pending change was prepared with: the
-	// transaction must carry it. Required. InvoiceAttemptID, when set, also
+	// transaction must carry it. Required. CollectionAttemptID, when set, also
 	// claims the transaction for that purchase.
-	InvoiceAttemptID uuid.UUID
-	Reference        string
+	CollectionAttemptID uuid.UUID
+	Reference           string
 
 	// OldSubscriptionID is the lifecycle subscription being changed FROM (the
 	// caller has already authorized ownership).
@@ -314,8 +314,8 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 		case locked.Status != models.StatusActive:
 			return fmt.Errorf("%w: it is %s", ErrTierChangeConflict, locked.Status)
 		}
-		if in.InvoiceAttemptID != uuid.Nil {
-			if err := settlement.ClaimInvoice(ctx, txDB, in.InvoiceAttemptID, in.Signature); err != nil {
+		if in.CollectionAttemptID != uuid.Nil {
+			if err := settlement.ClaimInvoice(ctx, txDB, in.CollectionAttemptID, in.Signature); err != nil {
 				return err
 			}
 		}

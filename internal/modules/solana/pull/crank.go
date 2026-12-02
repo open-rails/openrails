@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -228,7 +227,7 @@ func (h *Handler) crankOne(ctx context.Context, repo *solanasubs.SolanaSubscript
 				Rail:           &proc,
 				SubscriptionID: &subID,
 				CancelType:     models.CancelTypeUser,
-				CancelFeedback: &reason,
+				Reason:         &reason,
 				RevokeAccess:   true,
 			}); err != nil {
 				return crankOutcome{}, fmt.Errorf("solana crank: cancel membership: %w", err)
@@ -316,14 +315,9 @@ func (h *Handler) finalizePull(ctx context.Context, repo *solanasubs.SolanaSubsc
 	if err != nil {
 		return err
 	}
-	kind := payments.AttemptRenewal
 	payment := &models.Payment{CustomerID: agreement.CustomerID, SubscriptionID: &row.SubscriptionID, PspID: &row.PspID,
-		Rail: models.RailSolana, TransactionID: receipt.Signature, Amount: agreement.Amount, ListAmount: agreement.Amount,
-		Currency: agreement.Currency, Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail,
-		PurchasedAt: receipt.PeriodStart, AttemptKind: &kind, Quantity: agreement.Quantity,
-		Metadata: map[string]any{"solana_subscriber_wallet": row.SubscriberWallet, "solana_subscription_pda": row.SubscriptionPDA,
-			"solana_token_mint": row.Mint, "solana_token_amount": strconv.FormatUint(receipt.Amount, 10), "solana_treasury": row.Treasury,
-			"solana_pull_intent": execution.IntentID.String(), "solana_pull_episode_at": agreement.EpisodeAt.UTC().Format(time.RFC3339Nano)},
+		Rail: models.RailSolana, TransactionID: receipt.Signature, Amount: agreement.Amount,
+		Currency: agreement.Currency, OccurredAt: receipt.PeriodStart,
 	}
 	unit := agreement.Amount / int64(subscriptions.SeatCount(agreement.Quantity))
 	bill := &observed.Bill{Execution: execution, PSPID: row.PspID, CustomerID: agreement.CustomerID, SubscriptionID: &row.SubscriptionID,

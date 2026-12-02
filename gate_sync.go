@@ -40,11 +40,11 @@ type gateState struct {
 	// waiters the waits their answers close.
 	wanted  map[string]billing.ViewParams
 	waiters map[string]*viewWait
-	// active is anything done since the last sync; reported is a last sync
-	// that reported something in flight; deferred a last sync that left its
-	// usage to the next to answer waiting requests sooner.
+	// active is anything done since the last sync; holding is a last sync
+	// that reported usage holds; deferred a last sync that left its usage to
+	// the next to answer waiting requests sooner.
 	active   bool
-	reported bool
+	holding  bool
 	deferred bool
 	tickets  map[*Ticket]struct{}
 	queues   map[billing.LeaseID]*usageQueue
@@ -395,16 +395,16 @@ type usageQueue struct {
 
 // queued is one usage item, what it costs in its view, the view the sync
 // carrying it asks for, the sync count when it was captured, how many syncs
-// carried it, and whether its ticket was reported in flight.
+// carried it, and whether its ticket was reported as a usage hold.
 type queued struct {
-	item     billing.LeaseUsage
-	view     *custView
-	takes    []take
-	attrs    string
-	ask      billing.ViewParams
-	build    int64
-	sends    int
-	reported bool
+	item  billing.LeaseUsage
+	view  *custView
+	takes []take
+	attrs string
+	ask   billing.ViewParams
+	build int64
+	sends int
+	held  bool
 }
 
 // write is one item for the outbox writer.
@@ -436,8 +436,9 @@ func (g *gateState) enqueue(ctx context.Context, item billing.LeaseUsage, v *cus
 	if t != nil && v != nil {
 		e.attrs, e.ask = attrsKey(t.params), viewParams(t.params)
 	}
-	// A ticket the last sync reported stays reported until its usage settles.
-	e.reported = t != nil && t.build < g.builds-1
+	// A ticket the last sync reported as a usage hold stays one until its
+	// usage settles.
+	e.held = t != nil && t.build < g.builds-1
 	if g.outbox == nil {
 		q := g.queueLocked(g.lease)
 		q.next++
@@ -569,12 +570,12 @@ func (g *gateState) run() {
 }
 
 // idle reports a gate with nothing to sync: no open ticket, no queued usage
-// or release, no view asked for, nothing done since the last sync and
-// nothing reported in flight. It stops syncing and lets its lease lapse.
+// or release, no view asked for, nothing done since the last sync and no
+// usage hold reported. It stops syncing and lets its lease lapse.
 func (g *gateState) idle() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.active || g.reported || g.closing || len(g.tickets) > 0 || len(g.wanted) > 0 || len(g.waiters) > 0 {
+	if g.active || g.holding || g.closing || len(g.tickets) > 0 || len(g.wanted) > 0 || len(g.waiters) > 0 {
 		return false
 	}
 	for _, q := range g.queues {
@@ -629,14 +630,14 @@ func headLocked(q *usageQueue, limit int) []*queued {
 	return q.items[:min(len(q.items), limit)]
 }
 
-// inFlightLocked is what the gate reports in flight: the takes of tickets
-// open since before the previous sync (number prev) was built, and the costs
-// of usage captured before it that no sync has settled, by customer and
-// limit. The balance is never reported: other gates see usage once it
-// settles. carried is this sync's usage: an item it carries is never also
-// reported, first send or resend, so no view counts it twice. What the
-// server had no time to settle is carried again by the next sync, at once.
-func (g *gateState) inFlightLocked(carried map[*queued]bool, prev int64) []billing.InFlight {
+// holdsLocked is the gate's usage holds: the takes of tickets open since
+// before the previous sync (number prev) was built, and the costs of usage
+// captured before it that no sync has settled, by customer and limit. The
+// balance takes none: other gates see usage once it settles. carried is this
+// sync's usage: an item it carries is never also held, first send or
+// resend, so no view counts it twice. What the server had no time to settle
+// is carried again by the next sync, at once.
+func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.UsageHold {
 	type key struct {
 		customer    billing.CustomerID
 		limit, unit string
@@ -664,14 +665,14 @@ func (g *gateState) inFlightLocked(carried map[*queued]bool, prev int64) []billi
 		}
 	}
 	for _, e := range g.queues[g.lease].itemsOrNil() {
-		if !carried[e] && (e.reported || e.build < prev) {
+		if !carried[e] && (e.held || e.build < prev) {
 			add(e.view, e.takes)
 		}
 	}
-	out := make([]billing.InFlight, 0, len(order))
+	out := make([]billing.UsageHold, 0, len(order))
 	for _, k := range order {
-		if sum[k] > 0 && len(out) < billing.MaxSyncInFlight {
-			out = append(out, billing.InFlight{CustomerID: k.customer, Limit: k.limit, Unit: k.unit, Amount: sum[k]})
+		if sum[k] > 0 && len(out) < billing.MaxSyncHolds {
+			out = append(out, billing.UsageHold{CustomerID: k.customer, Limit: k.limit, Unit: k.unit, Amount: sum[k]})
 		}
 	}
 	return out
@@ -714,7 +715,7 @@ func (g *gateState) syncOnce() {
 			}
 		}
 	}
-	report := g.inFlightLocked(carried, build-1)
+	holds := g.holdsLocked(carried, build-1)
 	for _, e := range head {
 		e.sends++
 	}
@@ -730,7 +731,7 @@ func (g *gateState) syncOnce() {
 	g.active = false
 	g.mu.Unlock()
 
-	params := billing.SyncLeasesParams{LeaseID: g.lease, Usage: usage, InFlight: report, Views: views, Close: closing}
+	params := billing.SyncLeasesParams{LeaseID: g.lease, Usage: usage, Holds: holds, Views: views, Close: closing}
 	sent := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	res, err := g.c.SyncLeases(ctx, params)
@@ -801,7 +802,7 @@ func (g *gateState) apply(params billing.SyncLeasesParams, keys []string, res *b
 		return nil
 	}
 	g.failure, g.unreachable, g.failedAt, g.downSince = nil, false, time.Time{}, time.Time{}
-	g.gates, g.reported = res.Gates, len(params.InFlight) > 0
+	g.gates, g.holding = res.Gates, len(params.Holds) > 0
 	g.leaseClosed = g.leaseClosed || params.Close
 	acks, settled := g.settleLocked(g.lease, res.Usage)
 	g.applied = build
@@ -938,8 +939,9 @@ func (g *gateState) answerWaitersLocked(answered []string, refused map[string]er
 }
 
 // evict drops the views no request used within viewKeep, and the least
-// recently used past maxGateViews. A view with anything in flight stays: the
-// server's views leave out this gate's report, so only it counts that.
+// recently used past maxGateViews. A view holding anything stays: the
+// server's views leave out this gate's own usage holds, so only it counts
+// them.
 func (g *gateState) evict() {
 	g.vmu.Lock()
 	defer g.vmu.Unlock()
@@ -977,8 +979,7 @@ func (g *gateState) evict() {
 	}
 }
 
-// busyLocked reports a view with something in flight in a window it
-// decides in.
+// busyLocked reports a view holding something in a window it decides in.
 func (v *custView) busyLocked() bool {
 	for _, l := range v.lines {
 		for _, s := range []*span{l.cur, l.next} {

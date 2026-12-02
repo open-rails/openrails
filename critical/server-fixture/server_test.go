@@ -322,8 +322,8 @@ func TestServerFixture(t *testing.T) {
 				mid := out.Merchants[cmd.Merchant].ID
 				require.NoError(t, database.RunInMerchantConn(merchantctx.WithID(t.Context(), mid), func(ctx context.Context) error {
 					err := hostevents.Record(ctx, database.Gen(ctx), hostevents.Fact{
-						MerchantID: mid.UUID(), EventType: "customer.network_linked", SubjectType: "customer",
-						SubjectID: uuid.MustParse(users[cmd.Account].ID), OccurredAt: time.Now().UTC(), Data: []byte(`{"legacy":true}`), DedupeKey: "legacy:read",
+						MerchantID: mid.UUID(), EventType: string(billing.HostEventMandateRevoked), SubjectType: "mandate",
+						SubjectID: uuid.New(), OccurredAt: time.Now().UTC(), Data: []byte(`{"legacy":true}`), DedupeKey: "legacy:read",
 					})
 					return err
 				}))

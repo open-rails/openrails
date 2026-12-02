@@ -121,8 +121,8 @@ github.com/open-rails/helpers v1.23.1 h1:kq3HMFyXKFfmmA6ork6sJZ2wp41xh7AIkREtWoS
 github.com/open-rails/helpers v1.23.1/go.mod h1:m1SkZLm3sGRcuZoq65CWXGk33goXW3IoKeJ9M62cbYY=
 github.com/open-rails/migratekit v1.13.0 h1:9IYOZpvbszlWewiXTdD4MjuJ5beDwjdecw72xomUUog=
 github.com/open-rails/migratekit v1.13.0/go.mod h1:ONDMUycRcwAB+eKlPvho6mnNAZf9gf9+yqwCKDRuO9g=
-github.com/open-rails/user-intelligence v0.2.0 h1:R961gl47DN+LOizvjJABnXezuRjIj0N3HbjF/rlrJaI=
-github.com/open-rails/user-intelligence v0.2.0/go.mod h1:wWKjNW8f7cNplunnT1+dCKeiNxkxdvOMMBBXzjef7Fo=
+github.com/open-rails/user-intelligence v0.4.0 h1:STFHFtJpoYwq3a4iUmBPCNztGYY7z1aWkpn5XPNz1n4=
+github.com/open-rails/user-intelligence v0.4.0/go.mod h1:wWKjNW8f7cNplunnT1+dCKeiNxkxdvOMMBBXzjef7Fo=
 github.com/paulmach/orb v0.14.0 h1:GE96348pAD+JkRTp8z5YMiPd1lqUEcFIFGi20C2n5uM=
 github.com/paulmach/orb v0.14.0/go.mod h1:6scRWINywA2Jf05dcjOfLfxrUIMECvTSG2MVbRLxu/k=
 github.com/philhofer/fwd v1.2.0 h1:e6DnBTl7vGY+Gz322/ASL4Gyp1FspeMvx1RNDoToZuM=

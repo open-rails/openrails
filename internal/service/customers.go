@@ -62,7 +62,7 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 		}
 		out[i] = billing.Customer{
 			ID: billing.CustomerID(row.ID), CreatedAt: row.CreatedAt.UTC(), LastSeenAt: row.LastSeenAt.UTC(),
-			Settings: settings[row.ID], Balances: m.Balances, DefaultPaymentMethods: m.Defaults, TrustLevels: trust[row.ID],
+			Settings: settings[row.ID], Balances: m.Balances, DefaultPaymentMethodID: (*billing.PaymentMethodID)(row.DefaultPaymentMethodID), TrustLevels: trust[row.ID],
 		}
 		if contact, ok := found[row.ID]; ok {
 			out[i].Contact = contact.Customer()
@@ -71,8 +71,8 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 	return out, nil
 }
 
-// GetCustomer reads one customer: its contact, its settings, and per currency
-// its balance, collection card and effective trust tier.
+// GetCustomer reads one customer: its contact, its settings, its default card,
+// and per currency its balance and effective trust tier.
 func (s *Service) GetCustomer(ctx context.Context, id identity.CustomerID) (*billing.Customer, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -241,5 +241,9 @@ func (s *Service) GetCustomerAccount(ctx context.Context, customer identity.Cust
 	if err != nil {
 		return nil, err
 	}
-	return &billing.CustomerAccount{ID: billing.CustomerID(customer), Balances: m.Balances, DefaultPaymentMethods: m.Defaults, LowBalanceLines: lines}, nil
+	card, err := s.moneyService().DefaultPaymentMethod(ctx, customer)
+	if err != nil {
+		return nil, err
+	}
+	return &billing.CustomerAccount{ID: billing.CustomerID(customer), Balances: m.Balances, DefaultPaymentMethodID: (*billing.PaymentMethodID)(card), LowBalanceLines: lines}, nil
 }

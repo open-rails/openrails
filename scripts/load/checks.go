@@ -259,7 +259,7 @@ type RowStats struct {
 	ByType               map[string]int64 `json:"balance_transactions_by_type"`
 	UsageReceipts        int64            `json:"usage_receipts"`
 	UsageTotals          int64            `json:"usage_totals"`
-	Pending              int64            `json:"usage_pending"`
+	Pending              int64            `json:"usage_posts_queued"`
 	UsageEvents          int64            `json:"usage_events"`
 	PerCustomerMax       int64            `json:"balance_transactions_per_customer_max"`
 	TableBytes           map[string]int64 `json:"table_bytes"`
@@ -278,7 +278,7 @@ func (e *env) rowStats(ctx context.Context, w *WorldResult, schema string) *RowS
 	q("SELECT coalesce(max(n), 0) FROM (SELECT count(*) n FROM "+t+".balance_transactions GROUP BY customer_id) x", &r.PerCustomerMax)
 	q("SELECT count(*) FROM "+t+".usage_receipts", &r.UsageReceipts)
 	q("SELECT count(*) FROM "+t+".usage_totals", &r.UsageTotals)
-	q("SELECT count(*) FROM "+t+".usage_pending", &r.Pending)
+	q("SELECT count(*) FROM "+t+".money_accounts WHERE usage_post_due_at IS NOT NULL", &r.Pending)
 	if rows, err := e.pool.Query(ctx, "SELECT type, count(*) FROM "+t+".balance_transactions GROUP BY 1"); err == nil {
 		for rows.Next() {
 			var k string

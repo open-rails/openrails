@@ -236,7 +236,7 @@ func TestVerificationBinding(t *testing.T) {
 		require.True(t, access.Entitlements["stripe:member"], "a held cancel keeps access")
 		armDestructive(t, a, true)
 		a.clock.Advance(time.Hour + time.Minute)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
 			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionCanceled
@@ -266,7 +266,7 @@ func TestVerificationBinding(t *testing.T) {
 		}, 30*time.Second, 50*time.Millisecond, "once allowed, the held cancel converges without another webhook")
 	})
 	t.Run("OR-J15-S07/verification-burst-reads-only-flagged-subscriptions", func(t *testing.T) {
-		const members = 201 // enough unverified rows to use the manual bulk path
+		const members = 201 // more than one NMI batch
 		a, accounts := nmiAccountsWorld(t)
 		old := accounts.cores["nmi-old-key"]
 		old.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})

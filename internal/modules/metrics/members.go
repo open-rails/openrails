@@ -55,7 +55,7 @@ const subscriptionHistory = `tr AS MATERIALIZED (
 // compileMembers counts the customers holding access at each edge (an edge
 // after the query's instant reads it), each in one member_state. A member's
 // state changes only where one of its facts does: a window opens or closes,
-// a subscription's status moves, its card's version changes, it becomes
+// a subscription's status moves, its card is saved, it becomes
 // delinquent. Between those points the state holds, so each stretch is read
 // once and counted at the edges it covers by its start and end. By product,
 // each customer's holding of each product is a member of its own.
@@ -141,18 +141,16 @@ func memberWindows(edges, asOf string, sc productScope) string {
 func memberSegments(edges, asOf string, sc productScope, delinquent, since string) string {
 	return memberWindows(edges, asOf, sc) + `, s AS MATERIALIZED (
   SELECT x.id, x.started_at, x.canceled_at, x.collection_policy,
-         CASE WHEN x.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(x.payment_method_id, ms.default_payment_method_id) END AS method
+         CASE WHEN x.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(x.payment_method_id, cust.default_payment_method_id) END AS method
   FROM billing.subscriptions x
-  LEFT JOIN billing.prices pr ON pr.merchant_id = x.merchant_id AND pr.id = x.price_id
-  LEFT JOIN billing.money_settings ms ON ms.merchant_id = x.merchant_id AND ms.customer_id = x.customer_id AND ms.currency = pr.currency
-   AND x.collection_policy = 'engine' AND x.payment_method_id IS NULL AND x.rail IN ('nmi', 'stripe')
+  LEFT JOIN billing.customers cust ON cust.merchant_id = x.merchant_id AND cust.id = x.customer_id
+   AND x.collection_policy = 'engine' AND x.payment_method_id IS NULL AND x.price_id IS NOT NULL AND x.rail IN ('nmi', 'stripe')
   WHERE x.merchant_id = @m AND x.id IN (SELECT w.subscription_id FROM w)
 ), ` + subscriptionHistory + `, cards AS MATERIALIZED (
-  SELECT v.payment_method_id AS method, v.effective_at AS a,
-         COALESCE(lead(v.effective_at) OVER (PARTITION BY v.payment_method_id ORDER BY v.effective_at, v.id), 'infinity') AS b,
-         (make_date(v.card_exp_year, v.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' AS expires_at
-  FROM billing.payment_method_versions v
-  WHERE v.merchant_id = @m AND v.payment_method_id IN (SELECT s.method FROM s)
+  SELECT pm.id AS method, pm.created_at AS a, 'infinity'::timestamptz AS b,
+         (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' AS expires_at
+  FROM billing.payment_methods pm
+  WHERE pm.merchant_id = @m AND pm.id IN (SELECT s.method FROM s)
 ), c AS MATERIALIZED (
   SELECT m.customer_id` + sc.unit("m") + `, least(fa.first_at, fs.first_at) AS first_at, d.entered_at AS delinquent_at
   FROM (SELECT DISTINCT w.customer_id` + sc.unit("w") + ` FROM w) m
@@ -310,7 +308,7 @@ func compileUnconfirmed(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (st
   FROM hist h WHERE h.status = 'unverified' AND h.a <= ` + asOf + `
 ), ev AS (
   SELECT l.currency, width_bucket(v.at, ` + e + `::timestamptz[]) AS k, sum(v.amount) AS amount
-  FROM u JOIN billing.mrr_movement_lines l ON l.merchant_id = @m AND l.subscription_id = u.subscription_id
+  FROM u JOIN mrr_ln l ON l.subscription_id = u.subscription_id
     AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + lines + `
   CROSS JOIN LATERAL (VALUES (greatest(u.a, l.occurred_at), l.delta), (u.b, -l.delta)) v(at, amount)
   WHERE greatest(u.a, l.occurred_at) < u.b AND v.at <> 'infinity'

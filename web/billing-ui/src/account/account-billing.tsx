@@ -12,11 +12,6 @@ import {
 } from "./subscriptions-panel"
 
 export interface AccountBillingProps {
-  /**
-   * Offers to make a card the default for this currency: it pays the
-   * currency's usage invoices and every subscription in it without its own card.
-   */
-  defaultCurrency?: string
   /** Billing country to preselect when adding a card. */
   defaultCountry?: string
   sendSolanaTransaction?: SendSolanaTransaction
@@ -31,7 +26,6 @@ export interface AccountBillingProps {
 
 /** Subscriptions, payment methods, history and, with `usageCurrency`, usage in one column. */
 export function AccountBilling({
-  defaultCurrency,
   defaultCountry,
   sendSolanaTransaction,
   plansHref,
@@ -54,7 +48,6 @@ export function AccountBilling({
         appearance={appearance}
       />
       <PaymentMethodsPanel
-        defaultCurrency={defaultCurrency}
         defaultCountry={defaultCountry}
         appearance={appearance}
       />

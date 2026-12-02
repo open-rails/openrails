@@ -34,7 +34,6 @@ const (
 type CardSource string
 
 const (
-	SourceCustomerSave       CardSource = "customer_save"
 	SourceCustomerEdit       CardSource = "customer_edit"
 	SourceStripeUpdater      CardSource = "stripe_updater"
 	SourceNMIACU             CardSource = "nmi_acu"
@@ -45,11 +44,10 @@ const (
 	SourceProviderRead CardSource = "provider_read"
 )
 
-// CardChange is what a card version records.
+// CardChange is what an event changed on a stored card.
 type CardChange string
 
 const (
-	CardSaved CardChange = "saved"
 	// CardUpdated: a new number, expiry, holder handle or network token under
 	// the same brand. Billing continues under the same agreements.
 	CardUpdated CardChange = "updated"
@@ -89,29 +87,26 @@ type Card struct {
 }
 
 // CardEvent is one report about a stored card: what its holder now holds, or
-// an advice.
+// an advice. A report of what the card already holds changes nothing, so a
+// replayed notice is harmless.
 type CardEvent struct {
 	MerchantID, PaymentMethodID uuid.UUID
 	Source                      CardSource
-	// EventRef names the notice, event or operation; a replay changes nothing.
-	EventRef string
-	Card     Card
-	Advice   CardAdvice
-	At       time.Time
+	Card                        Card
+	Advice                      CardAdvice
+	At                          time.Time
 }
 
 // CardLifecycle is what ApplyCardLifecycle did.
 type CardLifecycle struct {
 	// Method is the method as it stands after the event.
 	Method gen.BillingPaymentMethod
-	// Change is the version written; empty when nothing changed, the event
-	// was a replay, or the method's status is final.
+	// Change is what the event changed; empty when the card already held it
+	// or the method's status is final.
 	Change CardChange
 	// Reissued: the card's number, expiry or holder handle changed, so
 	// billing waiting on the old card can resume.
 	Reissued bool
-	// Replayed: the source's event was already applied.
-	Replayed bool
 }
 
 // StoredCardRefreshArgs is the River job that asks a stored card's holder for
@@ -123,7 +118,7 @@ type StoredCardRefreshArgs struct {
 	// Declined: a charge declined as an expired or reissued card. A refresh
 	// that finds no new card then asks the customer for one.
 	Declined bool `json:"declined" river:"unique"`
-	// Card and CheckedAt are the card as queued (CardVersion of the card
+	// Card and CheckedAt are the card as queued (ReissueKey of the card
 	// charged, or found due) and its last check. A card reissued or checked
 	// since needs no second request.
 	Card      string     `json:"card,omitempty"`
@@ -137,23 +132,23 @@ func StoredCardRefreshFor(method gen.BillingPaymentMethod, declined bool, charge
 	if chargedRef != "" {
 		charged.RailMethodRef = &chargedRef
 	}
-	return StoredCardRefreshArgs{MerchantID: method.MerchantID, PaymentMethodID: method.ID, Declined: declined, Card: CardVersion(charged), CheckedAt: method.AccountUpdaterCheckedAt}
+	return StoredCardRefreshArgs{MerchantID: method.MerchantID, PaymentMethodID: method.ID, Declined: declined, Card: ReissueKey(charged), CheckedAt: method.AccountUpdaterCheckedAt}
 }
 
 // Moot reports a refresh overtaken since it was queued: the card was
 // reissued (any of its reissue facts changed) or checked again.
 func (a StoredCardRefreshArgs) Moot(method gen.BillingPaymentMethod) (reissued, checked bool) {
-	if a.Card != "" && a.Card != CardVersion(method) {
+	if a.Card != "" && a.Card != ReissueKey(method) {
 		return true, false
 	}
 	now := method.AccountUpdaterCheckedAt
 	return false, now != nil && (a.CheckedAt == nil || now.UnixMicro() != a.CheckedAt.UnixMicro())
 }
 
-// CardVersion names the facts a reissue changes (observe's reissued): the
+// ReissueKey names the facts a reissue changes (observe's reissued): the
 // holder's handles, number, fingerprint and expiry. An expiry-only update
-// keeps the handle but not the version.
-func CardVersion(m gen.BillingPaymentMethod) string {
+// keeps the handle but not the key.
+func ReissueKey(m gen.BillingPaymentMethod) string {
 	exp := func(v *int16) string {
 		if v == nil {
 			return ""
@@ -227,18 +222,18 @@ func (u AccountUpdate) Empty() bool { return u.Advice == "" && u.Card == (Card{}
 
 // ApplyCardLifecycle is the one writer of a stored card's facts and standing
 // for every source. Inside the caller's transaction it locks the method,
-// writes a card version and applies the event:
+// applies the event and counts it in the method's version:
 //   - a same-brand reissue updates the card and keeps its mandates;
 //   - another brand updates the card and holds its mandates for reconsent;
 //   - a closed account closes the method and ends its mandates; a closed card
 //     parks the subscriptions it pays and never cancels them;
 //   - a contact-cardholder advice flags the method and keeps it billing.
 //
-// A method whose status is final takes no further versions.
+// A card change also stamps card_changed_at and its source. A method whose
+// status is final takes no further events.
 func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (CardLifecycle, error) {
-	ev.EventRef = strings.TrimSpace(ev.EventRef)
-	if ev.MerchantID == uuid.Nil || ev.PaymentMethodID == uuid.Nil || ev.Source == "" || ev.EventRef == "" || ev.At.IsZero() {
-		return CardLifecycle{}, errors.New("card lifecycle: merchant, method, source, event and time are required")
+	if ev.MerchantID == uuid.Nil || ev.PaymentMethodID == uuid.Nil || ev.Source == "" || ev.At.IsZero() {
+		return CardLifecycle{}, errors.New("card lifecycle: merchant, method, source and time are required")
 	}
 	at := ev.At.UTC()
 	m, err := q.GetPaymentMethodForUpdate(ctx, gen.GetPaymentMethodForUpdateParams{MerchantID: ev.MerchantID, ID: ev.PaymentMethodID})
@@ -246,8 +241,8 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		return CardLifecycle{}, err
 	}
 	out := CardLifecycle{Method: m}
-	if out.Replayed, err = q.PaymentMethodVersionRecorded(ctx, gen.PaymentMethodVersionRecordedParams{MerchantID: ev.MerchantID, PaymentMethodID: m.ID, Source: string(ev.Source), EventRef: ev.EventRef}); err != nil || out.Replayed || m.Status != StatusActive {
-		return out, err
+	if m.Status != StatusActive {
+		return out, nil
 	}
 	next := m
 	switch ev.Advice {
@@ -257,6 +252,8 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		out.Change = CardContactCardholder
 		if CardNetwork(models.DerefStr(m.CardBrand)) == "mastercard" {
 			out.Change = CardClosed
+		} else if m.ContactCardholderAt != nil {
+			return out, nil
 		}
 	case "":
 		next, out.Change, out.Reissued = observe(m, ev.Card)
@@ -280,6 +277,8 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		}
 		fallthrough
 	case CardUpdated:
+		source := string(ev.Source)
+		next.CardChangedAt, next.CardChangeSource = &at, &source
 		if out.Reissued || out.Change == CardBrandChanged {
 			next.ContactCardholderAt = nil
 			// The issuer's newest word about the card lifts a hold an older
@@ -289,9 +288,9 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 			}
 		}
 	}
-	// Snapshot affected subscriptions before closing the card releases its default.
-	// Both the version and the actual card write remain in the caller's transaction.
-	if err := RecordVersion(ctx, q, next, ev.Source, out.Change, ev.EventRef, at); err != nil {
+	// Log the change on the subscriptions the card pays before closing it
+	// releases its default.
+	if err := subscriptionlog.CardVersion(ctx, q, m.MerchantID, m.CustomerID, m.ID, string(out.Change), string(ev.Source), subscriptionlog.By(ctx, string(out.Change))); err != nil {
 		return out, err
 	}
 	n, err := q.SetPaymentMethodCard(ctx, gen.SetPaymentMethodCardParams{
@@ -299,7 +298,8 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		RailCustomerRef: next.RailCustomerRef, RailMethodRef: next.RailMethodRef,
 		CardBrand: next.CardBrand, CardLast4: next.CardLast4, CardExpMonth: next.CardExpMonth, CardExpYear: next.CardExpYear,
 		Fingerprint: next.Fingerprint, NetworkTokenID: next.NetworkTokenID, NetworkTokenStatus: next.NetworkTokenStatus, NetworkTokenPar: next.NetworkTokenPar,
-		Status: next.Status, ContactCardholderAt: next.ContactCardholderAt, ParkReason: next.ParkReason, ParkedAt: next.ParkedAt, UpdatedAt: at,
+		Status: next.Status, ContactCardholderAt: next.ContactCardholderAt, ParkReason: next.ParkReason, ParkedAt: next.ParkedAt,
+		CardChangedAt: next.CardChangedAt, CardChangeSource: next.CardChangeSource, UpdatedAt: at,
 	})
 	if err != nil {
 		return out, err
@@ -312,30 +312,9 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 			return out, err
 		}
 	}
-	next.UpdatedAt = at
+	next.UpdatedAt, next.Version = at, m.Version+1
 	out.Method = next
 	return out, nil
-}
-
-// RecordVersion writes m's card as a version; a replay of source's event
-// records nothing.
-func RecordVersion(ctx context.Context, q *gen.Queries, m gen.BillingPaymentMethod, source CardSource, change CardChange, eventRef string, at time.Time) error {
-	brand := m.CardBrand
-	if models.DerefStr(brand) == "" {
-		brand = nil
-	}
-	ids, err := q.InsertPaymentMethodVersion(ctx, gen.InsertPaymentMethodVersionParams{
-		MerchantID: m.MerchantID, CustomerID: m.CustomerID, PaymentMethodID: m.ID,
-		Source: string(source), Kind: string(change), EventRef: strings.TrimSpace(eventRef),
-		PspID: m.PspID, CustodianID: m.CustodianID, RailCustomerRef: m.RailCustomerRef, RailMethodRef: m.RailMethodRef,
-		CardBrand: brand, CardLast4: m.CardLast4, CardExpMonth: m.CardExpMonth, CardExpYear: m.CardExpYear, Fingerprint: m.Fingerprint,
-		NetworkTokenID: m.NetworkTokenID, NetworkTokenStatus: m.NetworkTokenStatus, NetworkTokenPar: m.NetworkTokenPar,
-		EffectiveAt: at.UTC(),
-	})
-	if err != nil || len(ids) == 0 {
-		return err
-	}
-	return subscriptionlog.CardVersion(ctx, q, m.MerchantID, m.CustomerID, m.ID, ids[0], string(change), string(source), subscriptionlog.By(ctx, string(change)))
 }
 
 // observe merges what a holder reports into the method and names the change.

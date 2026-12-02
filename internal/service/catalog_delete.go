@@ -82,24 +82,11 @@ func (s *Service) deleteProduct(ctx context.Context, productID uuid.UUID) error 
 	if referenced {
 		return ErrProductInUse
 	}
-	prices, err := q.DeleteProductPrices(ctx, gen.DeleteProductPricesParams{MerchantID: mid.UUID(), ProductID: productID})
-	if err != nil {
-		return err
-	}
-	if err := deletedPrices(ctx, q, mid.UUID(), prices); err != nil {
+	if err := q.DeleteProductPrices(ctx, gen.DeleteProductPricesParams{MerchantID: mid.UUID(), ProductID: productID}); err != nil {
 		return err
 	}
 	if _, err := q.DeleteProduct(ctx, gen.DeleteProductParams{MerchantID: mid.UUID(), ID: productID}); err != nil {
 		return err
 	}
 	return catalogrev.Authored(ctx, q, mid.UUID())
-}
-
-// deletedPrices advances the keys of the price versions a delete wrote.
-func deletedPrices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.DeleteProductPricesRow) error {
-	keys := make([]catalogrev.PriceKey, len(rows))
-	for i, row := range rows {
-		keys[i] = catalogrev.PriceKey{ProductID: row.ProductID, Key: row.Key}
-	}
-	return catalogrev.StepPriceKeys(ctx, q, merchantID, keys)
 }

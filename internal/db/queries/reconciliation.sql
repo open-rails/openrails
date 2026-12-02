@@ -8,49 +8,40 @@
 SELECT * FROM billing.operator_findings
 WHERE id = $1 AND merchant_id = billing.current_merchant_id();
 
--- name: ListReconciliationFindings :many
+-- name: ListOpenFindingsOfType :many
 SELECT * FROM billing.operator_findings
-WHERE operator_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
-  AND (sqlc.narg(provider)::text IS NULL OR COALESCE(NULLIF(rail,''),evidence->>'provider') = sqlc.narg(provider)::text)
-  AND (sqlc.narg(finding_type)::text IS NULL OR finding_type = sqlc.narg(finding_type)::text)
-  AND (NOT sqlc.arg(only_review_queue)::boolean OR status = 'requires_review')
-ORDER BY last_seen_at DESC, id
-LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
-
--- name: GetPSPFindingByIdentity :one
-SELECT * FROM billing.operator_findings
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND cause_key = sqlc.arg(cause_key)::text;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text AND resolved_at IS NULL
+ORDER BY cause_key, id
+LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListActionablePullFindingsForPSP :many
 SELECT * FROM billing.operator_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND finding_type LIKE 'pull.%' AND status IN ('reconcile_required', 'requires_review', 'ignored')
+  AND finding_type LIKE 'pull.%' AND (resolved_at IS NULL OR resolution IN ('dismissed', 'foreign'))
 ORDER BY finding_type, cause_key;
 
 -- Findings of the given state-roster types absent from the just-completed run
--- covering their PSP vanished on their own. Batched by row_limit.
+-- covering their PSP vanished on their own, a dismissed one too. Batched by
+-- row_limit.
 -- name: AutoResolveVanishedReconciliationFindings :many
 UPDATE billing.operator_findings
-SET status = 'fixed',
-    resolution = 'auto_vanished',
+SET resolution = 'auto_vanished',
     resolved_at = now(),
     updated_at = now()
 WHERE ctid IN (
     SELECT f.ctid FROM billing.operator_findings f
     WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid
       AND f.psp_id = sqlc.arg(psp_id)::uuid
-      AND f.status IN ('reconcile_required', 'requires_review', 'ignored')
+      AND (f.resolved_at IS NULL OR f.resolution IN ('dismissed', 'foreign'))
       AND f.last_seen_run IS DISTINCT FROM sqlc.arg(run_id)
       AND f.finding_type = ANY (sqlc.arg(finding_types)::text[])
-      -- A proposal a pull raised vanishes only on a later pull.
-      AND (sqlc.arg(include_pulled)::boolean OR f.import_id IS NULL)
     LIMIT sqlc.arg(row_limit)::int
 )
 RETURNING id;
 
 -- Select life.provider_intent.stuck records whose intent no longer meets the
--- stuck criteria (executed, superseded, or re-scheduled). Cutoffs mirror the
+-- stuck criteria (executed, superseded, re-scheduled or blocked on a cause,
+-- which is that cause's finding). Cutoffs mirror the
 -- detection (ListStuckProviderIntents) exactly: edit together.
 -- name: ListRecoveredStuckIntentFindings :many
 SELECT s.* FROM billing.operator_finding_records s
@@ -60,7 +51,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND NOT EXISTS (
       SELECT 1 FROM billing.provider_intents pi
       WHERE pi.merchant_id = s.merchant_id
-        AND pi.id::text = s.subject_key
+        AND pi.id::text = s.subject_key AND pi.blocked_by IS NULL
         AND ((pi.status = 'pending' AND pi.last_failure_reason IS NULL AND pi.next_attempt_at <= sqlc.arg(action_cutoff)::timestamptz)
           OR ((pi.status = 'failed_retryable' OR pi.status = 'pending' AND pi.last_failure_reason IS NOT NULL) AND pi.created_at <= sqlc.arg(action_cutoff)::timestamptz)
           OR (pi.status IN ('in_flight', 'unknown_needs_verify') AND pi.created_at <= sqlc.arg(verify_cutoff)::timestamptz))
@@ -68,21 +59,20 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 
 -- name: MarkReconciliationFindingVanished :many
 UPDATE billing.operator_findings
-SET status = 'fixed',
-    resolution = 'auto_vanished',
+SET resolution = 'auto_vanished',
     resolved_at = now(),
     updated_at = now()
-WHERE operator_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('reconcile_required', 'requires_review', 'ignored')
+WHERE operator_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)
+  AND (resolved_at IS NULL OR resolution IN ('dismissed', 'foreign'))
 RETURNING id;
 
 -- name: MarkReconciliationFindingAutoFixed :many
 UPDATE billing.operator_findings
-SET status = 'auto_fixed',
-    resolution = 'enforced',
+SET resolution = 'enforced',
     evidence = jsonb_set(COALESCE(evidence, '{}'::jsonb), '{resolution}', sqlc.narg(resolution_evidence)::jsonb, true),
     resolved_at = now(),
     updated_at = now()
-WHERE operator_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('reconcile_required', 'requires_review')
+WHERE operator_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND resolved_at IS NULL
 RETURNING id;
 
 -- name: ListReconciliationFindingsByIDs :many
@@ -99,8 +89,7 @@ ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium'
 -- resolved finding is a handler-level 409.
 -- name: AdminResolveReconciliationFinding :many
 UPDATE billing.operator_findings
-SET status = 'fixed',
-    resolution = 'admin_fixed',
+SET resolution = 'admin_fixed',
     operator_notes = sqlc.narg(operator_notes),
     resolved_by = sqlc.arg(resolved_by),
     evidence = CASE
@@ -111,7 +100,7 @@ SET status = 'fixed',
     updated_at = now()
 WHERE id = sqlc.arg(id)
   AND merchant_id = billing.current_merchant_id() -- defence in depth, see GetReconciliationFinding
-  AND status IN ('reconcile_required', 'requires_review')
+  AND resolved_at IS NULL
 RETURNING id;
 
 -- Partial failure: append the execution error to operator_notes; the finding
@@ -125,7 +114,7 @@ SET operator_notes = CASE
     updated_at = now()
 WHERE id = sqlc.arg(id)
   AND merchant_id = billing.current_merchant_id() -- defence in depth, see GetReconciliationFinding
-  AND status IN ('reconcile_required', 'requires_review');
+  AND resolved_at IS NULL;
 
 -- Proposals: the pull.* plane, approved or dismissed by internal/proposals
 -- only. Each id is locked and resolved in its own transaction.
@@ -180,14 +169,12 @@ FROM billing.psps p
 WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(psp_id)::uuid;
 
 -- name: ResolveProposal :many
--- approved and superseded close as fixed, dismissed and foreign as ignored (a
--- dismissed proposal is raised again only on other evidence). The execution or
--- the reason is recorded under evidence.resolution. from_dismissed also admits
--- a dismissed finding (only foreign resolves one).
+-- Closes a proposal: approved, superseded, dismissed or foreign (a dismissed
+-- proposal is raised again only on other evidence, a foreign one never). The
+-- execution or the reason is recorded under evidence.resolution.
+-- from_dismissed also admits a dismissed finding (only foreign resolves one).
 UPDATE billing.operator_findings
-SET status = CASE WHEN sqlc.arg(resolution)::text IN ('dismissed', 'foreign') THEN 'ignored' ELSE 'fixed' END,
-    resolution = sqlc.arg(resolution)::text,
-    dismissed_at = CASE WHEN sqlc.arg(resolution)::text = 'dismissed' THEN sqlc.arg(now)::timestamptz ELSE dismissed_at END,
+SET resolution = sqlc.arg(resolution)::text,
     operator_notes = sqlc.narg(operator_notes),
     resolved_by = sqlc.narg(resolved_by),
     approval_run_id = sqlc.narg(approval_run_id)::uuid,
@@ -199,20 +186,24 @@ SET status = CASE WHEN sqlc.arg(resolution)::text IN ('dismissed', 'foreign') TH
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND finding_type LIKE 'pull.%'
-  AND (status IN ('reconcile_required', 'requires_review')
-       OR (sqlc.arg(from_dismissed)::boolean AND status = 'ignored' AND resolution = 'dismissed'))
+  AND (resolved_at IS NULL OR (sqlc.arg(from_dismissed)::boolean AND resolution = 'dismissed'))
 RETURNING id;
 
 -- name: ListProposals :many
 -- Open pull.* findings unless a status is named, most severe first, then
--- oldest; keyset-paged.
+-- oldest; keyset-paged. The status reads as ListFindingQueue's.
 SELECT f.*
 FROM billing.operator_findings f
 WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid
   AND f.finding_type LIKE 'pull.%'
-  AND (CASE
-         WHEN sqlc.narg(status)::text IS NULL THEN f.status IN ('reconcile_required', 'requires_review')
-         ELSE f.status = sqlc.narg(status)::text
+  AND (CASE COALESCE(sqlc.narg(status)::text, 'open')
+         WHEN 'open' THEN f.resolved_at IS NULL
+         WHEN 'requires_review' THEN f.resolved_at IS NULL AND f.requires_review
+         WHEN 'reconcile_required' THEN f.resolved_at IS NULL AND NOT f.requires_review
+         WHEN 'auto_fixed' THEN f.resolution = 'enforced'
+         WHEN 'ignored' THEN f.resolution IN ('dismissed', 'foreign')
+         WHEN 'fixed' THEN f.resolution NOT IN ('enforced', 'dismissed', 'foreign')
+         ELSE false
        END)
   AND (sqlc.narg(psp_id)::uuid IS NULL OR f.psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.narg(kind)::text IS NULL OR f.change->>'kind' = sqlc.narg(kind)::text)
@@ -223,12 +214,6 @@ WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
          f.created_at, f.id
 LIMIT sqlc.arg(row_limit)::int;
-
--- name: LatestCardVersionID :one
--- An update_card proposal's basis: the card version it was computed against.
-SELECT COALESCE((SELECT v.id FROM billing.payment_method_versions v
-    WHERE v.merchant_id = sqlc.arg(merchant_id)::uuid AND v.payment_method_id = sqlc.arg(payment_method_id)::uuid
-    ORDER BY v.effective_at DESC, v.id DESC LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS id;
 
 -- name: ProposalRailIDRecorded :one
 -- A create or record proposal's basis is its rail id still unrecorded on the
@@ -277,7 +262,7 @@ WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND subscriptions.
 
 -- name: ReconcileListPaymentsByTransactionIDs :many
 SELECT id, customer_id, rail, transaction_id, amount, currency, status,
-       subscription_id, refunded_payment_id, purchased_at, invoice_id, reversal_kind,
+       subscription_id, refunded_payment_id, occurred_at, invoice_id, reversal_kind,
        EXISTS (SELECT 1 FROM billing.balance_transactions x
            WHERE x.merchant_id = payments.merchant_id AND x.payment_id = payments.id AND x.type = 'owed_payment')::boolean AS settled_owed
 FROM billing.payments
@@ -297,7 +282,7 @@ ON CONFLICT (merchant_id, psp_id, transaction_key) DO NOTHING;
 -- The PSP's CCBill rebills recorded from its callbacks, received (created_at,
 -- the server's clock) in [received_from, received_before), that no read has
 -- listed under their subscription: positive rail charges, no reversals.
-SELECT p.id, p.customer_id, p.subscription_id, p.transaction_id, p.amount, p.currency, p.purchased_at, p.created_at,
+SELECT p.id, p.customer_id, p.subscription_id, p.transaction_id, p.amount, p.currency, p.occurred_at, p.created_at,
        s.rail_subscription_id, other.subscription_key AS listed_subscription_key, other.amount AS listed_amount
 FROM billing.payments p
 LEFT JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.id = p.subscription_id
@@ -306,8 +291,8 @@ LEFT JOIN billing.provider_listed_rebills other ON other.merchant_id = p.merchan
   AND other.transaction_key = ltrim(p.transaction_id, '0')
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid AND p.rail = 'ccbill'
   AND p.created_at >= sqlc.arg(received_from)::timestamptz AND p.created_at < sqlc.arg(received_before)::timestamptz
-  AND p.deleted_at IS NULL AND p.amount > 0 AND p.money_movement = 'rail'
-  AND p.status IN ('succeeded', 'refunded') AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL
+  AND p.deleted_at IS NULL AND p.amount > 0 AND p.channel = 'rail'
+  AND p.reversal_kind IS NULL
   AND EXISTS (SELECT 1 FROM billing.payment_attempts a
               WHERE a.merchant_id = p.merchant_id AND a.psp_id = p.psp_id AND a.transaction_id = p.transaction_id
                 AND a.observed_via = 'webhook' AND a.kind IN ('rebill', 'dunning_retry', 'customer_retry'))
@@ -323,7 +308,7 @@ SELECT f.id FROM billing.operator_findings f
 JOIN billing.payments p ON p.merchant_id = f.merchant_id AND p.psp_id = f.psp_id AND p.transaction_id = f.cause_key
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.id = p.subscription_id
 WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.psp_id = sqlc.arg(psp_id)::uuid
-  AND f.finding_type = 'pull.charge.unconfirmed' AND f.status IN ('reconcile_required', 'requires_review')
+  AND f.finding_type = 'pull.charge.unconfirmed' AND f.resolved_at IS NULL
   AND EXISTS (SELECT 1 FROM billing.provider_listed_rebills l
               WHERE l.merchant_id = f.merchant_id AND l.psp_id = f.psp_id AND l.transaction_key = ltrim(f.cause_key, '0')
                 AND l.subscription_key = s.rail_subscription_key);
@@ -346,10 +331,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
 -- rail_customer_ref is the rail's handle on the stored instrument (on NMI the
 -- customer_vault_id).
 SELECT id, customer_id, rail, rail_customer_ref, rail_method_ref, card_brand, card_last4,
-       card_exp_month, card_exp_year,
-       COALESCE((SELECT v.id FROM billing.payment_method_versions v
-        WHERE v.merchant_id = payment_methods.merchant_id AND v.payment_method_id = payment_methods.id
-        ORDER BY v.effective_at DESC, v.id DESC LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS card_version_id
+       card_exp_month, card_exp_year, version
 FROM billing.payment_methods
 WHERE payment_methods.merchant_id = sqlc.arg(merchant_id)::uuid AND rail = ANY (sqlc.arg(rails)::text[])
   AND psp_id = sqlc.arg(psp_id)::uuid
@@ -633,7 +615,7 @@ SELECT m.id FROM billing.merchants m
 WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > sqlc.arg(after_merchant_id)::uuid
   AND (EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = m.id AND a.attempted_at > sqlc.arg(active_since)::timestamptz)
     OR EXISTS (SELECT 1 FROM billing.operator_findings f WHERE f.merchant_id = m.id AND f.finding_type = ANY(sqlc.arg(finding_types)::text[])
-               AND f.status IN ('reconcile_required', 'requires_review'))
+               AND f.resolved_at IS NULL)
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.status = 'unverified' AND s.deleted_at IS NULL)
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.collection_policy = 'engine'
                AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL AND s.current_period_ends_at <= sqlc.arg(held_before)::timestamptz)
@@ -664,10 +646,16 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 -- unverified (NULL when no record of it is kept), oldest first, capped.
 -- name: ListUnverifiedSubscriptions :many
 SELECT s.id, s.psp_id, s.rail, s.unverified_reason::text AS unverified_reason,
-       v.unverified_at,
-       COALESCE(v.reads, 0)::int AS reads, v.last_read_at
+       COALESCE(v.created_at, entered.occurred_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS unverified_at,
+       COALESCE(v.attempts, 0)::int AS reads, v.last_read_at
 FROM billing.subscriptions s
-LEFT JOIN billing.subscription_verifications v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id
+LEFT JOIN billing.psp_reads v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id AND v.reason = 'unverified'
+LEFT JOIN LATERAL (
+    SELECT c.occurred_at FROM billing.subscription_changes c
+    WHERE v.created_at IS NULL AND c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'status'
+      AND c.to_status = 'unverified' AND c.from_status IS DISTINCT FROM 'unverified'
+    ORDER BY c.occurred_at DESC, c.id DESC LIMIT 1
+) entered ON s.status = 'unverified'
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
   AND s.deleted_at IS NULL
@@ -682,9 +670,15 @@ SELECT count(*) FILTER (WHERE s.status = 'active')::bigint AS active,
        count(*) FILTER (WHERE s.status = 'past_due')::bigint AS past_due,
        count(*) FILTER (WHERE s.status = 'awaiting_method')::bigint AS awaiting_method,
        count(*) FILTER (WHERE s.status = 'unverified')::bigint AS unverified,
-       COALESCE(EXTRACT(EPOCH FROM (sqlc.arg(now)::timestamptz - min(v.unverified_at) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
+       COALESCE(EXTRACT(EPOCH FROM (sqlc.arg(now)::timestamptz - min(COALESCE(v.created_at, entered.occurred_at)) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
 FROM billing.subscriptions s
-LEFT JOIN billing.subscription_verifications v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id
+LEFT JOIN billing.psp_reads v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id AND v.reason = 'unverified'
+LEFT JOIN LATERAL (
+    SELECT c.occurred_at FROM billing.subscription_changes c
+    WHERE v.created_at IS NULL AND c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'status'
+      AND c.to_status = 'unverified' AND c.from_status IS DISTINCT FROM 'unverified'
+    ORDER BY c.occurred_at DESC, c.id DESC LIMIT 1
+) entered ON s.status = 'unverified'
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
   AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified');
@@ -698,116 +692,12 @@ FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND status = 'unknown_needs_verify';
 
--- name: ListUnverifiedSubscriptionIDsIn :many
--- The named rows the Verifier reads one by one: unverified, read from a
--- provider, and with no queued read of an import or roster walk, which owns
--- the row until it is done or fails (a failed one waits out its backoff).
-SELECT s.id FROM billing.subscriptions s
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::uuid[])
-  AND s.status = 'unverified' AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
-                  AND r.reason IN ('import', 'resolve_schedule', 'roster') AND r.attempts = 0);
-
--- CROSS-MERCHANT: route due verification ids. The workers read the owning PSP
--- and apply decisions inside each merchant's scope.
--- name: ListDueSubscriptionVerifications :many
-SELECT v.merchant_id, v.subscription_id
-FROM billing.subscription_verifications v
-JOIN billing.subscriptions s ON s.merchant_id = v.merchant_id AND s.id = v.subscription_id
-JOIN billing.merchants m ON m.id = v.merchant_id
-WHERE COALESCE(v.last_read_at, v.unverified_at) <= sqlc.arg(read_before)::timestamptz
-  AND m.status = 'active' AND m.deleted_at IS NULL
-  AND s.status = 'unverified' AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
-  AND s.rail IN ('nmi', 'stripe', 'ccbill')
-  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
-                  AND r.reason IN ('import', 'resolve_schedule', 'roster') AND r.attempts = 0)
-ORDER BY COALESCE(v.last_read_at, v.unverified_at), v.merchant_id, v.subscription_id
-LIMIT sqlc.arg(row_limit)::int;
-
--- CROSS-MERCHANT: route unverified rows no read has reached yet, what a
--- verifier missed while it was not listening.
--- name: ListUnreadSubscriptionVerifications :many
-SELECT v.merchant_id, v.subscription_id
-FROM billing.subscription_verifications v
-JOIN billing.subscriptions s ON s.merchant_id = v.merchant_id AND s.id = v.subscription_id
-JOIN billing.merchants m ON m.id = v.merchant_id
-WHERE v.last_read_at IS NULL
-  AND m.status = 'active' AND m.deleted_at IS NULL
-  AND s.status = 'unverified' AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
-  AND s.rail IN ('nmi', 'stripe', 'ccbill')
-  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
-                  AND r.reason IN ('import', 'resolve_schedule', 'roster') AND r.attempts = 0)
-ORDER BY v.unverified_at, v.merchant_id, v.subscription_id
-LIMIT sqlc.arg(row_limit)::int;
-
--- How many unverified NMI rows each of the merchant's NMI PSPs holds: each PSP
--- is read in bulk or row by row on its own count.
--- name: CountUnverifiedNMISubscriptionsByPSP :many
-SELECT psp_id, count(*)::bigint AS rows FROM billing.subscriptions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'nmi' AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
-GROUP BY psp_id
-ORDER BY psp_id;
-
--- name: CountUnverifiedSubscriptionsByPSP :many
--- Every rail's unverified rows a provider read verifies, per PSP.
-SELECT psp_id, rail, count(*)::bigint AS rows FROM billing.subscriptions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
-GROUP BY psp_id, rail
-ORDER BY psp_id;
-
--- name: ListUnverifiedSubscriptionIDsForPSP :many
-SELECT id FROM billing.subscriptions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
-ORDER BY current_period_ends_at NULLS FIRST;
-
--- name: RecordSubscriptionVerificationReads :exec
-UPDATE billing.subscription_verifications
-SET reads = reads + 1, last_read_at = sqlc.arg(read_at)::timestamptz, last_error = sqlc.narg(last_error)::text
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[]);
 
 -- name: ListSubscriptionVaultRefs :many
 SELECT s.id, pm.rail_customer_ref
 FROM billing.subscriptions s
 JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::uuid[]) AND s.deleted_at IS NULL;
-
--- Recorded charges (payments) and declines (attempts) a bulk pass decides from.
--- name: ListRecordedSubscriptionCharges :many
-SELECT subscription_id, transaction_id::text AS transaction_id, 'succeeded'::text AS status,
-       purchased_at::timestamptz AS occurred_at, amount::bigint AS amount, currency::text AS currency,
-       ''::text AS response_code
-FROM billing.payments
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
-  AND purchased_at >= sqlc.arg(since)::timestamptz AND status = 'succeeded' AND deleted_at IS NULL
-UNION ALL
-SELECT subscription_id, transaction_id::text, 'failed'::text, attempted_at::timestamptz, amount::bigint,
-       COALESCE(currency, '')::text, COALESCE(response_code, '')::text
-FROM billing.payment_attempts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
-  AND attempted_at >= sqlc.arg(since)::timestamptz AND outcome <> 'approved' AND transaction_id IS NOT NULL;
-
--- Resumes an interrupted bulk read, or starts one.
--- name: StartNMIBulkCheckpoint :one
--- Resumes an interrupted bulk verification read, or starts one at since.
-INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at, page)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, 'bulk_verify', sqlc.arg(window_starts_at)::timestamptz, 1)
-ON CONFLICT (merchant_id, psp_id, event_domain) DO UPDATE SET merchant_id = EXCLUDED.merchant_id
-RETURNING watermark_at AS window_starts_at, page::int AS next_page;
-
--- name: SetNMIBulkCheckpointPage :exec
-UPDATE billing.psp_refresh_watermarks SET page = sqlc.arg(next_page)::int, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain = 'bulk_verify';
-
--- name: DeleteNMIBulkCheckpoint :exec
-DELETE FROM billing.psp_refresh_watermarks
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain = 'bulk_verify';
 
 -- The PSP's live provider schedules with no accepted terms: each landed
 -- without them (an import, an adoption) or whose terms a read did not prove
@@ -831,8 +721,21 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT id, substr(cause_key, 9)::text AS transaction_id, (evidence->>'subscription_id')::text AS subscription_id
 FROM billing.operator_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'pull.bill.unresolved' AND psp_id = sqlc.arg(psp_id)::uuid
-  AND status IN ('reconcile_required', 'requires_review')
+  AND resolved_at IS NULL
   AND evidence->>'subscription_id' = ANY(sqlc.arg(subscription_ids)::text[])
 ORDER BY cause_key
 LIMIT sqlc.arg(row_limit)::int;
 
+-- name: ListRecordedSubscriptionCharges :many
+SELECT subscription_id, transaction_id::text AS transaction_id, 'succeeded'::text AS status,
+       occurred_at::timestamptz AS occurred_at, amount::bigint AS amount, currency::text AS currency,
+       ''::text AS response_code
+FROM billing.payments
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+  AND occurred_at >= sqlc.arg(since)::timestamptz AND reversal_kind IS NULL AND deleted_at IS NULL
+UNION ALL
+SELECT subscription_id, transaction_id::text, 'failed'::text, attempted_at::timestamptz, amount::bigint,
+       COALESCE(currency, '')::text, COALESCE(response_code, '')::text
+FROM billing.payment_attempts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+  AND attempted_at >= sqlc.arg(since)::timestamptz AND outcome <> 'approved' AND transaction_id IS NOT NULL;

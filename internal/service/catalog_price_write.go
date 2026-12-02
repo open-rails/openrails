@@ -97,10 +97,7 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 		if err != nil {
 			return fmt.Errorf("revive price %s: %w", priceID, err)
 		}
-		if len(revived) > 0 {
-			if err := catalogrev.StepPriceKeys(ctx, gen.New(tx), tid.UUID(), []catalogrev.PriceKey{{ProductID: revived[0].ProductID, Key: revived[0].Key}}); err != nil {
-				return err
-			}
+		if revived > 0 {
 			if err := catalogrev.Authored(ctx, gen.New(tx), tid.UUID()); err != nil {
 				return err
 			}

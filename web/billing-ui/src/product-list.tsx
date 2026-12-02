@@ -10,9 +10,9 @@ import { EmptyState } from "#orck/account/section"
 import type { BillingAppearance } from "#orck/appearance"
 import { BuyButton } from "#orck/buy-button"
 import type {
+  CheckoutSession,
   FixedPrice,
-  Invoice,
-  InvoiceAttribution,
+  Attribution,
   Product,
 } from "#orck/client/types"
 import type { PaymentFallbacks } from "#orck/fallbacks"
@@ -33,11 +33,8 @@ export interface ProductListProps {
    * (`billing.BuyerPrices`).
    */
   products: Product[]
-  /**
-   * The invoice is paid. A hint: the host's own gate decides access, so send
-   * the buyer back to the content it guards.
-   */
-  onPaid: (invoice: Invoice) => void
+  /** The checkout completed. The host's access gate decides entitlement. */
+  onPaid: (session: CheckoutSession) => void
   /**
    * Buying needs a signed-in customer: called instead of the purchase when
    * `signedIn` is false or OpenRails answers 401.
@@ -47,10 +44,10 @@ export interface ProductListProps {
   signedIn?: boolean
   /** Where a redirect PSP (Stripe's hosted page) returns the buyer: one of the app's return origins. */
   returnUrl?: string
-  /** PSPs kept back until others fail on the invoice; see InvoicePayment. */
+  /** Payment providers kept back until others fail on the checkout. */
   fallbacks?: PaymentFallbacks
   /** Where the host's page says the customer came from (utm_*, referrer). */
-  attribution?: InvoiceAttribution
+  attribution?: Attribution
   appearance?: BillingAppearance
   className?: string
 }

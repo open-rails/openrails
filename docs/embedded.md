@@ -427,11 +427,19 @@ if _, err := tx.Exec(ctx, `INSERT INTO app.jobs (id, customer_id) VALUES ($1, $2
 return tx.Commit(ctx)
 ```
 
+A fact either method records (a balance crossing, say) is numbered in your
+transaction, so it holds the merchant's event log until you commit or roll
+back: every other billing transaction of that merchant that records a fact
+waits for it. Call these methods last, commit promptly, and run the
+transaction at READ COMMITTED; at REPEATABLE READ or SERIALIZABLE it fails with
+a serialization error once another fact of the merchant commits after its
+snapshot.
+
 `LocalClient.Client()` returns the merchant's ordinary handle.
 
 ### Account inbox
 
-`Deps.Notifications` publishes selected customer notices to the host's inbox (User Intelligence, `github.com/open-rails/user-intelligence`) in the billing transaction: unexpected payment failures, required card updates or authentication, stopped collection, access loss and applied downgrades, each withdrawn when resolved. `openrails.Notifications(publisher, merchantID, issuers...)` builds the channel from the inbox's producer for that merchant (`notify.Publisher`, such as `inbox.Inbox.Publisher`); a customer's ID is its inbox user ID when it is one of the host's own users or comes from a listed issuer. A billing-archive move carries the inbox ordering beside the archive: `LocalClient.ExportNotificationOrdering` on the source, then `RestoreNotificationOrdering` with that snapshot on the destination before it delivers again.
+`Deps.Notifications` publishes selected customer notices to the host's inbox (User Intelligence, `github.com/open-rails/user-intelligence`) in the billing transaction: unexpected payment failures, required card updates or authentication, stopped collection, access loss and applied downgrades. Each notice is the current state under a fixed id, such as `subscription:<id>:payment_method_failed`: a later retry updates it in place (its `retries_left` one fewer, unread again) and it is withdrawn when resolved; the inbox orders the versions. `openrails.Notifications(publisher, merchantID, issuers...)` builds the channel from the inbox's producer for that merchant (`notify.Publisher`, such as `inbox.Inbox.Publisher`); a customer's ID is its inbox user ID when it is one of the host's own users or comes from a listed issuer. An inbox in another database is reached through a queue in the billing database: `notify/river.NewDelivery` with OpenRails' pool and its schema (`billing`), whose baseline already holds the queue's `notification_versions`; erase a customer there too with `notify/river.Delivery.EraseRecipientTx`. A billing-archive move needs nothing more: the destination's queue numbers past the source's versions by its clock.
 
 ## Browser configuration
 
@@ -463,12 +471,7 @@ OpenRails storing the relationship:
 
 ## Checkout page
 
-A pay URL is a page on an origin of its own where the customer pays one invoice:
-your backend creates the invoice with `pay_url` and redirects the customer
-([invoices and checkout](client.md#invoices-and-checkout)). The origin must differ
-from the API's, your app's, the frontend's and every declared issuer's: the page
-runs the PSPs' scripts and never shares an origin with them. Without it,
-an invoice asking for a pay URL is `400 pay_url_unavailable`.
+Your backend creates a checkout session or issues a bill with `pay_url` and redirects the customer to its payment page. Each link pays one document. The page runs payment providers' scripts on a separate origin from the API, the app, the frontend and declared issuers. Without that origin, a request for a hosted pay URL receives `400 pay_url_unavailable`. See the [client guide](client.md#invoices-and-checkout).
 
 Set `Config.CheckoutOrigin` and `Deps.CheckoutAssets`, then route that origin's
 requests to `Engine.CheckoutPage()`'s handler ahead of everything else. With Gin:

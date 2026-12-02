@@ -14,10 +14,10 @@ import (
 
 const autoResolveProviderFinding = `-- name: AutoResolveProviderFinding :many
 UPDATE billing.operator_findings
-SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
+SET resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND psp_id = $3::uuid AND cause_key = $4::text
-  AND status IN ('reconcile_required', 'requires_review')
+  AND resolved_at IS NULL
 RETURNING id
 `
 
@@ -156,7 +156,7 @@ const getParkBacklog = `-- name: GetParkBacklog :one
 SELECT i.id AS import_id, i.status, COALESCE(r.state, '')::text AS staged_state
 FROM billing.imports i
 LEFT JOIN billing.import_records r ON r.merchant_id = i.merchant_id AND r.import_id = i.id
-    AND r.kind = 'subscription' AND r.source_id = i.psp_id::text || ':' || $1::text
+    AND r.kind = 'subscription' AND r.source_id = i.psp_id::text || ':' || billing.rail_subscription_key(i.rail, $1::text)
 WHERE i.merchant_id = $2::uuid AND i.psp_id = $3::uuid AND i.kind = 'roster'
   AND i.status <> 'failed'
 ORDER BY i.created_at DESC, i.id DESC
@@ -187,7 +187,7 @@ func (q *Queries) GetParkBacklog(ctx context.Context, arg GetParkBacklogParams) 
 }
 
 const getProviderFinding = `-- name: GetProviderFinding :one
-SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.operator_findings
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, requires_review, recommended_action, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, episode, opened_at, previous_resolved_at, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by FROM billing.operator_findings
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND psp_id = $3::uuid AND cause_key = $4::text
 `
@@ -215,9 +215,8 @@ func (q *Queries) GetProviderFinding(ctx context.Context, arg GetProviderFinding
 		&i.PspID,
 		&i.CauseKey,
 		&i.Severity,
-		&i.Status,
+		&i.RequiresReview,
 		&i.RecommendedAction,
-		&i.FirstSeenRun,
 		&i.LastSeenRun,
 		&i.LastSeenAt,
 		&i.ResolvedAt,
@@ -234,11 +233,9 @@ func (q *Queries) GetProviderFinding(ctx context.Context, arg GetProviderFinding
 		&i.EvidenceDigest,
 		&i.ApprovalRunID,
 		&i.ImportID,
-		&i.DismissedAt,
 		&i.Episode,
 		&i.OpenedAt,
 		&i.PreviousResolvedAt,
-		&i.SubjectCount,
 		&i.AlertPendingAt,
 		&i.NotifiedEpisode,
 		&i.AcknowledgedEpisode,
@@ -248,7 +245,6 @@ func (q *Queries) GetProviderFinding(ctx context.Context, arg GetProviderFinding
 		&i.SnoozedEpisode,
 		&i.SnoozedSeverity,
 		&i.SnoozedBy,
-		&i.LastSubjectKey,
 	)
 	return i, err
 }

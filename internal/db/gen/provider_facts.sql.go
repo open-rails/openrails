@@ -20,7 +20,7 @@ SET current_period_starts_at = CASE WHEN status = 'canceled' THEN current_period
     lifecycle_rev = lifecycle_rev + 1, row_version = row_version + 1, updated_at = now()
 WHERE merchant_id = $4::uuid AND id = $5::uuid AND deleted_at IS NULL
   AND status IN ('active', 'past_due', 'awaiting_method', 'unverified', 'canceled')
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_session_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
 `
 
 type CorrectPaidThroughParams struct {
@@ -86,7 +86,7 @@ func (q *Queries) CorrectPaidThrough(ctx context.Context, arg CorrectPaidThrough
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
+			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ResumedAt,
@@ -176,36 +176,14 @@ func (q *Queries) ReadSubscriptionImportRecords(ctx context.Context, arg ReadSub
 	return items, nil
 }
 
-const recoverCancellationReason = `-- name: RecoverCancellationReason :exec
-UPDATE billing.subscription_cancellations c
-SET cancel_type = $1::text,
-    decided_at = CASE WHEN c.reversed_at IS NULL THEN LEAST(c.decided_at, s.canceled_at) ELSE c.decided_at END
-FROM billing.subscriptions s
-WHERE c.merchant_id = $2::uuid AND c.subscription_id = $3::uuid AND c.cancel_type = 'unknown'
-  AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id
-`
-
-type RecoverCancellationReasonParams struct {
-	CancelType     string
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-// The decision takes the recovered reason, and the decision date the
-// subscription now records where it is earlier than the evidence.
-func (q *Queries) RecoverCancellationReason(ctx context.Context, arg RecoverCancellationReasonParams) error {
-	_, err := q.db.Exec(ctx, recoverCancellationReason, arg.CancelType, arg.MerchantID, arg.SubscriptionID)
-	return err
-}
-
 const recoverSubscriptionStart = `-- name: RecoverSubscriptionStart :many
 UPDATE billing.subscriptions s
 SET started_at = $1::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = $2::timestamptz
 WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid AND s.deleted_at IS NULL
   AND (s.started_at IS NULL OR s.started_at > $1::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
-                    AND b.origin = 'subscription' AND b.status = 'complete' AND b.period_starts_at < $1::timestamptz)
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
+                    AND b.origin = 'subscription' AND b.status = 'paid' AND b.period_starts_at < $1::timestamptz)
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
 type RecoverSubscriptionStartParams struct {
@@ -269,7 +247,7 @@ func (q *Queries) RecoverSubscriptionStart(ctx context.Context, arg RecoverSubsc
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
+			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ResumedAt,
@@ -293,7 +271,7 @@ SET ended_at = GREATEST($1::timestamptz, COALESCE(s.canceled_at, $1::timestamptz
 WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid
   AND s.status = 'canceled' AND s.deleted_at IS NULL
   AND s.ended_at > GREATEST($1::timestamptz, COALESCE(s.canceled_at, $1::timestamptz))
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
 type SettleBookEndParams struct {
@@ -357,7 +335,7 @@ func (q *Queries) SettleBookEnd(ctx context.Context, arg SettleBookEndParams) ([
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
+			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ResumedAt,
@@ -375,10 +353,10 @@ func (q *Queries) SettleBookEnd(ctx context.Context, arg SettleBookEndParams) ([
 
 const stampProviderRead = `-- name: StampProviderRead :many
 WITH charges AS (
-    SELECT min(p.purchased_at) AS first_at, max(p.purchased_at) AS last_at
+    SELECT min(p.occurred_at) AS first_at, max(p.occurred_at) AS last_at
       FROM billing.payments p
      WHERE p.merchant_id = $2::uuid AND p.subscription_id = $3::uuid
-       AND p.deleted_at IS NULL AND p.status IN ('succeeded', 'refunded') AND p.amount > 0
+       AND p.deleted_at IS NULL AND p.reversal_kind IS NULL AND p.amount > 0
 )
 UPDATE billing.subscriptions s SET provider_read_at = $1::timestamptz,
     started_at = COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.ended_at, s.created_at, c.first_at)),
@@ -392,7 +370,7 @@ UPDATE billing.subscriptions s SET provider_read_at = $1::timestamptz,
   FROM charges c
  WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid
    AND (s.provider_read_at IS NULL OR s.provider_read_at <= $1::timestamptz)
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
 type StampProviderReadParams struct {
@@ -452,7 +430,7 @@ func (q *Queries) StampProviderRead(ctx context.Context, arg StampProviderReadPa
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
+			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ResumedAt,

@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test"
+import { test, expect, type Page, type Response } from "@playwright/test"
 
 // Each pay's Idempotency-Key, each read back of one, and the invoice's reads
 // (GET and confirm) with how many were in flight at once.
@@ -12,7 +12,7 @@ function watch(page: Page) {
     const key = request.headers()["idempotency-key"] ?? ""
     if (request.method() === "POST" && path.endsWith("/pay")) seen.pays.push(key)
     if (request.method() === "POST" && path.endsWith("/confirm")) seen.confirms++
-    if (request.method() === "GET" && path.endsWith("/payment-attempt")) seen.attempts.push(key)
+    if (request.method() === "GET" && path.endsWith("/collection-attempt")) seen.attempts.push(key)
     if (request.method() === "GET" && /\/v1\/me\/invoices\/[^/]+$/.test(path)) seen.reads++
     if (read(request.method(), path)) seen.most = Math.max(seen.most, ++seen.inflight)
   })
@@ -148,19 +148,47 @@ test("OR-ORDERPAY-04: an invoice the page already read shows its payment without
   expect(seen.reads, "reads of the invoice it was given").toBe(0)
 })
 
-test("OR-ORDERPAY-05: a buy button pays the invoice it made, reading the merchant config once and the invoice not again", async ({
+test("OR-ORDERPAY-05: the buy button shows its new checkout without reading it or the merchant config again", async ({
   page,
 }) => {
-  const seen = watch(page)
   let configs = 0
+  let creates = 0
+  let reads = 0
   page.on("request", (request) => {
-    if (request.method() === "GET" && new URL(request.url()).pathname === "/v1/me/config") configs++
+    const path = new URL(request.url()).pathname
+    if (request.method() === "GET" && path === "/v1/me/config") configs++
+    if (request.method() === "POST" && path === "/v1/me/checkout-sessions") creates++
+    if (request.method() === "GET" && /^\/v1\/me\/(checkout-sessions|invoices)\/[^/]+$/.test(path)) reads++
   })
   await page.goto("/")
   await expect(page.locator("body")).toHaveAttribute("data-ready", "true")
   await page.getByRole("button", { name: "Buy", exact: true }).click()
-  await expect(page.getByRole("button", { name: "Pay with USDC on Solana" })).toBeVisible()
+  await expect(page.getByRole("dialog").getByText("Total", { exact: true })).toBeVisible()
   await page.waitForLoadState("networkidle")
-  expect(seen.reads, "reads of the invoice it made").toBe(0)
+  expect(creates, "checkout create requests").toBe(1)
+  expect(reads, "reads of the new checkout or an invoice").toBe(0)
   expect(configs, "merchant config reads").toBe(1)
+})
+
+test("OR-ORDERPAY-06: a second click on the buy button reopens the customer's open checkout", async ({
+  page,
+}) => {
+  const created = (response: Response) =>
+    response.request().method() === "POST" &&
+    new URL(response.url()).pathname === "/v1/me/checkout-sessions"
+  await page.goto("/")
+  await expect(page.locator("body")).toHaveAttribute("data-ready", "true")
+  const buy = page.getByRole("button", { name: "Buy", exact: true })
+  const dialog = page.getByRole("dialog")
+  const [first] = await Promise.all([page.waitForResponse(created), buy.click()])
+  await expect(dialog.getByText("Total", { exact: true })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(dialog).toBeHidden()
+  const [second] = await Promise.all([page.waitForResponse(created), buy.click()])
+  await expect(dialog.getByText("Total", { exact: true })).toBeVisible()
+  expect(first.request().headers()["idempotency-key"], "the first create sends no key").toBeUndefined()
+  expect(second.request().headers()["idempotency-key"], "the second create sends no key").toBeUndefined()
+  expect(first.status()).toBe(201)
+  expect(second.status(), "the open checkout answers again").toBe(200)
+  expect((await second.json()).id).toBe((await first.json()).id)
 })

@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -35,7 +34,7 @@ func TestRevenueReversals(t *testing.T) {
 		end := start.AddDate(0, 1, 0)
 		a, provider := newPaymentWorld(t, atClock(start))
 		price := calendarPrice(t, a, "monthly", 10_000_000, 1)
-		invoice := buy(t, a, provider, "monthly-plan", []billing.InvoiceLineParams{{PriceID: price}}, 10_000_000)
+		invoice := buy(t, a, provider, "monthly-plan", []billing.LineParams{{PriceID: price}}, 10_000_000)
 		payment := *invoice.Payment.PaymentID
 
 		// Six and a half days in, 4.00 is refunded and the access kept. The
@@ -63,7 +62,7 @@ func TestRevenueReversals(t *testing.T) {
 		start := time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
 		a, provider := newPaymentWorld(t, atClock(start))
 		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
-		invoice := buy(t, a, provider, "pass", []billing.InvoiceLineParams{{PriceID: pass}}, 9_000_000)
+		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
 		line := invoice.Lines[0].ID.UUID()
 
 		// Five days in, refunded in full with the access revoked: the access
@@ -117,8 +116,8 @@ func TestRevenueReversals(t *testing.T) {
 		bill := func(transaction string) observed.Bill {
 			return observed.Bill{PSPID: psp, CustomerID: customer, Owner: observed.OwnerProvider, Kind: "purchase", SourceKind: "provider_purchase", SourceKey: "twice-paid",
 				Currency: "USD", Total: 10_000_000, Lines: []observed.Line{{PriceID: &price, ProductID: &product, Description: "Sale", Quantity: ptr(1), UnitAmount: 10_000_000, Amount: 10_000_000}},
-				Payment: &models.Payment{CustomerID: customer, Rail: models.RailStripe, TransactionID: transaction, Amount: 10_000_000, ListAmount: 10_000_000, Currency: "USD",
-					Status: "succeeded", MoneyMovement: models.MoneyMovementRail, PurchasedAt: now},
+				Payment: &models.Payment{CustomerID: customer, Rail: models.RailStripe, TransactionID: transaction, Amount: 10_000_000, Currency: "USD",
+					OccurredAt: now},
 				Settled: true, SettlementSource: "cash"}
 		}
 		require.True(t, recordBill(t, a.world, bill("ch_twice_first"), now).Completed)
@@ -141,7 +140,7 @@ func TestRevenueReversals(t *testing.T) {
 		a.clock.Advance(time.Second)
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
-		require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoiceComplete }, 15*time.Second, 20*time.Millisecond)
+		require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 		invoice := oneUsageInvoice(t, a, customer)
 		var paid uuid.UUID
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND invoice_id=$2",
@@ -174,7 +173,7 @@ func TestRevenueReversals(t *testing.T) {
 		end := start.AddDate(0, 1, 0)
 		a, provider := newPaymentWorld(t, atClock(start))
 		price := calendarPrice(t, a, "monthly", 10_000_000, 1)
-		invoice := buy(t, a, provider, "monthly-plan", []billing.InvoiceLineParams{{PriceID: price}}, 10_000_000)
+		invoice := buy(t, a, provider, "monthly-plan", []billing.LineParams{{PriceID: price}}, 10_000_000)
 		payment := *invoice.Payment.PaymentID
 		refund := func(key string, at time.Time, amount int64) {
 			t.Helper()
@@ -202,7 +201,7 @@ func TestRevenueReversals(t *testing.T) {
 		a, provider := newPaymentWorld(t, atClock(start))
 		plan := calendarPrice(t, a, "monthly", 10_000_000, 1)
 		kit := oneOffPrice(t, a, "kit", 20_000_000, nil)
-		invoice := buy(t, a, provider, "two-lines", []billing.InvoiceLineParams{{PriceID: plan}, {PriceID: kit}}, 30_000_000)
+		invoice := buy(t, a, provider, "two-lines", []billing.LineParams{{PriceID: plan}, {PriceID: kit}}, 30_000_000)
 
 		// 6.00 of 30.00: 2.00 from the plan, a price reduction six and a half
 		// days in; 4.00 from the kit, delivered, all contra.
@@ -256,7 +255,7 @@ func TestRevenueReversals(t *testing.T) {
 		start := time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
 		a, provider := newPaymentWorld(t, atClock(start))
 		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
-		invoice := buy(t, a, provider, "pass", []billing.InvoiceLineParams{{PriceID: pass}}, 9_000_000)
+		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
 		access := *invoice.Lines[0].ProductAccessID
 
 		// Revoked five days in, then 3.00 refunded at once: its five days are
@@ -326,8 +325,8 @@ func TestRevenueReversals(t *testing.T) {
 		now := a.clock.Now().UTC().Truncate(time.Microsecond)
 		paid := recordBill(t, a.world, observed.Bill{PSPID: psp, CustomerID: customer, Owner: observed.OwnerProvider, Kind: "purchase", SourceKind: "provider_purchase", SourceKey: "refunded-pass",
 			Currency: "USD", Total: 9_000_000, Lines: []observed.Line{{PriceID: &pass, ProductID: &product, Description: "Pass", Quantity: ptr(1), UnitAmount: 9_000_000, Amount: 9_000_000, AccessDurationHours: ptr(720)}},
-			Payment: &models.Payment{CustomerID: customer, Rail: models.RailStripe, TransactionID: "ch_refunded_pass", Amount: 9_000_000, ListAmount: 9_000_000, Currency: "USD",
-				Status: "succeeded", MoneyMovement: models.MoneyMovementRail, PurchasedAt: now},
+			Payment: &models.Payment{CustomerID: customer, Rail: models.RailStripe, TransactionID: "ch_refunded_pass", Amount: 9_000_000, Currency: "USD",
+				OccurredAt: now},
 			Settled: true, SettlementSource: "cash"}, now)
 		require.True(t, paid.Completed)
 
@@ -382,14 +381,13 @@ func TestRevenueReversals(t *testing.T) {
 			require.NoError(t, err)
 			itemPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 			require.NoError(t, err)
-			m := &mixedSale{a: a, p: p, customer: s.alice, lines: []billing.InvoiceLineParams{{PriceID: gold["usd"]}, {PriceID: itemPrice.ID}}}
-			input := billing.CreateMyInvoiceParams{Lines: m.lines, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
-				Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
-			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "gold-and-item"})
+			m := &mixedSale{a: a, p: p, customer: s.alice, lines: []billing.LineParams{{PriceID: gold["usd"]}, {PriceID: itemPrice.ID}}}
+			input := billing.CreateMyCheckoutSessionParams{Lines: m.lines, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
+				Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "gold-and-item"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
-			require.Equal(t, billing.InvoiceComplete, invoice.Status)
+			invoice := paidCheckoutInvoice(t, a, raw)
+			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			payment := *invoice.Payment.PaymentID
 			unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
 
@@ -430,7 +428,7 @@ func TestRevenueReversals(t *testing.T) {
 		start := time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
 		a, provider := newPaymentWorld(t, atClock(start))
 		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
-		invoice := buy(t, a, provider, "pass", []billing.InvoiceLineParams{{PriceID: pass}}, 9_000_000)
+		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
 		line, access := invoice.Lines[0].ID.UUID(), *invoice.Lines[0].ProductAccessID
 
 		// Revoked five days in: the pass earns the 7.50 it did not serve at
@@ -481,8 +479,8 @@ func TestRevenueReversals(t *testing.T) {
 		recovery := uuid.New()
 		require.NoError(t, service.Create(ctx, &models.Payment{
 			ID: recovery, CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Rail: original.Rail, PspID: original.PspID,
-			TransactionID: "won-unnamed", Amount: 5_000_000, ListAmount: original.ListAmount, Currency: original.Currency, ReversalKind: &kind,
-			Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail, PurchasedAt: a.clock.Now(), CreatedAt: a.clock.Now(),
+			TransactionID: "won-unnamed", Amount: 5_000_000, Currency: original.Currency, ReversalKind: &kind,
+			Status: payments.PaymentStatusSucceededValue, OccurredAt: a.clock.Now(), CreatedAt: a.clock.Now(),
 		}))
 		balance(t, a.alpha, m.customer, 0, 0, 0)
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the chargebacks took the credit line, never revenue")
@@ -514,8 +512,8 @@ func TestRevenueReversals(t *testing.T) {
 				{PriceID: &itemPrice, ProductID: ptr(item.ID.UUID()), Description: "Item", Quantity: ptr(1), UnitAmount: 90_000_000, Amount: 90_000_000},
 				{PriceID: &packPrice, ProductID: ptr(pack.ID.UUID()), Description: "Pack", Quantity: ptr(1), UnitAmount: 10_000_000, Amount: 10_000_000},
 				{Source: "provider_adjustment", Description: "Stripe invoice discount", Amount: -10_000_000}},
-			Payment: &models.Payment{CustomerID: customer, Rail: models.RailStripe, TransactionID: "ch_discounted_mix", Amount: 90_000_000, ListAmount: 90_000_000, Currency: "USD",
-				Status: "succeeded", MoneyMovement: models.MoneyMovementRail, PurchasedAt: now},
+			Payment: &models.Payment{CustomerID: customer, Rail: models.RailStripe, TransactionID: "ch_discounted_mix", Amount: 90_000_000, Currency: "USD",
+				OccurredAt: now},
 			Settled: true, SettlementSource: "cash"}, now)
 		require.True(t, paid.Completed)
 		require.Len(t, invoiceServices(t, a.world, paid.Invoice.ID), 1, "the item's: the pack's line is its lot's")
@@ -529,14 +527,15 @@ func balancesAudited(t *testing.T, w *world) {
 	require.Contains(t, hostCLI(t, w, "balance-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Balance integrity OK")
 }
 
-// creditAdjustmentUnits reads the once-only decision on the reversal.
+// creditAdjustmentUnits is what a reversal's credit adjustment withdrew: the
+// balance log's refund rows naming it.
 func creditAdjustmentUnits(t *testing.T, w *world, reversal uuid.UUID) int64 {
 	t.Helper()
-	var units *int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT credit_adjustment_units FROM "+booksTable(w, "payments")+" WHERE merchant_id=$1 AND id=$2",
+	var units int64
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(-sum(amount), 0)::bigint FROM "+booksTable(w, "balance_transactions")+
+		" WHERE merchant_id=$1 AND payment_id=$2 AND type='refund' AND operation='credit_adjustment'",
 		w.alpha.MerchantID().UUID(), reversal).Scan(&units))
-	require.NotNil(t, units, "even a zero adjustment is recorded")
-	return *units
+	return units
 }
 
 func applyLotReversal(t *testing.T, w *world, payment, reversal uuid.UUID) {
@@ -550,7 +549,7 @@ func applyLotReversal(t *testing.T, w *world, payment, reversal uuid.UUID) {
 	if row.PspID != nil {
 		ctx = db.WithPSPID(ctx, *row.PspID)
 	}
-	replayed, err := service.RecordObservedRefund(ctx, payment, row.TransactionID, -row.Amount, *row.ReversalKind, row.PurchasedAt, row.Metadata)
+	replayed, err := service.RecordObservedRefund(ctx, payment, row.TransactionID, -row.Amount, *row.ReversalKind, row.OccurredAt, row.Metadata)
 	require.NoError(t, err)
 	require.Equal(t, reversal, replayed.ID)
 }

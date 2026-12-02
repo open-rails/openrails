@@ -61,7 +61,7 @@ func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Inv
 		if err := repo.UpdateAt(ctx, sub, now); err != nil {
 			return err
 		}
-		if err := subscriptions.WithdrawMethodNotice(ctx, d, sub.CustomerID, sub.ID); err != nil {
+		if err := subscriptions.WithdrawMethodNotice(ctx, d, sub); err != nil {
 			return err
 		}
 		if err := s.Memberships.EnsureRenewalGrace(ctx, d, sub); err != nil {
@@ -71,7 +71,7 @@ func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Inv
 	}
 	if paid.Reuse && (restored || invoice.PaymentMethodID == nil) {
 		return mandates.RecordStored(ctx, q, mandates.Stored{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: paid.PaymentMethodID, PSPID: paid.PSPID,
-			Rail: paid.Rail, Currency: invoice.Currency, Lineage: *paid.lineage(), AcceptedAt: now})
+			Rail: paid.Rail, Lineage: *paid.lineage(), AcceptedAt: now})
 	}
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/findings"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -281,7 +282,7 @@ func resolveFinding(r *httprequest.Request, can StaffCan) {
 		r.ErrorCode(billing.CodeFindingRequiresMerchantConfig, "a pull.* finding is a proposal: approve or dismiss it as one")
 		return
 	}
-	if string(finding.Type) == "life.destructive.hold" {
+	if string(finding.Type) == blocks.Breaker("").FindingType() {
 		r.ErrorCode(billing.CodePermissionRequired, "destructive incidents require explicit operator clearance")
 		return
 	}

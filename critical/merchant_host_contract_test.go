@@ -282,16 +282,24 @@ func TestMerchantHost(t *testing.T) {
 		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
 		require.NoError(t, err)
 		merchant := a.alpha.MerchantID().UUID()
-		feeReads := func() int {
-			var n int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "stripe_fee_reads"}.Sanitize()+" WHERE merchant_id=$1", merchant).Scan(&n))
-			return n
-		}
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "stripe_fee_reads"}.Sanitize()+" (merchant_id, psp_id, ref, kind, due_at) VALUES ($1, $2, 'ch_purged', 'payment', 'infinity')",
-			merchant, psp.ID.UUID())
-		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` (merchant_id, actor, source, object_type, object_id, action, changes, rail, psp_id)
 			VALUES ($1, 'system', 'intent', 'provider_intent', 'op_purged', 'attempting', '{"version": 1}', 'stripe', $2)`, merchant, psp.ID.UUID())
+		require.NoError(t, err)
+		customer, method, checkout := uuid.New(), uuid.New(), uuid.New()
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "customers"}.Sanitize()+
+			" (merchant_id, id) VALUES ($1, $2)", merchant, customer)
+		require.NoError(t, err)
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+`
+			(merchant_id, id, customer_id, rail, psp_id, custodian, charge_via, status, rail_method_ref)
+			VALUES ($1, $2, $3, 'stripe', $4, 'psp', 'pan_proxy', 'active', 'pm_checkout_purge')`,
+			merchant, method, customer, psp.ID.UUID())
+		require.NoError(t, err)
+		checkouts := pgx.Identifier{a.schema, "checkout_sessions"}.Sanitize()
+		expiredAt := a.clock.Now().Add(-time.Hour)
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+checkouts+`
+			(merchant_id, id, customer_id, origin, status, currency, total, payment_method_id, payment_status, expires_at, expired_at)
+			VALUES ($1, $2, $3, 'customer', 'expired', 'USD', 1000000, $4, 'requires_payment_method', $5, $5)`,
+			merchant, checkout, customer, method, expiredAt)
 		require.NoError(t, err)
 		documents := func() []any {
 			listed, err := a.deps.Vault.Logical().ListWithContext(t.Context(), a.cfg.Vault.KVMount+"/metadata/openrails/merchants/"+merchant.String()+"/psps")
@@ -328,8 +336,11 @@ func TestMerchantHost(t *testing.T) {
 		require.NoError(t, purge(&purged, append(confirm, "--expect-rows", strconv.Itoa(inventory.TotalRows))...))
 		require.True(t, purged.CleanupQueued)
 		require.Equal(t, inventory.TotalRows, purged.Rows)
-		require.Equal(t, 1, inventory.RowCounts["stripe_fee_reads"])
-		require.Zero(t, feeReads(), "a fee read waiting on its PSP goes with the merchant")
+		require.Equal(t, 1, inventory.RowCounts["payment_methods"])
+		var unlinked bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payment_method_id IS NULL FROM "+checkouts+
+			" WHERE merchant_id=$1 AND id=$2", merchant, checkout).Scan(&unlinked))
+		require.True(t, unlinked, "the abandoned checkout survives without the purged card")
 		require.Equal(t, 1, inventory.RowCounts["operation_log"])
 		var logged int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+" WHERE merchant_id=$1", merchant).Scan(&logged))

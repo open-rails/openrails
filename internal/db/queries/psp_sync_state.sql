@@ -10,7 +10,7 @@ SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
                   AND s.collection_policy <> 'engine' AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified'))::boolean AS live_subscriptions,
        EXISTS (SELECT 1 FROM billing.operator_findings r
                 WHERE r.merchant_id = p.merchant_id AND r.finding_type = 'life.webhooks.silent' AND r.psp_id = p.id
-                  AND r.status IN ('requires_review', 'reconcile_required'))::boolean AS webhooks_silent,
+                  AND r.resolved_at IS NULL)::boolean AS webhooks_silent,
        (EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL)
         OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL))::boolean AS has_data
 FROM billing.psps p
@@ -114,8 +114,8 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT
     (SELECT count(*) FROM billing.payments p
       WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid AND p.subscription_id IS NOT NULL
-        AND p.deleted_at IS NULL AND p.status = 'succeeded'
-        AND p.purchased_at > sqlc.arg(from_at)::timestamptz AND p.purchased_at <= sqlc.arg(through)::timestamptz)::bigint AS renewed,
+        AND p.deleted_at IS NULL AND p.reversal_kind IS NULL
+        AND p.occurred_at > sqlc.arg(from_at)::timestamptz AND p.occurred_at <= sqlc.arg(through)::timestamptz)::bigint AS renewed,
     (SELECT count(*) FROM billing.payment_attempts a
       WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.psp_id = sqlc.arg(psp_id)::uuid AND a.subscription_id IS NOT NULL
         AND a.outcome = 'declined'
@@ -137,11 +137,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid
 RETURNING *;
 
 -- What awaits each PSP at now, per currency: its subscriptions unverified
--- awaiting it, and, while it is stale, its active ones whose renewal came due.
+-- awaiting it, and, while it is stale, its active ones whose renewal came due,
+-- at their level (neither has a cancel open).
 -- name: ListPSPAwaiting :many
-SELECT s.psp_id, m.currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS mrr
+SELECT s.psp_id, m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS mrr
 FROM billing.subscriptions s
-JOIN billing.subscription_mrr m ON m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+JOIN (SELECT DISTINCT ON (l.subscription_id) l.subscription_id, l.currency, l.mrr
+      FROM billing.mrr_log l WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.kind = 'level'
+      ORDER BY l.subscription_id, l.occurred_at DESC, l.id DESC) m ON m.subscription_id = s.id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND m.mrr > 0
   AND ((s.status = 'unverified' AND s.unverified_reason = 'awaiting_provider')
        OR (s.status = 'active' AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz

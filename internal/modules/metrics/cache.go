@@ -14,10 +14,10 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// CacheTTL is how long a result of a plan reading the MRR facts or the live
-// revenue schedules is served again: a cancellation at period end, or a new
-// schedule's runoff, counts at most this late.
-const CacheTTL = 60 * time.Second
+// CacheTTL is how long a result of a plan reading the MRR log or the live
+// revenue schedules is served again: each is computed from the whole record
+// when read, and a change counts at most this late. Writes do not clear it.
+const CacheTTL = 10 * time.Minute
 
 // memoryEntries bounds the process cache: past it, expired entries go, then
 // all.

@@ -125,9 +125,6 @@ func (s *PriceService) createRow(ctx context.Context, price *models.Price) error
 		if err != nil {
 			return err
 		}
-		if err := catalogrev.StepPriceKeys(ctx, q, row.MerchantID, []catalogrev.PriceKey{{ProductID: row.ProductID, Key: row.Key}}); err != nil {
-			return err
-		}
 		return catalogrev.Authored(ctx, q, row.MerchantID)
 	})
 	if err != nil {
@@ -414,8 +411,9 @@ func (s *PriceService) GetByStripePriceID(ctx context.Context, stripePriceID str
 }
 
 // Prices have no full-row update: money and identity columns are immutable.
-// Only archived (SetArchived) and PSP bindings (UpdatePSPLinks) change, each
-// through its own narrow query.
+// Only archived (SetArchived), sell_via (SetSellVia) and PSP bindings
+// (UpdatePSPLinks) change, each through its own narrow query that counts the
+// version's edits.
 
 // Deactivate archives a price so it won't appear in product listings and
 // cannot be purchased by new customers. Existing subscriptions and payments
@@ -438,14 +436,14 @@ func (s *PriceService) SetSellVia(ctx context.Context, id uuid.UUID, methods []c
 		return err
 	}
 	return db.Atomic(ctx, s.db.Gen(ctx), func(q *gen.Queries) error {
-		rows, err := q.UpdatePriceSellVia(ctx, gen.UpdatePriceSellViaParams{MerchantID: mid.UUID(), ID: id, SellVia: normalize.Strings[string](methods)})
+		n, err := q.UpdatePriceSellVia(ctx, gen.UpdatePriceSellViaParams{MerchantID: mid.UUID(), ID: id, SellVia: normalize.Strings[string](methods)})
 		if err != nil {
 			return err
 		}
-		if len(rows) == 0 {
+		if n == 0 {
 			return pgx.ErrNoRows
 		}
-		return priceWritten(ctx, q, mid.UUID(), rows[0].ProductID, rows[0].Key, rows[0].Changed)
+		return catalogrev.Authored(ctx, q, mid.UUID())
 	})
 }
 
@@ -456,17 +454,14 @@ func (s *PriceService) SetArchived(ctx context.Context, id uuid.UUID, archived b
 	}
 
 	return db.Atomic(ctx, s.db.Gen(ctx), func(q *gen.Queries) error {
-		rows, err := q.UpdatePriceStatus(ctx, gen.UpdatePriceStatusParams{MerchantID: queryMerchant.UUID(),
-			ID:       id,
-			Archived: archived,
-		})
+		n, err := q.UpdatePriceStatus(ctx, gen.UpdatePriceStatusParams{MerchantID: queryMerchant.UUID(), ID: id, Archived: archived})
 		if err != nil {
 			return err
 		}
-		if len(rows) < 1 {
+		if n == 0 {
 			return pgx.ErrNoRows
 		}
-		return priceWritten(ctx, q, queryMerchant.UUID(), rows[0].ProductID, rows[0].Key, rows[0].Changed)
+		return catalogrev.Authored(ctx, q, queryMerchant.UUID())
 	})
 }
 
@@ -618,15 +613,4 @@ func (s *PriceService) FindByTerms(ctx context.Context, req billing.CreatePriceP
 		return nil, err
 	}
 	return s.db.PriceFromGen(ctx, row)
-}
-
-// priceWritten advances the catalog revision for a price write, and its
-// key's revision when the price changed beyond its updated_at.
-func priceWritten(ctx context.Context, q *gen.Queries, merchantID, productID uuid.UUID, key string, changed bool) error {
-	if changed {
-		if err := catalogrev.StepPriceKeys(ctx, q, merchantID, []catalogrev.PriceKey{{ProductID: productID, Key: key}}); err != nil {
-			return err
-		}
-	}
-	return catalogrev.Authored(ctx, q, merchantID)
 }

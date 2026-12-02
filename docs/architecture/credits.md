@@ -1,6 +1,6 @@
 # Credits
 
-A customer's prepaid balance in a currency is a set of credit lots: staff grants, credit packs and deposits a customer buys, and the credit a recurring plan delivers each paid cycle. Usage and running charges spend the lots soonest expiry first; a lot expires at its deadline. When a payment that bought prepaid credit is reversed, settlement removes up to the matching amount of credit from the customer's available balance. Each lot is a `credit_lots` row; every movement of its units is a `balance_transactions` row naming it in `lot_id`, and the customer's `balances` row moves with it ([revenue and balances](revenue.md)). A paid lot's money is recognised on read as its units move.
+A customer's prepaid balance in a currency is a set of credit lots: staff grants, credit packs and deposits a customer buys, and the credit a recurring plan delivers each paid cycle. Usage and running charges spend the lots soonest expiry first; a lot expires at its deadline. When a payment that bought prepaid credit is reversed, settlement removes up to the matching amount of credit from the customer's available balance. Each lot is a `credit_lots` row; every movement of its units is a `balance_transactions` row naming it in `lot_id`, and the customer's `money_accounts` row moves with it ([revenue and balances](revenue.md)). A paid lot's money is recognised on read as its units move.
 
 ## Concepts
 
@@ -25,10 +25,8 @@ A customer's prepaid balance in a currency is a set of credit lots: staff grants
 
 ### Spending
 
-- A gate decides a request against available and what it has in flight itself;
-  it never reports the balance in flight. A lease sync takes its usage into the
-  event store, pending at its provisional price until it posts (OR-J22-S01).
-- A posting (`postUsageTx`, of usage and running charges together) runs `spendBalanceThenOwedTx` once for what it takes. The balance leg is capped at what the spendable lots have available (`ListSpendableCreditLots`: started and unexpired with units left, `credit_lots_live_idx`), and `balance.Book.Spend` locks and draws them soonest expiry first, one `spend` per lot at the posting's key. The rest is `owed_accrual` plus `owed_items`, usage revenue as it accrues; a period whose price fell gives its difference back as a new lot worth its units at face (`balance.Book.GiveBack`, a positive `spend`), a revenue adjustment. A posting of usage is never re-gated (`preAuthorized`): beyond the balance it is owed even without a credit line.
+- A gate decides a request against available less what it holds itself; the balance takes no usage hold. A lease sync takes its usage into the event store, pending at its provisional price until it posts (OR-J22-S01).
+- A posting (`postUsageTx`, of usage and running charges together) runs `spendBalanceThenOwedTx` once for what it takes. The balance leg is capped at what the spendable lots have available (`ListSpendableCreditLots`: started and unexpired with units left, `credit_lots_live_idx`), and `balance.Book.Spend` locks and draws them soonest expiry first, one `spend` per lot at the posting's key. The rest is owed: one `owed_accrual` per usage invoice line (each period's meter, the running charges), each dated in its period, usage revenue as it accrues; a period whose price fell gives its difference back as a new lot worth its units at face (`balance.Book.GiveBack`, a positive `spend`), a revenue adjustment. A posting of usage is never re-gated (`preAuthorized`): beyond the balance it is owed even without a credit line.
 - A spend's money is recognised on read at the lot's rate: usage revenue outside an invoice, the line's revenue for an invoice priced in the lot's unit (`balance.Book.SpendInto`). A gift's spend is no revenue.
 - Owed repaid from a lot (`owed.Repay`) is an `owed_repayment` on the lot: the balance and owed fall together. Owed accrued at face; a lot worth less paid it at a discount, a revenue adjustment, and one worth more brings the rest as usage revenue.
 - A deposit posts nothing: pending usage and running charges post at the end of their accounting day, or first when lots are drawn or retired. Before a lot is expired or refunded, or an invoice is paid from the balance, the usage and the running charges that accrued while it lived post first, on one receipt (`SettleRunningCharges`, through the usage ledger the runtime binds, `db.UsageLedger`); an expiry posts through the lapse, expires, then posts the usage since, so usage after it never keeps the lot from what came before (OR-J22-S03, OR-J24-S61).
@@ -41,7 +39,7 @@ A lot with `expires_at` schedules a balance deadline. The credit-expiry phase of
 
 ### Refunds and chargebacks
 
-Settling a refund or chargeback derives the purchased units from the credit line's immutable terms and the cumulative settled cash. The difference of the rounded entitlements before and after this reversal caps its adjustment. `balance.Book.AdjustDown` posts usage and expires lapsed lots before withdrawing live units. Credits are one balance: it draws the original lot first, then the customer's other live lots in its denomination, paid or not, soonest expiry first, and never below zero. The operation writes its actual units to `payments.credit_adjustment_units`, including zero, so replay cannot debit credits added later.
+Settling a refund or chargeback derives the purchased units from the credit line's immutable terms and the cumulative settled cash. The difference of the rounded entitlements before and after this reversal caps its adjustment. `balance.Book.AdjustDown` posts usage and expires lapsed lots before withdrawing live units. Credits are one balance: it draws the original lot first, then the customer's other live lots in its denomination, paid or not, soonest expiry first, and never below zero. It runs once, in the transaction that settles or links the reversal, so a replay cannot debit credits added later; what it withdrew is the `refund` balance transactions naming the reversal.
 
 On read, the reversal's cash comes out of the money of the units its adjustment withdrew from the purchase's own lot first; units withdrawn from other lots are breakage, and the cash beyond, for credit already spent, is contra revenue. A refused refund leaves units available. A won dispute recovers the money and any affected schedule funding. A merchant can issue an ordinary grant to compensate a customer.
 
@@ -115,7 +113,7 @@ Checks:
 - OR-J22-S62 verifies the current staff grant and read routes and the removal of the manual lot actions.
 
 ### 6. Data lifecycle
-`credit_lots` and `usage_receipts` are permanent. `usage_totals` are deleted after their late usage window closes. Low-balance thresholds live on `customers`, which is state alongside `notification_issue_revisions` and `usage_pending`.
+`credit_lots` and `usage_receipts` are permanent. `usage_totals` are deleted after their late usage window closes. Low-balance thresholds live on `customers`, which is state alongside `money_accounts`.
 
 Checks:
 - Those classes are in `internal/retention/tables.go` and the table comments.
@@ -123,13 +121,13 @@ Checks:
 - A restore proves each lot's `units_remaining` and each balance against the restored transactions at commit. Export and restore use the same fresh RC schema. Archives containing the retired manual lot fields or event table fail validation. Import credits through current grants or purchases and record provider reversals against the original payment.
 
 ### 7. Work scales with activity
-The credit expiry pass uses `credit_lots_expiry_due_idx`; daily usage postings use `usage_pending_due_at_idx`. Running accrual schedules checks only for affected balances. A balance reads its `balances` row, its pending amounts and its running charges' rows. Lot reads are per customer and currency, and read a lot's columns, not its transactions: exhausted lots leave `credit_lots_live_idx`.
+The credit expiry pass uses `credit_lots_expiry_due_idx`; daily usage postings use `money_accounts_usage_post_due_at_idx`. Running accrual schedules checks only for affected balances. A balance reads its `money_accounts` row, its pending amounts and its running charges' rows. Lot reads are per customer and currency, and read a lot's columns, not its transactions: exhausted lots leave `credit_lots_live_idx`.
 
 Checks:
-- `ListDueCreditExpiries` and `ListDueUsagePending` filter on the due instant and page in key order.
+- `ListDueCreditExpiries` and `ListDueUsagePostings` filter on the due instant and page in key order.
 
 ### 8. Abuse protection
-Customers buy credit only through checkout (`POST /v1/me/invoices`: the `purchase` bucket and card-testing checks). `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `UpdateCustomer`, `ResetCustomerLimit`, `CreateCreditGrants` and `CreateProductAccess`; going over locks the invoker out for an hour. An application acting as itself is not metered. Lease syncs are server-to-server; they, the customer's balance reads and its low-balance line are in no bucket.
+Customer credit purchases use checkout sessions and pass the purchase rate limit and card-testing checks. `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `UpdateCustomer`, `ResetCustomerLimit`, `CreateCreditGrants` and `CreateProductAccess`; going over locks the invoker out for an hour. An application acting as itself is not metered. Lease syncs are server-to-server; they, the customer's balance reads and its low-balance line are in no bucket.
 
 Checks:
 - `CreateCreditGrants` carries `Limit: middleware.AdminOperationGrant` in

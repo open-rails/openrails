@@ -364,8 +364,8 @@ export const paymentMethodSchema = z.object({
       })
     )
     .nullish(),
-  /** Currencies whose usage invoices this card pays. */
-  default_currencies: z.array(z.string()).nullish(),
+  /** The customer's default card: it pays their usage invoices. */
+  default: z.boolean().nullish(),
   created_at: time.nullish(),
 })
 export type PaymentMethod = z.infer<typeof paymentMethodSchema>
@@ -400,15 +400,17 @@ export const invoiceLineSchema = z.object({
 export type InvoiceLine = z.infer<typeof invoiceLineSchema>
 
 /**
- * A purchase, a subscription's renewal (`origin: subscription`) or usage
- * billed in arrears (`origin: usage`): frozen lines and total, read and paid
- * by its own customer. `status` is the invoice's (`open | processing |
- * complete | canceled | expired | void | uncollectible`); `payment.status`
+ * A bill: a completed checkout's (`origin: checkout`), the merchant's
+ * (`origin: merchant`), a subscription's renewal (`origin: subscription`) or
+ * usage billed in arrears (`origin: usage`), with frozen lines and total, read
+ * and paid by its own customer. `status` is the invoice's (`open | paid | void
+ * | uncollectible`); `payment.status`
  * its payment's (`requires_payment_method | requires_action | processing |
  * succeeded`).
  */
 export const invoiceSchema = z.object({
   id: z.string(),
+  checkout_session_id: z.string().nullish(),
   customer_id: z.string(),
   origin: z.string(),
   /** Only `engine` invoices accept generic payment commands. */
@@ -466,7 +468,7 @@ export const invoiceSchema = z.object({
     .boolean()
     .nullish()
     .transform((v) => v ?? false),
-  /** A merchant invoice's return; none on a customer's embedded one. */
+  /** Where a merchant invoice's pay URL returns. */
   success_url: z.string().nullish(),
   cancel_url: z.string().nullish(),
   saved_payment_methods: z
@@ -500,19 +502,48 @@ export const invoiceSchema = z.object({
       delinquent: z.boolean(),
     })
     .nullish(),
-  expires_at: time.nullish(),
   completed_at: time.nullish(),
-  canceled_at: time.nullish(),
-  expired_at: time.nullish(),
   voided_at: time.nullish(),
   uncollectible_at: time.nullish(),
   created_at: time,
 })
 export type Invoice = z.infer<typeof invoiceSchema>
 
-/** Exact original /invoices/{id}/pay request; reading never executes payment. */
-export const invoicePaymentAttemptSchema = z.object({
-  invoice_id: z.string(),
+export const checkoutSessionSchema = invoiceSchema.pick({
+  id: true,
+  customer_id: true,
+  currency: true,
+  total: true,
+  payment: true,
+  payment_options: true,
+  pay_url: true,
+  embedded: true,
+  saved_payment_methods: true,
+  success_url: true,
+  cancel_url: true,
+  created_at: true,
+  completed_at: true,
+}).extend({
+  origin: z.enum(["customer", "merchant"]),
+  status: z.enum(["open", "complete", "expired"]),
+  invoice_id: z.string().nullable(),
+  expires_at: time,
+  expired_at: time.nullish(),
+  lines: z.array(invoiceLineSchema.omit({
+    id: true,
+    source: true,
+    subscription_id: true,
+    product_access_id: true,
+  })),
+})
+
+/** A purchase whose invoice is issued when checkout completes. */
+export type CheckoutSession = z.infer<typeof checkoutSessionSchema>
+
+/** Receipt of the original payment request. */
+export const collectionAttemptSchema = z.object({
+  invoice_id: z.string().nullish(),
+  checkout_session_id: z.string().nullish(),
   customer_id: z.string(),
   attempt_id: z.string(),
   state: z.string(),
@@ -521,11 +552,13 @@ export const invoicePaymentAttemptSchema = z.object({
   psp_id: z.string(),
   amount,
   currency: z.string(),
+}).refine((attempt) => Boolean(attempt.invoice_id) !== Boolean(attempt.checkout_session_id), {
+  message: "A collection attempt must identify one bill or checkout session.",
 })
-export type InvoicePaymentAttempt = z.infer<typeof invoicePaymentAttemptSchema>
+export type CollectionAttempt = z.infer<typeof collectionAttemptSchema>
 
 /** Why a line cannot be bought: `already_owned`, `entitlement_required`, `unavailable`, ... */
-export const invoiceLineRefusalSchema = z.object({
+export const lineRefusalSchema = z.object({
   code: z.string(),
   message: z.string(),
   owned_by: z.string().nullish(),
@@ -533,10 +566,10 @@ export const invoiceLineRefusalSchema = z.object({
   /** `entitlement_required`: the required keys the customer lacks. */
   missing: z.array(z.string()).optional(),
 })
-export type InvoiceLineRefusal = z.infer<typeof invoiceLineRefusalSchema>
+export type LineRefusal = z.infer<typeof lineRefusalSchema>
 
-/** One line priced as an invoice would freeze it, or why it cannot be bought. */
-export const invoicePreviewLineSchema = z.object({
+/** One line priced as a checkout would freeze it, or why it cannot be bought. */
+export const previewLineSchema = z.object({
   price_id: z.string(),
   product_id: z.string(),
   description: z.string(),
@@ -547,9 +580,9 @@ export const invoicePreviewLineSchema = z.object({
   billing_interval_hours: z.number().nullish(),
   billing_interval_months: z.number().int().positive().nullish(),
   access_duration_hours: z.number().nullish(),
-  refusal: invoiceLineRefusalSchema.nullish(),
+  refusal: lineRefusalSchema.nullish(),
 })
-export type InvoicePreviewLine = z.infer<typeof invoicePreviewLineSchema>
+export type PreviewLine = z.infer<typeof previewLineSchema>
 
 /**
  * The customer's cart, priced live: one per customer of a merchant, shared by
@@ -559,19 +592,27 @@ export type InvoicePreviewLine = z.infer<typeof invoicePreviewLineSchema>
 export const cartSchema = z.object({
   currency: z.string(),
   total: amount,
-  lines: z.array(invoicePreviewLineSchema),
+  lines: z.array(previewLineSchema),
   payment_options: invoiceSchema.shape.payment_options,
   last_changed_at: time.nullish(),
   expires_at: time.nullish(),
 })
 export type Cart = z.infer<typeof cartSchema>
 
+export const checkoutPreviewSchema = cartSchema.pick({
+  currency: true,
+  total: true,
+  lines: true,
+  payment_options: true,
+})
+export type CheckoutPreview = z.infer<typeof checkoutPreviewSchema>
+
 /**
- * How to pay an invoice: a saved card, a card just entered (the token of the
+ * How to pay a checkout or an invoice: a saved card, a card just entered (the token of the
  * PSP's own fields, its `psp_id`), a Solana wallet (`token_symbol`, the
  * token it pays in) or the PSP's hosted page (`return_url`).
  */
-export type InvoicePaymentInput =
+export type PaymentInput =
   | { payment_method_id: string }
   | {
       token: string
@@ -677,7 +718,7 @@ export const customerLimitSchema: z.ZodType<wire.CustomerLimit> = z.object({
 export type CustomerLimit = wire.CustomerLimit
 
 /** Where the host's page says a checkout's customer came from; each field is optional. */
-export type InvoiceAttribution = Partial<wire.InvoiceAttribution>
+export type Attribution = Partial<wire.Attribution>
 
 /**
  * A customer's money in one currency, as of `as_of`. `pending_amount` is usage
@@ -714,14 +755,12 @@ export type LowBalanceLine = z.infer<typeof lowBalanceLineSchema>
 
 /**
  * The signed-in customer's summary (`GET /me`): money per currency, the
- * default card of each currency, and the low-balance line of each balance.
+ * default card, and the low-balance line of each balance.
  */
 export const accountSchema = z.object({
   id: z.string(),
   balances: z.array(balanceSchema),
-  default_payment_methods: z.array(
-    z.object({ currency: z.string(), payment_method_id: z.string() })
-  ),
+  default_payment_method_id: z.string().nullable(),
   low_balance_lines: z.array(lowBalanceLineSchema),
 })
 export type Account = z.infer<typeof accountSchema>

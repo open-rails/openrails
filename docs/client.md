@@ -22,7 +22,7 @@ route's documentation; this page is about the tasks.
 |---|---|---|
 | `*Engine` | `openrails.New` | the embedded engine: workers, routes, every declared merchant ([embedded.md](embedded.md)) |
 | `*Client` | `Engine.Merchant(id)`, `Remote.Merchant(id)` | one merchant's operations, in process or over HTTP |
-| `*LocalClient` | `Engine.LocalMerchant(id)` | what only an engine in the same process can do: the `*Tx` methods that commit with your own rows, and the account inbox's ordering for an archive move |
+| `*LocalClient` | `Engine.LocalMerchant(id)` | what only an engine in the same process can do: the `*Tx` methods that commit with your own rows |
 | `*Remote` | `openrails.NewRemote(url, opts)` | the HTTP transport for one or more merchants, each with its credential |
 | `*Gate`, `*Ticket` | `openrails.NewGate` | in-process admission against usage limits ([the Gate](#limits-and-the-gate)) |
 
@@ -157,7 +157,7 @@ An issuer of your own can mint RFC 9068 tokens (`typ: at+jwt`) for the billing r
 | Method | Use it to |
 |---|---|
 | `ListCustomers` | page or search customers (`search` matches email, username or name); `IDs` reads up to 100 |
-| `GetCustomer` | read one: settings, balances, arrears, default cards, contact |
+| `GetCustomer` | read one: settings, balances, arrears, default card, contact |
 | `UpdateCustomer` | set credit limits, trust levels, billing policy, invoice profile, low-balance lines, and usage-billing overrides. Currency settings merge by currency. |
 | `EraseCustomer` | erase a deleted account's personal data while keeping its billing. An unknown customer is a no-op. |
 | `GetBalance` | its balance in one currency (`GetBalanceParams.Currency`): available, accrued, rate and when it runs out |
@@ -459,7 +459,7 @@ A price id is `product-key:price-key:v1` (`billing.ParsePriceID`). Edits are mer
 
 ## Invoices and checkout
 
-Every bill is an invoice: a purchase, a renewal OpenRails or a provider runs, a usage bill. An invoice's lines are priced and frozen; its payments are the money that moved. `status` is `open`, `processing`, `complete`, `canceled`, `expired`, `void` (a renewal left unowed, or a voided usage invoice) or `uncollectible` (a usage invoice written off); `collection_owner` says who collects (`engine`, `nmi_schedule`, `provider`). Only a customer's own purchase (`origin: customer`) expires, a day after it is made, as a Stripe Checkout session does; a merchant invoice, a renewal and a usage bill never do. The customer's `GET /v1/me/invoices` leaves out purchases that expired unpaid; the merchant's list keeps them.
+Create a checkout session when a customer is choosing and paying for a purchase. It freezes the selected lines and total for 24 hours. Once payment succeeds, the session becomes `complete` and its `invoice_id` identifies the numbered paid invoice. Issue an invoice directly when a customer owes a bill you want them to pay later. Subscription renewals and usage bills also use invoices. Their frozen lines describe what was billed, and the payments record the money that moved.
 
 **In the browser** the signed-in customer buys with billing-ui. Your server reads
 the products it sells (`ListProducts`, `billing.BuyerPrices`) into its page:
@@ -485,70 +485,50 @@ for _, product := range listed.Items {
   fallbacks={{ ccbill: { for: ["stripe"], afterFailures: 2 } }} />
 ```
 
-A button creates the customer's invoice (`POST /v1/me/invoices`) and pays it in a
-dialog (`<InvoicePayment>`), or, on a site in `checkout.embed_origins`, frames its
-pay URL (`<EmbeddedPayment>`). Asked again for the same lines, OpenRails answers
-the customer's open invoice, so a reload or a second click pays one invoice.
-`fallbacks` keeps a PSP back until the PSPs it stands in for failed
-`afterFailures` times on the invoice. `onPaid` is a hint: confirm access from your
-own gate.
+A button opens the customer's checkout session (`POST /v1/me/checkout-sessions`) and pays it with `<CheckoutPayment>`. On a site in `checkout.embed_origins`, it can frame the session's pay URL with `<EmbeddedPayment>`. `fallbacks` offers a backup provider after the selected providers have failed `afterFailures` times on that session. `onPaid` receives the completed session. Confirm access from your server before displaying purchased content.
 
-**From your server** (and the SaaS path), create the invoice for the customer with
-a pay URL and send them there:
+**From your server**, create a checkout session with a hosted payment link and redirect the customer to that link.
 
 ```go guide:checkout
 // key is made when the buyer decides, stored, and resent on every retry.
-invoice, err := shop.CreateInvoice(ctx, key, billing.CreateInvoiceParams{
+session, err := shop.CreateCheckoutSession(ctx, key, billing.CreateCheckoutSessionParams{
 	CustomerID: customer,
-	Lines:      []billing.InvoiceLineParams{{PriceID: price}},
-	PayURL: &billing.InvoicePayURLParams{
-		SuccessURL: "https://shop.example/thanks?invoice={INVOICE_ID}",
+	Lines:      []billing.LineParams{{PriceID: price}},
+	PayURL: &billing.CheckoutPayURLParams{
+		SuccessURL: "https://shop.example/thanks?checkout={CHECKOUT_SESSION_ID}",
 		CancelURL:  new("https://shop.example/cart"),
 	},
 })
 if err != nil {
 	return "", err
 }
-return *invoice.PayURL, nil // redirect the buyer there
+return *session.PayURL, nil // redirect the buyer there
 ```
 
-**Checkout facts.** Pass where the customer came from as `Attribution` (`billing.InvoiceAttribution`: source, medium, campaign, term and content as your `utm_*`, referrer, affiliate; term and content are kept for your own reads, never metrics dimensions) on `CreateInvoice`, or as billing-ui's `attribution` prop on `BuyButton`, `ProductList` and `Cart`. Attribution never refuses an invoice: a field over 100 bytes, unprintable, or carrying an email address or card number is left out (null on the invoice); a referrer keeps only its host. Browser-supplied attribution is unverified: set an affiliate you pay on invoices your server creates. Staff and application reads of a checkout carry `checkout`: `customer_type` (`new`, `returning`, or `reactivated` for a former subscriber with no subscription now), `purchase_number` (the customer's paid purchases before it, plus one), `opened_at` (the payment form first loaded), `submitted_at` (the first pay request), `billing_country`, `ip_country` (`CF-IPCountry`, read only from Cloudflare's published ranges; the address is never stored), `card_country` (null until cards' issuing countries are recorded), `country` with its `country_source`, `language` and `attribution`. The customer's own reads show `checkout: null`. billing-ui sends its `BillingProvider` `locale` (or the client's `language`) as `Accept-Language`, which the invoice records. A renewal names the checkout that bought its subscription (`renewal.checkout_invoice_id`).
+Keep the creation key with the purchase and resend it on retry to recover the same session and pay URL. The session has a separate key for each payment attempt. If its response is lost, read `/{id}/collection-attempt` using the original payment key. Customer preview, create, list, read, pay, confirm and expire are under `/v1/me/checkout-sessions`. Create can use the current cart or explicit price lines, and can include payment when it also supplies the expected total and a key. Payment success emits `checkout.session.completed` with the invoice ID and `invoice.paid`. Use [events](#events) or a server-side read to verify the purchase before fulfilling it in your application.
 
-Generate the idempotency key when the buyer decides to buy, store it with the
-cart, and resend it on every retry: the same key recovers the same invoice and URL;
-a new key is a new purchase (a duplicate subscription or permanent product is
-refused, a timed pass or credit pack sells again). Fulfil on the `invoice.completed`
-event ([events](#events)) or a read of the invoice, never on billing-ui's `onPaid`
-or the redirect to `success_url`.
+**Attribution.** Pass `Attribution` on `CreateCheckoutSession` or use billing-ui's `attribution` prop on `BuyButton`, `ProductList` and `Cart`. OpenRails drops invalid fields, reduces referrers to their host, and keeps campaign term and content for merchant reads. Set commission-bearing affiliate values through your server. Merchant session reads show the checkout facts, including attribution and funnel timestamps. billing-ui sends the `BillingProvider` locale as `Accept-Language`.
 
-- The pay URL is `/pay/<invoice>#<secret>` on the deployment's **checkout origin**,
-  which must differ from the API, issuer and frontend origins: the page runs the
-  PSPs' scripts. Without one, an invoice asking for a pay URL is
-  `400 pay_url_unavailable` ([embedded.md](embedded.md),
-  [standalone.md](standalone.md#configuration-reference)).
-- `success_url` and `cancel_url` may name any https site; `{INVOICE_ID}` becomes the
-  invoice's id. The URL lasts an hour (30 minutes to 24 hours with `ExpiresAt`);
-  the invoice stays open after it. Ordinary invoice reads show `pay_url: null`.
-- `SavedPaymentMethods` offers the customer's saved cards; set it only when your
-  site signed them in. `Embedded: true` makes a URL your registered sites frame.
-- The page takes cards in the PSP's own fields, runs a bank's challenge in place,
-  offers Apple Pay and Google Pay with a Stripe `publishable_key`, and stops after
-  ten declined cards (`409 pay_url_attempts_exhausted`).
+**Hosted links.** The pay page runs on a separate checkout origin ([embedded](embedded.md#checkout-page), [standalone](standalone.md#the-payment-page)). A checkout link is `/pay/<checkout_session>#<secret>` and expires with the session. Its `success_url` and `cancel_url` can use `{CHECKOUT_SESSION_ID}`. For a bill issued through `CreateInvoice`, the link is `/pay/<invoice>#<secret>` and the placeholder is `{INVOICE_ID}`. That link lasts an hour by default, configurable from 30 minutes to 24 hours. The bill stays open after the link expires. Set `SavedPaymentMethods` only for customers your site has signed in. Set `Embedded: true` to frame the page on a registered origin.
 
-Paying in the customer's own API (`POST /v1/me/invoices` with `payment`, or `/{id}/pay`) takes exactly one of a saved card `{payment_method_id}`, a new one `{token, psp_id}`, a Solana wallet's token `{token_symbol}` or a hosted page's `{return_url}`; a card charge naming no card is `400 payment_method_required`. One provider request charges and saves a new card; a declined card is not saved. In the EEA and UK a new card is kept for later only with `reusable: true`, the customer's unticked opt-in. `requires_action` carries `next_action`: `authenticate` (run the PSP's script, then `confirm`), `redirect_to_url` (CCBill, Stripe-hosted Checkout), or `solana_pay` (a QR code or wallet link; the wallet signs a transaction OpenRails builds, and the invoice completes when it lands). A decline is `402` with the invoice open again for another card.
+**Payment.** Send one of a saved card (`payment_method_id`), a PSP token and `psp_id`, a Solana token symbol, or a return URL for a provider-hosted page. Pay requests include the expected total and an idempotency key. An action-required response can ask the customer to authenticate, follow a hosted page, or sign a Solana wallet transaction. Use confirm after they take the requested action. In the EEA and UK a new card is kept for reuse only with the customer's opt-in (`reusable: true`).
 
-**Billing fields.** As Stripe does, a new card's form asks for the billing country always and the postal code only in the US, where it is required. The merchant's `checkout.billing_fields` changes that: `country` is `required` (the default), `optional` or `hidden`; `postal_code` is `auto` (the default: the US only), `required`, `optional` or `hidden`. OpenRails enforces them on a new NMI or platform-vault card, saved (`POST /v1/me/payment-methods`) or paid with (`payment.billing_details`): a required detail that is missing is `400 billing_details_required`, its `param` naming it, and a hidden one sent is dropped before the provider sees it. Stripe's Payment Element collects a Stripe card's address by Stripe's own rules. billing-ui's card forms read the fields from `GET /v1/me/config` (`payment.billing_fields`).
+**Billing fields.** The merchant's `checkout.billing_fields` controls the billing country and postal code requested with a new card. Country defaults to required and postal code defaults to required in the US. The NMI and platform vault flows enforce these settings for card saves and pays using `payment.billing_details`. Stripe's Payment Element collects its own fields. billing-ui reads the configuration from `GET /v1/me/config`.
 
 | Method | Use it to |
 |---|---|
-| `PreviewInvoice` | price lines, with refusals and the `payment_options` that can take them |
-| `CreateInvoice` | a bill for a customer: open until paid or canceled, it never expires; only that customer pays it, signed in or through `pay_url`; takes `idempotencyKey` |
-| `GetInvoice`, `ListInvoices` | read invoices: filter by customer, price, subscription, `origin` (`customer`, `merchant`, `subscription`, `usage`), status, overdue |
-| `GetInvoicePaymentAttempt` | the outcome of one pay attempt by its idempotency key, after a lost response |
-| `CancelInvoice` | withdraw an open invoice `CreateInvoice` made (settle an unresolved payment first) |
-| `WaiveInvoiceBalance` | void a usage invoice and write off what it owes |
-| `MarkInvoiceUncollectible` | stop collecting and keep the debt |
-| `ListRenewals`, `GetRenewal` | renewal bills OpenRails runs |
+| `PreviewCheckoutSession` | Price the purchase and see line refusals and available payment options |
+| `CreateCheckoutSession` | Freeze a customer's purchase, optionally with a hosted link |
+| `GetCheckoutSession`, `ListCheckoutSessions` | Read customer purchases as merchant staff |
+| `GetCheckoutSessionCollectionAttempt` | Recover the outcome of a checkout payment by its original key |
+| `ExpireCheckoutSession` | Abandon an open checkout |
+| `PreviewInvoice`, `CreateInvoice` | Price and issue a bill for separate collection |
+| `GetInvoice`, `ListInvoices` | Read bills and the paid invoices produced by checkout |
+| `GetInvoiceCollectionAttempt` | Recover the outcome of an invoice payment by its original key |
+| `VoidInvoice` | Close an open merchant bill while its payment is idle or waiting for the customer |
+| `WaiveInvoiceBalance` | Void a usage invoice and write off what it owes |
+| `MarkInvoiceUncollectible` | Stop collecting and keep the debt |
+| `ListRenewals`, `GetRenewal` | Read renewal bills OpenRails runs |
 
 ### Content-Security-Policy
 
@@ -606,12 +586,14 @@ return nil
 - **Changes.** An upgrade or more seats charge now (the new price less unused
   credit); a downgrade or fewer seats apply at period end as its
   `scheduled_change`. Another change while one is scheduled is
-  `409 subscription_change_already_scheduled`. An NMI schedule keeps its billing
+  `409 subscription_change_already_scheduled`. A price migration's move reads
+  as the `scheduled_change` (`source` `migration`) while none is pending and
+  waits while one is. An NMI schedule keeps its billing
   date, so only a price of the same cycle qualifies
   (`409 subscription_change_cadence_unsupported`), and a named NMI plan needs a
   linked plan on the target (`409 subscription_change_requires_linked_plan`).
   CCBill upgrades redirect; downgrades are refused.
-- **Cancels.** A staff cancel of an NMI or CCBill schedule is refused `409 provider_cancel_held` while the merchant's destructive actions are disarmed: OpenRails will not cancel locally while the provider keeps charging. A customer's own cancel is never held or refused by the customer card-removal budget. A card renewal in flight no longer blocks a cancel: the cancel is recorded at once. If its pending charge succeeds, the customer keeps that paid period; a `revoke_access` cancel refunds it instead. A submitted Solana renewal still refuses a cancel (`409 payment_in_progress`); a Solana cancel needs no signature.
+- **Cancels.** A staff cancel of an NMI or CCBill schedule cancels it at once; while the merchant's destructive actions are disarmed its provider stop waits for their arming (`blocked_by` `merchant.destructive`), and the provider keeps billing until then. A customer's own cancel is never held or refused by the customer card-removal budget. A card renewal in flight no longer blocks a cancel: the cancel is recorded at once. If its pending charge succeeds, the customer keeps that paid period; a `revoke_access` cancel refunds it instead. A submitted Solana renewal still refuses a cancel (`409 payment_in_progress`); a Solana cancel needs no signature.
 - **Dunning.** OpenRails retries the renewals it collects on a schedule sized to
   the cycle (a monthly one on days 3, 5, 7 and 10; the fifth failure cancels);
   `dunning_policy` replaces it. Stripe- and CCBill-billed subscriptions use the
@@ -644,7 +626,7 @@ A refund through CCBill or Solana is `refund_unsupported`. After an upgrade, ref
 
 **Disputes.** The processor handles the case and dispute correspondence. OpenRails records confirmed debits and recoveries, and a chargeback triggers the fixed policy for the access and saved card tied to the reversed payment. Each chargeback raises a customer review finding. An unmatched NMI entry waits for an operator to identify the charge with `openrails disputes attach`. Stripe early fraud warnings use the separate `fraud_warning_refund` setting. [Dispute accounting and payment protection](architecture/refunds.md#dispute-cases-and-payment-protection).
 
-**Saved cards.** A method is `{id, rail, psp_id, status, card, billing_details, health, mandates, default_currencies, …}`; only `active` ones are charged. Renewals and usage collection charge the subscription's own card, else the customer's default card for that currency; with neither, or with no active recurring agreement, the renewal waits for the customer (`awaiting_method`) and never charges another card. A charge agreement is the customer's permission to charge a card without them present (`recurring` for one subscription, `unscheduled` for usage); the customer revokes one at `POST /v1/me/agreements/{id}/revoke`, which cancels the subscription at period end or stops usage collection, and the merchant gets `mandate.revoked`. A card reissued under another brand waits for the customer's consent before it is charged again. A HyperSwitch-custodied card is saved in two steps: `POST /v1/me/payment-methods` answers a `capture` next action, then `/{id}/confirm` with the custodian's token.
+**Saved cards.** A method is `{id, rail, psp_id, status, card, billing_details, health, mandates, default, …}`; only `active` ones are charged. A customer has one default card (`PUT /v1/me/default-payment-method`), in every currency; a crypto or merchant-unit balance has none. Renewals and usage collection charge the subscription's own card, else the customer's default card; with neither, or with no active recurring agreement, the renewal waits for the customer (`awaiting_method`) and never charges another card. A default whose subscriptions sit on another PSP account than the card's is refused (`409 payment_method_psp_mismatch`). A charge agreement is the customer's permission to charge a card without them present (`recurring` for one subscription, `unscheduled` for usage, one per customer); the customer revokes one at `POST /v1/me/agreements/{id}/revoke`, which cancels the subscription at period end, or bills the usage owed in every currency (`usage_invoices`), stops its collection and keeps each balance to what it holds until a default card is set again, and the merchant gets `mandate.revoked`. A card reissued under another brand waits for the customer's consent before it is charged again. A HyperSwitch-custodied card is saved in two steps: `POST /v1/me/payment-methods` answers a `capture` next action, then `/{id}/confirm` with the custodian's token.
 
 ## Credits
 
@@ -697,7 +679,7 @@ grants what was paid, with a `customer_amount` price whose amount the buyer name
 on the invoice line. A recurring price with a `credit_grant` grants its credit after
 each paid renewal. A voluntary refund needs the lot's share unused: it leaves the balance when the refund is asked for, and comes back if the provider refuses it.
 
-A `credit_grant` may count one of the merchant's own units (`settings.currencies`) instead of money: it then names its `amount` (never `from_payment`), and every price of the product buys that many units, in whatever currency the price is in, so a $50 pack of 55 credits is a product beside a $20 pack of 20. Each lot records its units, what was paid and in what currency. `CreateCreditGrants` gives units, and a recurring price's `credit_grant` in a unit is a plan's allowance, delivered each paid cycle. Units are spent by usage a metered price charges in the unit and by a one-off price in it: `POST /v1/me/invoices` (with an `Idempotency-Key` and no `payment`) or `CreateInvoice` pays such an invoice from the customer's balance as it is created, soonest-expiring lot first, or refuses it with `insufficient_credits`. A unit is never owed: a gate decides a request in a unit against the unit balance, and views and lease syncs take the units the merchant declares. Its posting takes what the lots hold and forgives the rest, shown as `usage_charged` with `charge: forgiven`. `GET /v1/me/usage` reads usage in a unit at its price. When a refund of a pack settles, it removes up to its share of the units from the customer’s available balance. A won dispute recovers the money, and staff can issue a new grant to compensate. The amount shorthand (`50 GOLD`) cannot know a unit's scale: a fixed price in a unit names `currency` and `fixed.unit_amount` in native units.
+A `credit_grant` may count one of the merchant's own units (`settings.currencies`) instead of money: it then names its `amount` (never `from_payment`), and every price of the product buys that many units, in whatever currency the price is in, so a $50 pack of 55 credits is a product beside a $20 pack of 20. Each lot records its units, what was paid and in what currency. `CreateCreditGrants` gives units, and a recurring price's `credit_grant` in a unit is a plan's allowance, delivered each paid cycle. Units are spent by usage a metered price charges in the unit and by a one-off price in it: a checkout session (`POST /v1/me/checkout-sessions` with an `Idempotency-Key` and no `payment`) completes from the customer's balance as it is created, and `CreateInvoice` pays its invoice the same way, soonest-expiring lot first; either is refused with `insufficient_credits`. A unit is never owed: a gate decides a request in a unit against the unit balance, and views and lease syncs take the units the merchant declares. Its posting takes what the lots hold and forgives the rest, shown as `usage_charged` with `charge: forgiven`. `GET /v1/me/usage` reads usage in a unit at its price. When a refund of a pack settles, it removes up to its share of the units from the customer’s available balance. A won dispute recovers the money, and staff can issue a new grant to compensate. The amount shorthand (`50 GOLD`) cannot know a unit's scale: a fixed price in a unit names `currency` and `fixed.unit_amount` in native units.
 
 A bought lot's price is deferred revenue, recognised at the lot's rate (paid ÷ credits, a pack's bonus included) as its credit is spent; what lapses is breakage. Granted credit is promotional: spending it counts as usage revenue offset by promotional credit. See [credits](architecture/credits.md).
 
@@ -779,7 +761,7 @@ products:
     entitlements: [votes-premium] # the larger grant on the meter wins
 ```
 
-Every customer gets one vote a week, and `premium` holders ten. `Consume` decides an action rare enough to take one at a time exactly: it locks the customer, reads every window whole (other consumptions, settled and pending usage, gates in flight), and takes `Quantity` units (1 when zero) or refuses. A refusal is the answer's `Refusal`, and takes nothing. Release the consumption if the action fails; a retry with the same `Idempotency-Key` for the customer answers the same consumption. A meter a metered price prices is `409 meter_priced`: report its usage through a Gate.
+Every customer gets one vote a week, and `premium` holders ten. `Consume` decides an action rare enough to take one at a time exactly: it locks the customer, reads every window whole (other consumptions, settled and pending usage, gates' usage holds), and takes `Quantity` units (1 when zero) or refuses. A refusal is the answer's `Refusal`, and takes nothing. Release the consumption if the action fails; a retry with the same `Idempotency-Key` for the customer answers the same consumption. A meter a metered price prices is `409 meter_priced`: report its usage through a Gate.
 
 ```go guide:allowance-consume
 vote, err := bill.Consume(ctx, idempotencyKey, billing.ConsumeParams{CustomerID: customer, Meter: "translation-votes"})
@@ -803,7 +785,7 @@ return nil
 
 `reset.kind` accepts `week` and `month` for UTC calendar windows. Weeks start on Monday. Other supported windows are `fixed`, `billing_period`, `session`, `rolling`, `rate` and `lifetime`. Calendar limits count usage before a grant, so a customer who gains a larger limit sees the usage already counted in its window. `overrun: admit_while_positive` lets the crossing request finish. `require_estimate` admits only an estimate that fits.
 
-`ResetCustomerLimit` restarts the customer's calendar week or month of a limit, and of the limits that count with it, now: usage admitted from then counts in the new window until the calendar window ends. Live holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another. `reason` (1 to 500 characters) says why; the staff action audit (the `admin_limit_reset` log record) keeps it with who reset the limit.
+`ResetCustomerLimit` restarts the customer's calendar week or month of a limit, and of the limits that count with it, now: usage admitted from then counts in the new window until the calendar window ends. Live usage holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another. `reason` (1 to 500 characters) says why; the staff action audit (the `admin_limit_reset` log record) keeps it with who reset the limit.
 
 Refusals are verdicts, not errors:
 
@@ -816,12 +798,7 @@ Refusals are verdicts, not errors:
 | `failure_rate_limited` | a delegated invoker's failed usage passed its limit |
 | `delegated_spend_not_allowed` | only the customer's own credential spends its balance |
 
-**The Gate** admits in your process over any `*Client` whose credential holds
-`merchant:usage:manage` and `merchant:usage:read`. Each sync of its lease answers
-views: where each customer it serves stands on its limits, reserving nothing. A
-decision takes the request's cost from the view, less what the gate has in
-flight, with no network call; nothing is decided or held on OpenRails. A
-customer with no view waits for one `SyncLeases` round trip. Nothing tunes it.
+**The Gate** admits in your process over any `*Client` whose credential holds `merchant:usage:manage` and `merchant:usage:read`. Each sync of its lease answers views: where each customer it serves stands on its limits, reserving nothing. A decision takes the request's cost from the view, less what the gate itself holds (open tickets and unsettled usage), with no network call; nothing is decided on OpenRails. What a gate holds across a sync reaches the other gates' views as its usage holds. A customer with no view waits for one `SyncLeases` round trip. Nothing tunes it.
 
 A limit may be overshot by a small, bounded amount: what other gates (and batch jobs) admit for the customer within about four sync intervals, plus one request per gate. The balance sees other gates' usage once it settles; spending past zero posts as owed, or is forgiven in your own unit. While OpenRails is unreachable a gate keeps deciding on the views it had when the outage began, spending at most its share of what each had left (the remaining under the request's credit line and caps, less what running charges drain, divided by the merchant's live gates), so the gates together never spend more than was left; a request no share covers, or for a customer with no such view, is `openrails.ErrUnavailable`. A gate with nothing to do stops syncing and its lease lapses; its next request is decided on its last view, and the next waits for a sync. A request whose view OpenRails refuses (a currency or invoker type it does not take, or a billing policy it cannot resolve now) gets that error alone; the gate's other customers and usage go on.
 
@@ -873,7 +850,7 @@ if err := ticket.Capture(r.Context(), billing.CaptureUsage{Dimensions: map[strin
 | `Gate.Record` | report usage no ticket admitted |
 | `Gate.ListCustomerLimits` | a customer's lines less usage not yet sent, for display |
 | `Gate.Flush` | sync now and wait for settlement |
-| `Gate.Close` | send pending usage and close the lease, clearing its in-flight report |
+| `Gate.Close` | send pending usage and close the lease, clearing its usage holds |
 
 Usage is never refused for money: the work happened, and admission is the check
 before it. A Gate without an outbox keeps captured usage in memory until it is
@@ -888,11 +865,11 @@ gate with its own lease.
 | `Consume` | take units of a meter exactly, with an `Idempotency-Key`; answers the customer's lines on the meter, or a `Refusal` |
 | `ReleaseConsumption` | give a consumption's units back when the action failed |
 
-**Resource limits.** Each catalog limit names a meter, capacity and window; grants, tiers and products decide who holds it. The gate enforces each line through the same Hold, Capture and Release path. An event type a meter reads and no metered price prices costs nothing: the gate admits it past the balance, and it bills nothing; one no meter reads is refused `usage_not_priced`. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Grant changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active holds.
+**Resource limits.** Each catalog limit names a meter, capacity and window; grants, tiers and products decide who holds it. The gate enforces each line through the same Admit, Capture and Release path. An event type a meter reads and no metered price prices costs nothing: the gate admits it past the balance, and it bills nothing; one no meter reads is refused `usage_not_priced`. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Grant changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active usage holds.
 
 **Billing policies.** A billing policy sets what a customer may owe in its `policy_currency` and its collection, delinquency and failed-usage terms. Bindings select a named policy for a trust tier or merchant default. A customer's explicit policy assignment takes precedence. The balance check enforces available funds and arrears separately from resource quotas.
 
-**Trust tiers.** The merchant declares `trust_tiers` in ascending order. A customer's settled payments, reversals, and first-paid age determine the highest tier it earns per currency. An explicit account tier overrides the earned tier. Payment updates and the billing pass maintain the effective tier. Changed rules take effect at once and the tiers are recomputed under them after, a page at a time; until then, and while a replica serving other rules than the active ones records a payment, a tier keeps the last value earned; a customer whose first tier is still pending is refused alone at admission (`503 trust_tier_pending`), and its reported usage, failed requests included, counts in the default tier. Gates read it in their views. Rated-spend limits use the effective tier in the meter's currency, so choosing another request currency cannot bypass the quota.
+**Trust tiers.** The merchant declares `trust_tiers` in ascending order. A customer's settled payments, reversals, and first-paid age determine the highest tier it earns per currency. A tier staff assign (`trust_levels`) is a floor: the customer is at the higher of it and the tier it earns, in the declared order, and an assigned tier the merchant does not declare outranks the declared ones. Lowering a customer goes through its own credit line or a billing-policy assignment. Payment updates and the billing pass maintain the effective tier. Changed rules take effect at once and the tiers are recomputed under them after, a page at a time; until then, and while a replica serving other rules than the active ones records a payment, a tier keeps the last value earned; a customer whose first tier is still pending is refused alone at admission (`503 trust_tier_pending`), and its reported usage, failed requests included, counts in the default tier. Gates read it in their views. Rated-spend limits use the effective tier in the meter's currency, so choosing another request currency cannot bypass the quota.
 
 ```yaml guide:trust-tiers
 billing_policies:
@@ -926,8 +903,8 @@ Until it posts, usage is pending: `GetBalance`'s `PendingAmount` at the prices i
 
 **Usage billing** follows the merchant's `usage_billing` terms: a merchant with
 them turns owed usage and running charges into a usage invoice on the customer's
-monthly date, or when debt reaches the credit limit, and charges the default card
-for the currency; one without has none. No host setting turns it on or off, and
+monthly date, or when debt reaches the credit limit, and charges the default card;
+one without has none. No host setting turns it on or off, and
 it needs only PostgreSQL: metered prices need the event store, running charges
 do not. A
 customer spends on credit only with a valid default card and its agreement.
@@ -985,7 +962,7 @@ for {
 		return err
 	}
 	page, err := shop.ListEvents(ctx, billing.EventListParams{After: cursor, Limit: 100,
-		Types: []string{string(billing.HostEventInvoiceCompleted)}})
+		Types: []string{string(billing.HostEventInvoicePaid)}})
 	var status *billing.StatusError
 	if errors.As(err, &status) && status.Code == billing.CodeEventCursorExpired {
 		return rebuild(ctx, db) // 410: re-derive your state, then start a new cursor
@@ -1019,16 +996,23 @@ earlier uncommitted fact. The event log keeps 90 days; reading does not extend
 it. `410 event_cursor_expired` means the cursor predates
 retention: rebuild your state, then start a new cursor. `400 invalid_cursor` is
 malformed or another merchant's or filter's cursor; filters are fixed for a
-cursor. `EventReader()` adapts the client to the helpers module's
+cursor. Cursors are not signed: one edited by hand may answer `410` rather than
+`400`. An event id is unique within retention: a transition recorded again
+after its first fact was pruned returns under the same id, so keep the ids
+you dedupe by for as long as their effects last, not only 90 days.
+`EventReader()` adapts the client to the helpers module's
 `eventlog.Reader`, so one consumer runs in process and remote.
 
 The envelope: `id`, `merchant_id`, `source`, `type`, `version`, `occurred_at`,
 `recorded_at`, `subject` and `data`, money as decimal strings. Host events are
-the `billing.HostEventType` constants: `invoice.completed`, `invoice.expired`,
+the `billing.HostEventType` constants: `checkout.session.completed`, `checkout.session.expired`, `invoice.paid`, `invoice.voided`,
 `invoice.payment_failed`, `mandate.revoked`, `delinquency.*`, `balance.low`,
 `balance.depleted`, `product.entitlements_changed`, `destructive.hold_opened`
 and `destructive.hold_cleared`, among others. Customer notices
 (`ntf_` ids) carry the recipient: match its `account_issuer` as well as the UUID.
+In `data`, `customer_id` and `account_id` are bare UUIDs while object ids carry
+their prefix (`in_`, `cs_`, `pay_`, `sub_`, `prod_`, `mdt_`); an invoice event names
+the invoice's number `number`, a customer notice `invoice_number`.
 
 - `subscription_canceled` is renewal stopped with access remaining;
   `premium_ended` with `data.access_ended: true` is access closed.
@@ -1087,6 +1071,7 @@ return nil
 | `ListParkedSubscriptions` | provider subscriptions that could not land: map the price or link the customer |
 | `ListProviderReads`, `CreateProviderRead` | how far each PSP is read at its provider; read named subscriptions, customers or a window of transactions now |
 | `ImportBilling` | post a legacy book as facts at one `AsOf`; a re-post reports `skipped` |
+| `PreviewBillingImport` | report what `ImportBilling` would do with a book, writing nothing |
 | `ExportBillingArchive`, `ImportBillingArchive` | move one merchant's billing to another database |
 
 A **PSP import** needs only the PSP's credentials: the provider is the source of truth. Its differences from what OpenRails holds become proposals. It brings ended subscriptions as well as live ones: each lands canceled at the provider's own dates (Stripe's `ended_at`, CCBill's expire date) with its charges, and nothing is canceled at the provider. A CCBill import reads members who left only as far back as its `history_since`. A paused NMI schedule or Stripe subscription lands live, paid through its next billing date: the provider may resume it, and a read of it decides. NMI lists no deleted schedule: one is inferred from its recurring sales on a vault NMI lists no schedule on (`rail_subscription_id` `inferred:` and its first sale), a declined month inside the run, ended with its start and end unknown (bounded by its first and last sale, so it adds no MRR), when one provider price matches their amount and cadence; otherwise its sales land as historical payments. An end no provider dates is, once read, its last evidence: its last charge, its cancel decision, else its start. Everything an import lands adds MRR from its own start to its end, never at the import's instant; a subscription that paid for nothing adds none. A **billing import** is for a book only your legacy system has: hand over facts (who, which price, the provider's subscription id, paid-through evidence, ends, vault references), not classifications, and never invent one your system does not hold. An end's `reason` is `unknown` and its `canceled_at` omitted when your system did not record them; a paid-through no declared payment of its cycle covers is a claim the provider's read confirms or corrects; a charge known only by its id goes in `transaction_refs`, read from NMI, with the schedule your system recorded it on when it holds one (`rail_subscription_id`). An end whose date your system did not record omits `at` (it grants nothing, and once read it ends at its last evidence; NMI records no end of a deleted schedule). A sale line whose price your system did not record names its `product` instead. A price your system does not hold is omitted, with the `product` the subscription grants (it lands `unverified`, adds no MRR, and takes its price from NMI's plan or a later book); a start it does not hold is omitted (a read dates it: NMI's start date, else the earliest evidence OpenRails holds); a sale whose amount it does not hold omits `amount` and every line's `unit_amount` (its access is granted, no money is recorded until a later book states it). OpenRails derives status and access, an evidence-starved subscription lands `unverified` with access kept, and missed periods are never back-billed. Imported members are entitled when the call returns. Provider schedules keep billing at the provider after the cutover. Once the rows a process has landed since its last analyze reach a thousand, and as many as it landed before, the book that brings them runs `ANALYZE` on the tables books fill before it answers, so a new merchant's lookups use their indexes while autovacuum catches up.
@@ -1156,7 +1141,7 @@ merchant's destructive actions to be armed ([standalone.md](standalone.md#mercha
 | `GetMetricsSchema` | the measures, dimensions and grains a query may name, with each measure's group (`business` or `ops`), direction and thresholds |
 | `QueryMetrics` | cash, payment, recurring revenue, retention, renewal, usage and ops measures, grouped and bucketed |
 | `QueryMetricsBatch` | a page's queries in one request, each answered as soon as it is computed, the page's currency settled first and applied where a query's measures take one |
-| `GetRevenueReport` | an accounting month's revenue per currency and product: recognised revenue by account, deferred revenue and unspent credit as it opened and closed, credits sold, breakage, what is owed and processor fees; a past month reads the same every time |
+| `GetRevenueReport` | an accounting month's revenue per currency and product: recognised revenue by account, deferred revenue and unspent credit as it opened and closed, credits sold, breakage and what is owed; a past month reads the same every time |
 | `ListDisputePrograms` | each card PSP's standing in the dispute monitoring programs (Visa VAMP, Mastercard's excessive chargeback and fraud programs, Stripe's guidance, the PSP's `dispute_ratio_limit`) for a month: ratio so far, projected, level and thresholds |
 | `GetDashboard`, `SetDashboard` | the console dashboard's saved layout, or the health overview built for the merchant's profile |
 
@@ -1169,7 +1154,7 @@ return shop.QueryMetrics(ctx, billing.QueryMetricsParams{
 })
 ```
 
-A fact is one measure split by its outcome or kind: `cash` by `cash_kind`, `payments` by `payment_kind`, `attempts`, `purchases` and `rebills` by `outcome`, `mrr_movements` and `subscriber_movements` by `movement`; rates such as `refund_rate` and `rebill_rate` divide its slices. Recurring measures (`mrr`, `cmrr`, `subscribers`, `subscriber_churn_rate`, `nrr`, `grr`, `cohort_retention`, `arpa`, `ltv`, `scheduled_mrr`) read the MRR rollups; `cmrr` is MRR less the cancels and downgrades already scheduled, as known at each point; `expected_renewal_revenue` is `renewals_due` (the renewals due in the range, with `range.next`) × (1 − `expected_cancel_rate`) × `expected_rebill_rate`, the two rates over the three months before the range, each such column naming them as its `period`; `subscriber_churn_rate` is the period's own churn as a monthly rate at any grain, `ltv` divides ARPA by the monthly churn of the trailing three months, NRR and GRR read monthly with grain `month`, `subscribers` without a currency counts each customer once, and `scheduled_mrr` looks ahead with `range.next` (`{"next": "12w"}`). `grain: "auto"` picks day, week or month from the range, and `compare` is `previous_period` or `previous_year`. Money is split by currency unless one is named.
+A fact is one measure split by its outcome or kind: `cash` by `cash_kind`, `payments` by `payment_kind`, `attempts`, `purchases` and `rebills` by `outcome`, `mrr_movements` and `subscriber_movements` by `movement`; rates such as `refund_rate` and `rebill_rate` divide its slices. Recurring measures (`mrr`, `cmrr`, `subscribers`, `subscriber_churn_rate`, `nrr`, `grr`, `cohort_retention`, `arpa`, `ltv`, `scheduled_mrr`) are computed from the MRR log when read; `cmrr` is MRR less the cancels and downgrades already scheduled, as known at each point; `expected_renewal_revenue` is `renewals_due` (the renewals due in the range, with `range.next`) × (1 − `expected_cancel_rate`) × `expected_rebill_rate`, the two rates over the three months before the range, each such column naming them as its `period`; `subscriber_churn_rate` is the period's own churn as a monthly rate at any grain, `ltv` divides ARPA by the monthly churn of the trailing three months, NRR and GRR read monthly with grain `month`, `subscribers` without a currency counts each customer once, and `scheduled_mrr` looks ahead with `range.next` (`{"next": "12w"}`). `grain: "auto"` picks day, week or month from the range, and `compare` is `previous_period` or `previous_year`. Money is split by currency unless one is named.
 
 Every result carries each PSP's known-through (`Freshness`): where a PSP cannot be read, OpenRails' record of it ends there, and the result says so instead of reading the gap as churn. A figure or a series point summing several PSPs is known only through the earliest known-through of the stale PSPs holding records in the range that it sums (under the `psp` and `rail` filters, and its row's own `psp` or `rail`); a PSP with none there does not hold it back. A series reads null past it, never zero nor carried forward; a figure with no time is its last known value, read at it, and `KnownThrough` dates the result. Any range may be asked for. A stale PSP with no known-through leaves what it sums unknown throughout. A renewal due in the gap counts in no rebill measure, and each PSP's `Awaiting` holds the subscriptions and MRR waiting on it, which at-risk MRR never counts.
 
@@ -1194,7 +1179,7 @@ return err
 
 ## Destructive holds
 
-Every destructive action, whoever asks, counts once against one breaker: refunds, cancellations (a customer's own included), card removals, access and credit revocations, write-offs, substantive catalog or configuration changes and irreversible provider writes, the in-process host's own calls included. Its quotas are per rolling hour and day, per merchant and per deployment, and grow with active customers ([quotas](standalone.md#destructive-action-breaker)). Past one the action is denied `429` with `Retry-After` and the scope trips (a **hold**): staff are alerted, new destructive actions in the scope are refused and queued irreversible provider writes held, for 24 hours from the trip, or until a person resets it sooner. An admitted action that never starts stops counting after 15 minutes. SCIM contact erasures keep their own per-merchant budget and hold ([contacts](#customers)).
+Every destructive action, whoever asks, spends one unit per item it affects against one breaker: refunds, cancellations (a customer's own included), card removals, access and credit revocations, write-offs, substantive catalog or configuration changes and irreversible provider writes, the in-process host's own calls included. Its quotas are per rolling hour and day, per merchant and per deployment, and grow with active customers ([quotas](standalone.md#destructive-action-breaker)). Past one the action is denied `429` with `Retry-After` and the scope trips (a **hold**): staff are alerted, new destructive actions in the scope are refused and queued irreversible provider writes held, for 24 hours from the trip, or until a person resets it sooner. An admitted action that never starts stops counting after 15 minutes. SCIM contact erasures keep their own per-merchant budget and hold ([contacts](#customers)).
 
 | Method | Use it to |
 |---|---|
@@ -1266,7 +1251,7 @@ default: // no answer, or a 5xx: it may have committed; retry with the same key 
 
 ## Idempotency
 
-A route that can move money or grant something takes a key, and its method takes it as `idempotencyKey` after `ctx`: `CreateInvoice`, `ChangeSubscription`, `RefundPayment`, `CreateProductAccess`, `ApproveProposals`; `GetInvoicePaymentAttempt` reads an attempt by it. The same key and terms recover the operation; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, credit grants by customer and `SourceID`, external payments by `TransactionID`, lease usage by lease and item number, limit resets by `SourceID`. There is no response cache.
+A route that can move money or grant something takes a key, and its method takes it as `idempotencyKey` after `ctx`: `CreateInvoice`, `ChangeSubscription`, `RefundPayment`, `CreateProductAccess`, `ApproveProposals`; `GetInvoiceCollectionAttempt` reads an attempt by it. The same key and terms recover the operation; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, credit grants by customer and `SourceID`, external payments by `TransactionID`, lease usage by lease and item number, limit resets by `SourceID`. There is no response cache.
 
 ## Pagination
 
@@ -1310,7 +1295,7 @@ curl --fail-with-body -X POST "$OPENRAILS_API_URL/v1/app/invoices" \
   -H 'Content-Type: application/json' \
   -d '{"customer_id":"4d1c5f2e-…","lines":[{"price_id":"course-101:purchase:v1"}],
        "pay_url":{"success_url":"https://shop.example/thanks?invoice={INVOICE_ID}"}}'
-curl --fail-with-body "$OPENRAILS_API_URL/v1/app/events?type=invoice.completed&after=$CURSOR" \
+curl --fail-with-body "$OPENRAILS_API_URL/v1/app/events?type=invoice.paid&after=$CURSOR" \
   -H "Authorization: Bearer $OPENRAILS_API_KEY"
 curl --fail-with-body -X POST "$OPENRAILS_API_URL/v1/app/entitlements/check" \
   -H "Authorization: Bearer $OPENRAILS_API_KEY" -H 'Content-Type: application/json' \
@@ -1331,7 +1316,7 @@ curl --fail-with-body -X POST "$OPENRAILS_API_URL/v1/app/entitlements/check" \
   amount is refused. Parse with `BigInt` or an exact decimal. `GET /v1/config`'s
   `currencies` gives each scale; a merchant's own units are in `GET /v1/me/config`'s `currencies`.
 - **Ids** are prefixed text accepted only in their own spelling (`prod_`, `sub_`,
-  `pay_`, `pm_`, `in_`, `psp_`, `iat_`, `lse_`, …); customers and merchants are
+  `pay_`, `pm_`, `in_`, `psp_`, `cat_`, `lse_`, …); customers and merchants are
   UUIDs; a price id is URL-encoded as a path segment.
 - **Times** are RFC 3339 UTC; absent values are `null`, empty lists `[]`.
   `DELETE` answers `204`.

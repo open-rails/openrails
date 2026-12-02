@@ -89,6 +89,10 @@ var merchantRoutes = []Route{
 			"what is new is created, what the book owns is updated, and a fact a read of the provider established is " +
 			"never changed. It records no money and cancels nothing; new subscriptions are read from their provider.",
 		Request: billingimport.DeclaredBilling{}, Responses: []Reply{{200, billingimport.Result{}}}, Errors: codes("as_of_required", "invalid_param", "invalid_psp_reference", "rate_limit_exceeded", "resource_conflict"), Handler: h(handlers.ImportDeclaredBilling)},
+	{Method: POST, Path: "/v1/merchant/billing-import/preview", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "PreviewBillingImport", NoConn: true,
+		Doc: "PreviewBillingImport evaluates a book with the normal import rules and rolls back the result. " +
+			"It reports the source rows that would be created, updated, skipped or blocked. Apply rechecks the current billing state.",
+		Request: billingimport.DeclaredBilling{}, Responses: []Reply{{200, billingimport.Result{}}}, Errors: codes("as_of_required", "invalid_param", "invalid_psp_reference", "rate_limit_exceeded", "resource_conflict"), Handler: h(handlers.PreviewDeclaredBilling)},
 
 	// PSP imports: pull a PSP's subscribers read-only, link them to customers
 	// by the merchant's rules, and land the linked ones through the book.

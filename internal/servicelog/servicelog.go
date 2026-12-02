@@ -31,7 +31,7 @@ func Record(ctx context.Context, q *gen.Queries, merchant, invoiceID uuid.UUID, 
 	if err != nil {
 		return err
 	}
-	if invoice.Status != "complete" || invoice.CompletedAt == nil || invoice.Origin == "usage" || invoice.Total <= 0 {
+	if invoice.Status != "paid" || invoice.CompletedAt == nil || invoice.Origin == "usage" || invoice.Total <= 0 {
 		return nil
 	}
 	if _, ok := unit.Lookup(invoice.Currency); !ok && !unit.IsUnitCode(invoice.Currency) {
@@ -80,8 +80,8 @@ func paidAt(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice) (ti
 	}
 	var last time.Time
 	for _, p := range receipts {
-		if p.PurchasedAt.After(last) && !p.PurchasedAt.After(at) {
-			last = p.PurchasedAt
+		if p.OccurredAt.After(last) && !p.OccurredAt.After(at) {
+			last = p.OccurredAt
 		}
 	}
 	if !last.IsZero() {

@@ -40,12 +40,6 @@ import { useNotice } from "./notice"
 import { BillingStatusBadge } from "./status-badge"
 
 export interface PaymentMethodsPanelProps {
-  /**
-   * Offers to make a card the default for this currency: it pays the
-   * currency's usage invoices and every subscription in it without its own card.
-   * Offered only for a card whose `default_eligible` is true.
-   */
-  defaultCurrency?: string
   /** Billing country to preselect when adding a card. */
   defaultCountry?: string
   appearance?: BillingAppearance
@@ -75,10 +69,11 @@ function removeMessage(error: BillingError, m: Translator): string {
 
 /**
  * The customer's saved cards. "Add card" offers each PSP of the merchant's
- * payment setup (`GET /me/config`) that saves a card in the page.
+ * payment setup (`GET /me/config`) that saves a card in the page; "Make
+ * default" makes an eligible card the one that pays usage invoices and every
+ * subscription without its own card.
  */
 export function PaymentMethodsPanel({
-  defaultCurrency,
   defaultCountry,
   appearance,
   className,
@@ -114,7 +109,6 @@ export function PaymentMethodsPanel({
   const [pspId, setPspId] = React.useState<string>()
   const psp = savable.find((item) => item.psp_id === pspId) ?? savable[0]
   const [notice, announce] = useNotice()
-  const currency = defaultCurrency?.toUpperCase()
   const { data: removal } = removalStatusSchema.safeParse(
     removeError?.metadata.removal
   )
@@ -139,9 +133,8 @@ export function PaymentMethodsPanel({
   }
 
   const makeDefault = async (method: PaymentMethod) => {
-    if (!currency) return
     setRowError(null)
-    const error = await state.setDefault(method.id, currency)
+    const error = await state.setDefault(method.id)
     if (error) setRowError({ id: method.id, message: m.error(error) })
     else announce(t("paymentMethods.defaultUpdated"))
   }
@@ -168,7 +161,6 @@ export function PaymentMethodsPanel({
             .map((s) => s.display_name)
             .filter(Boolean)
           const health = method.health?.expiry_status
-          const defaults = method.default_currencies ?? []
           const pending = state.pending[method.id]
           const meta = [
             users.length > 0 &&
@@ -195,13 +187,8 @@ export function PaymentMethodsPanel({
                   ) : method.health?.active === false ? (
                     <BillingStatusBadge status="needs_attention" />
                   ) : null}
-                  {defaults.length > 0 ? (
-                    <BillingStatusBadge
-                      status="default"
-                      label={t("paymentMethods.defaultFor", {
-                        currencies: defaults.join(", "),
-                      })}
-                    />
+                  {method.default ? (
+                    <BillingStatusBadge status="default" />
                   ) : null}
                 </div>
                 {meta.length > 0 ? (
@@ -216,9 +203,7 @@ export function PaymentMethodsPanel({
                 ) : null}
               </div>
               <div className="ml-auto flex items-center gap-1">
-                {currency &&
-                !defaults.includes(currency) &&
-                method.default_eligible ? (
+                {!method.default && method.default_eligible ? (
                   <Button
                     variant="ghost"
                     size="sm"

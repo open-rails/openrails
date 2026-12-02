@@ -10,15 +10,14 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/money/fees"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/solana/pull"
@@ -161,7 +160,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		PaymentService:               r.PaymentService,
 		MoneyService:                 r.MoneyService,
 		RailCustomerService:          r.RailCustomerService,
-		InvoiceAttemptService:        r.InvoiceAttemptService,
+		CollectionAttemptService:     r.CollectionAttemptService,
 		Objects:                      r.ProviderObjects,
 		Importer:                     r.PSPImporter,
 		Log:                          r.Log,
@@ -222,8 +221,8 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.ContactErasureWorker{DB: r.DB, Admissions: r.DestructiveAdmissions}); err != nil {
 		return fmt.Errorf("add contact erasure worker: %w", err)
 	}
-	if err := addWorker(workers, &riverjobs.PriceMigrationWorker{Migrations: r.PriceMigrationService}); err != nil {
-		return fmt.Errorf("add price migration worker: %w", err)
+	if err := addWorker(workers, &riverjobs.PriceMigrationNoticesWorker{Migrations: r.PriceMigrationService}); err != nil {
+		return fmt.Errorf("add price migration notices worker: %w", err)
 	}
 	// Usage invoices: due accounts billed, due collections queued as
 	// operations; a full page continues in its own job.
@@ -234,9 +233,21 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	// Every due scan, in turn, at the top of each hour. Renewals, retries and
 	// lapses are critical: a day overdue fails job progress.
 	dunning := r.DunningWorker(clock)
+	// What a released control held runs now, not at the hour.
+	if err := addWorker(workers, &riverjobs.MerchantDueWorker{Dunning: dunning}); err != nil {
+		return fmt.Errorf("add merchant due worker: %w", err)
+	}
+	// The causes work waits on, rechecked where their truth lives.
+	truth := blocks.Truth{PSPHeld: r.pspHeld}
+	if r.DestructiveAdmissions != nil {
+		truth.EndLapsedTrips = r.DestructiveAdmissions.EndLapsed
+	}
+	if err := addWorker(workers, &riverjobs.BlockRecheckWorker{DB: r.DB, Truth: truth, Clock: clock, Log: r.Log}); err != nil {
+		return fmt.Errorf("add block recheck worker: %w", err)
+	}
 	creditExpiry := &riverjobs.CreditExpiryWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
-	expiry := &riverjobs.InvoiceExpiryWorker{DB: r.DB, Invoices: r.Invoices, Clock: clock}
+	expiry := &riverjobs.CheckoutExpiryWorker{DB: r.DB, Checkouts: r.Checkouts, Clock: clock}
 	storedCards := &riverjobs.StoredCardRefreshDueWorker{DB: r.DB, Clock: clock, Merchants: func() *merchants.Service { return r.Merchants }, Posture: r.Posture(), Log: r.Log}
 	posting := &riverjobs.UsagePostingWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	scans := []riverjobs.Scan{
@@ -244,20 +255,21 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		{Kind: riverjobs.KindUsagePosting, Run: posting.Pass, DueBy: posting.DueBy},
 		{Kind: riverjobs.KindUsageDeliverySweep, Run: usageDelivery.Pass, DueBy: usageDelivery.DueBy},
 		{Kind: riverjobs.KindDunning, Run: dunning.Pass, DueBy: dunning.DueBy},
-		{Kind: riverjobs.KindSubscriptionVerificationRetry, Run: r.Verifier.RetryDue},
+		{Kind: riverjobs.KindPSPReadRetry, Run: r.Verifier.RetryDue},
 		{Kind: riverjobs.KindCreditExpiry, Run: creditExpiry.Pass, DueBy: creditExpiry.DueBy},
 		{Kind: riverjobs.KindEarnedTierRefresh, Run: func(ctx context.Context) error {
 			return merchantconfig.RefreshDueTiers(ctx, r.DB, clock.Now().UTC())
 		}},
 		{Kind: riverjobs.KindDelinquency, Run: delinquency.Pass},
-		{Kind: riverjobs.KindInvoiceExpiry, Run: expiry.Pass, DueBy: expiry.DueBy},
+		{Kind: riverjobs.KindCheckoutExpiry, Run: expiry.Pass, DueBy: expiry.DueBy},
+		// Price migrations' provider-run subscribers entering their last period
+		// before their move: each gets its push.
+		{Kind: riverjobs.KindPriceMigrationPushes, Run: r.PriceMigrationService.ScanPushes},
 	}
 	scans = append(scans,
 		riverjobs.Scan{Kind: money.KindUsageInvoices, Run: usage.Pass, DueBy: usage.DueBy},
 		riverjobs.Scan{Kind: riverjobs.KindStoredCardRefreshDue, Run: storedCards.Pass},
 		riverjobs.Scan{Kind: riverjobs.KindOperationWakes, Run: (&riverjobs.OperationWakes{DB: r.DB, Clock: clock, Log: r.Log}).Pass},
-		// Stripe's fees on the charges, refunds and disputes recorded since.
-		riverjobs.Scan{Kind: riverjobs.KindStripeFees, Run: (&fees.StripeReader{DB: r.DB, Rails: r.RailConfigs, Stripe: r.StripeClients, Log: r.Log}).Pass},
 	)
 	for i := range scans {
 		scans[i].Timeout = riverjobs.ScanBudget(scans[i].Kind)
@@ -373,13 +385,12 @@ func (r *Runtime) intentRunner(registry *intents.Registry, clock clockwork.Clock
 		CardFailureLedger: r.CardFailureLedger,
 		Store:             intents.NewStore(r.DB),
 		Registry:          registry,
-		// The merchant's destructive arming: disarming it halts its destructive
-		// provider writes on every node.
-		Destructive: destructive.New(r.DB),
-		Admissions:  r.DestructiveAdmissions,
-		Clock:       clock,
-		Config:      r.Posture(),
-		Log:         r.Log,
+		Admissions:        r.DestructiveAdmissions,
+		Clock:             clock,
+		// Its writes, rebills and destructive arming: a change of them
+		// holds or releases its operations on every node.
+		Controls: r.Posture(),
+		Log:      r.Log,
 	}
 	return runner
 }
@@ -400,7 +411,7 @@ func (r *Runtime) Posture() controls.View {
 
 // DunningWorker is the billing pass's due scan, as the fleet runs it.
 func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker {
-	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
+	w := &riverjobs.DunningWorker{DB: r.DB, Leases: r.leaseDB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
 		DeferDelete: r.DeferredDeletes, Log: r.Log}
 	if r.Verifier != nil {
 		w.Readers = &r.Verifier.Builder

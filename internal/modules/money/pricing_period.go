@@ -28,7 +28,7 @@ func (s *MoneyService) PricingPeriod(ctx context.Context, q *gen.Queries, mercha
 		if cur != nil {
 			// The anchor ensureUsageBillingAccount would give a new account.
 			anchor := time.Date(2000, time.January, cfg.BillingDay, 0, 0, 0, 0, time.UTC)
-			row, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: merchantID, CustomerID: customerID, Currency: currency})
+			row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: merchantID, CustomerID: customerID, Currency: currency})
 			switch {
 			case err == nil && row.UsageBillingAnchor != nil:
 				anchor = *row.UsageBillingAnchor
@@ -76,7 +76,7 @@ func (s *MoneyService) periodAnchor(ctx context.Context, q *gen.Queries, merchan
 			return time.Time{}, err
 		}
 		if found {
-			return row.CreatedAt, nil
+			return *row.BalanceOpenedAt, nil
 		}
 	}
 	customer, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: customerID})

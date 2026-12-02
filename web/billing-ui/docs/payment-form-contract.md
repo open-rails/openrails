@@ -1,13 +1,11 @@
 # Payment form contract
 
-`InvoicePayment` renders one real `<form autocomplete="on">` and submits through
-its native submit event. Every host-owned billing field has a stable `id`,
-`name`, label, and standards-based autocomplete token.
+`InvoicePayment` and `CheckoutPayment` use one form implementation. It renders a real `<form autocomplete="on">` and submits through its native submit event. Every host-owned billing field has a stable `id`, `name`, label, and standards-based autocomplete token.
 
 ## Money
 
-An invoice (`GET /billing/v1/me/invoices/{id}`) carries every amount as an exact
-int64 decimal string of its `currency`'s native unit: `total`, each line's
+Invoices and checkout sessions carry every amount as an exact int64 decimal
+string of their currency's native unit. This includes `total`, each line's
 `unit_amount` and `amount`, and a usage invoice's `amount_paid` and
 `amount_due`. A JSON number, a decimal point or a value outside int64 fails
 schema validation; the package never assumes a scale. It takes the scale from
@@ -52,20 +50,29 @@ projects the one name onto provider-specific fields at the rail boundary.
 
 ## Card subscriptions
 
-Subscribing is one action: paying the invoice with a `token` (or a
-`payment_method_id`) charges and saves a new card and starts the subscription.
-A decline answers `402` with the invoice open again and keeps no card.
+Paying the checkout session with a `token` or a `payment_method_id` charges
+the first period, starts the subscription and issues a paid invoice. A new
+card is saved on success. A decline returns `402` with the checkout open for
+another attempt.
 
 ## Solana Pay
 
-A Solana payment option takes a token from `GET /v1/me/config`'s `payment.solana.tokens`; the pay sends its `token_symbol`. The invoice answers a `solana_pay` next action whose `url` the package shows as a QR code and a wallet link. OpenRails watches the chain itself: the package reads the invoice every 3 seconds until the transfer lands, and confirms it every 30, well under the `purchase` limit; an older read never replaces a newer one. Each open tab polls on its own, so two tabs confirm four times a minute, still under the limit.
+A Solana payment sends a `token_symbol` from `GET /v1/me/config`'s
+`payment.solana.tokens`. The `solana_pay` next action supplies the URL for
+the QR code and wallet link. OpenRails watches the chain. While it waits, the
+form reads the checkout or invoice every three seconds and confirms it every
+30 seconds. A late read response cannot replace newer state.
 
 ## Pending payment outcomes
 
-`processing` means an accepted outcome is unresolved; `onSettled` reports it,
-and the host waits for the verified terminal state (the invoice read again, or
-its host event) rather than inferring payment from navigation or a timeout.
-Each payment sends one Idempotency-Key, minted when the button renders and kept until the payment has an answer: a retry of the same request answers what the first did. A pay whose answer is lost (network, `5xx`, or `idempotency_key_in_use`, `idempotency_key_reused`, `invoice_payment_in_progress`) is read back with `getInvoicePaymentAttempt` under its key: an attempt it took is answered from the invoice, one that ended mints a new key, and none keeps the key for the retry. A decline, a refusal before any attempt, or a failed bank challenge shows its message, and the next pay is a new payment under a new key; a challenge that passed but whose confirmation was lost keeps the key and reads the invoice again.
+`processing` means the provider's outcome is unresolved. When `onSettled`
+reports it, wait for the verified outcome from the checkout or invoice.
+Keep the payment's Idempotency-Key until it has an answer. After a network
+failure, `5xx`, `idempotency_key_in_use`, `idempotency_key_reused`, or
+`payment_in_progress`, the form reads the attempt under the same key using
+`getCheckoutSessionCollectionAttempt` or `getInvoiceCollectionAttempt`.
+It rereads the document when an attempt is still live, uses a new key when the
+attempt ends, and keeps the original key if no attempt exists.
 
 ## Separate NMI card setup
 

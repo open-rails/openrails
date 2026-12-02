@@ -99,19 +99,21 @@ type SubscriptionHistoryAttribution struct {
 // it dated (GraceEndsAt from the book's end, absent when open-ended, to the
 // read's). A null card selection means following the default; default_card
 // describes that default's change, not confirmation that an external schedule
-// has applied it. CardVersionID names the instrument observation without
-// exposing card or credential data.
+// has applied it.
 type SubscriptionHistoryChange struct {
-	Kind          string                          `json:"kind"`
-	Decision      string                          `json:"decision,omitempty"`
-	From          SubscriptionHistoryBillingState `json:"from"`
-	To            SubscriptionHistoryBillingState `json:"to"`
-	CardVersionID string                          `json:"card_version_id,omitempty"`
+	Kind     string                          `json:"kind"`
+	Decision string                          `json:"decision,omitempty"`
+	From     SubscriptionHistoryBillingState `json:"from"`
+	To       SubscriptionHistoryBillingState `json:"to"`
+	// PriceMigrationID is the price migration a price change was the move of.
+	PriceMigrationID *PriceMigrationID `json:"price_migration_id,omitempty"`
 }
 
-// SubscriptionHistoryBillingState is an observed selection or retry schedule.
-// Retry dates are historical stored values, never promises to attempt a charge.
+// SubscriptionHistoryBillingState is an observed price, selection or retry
+// schedule. Retry dates are historical stored values, never promises to
+// attempt a charge.
 type SubscriptionHistoryBillingState struct {
+	PriceID          *PriceID         `json:"price_id,omitempty"`
 	PaymentMethodID  *PaymentMethodID `json:"payment_method_id,omitempty"`
 	NextRetryAt      *time.Time       `json:"next_retry_at,omitempty"`
 	LastRetryAt      *time.Time       `json:"last_retry_at,omitempty"`

@@ -228,7 +228,7 @@ func (h *harness) newInvoice(w http.ResponseWriter, r *http.Request) {
 	if in.CancelURL != "" {
 		payURL.CancelURL = &in.CancelURL
 	}
-	invoice, err := h.shop.CreateInvoice(ctx, uuid.Must(uuid.NewV7()).String(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, PayURL: payURL})
+	invoice, err := h.shop.CreateInvoice(ctx, uuid.Must(uuid.NewV7()).String(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: payURL})
 	if err != nil {
 		reply(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -336,12 +336,11 @@ func (h *harness) advance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.clock.Advance(time.Duration(in.Seconds) * time.Second)
-	n, err := h.rt.Invoices.ExpireDue(merchant.WithID(r.Context(), h.mid), 200)
-	if err != nil {
+	if err := h.rt.Checkouts.ExpireDue(merchant.WithID(r.Context(), h.mid), h.clock.Now(), 200); err != nil {
 		reply(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	reply(w, http.StatusOK, map[string]any{"now": h.clock.Now(), "expired": n})
+	reply(w, http.StatusOK, map[string]any{"now": h.clock.Now()})
 }
 
 func (h *harness) hostEvents(w http.ResponseWriter, r *http.Request) {

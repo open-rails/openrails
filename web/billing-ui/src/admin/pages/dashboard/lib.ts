@@ -442,7 +442,6 @@ const IDENTIFIER_DIMS = new Set([
   "card_bin",
   "currency",
   "cohort",
-  "discount_code",
 ])
 
 export function dimValueLabel(dim: string, value: MetricsCell): string {

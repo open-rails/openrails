@@ -145,10 +145,7 @@ function ChangeCardForm({
     )
     setAdding(cards.length === 0)
   }, [cards, current, mode])
-  const currency = subscription.price?.currency?.toUpperCase()
-  const defaultCard = currency
-    ? cards?.find((c) => (c.default_currencies ?? []).includes(currency))
-    : undefined
+  const defaultCard = cards?.find((c) => c.default)
   const choices = [
     ...(mode === "change" && defaultCard
       ? [{ id: FOLLOW_DEFAULT, card: defaultCard }]

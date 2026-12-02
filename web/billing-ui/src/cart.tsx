@@ -1,6 +1,6 @@
 // Shows the customer's cart, priced live, removes lines and checks it out:
-// one invoice made from the cart (cart: true, at the total shown), then paid
-// here with InvoicePayment unless the host takes the invoice itself. Hosts add
+// one checkout made from the cart at the total shown, then paid
+// here through CheckoutPayment unless the host takes the session itself. Hosts add
 // and change lines with client.setCartLine.
 import * as React from "react"
 
@@ -12,15 +12,15 @@ import {
 import type { BillingClient } from "./client/client"
 import type {
   Cart as CartData,
-  Invoice,
-  InvoiceAttribution,
+  CheckoutSession,
+  Attribution,
 } from "./client/types"
 import { PayButton } from "./components/pay-button"
 import type { PaymentFallbacks } from "./fallbacks"
 import { LoadingSkeleton } from "./components/states"
 import { useMessages } from "./i18n/context"
 import { formatAmount } from "./lib/money"
-import { InvoicePayment } from "./invoice-payment"
+import { CheckoutPayment } from "./invoice-payment"
 import { useCurrencyScales } from "./react/config"
 import { useBillingContext } from "./react/context"
 import { cn } from "cn"
@@ -30,15 +30,15 @@ export interface CartProps {
   /** The client to read and buy through; default: the provider's. */
   client?: BillingClient
   /**
-   * The invoice made from the cart. Default: pay it here with InvoicePayment.
+   * The session made from the cart. Otherwise Cart shows its payment form.
    */
-  onInvoice?: (invoice: Invoice) => void
-  /** Passed to InvoicePayment: the invoice is complete, or processing. */
-  onSettled?: (invoice: Invoice) => void
-  /** Passed to InvoicePayment: PSPs kept back until others fail on the invoice. */
+  onCheckout?: (session: CheckoutSession) => void
+  /** The checkout completed or its payment is processing. */
+  onSettled?: (session: CheckoutSession) => void
+  /** Payment providers kept back until others fail on the checkout. */
   fallbacks?: PaymentFallbacks
   /** Where the host's page says the customer came from (utm_*, referrer). */
-  attribution?: InvoiceAttribution
+  attribution?: Attribution
   appearance?: BillingAppearance
   className?: string
 }
@@ -46,7 +46,7 @@ export interface CartProps {
 /** The customer's cart. Requires `BillingProvider`. */
 export function Cart({
   client: given,
-  onInvoice,
+  onCheckout,
   onSettled,
   fallbacks,
   attribution,
@@ -59,10 +59,10 @@ export function Cart({
   const client = given ?? context.client
   const scales = useCurrencyScales()
   const [cart, setCart] = React.useState<CartData>()
-  const [invoice, setInvoice] = React.useState<Invoice>()
+  const [session, setSession] = React.useState<CheckoutSession>()
   const [error, setError] = React.useState<string>()
   const [busy, setBusy] = React.useState(false)
-  // One key per invoice attempt: a retry answers the same invoice.
+  // A retry for the same cart creates one checkout.
   const [key, setKey] = React.useState(() => crypto.randomUUID())
 
   React.useEffect(() => {
@@ -86,11 +86,11 @@ export function Cart({
     }
   }
 
-  if (invoice && !onInvoice)
+  if (session && !onCheckout)
     return (
-      <InvoicePayment
-        invoiceId={invoice.id}
-        invoice={invoice}
+      <CheckoutPayment
+        sessionId={session.id}
+        session={session}
         client={client}
         onSettled={onSettled}
         fallbacks={fallbacks}
@@ -121,15 +121,14 @@ export function Cart({
 
   const purchase = () =>
     act(async () => {
-      const result = await client.createInvoice({
+      const result = await client.createCheckoutSession({
         cart: true,
         expectedTotal: cart.total,
         ...(attribution ? { attribution } : {}),
         idempotencyKey: key,
       })
-      if (result.error) throw result.error
-      setInvoice(result.invoice)
-      onInvoice?.(result.invoice)
+      setSession(result)
+      onCheckout?.(result)
     })
 
   return (

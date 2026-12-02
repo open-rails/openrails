@@ -131,7 +131,7 @@ func ResetCustomerLimit(r *httprequest.Request) {
 }
 
 // SyncLeases is a gate's lease sync: its usage settles in order, its
-// in-flight report is replaced and each view it names is answered. The sync answers 200; each refused item
+// usage holds are replaced and each view it names is answered. The sync answers 200; each refused item
 // carries its own error.
 func SyncLeases(r *httprequest.Request) {
 	var params billing.SyncLeasesParams

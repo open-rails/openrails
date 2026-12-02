@@ -52,10 +52,10 @@ func (q *Queries) GetActiveTierRules(ctx context.Context, merchantID uuid.UUID) 
 }
 
 const listDueTierAccounts = `-- name: ListDueTierAccounts :many
-SELECT customer_id, currency FROM billing.customer_tiers
-WHERE merchant_id = $1::uuid AND next_tier_at <= $2::timestamptz
-ORDER BY next_tier_at, customer_id, currency LIMIT $3::int
-FOR UPDATE SKIP LOCKED
+SELECT customer_id, currency FROM billing.money_accounts
+WHERE merchant_id = $1::uuid AND tier_next_at <= $2::timestamptz
+ORDER BY tier_next_at, customer_id, currency LIMIT $3::int
+FOR NO KEY UPDATE SKIP LOCKED
 `
 
 type ListDueTierAccountsParams struct {
@@ -92,8 +92,8 @@ func (q *Queries) ListDueTierAccounts(ctx context.Context, arg ListDueTierAccoun
 const listDueTierMerchants = `-- name: ListDueTierMerchants :many
 SELECT m.id FROM billing.merchants m
 WHERE m.id > $1::uuid AND (
-    EXISTS (SELECT 1 FROM billing.customer_tiers t WHERE t.merchant_id = m.id AND t.next_tier_at <= $2::timestamptz)
-    OR EXISTS (SELECT 1 FROM billing.customer_tiers t WHERE t.merchant_id = m.id AND t.rules_generation < m.tier_rules_generation))
+    EXISTS (SELECT 1 FROM billing.money_accounts t WHERE t.merchant_id = m.id AND t.tier_next_at <= $2::timestamptz)
+    OR EXISTS (SELECT 1 FROM billing.money_accounts t WHERE t.merchant_id = m.id AND t.tier_rules_generation < m.tier_rules_generation))
 ORDER BY m.id LIMIT $3::int
 `
 
@@ -133,17 +133,12 @@ SELECT k.customer_id::uuid AS customer_id, k.currency::text AS currency,
 FROM jsonb_to_recordset($1::jsonb) AS k(customer_id uuid, currency text)
 LEFT JOIN LATERAL (
     SELECT sum(p.amount) AS net_paid_amount,
-        min(p.purchased_at) FILTER (WHERE p.reversal_kind IS NULL) AS first_paid_at
+        min(p.occurred_at) FILTER (WHERE p.reversal_kind IS NULL) AS first_paid_at
     FROM billing.payments p
     WHERE p.merchant_id = $2::uuid AND p.customer_id = k.customer_id AND p.currency = k.currency
       AND p.deleted_at IS NULL AND (
-        (p.reversal_kind IS NULL AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
-          AND (p.channel = 'manual' OR p.money_movement = 'rail' AND p.psp_id IS NOT NULL))
-        OR (p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0
-          AND EXISTS (
-              SELECT 1 FROM billing.payments o WHERE o.merchant_id = p.merchant_id AND o.id = p.refunded_payment_id
-                AND (o.channel = 'manual' OR o.money_movement = 'rail' AND o.psp_id IS NOT NULL)))
-      )
+        (p.reversal_kind IS NULL AND p.amount > 0)
+        OR (p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0))
 ) t ON true
 `
 
@@ -189,10 +184,10 @@ func (q *Queries) ListPaymentTierInputs(ctx context.Context, arg ListPaymentTier
 }
 
 const listStaleTierAccounts = `-- name: ListStaleTierAccounts :many
-SELECT customer_id, currency FROM billing.customer_tiers
-WHERE merchant_id = $1::uuid AND rules_generation < $2::bigint
-ORDER BY rules_generation LIMIT $3::int
-FOR UPDATE SKIP LOCKED
+SELECT customer_id, currency FROM billing.money_accounts
+WHERE merchant_id = $1::uuid AND tier_rules_generation < $2::bigint
+ORDER BY tier_rules_generation LIMIT $3::int
+FOR NO KEY UPDATE SKIP LOCKED
 `
 
 type ListStaleTierAccountsParams struct {
@@ -227,22 +222,24 @@ func (q *Queries) ListStaleTierAccounts(ctx context.Context, arg ListStaleTierAc
 	return items, nil
 }
 
-const lockCustomerTierAccounts = `-- name: LockCustomerTierAccounts :exec
-INSERT INTO billing.customer_tiers (merchant_id, customer_id, currency)
+const lockTierAccounts = `-- name: LockTierAccounts :exec
+INSERT INTO billing.money_accounts AS a (merchant_id, customer_id, currency)
 SELECT $1::uuid, p.customer_id, p.currency
 FROM jsonb_to_recordset($2::jsonb) AS p(customer_id uuid, currency text)
 ORDER BY p.customer_id, p.currency
-ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET currency = EXCLUDED.currency
+ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET tier_next_at = a.tier_next_at
 `
 
-type LockCustomerTierAccountsParams struct {
+type LockTierAccountsParams struct {
 	MerchantID uuid.UUID
 	Accounts   []byte
 }
 
-// Serialize receipt writes before reading their aggregate from a fresh snapshot.
-func (q *Queries) LockCustomerTierAccounts(ctx context.Context, arg LockCustomerTierAccountsParams) error {
-	_, err := q.db.Exec(ctx, lockCustomerTierAccounts, arg.MerchantID, arg.Accounts)
+// Serialize receipt writes before reading their aggregate from a fresh
+// snapshot. The no-op update locks the row without the key lock that
+// intakes' key-share holds conflict with.
+func (q *Queries) LockTierAccounts(ctx context.Context, arg LockTierAccountsParams) error {
+	_, err := q.db.Exec(ctx, lockTierAccounts, arg.MerchantID, arg.Accounts)
 	return err
 }
 
@@ -264,49 +261,51 @@ func (q *Queries) LockTierRulesForWrite(ctx context.Context, merchantID uuid.UUI
 	return err
 }
 
-const markCustomerTiersDue = `-- name: MarkCustomerTiersDue :exec
-UPDATE billing.customer_tiers t SET next_tier_at = $1::timestamptz
+const markEarnedTiersDue = `-- name: MarkEarnedTiersDue :exec
+UPDATE billing.money_accounts t SET tier_next_at = $1::timestamptz
 FROM jsonb_to_recordset($3::jsonb) AS p(customer_id uuid, currency text)
 WHERE t.merchant_id = $2::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency
 `
 
-type MarkCustomerTiersDueParams struct {
+type MarkEarnedTiersDueParams struct {
 	At         time.Time
 	MerchantID uuid.UUID
 	Accounts   []byte
 }
 
 // A writer that cannot evaluate the active rules keeps each account's last
-// tier and leaves it due now.
-func (q *Queries) MarkCustomerTiersDue(ctx context.Context, arg MarkCustomerTiersDueParams) error {
-	_, err := q.db.Exec(ctx, markCustomerTiersDue, arg.At, arg.MerchantID, arg.Accounts)
+// tier and leaves it due now: with none, its first is pending.
+func (q *Queries) MarkEarnedTiersDue(ctx context.Context, arg MarkEarnedTiersDueParams) error {
+	_, err := q.db.Exec(ctx, markEarnedTiersDue, arg.At, arg.MerchantID, arg.Accounts)
 	return err
 }
 
-const merchantHasCustomerTiers = `-- name: MerchantHasCustomerTiers :one
-SELECT EXISTS (SELECT 1 FROM billing.customer_tiers WHERE merchant_id = $1::uuid)::boolean
+const merchantHasEarnedTiers = `-- name: MerchantHasEarnedTiers :one
+SELECT (EXISTS (SELECT 1 FROM billing.money_accounts WHERE merchant_id = $1::uuid AND tier_rules_generation IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM billing.money_accounts WHERE merchant_id = $1::uuid AND tier_next_at IS NOT NULL))::boolean
 `
 
-func (q *Queries) MerchantHasCustomerTiers(ctx context.Context, merchantID uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, merchantHasCustomerTiers, merchantID)
+// Accounts the rules evaluated or will.
+func (q *Queries) MerchantHasEarnedTiers(ctx context.Context, merchantID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, merchantHasEarnedTiers, merchantID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
 }
 
-const setCustomerEarnedTiers = `-- name: SetCustomerEarnedTiers :exec
-UPDATE billing.customer_tiers t SET earned_tier = p.tier, next_tier_at = p.next_at, rules_generation = $1::bigint
+const setEarnedTiers = `-- name: SetEarnedTiers :exec
+UPDATE billing.money_accounts t SET earned_tier = p.tier, tier_next_at = p.next_at, tier_rules_generation = $1::bigint
 FROM jsonb_to_recordset($3::jsonb) AS p(customer_id uuid, currency text, tier text, next_at timestamptz)
 WHERE t.merchant_id = $2::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency
 `
 
-type SetCustomerEarnedTiersParams struct {
+type SetEarnedTiersParams struct {
 	Generation int64
 	MerchantID uuid.UUID
 	Tiers      []byte
 }
 
-func (q *Queries) SetCustomerEarnedTiers(ctx context.Context, arg SetCustomerEarnedTiersParams) error {
-	_, err := q.db.Exec(ctx, setCustomerEarnedTiers, arg.Generation, arg.MerchantID, arg.Tiers)
+func (q *Queries) SetEarnedTiers(ctx context.Context, arg SetEarnedTiersParams) error {
+	_, err := q.db.Exec(ctx, setEarnedTiers, arg.Generation, arg.MerchantID, arg.Tiers)
 	return err
 }

@@ -1279,8 +1279,6 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 				continue
 			}
 			known := paymentsByTxnID[t.TransactionID]
-			// NMI same-ID partial refunds can mark the original "refunded"
-			// without a full reversal allocation. Status alone cannot clear this.
 			finding := Finding{Provider: provider, Type: FindingReversalUnlinked, SubjectKey: t.TransactionID, Severity: SeverityHigh, Status: FindingStatusRequiresReview, RequiresAdmin: true,
 				RemoteEvidence: remoteTxnEvidence(t), RecommendedAction: "provider reports a voided sale; reconcile its retained or missing billing allocation before collection resumes; observation does not create a refund"}
 			if known != nil {
@@ -1538,12 +1536,12 @@ func makeSolanaDiscoveryPS4(provider Provider, t *RemoteTransaction) (Finding, b
 	}
 
 	f.LocalEvidence = map[string]any{
-		"invoice_attempt_id": invoiceAttemptRef(d.MemoLocalID),
-		"customer_id":        customerID.String(),
-		"price_id":           d.PublicPriceID,
-		"correlated_via":     "purchase_memo",
+		"collection_attempt_id": collectionAttemptRef(d.MemoLocalID),
+		"customer_id":           customerID.String(),
+		"price_id":              d.PublicPriceID,
+		"correlated_via":        "purchase_memo",
 	}
-	f.RecommendedAction = "memo-recognized one-off purchase verified against its invoice attempt (recipient, mint and amount agree); enforce backfills the missing billing.payments row with money from the on-chain transfer"
+	f.RecommendedAction = "memo-recognized one-off purchase verified against its collection attempt (recipient, mint and amount agree); enforce backfills the missing billing.payments row with money from the on-chain transfer"
 	f.Apply = &ApplyAction{BackfillPayment: &BackfillPaymentAction{
 		Rail:          string(ProviderSolana),
 		TransactionID: t.TransactionID,
@@ -1553,11 +1551,11 @@ func makeSolanaDiscoveryPS4(provider Provider, t *RemoteTransaction) (Finding, b
 		PriceID:       priceID,
 		CustomerID:    customerID,
 		Metadata: map[string]any{
-			"reconcile_backfill": true,
-			"correlated_via":     "purchase_memo",
-			"discovered_via":     "wallet_scan",
-			"invoice_attempt_id": invoiceAttemptRef(d.MemoLocalID),
-			"provider":           string(provider),
+			"reconcile_backfill":    true,
+			"correlated_via":        "purchase_memo",
+			"discovered_via":        "wallet_scan",
+			"collection_attempt_id": collectionAttemptRef(d.MemoLocalID),
+			"provider":              string(provider),
 		},
 	}}
 	return f, true
@@ -1583,13 +1581,9 @@ func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, payments
 		original = sameID
 	}
 
-	// Already recorded? Either a dedicated refund row exists under the
-	// refund's own transaction id (negative amount / refunded link), or the
-	// original payment is already marked refunded.
-	if sameID != nil && (sameID.AmountCents < 0 || sameID.RefundedPaymentID != nil || sameID.Status == "refunded") {
-		return Finding{}, false
-	}
-	if sameID != nil && original != nil && sameID.ID == original.ID && original.Status == "refunded" {
+	// Already recorded? A refund row exists under the refund's own
+	// transaction id (negative amount / refunded link).
+	if sameID != nil && (sameID.AmountCents < 0 || sameID.RefundedPaymentID != nil) {
 		return Finding{}, false
 	}
 	if sameID != nil && sameID != original {
@@ -1597,10 +1591,6 @@ func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, payments
 		// entirely — treat as recorded to avoid double-counting.
 		return Finding{}, false
 	}
-	if original != nil && original.Status == "refunded" {
-		return Finding{}, false
-	}
-
 	f := Finding{
 		Provider:       provider,
 		Type:           FindingRefundUnrecorded,
@@ -1777,11 +1767,11 @@ func diffPaymentMethods(provider Provider, local *LocalState, ridx *remoteIndex,
 	return findings
 }
 
-// invoiceAttemptRef spells a purchase memo's local id, a invoice attempt
+// collectionAttemptRef spells a purchase memo's local id, a collection attempt
 // UUID, as the attempt's wire id; a memo that is not a UUID stays verbatim.
-func invoiceAttemptRef(memoLocalID string) string {
+func collectionAttemptRef(memoLocalID string) string {
 	if u, err := uuid.Parse(memoLocalID); err == nil {
-		return billing.InvoiceAttemptID(u).String()
+		return billing.CollectionAttemptID(u).String()
 	}
 	return memoLocalID
 }

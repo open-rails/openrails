@@ -17,17 +17,9 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
-// Owed balance transaction types (usage billed in arrears).
-const (
-	txOwedAccrual   = "owed_accrual"   // usage accrued to outstanding owed (positive amount)
-	txOwedPayment   = "owed_payment"   // owed collected via a card charge (negative amount)
-	txOwedRepayment = "owed_repayment" // owed repaid from newly funded credit (negative amount)
-)
-
-// AccrueOwed records postpaid usage as owed. It writes the durable
-// owed_accrual balance transaction and a pending invoice item; issued debt exists only
-// once those pending items are finalized onto an open invoice. Idempotent on
-// (customer, source, source_id).
+// AccrueOwed records postpaid usage as owed: one owed_accrual balance
+// transaction, which the customer's next usage invoice bills on a line named
+// by its source. Idempotent on (customer, source, source_id).
 func (s *MoneyService) AccrueOwed(ctx context.Context, customer identity.CustomerID, currency, source, sourceID string, amount int64) (*models.MoneyTransaction, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
@@ -88,17 +80,11 @@ func (s *MoneyService) AccrueOwed(ctx context.Context, customer identity.Custome
 			return err
 		}
 
-		tr, _, err := s.balances(q, tenantID).Accrue(ctx, customerID, cur, amount, key.Coord(), nil)
+		tr, _, err := s.balances(q, tenantID).Accrue(ctx, customerID, cur, amount, key.Coord(), balance.Billed{})
 		if err != nil {
 			return err
 		}
 		trx = moneyTransactionFrom(tr)
-		if err := insertPendingOwedItemTx(ctx, q, tenantID, customerID, cur, txOwedAccrual, key.owedItemSourceID(), amount, now, map[string]any{
-			"operation": string(key.Operation()),
-			"source":    key.Source(),
-		}); err != nil {
-			return err
-		}
 		return s.WithDatabase(s.db.NewWithPgxTx(tx)).queueUsageBilling(ctx, q, customerID, cur)
 	})
 	if err != nil {
@@ -107,15 +93,15 @@ func (s *MoneyService) AccrueOwed(ctx context.Context, customer identity.Custome
 	return trx, nil
 }
 
-// ensureSettingsRowTx inserts a default settings row for customer if one does not
-// exist, using the given billing mode. No-op when the row exists.
+// ensureSettingsRowTx gives the customer's account in currency the given
+// billing mode when no settings write chose one. No-op when one did.
 func (s *MoneyService) ensureSettingsRowTx(ctx context.Context, q *gen.Queries, tenantID, customerID uuid.UUID, currency, mode string, now time.Time) error {
-	// money_settings references the customers row; this is the shared choke
+	// money_accounts references the customers row; this is the shared choke
 	// point for settings writes.
 	if err := ensureCustomer(ctx, q, tenantID, customerID); err != nil {
 		return err
 	}
-	inserted, err := q.InsertMoneyAccountSettingsIfAbsent(ctx, gen.InsertMoneyAccountSettingsIfAbsentParams{
+	inserted, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{
 		MerchantID: tenantID, CustomerID: customerID, Currency: normalizeCurrency(currency),
 		BillingMode: mode, Now: now,
 	})
@@ -123,7 +109,7 @@ func (s *MoneyService) ensureSettingsRowTx(ctx context.Context, q *gen.Queries, 
 		return err
 	}
 	// The new credit terms can change the balance thresholds.
-	return db.MarkBalanceChanged(ctx, q, tenantID, customerID, normalizeCurrency(currency), false, false)
+	return db.MarkBalanceChanged(ctx, q, tenantID, customerID, normalizeCurrency(currency))
 }
 
 // GetOutstandingOwed returns the customer's arrears exposure in currency, read

@@ -175,7 +175,7 @@ type Subscription struct {
 	Product               *ProductSummary `json:"product,omitempty"`
 	// Card is display data for the card the subscription charges: its own
 	// (PaymentMethodID), or, when PaymentMethodID is null on a card
-	// subscription, the customer's default card for its currency.
+	// subscription, the customer's default card.
 	Card *CardDetails `json:"card,omitempty"`
 	// CancelPortalURL is where the customer cancels when CancelMode is
 	// external_portal (rails that keep cancellation on their own site).
@@ -350,15 +350,12 @@ type ProductSummary struct {
 
 // CancelSubscriptionParams is the merchant's cancel: at period end (access
 // kept for its purchased duration) or, with RevokeAccess, immediately. Both stop
-// provider billing.
+// provider billing: the subscription is canceled now, and a provider stop
+// the merchant's disarmed destructive actions hold waits for their arming.
 type CancelSubscriptionParams struct {
 	Reason       string `json:"reason"`
 	RevokeAccess bool   `json:"revoke_access,omitempty"`
 	// AccountDeletion marks the host's irrevocable account-deletion cancel.
-	// While destructive provider actions are disarmed an ordinary cancel of a
-	// provider-billed subscription is refused (CodeProviderCancelHeld); an
-	// account deletion is canceled locally and its provider schedule delete
-	// waits for the operator's arming.
 	AccountDeletion bool `json:"account_deletion,omitempty"`
 	// StopDunning ends a subscription in dunning (past_due or
 	// awaiting_method) now, as a payment that failed (expired): access ends,
@@ -369,7 +366,7 @@ type CancelSubscriptionParams struct {
 
 // SetSubscriptionPaymentMethodParams gives a subscription its own card, another
 // of the customer's saved cards; null clears it so the subscription follows
-// the customer's default card for its currency.
+// the customer's default card.
 type SetSubscriptionPaymentMethodParams struct {
 	PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
 }

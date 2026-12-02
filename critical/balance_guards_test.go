@@ -57,7 +57,7 @@ func TestBalanceGuards(t *testing.T) {
 		// No SQL function keeps a balance, a lot, a paid total or a rollup:
 		// none of the old writers exists, and none writes the balance tables.
 		rows, err := w.pool.Query(t.Context(), "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1"+
-			" AND (p.proname = ANY($2) OR p.prosrc ~* '(update|insert into)\\s+billing\\.(balances|balance_transactions|credit_lots|processor_fees)\\M') ORDER BY 1",
+			" AND (p.proname = ANY($2) OR p.prosrc ~* '(update|insert into)\\s+billing\\.(money_accounts|balance_transactions|credit_lots)\\M') ORDER BY 1",
 			w.schema, []string{"ledger_transfers_apply_counters", "ledger_transfers_apply_lot_counters", "ledger_transfers_apply_lot_deferred",
 				"ledger_transfers_queue_rollups", "settle_ledger_rollups", "record_sign_breach", "guard_ledger_rollups", "guard_ledger_account_facts",
 				"credit_lots_require_books", "payment_paid_totals", "running_charge_total", "end_revenue_schedules", "add_network_activity",
@@ -71,15 +71,14 @@ func TestBalanceGuards(t *testing.T) {
 		// lots whose remaining units only fall.
 		rows, err = w.pool.Query(t.Context(), "SELECT c.relname || '.' || t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace"+
 			" WHERE n.nspname = $1 AND NOT t.tgisinternal AND c.relname = ANY($2)", w.schema,
-			[]string{"credit_lots", "balance_transactions", "balances", "processor_fees", "customer_tiers"})
+			[]string{"credit_lots", "balance_transactions", "money_accounts"})
 		require.NoError(t, err)
 		triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
 		require.ElementsMatch(t, []string{
 			"credit_lots.guard_credit_lot_facts", "credit_lots.immutable_credit_lots_truncate",
 			"balance_transactions.immutable_balance_transactions", "balance_transactions.immutable_balance_transactions_truncate",
-			"balances.immutable_balance_facts", "balances.immutable_balances_truncate",
-			"processor_fees.immutable_processor_fees", "processor_fees.immutable_processor_fees_truncate",
+			"money_accounts.guard_money_account", "money_accounts.immutable_money_accounts_truncate",
 		}, triggers)
 
 		// A guard holds whoever writes: the schema's owner here.
@@ -90,7 +89,7 @@ func TestBalanceGuards(t *testing.T) {
 			_, err := w.pool.Exec(t.Context(), statement, mid, customer.UUID())
 			return err
 		}
-		lots, transactions, balances := booksTable(w, "credit_lots"), booksTable(w, "balance_transactions"), booksTable(w, "balances")
+		lots, transactions, balances := booksTable(w, "credit_lots"), booksTable(w, "balance_transactions"), booksTable(w, "money_accounts")
 		where := " WHERE merchant_id = $1 AND customer_id = $2"
 		require.ErrorContains(t, exec("UPDATE "+lots+" SET units_remaining = units_remaining + 1"+where), "remaining units only fall")
 		require.ErrorContains(t, exec("UPDATE "+lots+" SET units = units + 1"+where), "remaining units only fall")
@@ -98,8 +97,9 @@ func TestBalanceGuards(t *testing.T) {
 		require.ErrorContains(t, exec("UPDATE "+lots+" SET emptied_at = now()"+where), "credit_lots_emptied_check")
 		require.ErrorContains(t, exec("UPDATE "+transactions+" SET amount = amount + 1"+where), "immutable billing facts")
 		require.ErrorContains(t, exec("DELETE FROM "+transactions+where), "immutable billing facts")
-		require.ErrorContains(t, exec("UPDATE "+balances+" SET amount = -1"+where), "balances_amount_check")
-		require.ErrorContains(t, exec("UPDATE "+balances+" SET created_at = created_at - interval '1 day'"+where), "cannot be rewritten")
+		require.ErrorContains(t, exec("UPDATE "+balances+" SET balance = -1"+where), "money_accounts_balance_check")
+		require.ErrorContains(t, exec("UPDATE "+balances+" SET balance_opened_at = balance_opened_at - interval '1 day'"+where), "cannot be rewritten")
+		require.ErrorContains(t, exec("UPDATE "+balances+" SET currency = 'EUR'"+where), "cannot be rewritten")
 		require.ErrorContains(t, exec("DELETE FROM "+balances+where), "cannot be rewritten")
 
 		// A lot is emptied once: spent whole, its emptied instant never moves.

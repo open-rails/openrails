@@ -35,16 +35,16 @@ type UsagePostingWorker struct {
 
 // DueBy reports a customer whose usage was due to post by at.
 func (w UsagePostingWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
-	due, err := w.DB.GenDirectory().ListDueUsagePending(ctx, gen.ListDueUsagePendingParams{DueAt: at.UTC(), RowLimit: 1})
+	due, err := w.DB.GenDirectory().ListDueUsagePostings(ctx, gen.ListDueUsagePostingsParams{DueAt: at.UTC(), RowLimit: 1})
 	return len(due) > 0, err
 }
 
 func (w UsagePostingWorker) Pass(ctx context.Context) error {
 	now := w.Money.Clock().Now().UTC()
-	args := gen.ListDueUsagePendingParams{DueAt: now, RowLimit: usagePostingBatch}
+	args := gen.ListDueUsagePostingsParams{DueAt: now, RowLimit: usagePostingBatch}
 	failed := failures.New("usage postings")
 	for {
-		due, err := w.DB.GenDirectory().ListDueUsagePending(ctx, args)
+		due, err := w.DB.GenDirectory().ListDueUsagePostings(ctx, args)
 		if err != nil {
 			return errors.Join(failed.Err(), err)
 		}

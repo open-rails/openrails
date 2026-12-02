@@ -53,6 +53,13 @@ func (d *DB) TryPullLease(ctx context.Context, merchant uuid.UUID, ttl time.Dura
 	return d.tryRunLease(ctx, PullLeaseKey(merchant), ttl)
 }
 
+// TryDueLease takes the merchant's due-work lease: one run of its due work
+// at a time, the hourly pass's or one a change of its controls queued. It is
+// nil while another run holds it.
+func (d *DB) TryDueLease(ctx context.Context, merchant uuid.UUID, ttl time.Duration) (*RunLease, error) {
+	return d.tryRunLease(ctx, "due:"+merchant.String(), ttl)
+}
+
 func (d *DB) tryRunLease(ctx context.Context, key string, ttl time.Duration) (*RunLease, error) {
 	if d == nil || d.pool == nil {
 		return nil, errors.New("db: a run lease needs a pool-backed DB")

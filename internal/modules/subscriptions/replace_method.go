@@ -115,7 +115,7 @@ func WakeForReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMet
 			if err != nil {
 				return err
 			}
-			if err := WithdrawMethodNotice(ctx, d, sub.CustomerID, sub.ID); err != nil {
+			if err := WithdrawMethodNotice(ctx, d, sub); err != nil {
 				return err
 			}
 		}

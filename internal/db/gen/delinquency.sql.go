@@ -18,7 +18,7 @@ SELECT o.id, o.due_at::timestamptz AS due_at, (o.total - o.amount_paid)::bigint 
 FROM billing.invoices o
 WHERE o.merchant_id = $1::uuid AND o.customer_id = $2::uuid
   AND o.currency = $3::text
-  AND o.origin = 'usage' AND o.status IN ('open', 'processing') AND o.amount_paid < o.total
+  AND o.origin = 'usage' AND o.status = 'open' AND o.amount_paid < o.total
   AND o.due_at < $4::timestamptz
 ORDER BY o.due_at, o.id
 `
@@ -75,12 +75,11 @@ func (q *Queries) ListCustomerOverdueUsageInvoices(ctx context.Context, arg List
 }
 
 const listCustomerPolicyInputs = `-- name: ListCustomerPolicyInputs :many
-SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, c.billing_policy, ms.tier, pt.earned_tier,
-    (pt.customer_id IS NOT NULL AND pt.earned_tier IS NULL)::boolean AS tier_waiting
+SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, c.billing_policy, a.assigned_tier, a.earned_tier,
+    (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
 FROM unnest($1::uuid[], $2::text[]) AS k (customer_id, currency)
 JOIN billing.customers c ON c.merchant_id = $3::uuid AND c.id = k.customer_id
-LEFT JOIN billing.money_settings ms ON ms.merchant_id = c.merchant_id AND ms.customer_id = c.id AND ms.currency = k.currency
-LEFT JOIN billing.customer_tiers pt ON pt.merchant_id = c.merchant_id AND pt.customer_id = c.id AND pt.currency = k.currency
+LEFT JOIN billing.money_accounts a ON a.merchant_id = c.merchant_id AND a.customer_id = c.id AND a.currency = k.currency
 `
 
 type ListCustomerPolicyInputsParams struct {
@@ -93,7 +92,7 @@ type ListCustomerPolicyInputsRow struct {
 	CustomerID    uuid.UUID
 	Currency      string
 	BillingPolicy *string
-	Tier          *string
+	AssignedTier  *string
 	EarnedTier    *string
 	TierWaiting   bool
 }
@@ -113,7 +112,7 @@ func (q *Queries) ListCustomerPolicyInputs(ctx context.Context, arg ListCustomer
 			&i.CustomerID,
 			&i.Currency,
 			&i.BillingPolicy,
-			&i.Tier,
+			&i.AssignedTier,
 			&i.EarnedTier,
 			&i.TierWaiting,
 		); err != nil {
@@ -130,7 +129,7 @@ func (q *Queries) ListCustomerPolicyInputs(ctx context.Context, arg ListCustomer
 const listDelinquencyCandidates = `-- name: ListDelinquencyCandidates :many
 SELECT DISTINCT o.customer_id, o.currency
 FROM unnest($1::timestamptz[], $2::timestamptz[]) AS w (lo, hi)
-JOIN billing.invoices o ON o.merchant_id = $3::uuid AND o.status = 'open' AND o.due_at IS NOT NULL
+JOIN billing.invoices o ON o.merchant_id = $3::uuid AND o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at IS NOT NULL
   AND o.due_at > w.lo AND o.due_at <= w.hi
 WHERE o.origin = 'usage' AND o.amount_paid < o.total
 ORDER BY o.customer_id, o.currency
@@ -176,7 +175,7 @@ SELECT o.customer_id, o.currency, o.id, o.due_at::timestamptz AS due_at, (o.tota
 FROM billing.invoices o
 WHERE o.merchant_id = $1::uuid
   AND ($2::uuid[] IS NULL OR o.customer_id = ANY($2::uuid[]))
-  AND o.origin = 'usage' AND o.status IN ('open', 'processing') AND o.amount_paid < o.total
+  AND o.origin = 'usage' AND o.status = 'open' AND o.amount_paid < o.total
   AND o.due_at < $3::timestamptz
 ORDER BY o.customer_id, o.currency, o.due_at, o.id
 `
@@ -231,7 +230,7 @@ func (q *Queries) ListOverdueUsageInvoices(ctx context.Context, arg ListOverdueU
 const listOverdueUsageMerchants = `-- name: ListOverdueUsageMerchants :many
 SELECT m.id FROM billing.merchants m
 WHERE EXISTS (SELECT 1 FROM billing.invoices o
-              WHERE o.merchant_id = m.id AND o.status = 'open' AND o.due_at < $1::timestamptz AND o.origin = 'usage')
+              WHERE o.merchant_id = m.id AND o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at < $1::timestamptz AND o.origin = 'usage')
 ORDER BY m.id
 `
 

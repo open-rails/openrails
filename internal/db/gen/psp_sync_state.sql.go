@@ -135,9 +135,11 @@ func (q *Queries) ListCatchUpSubscriptions(ctx context.Context, arg ListCatchUpS
 }
 
 const listPSPAwaiting = `-- name: ListPSPAwaiting :many
-SELECT s.psp_id, m.currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS mrr
+SELECT s.psp_id, m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS mrr
 FROM billing.subscriptions s
-JOIN billing.subscription_mrr m ON m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+JOIN (SELECT DISTINCT ON (l.subscription_id) l.subscription_id, l.currency, l.mrr
+      FROM billing.mrr_log l WHERE l.merchant_id = $1::uuid AND l.kind = 'level'
+      ORDER BY l.subscription_id, l.occurred_at DESC, l.id DESC) m ON m.subscription_id = s.id
 WHERE s.merchant_id = $1::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND m.mrr > 0
   AND ((s.status = 'unverified' AND s.unverified_reason = 'awaiting_provider')
        OR (s.status = 'active' AND s.current_period_ends_at <= $2::timestamptz
@@ -159,7 +161,8 @@ type ListPSPAwaitingRow struct {
 }
 
 // What awaits each PSP at now, per currency: its subscriptions unverified
-// awaiting it, and, while it is stale, its active ones whose renewal came due.
+// awaiting it, and, while it is stale, its active ones whose renewal came due,
+// at their level (neither has a cancel open).
 func (q *Queries) ListPSPAwaiting(ctx context.Context, arg ListPSPAwaitingParams) ([]ListPSPAwaitingRow, error) {
 	rows, err := q.db.Query(ctx, listPSPAwaiting, arg.MerchantID, arg.Now)
 	if err != nil {
@@ -245,7 +248,7 @@ SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
                   AND s.collection_policy <> 'engine' AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified'))::boolean AS live_subscriptions,
        EXISTS (SELECT 1 FROM billing.operator_findings r
                 WHERE r.merchant_id = p.merchant_id AND r.finding_type = 'life.webhooks.silent' AND r.psp_id = p.id
-                  AND r.status IN ('requires_review', 'reconcile_required'))::boolean AS webhooks_silent,
+                  AND r.resolved_at IS NULL)::boolean AS webhooks_silent,
        (EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL)
         OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL))::boolean AS has_data
 FROM billing.psps p
@@ -435,7 +438,7 @@ UPDATE billing.subscriptions
 SET unverified_reason = 'unconfirmed', row_version = row_version + 1, updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[])
   AND status = 'unverified' AND unverified_reason = 'awaiting_provider' AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_session_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
 `
 
 type MarkSubscriptionsUnconfirmedParams struct {
@@ -493,7 +496,7 @@ func (q *Queries) MarkSubscriptionsUnconfirmed(ctx context.Context, arg MarkSubs
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
+			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ResumedAt,
@@ -553,8 +556,8 @@ const pSPCatchUpSummary = `-- name: PSPCatchUpSummary :one
 SELECT
     (SELECT count(*) FROM billing.payments p
       WHERE p.merchant_id = $1::uuid AND p.psp_id = $2::uuid AND p.subscription_id IS NOT NULL
-        AND p.deleted_at IS NULL AND p.status = 'succeeded'
-        AND p.purchased_at > $3::timestamptz AND p.purchased_at <= $4::timestamptz)::bigint AS renewed,
+        AND p.deleted_at IS NULL AND p.reversal_kind IS NULL
+        AND p.occurred_at > $3::timestamptz AND p.occurred_at <= $4::timestamptz)::bigint AS renewed,
     (SELECT count(*) FROM billing.payment_attempts a
       WHERE a.merchant_id = $1::uuid AND a.psp_id = $2::uuid AND a.subscription_id IS NOT NULL
         AND a.outcome = 'declined'

@@ -156,143 +156,7 @@
         ]
       }
     },
-    "/v1/me/invoices/preview": {
-      "post": {
-        "tags": [
-          "customer"
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PreviewMyInvoiceParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvoicePreview"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "customer",
-        "x-openrails-errors": [
-          "already_owned",
-          "invalid_param",
-          "invoice_line_unavailable",
-          "quantity_not_allowed",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:customer",
-          "request"
-        ]
-      }
-    },
     "/v1/me/invoices": {
-      "post": {
-        "tags": [
-          "customer"
-        ],
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateMyInvoiceParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Invoice"
-                }
-              }
-            }
-          },
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Invoice"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "customer",
-        "x-openrails-errors": [
-          "already_owned",
-          "billing_details_required",
-          "card_attempts_blocked",
-          "card_declined",
-          "customer_action_required",
-          "customer_email_required",
-          "customer_session_required",
-          "embed_origins_required",
-          "entitlement_required",
-          "idempotency_key_in_use",
-          "idempotency_key_required",
-          "idempotency_key_reused",
-          "insufficient_credits",
-          "invalid_param",
-          "invoice_line_unavailable",
-          "invoice_not_payable",
-          "invoice_payment_in_progress",
-          "invoice_total_changed",
-          "pay_url_unavailable",
-          "payment_failed",
-          "payment_method_stale",
-          "payment_option_unavailable",
-          "payment_provider_rejected",
-          "quantity_not_allowed",
-          "resource_conflict",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:customer",
-          "request"
-        ]
-      },
       "get": {
         "tags": [
           "customer"
@@ -332,7 +196,7 @@
             "schema": {
               "type": "string",
               "enum": [
-                "customer",
+                "checkout",
                 "merchant",
                 "subscription",
                 "usage"
@@ -352,11 +216,8 @@
             "schema": {
               "type": "string",
               "enum": [
-                "canceled",
-                "complete",
-                "expired",
                 "open",
-                "processing",
+                "paid",
                 "uncollectible",
                 "void"
               ]
@@ -465,7 +326,7 @@
         ]
       }
     },
-    "/v1/me/invoices/{id}/payment-attempt": {
+    "/v1/me/invoices/{id}/collection-attempt": {
       "get": {
         "tags": [
           "customer"
@@ -493,7 +354,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvoicePaymentAttempt"
+                  "$ref": "#/components/schemas/CollectionAttempt"
                 }
               }
             }
@@ -545,7 +406,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PayInvoiceParams"
+                "$ref": "#/components/schemas/PayParams"
               }
             }
           }
@@ -572,6 +433,7 @@
         ],
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
+          "already_owned",
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
@@ -583,15 +445,15 @@
           "idempotency_key_reused",
           "invalid_param",
           "invoice_not_payable",
-          "invoice_payment_in_progress",
-          "invoice_total_changed",
           "payment_failed",
+          "payment_in_progress",
           "payment_method_stale",
           "payment_option_unavailable",
           "payment_provider_rejected",
           "resource_conflict",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "total_changed"
         ],
         "x-openrails-error-sets": [
           "tier:customer",
@@ -618,7 +480,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ConfirmInvoiceParams"
+                "$ref": "#/components/schemas/ConfirmParams"
               }
             }
           }
@@ -690,52 +552,6 @@
         ],
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:customer"
-        ]
-      }
-    },
-    "/v1/me/invoices/{id}/cancel": {
-      "post": {
-        "tags": [
-          "customer"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Invoice"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "customer",
-        "x-openrails-errors": [
-          "invoice_not_cancelable",
           "resource_not_found",
           "service_unavailable"
         ],
@@ -863,7 +679,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PreviewInvoiceParams"
+                "$ref": "#/components/schemas/PreviewParams"
               }
             }
           }
@@ -874,7 +690,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvoicePreview"
+                  "$ref": "#/components/schemas/Preview"
                 }
               }
             }
@@ -896,7 +712,7 @@
         "x-openrails-errors": [
           "already_owned",
           "invalid_param",
-          "invoice_line_unavailable",
+          "line_unavailable",
           "quantity_not_allowed",
           "resource_not_found",
           "service_unavailable"
@@ -907,13 +723,13 @@
         ]
       }
     },
-    "/v1/app/invoices/{id}/payment-attempt": {
+    "/v1/app/invoices/{id}/collection-attempt": {
       "get": {
         "tags": [
           "app"
         ],
-        "operationId": "GetInvoicePaymentAttempt",
-        "description": "GetInvoicePaymentAttempt reads one retained purchase payment attempt by idempotencyKey, its original POST /me/invoices/{id}/pay Idempotency-Key. It does not look up create-invoice-with-payment or renewal/usage keys, retry or perform a provider write.",
+        "operationId": "GetInvoiceCollectionAttempt",
+        "description": "GetInvoiceCollectionAttempt reads one retained purchase payment attempt by idempotencyKey, its original POST /me/invoices/{id}/pay Idempotency-Key. It does not look up create-invoice-with-payment or renewal/usage keys, retry or perform a provider write.",
         "parameters": [
           {
             "name": "id",
@@ -946,7 +762,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvoicePaymentAttempt"
+                  "$ref": "#/components/schemas/CollectionAttempt"
                 }
               }
             }
@@ -1054,7 +870,7 @@
           "idempotency_key_reused",
           "insufficient_credits",
           "invalid_param",
-          "invoice_line_unavailable",
+          "line_unavailable",
           "quantity_not_allowed",
           "resource_not_found",
           "service_unavailable"
@@ -1065,13 +881,13 @@
         ]
       }
     },
-    "/v1/app/invoices/{id}/cancel": {
+    "/v1/app/invoices/{id}/void": {
       "post": {
         "tags": [
           "app"
         ],
-        "operationId": "CancelInvoice",
-        "description": "CancelInvoice withdraws an open invoice you created.",
+        "operationId": "VoidInvoice",
+        "description": "VoidInvoice voids an open invoice you issued.",
         "parameters": [
           {
             "name": "id",
@@ -1117,7 +933,7 @@
           "root": "root:invoices:manage"
         },
         "x-openrails-errors": [
-          "invoice_not_cancelable",
+          "invoice_not_voidable",
           "resource_not_found",
           "service_unavailable"
         ],
@@ -1132,7 +948,7 @@
           "admin"
         ],
         "operationId": "ListInvoices",
-        "description": "ListInvoices is one page of the merchant's invoices, newest first. Status complete with PriceID answers whether a customer bought a price.",
+        "description": "ListInvoices is one page of the merchant's invoices, newest first. Status paid with PriceID answers whether a customer bought a price.",
         "parameters": [
           {
             "name": "cursor",
@@ -1175,7 +991,7 @@
             "schema": {
               "type": "string",
               "enum": [
-                "customer",
+                "checkout",
                 "merchant",
                 "subscription",
                 "usage"
@@ -1202,11 +1018,8 @@
             "schema": {
               "type": "string",
               "enum": [
-                "canceled",
-                "complete",
-                "expired",
                 "open",
-                "processing",
+                "paid",
                 "uncollectible",
                 "void"
               ]
@@ -1457,6 +1270,1158 @@
         },
         "x-openrails-errors": [
           "invoice_action_not_allowed",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/me/checkout-sessions": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMyCheckoutSessionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "already_owned",
+          "billing_details_required",
+          "card_attempts_blocked",
+          "card_declined",
+          "customer_action_required",
+          "customer_email_required",
+          "customer_session_required",
+          "embed_origins_required",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "insufficient_credits",
+          "invalid_param",
+          "invoice_not_payable",
+          "line_unavailable",
+          "pay_url_unavailable",
+          "payment_failed",
+          "payment_in_progress",
+          "payment_method_stale",
+          "payment_option_unavailable",
+          "payment_provider_rejected",
+          "quantity_not_allowed",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "total_changed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      },
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "customer_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "origin",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "customer",
+                "merchant"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "expired",
+                "open"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CheckoutSession"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      }
+    },
+    "/v1/me/checkout-sessions/preview": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewMyCheckoutSessionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "already_owned",
+          "invalid_param",
+          "line_unavailable",
+          "quantity_not_allowed",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      }
+    },
+    "/v1/me/checkout-sessions/{id}": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      }
+    },
+    "/v1/me/checkout-sessions/{id}/collection-attempt": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionAttempt"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "idempotency_key_required",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      }
+    },
+    "/v1/me/checkout-sessions/{id}/pay": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PayParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "already_owned",
+          "billing_details_required",
+          "card_attempts_blocked",
+          "card_declined",
+          "checkout_session_not_payable",
+          "customer_action_required",
+          "customer_email_required",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "invoice_not_payable",
+          "payment_failed",
+          "payment_in_progress",
+          "payment_method_stale",
+          "payment_option_unavailable",
+          "payment_provider_rejected",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "total_changed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      }
+    },
+    "/v1/me/checkout-sessions/{id}/confirm": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "already_owned",
+          "billing_details_required",
+          "card_attempts_blocked",
+          "card_declined",
+          "checkout_session_not_payable",
+          "customer_action_required",
+          "customer_email_required",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "invoice_not_payable",
+          "payment_failed",
+          "payment_in_progress",
+          "payment_method_stale",
+          "payment_option_unavailable",
+          "payment_provider_rejected",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "total_changed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      }
+    },
+    "/v1/me/checkout-sessions/{id}/expire": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "checkout_session_not_expirable",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      }
+    },
+    "/v1/me/checkout-sessions/{id}/pay-url-failure": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      }
+    },
+    "/v1/checkout-sessions/{id}/solana-pay": {
+      "get": {
+        "tags": [
+          "payment"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SolanaPayGetResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "x-openrails-auth": "public",
+        "x-openrails-mounted-when": "solana",
+        "x-openrails-errors": [
+          "checkout_session_not_payable",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:public"
+        ]
+      },
+      "post": {
+        "tags": [
+          "payment"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SolanaPayPostRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SolanaPayPostResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "x-openrails-auth": "public",
+        "x-openrails-mounted-when": "solana",
+        "x-openrails-errors": [
+          "checkout_session_not_payable",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:public",
+          "request"
+        ]
+      }
+    },
+    "/v1/app/checkout-sessions": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "CreateCheckoutSession",
+        "description": "CreateCheckoutSession prepares a customer's purchase.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCheckoutSessionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
+        },
+        "x-openrails-errors": [
+          "already_owned",
+          "billing_details_required",
+          "card_attempts_blocked",
+          "card_declined",
+          "customer_action_required",
+          "customer_email_required",
+          "customer_session_required",
+          "embed_origins_required",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "insufficient_credits",
+          "invalid_param",
+          "invoice_not_payable",
+          "line_unavailable",
+          "pay_url_unavailable",
+          "payment_failed",
+          "payment_in_progress",
+          "payment_method_stale",
+          "payment_option_unavailable",
+          "payment_provider_rejected",
+          "quantity_not_allowed",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "total_changed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request"
+        ]
+      }
+    },
+    "/v1/app/checkout-sessions/preview": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "PreviewCheckoutSession",
+        "description": "PreviewCheckoutSession prices a customer's purchase before creating it.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
+        },
+        "x-openrails-errors": [
+          "already_owned",
+          "invalid_param",
+          "line_unavailable",
+          "quantity_not_allowed",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request"
+        ]
+      }
+    },
+    "/v1/app/checkout-sessions/{id}/collection-attempt": {
+      "get": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "GetCheckoutSessionCollectionAttempt",
+        "description": "GetCheckoutSessionCollectionAttempt reads the attempt for the original checkout payment key.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionAttempt"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
+        },
+        "x-openrails-errors": [
+          "idempotency_key_required",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application"
+        ]
+      }
+    },
+    "/v1/app/checkout-sessions/{id}/expire": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "ExpireCheckoutSession",
+        "description": "ExpireCheckoutSession abandons an open purchase.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
+        },
+        "x-openrails-errors": [
+          "checkout_session_not_expirable",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application"
+        ]
+      }
+    },
+    "/v1/admin/checkout-sessions": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ListCheckoutSessions",
+        "description": "ListCheckoutSessions pages the merchant's purchases, newest first.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "customer_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "origin",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "customer",
+                "merchant"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "expired",
+                "open"
+              ]
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CheckoutSession"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/admin/checkout-sessions/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "GetCheckoutSession",
+        "description": "GetCheckoutSession reads a customer purchase.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
           "resource_not_found",
           "service_unavailable"
         ],
@@ -3469,7 +4434,6 @@
           "cancel_unsupported_on_rail",
           "invalid_param",
           "payment_in_progress",
-          "provider_cancel_held",
           "resource_conflict",
           "subscription_not_active",
           "subscription_not_found"
@@ -3847,7 +4811,7 @@
           "admin"
         ],
         "operationId": "SetSubscriptionPaymentMethod",
-        "description": "SetSubscriptionPaymentMethod gives a subscription its own card, another of the customer's saved cards, or with a nil PaymentMethodID makes it follow the customer's default card for its currency, and returns the subscription. Staff selection preserves the retry schedule and does not resume stopped dunning; it is not an immediate collection request.",
+        "description": "SetSubscriptionPaymentMethod gives a subscription its own card, another of the customer's saved cards, or with a nil PaymentMethodID makes it follow the customer's default card, and returns the subscription. Staff selection preserves the retry schedule and does not resume stopped dunning; it is not an immediate collection request.",
         "parameters": [
           {
             "name": "id",
@@ -3927,7 +4891,7 @@
           "catalog"
         ],
         "operationId": "CreatePriceMigration",
-        "description": "CreatePriceMigration moves the subscribers of one price, or of every version of a price key, to another price at each one's renewal. It admits every subscriber it counts before reading any and reaches them a page at a time: preparing is true until the last page.",
+        "description": "CreatePriceMigration moves the subscribers of one price, or of every version of a price key, to another price at each one's renewal: one rule, applied as each renews. The same request again answers the same migration; prices a live migration already moves are refused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -3975,16 +4939,13 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
-          "catalog_revision_conflict",
-          "idempotency_key_reused",
           "invalid_param",
           "price_change_currency_mismatch",
           "price_change_target_archived",
           "price_key_not_found",
           "price_migration_in_progress",
           "price_not_found",
-          "product_not_found",
-          "rate_limit_exceeded"
+          "product_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -4236,7 +5197,7 @@
           "catalog"
         ],
         "operationId": "CancelPriceMigration",
-        "description": "CancelPriceMigration cancels the migration's still-scheduled moves.",
+        "description": "CancelPriceMigration stops the migration's moves not yet applied or pushed.",
         "parameters": [
           {
             "name": "id",
@@ -4284,8 +5245,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "invalid_param",
-          "price_migration_not_found",
-          "rebill_terms_committed"
+          "price_migration_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -5794,7 +6754,7 @@
           "admin"
         ],
         "operationId": "GetCustomer",
-        "description": "GetCustomer reads one customer: its contact, its settings, and per currency its balance, the card that pays its invoices and its effective trust tier.",
+        "description": "GetCustomer reads one customer: its contact, its settings, its default card, and per currency its balance and its effective trust tier.",
         "parameters": [
           {
             "name": "customer_id",
@@ -7911,7 +8871,7 @@
           "app"
         ],
         "operationId": "SyncLeases",
-        "description": "SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate). A sync carries the lease's usage, numbered within the lease, what its gate has had in flight across a sync and the customers whose views it asks for; it settles all the usage it carries and answers how far the usage settled (a resend is matched by lease and number), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's leases are live. The first sync under a new LeaseID creates the lease; a lease answers resends for 61 days after its last sync. Settled usage posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
+        "description": "SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate). A sync carries the lease's usage, numbered within the lease, its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it settles all the usage it carries and answers how far the usage settled (a resend is matched by lease and number), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's leases are live. The first sync under a new LeaseID creates the lease; a lease answers resends for 61 days after its last sync. Settled usage posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -8118,8 +9078,8 @@
           "invoice_action_not_allowed",
           "invoice_has_recurring_line",
           "invoice_not_payable",
-          "invoice_payment_in_progress",
           "payment_exceeds_due",
+          "payment_in_progress",
           "resource_not_found",
           "service_unavailable"
         ],
@@ -8436,7 +9396,6 @@
           "invalid_param",
           "payment_not_found",
           "payment_not_refundable",
-          "provider_cancel_held",
           "rebill_terms_committed",
           "refund_failed",
           "refund_rail_unavailable",
@@ -9649,20 +10608,10 @@
         ]
       }
     },
-    "/v1/me/default-payment-methods/{currency}": {
+    "/v1/me/default-payment-method": {
       "put": {
         "tags": [
           "customer"
-        ],
-        "parameters": [
-          {
-            "name": "currency",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
         ],
         "requestBody": {
           "content": {
@@ -11861,6 +12810,71 @@
         ]
       }
     },
+    "/v1/merchant/billing-import/preview": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "PreviewBillingImport",
+        "description": "PreviewBillingImport evaluates a book with the normal import rules and rolls back the result. It reports the source rows that would be created, updated, skipped or blocked. Apply rechecks the current billing state.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeclaredBilling"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingImportResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "as_of_required",
+          "invalid_param",
+          "invalid_psp_reference",
+          "rate_limit_exceeded",
+          "resource_conflict"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/merchant/psp-imports": {
       "post": {
         "tags": [
@@ -13607,7 +14621,7 @@
           "metrics"
         ],
         "operationId": "GetRevenueReport",
-        "description": "GetRevenueReport is the figures of the accounting month params.Month names (YYYY-MM in the merchant's accounting timezone), per currency and product: recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees. A past month reads the same every time; the console downloads it as CSV.",
+        "description": "GetRevenueReport is the figures of the accounting month params.Month names (YYYY-MM in the merchant's accounting timezone), per currency and product: recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, and credits sold. A past month reads the same every time; the console downloads it as CSV.",
         "parameters": [
           {
             "name": "month",
@@ -14393,7 +15407,6 @@
           "invalid_param",
           "payment_not_found",
           "payment_not_refundable",
-          "provider_cancel_held",
           "rebill_terms_committed",
           "refund_failed",
           "refund_rail_unavailable",
@@ -15343,6 +16356,7 @@
               "enum": [
                 "merchant:catalog:manage",
                 "merchant:catalog:read",
+                "merchant:checkout-sessions:manage",
                 "merchant:config:manage",
                 "merchant:config:read",
                 "merchant:customer:manage",
@@ -15360,6 +16374,7 @@
                 "root:admin-rate-limits:unlock",
                 "root:catalog:manage",
                 "root:catalog:read",
+                "root:checkout-sessions:manage",
                 "root:config:manage",
                 "root:config:read",
                 "root:customer:manage",
@@ -15417,7 +16432,14 @@
             ]
           },
           "currency": {
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "payment_method_id": {
             "oneOf": [
@@ -15500,21 +16522,17 @@
               }
             ]
           },
-          "usage_invoice": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Invoice"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "usage_invoices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Invoice"
+            }
           }
         },
         "required": [
           "agreement",
           "subscription",
-          "usage_invoice"
+          "usage_invoices"
         ]
       },
       "AgreementSubscription": {
@@ -16288,6 +17306,90 @@
           }
         }
       },
+      "Attribution": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "medium": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "campaign": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "term": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "content": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "referrer": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "affiliate": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "medium",
+          "campaign",
+          "term",
+          "content",
+          "referrer",
+          "affiliate"
+        ]
+      },
       "Balance": {
         "type": "object",
         "properties": {
@@ -16907,6 +18009,16 @@
               }
             ]
           },
+          "blocked_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -16935,6 +18047,7 @@
           "origin",
           "origin_reason",
           "last_failure_reason",
+          "blocked_by",
           "created_at",
           "was_status"
         ]
@@ -17082,13 +18195,13 @@
           "lines": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoicePreviewLine"
+              "$ref": "#/components/schemas/PreviewLine"
             }
           },
           "payment_options": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoicePaymentOption"
+              "$ref": "#/components/schemas/PaymentOption"
             }
           },
           "last_changed_at": {
@@ -17329,10 +18442,10 @@
               }
             ]
           },
-          "card_version_id": {
+          "card_version": {
             "oneOf": [
               {
-                "type": "string"
+                "type": "integer"
               },
               {
                 "type": "null"
@@ -17343,7 +18456,7 @@
         "required": [
           "row_version",
           "absent_rail_id",
-          "card_version_id"
+          "card_version"
         ]
       },
       "ChangeEffects": {
@@ -17447,6 +18560,374 @@
           }
         }
       },
+      "CheckoutFacts": {
+        "type": "object",
+        "properties": {
+          "customer_type": {
+            "type": "string",
+            "enum": [
+              "new",
+              "reactivated",
+              "returning"
+            ]
+          },
+          "purchase_number": {
+            "type": "integer"
+          },
+          "opened_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "submitted_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "country": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "country_source": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "billing_address",
+                  "card",
+                  "ip"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_country": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "card_country": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ip_country": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "language": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attribution": {
+            "$ref": "#/components/schemas/Attribution"
+          }
+        },
+        "required": [
+          "customer_type",
+          "purchase_number",
+          "opened_at",
+          "submitted_at",
+          "country",
+          "country_source",
+          "billing_country",
+          "card_country",
+          "ip_country",
+          "language",
+          "attribution"
+        ]
+      },
+      "CheckoutPayURLParams": {
+        "type": "object",
+        "properties": {
+          "embedded": {
+            "type": "boolean"
+          },
+          "success_url": {
+            "type": "string"
+          },
+          "cancel_url": {
+            "type": "string"
+          },
+          "saved_payment_methods": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CheckoutSession": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "customer_contact": {
+            "$ref": "#/components/schemas/CustomerContact"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "merchant"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "expired",
+              "open"
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "total": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckoutSessionLine"
+            }
+          },
+          "payment": {
+            "$ref": "#/components/schemas/PaymentState"
+          },
+          "payment_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaymentOption"
+            }
+          },
+          "invoice_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pay_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "success_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cancel_url": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "saved_payment_methods": {
+            "type": "boolean"
+          },
+          "embedded": {
+            "type": "boolean"
+          },
+          "facts": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CheckoutFacts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completed_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expired_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "origin",
+          "status",
+          "currency",
+          "total",
+          "lines",
+          "payment",
+          "payment_options",
+          "invoice_id",
+          "pay_url",
+          "success_url",
+          "cancel_url",
+          "saved_payment_methods",
+          "embedded",
+          "facts",
+          "expires_at",
+          "created_at",
+          "completed_at",
+          "expired_at"
+        ]
+      },
+      "CheckoutSessionLine": {
+        "type": "object",
+        "properties": {
+          "price_id": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "quantity": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "billing_interval_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_interval_months": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "access_duration_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "price_id",
+          "product_id",
+          "description",
+          "quantity",
+          "unit_amount",
+          "amount",
+          "billing_interval_hours",
+          "billing_interval_months",
+          "access_duration_hours"
+        ]
+      },
       "ClearDestructiveHoldParams": {
         "type": "object",
         "properties": {
@@ -17455,7 +18936,51 @@
           }
         }
       },
-      "ConfirmInvoiceParams": {
+      "CollectionAttempt": {
+        "type": "object",
+        "properties": {
+          "invoice_id": {
+            "type": "string"
+          },
+          "checkout_session_id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "attempt_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "payment_id": {
+            "type": "string"
+          },
+          "payment_method_id": {
+            "type": "string"
+          },
+          "psp_id": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id",
+          "attempt_id",
+          "state",
+          "psp_id",
+          "amount",
+          "currency"
+        ]
+      },
+      "ConfirmParams": {
         "type": "object",
         "properties": {
           "signature": {
@@ -17639,6 +19164,30 @@
           }
         }
       },
+      "CreateCheckoutSessionParams": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LineParams"
+            }
+          },
+          "expected_total": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "pay_url": {
+            "$ref": "#/components/schemas/CheckoutPayURLParams"
+          },
+          "attribution": {
+            "$ref": "#/components/schemas/Attribution"
+          }
+        }
+      },
       "CreateCreditGrantBatchParams": {
         "type": "object",
         "properties": {
@@ -17712,24 +19261,21 @@
           "lines": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoiceLineParams"
+              "$ref": "#/components/schemas/LineParams"
             }
           },
           "pay_url": {
             "$ref": "#/components/schemas/InvoicePayURLParams"
-          },
-          "attribution": {
-            "$ref": "#/components/schemas/InvoiceAttribution"
           }
         }
       },
-      "CreateMyInvoiceParams": {
+      "CreateMyCheckoutSessionParams": {
         "type": "object",
         "properties": {
           "lines": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoiceLineParams"
+              "$ref": "#/components/schemas/LineParams"
             }
           },
           "cart": {
@@ -17740,16 +19286,16 @@
             "description": "A number as a decimal string."
           },
           "payment": {
-            "$ref": "#/components/schemas/InvoicePaymentParams"
+            "$ref": "#/components/schemas/PaymentParams"
           },
           "reusable": {
             "type": "boolean"
           },
           "pay_url": {
-            "$ref": "#/components/schemas/MyInvoicePayURLParams"
+            "$ref": "#/components/schemas/MyCheckoutPayURLParams"
           },
           "attribution": {
-            "$ref": "#/components/schemas/InvoiceAttribution"
+            "$ref": "#/components/schemas/Attribution"
           }
         }
       },
@@ -17874,13 +19420,6 @@
           },
           "acknowledge_short_notice": {
             "type": "boolean"
-          },
-          "fallback_policy": {
-            "type": "string",
-            "enum": [
-              "cancel_at_period_end",
-              "keep_grandfathered"
-            ]
           },
           "archive_source": {
             "type": "boolean"
@@ -18533,11 +20072,15 @@
               "$ref": "#/components/schemas/Balance"
             }
           },
-          "default_payment_methods": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DefaultPaymentMethod"
-            }
+          "default_payment_method_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "trust_levels": {
             "type": "array",
@@ -18553,7 +20096,7 @@
           "last_seen_at",
           "settings",
           "balances",
-          "default_payment_methods",
+          "default_payment_method_id",
           "trust_levels"
         ]
       },
@@ -18569,11 +20112,15 @@
               "$ref": "#/components/schemas/Balance"
             }
           },
-          "default_payment_methods": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DefaultPaymentMethod"
-            }
+          "default_payment_method_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "low_balance_lines": {
             "type": "array",
@@ -18585,7 +20132,7 @@
         "required": [
           "id",
           "balances",
-          "default_payment_methods",
+          "default_payment_method_id",
           "low_balance_lines"
         ]
       },
@@ -18876,10 +20423,12 @@
                   "event_missing",
                   "event_unreadable",
                   "invalid_recipient",
+                  "no_from_address",
                   "no_sender",
                   "refused",
                   "render_failed",
                   "send_failed",
+                  "sender_refused",
                   "unavailable"
                 ]
               },
@@ -19466,15 +21015,11 @@
       "DefaultPaymentMethod": {
         "type": "object",
         "properties": {
-          "currency": {
-            "type": "string"
-          },
           "payment_method_id": {
             "type": "string"
           }
         },
         "required": [
-          "currency",
           "payment_method_id"
         ]
       },
@@ -20286,6 +21831,10 @@
               "card_requires_https",
               "catalog_benefit_overlap",
               "catalog_revision_conflict",
+              "checkout_session_not_expirable",
+              "checkout_session_not_payable",
+              "collection_attempt_closed",
+              "collection_attempt_expired",
               "consumption_not_found",
               "credential_expired",
               "credential_revoked",
@@ -20330,17 +21879,13 @@
               "invalid_request_body",
               "invalid_settlement_status_request",
               "invoice_action_not_allowed",
-              "invoice_attempt_closed",
-              "invoice_attempt_expired",
               "invoice_has_recurring_line",
-              "invoice_line_unavailable",
-              "invoice_not_cancelable",
               "invoice_not_payable",
-              "invoice_payment_in_progress",
-              "invoice_total_changed",
+              "invoice_not_voidable",
               "invoker_scoped_principal",
               "lease_not_found",
               "limit_not_found",
+              "line_unavailable",
               "merchant_config_read_only",
               "merchant_mismatch",
               "merchant_unit_unsupported",
@@ -20382,7 +21927,6 @@
               "platform_vault_unavailable",
               "price_change_currency_mismatch",
               "price_change_target_archived",
-              "price_increase_notice_too_short",
               "price_key_cadence_conflict",
               "price_key_not_found",
               "price_migration_in_progress",
@@ -20393,7 +21937,6 @@
               "product_not_found",
               "product_tier_group_conflict",
               "product_tier_group_in_use",
-              "provider_cancel_held",
               "provider_outcome_unknown",
               "provider_price_unreadable",
               "provider_writes_disabled",
@@ -20448,6 +21991,7 @@
               "subscription_paid_through",
               "subscription_resumable",
               "too_many_buckets",
+              "total_changed",
               "trial_unsupported_on_rail",
               "trust_tier_pending",
               "unknown_field",
@@ -20476,6 +22020,9 @@
           },
           "invoice": {
             "$ref": "#/components/schemas/Invoice"
+          },
+          "checkout_session": {
+            "$ref": "#/components/schemas/CheckoutSession"
           }
         },
         "required": [
@@ -21498,24 +23045,6 @@
           "truncated"
         ]
       },
-      "InFlight": {
-        "type": "object",
-        "properties": {
-          "customer_id": {
-            "type": "string"
-          },
-          "limit": {
-            "type": "string"
-          },
-          "unit": {
-            "type": "string"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        }
-      },
       "Invoice": {
         "type": "object",
         "properties": {
@@ -21528,10 +23057,20 @@
           "customer_contact": {
             "$ref": "#/components/schemas/CustomerContact"
           },
+          "checkout_session_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "origin": {
             "type": "string",
             "enum": [
-              "customer",
+              "checkout",
               "merchant",
               "subscription",
               "usage"
@@ -21540,11 +23079,8 @@
           "status": {
             "type": "string",
             "enum": [
-              "canceled",
-              "complete",
-              "expired",
               "open",
-              "processing",
+              "paid",
               "uncollectible",
               "void"
             ]
@@ -21597,12 +23133,12 @@
             }
           },
           "payment": {
-            "$ref": "#/components/schemas/InvoicePayment"
+            "$ref": "#/components/schemas/PaymentState"
           },
           "payment_options": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoicePaymentOption"
+              "$ref": "#/components/schemas/PaymentOption"
             }
           },
           "pay_url": {
@@ -21672,40 +23208,7 @@
               }
             ]
           },
-          "expires_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "completed_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "canceled_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "expired_at": {
             "oneOf": [
               {
                 "type": "string",
@@ -21741,21 +23244,12 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
-          },
-          "checkout": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/InvoiceCheckout"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [
           "id",
           "customer_id",
+          "checkout_session_id",
           "origin",
           "status",
           "collection_owner",
@@ -21775,217 +23269,10 @@
           "saved_payment_methods",
           "renewal",
           "usage",
-          "expires_at",
           "completed_at",
-          "canceled_at",
-          "expired_at",
           "voided_at",
           "uncollectible_at",
-          "created_at",
-          "checkout"
-        ]
-      },
-      "InvoiceAttribution": {
-        "type": "object",
-        "properties": {
-          "source": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "medium": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "campaign": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "term": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "content": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "referrer": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "affiliate": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "source",
-          "medium",
-          "campaign",
-          "term",
-          "content",
-          "referrer",
-          "affiliate"
-        ]
-      },
-      "InvoiceCheckout": {
-        "type": "object",
-        "properties": {
-          "customer_type": {
-            "type": "string",
-            "enum": [
-              "new",
-              "reactivated",
-              "returning"
-            ]
-          },
-          "purchase_number": {
-            "type": "integer"
-          },
-          "opened_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "submitted_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "country": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "country_source": {
-            "oneOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "billing_address",
-                  "card",
-                  "ip"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_country": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "card_country": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "ip_country": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "language": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "attribution": {
-            "$ref": "#/components/schemas/InvoiceAttribution"
-          }
-        },
-        "required": [
-          "customer_type",
-          "purchase_number",
-          "opened_at",
-          "submitted_at",
-          "country",
-          "country_source",
-          "billing_country",
-          "card_country",
-          "ip_country",
-          "language",
-          "attribution"
+          "created_at"
         ]
       },
       "InvoiceContact": {
@@ -22143,64 +23430,6 @@
           "product_access_id"
         ]
       },
-      "InvoiceLineParams": {
-        "type": "object",
-        "properties": {
-          "price_id": {
-            "type": "string"
-          },
-          "quantity": {
-            "type": "integer"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        }
-      },
-      "InvoiceLineRefusal": {
-        "type": "object",
-        "properties": {
-          "code": {
-            "type": "string"
-          },
-          "message": {
-            "type": "string"
-          },
-          "owned_by": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "hint": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "missing": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "code",
-          "message",
-          "owned_by",
-          "hint"
-        ]
-      },
       "InvoicePayURLParams": {
         "type": "object",
         "properties": {
@@ -22221,299 +23450,6 @@
             "type": "boolean"
           }
         }
-      },
-      "InvoicePayment": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "enum": [
-              "processing",
-              "requires_action",
-              "requires_payment_method",
-              "succeeded"
-            ]
-          },
-          "next_action": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/NextAction"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "last_payment_error": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/PaymentFailure"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "payment_method_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "payment_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "status",
-          "next_action",
-          "last_payment_error",
-          "payment_method_id",
-          "payment_id"
-        ]
-      },
-      "InvoicePaymentAttempt": {
-        "type": "object",
-        "properties": {
-          "invoice_id": {
-            "type": "string"
-          },
-          "customer_id": {
-            "type": "string"
-          },
-          "attempt_id": {
-            "type": "string"
-          },
-          "state": {
-            "type": "string"
-          },
-          "payment_id": {
-            "type": "string"
-          },
-          "payment_method_id": {
-            "type": "string"
-          },
-          "psp_id": {
-            "type": "string"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "currency": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "invoice_id",
-          "customer_id",
-          "attempt_id",
-          "state",
-          "psp_id",
-          "amount",
-          "currency"
-        ]
-      },
-      "InvoicePaymentOption": {
-        "type": "object",
-        "properties": {
-          "saved_payment_method_ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "psp_id": {
-            "type": "string"
-          },
-          "rail": {
-            "type": "string",
-            "enum": [
-              "ccbill",
-              "nmi",
-              "solana",
-              "stripe"
-            ]
-          },
-          "accepts": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "failed_attempts": {
-            "type": "integer"
-          },
-          "requires": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "psp_id",
-          "rail",
-          "accepts",
-          "failed_attempts"
-        ]
-      },
-      "InvoicePaymentParams": {
-        "type": "object",
-        "properties": {
-          "payment_method_id": {
-            "type": "string"
-          },
-          "token": {
-            "type": "string"
-          },
-          "psp_id": {
-            "type": "string"
-          },
-          "billing_details": {
-            "$ref": "#/components/schemas/BillingDetails"
-          },
-          "token_symbol": {
-            "type": "string"
-          },
-          "return_url": {
-            "type": "string"
-          }
-        }
-      },
-      "InvoicePreview": {
-        "type": "object",
-        "properties": {
-          "currency": {
-            "type": "string"
-          },
-          "total": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "lines": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/InvoicePreviewLine"
-            }
-          },
-          "payment_options": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/InvoicePaymentOption"
-            }
-          }
-        },
-        "required": [
-          "currency",
-          "total",
-          "lines",
-          "payment_options"
-        ]
-      },
-      "InvoicePreviewLine": {
-        "type": "object",
-        "properties": {
-          "price_id": {
-            "type": "string"
-          },
-          "product_id": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "quantity": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "unit_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "ownership": {
-            "type": "string",
-            "enum": [
-              "consumable",
-              "extend",
-              "unique"
-            ]
-          },
-          "billing_interval_hours": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_interval_months": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "access_duration_hours": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "refusal": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/InvoiceLineRefusal"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "price_id",
-          "product_id",
-          "description",
-          "quantity",
-          "unit_amount",
-          "amount",
-          "ownership",
-          "billing_interval_hours",
-          "billing_interval_months",
-          "access_duration_hours",
-          "refusal"
-        ]
       },
       "InvoiceProfile": {
         "type": "object",
@@ -22625,24 +23561,13 @@
           "due_at": {
             "type": "string",
             "format": "date-time"
-          },
-          "checkout_invoice_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [
           "subscription_id",
           "period_starts_at",
           "period_ends_at",
-          "due_at",
-          "checkout_invoice_id"
+          "due_at"
         ]
       },
       "InvoiceUsage": {
@@ -23068,6 +23993,64 @@
           "refusal"
         ]
       },
+      "LineParams": {
+        "type": "object",
+        "properties": {
+          "price_id": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          }
+        }
+      },
+      "LineRefusal": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "owned_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hint": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "owned_by",
+          "hint"
+        ]
+      },
       "LinkPSPImportParams": {
         "type": "object",
         "properties": {
@@ -23303,16 +24286,6 @@
               }
             ]
           },
-          "currency": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "status": {
             "type": "string",
             "enum": [
@@ -23425,7 +24398,6 @@
           "psp_id",
           "kind",
           "subscription_id",
-          "currency",
           "status",
           "end_reason",
           "ended_at",
@@ -24416,7 +25388,7 @@
           "label"
         ]
       },
-      "MyInvoicePayURLParams": {
+      "MyCheckoutPayURLParams": {
         "type": "object",
         "properties": {
           "embedded": {
@@ -25662,11 +26634,11 @@
           "subscription_id"
         ]
       },
-      "PayInvoiceParams": {
+      "PayParams": {
         "type": "object",
         "properties": {
           "payment": {
-            "$ref": "#/components/schemas/InvoicePaymentParams"
+            "$ref": "#/components/schemas/PaymentParams"
           },
           "expected_total": {
             "type": "string",
@@ -25739,10 +26711,10 @@
               }
             ]
           },
-          "quantity": {
+          "checkout_session_id": {
             "oneOf": [
               {
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -25789,16 +26761,6 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/CardDetails"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "failure": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/PaymentFailure"
               },
               {
                 "type": "null"
@@ -25866,13 +26828,12 @@
           "customer_id",
           "subscription_id",
           "invoice_id",
-          "quantity",
+          "checkout_session_id",
           "channel",
           "rail",
           "psp_id",
           "transaction_id",
           "card",
-          "failure",
           "refunded_payment_id",
           "reason",
           "refund_reason",
@@ -26351,11 +27312,8 @@
               "$ref": "#/components/schemas/PaymentMethodSubscription"
             }
           },
-          "default_currencies": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
+          "default": {
+            "type": "boolean"
           },
           "created_at": {
             "type": "string",
@@ -26378,7 +27336,7 @@
           "default_eligible",
           "mandates",
           "subscriptions",
-          "default_currencies",
+          "default",
           "created_at"
         ]
       },
@@ -26475,6 +27433,73 @@
           "created_at"
         ]
       },
+      "PaymentOption": {
+        "type": "object",
+        "properties": {
+          "saved_payment_method_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "psp_id": {
+            "type": "string"
+          },
+          "rail": {
+            "type": "string",
+            "enum": [
+              "ccbill",
+              "nmi",
+              "solana",
+              "stripe"
+            ]
+          },
+          "accepts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failed_attempts": {
+            "type": "integer"
+          },
+          "requires": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "psp_id",
+          "rail",
+          "accepts",
+          "failed_attempts"
+        ]
+      },
+      "PaymentParams": {
+        "type": "object",
+        "properties": {
+          "payment_method_id": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "psp_id": {
+            "type": "string"
+          },
+          "billing_details": {
+            "$ref": "#/components/schemas/BillingDetails"
+          },
+          "token_symbol": {
+            "type": "string"
+          },
+          "return_url": {
+            "type": "string"
+          }
+        }
+      },
       "PaymentRecovery": {
         "type": "object",
         "properties": {
@@ -26536,6 +27561,67 @@
         },
         "required": [
           "retryable"
+        ]
+      },
+      "PaymentState": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "processing",
+              "requires_action",
+              "requires_payment_method",
+              "succeeded"
+            ]
+          },
+          "next_action": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NextAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_payment_error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PaymentFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "payment_method_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "payment_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "next_action",
+          "last_payment_error",
+          "payment_method_id",
+          "payment_id"
         ]
       },
       "PendingAction": {
@@ -26609,6 +27695,16 @@
             ]
           },
           "last_failure_reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blocked_by": {
             "oneOf": [
               {
                 "type": "string"
@@ -26728,6 +27824,7 @@
           "origin",
           "origin_reason",
           "last_failure_reason",
+          "blocked_by",
           "created_at",
           "category",
           "customer_id",
@@ -26891,19 +27988,128 @@
           }
         }
       },
-      "PreviewInvoiceParams": {
+      "Preview": {
         "type": "object",
         "properties": {
-          "customer_id": {
+          "currency": {
             "type": "string"
+          },
+          "total": {
+            "type": "string",
+            "description": "A number as a decimal string."
           },
           "lines": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoiceLineParams"
+              "$ref": "#/components/schemas/PreviewLine"
+            }
+          },
+          "payment_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaymentOption"
             }
           }
-        }
+        },
+        "required": [
+          "currency",
+          "total",
+          "lines",
+          "payment_options"
+        ]
+      },
+      "PreviewLine": {
+        "type": "object",
+        "properties": {
+          "price_id": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "quantity": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "ownership": {
+            "type": "string",
+            "enum": [
+              "consumable",
+              "extend",
+              "unique"
+            ]
+          },
+          "billing_interval_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_interval_months": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "access_duration_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refusal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LineRefusal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "price_id",
+          "product_id",
+          "description",
+          "quantity",
+          "unit_amount",
+          "amount",
+          "ownership",
+          "billing_interval_hours",
+          "billing_interval_months",
+          "access_duration_hours",
+          "refusal"
+        ]
       },
       "PreviewMessageParams": {
         "type": "object",
@@ -26926,13 +28132,13 @@
           }
         }
       },
-      "PreviewMyInvoiceParams": {
+      "PreviewMyCheckoutSessionParams": {
         "type": "object",
         "properties": {
           "lines": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoiceLineParams"
+              "$ref": "#/components/schemas/LineParams"
             }
           },
           "cart": {
@@ -26951,6 +28157,20 @@
           },
           "psp": {
             "type": "string"
+          }
+        }
+      },
+      "PreviewParams": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LineParams"
+            }
           }
         }
       },
@@ -27154,20 +28374,27 @@
             "type": "string",
             "format": "date-time"
           },
-          "fallback_policy": {
-            "type": "string",
-            "enum": [
-              "cancel_at_period_end",
-              "keep_grandfathered"
+          "notice_ends_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
             ]
+          },
+          "acknowledged_short_notice": {
+            "type": "boolean"
           },
           "matched": {
             "type": "integer"
           },
-          "skipped": {
+          "scheduled": {
             "type": "integer"
           },
-          "scheduled": {
+          "pushed": {
             "type": "integer"
           },
           "applied": {
@@ -27194,9 +28421,6 @@
               }
             ]
           },
-          "preparing": {
-            "type": "boolean"
-          },
           "warnings": {
             "type": "array",
             "items": {
@@ -27211,16 +28435,16 @@
           "price_key",
           "to_price_id",
           "effective_at",
-          "fallback_policy",
+          "notice_ends_at",
+          "acknowledged_short_notice",
           "matched",
-          "skipped",
           "scheduled",
+          "pushed",
           "applied",
           "canceled",
           "blocked",
           "created_at",
           "canceled_at",
-          "preparing",
           "warnings"
         ]
       },
@@ -27246,47 +28470,6 @@
           "rail_release_required"
         ]
       },
-      "PriceMigrationOutcome": {
-        "type": "object",
-        "properties": {
-          "subscription_id": {
-            "type": "string"
-          },
-          "rail": {
-            "type": "string",
-            "enum": [
-              "ccbill",
-              "nmi",
-              "solana",
-              "stripe"
-            ]
-          },
-          "disposition": {
-            "type": "string",
-            "enum": [
-              "blocked",
-              "scheduled",
-              "skipped"
-            ]
-          },
-          "reason": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "subscription_id",
-          "rail",
-          "disposition",
-          "reason"
-        ]
-      },
       "PriceMigrationPreview": {
         "type": "object",
         "properties": {
@@ -27304,16 +28487,21 @@
             "type": "string",
             "format": "date-time"
           },
+          "notice_ends_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "matched": {
             "type": "integer"
           },
-          "classified": {
-            "type": "integer"
-          },
           "scheduled": {
-            "type": "integer"
-          },
-          "skipped": {
             "type": "integer"
           },
           "blocked": {
@@ -27338,24 +28526,16 @@
                 "type": "null"
               }
             ]
-          },
-          "outcomes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PriceMigrationOutcome"
-            }
           }
         },
         "required": [
           "to_price_id",
           "effective_at",
+          "notice_ends_at",
           "matched",
-          "classified",
           "scheduled",
-          "skipped",
           "blocked",
-          "by_rail",
-          "outcomes"
+          "by_rail"
         ]
       },
       "PriceMigrationRailCounts": {
@@ -27366,15 +28546,11 @@
           },
           "requires_action": {
             "type": "integer"
-          },
-          "skipped": {
-            "type": "integer"
           }
         },
         "required": [
           "auto",
-          "requires_action",
-          "skipped"
+          "requires_action"
         ]
       },
       "PriceProvider": {
@@ -27767,6 +28943,10 @@
               "card_requires_https",
               "catalog_benefit_overlap",
               "catalog_revision_conflict",
+              "checkout_session_not_expirable",
+              "checkout_session_not_payable",
+              "collection_attempt_closed",
+              "collection_attempt_expired",
               "consumption_not_found",
               "credential_expired",
               "credential_revoked",
@@ -27811,17 +28991,13 @@
               "invalid_request_body",
               "invalid_settlement_status_request",
               "invoice_action_not_allowed",
-              "invoice_attempt_closed",
-              "invoice_attempt_expired",
               "invoice_has_recurring_line",
-              "invoice_line_unavailable",
-              "invoice_not_cancelable",
               "invoice_not_payable",
-              "invoice_payment_in_progress",
-              "invoice_total_changed",
+              "invoice_not_voidable",
               "invoker_scoped_principal",
               "lease_not_found",
               "limit_not_found",
+              "line_unavailable",
               "merchant_config_read_only",
               "merchant_mismatch",
               "merchant_unit_unsupported",
@@ -27863,7 +29039,6 @@
               "platform_vault_unavailable",
               "price_change_currency_mismatch",
               "price_change_target_archived",
-              "price_increase_notice_too_short",
               "price_key_cadence_conflict",
               "price_key_not_found",
               "price_migration_in_progress",
@@ -27874,7 +29049,6 @@
               "product_not_found",
               "product_tier_group_conflict",
               "product_tier_group_in_use",
-              "provider_cancel_held",
               "provider_outcome_unknown",
               "provider_price_unreadable",
               "provider_writes_disabled",
@@ -27929,6 +29103,7 @@
               "subscription_paid_through",
               "subscription_resumable",
               "too_many_buckets",
+              "total_changed",
               "trial_unsupported_on_rail",
               "trust_tier_pending",
               "unknown_field",
@@ -28375,6 +29550,16 @@
               }
             ]
           },
+          "blocked_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -28390,6 +29575,7 @@
           "origin",
           "origin_reason",
           "last_failure_reason",
+          "blocked_by",
           "created_at"
         ]
       },
@@ -29154,7 +30340,6 @@
               "deferred_revenue_closing",
               "deferred_revenue_opening",
               "one_time_revenue",
-              "processor_fees",
               "refunds",
               "revenue_adjustments",
               "subscription_revenue",
@@ -30689,6 +31874,9 @@
       "SubscriptionHistoryBillingState": {
         "type": "object",
         "properties": {
+          "price_id": {
+            "type": "string"
+          },
           "payment_method_id": {
             "type": "string"
           },
@@ -30727,7 +31915,7 @@
           "to": {
             "$ref": "#/components/schemas/SubscriptionHistoryBillingState"
           },
-          "card_version_id": {
+          "price_migration_id": {
             "type": "string"
           }
         },
@@ -31015,10 +32203,10 @@
               "$ref": "#/components/schemas/LeaseUsage"
             }
           },
-          "in_flight": {
+          "holds": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InFlight"
+              "$ref": "#/components/schemas/UsageHold"
             }
           },
           "views": {
@@ -31837,6 +33025,24 @@
           "rows",
           "discount"
         ]
+      },
+      "UsageHold": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          }
+        }
       },
       "UsageReceipt": {
         "type": "object",
@@ -32761,6 +33967,26 @@
       "type": "invalid_request_error",
       "meaning": "The catalog changed during the application; retry."
     },
+    "checkout_session_not_expirable": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The checkout is complete or its payment is processing."
+    },
+    "checkout_session_not_payable": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The checkout is complete or expired."
+    },
+    "collection_attempt_closed": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The collection attempt already completed or was canceled."
+    },
+    "collection_attempt_expired": {
+      "status": 410,
+      "type": "invalid_request_error",
+      "meaning": "The collection attempt expired before it was paid."
+    },
     "consumption_not_found": {
       "status": 404,
       "type": "invalid_request_error",
@@ -32844,12 +34070,12 @@
     "default_payment_method_invalid": {
       "status": 400,
       "type": "invalid_request_error",
-      "meaning": "The card cannot be the customer's default for the currency."
+      "meaning": "The card cannot be the customer's default."
     },
     "default_payment_method_required": {
       "status": 400,
       "type": "invalid_request_error",
-      "meaning": "The customer has no default card for the currency."
+      "meaning": "The customer has no default card."
     },
     "destructive_actions_held": {
       "status": 409,
@@ -32981,45 +34207,20 @@
       "type": "invalid_request_error",
       "meaning": "The invoice's origin or status does not allow this action."
     },
-    "invoice_attempt_closed": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The invoice attempt already completed or was canceled."
-    },
-    "invoice_attempt_expired": {
-      "status": 410,
-      "type": "invalid_request_error",
-      "meaning": "The invoice attempt expired before it was paid."
-    },
     "invoice_has_recurring_line": {
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid."
     },
-    "invoice_line_unavailable": {
-      "status": 422,
-      "type": "invalid_request_error",
-      "meaning": "A line cannot be bought; param names it and metadata.code says why."
-    },
-    "invoice_not_cancelable": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "Only an open invoice, or one awaiting the customer's action, can be canceled."
-    },
     "invoice_not_payable": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The invoice takes no payment: it is paid, canceled or expired."
+      "meaning": "The invoice takes no payment: it is paid or void."
     },
-    "invoice_payment_in_progress": {
+    "invoice_not_voidable": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "A payment on this invoice is unresolved; read the invoice."
-    },
-    "invoice_total_changed": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The invoice's total is not expected_total; preview it again."
+      "meaning": "An open merchant invoice can be voided while its payment is idle or awaiting the customer."
     },
     "invoker_scoped_principal": {
       "status": 403,
@@ -33035,6 +34236,11 @@
       "status": 404,
       "type": "invalid_request_error",
       "meaning": "The catalog declares no limit under this key."
+    },
+    "line_unavailable": {
+      "status": 422,
+      "type": "invalid_request_error",
+      "meaning": "A line cannot be bought; param names it and metadata.code says why."
     },
     "merchant_config_read_only": {
       "status": 409,
@@ -33241,11 +34447,6 @@
       "type": "invalid_request_error",
       "meaning": "The target price is archived."
     },
-    "price_increase_notice_too_short": {
-      "status": 422,
-      "type": "invalid_request_error",
-      "meaning": "effective_at is inside the merchant's notice window for a price increase."
-    },
     "price_key_cadence_conflict": {
       "status": 409,
       "type": "invalid_request_error",
@@ -33259,7 +34460,7 @@
     "price_migration_in_progress": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The same price migration is being created by another request; retry once it answers."
+      "meaning": "A live price migration already moves these prices' subscribers; cancel it first."
     },
     "price_migration_not_found": {
       "status": 404,
@@ -33295,11 +34496,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The tier group cannot change while a subscription has a plan change in flight."
-    },
-    "provider_cancel_held": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "Canceling needs a destructive provider action that is not armed for this merchant."
     },
     "provider_outcome_unknown": {
       "status": 409,
@@ -33570,6 +34766,11 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The window at the interval holds more buckets than a series answers (a usage series: 1,000); shorten the window or widen the interval. param is interval."
+    },
+    "total_changed": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The total changed. Preview it again."
     },
     "trial_unsupported_on_rail": {
       "status": 400,

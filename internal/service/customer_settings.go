@@ -89,7 +89,7 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer identity.Customer
 			return err
 		}
 		if len(change.creditLimits) > 0 || len(change.usageBilling) > 0 || len(change.trustLevels) > 0 || change.setPolicy {
-			accounts, err := q.ListMoneyAccountSettingsByCustomer(ctx, gen.ListMoneyAccountSettingsByCustomerParams{MerchantID: mid.UUID(), CustomerID: change.customer})
+			accounts, err := q.ListMoneyAccountsByCustomer(ctx, gen.ListMoneyAccountsByCustomerParams{MerchantID: mid.UUID(), CustomerID: change.customer})
 			if err != nil {
 				return err
 			}
@@ -296,12 +296,12 @@ func validInvoiceProfile(p billing.InvoiceProfile, param string) (*money.Custome
 }
 
 // apply writes one customer's change inside the batch's transaction. A
-// cleared credit limit or trust level on a currency with no settings row
-// writes nothing: the row's absence already means none.
+// cleared credit limit or trust level on a currency with no account writes
+// nothing: the account's absence already means none.
 func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.Time) error {
 	for _, limit := range c.creditLimits {
 		if !limit.Inherit {
-			if _, err := q.InsertMoneyAccountSettingsIfAbsent(ctx, gen.InsertMoneyAccountSettingsIfAbsentParams{
+			if _, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{
 				MerchantID: mid, CustomerID: c.customer, Currency: string(limit.Currency), BillingMode: money.BillingModeArrears, Now: now,
 			}); err != nil {
 				return err
@@ -317,13 +317,13 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 			return err
 		}
 		// A credit line moves what an arrears customer may spend, and may
-		// make it one: its watch follows, re-armed as by a funding.
-		if err := db.MarkBalanceChanged(ctx, q, mid, c.customer, string(limit.Currency), true, false); err != nil {
+		// make it one: its alerts are checked again.
+		if err := db.MarkBalanceChanged(ctx, q, mid, c.customer, string(limit.Currency)); err != nil {
 			return err
 		}
 	}
 	for _, account := range c.usageBilling {
-		if _, err := q.InsertMoneyAccountSettingsIfAbsent(ctx, gen.InsertMoneyAccountSettingsIfAbsentParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency), BillingMode: money.BillingModePrepaid, Now: now}); err != nil {
+		if _, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency), BillingMode: money.BillingModePrepaid, Now: now}); err != nil {
 			return err
 		}
 		var anchor, next *time.Time
@@ -346,13 +346,13 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 	}
 	for _, level := range c.trustLevels {
 		if level.TrustLevel != "" {
-			if _, err := q.InsertMoneyAccountSettingsIfAbsent(ctx, gen.InsertMoneyAccountSettingsIfAbsentParams{
+			if _, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{
 				MerchantID: mid, CustomerID: c.customer, Currency: string(level.Currency), BillingMode: money.BillingModePrepaid, Now: now,
 			}); err != nil {
 				return err
 			}
 		}
-		if err := q.SetMoneyAccountTier(ctx, gen.SetMoneyAccountTierParams{
+		if err := q.SetMoneyAccountAssignedTier(ctx, gen.SetMoneyAccountAssignedTierParams{
 			MerchantID: mid, CustomerID: c.customer, Currency: string(level.Currency), Tier: level.TrustLevel, Now: now,
 		}); err != nil {
 			return err
@@ -386,11 +386,11 @@ func customerSettings(ctx context.Context, q *gen.Queries, mid uuid.UUID, custom
 	}
 	for _, a := range accounts {
 		doc := out[a.CustomerID]
-		if a.CreditLimitOverride {
-			doc.CreditLimits = append(doc.CreditLimits, billing.CreditLimit{Currency: catalog.Currency(a.Currency), Amount: a.CreditLimitAmount})
+		if a.CreditLimitAmount != nil {
+			doc.CreditLimits = append(doc.CreditLimits, billing.CreditLimit{Currency: catalog.Currency(a.Currency), Amount: *a.CreditLimitAmount})
 		}
-		if a.Tier != nil && *a.Tier != "" {
-			doc.TrustLevels = append(doc.TrustLevels, billing.TrustLevel{Currency: catalog.Currency(a.Currency), TrustLevel: *a.Tier})
+		if a.AssignedTier != nil {
+			doc.TrustLevels = append(doc.TrustLevels, billing.TrustLevel{Currency: catalog.Currency(a.Currency), TrustLevel: *a.AssignedTier})
 		}
 		out[a.CustomerID] = doc
 	}

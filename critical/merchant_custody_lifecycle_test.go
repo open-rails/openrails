@@ -346,7 +346,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			require.Equal(t, billing.PaymentMethodActive, method.Status)
 			require.Equal(t, "4242", *method.Card.Last4)
 			require.True(t, method.DefaultEligible)
-			status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method.ID})
+			status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method.ID})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			journal.money(t, 0, 0)
 			status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, input)
@@ -369,16 +369,15 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			require.NoError(t, err)
 			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 23_000_000, BillingIntervalHours: ptr(24)}})
 			require.NoError(t, err)
-			buy := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(23_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method.ID}}
+			buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(23_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &method.ID}}
 			vendor.mu.Lock()
 			vendor.dropSaleReply = true
 			vendor.mu.Unlock()
-			status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, buy, map[string]string{"Idempotency-Key": "merchant-owned-bt-sale"})
+			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "merchant-owned-bt-sale"})
 			require.Equal(t, 201, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
+			invoice := paidCheckoutInvoice(t, a, raw)
 			journal.money(t, 1, 2300)
-			status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, buy, map[string]string{"Idempotency-Key": "merchant-owned-bt-sale"})
+			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "merchant-owned-bt-sale"})
 			require.Equal(t, 201, status, string(raw))
 			var recovered billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &recovered))
@@ -391,7 +390,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			require.Eventually(t, func() bool {
 				current, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
-				return err == nil && current.Status == billing.InvoiceComplete
+				return err == nil && current.Status == billing.InvoicePaid
 			}, 15*time.Second, 20*time.Millisecond, "lost proxy response is recovered through exact gateway evidence")
 			journal.money(t, 1, 2300)
 			subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: method.CustomerID})
@@ -409,7 +408,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &methods))
 			require.Len(t, methods.Items, 1)
 			require.False(t, methods.Items[0].DefaultEligible)
-			status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method.ID})
+			status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method.ID})
 			require.Equal(t, http.StatusBadRequest, status, string(raw))
 			require.Contains(t, string(raw), `"code":"default_payment_method_invalid"`)
 			a.clock.Advance(due.Sub(a.clock.Now()))

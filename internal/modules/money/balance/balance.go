@@ -2,7 +2,7 @@
 // single-entry balance_transactions that move them and what customers owe.
 // Post is the one writer: in the caller's transaction it takes the customer's
 // lock, inserts the transaction once at its key and, only when it inserted,
-// draws the lot it names and moves the customer's balances row. The CHECKs on
+// draws the lot it names and moves the customer's money account. The CHECKs on
 // the lot (never below zero) and the balance (never negative) are the
 // backstop of every spend.
 package balance
@@ -164,11 +164,11 @@ type Transaction struct {
 	Invoice, Payment  *uuid.UUID
 	Coord             Coord
 	Invoker, Resource *string
+	// PeriodStartsAt is when the charges an owed accrual bills began.
+	PeriodStartsAt *time.Time
+	// At dates it; zero is the book's clock.
+	At time.Time
 }
-
-// fundingTypes re-arm a customer's balance notices: money added to its
-// balance, and debt it paid.
-var fundingTypes = map[Type]bool{Deposit: true, OwedPayment: true}
 
 // LockCustomer takes the customer's spend lock (its customers row FOR NO KEY
 // UPDATE): every movement of its balance serializes on it. A no-op when the
@@ -181,10 +181,12 @@ func (b *Book) LockCustomer(ctx context.Context, customer uuid.UUID) error {
 }
 
 // Post is the one durable balance write. Under the customer's lock it
-// inserts the transaction at its key, dated on the book's clock; applied is true when this call
-// inserted it, drawing its lot by a negative amount and moving the
-// customer's balance and owed. A replay moves nothing and returns the
-// transaction that landed, even if the original emptied the balance.
+// inserts the transaction at its key, dated At or on the book's clock, and
+// stored after the customer's every movement in the currency (its
+// created_at); applied is true when this call inserted it, drawing its lot by a
+// negative amount and moving the customer's balance and owed. A replay moves
+// nothing and returns the transaction that landed, even if the original
+// emptied the balance.
 func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingBalanceTransaction, bool, error) {
 	if err := t.Coord.Validate(); err != nil {
 		return gen.BillingBalanceTransaction{}, false, err
@@ -196,11 +198,15 @@ func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingBalanceTrans
 		return gen.BillingBalanceTransaction{}, false, err
 	}
 	at := b.now().UTC().Truncate(time.Microsecond)
+	occurred := at
+	if !t.At.IsZero() {
+		occurred = t.At.UTC().Truncate(time.Microsecond)
+	}
 	row, err := b.q.InsertBalanceTransaction(ctx, gen.InsertBalanceTransactionParams{
 		MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Type: string(t.Type), LotID: t.Lot,
 		Amount: t.Amount, Owed: t.Owed, InvoiceID: t.Invoice, PaymentID: t.Payment,
 		Operation: string(t.Coord.Operation), Source: t.Coord.Source, SourceID: t.Coord.SourceID, Invoker: present(t.Invoker), Resource: present(t.Resource),
-		OccurredAt: at,
+		PeriodStartsAt: t.PeriodStartsAt, OccurredAt: occurred,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		existing, err := b.q.GetBalanceTransactionAtKey(ctx, gen.GetBalanceTransactionAtKeyParams{
@@ -228,16 +234,15 @@ func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingBalanceTrans
 		return gen.BillingBalanceTransaction{}, false, fmt.Errorf("balance: move %s's balance: %w", t.Customer, err)
 	}
 	if err := db.RecordBalanceChange(ctx, b.q, db.BalanceChange{
-		MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency,
-		Funded: fundingTypes[t.Type], Expired: t.Type == Expire,
+		MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Expired: t.Type == Expire,
 	}); err != nil {
 		return gen.BillingBalanceTransaction{}, false, err
 	}
 	return row, true, nil
 }
 
-// move applies a posted movement to the customer's balances row, opening it
-// at the first movement in the currency.
+// move applies a posted movement to the customer's money account, opening
+// its balance at the first movement in the currency.
 func (b *Book) move(ctx context.Context, t Transaction) error {
 	n, err := b.q.MoveBalance(ctx, gen.MoveBalanceParams{MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Amount: t.Amount, Owed: t.Owed})
 	if err != nil || n == 1 {
@@ -280,27 +285,32 @@ func (b *Book) EnsureMany(ctx context.Context, balances []CustomerCurrency) erro
 		return strings.Compare(a.Currency, c.Currency)
 	})
 	sorted = slices.Compact(sorted)
-	p := gen.EnsureBalancesParams{MerchantID: b.merchant}
+	p := gen.InsertOpenBalancesParams{MerchantID: b.merchant}
 	for _, a := range sorted {
 		p.CustomerIds, p.Currencies = append(p.CustomerIds, a.Customer), append(p.Currencies, a.Currency)
 	}
-	if err := b.q.EnsureBalances(ctx, p); err != nil {
+	// The insert waits out another transaction opening the same account, so
+	// the update, in a later snapshot, sees every account the insert met.
+	if err := b.q.InsertOpenBalances(ctx, p); err != nil {
+		return fmt.Errorf("balance: open balances: %w", err)
+	}
+	if err := b.q.OpenBalances(ctx, gen.OpenBalancesParams(p)); err != nil {
 		return fmt.Errorf("balance: open balances: %w", err)
 	}
 	return nil
 }
 
-// Get reads a customer's balance in a currency; found is false when it has
-// none, a clean zero.
-func (b *Book) Get(ctx context.Context, customer uuid.UUID, currency string) (row gen.BillingBalance, found bool, err error) {
-	row, err = b.q.GetBalanceRow(ctx, gen.GetBalanceRowParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency})
+// Get reads a customer's money account in a currency; found is false when
+// its balance never opened, a clean zero.
+func (b *Book) Get(ctx context.Context, customer uuid.UUID, currency string) (row gen.BillingMoneyAccount, found bool, err error) {
+	row, err = b.q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return gen.BillingBalance{}, false, nil
+		return gen.BillingMoneyAccount{}, false, nil
 	}
 	if err != nil {
-		return gen.BillingBalance{}, false, fmt.Errorf("balance: read %s's balance: %w", customer, err)
+		return gen.BillingMoneyAccount{}, false, fmt.Errorf("balance: read %s's balance: %w", customer, err)
 	}
-	return row, true, nil
+	return row, row.BalanceOpenedAt != nil, nil
 }
 
 // Owed is what the customer owes in arrears in a currency, positive, read in
@@ -313,44 +323,66 @@ func (b *Book) Owed(ctx context.Context, customer uuid.UUID, currency string) (i
 
 // owedMove posts a movement of what the customer owes, refusing a
 // merchant's unit.
-func (b *Book) owedMove(ctx context.Context, typ Type, customer uuid.UUID, currency string, owed int64, coord Coord, invoice, payment *uuid.UUID) (gen.BillingBalanceTransaction, bool, error) {
-	if unit.IsUnitCode(currency) {
-		return gen.BillingBalanceTransaction{}, false, fmt.Errorf("%w: %s", ErrMerchantUnitOwed, currency)
+func (b *Book) owedMove(ctx context.Context, t Transaction) (gen.BillingBalanceTransaction, bool, error) {
+	if unit.IsUnitCode(t.Currency) {
+		return gen.BillingBalanceTransaction{}, false, fmt.Errorf("%w: %s", ErrMerchantUnitOwed, t.Currency)
 	}
-	return b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: typ, Owed: owed, Coord: coord, Invoice: invoice, Payment: payment})
+	return b.Post(ctx, t)
 }
 
-// Accrue owes postpaid usage (owed_accrual), leaving the balance untouched;
-// applied is false when the key replayed.
-func (b *Book) Accrue(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, invoice *uuid.UUID) (gen.BillingBalanceTransaction, bool, error) {
-	return b.owedMove(ctx, OwedAccrual, customer, currency, amount, coord, invoice, nil)
+// ReopenedLine is the usage invoice line of owed a chargeback reopened.
+const ReopenedLine = "chargeback"
+
+// Billed is what a usage invoice bills an owed accrual as.
+type Billed struct {
+	// Line is the invoice line that bills it; empty bills it as its source.
+	Line string
+	// StartsAt is when its charges began; zero is when it occurred.
+	StartsAt time.Time
+	// At dates it; zero is the book's clock.
+	At time.Time
+}
+
+// Accrue owes postpaid usage (owed_accrual), leaving the balance untouched,
+// billed as billed says; applied is false when the key replayed.
+func (b *Book) Accrue(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, billed Billed) (gen.BillingBalanceTransaction, bool, error) {
+	t := Transaction{Customer: customer, Currency: currency, Type: OwedAccrual, Owed: amount, Coord: coord, At: billed.At}
+	if billed.Line != "" {
+		t.Resource = &billed.Line
+	}
+	if !billed.StartsAt.IsZero() {
+		starts := billed.StartsAt.UTC().Truncate(time.Microsecond)
+		t.PeriodStartsAt = &starts
+	}
+	return b.owedMove(ctx, t)
 }
 
 // TakeBack reduces owed by usage a period gave back beyond its price, when
 // no lot takes it (owed_accrual, negative).
 func (b *Book) TakeBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord) (gen.BillingBalanceTransaction, error) {
-	tx, _, err := b.owedMove(ctx, OwedAccrual, customer, currency, -amount, coord, nil, nil)
+	tx, _, err := b.owedMove(ctx, Transaction{Customer: customer, Currency: currency, Type: OwedAccrual, Owed: -amount, Coord: coord})
 	return tx, err
 }
 
 // Pay settles owed by a rail charge or a remittance (owed_payment), naming
 // the payment that paid it.
 func (b *Book) Pay(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, invoice, payment *uuid.UUID) (gen.BillingBalanceTransaction, error) {
-	tx, _, err := b.owedMove(ctx, OwedPayment, customer, currency, -amount, coord, invoice, payment)
+	tx, _, err := b.owedMove(ctx, Transaction{Customer: customer, Currency: currency, Type: OwedPayment, Owed: -amount, Coord: coord, Invoice: invoice, Payment: payment})
 	return tx, err
 }
 
 // WriteOff cancels owed without money moving (owed_writeoff): a voided
 // usage invoice.
 func (b *Book) WriteOff(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, invoice *uuid.UUID) (gen.BillingBalanceTransaction, error) {
-	tx, _, err := b.owedMove(ctx, OwedWriteoff, customer, currency, -amount, coord, invoice, nil)
+	tx, _, err := b.owedMove(ctx, Transaction{Customer: customer, Currency: currency, Type: OwedWriteoff, Owed: -amount, Coord: coord, Invoice: invoice})
 	return tx, err
 }
 
 // Reopen owes again what a charged-back usage invoice payment paid
-// (owed_reopened).
+// (owed_reopened), billed on its own line.
 func (b *Book) Reopen(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, invoice *uuid.UUID) (gen.BillingBalanceTransaction, error) {
-	tx, _, err := b.owedMove(ctx, OwedReopened, customer, currency, amount, coord, invoice, nil)
+	line := ReopenedLine
+	tx, _, err := b.owedMove(ctx, Transaction{Customer: customer, Currency: currency, Type: OwedReopened, Owed: amount, Coord: coord, Invoice: invoice, Resource: &line})
 	return tx, err
 }
 

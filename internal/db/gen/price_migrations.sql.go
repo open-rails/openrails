@@ -12,9 +12,10 @@ import (
 	"github.com/google/uuid"
 )
 
-const cancelPriceMigration = `-- name: CancelPriceMigration :execrows
+const cancelPriceMigration = `-- name: CancelPriceMigration :one
 UPDATE billing.price_migrations SET canceled_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND canceled_at IS NULL
+RETURNING merchant_id, id, from_price_id, from_product_id, from_price_key, to_price_id, unit_mrr, effective_at, notice_ends_at, acknowledged_short_notice, created_at, canceled_at
 `
 
 type CancelPriceMigrationParams struct {
@@ -23,43 +24,137 @@ type CancelPriceMigrationParams struct {
 	ID         uuid.UUID
 }
 
-func (q *Queries) CancelPriceMigration(ctx context.Context, arg CancelPriceMigrationParams) (int64, error) {
-	result, err := q.db.Exec(ctx, cancelPriceMigration, arg.Now, arg.MerchantID, arg.ID)
+func (q *Queries) CancelPriceMigration(ctx context.Context, arg CancelPriceMigrationParams) (BillingPriceMigration, error) {
+	row := q.db.QueryRow(ctx, cancelPriceMigration, arg.Now, arg.MerchantID, arg.ID)
+	var i BillingPriceMigration
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.FromPriceID,
+		&i.FromProductID,
+		&i.FromPriceKey,
+		&i.ToPriceID,
+		&i.UnitMrr,
+		&i.EffectiveAt,
+		&i.NoticeEndsAt,
+		&i.AcknowledgedShortNotice,
+		&i.CreatedAt,
+		&i.CanceledAt,
+	)
+	return i, err
+}
+
+const countAppliedMigrationMoves = `-- name: CountAppliedMigrationMoves :one
+SELECT count(DISTINCT subscription_id) FROM billing.subscription_changes
+WHERE merchant_id = $1::uuid AND price_migration_id = $2::uuid
+`
+
+type CountAppliedMigrationMovesParams struct {
+	MerchantID       uuid.UUID
+	PriceMigrationID uuid.UUID
+}
+
+func (q *Queries) CountAppliedMigrationMoves(ctx context.Context, arg CountAppliedMigrationMovesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAppliedMigrationMoves, arg.MerchantID, arg.PriceMigrationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMigrationCohort = `-- name: CountMigrationCohort :many
+SELECT s.price_id, s.rail, s.collection_policy, s.psp_id, (s.rail_subscription_id IS NOT NULL)::boolean AS has_rail_reference,
+       COALESCE(i.status, '')::text AS push_status, count(*) AS subscriptions
+FROM billing.price_migrations m
+JOIN billing.prices p ON p.merchant_id = m.merchant_id
+  AND (p.id = m.from_price_id
+       OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
+JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+LEFT JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
+  AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
+WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid
+GROUP BY 1, 2, 3, 4, 5, 6
+`
+
+type CountMigrationCohortParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+type CountMigrationCohortRow struct {
+	PriceID          *uuid.UUID
+	Rail             string
+	CollectionPolicy string
+	PspID            uuid.UUID
+	HasRailReference bool
+	PushStatus       string
+	Subscriptions    int64
+}
+
+// A rule's cohort still on its sources, grouped by what decides each one's
+// move: the source, what bills it, its push and whether a change of its own
+// is pending.
+func (q *Queries) CountMigrationCohort(ctx context.Context, arg CountMigrationCohortParams) ([]CountMigrationCohortRow, error) {
+	rows, err := q.db.Query(ctx, countMigrationCohort, arg.MerchantID, arg.ID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []CountMigrationCohortRow
+	for rows.Next() {
+		var i CountMigrationCohortRow
+		if err := rows.Scan(
+			&i.PriceID,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.PspID,
+			&i.HasRailReference,
+			&i.PushStatus,
+			&i.Subscriptions,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const createPriceMigration = `-- name: CreatePriceMigration :one
 
 INSERT INTO billing.price_migrations (
-    merchant_id, from_price_id, from_product_id, from_price_key, to_price_id, effective_at,
-    fallback_policy, subscriptions_matched, subscriptions_skipped, destructive_action_id
+    merchant_id, from_price_id, from_product_id, from_price_key, to_price_id, unit_mrr,
+    effective_at, notice_ends_at, acknowledged_short_notice, created_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
-    $4::text, $5::uuid, $6::timestamptz,
-    $7::text, $8::int, 0, $9::uuid
+    $4::text, $5::uuid, $6::bigint,
+    $7::timestamptz, $8::timestamptz,
+    $9::bool, $10::timestamptz
 )
-RETURNING merchant_id, id, from_price_id, from_product_id, from_price_key, to_price_id, effective_at, fallback_policy, subscriptions_matched, subscriptions_skipped, created_at, canceled_at, destructive_action_id
+RETURNING merchant_id, id, from_price_id, from_product_id, from_price_key, to_price_id, unit_mrr, effective_at, notice_ends_at, acknowledged_short_notice, created_at, canceled_at
 `
 
 type CreatePriceMigrationParams struct {
-	MerchantID           uuid.UUID
-	FromPriceID          *uuid.UUID
-	FromProductID        *uuid.UUID
-	FromPriceKey         *string
-	ToPriceID            uuid.UUID
-	EffectiveAt          time.Time
-	FallbackPolicy       string
-	SubscriptionsMatched int32
-	DestructiveActionID  *uuid.UUID
+	MerchantID              uuid.UUID
+	FromPriceID             *uuid.UUID
+	FromProductID           *uuid.UUID
+	FromPriceKey            *string
+	ToPriceID               uuid.UUID
+	UnitMrr                 int64
+	EffectiveAt             time.Time
+	NoticeEndsAt            *time.Time
+	AcknowledgedShortNotice bool
+	CreatedAt               time.Time
 }
 
-// billing.price_migrations: one move of subscribers to another price.
-// Matched is counted at creation and skipped once every subscriber was
-// reached; the per-status counts come from the migration's scheduled changes
-// on read, and preparing from its admission, started until then.
+// billing.price_migrations: a rule moving the subscribers of one price, or
+// of every version of a price key but the target that existed at creation,
+// to another price at their renewal. A rule's cohort is every subscription
+// on a source created by the rule's creation; its moves are computed here,
+// never stored. A move's push is the provider intent keyed
+// price_migration_push:<migration>:<subscription>.
 func (q *Queries) CreatePriceMigration(ctx context.Context, arg CreatePriceMigrationParams) (BillingPriceMigration, error) {
 	row := q.db.QueryRow(ctx, createPriceMigration,
 		arg.MerchantID,
@@ -67,10 +162,11 @@ func (q *Queries) CreatePriceMigration(ctx context.Context, arg CreatePriceMigra
 		arg.FromProductID,
 		arg.FromPriceKey,
 		arg.ToPriceID,
+		arg.UnitMrr,
 		arg.EffectiveAt,
-		arg.FallbackPolicy,
-		arg.SubscriptionsMatched,
-		arg.DestructiveActionID,
+		arg.NoticeEndsAt,
+		arg.AcknowledgedShortNotice,
+		arg.CreatedAt,
 	)
 	var i BillingPriceMigration
 	err := row.Scan(
@@ -80,34 +176,22 @@ func (q *Queries) CreatePriceMigration(ctx context.Context, arg CreatePriceMigra
 		&i.FromProductID,
 		&i.FromPriceKey,
 		&i.ToPriceID,
+		&i.UnitMrr,
 		&i.EffectiveAt,
-		&i.FallbackPolicy,
-		&i.SubscriptionsMatched,
-		&i.SubscriptionsSkipped,
+		&i.NoticeEndsAt,
+		&i.AcknowledgedShortNotice,
 		&i.CreatedAt,
 		&i.CanceledAt,
-		&i.DestructiveActionID,
 	)
 	return i, err
 }
 
 const getPriceMigration = `-- name: GetPriceMigration :one
-SELECT m.merchant_id, m.id, m.from_price_id, m.from_product_id, m.from_price_key, m.to_price_id, m.effective_at, m.fallback_policy, m.subscriptions_matched, m.subscriptions_skipped, m.created_at, m.canceled_at, m.destructive_action_id, source.public_id AS from_price_public_id, target.public_id AS to_price_public_id, product.key AS product_key, c.scheduled, c.applied, c.canceled, c.blocked, c.skipped,
-       coalesce(a.state = 'started', false)::boolean AS preparing
+SELECT m.merchant_id, m.id, m.from_price_id, m.from_product_id, m.from_price_key, m.to_price_id, m.unit_mrr, m.effective_at, m.notice_ends_at, m.acknowledged_short_notice, m.created_at, m.canceled_at, source.public_id AS from_price_public_id, target.public_id AS to_price_public_id, product.key AS product_key
 FROM billing.price_migrations m
 LEFT JOIN billing.prices source ON source.merchant_id = m.merchant_id AND source.id = m.from_price_id
 JOIN billing.prices target ON target.merchant_id = m.merchant_id AND target.id = m.to_price_id
 LEFT JOIN billing.products product ON product.merchant_id = m.merchant_id AND product.id = m.from_product_id
-LEFT JOIN billing.destructive_actions a ON a.merchant_id = m.merchant_id AND a.id = m.destructive_action_id
-CROSS JOIN LATERAL (
-    SELECT count(*) FILTER (WHERE sc.status = 'scheduled') AS scheduled,
-           count(*) FILTER (WHERE sc.status = 'applied') AS applied,
-           count(*) FILTER (WHERE sc.status = 'canceled') AS canceled,
-           count(*) FILTER (WHERE sc.status = 'blocked') AS blocked,
-           count(*) FILTER (WHERE sc.status = 'skipped') AS skipped
-    FROM billing.scheduled_changes sc
-    WHERE sc.merchant_id = m.merchant_id AND sc.price_migration_id = m.id
-) c
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid
 `
 
@@ -121,12 +205,6 @@ type GetPriceMigrationRow struct {
 	FromPricePublicID     *string
 	ToPricePublicID       string
 	ProductKey            *string
-	Scheduled             int64
-	Applied               int64
-	Canceled              int64
-	Blocked               int64
-	Skipped               int64
-	Preparing             bool
 }
 
 func (q *Queries) GetPriceMigration(ctx context.Context, arg GetPriceMigrationParams) (GetPriceMigrationRow, error) {
@@ -139,73 +217,396 @@ func (q *Queries) GetPriceMigration(ctx context.Context, arg GetPriceMigrationPa
 		&i.BillingPriceMigration.FromProductID,
 		&i.BillingPriceMigration.FromPriceKey,
 		&i.BillingPriceMigration.ToPriceID,
+		&i.BillingPriceMigration.UnitMrr,
 		&i.BillingPriceMigration.EffectiveAt,
-		&i.BillingPriceMigration.FallbackPolicy,
-		&i.BillingPriceMigration.SubscriptionsMatched,
-		&i.BillingPriceMigration.SubscriptionsSkipped,
+		&i.BillingPriceMigration.NoticeEndsAt,
+		&i.BillingPriceMigration.AcknowledgedShortNotice,
 		&i.BillingPriceMigration.CreatedAt,
 		&i.BillingPriceMigration.CanceledAt,
-		&i.BillingPriceMigration.DestructiveActionID,
 		&i.FromPricePublicID,
 		&i.ToPricePublicID,
 		&i.ProductKey,
-		&i.Scheduled,
-		&i.Applied,
-		&i.Canceled,
-		&i.Blocked,
-		&i.Skipped,
-		&i.Preparing,
 	)
 	return i, err
 }
 
-const getPriceMigrationByDestructiveAction = `-- name: GetPriceMigrationByDestructiveAction :one
-SELECT merchant_id, id, from_price_id, from_product_id, from_price_key, to_price_id, effective_at, fallback_policy, subscriptions_matched, subscriptions_skipped, created_at, canceled_at, destructive_action_id FROM billing.price_migrations WHERE merchant_id=$1::uuid AND destructive_action_id=$2::uuid
+const getPushedMigrationForPrice = `-- name: GetPushedMigrationForPrice :one
+SELECT (i.payload->>'price_migration_id')::uuid AS price_migration_id
+FROM billing.provider_intents i
+WHERE i.merchant_id = $1::uuid AND i.subscription_id = $2::uuid
+  AND i.intent_type = 'price_migration_push' AND i.status = 'succeeded' AND i.price_id = $3::uuid
+ORDER BY i.created_at DESC
+LIMIT 1
 `
 
-type GetPriceMigrationByDestructiveActionParams struct {
-	MerchantID          uuid.UUID
-	DestructiveActionID uuid.UUID
+type GetPushedMigrationForPriceParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	PriceID        uuid.UUID
 }
 
-func (q *Queries) GetPriceMigrationByDestructiveAction(ctx context.Context, arg GetPriceMigrationByDestructiveActionParams) (BillingPriceMigration, error) {
-	row := q.db.QueryRow(ctx, getPriceMigrationByDestructiveAction, arg.MerchantID, arg.DestructiveActionID)
-	var i BillingPriceMigration
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.FromPriceID,
-		&i.FromProductID,
-		&i.FromPriceKey,
-		&i.ToPriceID,
-		&i.EffectiveAt,
-		&i.FallbackPolicy,
-		&i.SubscriptionsMatched,
-		&i.SubscriptionsSkipped,
-		&i.CreatedAt,
-		&i.CanceledAt,
-		&i.DestructiveActionID,
+// The migration whose push carried the subscription to price_id: its
+// provider switched it.
+func (q *Queries) GetPushedMigrationForPrice(ctx context.Context, arg GetPushedMigrationForPriceParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getPushedMigrationForPrice, arg.MerchantID, arg.SubscriptionID, arg.PriceID)
+	var price_migration_id uuid.UUID
+	err := row.Scan(&price_migration_id)
+	return price_migration_id, err
+}
+
+const listLivePriceMigrations = `-- name: ListLivePriceMigrations :many
+SELECT merchant_id, id, created_at FROM billing.price_migrations
+WHERE canceled_at IS NULL
+  AND ($1::uuid IS NULL
+       OR (merchant_id, created_at, id) > ($1::uuid, $2::timestamptz, $3::uuid))
+ORDER BY merchant_id, created_at, id
+LIMIT $4::int
+`
+
+type ListLivePriceMigrationsParams struct {
+	AfterMerchantID *uuid.UUID
+	AfterAt         *time.Time
+	AfterID         *uuid.UUID
+	RowLimit        int32
+}
+
+type ListLivePriceMigrationsRow struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CreatedAt  time.Time
+}
+
+// A page of every merchant's live rules: the push scan.
+func (q *Queries) ListLivePriceMigrations(ctx context.Context, arg ListLivePriceMigrationsParams) ([]ListLivePriceMigrationsRow, error) {
+	rows, err := q.db.Query(ctx, listLivePriceMigrations,
+		arg.AfterMerchantID,
+		arg.AfterAt,
+		arg.AfterID,
+		arg.RowLimit,
 	)
-	return i, err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLivePriceMigrationsRow
+	for rows.Next() {
+		var i ListLivePriceMigrationsRow
+		if err := rows.Scan(&i.MerchantID, &i.ID, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLiveProductMigrations = `-- name: ListLiveProductMigrations :many
+SELECT m.merchant_id, m.id, m.from_price_id, m.from_product_id, m.from_price_key, m.to_price_id, m.unit_mrr, m.effective_at, m.notice_ends_at, m.acknowledged_short_notice, m.created_at, m.canceled_at FROM billing.price_migrations m
+WHERE m.merchant_id = $1::uuid AND m.canceled_at IS NULL
+  AND (m.from_product_id = $2::uuid
+       OR m.from_price_id IN (SELECT p.id FROM billing.prices p WHERE p.merchant_id = $1::uuid AND p.product_id = $2::uuid))
+ORDER BY m.created_at, m.id
+`
+
+type ListLiveProductMigrationsParams struct {
+	MerchantID uuid.UUID
+	ProductID  uuid.UUID
+}
+
+// The live rules whose sources are the product's prices. Call under the
+// product's row lock: a creation reads them to refuse an overlap.
+func (q *Queries) ListLiveProductMigrations(ctx context.Context, arg ListLiveProductMigrationsParams) ([]BillingPriceMigration, error) {
+	rows, err := q.db.Query(ctx, listLiveProductMigrations, arg.MerchantID, arg.ProductID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingPriceMigration
+	for rows.Next() {
+		var i BillingPriceMigration
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.FromPriceID,
+			&i.FromProductID,
+			&i.FromPriceKey,
+			&i.ToPriceID,
+			&i.UnitMrr,
+			&i.EffectiveAt,
+			&i.NoticeEndsAt,
+			&i.AcknowledgedShortNotice,
+			&i.CreatedAt,
+			&i.CanceledAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMigrationNoticeCohort = `-- name: ListMigrationNoticeCohort :many
+SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at FROM billing.price_migrations m
+JOIN billing.prices p ON p.merchant_id = m.merchant_id
+  AND (p.id = m.from_price_id
+       OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
+JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid AND m.canceled_at IS NULL
+  AND s.rail NOT IN ('ccbill', 'solana') AND s.id > $3::uuid
+ORDER BY s.id
+LIMIT $4::int
+`
+
+type ListMigrationNoticeCohortParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	AfterID    uuid.UUID
+	RowLimit   int32
+}
+
+// A page of a rule's cohort to tell, by id: every subscriber but CCBill's
+// and Solana's, whom no migration moves.
+func (q *Queries) ListMigrationNoticeCohort(ctx context.Context, arg ListMigrationNoticeCohortParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, listMigrationNoticeCohort,
+		arg.MerchantID,
+		arg.ID,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutSessionID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMigrationPushesDue = `-- name: ListMigrationPushesDue :many
+SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at FROM billing.price_migrations m
+JOIN billing.prices p ON p.merchant_id = m.merchant_id
+  AND (p.id = m.from_price_id
+       OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
+JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.collection_policy <> 'engine'
+  AND s.current_period_ends_at >= greatest(m.effective_at, m.notice_ends_at)
+WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid AND m.canceled_at IS NULL
+  AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+  AND s.rail NOT IN ('ccbill', 'solana') AND s.id > $3::uuid
+  AND NOT EXISTS (SELECT 1 FROM billing.scheduled_changes c
+                  WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+  AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
+                  WHERE i.merchant_id = s.merchant_id AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text)
+ORDER BY s.id
+LIMIT $4::int
+`
+
+type ListMigrationPushesDueParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	AfterID    uuid.UUID
+	RowLimit   int32
+}
+
+// A rule's provider-run subscribers in their last period before the move
+// (their period ends at or after it), with no change of their own pending
+// and no push yet, by id.
+func (q *Queries) ListMigrationPushesDue(ctx context.Context, arg ListMigrationPushesDueParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, listMigrationPushesDue,
+		arg.MerchantID,
+		arg.ID,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutSessionID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPriceMigrationSources = `-- name: ListPriceMigrationSources :many
+SELECT p.id, p.product_id, p.kind, p.amount, p.currency, p.archived, p.created_at, p.updated_at, p.merchant_id, p.access_duration_hours, p.trial_unit_amount, p.trial_duration_hours, p.key, p.revision, p.customer_amount, p.billing_interval_hours, p.quantity, p.deleted_at, p.public_id, p.provider_owned, p.provider_psp_id, p.provider_snapshot, p.billing_interval_months, p.provider_access_default, p.sell_via, p.meter_key, p.metered_terms, p.edits FROM billing.price_migrations m
+JOIN billing.prices p ON p.merchant_id = m.merchant_id
+  AND (p.id = m.from_price_id
+       OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
+WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid
+ORDER BY p.id
+`
+
+type ListPriceMigrationSourcesParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A rule's sources: its price, or its key's versions but the target that
+// existed when it was created.
+func (q *Queries) ListPriceMigrationSources(ctx context.Context, arg ListPriceMigrationSourcesParams) ([]BillingPrice, error) {
+	rows, err := q.db.Query(ctx, listPriceMigrationSources, arg.MerchantID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingPrice
+	for rows.Next() {
+		var i BillingPrice
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.Kind,
+			&i.Amount,
+			&i.Currency,
+			&i.Archived,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.MerchantID,
+			&i.AccessDurationHours,
+			&i.TrialUnitAmount,
+			&i.TrialDurationHours,
+			&i.Key,
+			&i.Revision,
+			&i.CustomerAmount,
+			&i.BillingIntervalHours,
+			&i.Quantity,
+			&i.DeletedAt,
+			&i.PublicID,
+			&i.ProviderOwned,
+			&i.ProviderPspID,
+			&i.ProviderSnapshot,
+			&i.BillingIntervalMonths,
+			&i.ProviderAccessDefault,
+			&i.SellVia,
+			&i.MeterKey,
+			&i.MeteredTerms,
+			&i.Edits,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listPriceMigrationsByIDs = `-- name: ListPriceMigrationsByIDs :many
-SELECT m.merchant_id, m.id, m.from_price_id, m.from_product_id, m.from_price_key, m.to_price_id, m.effective_at, m.fallback_policy, m.subscriptions_matched, m.subscriptions_skipped, m.created_at, m.canceled_at, m.destructive_action_id, source.public_id AS from_price_public_id, target.public_id AS to_price_public_id, product.key AS product_key, c.scheduled, c.applied, c.canceled, c.blocked, c.skipped,
-       coalesce(a.state = 'started', false)::boolean AS preparing
+SELECT m.merchant_id, m.id, m.from_price_id, m.from_product_id, m.from_price_key, m.to_price_id, m.unit_mrr, m.effective_at, m.notice_ends_at, m.acknowledged_short_notice, m.created_at, m.canceled_at, source.public_id AS from_price_public_id, target.public_id AS to_price_public_id, product.key AS product_key
 FROM billing.price_migrations m
 LEFT JOIN billing.prices source ON source.merchant_id = m.merchant_id AND source.id = m.from_price_id
 JOIN billing.prices target ON target.merchant_id = m.merchant_id AND target.id = m.to_price_id
 LEFT JOIN billing.products product ON product.merchant_id = m.merchant_id AND product.id = m.from_product_id
-LEFT JOIN billing.destructive_actions a ON a.merchant_id = m.merchant_id AND a.id = m.destructive_action_id
-CROSS JOIN LATERAL (
-    SELECT count(*) FILTER (WHERE sc.status = 'scheduled') AS scheduled,
-           count(*) FILTER (WHERE sc.status = 'applied') AS applied,
-           count(*) FILTER (WHERE sc.status = 'canceled') AS canceled,
-           count(*) FILTER (WHERE sc.status = 'blocked') AS blocked,
-           count(*) FILTER (WHERE sc.status = 'skipped') AS skipped
-    FROM billing.scheduled_changes sc
-    WHERE sc.merchant_id = m.merchant_id AND sc.price_migration_id = m.id
-) c
 WHERE m.merchant_id = $1::uuid AND m.id = ANY($2::uuid[])
 ORDER BY m.created_at DESC, m.id DESC
 `
@@ -220,12 +621,6 @@ type ListPriceMigrationsByIDsRow struct {
 	FromPricePublicID     *string
 	ToPricePublicID       string
 	ProductKey            *string
-	Scheduled             int64
-	Applied               int64
-	Canceled              int64
-	Blocked               int64
-	Skipped               int64
-	Preparing             bool
 }
 
 func (q *Queries) ListPriceMigrationsByIDs(ctx context.Context, arg ListPriceMigrationsByIDsParams) ([]ListPriceMigrationsByIDsRow, error) {
@@ -244,22 +639,15 @@ func (q *Queries) ListPriceMigrationsByIDs(ctx context.Context, arg ListPriceMig
 			&i.BillingPriceMigration.FromProductID,
 			&i.BillingPriceMigration.FromPriceKey,
 			&i.BillingPriceMigration.ToPriceID,
+			&i.BillingPriceMigration.UnitMrr,
 			&i.BillingPriceMigration.EffectiveAt,
-			&i.BillingPriceMigration.FallbackPolicy,
-			&i.BillingPriceMigration.SubscriptionsMatched,
-			&i.BillingPriceMigration.SubscriptionsSkipped,
+			&i.BillingPriceMigration.NoticeEndsAt,
+			&i.BillingPriceMigration.AcknowledgedShortNotice,
 			&i.BillingPriceMigration.CreatedAt,
 			&i.BillingPriceMigration.CanceledAt,
-			&i.BillingPriceMigration.DestructiveActionID,
 			&i.FromPricePublicID,
 			&i.ToPricePublicID,
 			&i.ProductKey,
-			&i.Scheduled,
-			&i.Applied,
-			&i.Canceled,
-			&i.Blocked,
-			&i.Skipped,
-			&i.Preparing,
 		); err != nil {
 			return nil, err
 		}
@@ -272,22 +660,11 @@ func (q *Queries) ListPriceMigrationsByIDs(ctx context.Context, arg ListPriceMig
 }
 
 const listPriceMigrationsPage = `-- name: ListPriceMigrationsPage :many
-SELECT m.merchant_id, m.id, m.from_price_id, m.from_product_id, m.from_price_key, m.to_price_id, m.effective_at, m.fallback_policy, m.subscriptions_matched, m.subscriptions_skipped, m.created_at, m.canceled_at, m.destructive_action_id, source.public_id AS from_price_public_id, target.public_id AS to_price_public_id, product.key AS product_key, c.scheduled, c.applied, c.canceled, c.blocked, c.skipped,
-       coalesce(a.state = 'started', false)::boolean AS preparing
+SELECT m.merchant_id, m.id, m.from_price_id, m.from_product_id, m.from_price_key, m.to_price_id, m.unit_mrr, m.effective_at, m.notice_ends_at, m.acknowledged_short_notice, m.created_at, m.canceled_at, source.public_id AS from_price_public_id, target.public_id AS to_price_public_id, product.key AS product_key
 FROM billing.price_migrations m
 LEFT JOIN billing.prices source ON source.merchant_id = m.merchant_id AND source.id = m.from_price_id
 JOIN billing.prices target ON target.merchant_id = m.merchant_id AND target.id = m.to_price_id
 LEFT JOIN billing.products product ON product.merchant_id = m.merchant_id AND product.id = m.from_product_id
-LEFT JOIN billing.destructive_actions a ON a.merchant_id = m.merchant_id AND a.id = m.destructive_action_id
-CROSS JOIN LATERAL (
-    SELECT count(*) FILTER (WHERE sc.status = 'scheduled') AS scheduled,
-           count(*) FILTER (WHERE sc.status = 'applied') AS applied,
-           count(*) FILTER (WHERE sc.status = 'canceled') AS canceled,
-           count(*) FILTER (WHERE sc.status = 'blocked') AS blocked,
-           count(*) FILTER (WHERE sc.status = 'skipped') AS skipped
-    FROM billing.scheduled_changes sc
-    WHERE sc.merchant_id = m.merchant_id AND sc.price_migration_id = m.id
-) c
 WHERE m.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR (m.from_product_id = $2::uuid AND m.from_price_key = $3::text))
   AND ($4::timestamptz IS NULL OR (m.created_at, m.id) < ($4::timestamptz, $5::uuid))
@@ -309,12 +686,6 @@ type ListPriceMigrationsPageRow struct {
 	FromPricePublicID     *string
 	ToPricePublicID       string
 	ProductKey            *string
-	Scheduled             int64
-	Applied               int64
-	Canceled              int64
-	Blocked               int64
-	Skipped               int64
-	Preparing             bool
 }
 
 func (q *Queries) ListPriceMigrationsPage(ctx context.Context, arg ListPriceMigrationsPageParams) ([]ListPriceMigrationsPageRow, error) {
@@ -340,22 +711,15 @@ func (q *Queries) ListPriceMigrationsPage(ctx context.Context, arg ListPriceMigr
 			&i.BillingPriceMigration.FromProductID,
 			&i.BillingPriceMigration.FromPriceKey,
 			&i.BillingPriceMigration.ToPriceID,
+			&i.BillingPriceMigration.UnitMrr,
 			&i.BillingPriceMigration.EffectiveAt,
-			&i.BillingPriceMigration.FallbackPolicy,
-			&i.BillingPriceMigration.SubscriptionsMatched,
-			&i.BillingPriceMigration.SubscriptionsSkipped,
+			&i.BillingPriceMigration.NoticeEndsAt,
+			&i.BillingPriceMigration.AcknowledgedShortNotice,
 			&i.BillingPriceMigration.CreatedAt,
 			&i.BillingPriceMigration.CanceledAt,
-			&i.BillingPriceMigration.DestructiveActionID,
 			&i.FromPricePublicID,
 			&i.ToPricePublicID,
 			&i.ProductKey,
-			&i.Scheduled,
-			&i.Applied,
-			&i.Canceled,
-			&i.Blocked,
-			&i.Skipped,
-			&i.Preparing,
 		); err != nil {
 			return nil, err
 		}
@@ -367,58 +731,123 @@ func (q *Queries) ListPriceMigrationsPage(ctx context.Context, arg ListPriceMigr
 	return items, nil
 }
 
-const lockPriceMigration = `-- name: LockPriceMigration :one
-SELECT merchant_id, id, from_price_id, from_product_id, from_price_key, to_price_id, effective_at, fallback_policy, subscriptions_matched, subscriptions_skipped, created_at, canceled_at, destructive_action_id FROM billing.price_migrations
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-FOR UPDATE
-`
-
-type LockPriceMigrationParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// A page of a migration's walk holds its row: a cancel waits for the page,
-// and the next page sees the cancel.
-func (q *Queries) LockPriceMigration(ctx context.Context, arg LockPriceMigrationParams) (BillingPriceMigration, error) {
-	row := q.db.QueryRow(ctx, lockPriceMigration, arg.MerchantID, arg.ID)
-	var i BillingPriceMigration
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.FromPriceID,
-		&i.FromProductID,
-		&i.FromPriceKey,
-		&i.ToPriceID,
-		&i.EffectiveAt,
-		&i.FallbackPolicy,
-		&i.SubscriptionsMatched,
-		&i.SubscriptionsSkipped,
-		&i.CreatedAt,
-		&i.CanceledAt,
-		&i.DestructiveActionID,
-	)
-	return i, err
-}
-
-const setPriceMigrationSkipped = `-- name: SetPriceMigrationSkipped :execrows
-UPDATE billing.price_migrations m
-SET subscriptions_skipped = GREATEST(0, m.subscriptions_matched - (
-    SELECT count(*) FROM billing.scheduled_changes sc WHERE sc.merchant_id = m.merchant_id AND sc.price_migration_id = m.id))
+const listPushedStripeMigrationMoves = `-- name: ListPushedStripeMigrationMoves :many
+SELECT s.id FROM billing.price_migrations m
+JOIN billing.prices p ON p.merchant_id = m.merchant_id
+  AND (p.id = m.from_price_id
+       OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
+JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
+  AND s.rail = 'stripe' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
+JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
+  AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text AND i.status = 'succeeded'
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid
+ORDER BY s.id
 `
 
-type SetPriceMigrationSkippedParams struct {
+type ListPushedStripeMigrationMovesParams struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-// Once a migration has reached its subscribers: those it made no move for,
-// skipped or gone from its prices before it reached them.
-func (q *Queries) SetPriceMigrationSkipped(ctx context.Context, arg SetPriceMigrationSkippedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setPriceMigrationSkipped, arg.MerchantID, arg.ID)
+// A rule's Stripe subscribers still on a source whose schedule was planted.
+func (q *Queries) ListPushedStripeMigrationMoves(ctx context.Context, arg ListPushedStripeMigrationMovesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listPushedStripeMigrationMoves, arg.MerchantID, arg.ID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSubscriptionMigrations = `-- name: ListSubscriptionMigrations :many
+SELECT s.id AS subscription_id, m.merchant_id, m.id, m.from_price_id, m.from_product_id, m.from_price_key, m.to_price_id, m.unit_mrr, m.effective_at, m.notice_ends_at, m.acknowledged_short_notice, m.created_at, m.canceled_at, COALESCE(i.status, '')::text AS push_status
+FROM billing.subscriptions s
+JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
+JOIN billing.price_migrations m ON m.merchant_id = s.merchant_id AND m.canceled_at IS NULL AND m.created_at >= s.created_at
+  AND (m.from_price_id = p.id
+       OR (m.from_product_id = p.product_id AND m.from_price_key = p.key AND m.to_price_id <> p.id AND m.created_at >= p.created_at))
+LEFT JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
+  AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
+WHERE s.merchant_id = $1::uuid AND s.id = ANY($2::uuid[])
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+`
+
+type ListSubscriptionMigrationsParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
+}
+
+type ListSubscriptionMigrationsRow struct {
+	SubscriptionID        uuid.UUID
+	BillingPriceMigration BillingPriceMigration
+	PushStatus            string
+}
+
+// The live rule moving each named subscription, with its move's push
+// status (” when none was queued). A price is the source of at most one
+// live rule.
+func (q *Queries) ListSubscriptionMigrations(ctx context.Context, arg ListSubscriptionMigrationsParams) ([]ListSubscriptionMigrationsRow, error) {
+	rows, err := q.db.Query(ctx, listSubscriptionMigrations, arg.MerchantID, arg.SubscriptionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSubscriptionMigrationsRow
+	for rows.Next() {
+		var i ListSubscriptionMigrationsRow
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.BillingPriceMigration.MerchantID,
+			&i.BillingPriceMigration.ID,
+			&i.BillingPriceMigration.FromPriceID,
+			&i.BillingPriceMigration.FromProductID,
+			&i.BillingPriceMigration.FromPriceKey,
+			&i.BillingPriceMigration.ToPriceID,
+			&i.BillingPriceMigration.UnitMrr,
+			&i.BillingPriceMigration.EffectiveAt,
+			&i.BillingPriceMigration.NoticeEndsAt,
+			&i.BillingPriceMigration.AcknowledgedShortNotice,
+			&i.BillingPriceMigration.CreatedAt,
+			&i.BillingPriceMigration.CanceledAt,
+			&i.PushStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockMigrationProduct = `-- name: LockMigrationProduct :one
+SELECT id FROM billing.products
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+FOR NO KEY UPDATE
+`
+
+type LockMigrationProductParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A creation holds its sources' product: creations of one product's rules
+// take turns.
+func (q *Queries) LockMigrationProduct(ctx context.Context, arg LockMigrationProductParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockMigrationProduct, arg.MerchantID, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }

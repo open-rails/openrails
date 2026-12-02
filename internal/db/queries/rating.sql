@@ -18,12 +18,10 @@ WHERE cm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = sqlc.arg(event_type)::text
 ORDER BY cm.key;
 
--- A customer's first recorded activity in a currency: its first units-book transfer or
--- the opening of its balance account. Anniversary periods are anchored on it.
 -- name: GetCustomerPeriodAnchor :one
 -- The anchor of a customer's anniversary usage periods: when its balance in
 -- the currency opened, else when it was created.
-SELECT COALESCE((SELECT b.created_at FROM billing.balances b
+SELECT COALESCE((SELECT b.balance_opened_at FROM billing.money_accounts b
     WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.customer_id = sqlc.arg(customer_id)::uuid
       AND b.currency = sqlc.arg(currency)::text),
     (SELECT c.created_at FROM billing.customers c
@@ -31,8 +29,8 @@ SELECT COALESCE((SELECT b.created_at FROM billing.balances b
 
 -- name: ListCustomerPeriodAnchors :many
 -- GetCustomerPeriodAnchor for many customers in one currency.
-SELECT c.customer_id::uuid AS customer_id, COALESCE(b.created_at, k.created_at)::timestamptz AS period_anchor
+SELECT c.customer_id::uuid AS customer_id, COALESCE(b.balance_opened_at, k.created_at)::timestamptz AS period_anchor
 FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS c(customer_id)
-LEFT JOIN billing.balances b
+LEFT JOIN billing.money_accounts b
   ON b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.customer_id = c.customer_id AND b.currency = sqlc.arg(currency)::text
 LEFT JOIN billing.customers k ON k.merchant_id = sqlc.arg(merchant_id)::uuid AND k.id = c.customer_id;

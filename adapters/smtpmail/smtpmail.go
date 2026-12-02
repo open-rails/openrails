@@ -5,13 +5,14 @@ package smtpmail
 import (
 	"cmp"
 	"context"
-	"errors"
+	"fmt"
 	"net/mail"
 	"strings"
 
 	"github.com/open-rails/helpers/smtp"
 
 	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/internal/config"
 )
 
 // EmailSender is s as Deps.Email. A message's From is the merchant's
@@ -28,7 +29,7 @@ func (e sender) Send(ctx context.Context, m openrails.Email) error {
 		from.Name = cmp.Or(from.Name, d.Name)
 	}
 	if from.Address == "" {
-		return errors.New("smtp: no from address: set the merchant's profile from_email or the sender's From")
+		return fmt.Errorf("smtp: %w: set the merchant's profile from_email or the sender's From", config.ErrNoFromAddress)
 	}
 	return e.s.Send(ctx, smtp.Message{From: &from, To: strings.TrimSpace(m.To), Subject: m.Subject, Text: m.Text, HTML: m.HTML})
 }

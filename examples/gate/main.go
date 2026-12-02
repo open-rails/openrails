@@ -82,9 +82,9 @@ func main() {
 	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
-	// In-flight requests have captured or released their tickets. Close
-	// sends the captured usage and closes the lease, giving its holds back,
-	// before main returns and Redis closes.
+	// Open requests have captured or released their tickets. Close sends the
+	// captured usage and closes the lease, clearing its usage holds, before
+	// main returns and Redis closes.
 	<-drained
 	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()

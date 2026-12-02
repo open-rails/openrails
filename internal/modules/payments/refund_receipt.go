@@ -42,7 +42,7 @@ func VoidTransactionID(transactionID string) string { return voidPrefix + transa
 // RefundReceiptWindow. A refund OpenRails completes always has one.
 func (s *PaymentService) queueRefundReceipt(ctx context.Context, refund *models.Payment, reported bool) error {
 	if refund.ReversalKind == nil || *refund.ReversalKind != ReversalRefund || refund.RefundedPaymentID == nil ||
-		refund.Amount >= 0 || !PaymentStatusSucceeded(refund.Status) || reported && !recent(refund.PurchasedAt, s.now()) {
+		refund.Amount >= 0 || !PaymentStatusSucceeded(refund.Status) || reported && !recent(refund.OccurredAt, s.now()) {
 		return nil
 	}
 	mid, err := merchant.Require(ctx)
@@ -80,7 +80,7 @@ func (s *PaymentService) queueRefundReceipt(ctx context.Context, refund *models.
 	_, err = billingfact.Record(ctx, q, billingfact.Fact{
 		ID:         uuidutil.ChildV7(refund.ID, string(models.NotificationRefundCompleted)),
 		MerchantID: mid.UUID(), CustomerID: refund.CustomerID, EventType: string(models.NotificationRefundCompleted),
-		Data: raw, CreatedAt: refund.PurchasedAt.UTC(),
+		Data: raw, CreatedAt: refund.OccurredAt.UTC(),
 	})
 	return err
 }

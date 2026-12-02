@@ -50,7 +50,7 @@ func accessEndedNotices(t *testing.T, w *world, customer billing.CustomerID) int
 // notify.access_ended.missing findings, whatever their status.
 func missingNoticeFindings(t *testing.T, w *world) []string {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "operator_findings"}.Sanitize()+
+	rows, err := w.pool.Query(t.Context(), "SELECT "+findingStatusSQL+" FROM "+pgx.Identifier{w.schema, "operator_findings"}.Sanitize()+
 		" WHERE finding_type = 'notify.access_ended.missing' ORDER BY id")
 	require.NoError(t, err)
 	statuses, err := pgx.CollectRows(rows, pgx.RowTo[string])
@@ -61,7 +61,7 @@ func missingNoticeFindings(t *testing.T, w *world) []string {
 // stripePastDueMembership imports a Stripe subscription whose provider is
 // still dunning it: past_due, as Stripe's read states it, Stripe's own
 // retries unknown to OpenRails.
-func stripePastDueMembership(t *testing.T) (*authorityWorld, *stripeAccounts, *billing.Subscription) {
+func stripePastDueMembership(t *testing.T, configure ...func(*world)) (*authorityWorld, *stripeAccounts, *billing.Subscription) {
 	t.Helper()
 	var accounts *stripeAccounts
 	a := newAuthorityWorld(t, func(w *world) {
@@ -70,6 +70,9 @@ func stripePastDueMembership(t *testing.T) (*authorityWorld, *stripeAccounts, *b
 		m := cfgMerchant(w.cfg, "alpha")
 		m.PSPs = billing.PSPs{"old": stripePSP("acct_old", "sk_test_old", false)}
 		setCfgMerchant(&w.cfg, "alpha", m)
+		for _, change := range configure {
+			change(w)
+		}
 	})
 	old := accounts.accounts["sk_test_old"].core
 	old.AddProduct("prod_legacy", "Legacy membership")
@@ -286,7 +289,7 @@ func TestDueWork(t *testing.T) {
 		paid := func() int {
 			var n int
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
-				" WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'succeeded'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&n))
+				" WHERE merchant_id = $1 AND subscription_id = $2 AND reversal_kind IS NULL", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&n))
 			return n
 		}
 		fleet := quietFleet(t, a.world)
@@ -596,50 +599,6 @@ func TestDueWork(t *testing.T) {
 		a.clock.Advance(8 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.True(t, stuck()[scheduled])
-	})
-	t.Run("OR-J29-S74/a-card-deletion-held-by-write-posture-stays-with-a-person", func(t *testing.T) {
-		a, _ := newPaymentWorld(t)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-		require.NoError(t, fleet.Start(t.Context()))
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
-		require.NoError(t, err)
-		psp := psps.Items[0].ID.UUID()
-		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
-		now := a.clock.Now()
-		held := ptr("held: merchant write posture is readonly")
-		card, customer := uuid.New(), uuid.New()
-		seed := func(kind, key, payload string) string {
-			var id uuid.UUID
-			require.NoError(t, a.pool.QueryRow(t.Context(), "INSERT INTO "+intents+" (merchant_id, rail, intent_type, idempotency_key, status, attempts, next_attempt_at, last_failure_reason, origin, psp_id, created_at, payload) VALUES ($1, 'stripe', $2, $3, 'pending', 0, $4, $5, 'user', $6, $7, $8::jsonb) RETURNING id",
-				a.alpha.MerchantID().UUID(), kind, key, now.Add(5*time.Minute), held, psp, now.Add(-48*time.Hour), payload).Scan(&id))
-			return id.String()
-		}
-		cancel := seed("stripe_cancel_subscription", "held-cancel", `{}`)
-		deletion := seed("platform_method_delete", "held-card-delete", `{"payment_method_id": "`+card.String()+`", "customer_id": "`+customer.String()+`"}`)
-		runRegistered(t, fleet, "openrails.merchant_health", 1)
-		page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.provider_intent.stuck"})
-		require.NoError(t, err)
-		require.Len(t, page.Items, 1, "one finding: the held operations are its records")
-		require.Equal(t, "requires_review", string(page.Items[0].Status), "a held card deletion needs a person, so its finding does")
-		records, err := a.alpha.ListFindingSubjects(t.Context(), page.Items[0].ID, billing.FindingSubjectListParams{})
-		require.NoError(t, err)
-		found := map[string]billing.FindingSubject{}
-		for _, record := range records.Items {
-			found[record.SubjectKey] = record
-		}
-		require.Contains(t, found, cancel)
-		require.Equal(t, "reconcile_required", found[cancel].Evidence["status"], "its job runs a held cancel once the posture lifts")
-		require.Contains(t, found, deletion)
-		require.Equal(t, "requires_review", found[deletion].Evidence["status"], "no job runs a held card deletion")
-		action, _ := found[deletion].Evidence["recommended_action"].(string)
-		require.Contains(t, action, "ask the customer to remove the card again")
-		pm, cus := billing.PaymentMethodID(card).String(), billing.CustomerID(customer).String()
-		require.Contains(t, action, "DELETE /v1/admin/customers/"+cus+"/payment-methods/"+pm, "staff remove it through OpenRails, never only at the provider")
-		local, _ := found[deletion].Evidence["local"].(map[string]any)
-		require.Equal(t, pm, local["payment_method_id"], "the record names the card")
-		require.Equal(t, cus, local["customer_id"], "and its customer")
 	})
 	t.Run("OR-J04-S70/the-hourly-health-pass-raises-held-renewals", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)

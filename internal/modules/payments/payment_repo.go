@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -23,33 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-const internalNMISubscriptionAttemptMetadataKey = "nmi_subscription_order_id"
-
-// IsSettlementCandidate reports whether this row will land as a completed,
-// positive, non-reversal charge — the shape the host settlement feed's enqueue
-// trigger considers. An empty status is 'completed' (the column default), so it
-// counts here exactly as it does in SQL.
-func IsSettlementCandidate(p *models.Payment) bool {
-	return p != nil && PaymentStatusSucceeded(p.Status) && p.Amount > 0 && p.RefundedPaymentID == nil
-}
-
-// resolveMoneyMovement enforces the money_movement marker where every payment
-// row is minted. The settlement feed publishes on it alone, so a settlement
-// candidate without one is refused, never defaulted: a host must not be told
-// money arrived for a synthetic row.
-func resolveMoneyMovement(p *models.Payment) (models.MoneyMovement, error) {
-	switch {
-	case p.MoneyMovement.Valid():
-		return p.MoneyMovement, nil
-	case p.MoneyMovement != models.MoneyMovementUndeclared:
-		return "", fmt.Errorf("payment money_movement %q is not a known value", string(p.MoneyMovement))
-	case IsSettlementCandidate(p):
-		return "", errors.New("payment money_movement must be declared on a completed positive charge")
-	default:
-		return models.MoneyMovementNone, nil
-	}
-}
-
 // paymentInsertParams maps a model onto the insert parameter set shared by
 // CreatePayment and CreatePaymentIfNotExists (identical column lists).
 func paymentInsertParams(p *models.Payment) (gen.CreatePaymentParams, error) {
@@ -59,20 +31,20 @@ func paymentInsertParams(p *models.Payment) (gen.CreatePaymentParams, error) {
 	if currency == "" {
 		return gen.CreatePaymentParams{}, fmt.Errorf("payment currency required")
 	}
-	discountMeta, err := models.ToJSONB(p.DiscountMetadata)
-	if err != nil {
-		return gen.CreatePaymentParams{}, err
-	}
 	meta, err := models.ToJSONB(p.Metadata)
 	if err != nil {
 		return gen.CreatePaymentParams{}, err
 	}
-	movement, err := resolveMoneyMovement(p)
-	if err != nil {
-		return gen.CreatePaymentParams{}, err
-	}
-	if p.Status == "" {
-		return gen.CreatePaymentParams{}, fmt.Errorf("payment status required")
+	// A charge is written once its money moved and has no status; a
+	// reversal names its own.
+	var status *string
+	switch {
+	case p.ReversalKind == nil && p.Status != "":
+		return gen.CreatePaymentParams{}, fmt.Errorf("a charge has no status: it is recorded once its money moved")
+	case p.ReversalKind != nil && p.Status == "":
+		return gen.CreatePaymentParams{}, fmt.Errorf("reversal status required")
+	case p.ReversalKind != nil:
+		status = &p.Status
 	}
 	channel, rail := p.Channel, (*string)(nil)
 	switch channel {
@@ -88,16 +60,10 @@ func paymentInsertParams(p *models.Payment) (gen.CreatePaymentParams, error) {
 	default:
 		return gen.CreatePaymentParams{}, fmt.Errorf("payment channel %q is not a known value", channel)
 	}
-	if p.InvoiceID == nil || *p.InvoiceID == uuid.Nil {
-		return gen.CreatePaymentParams{}, fmt.Errorf("payment requires its invoice")
-	}
-	var quantity *int32
-	if p.Quantity != nil {
-		if *p.Quantity < 1 || *p.Quantity > math.MaxInt32 {
-			return gen.CreatePaymentParams{}, fmt.Errorf("payment quantity %d is out of range", *p.Quantity)
-		}
-		q := int32(*p.Quantity) // #nosec G115 -- range checked above
-		quantity = &q
+	hasInvoice := p.InvoiceID != nil && *p.InvoiceID != uuid.Nil
+	hasCheckout := p.CheckoutSessionID != nil && *p.CheckoutSessionID != uuid.Nil
+	if hasInvoice == hasCheckout {
+		return gen.CreatePaymentParams{}, fmt.Errorf("payment requires one invoice or checkout session")
 	}
 	return gen.CreatePaymentParams{
 		ID:                p.ID,
@@ -105,31 +71,23 @@ func paymentInsertParams(p *models.Payment) (gen.CreatePaymentParams, error) {
 		Rail:              rail,
 		TransactionID:     p.TransactionID,
 		Amount:            p.Amount,
-		ListAmount:        p.ListAmount,
 		Currency:          currency,
-		Status:            p.Status,
+		Status:            status,
 		PspID:             p.PspID,
 		SubscriptionID:    p.SubscriptionID,
 		RefundedPaymentID: p.RefundedPaymentID,
-		DiscountCode:      p.DiscountCode,
-		DiscountReason:    p.DiscountReason,
-		DiscountMetadata:  discountMeta,
 		Metadata:          meta,
-		PurchasedAt:       p.PurchasedAt,
+		OccurredAt:        p.OccurredAt,
 		CreatedAt:         p.CreatedAt,
 		CardBrand:         p.CardBrand,
 		CardLast4:         p.CardLast4,
 		CustomerID:        p.CustomerID,
-		AttemptKind:       p.AttemptKind,
-		FailureCode:       p.FailureCode,
-		FailureReason:     p.FailureReason,
 		ReversalKind:      p.ReversalKind,
 		RefundReason:      refundReason(p),
 		PaymentMethodID:   p.PaymentMethodID,
 		TokenType:         p.TokenType,
-		MoneyMovement:     string(movement),
 		InvoiceID:         p.InvoiceID,
-		Quantity:          quantity,
+		CheckoutSessionID: p.CheckoutSessionID,
 	}, nil
 }
 
@@ -185,10 +143,10 @@ func (s *PaymentService) insert(ctx context.Context, payment *models.Payment) er
 // queueSaleMonitor re-evaluates the PSP's flagged dispute programs once a
 // sale settled on it.
 func (s *PaymentService) queueSaleMonitor(ctx context.Context, p gen.CreatePaymentParams) error {
-	if p.PspID == nil || p.Status != PaymentStatusSucceededValue || p.Amount <= 0 || p.RefundedPaymentID != nil || p.MoneyMovement != string(models.MoneyMovementRail) {
+	if p.PspID == nil || p.ReversalKind != nil || p.Amount <= 0 {
 		return nil
 	}
-	settled := p.PurchasedAt
+	settled := p.OccurredAt
 	if settled.IsZero() {
 		settled = s.now()
 	}
@@ -282,22 +240,6 @@ func (s *PaymentService) AttachRelations(ctx context.Context, payments ...*model
 	return s.attachPaymentRelations(ctx, payments)
 }
 
-func (s *PaymentService) GetByUserID(ctx context.Context, userID string) ([]*models.Payment, error) {
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	tsid, err := db.ResolveCustomerID(userID)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.db.Gen(ctx).ListPaymentsByCustomer(ctx, gen.ListPaymentsByCustomerParams{MerchantID: tid.UUID(), CustomerID: tsid})
-	if err != nil {
-		return nil, err
-	}
-	return models.PaymentsFromGen(rows)
-}
-
 func (s *PaymentService) GetByPSPTransactionID(ctx context.Context, rail models.Rail, transactionID string) (*models.Payment, error) {
 	return s.getByTransactionID(ctx, models.ChannelRail, rail, transactionID)
 }
@@ -351,7 +293,7 @@ func (s *PaymentService) GetRefundTotalByPaymentID(ctx context.Context, paymentI
 	}
 	refunds := make([]refundTotalRow, 0, len(rows))
 	for _, row := range rows {
-		refunds = append(refunds, refundTotalRow{Amount: row.Amount, Status: string(row.Status)})
+		refunds = append(refunds, refundTotalRow{Amount: row.Amount, Status: models.DerefStr(row.Status)})
 	}
 	return effectiveRefundTotalFromLinkedRows(refunds), nil
 }
@@ -468,109 +410,6 @@ func (s *PaymentService) completeRefundReservation(ctx context.Context, reservat
 		return errors.New("no rows affected")
 	}
 	return s.changed(ctx, queryMerchant.UUID(), reservationID, old)
-}
-
-// GetByNMISubscriptionOrder reads the attempt an NMI subscription order
-// reference names.
-func (s *PaymentService) GetByNMISubscriptionOrder(ctx context.Context, orderID string) (*models.Payment, error) {
-	mid, pspID, err := s.pspScope(ctx)
-	if err != nil {
-		return nil, err
-	}
-	row, err := s.db.Gen(ctx).GetPaymentByNMISubscriptionOrder(ctx, gen.GetPaymentByNMISubscriptionOrderParams{MerchantID: mid, PspID: pspID, OrderID: strings.TrimSpace(orderID)})
-	if err != nil {
-		return nil, err
-	}
-	return models.PaymentFromGen(row)
-}
-
-// GetByStripeInvoice reads the payment a Stripe invoice settled.
-func (s *PaymentService) GetByStripeInvoice(ctx context.Context, invoiceID string) (*models.Payment, error) {
-	mid, pspID, err := s.pspScope(ctx)
-	if err != nil {
-		return nil, err
-	}
-	row, err := s.db.Gen(ctx).GetPaymentByStripeInvoice(ctx, gen.GetPaymentByStripeInvoiceParams{MerchantID: mid, PspID: pspID, InvoiceID: strings.TrimSpace(invoiceID)})
-	if err != nil {
-		return nil, err
-	}
-	return models.PaymentFromGen(row)
-}
-
-func (s *PaymentService) pspScope(ctx context.Context) (uuid.UUID, uuid.UUID, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return uuid.Nil, uuid.Nil, err
-	}
-	pspID, err := db.RequirePSPID(ctx)
-	return mid.UUID(), pspID, err
-}
-
-func (s *PaymentService) completeProviderAttempt(ctx context.Context, attemptID uuid.UUID, providerTransactionID string, metadata map[string]any) error {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return queryScopeErr
-	}
-
-	meta, err := models.ToJSONB(metadata)
-	if err != nil {
-		return err
-	}
-	old, err := s.before(ctx, queryMerchant.UUID(), attemptID)
-	if err != nil {
-		return err
-	}
-	rows, err := s.db.Gen(ctx).CompleteProviderAttempt(ctx, gen.CompleteProviderAttemptParams{MerchantID: queryMerchant.UUID(),
-		ID:            attemptID,
-		TransactionID: strings.TrimSpace(providerTransactionID),
-		Metadata:      meta,
-	})
-	if err != nil {
-		return err
-	}
-	if rows < 1 {
-		return errors.New("no rows affected")
-	}
-	if err := s.changed(ctx, queryMerchant.UUID(), attemptID, old); err != nil {
-		return err
-	}
-	// The attempt settled at the rail: it is a sale on its PSP.
-	settled, err := s.db.Gen(ctx).GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: queryMerchant.UUID(), ID: attemptID})
-	if err != nil {
-		return err
-	}
-	if settled.PspID == nil || settled.Amount <= 0 || settled.RefundedPaymentID != nil {
-		return nil
-	}
-	return disputejob.QueueMonitorIfFlagged(ctx, s.db, queryMerchant.UUID(), *settled.PspID, settled.PurchasedAt)
-}
-
-// completeProviderAttemptInPlace books no money: the real charge row did.
-func (s *PaymentService) completeProviderAttemptInPlace(ctx context.Context, attemptID uuid.UUID, metadata map[string]any) error {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return queryScopeErr
-	}
-
-	meta, err := models.ToJSONB(metadata)
-	if err != nil {
-		return err
-	}
-	old, err := s.before(ctx, queryMerchant.UUID(), attemptID)
-	if err != nil {
-		return err
-	}
-	rows, err := s.db.Gen(ctx).CompleteProviderAttemptInPlace(ctx, gen.CompleteProviderAttemptInPlaceParams{MerchantID: queryMerchant.UUID(),
-		ID:       attemptID,
-		Metadata: meta,
-	})
-	if err != nil {
-		return err
-	}
-	if rows < 1 {
-		return errors.New("no rows affected")
-	}
-	return s.changed(ctx, queryMerchant.UUID(), attemptID, old)
 }
 
 // ListPage is one page of payments, newest first.
@@ -693,8 +532,9 @@ func (s *PaymentService) GetLatestChargeBySubscriptionID(ctx context.Context, su
 	return models.PaymentFromGen(row)
 }
 
-// GetSolanaPeriodPaidAmount reads real charges for this subscription's paid period.
-// A no-transfer period has no charge rows and returns zero, never a list price.
+// GetSolanaPeriodPaidAmount is what Solana transfers paid for the
+// subscription's period starting at periodStart, read from the invoice lines
+// serving it. A no-transfer period returns zero, never a list price.
 func (s *PaymentService) GetSolanaPeriodPaidAmount(ctx context.Context, subscriptionID uuid.UUID, periodStart time.Time, currency string) (int64, error) {
 	queryMerchant, err := merchant.Require(ctx)
 	if err != nil {
@@ -706,11 +546,11 @@ func (s *PaymentService) GetSolanaPeriodPaidAmount(ctx context.Context, subscrip
 	}
 	return s.db.Gen(ctx).GetSolanaPeriodPaidAmount(ctx, gen.GetSolanaPeriodPaidAmountParams{
 		MerchantID: queryMerchant.UUID(), PspID: pspID, SubscriptionID: subscriptionID,
-		PeriodStart: periodStart.UTC().Format(time.RFC3339), Currency: moneyutil.NormalizeCurrency(currency),
+		PeriodStart: periodStart, Currency: moneyutil.NormalizeCurrency(currency),
 	})
 }
 
-func (s *PaymentService) markFailed(ctx context.Context, id uuid.UUID) error {
+func (s *PaymentService) markRefundFailed(ctx context.Context, id uuid.UUID) error {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return queryScopeErr
@@ -720,8 +560,12 @@ func (s *PaymentService) markFailed(ctx context.Context, id uuid.UUID) error {
 	if err != nil || old == nil {
 		return err
 	}
-	if err := s.db.Gen(ctx).MarkPaymentFailed(ctx, gen.MarkPaymentFailedParams{MerchantID: queryMerchant.UUID(), ID: id}); err != nil {
+	n, err := s.db.Gen(ctx).MarkRefundFailed(ctx, gen.MarkRefundFailedParams{MerchantID: queryMerchant.UUID(), ID: id})
+	if err != nil {
 		return err
+	}
+	if n != 1 {
+		return errors.New("only a pending refund can be released")
 	}
 	return s.changed(ctx, queryMerchant.UUID(), id, old)
 }

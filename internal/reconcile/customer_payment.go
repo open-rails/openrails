@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -57,8 +56,7 @@ func recordCustomerPayment(ctx context.Context, database *db.DB, merchantID, psp
 			Currency: currency, Total: amount, DueAt: at,
 			Lines: []observed.Line{{Description: "Historical payment", Source: customerPaymentSource, UnitAmount: amount, Amount: amount}},
 			Payment: &models.Payment{CustomerID: customer, Channel: models.ChannelRail, Rail: models.RailNMI,
-				TransactionID: transactionID, Amount: amount, ListAmount: amount, Currency: currency,
-				Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail, PurchasedAt: at, CreatedAt: at, Metadata: metadata},
+				TransactionID: transactionID, Amount: amount, Currency: currency, OccurredAt: at, CreatedAt: at, Metadata: metadata},
 			Settled: true, SettlementSource: "cash",
 		}, now)
 		return err

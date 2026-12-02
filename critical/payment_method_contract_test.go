@@ -39,7 +39,142 @@ func saveMethod(t *testing.T, a *authorityWorld, p *providerLedger, bearer, last
 	return &method
 }
 
+// buyWithCard is alice buying a daily plan in currency with a saved card; the
+// engine renews it.
+func buyWithCard(t *testing.T, a *authorityWorld, key string, currency catalog.Currency, method billing.PaymentMethodID) billing.Subscription {
+	t.Helper()
+	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
+	require.NoError(t, err)
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: currency, Kind: "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24)}})
+	require.NoError(t, err)
+	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
+		Payment: &billing.PaymentParams{PaymentMethodID: &method}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "buy-" + key})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	invoice := paidCheckoutInvoice(t, a, raw)
+	require.NotNil(t, invoice.Lines[0].SubscriptionID)
+	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+	require.NoError(t, err)
+	require.Equal(t, "engine", string(sub.CollectionPolicy))
+	return *sub
+}
+
+// myMethods are alice's saved cards by id.
+func myMethods(t *testing.T, a *authorityWorld) map[billing.PaymentMethodID]billing.PaymentMethod {
+	t.Helper()
+	status, raw := a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var page billing.ListPage[billing.PaymentMethod]
+	require.NoError(t, json.Unmarshal(raw, &page))
+	out := map[billing.PaymentMethodID]billing.PaymentMethod{}
+	for _, m := range page.Items {
+		out[m.ID] = m
+	}
+	return out
+}
+
+// paidSubscriptions are the subscriptions a card pays.
+func paidSubscriptions(m billing.PaymentMethod) []billing.SubscriptionID {
+	out := []billing.SubscriptionID{}
+	for _, s := range m.Subscriptions {
+		out = append(out, s.ID)
+	}
+	return out
+}
+
+// myDefault is alice's default card, as GET /v1/me reads it.
+func myDefault(t *testing.T, a *authorityWorld) *billing.PaymentMethodID {
+	t.Helper()
+	status, raw := a.request(t, http.MethodGet, "/v1/me", a.aliceToken, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var me billing.CustomerAccount
+	require.NoError(t, json.Unmarshal(raw, &me))
+	return me.DefaultPaymentMethodID
+}
+
 func TestPaymentMethodContracts(t *testing.T) {
+	t.Run("OR-J12-S84/one-default-pays-a-usd-and-a-eur-subscription-without-a-card-of-their-own", func(t *testing.T) {
+		a, p := newPaymentWorld(t)
+		first := saveMethod(t, a, p, a.aliceToken, "4242")
+		setDefaultCard(t, a, a.aliceToken, first.ID)
+		dollars := buyWithCard(t, a, "dollar-plan", "USD", first.ID)
+		euros := buyWithCard(t, a, "euro-plan", "EUR", first.ID)
+		require.Nil(t, dollars.PaymentMethodID, "bought with the default, it follows the default")
+		require.Nil(t, euros.PaymentMethodID, "in either currency")
+		require.ElementsMatch(t, []billing.SubscriptionID{dollars.ID, euros.ID}, paidSubscriptions(myMethods(t, a)[first.ID]))
+
+		// One change, no currency: the new card pays both.
+		second := saveMethod(t, a, p, a.aliceToken, "5556")
+		setDefaultCard(t, a, a.aliceToken, second.ID)
+		require.Equal(t, &second.ID, myDefault(t, a))
+		methods := myMethods(t, a)
+		require.True(t, methods[second.ID].Default)
+		require.False(t, methods[first.ID].Default)
+		require.ElementsMatch(t, []billing.SubscriptionID{dollars.ID, euros.ID}, paidSubscriptions(methods[second.ID]))
+		require.Empty(t, methods[first.ID].Subscriptions)
+		for _, sub := range []billing.Subscription{dollars, euros} {
+			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			require.NoError(t, err)
+			require.Nil(t, current.PaymentMethodID, "it still follows the default")
+			i := slices.IndexFunc(methods[second.ID].Mandates, func(m billing.Mandate) bool {
+				return m.Kind == billing.MandateRecurring && m.SubscriptionID != nil && *m.SubscriptionID == sub.ID
+			})
+			require.GreaterOrEqual(t, i, 0, "its recurring agreement moved onto the new default")
+		}
+		unscheduled := slices.IndexFunc(methods[second.ID].Mandates, func(m billing.Mandate) bool { return m.Kind == billing.MandateUnscheduled })
+		require.GreaterOrEqual(t, unscheduled, 0, "one collection agreement, the customer's")
+	})
+	t.Run("OR-J12-S85/a-default-change-is-refused-when-a-following-subscription-is-on-another-psp-account", func(t *testing.T) {
+		a, journal := newNMIWorld(t, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.PSPs["second"] = openrails.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-second-nmi-key",
+				WebhookSigningSecret: "critical-second-nmi-webhook", TokenizationKey: "critical-second-collect-key"}.PSPConfig()
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		listed, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		psps := map[string]billing.PSPID{}
+		for _, psp := range listed.Items {
+			require.Equal(t, billing.PSPStatusActive, psp.Status, psp.Key)
+			psps[psp.Key] = psp.ID
+		}
+		require.Len(t, psps, 2)
+		save := func(psp billing.PSPID, last4 string) billing.PaymentMethod {
+			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psp,
+				Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4, Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			var method billing.PaymentMethod
+			require.NoError(t, json.Unmarshal(raw, &method))
+			return method
+		}
+		onSecond := save(psps["second"], "1881")
+		setDefaultCard(t, a, a.aliceToken, onSecond.ID)
+		// A euro plan on the second account follows the default.
+		euros := buyWithCard(t, a, "euro-plan", "EUR", onSecond.ID)
+		require.Nil(t, euros.PaymentMethodID)
+		require.Equal(t, psps["second"], euros.PSPID)
+
+		// A dollar default on the first account would leave the euro plan on a
+		// card its account cannot charge: refused, whatever the currency.
+		onFirst := save(psps["nmi"], "4242")
+		status, raw := a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: onFirst.ID})
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"payment_method_psp_mismatch"`)
+
+		// Nothing changed.
+		require.Equal(t, &onSecond.ID, myDefault(t, a))
+		methods := myMethods(t, a)
+		require.True(t, methods[onSecond.ID].Default)
+		require.False(t, methods[onFirst.ID].Default)
+		require.Equal(t, []billing.SubscriptionID{euros.ID}, paidSubscriptions(methods[onSecond.ID]))
+		require.Empty(t, methods[onFirst.ID].Subscriptions)
+		require.False(t, slices.ContainsFunc(methods[onFirst.ID].Mandates, func(m billing.Mandate) bool { return m.Kind == billing.MandateUnscheduled }),
+			"the refused card carries no collection agreement")
+		current, err := a.alpha.GetSubscription(t.Context(), euros.ID)
+		require.NoError(t, err)
+		require.Nil(t, current.PaymentMethodID)
+	})
 	t.Run("OR-J12-S78/an-imported-card-not-yet-paid-with-gets-a-plain-default-refusal", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		vaultID := journal.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
@@ -60,7 +195,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.Len(t, methods.Items, 1)
 		require.False(t, methods.Items[0].Reusable)
 		require.Contains(t, string(raw), `"default_eligible":false`)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: methods.Items[0].ID})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: methods.Items[0].ID})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		var refusal struct {
 			Error billing.ErrorDetails `json:"error"`
@@ -85,7 +220,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		listed, err := json.Marshal(recurring)
 		require.NoError(t, err)
 		require.Contains(t, string(listed), `"default_eligible":false`)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: *sub.PaymentMethodID})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: *sub.PaymentMethodID})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.NoError(t, json.Unmarshal(raw, &refusal))
 		require.Equal(t, billing.CodeDefaultPaymentMethodInvalid, refusal.Error.Code)
@@ -109,7 +244,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		listed, err = json.Marshal(methods.Items[i])
 		require.NoError(t, err)
 		require.Contains(t, string(listed), `"default_eligible":true`)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: saved.ID})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: saved.ID})
 		require.Equal(t, http.StatusOK, status, string(raw))
 	})
 	t.Run("OR-J12-S81/a-parked-card-is-not-offered-as-a-default", func(t *testing.T) {
@@ -151,7 +286,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 			require.Equal(t, billing.MandateActive, m.Status)
 		}
 		require.False(t, parked.DefaultEligible, "a parked card is not offered as a default")
-		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: saved.ID})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: saved.ID})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"default_payment_method_invalid"`)
 	})
@@ -186,16 +321,15 @@ func TestPaymentMethodContracts(t *testing.T) {
 		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
 		pay := func(bearer string, method billing.PaymentMethodID, key string) (int, []byte) {
-			return a.request(t, http.MethodPost, "/v1/me/invoices", bearer, billing.CreateMyInvoiceParams{
-				Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
-				Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method},
+			return a.request(t, http.MethodPost, "/v1/me/checkout-sessions", bearer, billing.CreateMyCheckoutSessionParams{
+				Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
+				Payment: &billing.PaymentParams{PaymentMethodID: &method},
 			}, map[string]string{"Idempotency-Key": key})
 		}
 		status, raw = pay(a.bobToken, bobCard.ID, "bob-saved-card")
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.Equal(t, billing.InvoiceComplete, invoice.Status, string(raw))
+		invoice := paidCheckoutInvoice(t, a, raw)
+		require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 		status, raw = save(a.bobToken, card)
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		require.Contains(t, string(raw), `"code":"card_attempts_blocked"`)
@@ -254,7 +388,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		setup := p.core.Submitted("/v1/setup_intents")
 		require.Len(t, setup, 1)
 		input := saleInput(t, a, p)
-		input.Payment, input.Reusable = &billing.InvoicePaymentParams{PaymentMethodID: &saved.ID}, nil
+		input.Payment, input.Reusable = &billing.PaymentParams{PaymentMethodID: &saved.ID}, nil
 		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
 		p.mu.Lock()
 		p.responseGate = gate
@@ -267,13 +401,13 @@ func TestPaymentMethodContracts(t *testing.T) {
 		}
 		finished := make(chan response, 1)
 		go func() {
-			status, raw, err := a.do(t.Context(), http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "owned-card-sale"})
+			status, raw, err := a.do(t.Context(), http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "owned-card-sale"})
 			finished <- response{status, raw, err}
 		}()
 		select {
 		case <-gate.arrived:
 		case <-time.After(10 * time.Second):
-			t.Fatal("invoice did not reach the provider acceptance barrier")
+			t.Fatal("checkout did not reach the provider acceptance barrier")
 		}
 		require.Len(t, p.effects(t), 1)
 		status, raw := a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+saved.ID.String(), a.aliceToken, nil)
@@ -286,16 +420,17 @@ func TestPaymentMethodContracts(t *testing.T) {
 		answer := <-finished
 		require.NoError(t, answer.err)
 		require.Equal(t, http.StatusCreated, answer.status, string(answer.raw))
-		var accepted billing.Invoice
-		require.NoError(t, json.Unmarshal(answer.raw, &accepted))
-		require.Equal(t, billing.InvoiceComplete, accepted.Status)
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "owned-card-sale"})
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		var replay billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &replay))
+		accepted := readCheckout(t, answer.raw)
+		paid := paidCheckoutInvoice(t, a, answer.raw)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "owned-card-sale"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		replay := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, replay.Status)
 		require.Equal(t, accepted.ID, replay.ID)
-		require.Equal(t, accepted.Payment.PaymentID, replay.Payment.PaymentID)
-		payment, err := a.alpha.GetPayment(t.Context(), *accepted.Payment.PaymentID)
+		require.Equal(t, accepted.InvoiceID, replay.InvoiceID)
+		require.Equal(t, paid.Payment.PaymentID, replay.Payment.PaymentID)
+		require.NotNil(t, paid.Payment.PaymentID)
+		payment, err := a.alpha.GetPayment(t.Context(), *paid.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
 		require.EqualValues(t, 30_000_000, payment.Amount)
@@ -332,7 +467,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &methods))
 		require.Empty(t, methods.Items)
 		require.Empty(t, p.effects(t))
-		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, facts.Events)
 
@@ -353,12 +488,12 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.NoError(t, err)
 		price, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 		require.NoError(t, err)
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &old.ID}}
-		status, raw = nmi.request(t, http.MethodPost, "/v1/me/invoices", nmi.aliceToken, input, map[string]string{"Idempotency-Key": "removed-card-purchase"})
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &old.ID}}
+		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, input, map[string]string{"Idempotency-Key": "removed-card-purchase"})
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_stale"`)
 		journal.money(t, 0, 0)
-		facts, err = nmi.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+		facts, err = nmi.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, facts.Events)
 	})
@@ -380,7 +515,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		case <-time.After(15 * time.Second):
 			t.Fatal("accepted renewal never reached provider")
 		}
-		status, raw := a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: replacement.ID})
+		status, raw := a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: replacement.ID})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		_, err := a.alpha.SetSubscriptionPaymentMethod(t.Context(), sub.ID, billing.SetSubscriptionPaymentMethodParams{PaymentMethodID: &replacement.ID})
 		require.Error(t, err)

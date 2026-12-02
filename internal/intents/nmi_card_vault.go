@@ -125,7 +125,7 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 	}
 	client, err := h.Clients.ResolveClientForPSP(ctx, intent.Rail, *intent.PspID)
 	if err != nil {
-		return Parked(fmt.Sprintf("nmi client not configured for provider %q: %v", intent.Rail, err))
+		return ParkedOn(fmt.Sprintf("nmi client not configured for provider %q: %v", intent.Rail, err), err)
 	}
 	vault, billingEntry := CardVaultID(intent.ID), CardBillingID(intent.ID)
 

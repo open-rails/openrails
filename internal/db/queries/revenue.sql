@@ -48,10 +48,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_access_id = sqlc.arg
 SELECT p.* FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.invoice_id = sqlc.arg(invoice_id)::uuid
-  AND p.amount > 0 AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL
-  AND p.status IN ('succeeded', 'refunded') AND p.deleted_at IS NULL
-  AND (p.money_movement = 'rail' OR p.channel = 'manual')
-ORDER BY COALESCE(p.id = o.payment_id, false) DESC, p.purchased_at, p.id;
+  AND p.amount > 0 AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+ORDER BY COALESCE(p.id = o.payment_id, false) DESC, p.occurred_at, p.id;
 
 -- name: GetInvoiceNonCashSettlement :one
 -- What the first settled provider bill of an invoice says was settled without
@@ -73,4 +71,3 @@ LIMIT 1;
 SELECT id, revoked_at, deleted_at, ends_at FROM billing.product_access
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY id;
-

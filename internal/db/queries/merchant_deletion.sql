@@ -15,7 +15,7 @@ WHERE m.deleted_at IS NULL AND m.status = 'active' AND m.permission_group_id IS 
   AND NOT EXISTS (SELECT 1 FROM billing.customers x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.payments x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.subscriptions x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.balances x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.money_accounts x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.psps x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.custodians x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.webhook_events x WHERE x.merchant_id = m.id)
@@ -53,8 +53,8 @@ ORDER BY deleted_at, id LIMIT sqlc.arg(batch_limit)::bigint;
 -- Soft-delete blockers: billing still running for the merchant's customers,
 -- who could no longer cancel, pay or use what they paid for once every route
 -- refuses the merchant: a subscription that bills or may (pending included),
--- access a subscription paid for that has not run out, an open invoice, an
--- unfinished provider operation. New rows reference billing.merchants, so the
+-- access a subscription paid for that has not run out, an open invoice or
+-- checkout, or an unfinished provider operation. New rows reference billing.merchants, so the
 -- merchant's row lock (LockMerchantDeletionState) holds their inserts back.
 SELECT
   EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND deleted_at IS NULL
@@ -62,6 +62,8 @@ SELECT
   EXISTS (SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid
           AND source_type IN ('subscription', 'grace') AND revoked_at IS NULL AND deleted_at IS NULL
           AND (ends_at IS NULL OR ends_at > sqlc.arg(now)::timestamptz))::boolean AS paid_access,
-  EXISTS (SELECT 1 FROM billing.invoices WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status IN ('open', 'processing'))::boolean AS invoices,
+  EXISTS (SELECT 1 FROM billing.invoices WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'open')::boolean AS invoices,
+  EXISTS (SELECT 1 FROM billing.checkout_sessions WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'open'
+          AND (expires_at > sqlc.arg(now)::timestamptz OR payment_status = 'processing'))::boolean AS checkouts,
   EXISTS (SELECT 1 FROM billing.provider_intents WHERE merchant_id = sqlc.arg(merchant_id)::uuid
           AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS operations;

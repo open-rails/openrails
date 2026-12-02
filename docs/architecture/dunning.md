@@ -69,7 +69,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
   before the next renewal leaves the case `past_due` with no retry and
   `grace_ends_at` at that renewal, where the due pass ends it
   (`EndAdviceDeferred`). A case whose last scheduled retry the advice set ends
-  exhausted with cancel feedback `issuer_deferred`. A retry late for any other
+  exhausted with the cancel reason `issuer_deferred`. A retry late for any other
   reason keeps the policy's schedule, and a quick transient retry still waits
   for standing advice. Advice is a card's: a new card, or the old one an
   account updater replaced, drops it and the deferral it set (`ReplaceMethod`,
@@ -81,8 +81,8 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
   `payment_method_update_required` (`payment_method_failed` when it queues a
   refresh of a possibly reissued card) and sets `grace_ends_at` to the window's end;
   an expired card may queue a refresh ([payment methods](payment-methods.md)).
-- `NonRecoverable` or a spent schedule cancels, ends access and queues the provider cancel, given a certainty leg and an open `destructive.Gate`. Otherwise `lifecycle.TerminalHeld` keeps engine members `past_due`, makes NMI-schedule members `unverified`, and raises `life.terminal_outcome.held`, which alerts the merchant's operator once per case; its recommended action names what lets the outcome apply (the merchant's destructive arming, a billing import's cancellation cap, a re-import, or a provider check).
-  A held engine case's `grace_ends_at` is the held instant; `EndHeldOutcome` ends it on the next due pass once the merchant is armed. Its held finding closes when the case ends by any route.
+- `NonRecoverable` or a spent schedule cancels, ends access and queues the provider cancel, given a certainty leg and an open `destructive.Gate`. Otherwise `lifecycle.TerminalHeld` keeps engine members `past_due`, makes NMI-schedule members `unverified`, and records it: one the merchant's disarmed destructive actions or limited writes hold is a record (`subscription:<id>`) of that cause's finding (`life.block.destructive`, `life.block.writes`); any other raises `life.terminal_outcome.held`, which alerts the merchant's operator once per case and names what lets the outcome apply (a billing import's cancellation cap, a re-import, or a provider check).
+  A held engine case's `grace_ends_at` is the held instant; `EndHeldOutcome` ends it on the merchant's due pass that arming queues. Its record closes when the case ends by any route.
 - Access while dunning is a grace grant (`dunningAccess`), unless
   `access_during_dunning` is `suspend`.
   A renewal recovered under `access_during_dunning: suspend` is backdated to its original due date, so the customer pays for the days without access.
@@ -94,7 +94,7 @@ hourly `openrails.billing_pass`. It reads merchant ids
 each merchant's `RunInMerchantScope`. A due row gets one action: an NMI retry
 is enqueued (`ManualRebillHandler.EnqueueScheduled`); an engine renewal is
 admitted ([subscriptions](subscriptions.md)); an expired wait ends
-(`ExpireAwaitingMethod`), and so does a case the advice deferred to its renewal
+(`EndDue` with `EndAwaitingMethod`), and so does a case the advice deferred to its renewal
 (`EndAdviceDeferred`); a stale row parks `unverified` (`ApplyLocalUnknown`);
 or the provider is asked by id (`AskProviderPastGrace`). A second scan asks about
 provider-billed subscriptions whose paid period ended before their rail's
@@ -104,7 +104,7 @@ whose processing fails raises `life.due_pass.refused`; a row left unchanged is
 due again at the next pass, and one still due a day past its due day is in the
 pass's overdue report (`openrails_job_progress`).
 
-**Resumed collection.** No special action resumes collection: the stale-row rule above parks a renewal older than its window `unverified`, and the provider read that follows decides it (`reconcile.ResumeDecision`); an import's first read decides its subscriptions the same way, from the period NMI's live schedule is in. An NMI schedule whose read finds the renewal declined (or skipped) and the schedule live (NMI's next charge ahead), with no case of its own run for it, opens a resumed case (`SubscriptionLifecycleService.ResumeCollection`, lifecycle event `collection_resumed`): the periods NMI billed and declined meanwhile are passed over unbilled (their open renewal bills are voided, and a later receipt settles no cycle before the case's renewal), and the case collects the renewal NMI's current period starts at, since NMI charges on its own dates. Each NMI decline is the unpaid cycle its day falls in (`observed.ScheduleBill`). Its first attempt is due at once, under the merchant's current policy; when the due pass admits it, `resumed_at` moves to it, and the window and retry schedule run from there (`CaseStart`), so declines before the pause spend none of the case. Resumed cases' attempts, first and retries, draw on the merchant's daily budget (`resumed_attempts_per_day`, default 50, `collection.DefaultResumedAttemptsPerDay`; 0 holds them): `DunningWorker.resumedPass` takes them first in each pass, in the order `ListDueResumedSubscriptions` gives (cases already attempted, so their retries keep their days; then a card whose account updater answered since the renewal was due; then the most recently paid), counts the day's admissions by their operations' `origin_reason` (`intents.ResumedRecoveryReason`, the UTC day), and moves an attempt the budget cannot take to the next budget day (`DeferResumedAttempt`). A case still waiting runs its window from its due attempt, so the budget delays a case but never shortens it. On-time renewals and their retries are never counted. A success pays NMI's current period, ending where NMI charges the next. A non-recoverable answer ends it at once and network advice holds as in any case; like every NMI case it stops at NMI's next own charge, after which a fresh read resumes that renewal. A subscription whose last paid period began more than six months (`reconcile.ResumeCutoff`) before the read ends unpaid instead, never charged: certainty leg `collection.CertaintyResumeCutoff`, cancel feedback `unpaid_past_resume_cutoff`, the NMI delete queued, through the same destructive gate and cancel cap. A member's cancel and a chargeback are final: a canceled row is never read into a case. An engine renewal whose whole period elapsed is still refused for the operator.
+**Resumed collection.** No special action resumes collection: the stale-row rule above parks a renewal older than its window `unverified`, and the provider read that follows decides it (`reconcile.ResumeDecision`); an import's first read decides its subscriptions the same way, from the period NMI's live schedule is in. An NMI schedule whose read finds the renewal declined (or skipped) and the schedule live (NMI's next charge ahead), with no case of its own run for it, opens a resumed case (`SubscriptionLifecycleService.ResumeCollection`, lifecycle event `collection_resumed`): the periods NMI billed and declined meanwhile are passed over unbilled (their open renewal bills are voided, and a later receipt settles no cycle before the case's renewal), and the case collects the renewal NMI's current period starts at, since NMI charges on its own dates. Each NMI decline is the unpaid cycle its day falls in (`observed.ScheduleBill`). Its first attempt is due at once, under the merchant's current policy; when the due pass admits it, `resumed_at` moves to it, and the window and retry schedule run from there (`CaseStart`), so declines before the pause spend none of the case. Resumed cases' attempts, first and retries, draw on the merchant's daily budget (`resumed_attempts_per_day`, default 50, `collection.DefaultResumedAttemptsPerDay`; 0 holds them): `DunningWorker.resumedPass` takes them first in each pass, in the order `ListDueResumedSubscriptions` gives (cases already attempted, so their retries keep their days; then a card whose account updater answered since the renewal was due; then the most recently paid), counts the day's admissions by their operations' `origin_reason` (`intents.ResumedRecoveryReason`, the UTC day), and moves an attempt the budget cannot take to the next budget day (`DeferResumedAttempt`). A case still waiting runs its window from its due attempt, so the budget delays a case but never shortens it. On-time renewals and their retries are never counted. A success pays NMI's current period, ending where NMI charges the next. A non-recoverable answer ends it at once and network advice holds as in any case; like every NMI case it stops at NMI's next own charge, after which a fresh read resumes that renewal. A subscription whose last paid period began more than six months (`reconcile.ResumeCutoff`) before the read ends unpaid instead, never charged: certainty leg `collection.CertaintyResumeCutoff`, cancel reason `unpaid_past_resume_cutoff`, the NMI delete queued, through the same destructive gate and cancel cap. A member's cancel and a chargeback are final: a canceled row is never read into a case. An engine renewal whose whole period elapsed is still refused for the operator.
 
 **Customer retries.** `POST /v1/me/subscriptions/{id}/retry-now` (NMI
 schedules) and paying an engine renewal invoice with the subscription's card pass
@@ -133,7 +133,7 @@ Tables: `subscriptions` (`retry_attempts`, `transient_retries`, `next_retry_at`,
   `invoice_overdue`, `invoice_collection_stopped`, `account_delinquent`,
   `account_delinquency_cleared`; host events `delinquency.*`
   (`billing.DelinquencyHostEvent`); findings `life.due_pass.refused`,
-  `life.terminal_outcome.held`, `life.cadence.unknown`, `life.decline.unmapped`.
+  `life.terminal_outcome.held`, `life.block.destructive`, `life.cadence.unknown`, `life.decline.unmapped`.
 
 ## Guarantees
 
@@ -217,12 +217,12 @@ Checks:
 - OR-J16-S51 and S52: the retry caps hold the networks' reattempt limits.
 
 ### 9. Destructive-action safeguards
-A terminal outcome needs a certainty leg and an open `destructive.Gate`. Under `limited`, the due pass holds terminal cancellations. A held engine case ends as a spent schedule on the first due pass after the merchant is armed (`EndHeldOutcome`); its finding closes when the case ends by any route. A held outcome keeps access and raises `life.terminal_outcome.held`, alerting the operator once (OR-J06-S70). Waiving and marking uncollectible run through `destructive.RunLocal` (`waive_order`, `mark_uncollectible`).
+A terminal outcome needs a certainty leg and an open `destructive.Gate`. Under `limited`, the due pass holds terminal cancellations. A held engine case ends as a spent schedule on the due pass arming queues (`EndHeldOutcome`); its record closes when the case ends by any route. A held outcome keeps access under its cause's finding, alerting the operator once (OR-J06-S70). Waiving and marking uncollectible run through `destructive.RunLocal` (`waive_order`, `mark_uncollectible`).
 `subscription_changes` records the actor of each status change.
 
 Checks:
 - The engine, NMI, converge and Solana crank callers pass `TerminalBlocked` from `destructive.Gate` (OR-J34-S39), for any decline, since spending the schedule is terminal too.
-- `ExpireAwaitingMethod` keeps a blocked row (OR-J16-S31).
+- `EndDue` keeps a blocked row, under its cause's finding (OR-J16-S31).
 
 ## Tests
 
