@@ -24,10 +24,13 @@ import (
 
 // SyncConfig reconciles a freshly loaded configuration with the identities
 // Postgres records, the cache's SyncFunc: it registers each document's PSP and
-// custodian identity, refuses changes to an existing PSP's identity, releases
-// an archived PSP's fingerprint and fingerprints the rest. A document it
-// cannot serve moves into Rejected and its previously served version keeps
-// serving. Unchanged Vault versions skip the work.
+// custodian identity. A label that now declares another account moves to it
+// (a new PSP is registered); the account it held keeps its records, and stays
+// superseded until a document declares it again (moveLabels). It refuses an
+// account another merchant or another label holds and a Solana network
+// change, releases an archived PSP's fingerprint and fingerprints the rest. A
+// document it cannot serve moves into Rejected and its previously served
+// version keeps serving. Unchanged Vault versions skip the work.
 func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previous, loaded merchantdocs.Set) (merchantdocs.Set, error) {
 	if s == nil || s.pool == nil {
 		return loaded, nil
