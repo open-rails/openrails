@@ -1530,9 +1530,11 @@ CREATE TABLE billing.subscription_changes (
     CONSTRAINT subscription_changes_from_price_id_fkey FOREIGN KEY (merchant_id, from_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT subscription_changes_to_price_id_fkey FOREIGN KEY (merchant_id, to_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT subscription_changes_price_migration_id_fkey FOREIGN KEY (merchant_id, price_migration_id) REFERENCES billing.price_migrations (merchant_id, id) ON DELETE RESTRICT,
-    CHECK (kind IN ('status', 'card_selection', 'default_card', 'card_version', 'retry_schedule', 'access', 'price')),
+    CHECK (kind IN ('status', 'card_selection', 'default_card', 'card_version', 'retry_schedule', 'access', 'price', 'renewal_missed')),
     CONSTRAINT subscription_changes_status_check CHECK ((kind = 'status') = (to_status IS NOT NULL)),
     CONSTRAINT subscription_changes_price_check CHECK ((kind = 'price') = (to_price_id IS NOT NULL) AND (price_migration_id IS NULL OR kind = 'price')),
+    CONSTRAINT subscription_changes_renewal_missed_check CHECK (kind <> 'renewal_missed' OR (from_current_period_ends_at IS NOT NULL
+        AND decision IN ('provider_skipped', 'provider_stalled', 'provider_reversed', 'provider_unrecorded', 'schedule_gone'))),
     CONSTRAINT subscription_changes_real_transition_check CHECK (
         kind <> 'status'
         OR from_status IS DISTINCT FROM to_status
@@ -1542,7 +1544,7 @@ CREATE TABLE billing.subscription_changes (
     CHECK (to_status IN ('pending', 'active', 'past_due', 'awaiting_method', 'canceled', 'unverified')),
     CHECK (cancel_type IN ('user', 'merchant', 'expired', 'chargeback', 'upgrade', 'provider', 'abandoned', 'unknown'))
 );
-COMMENT ON TABLE billing.subscription_changes IS 'Append-only subscription change log, written by internal/subscriptionlog in the writer''s transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read''s shortening of access a book supplied (kind access: from_grace_ends_at the book''s end, NULL when open-ended; to_grace_ends_at the read''s). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.';
+COMMENT ON TABLE billing.subscription_changes IS 'Append-only subscription change log, written by internal/subscriptionlog in the writer''s transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read''s shortening of access a book supplied (kind access: from_grace_ends_at the book''s end, NULL when open-ended; to_grace_ends_at the read''s), and an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.';
 COMMENT ON COLUMN billing.subscription_changes.cancel_type IS 'The subscription''s cancel_type at transition time (meaningful for to_status=canceled).';
 COMMENT ON COLUMN billing.subscription_changes.occurred_at IS 'When the change was made: a subscription write''s by its writer''s clock (the subscription''s updated_at), an import''s at the instant it records; a default-card or card-version change when recorded.';
 
@@ -1551,6 +1553,9 @@ CREATE INDEX subscription_changes_subscription_id_occurred_at_idx ON billing.sub
 -- A price migration's applied moves.
 CREATE INDEX subscription_changes_price_migration_id_idx ON billing.subscription_changes (merchant_id, price_migration_id, subscription_id)
     WHERE price_migration_id IS NOT NULL;
+-- A renewal is decided missed once.
+CREATE UNIQUE INDEX subscription_changes_renewal_missed_key ON billing.subscription_changes (merchant_id, subscription_id, from_current_period_ends_at)
+    WHERE kind = 'renewal_missed';
 -- The destructive-action breaker counts customers' own cancels.
 CREATE INDEX subscription_changes_customer_cancel_idx ON billing.subscription_changes (occurred_at, merchant_id)
     WHERE kind = 'status' AND to_status = 'canceled' AND origin = 'user';
@@ -1648,36 +1653,6 @@ COMMENT ON COLUMN billing.solana_subscriptions.treasury IS 'Where every pull lan
 CREATE INDEX solana_subscriptions_next_pull_at_idx ON billing.solana_subscriptions (merchant_id, next_pull_at)
     WHERE status = 'active';
 CREATE INDEX solana_subscriptions_subscription_id_idx ON billing.solana_subscriptions (merchant_id, subscription_id);
-
-CREATE TABLE billing.rebill_cycles (
-    id uuid NOT NULL DEFAULT uuidv7(),
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    subscription_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    rail text NOT NULL,
-    owner text NOT NULL CHECK (owner IN ('engine', 'nmi_schedule', 'provider')),
-    due_at timestamptz NOT NULL,
-    amount bigint NOT NULL CHECK (amount >= 0),
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    missed_at timestamptz,
-    miss_reason text,
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT rebill_cycles_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT rebill_cycles_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
-    CONSTRAINT rebill_cycles_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT rebill_cycles_missed_check CHECK ((missed_at IS NULL) = (miss_reason IS NULL)),
-    CHECK (miss_reason IN ('held', 'refused', 'method_unusable', 'not_attempted', 'provider_skipped', 'provider_stalled', 'provider_reversed', 'provider_unrecorded', 'schedule_gone'))
-);
-COMMENT ON TABLE billing.rebill_cycles IS 'Each renewal charge a subscription is expected to make, one per due date, whoever collects it; its charge attempts point at it, so a missed renewal shows. Retention: rows are deleted 25 months (761 days) after due_at, once their attempts are gone.';
-COMMENT ON COLUMN billing.rebill_cycles.amount IS 'What the cycle bills: the provider''s stated charge, else the subscription''s price for its seats.';
-COMMENT ON COLUMN billing.rebill_cycles.missed_at IS 'When the cycle passed its owner''s deadline with no attempt; a later attempt still attaches to the cycle.';
-
-CREATE INDEX rebill_cycles_customer_id_idx ON billing.rebill_cycles (merchant_id, customer_id);
-CREATE INDEX rebill_cycles_due_at_idx ON billing.rebill_cycles (merchant_id, due_at);
-CREATE INDEX rebill_cycles_psp_id_due_at_idx ON billing.rebill_cycles (merchant_id, psp_id, due_at);
-CREATE UNIQUE INDEX rebill_cycles_subscription_id_due_at_key ON billing.rebill_cycles (merchant_id, subscription_id, due_at);
 
 -- ---------------------------------------------------------------------------
 -- Invoices, payments and access
@@ -1846,6 +1821,8 @@ CREATE TABLE billing.invoices (
     embedded boolean,
     checkout_session_id uuid,
     owed_through_at timestamptz,
+    source_kind text,
+    source_key text,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT invoices_customer_id_id_key UNIQUE (merchant_id, customer_id, id),
     CONSTRAINT invoices_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
@@ -1896,7 +1873,13 @@ CREATE TABLE billing.invoices (
         AND (request_digest IS NULL OR octet_length(request_digest) = 32)
     ),
     CHECK (collection_method IN ('charge_automatically', 'send_invoice')),
-    CONSTRAINT invoices_checkout_session_check CHECK (checkout_session_id IS NULL OR origin IN ('checkout', 'subscription'))
+    CONSTRAINT invoices_checkout_session_check CHECK (checkout_session_id IS NULL OR origin IN ('checkout', 'subscription')),
+    CONSTRAINT invoices_source_check CHECK (
+        (source_kind IS NULL) = (source_key IS NULL)
+        AND (source_kind IS NULL OR psp_id IS NOT NULL)
+        AND octet_length(source_kind) BETWEEN 1 AND 128
+        AND octet_length(source_key) BETWEEN 1 AND 512
+    )
 );
 COMMENT ON TABLE billing.invoices IS 'Every bill a customer pays or owes (a paid checkout''s invoice, a merchant invoice, a renewal whoever collects it, a usage bill): its frozen total in one currency and its payment state. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.invoices.origin IS 'checkout (issued paid when its checkout session completed), merchant (a bill the merchant created for the customer), subscription (a renewal of a subscription) or usage (owed charges billed in arrears for a period).';
@@ -1917,11 +1900,14 @@ COMMENT ON COLUMN billing.invoices.next_collection_attempt_at IS 'When a usage i
 COMMENT ON COLUMN billing.invoices.collection_owner IS 'Frozen collection authority: engine, NMI schedule with existing OpenRails dunning, or provider billing. A provider bill is never a generic local charge command.';
 COMMENT ON COLUMN billing.invoices.subscription_bill_kind IS 'Initial observed enrollment, renewal, or a separate adjustment bill; NULL on a provider receipt of a subscription no read has dated, or one before its start (it may be the initial). Provider bills use scoped provider identity rather than period timestamps as document identity.';
 COMMENT ON COLUMN billing.invoices.embedded IS 'The merchant''s page frames the pay URL, only on its registered origins (settings payment_page.embed_origins); otherwise the customer is sent to it.';
+COMMENT ON COLUMN billing.invoices.source_kind IS 'The provider bill the invoice records (a provider''s renewal, receipt or invoice); source_key is its identity on psp_id, and each identity records one invoice. NULL on an invoice OpenRails issued, a provider bill recorded onto it included.';
 COMMENT ON COLUMN billing.invoices.checkout_session_id IS 'The checkout session whose completion issued the invoice (origin checkout), or that bought the subscription a renewal bills.';
 COMMENT ON CONSTRAINT invoices_paid_payment_check ON billing.invoices IS 'A paid invoice was paid by its payment, unless it was free, is a usage invoice, is collected by a provider, or is in a merchant''s unit: the customer''s balance paid it, in credit_spend legs naming the invoice.';
 
 CREATE UNIQUE INDEX invoices_checkout_session_purchase_key ON billing.invoices (merchant_id, checkout_session_id)
     WHERE origin = 'checkout' AND checkout_session_id IS NOT NULL;
+CREATE UNIQUE INDEX invoices_source_key ON billing.invoices (merchant_id, psp_id, source_kind, source_key)
+    WHERE source_kind IS NOT NULL;
 CREATE INDEX invoices_created_at_id_idx ON billing.invoices (merchant_id, created_at DESC, id DESC);
 CREATE INDEX invoices_customer_id_created_at_id_idx ON billing.invoices (merchant_id, customer_id, created_at DESC, id DESC);
 CREATE INDEX invoices_customer_purchases_idx ON billing.invoices (merchant_id, customer_id)
@@ -2639,99 +2625,31 @@ CREATE UNIQUE INDEX provider_intents_subscription_id_tier_change_subscription_ke
 CREATE INDEX provider_intents_updated_at_idx ON billing.provider_intents (merchant_id, updated_at)
     WHERE status IN ('succeeded', 'failed_terminal', 'superseded', 'expired') AND intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater');
 
-CREATE TABLE billing.provider_bills (
-    merchant_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    source_kind text NOT NULL,
-    source_key text NOT NULL,
-    invoice_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    snapshot jsonb NOT NULL CHECK (jsonb_typeof(snapshot) = 'object' AND octet_length(snapshot::text) <= 262144),
-    provider_reference text NOT NULL,
-    settlement_source text,
-    non_cash_amount bigint NOT NULL DEFAULT 0,
-    settled_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, psp_id, source_kind, source_key),
-    CONSTRAINT provider_bills_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id) ON DELETE RESTRICT,
-    CONSTRAINT provider_bills_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT provider_bills_identity_check CHECK (
-        octet_length(source_kind) BETWEEN 1 AND 128
-        AND octet_length(source_key) BETWEEN 1 AND 512
-        AND octet_length(provider_reference) <= 512
-    ),
-    CONSTRAINT provider_bills_settlement_check CHECK (
-        non_cash_amount >= 0
-        AND (settled_at IS NULL) = (settlement_source IS NULL)
-        AND settlement_source IN ('cash', 'credit', 'out_of_band', 'mixed')
-    )
-);
-COMMENT ON TABLE billing.provider_bills IS 'Bills a PSP ran itself (e.g. a provider-run renewal) that OpenRails recorded as invoices: one row per provider bill, with the terms accepted for it. Retention: permanent with the financial invoice.';
-
-CREATE INDEX provider_bills_invoice_id_idx ON billing.provider_bills (merchant_id, invoice_id);
-
-CREATE TABLE billing.provider_schedules (
+CREATE TABLE billing.provider_terms (
     merchant_id uuid NOT NULL,
     subscription_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    initial_invoice_id uuid,
-    accepted_version bigint NOT NULL CHECK (accepted_version > 0),
-    source_reference text NOT NULL CHECK (octet_length(source_reference) BETWEEN 1 AND 512),
-    provider_reference text NOT NULL CHECK (octet_length(provider_reference) BETWEEN 1 AND 512),
-    first_due_at timestamptz NOT NULL,
-    cadence_hours integer NOT NULL CHECK (cadence_hours >= 0),
+    version bigint NOT NULL CHECK (version > 0),
+    source text NOT NULL CHECK (octet_length(source) BETWEEN 1 AND 512),
+    from_due_at timestamptz NOT NULL,
+    anchor_at timestamptz NOT NULL,
+    cadence_hours integer NOT NULL CHECK (cadence_hours >= 0 AND cadence_hours % 24 = 0),
     cadence_months integer NOT NULL CHECK (cadence_months BETWEEN 0 AND 1200),
-    accepted_bill jsonb NOT NULL,
+    price_id uuid NOT NULL,
+    amount bigint NOT NULL CHECK (amount > 0),
+    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, subscription_id, source_reference),
-    CONSTRAINT provider_schedules_merchant_id_subscription_id_accepted_ver_key UNIQUE (merchant_id, subscription_id, accepted_version),
-    CONSTRAINT provider_schedules_merchant_id_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT provider_schedules_merchant_id_initial_invoice_id_fkey FOREIGN KEY (merchant_id, initial_invoice_id) REFERENCES billing.invoices (merchant_id, id),
-    CONSTRAINT provider_schedules_merchant_id_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id),
-    CONSTRAINT provider_schedules_merchant_id_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id),
-    CONSTRAINT provider_schedules_check CHECK ((cadence_hours > 0) <> (cadence_months > 0))
+    PRIMARY KEY (merchant_id, subscription_id, version),
+    CONSTRAINT provider_terms_source_key UNIQUE (merchant_id, subscription_id, source),
+    CONSTRAINT provider_terms_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id),
+    CONSTRAINT provider_terms_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT provider_terms_cadence_check CHECK ((cadence_hours > 0) <> (cadence_months > 0)),
+    CONSTRAINT provider_terms_anchor_check CHECK (anchor_at <= from_due_at AND (cadence_months > 0 OR anchor_at = from_due_at))
 );
-COMMENT ON TABLE billing.provider_schedules IS 'A provider-run subscription''s recurring terms, one immutable version per change: from its first due, the cadence and the accepted bill (its total and currency for all seats) a renewal must match. Each version is in force from its first due until the next one''s (before the first, the first): the subscription''s terms then, while it bills the subscription''s price. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.provider_terms IS 'A provider-run subscription''s recurring terms, one immutable version per change: from its first due, what each cycle bills for all its seats (amount and currency, on price_id) and its cadence. Each version is in force from its first due until the next one''s (before the first, the first): the subscription''s terms then, while it bills the subscription''s price. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.provider_terms.source IS 'What accepted the version, unique per subscription: its initial invoice (order:<invoice>), the provider''s record, a renewal or an upgrade. A replay keeps its version.';
+COMMENT ON COLUMN billing.provider_terms.anchor_at IS 'The boundary its cadence counts from: from_due_at, or the original day a calendar cadence keeps across shorter months.';
 
-CREATE INDEX provider_schedules_due_idx ON billing.provider_schedules (merchant_id, subscription_id, first_due_at, accepted_version);
-
-CREATE TABLE billing.provider_cycle_receipts (
-    merchant_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    transaction_id text NOT NULL CHECK (transaction_id <> ''),
-    subscription_id uuid NOT NULL,
-    schedule_source_reference text NOT NULL,
-    due_at timestamptz NOT NULL,
-    amount bigint NOT NULL CHECK (amount >= 0),
-    currency text NOT NULL,
-    occurred_at timestamptz NOT NULL,
-    approved boolean NOT NULL,
-    PRIMARY KEY (merchant_id, psp_id, transaction_id),
-    CONSTRAINT provider_cycle_receipts_merchant_id_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id),
-    CONSTRAINT provider_cycle_receipts_merchant_id_subscription_id_schedu_fkey FOREIGN KEY (merchant_id, subscription_id, schedule_source_reference) REFERENCES billing.provider_schedules (merchant_id, subscription_id, source_reference)
-);
-COMMENT ON TABLE billing.provider_cycle_receipts IS 'Renewal charges a PSP made for a provider-run subscription, each matched once to one due date of its accepted schedule. Retention: permanent, never pruned.';
-
-CREATE INDEX provider_cycle_receipts_settled_schedule_idx ON billing.provider_cycle_receipts (merchant_id, subscription_id, schedule_source_reference, due_at DESC)
-    WHERE approved;
-
--- The CCBill rebills each DataLink read listed, per PSP: a rebill a CCBill
--- callback recorded is confirmed by a read that lists its transaction under
--- its subscription.
-CREATE TABLE billing.provider_listed_rebills (
-    merchant_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    transaction_key text NOT NULL CHECK (octet_length(transaction_key) BETWEEN 1 AND 128),
-    subscription_key text NOT NULL CHECK (octet_length(subscription_key) BETWEEN 1 AND 128),
-    amount text CHECK (octet_length(amount) BETWEEN 1 AND 64),
-    listed_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, psp_id, transaction_key),
-    CONSTRAINT provider_listed_rebills_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
-);
-COMMENT ON TABLE billing.provider_listed_rebills IS 'CCBill rebills listed by a CCBill DataLink read; a rebill a CCBill callback reported is confirmed once a read lists it under its subscription. Retention: rows are deleted 90 days after listed_at.';
-
-CREATE INDEX provider_listed_rebills_listed_at_idx ON billing.provider_listed_rebills (merchant_id, listed_at);
+CREATE INDEX provider_terms_due_idx ON billing.provider_terms (merchant_id, subscription_id, from_due_at, version);
 
 CREATE TABLE billing.webhook_events (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -2881,7 +2799,8 @@ CREATE TABLE billing.payment_attempts (
     provider_intent_id uuid,
     step text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
-    cycle_id uuid,
+    renewal_due_at timestamptz,
+    provider_listed_at timestamptz,
     card_bin text CHECK (card_bin ~ '^[0-9]{6,8}$'),
     issuer_code text,
     issuer_text text,
@@ -2896,7 +2815,6 @@ CREATE TABLE billing.payment_attempts (
     client_network text CHECK (client_network ~ '^[A-Za-z0-9_-]{22}$'),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT payment_attempts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT payment_attempts_cycle_id_fkey FOREIGN KEY (merchant_id, cycle_id) REFERENCES billing.rebill_cycles (merchant_id, id),
     CONSTRAINT payment_attempts_mandate_id_fkey FOREIGN KEY (merchant_id, mandate_id) REFERENCES billing.mandates (merchant_id, id) ON DELETE SET NULL (mandate_id),
     CONSTRAINT payment_attempts_invoice_id_fkey FOREIGN KEY (merchant_id, invoice_id) REFERENCES billing.invoices (merchant_id, id) ON DELETE SET NULL (invoice_id),
     CONSTRAINT payment_attempts_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions (merchant_id, customer_id, id),
@@ -2905,7 +2823,11 @@ CREATE TABLE billing.payment_attempts (
     CONSTRAINT payment_attempts_payment_method_id_fkey FOREIGN KEY (merchant_id, payment_method_id) REFERENCES billing.payment_methods (merchant_id, id) ON DELETE SET NULL (payment_method_id),
     CONSTRAINT payment_attempts_provider_intent_id_fkey FOREIGN KEY (merchant_id, provider_intent_id) REFERENCES billing.provider_intents (merchant_id, id) ON DELETE SET NULL (provider_intent_id),
     CONSTRAINT payment_attempts_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
-    CONSTRAINT payment_attempts_cycle_check CHECK ((kind IN ('rebill', 'dunning_retry', 'customer_retry')) = (cycle_id IS NOT NULL)),
+    CONSTRAINT payment_attempts_renewal_check CHECK (
+        (kind IN ('rebill', 'dunning_retry', 'customer_retry')) = (renewal_due_at IS NOT NULL)
+        AND (renewal_due_at IS NULL OR subscription_id IS NOT NULL)
+        AND (provider_listed_at IS NULL OR renewal_due_at IS NOT NULL)
+    ),
     CHECK (kind IN ('verify', 'initial', 'upgrade', 'rebill', 'dunning_retry', 'customer_retry', 'collection')),
     CONSTRAINT payment_attempts_outcome_check CHECK (outcome IN ('approved', 'declined', 'refused', 'error')),
     CONSTRAINT payment_attempts_decline_cause_check CHECK (decline_cause IN ('customer', 'issuer', 'fraud', 'merchant', 'processing', 'unknown')),
@@ -2926,6 +2848,8 @@ CREATE TABLE billing.payment_attempts (
 );
 COMMENT ON TABLE billing.payment_attempts IS 'Every authorization a PSP answered (card checks, first charges, renewals, retries), approved or declined, with its response codes; never the card number or CVV. Retention: rows are deleted 25 months (761 days) after attempted_at.';
 COMMENT ON COLUMN billing.payment_attempts.subscription_id IS 'The subscription the attempt renews or would create. No foreign key: a declined first charge names a subscription that is never written.';
+COMMENT ON COLUMN billing.payment_attempts.renewal_due_at IS 'A rebill or retry''s renewal: the paid period of subscription_id that came due then. A renewal is its subscription''s attempts for one due.';
+COMMENT ON COLUMN billing.payment_attempts.provider_listed_at IS 'When a read of the PSP first listed the rebill under its subscription: a CCBill rebill reported by an unsigned callback is confirmed then.';
 COMMENT ON COLUMN billing.payment_attempts.issuer_code IS 'The issuer''s raw answer (NMI processor_response_code); response_code is the gateway''s.';
 COMMENT ON COLUMN billing.payment_attempts.mandate_id IS 'The mandate whose references the attempt sent: a merchant-initiated charge, or a customer-present one on a stored credential.';
 COMMENT ON COLUMN billing.payment_attempts.sent_initial_transaction_id IS 'The initial transaction id the attempt sent the provider, verbatim.';
@@ -2938,8 +2862,11 @@ COMMENT ON COLUMN billing.payment_attempts.client_network IS 'A keyed hash (HMAC
 CREATE INDEX payment_attempts_attempted_at_time_idx ON billing.payment_attempts (merchant_id, attempted_at);
 CREATE INDEX payment_attempts_customer_id_purchase_target_attempted_at_idx ON billing.payment_attempts (merchant_id, customer_id, purchase_target, attempted_at)
     WHERE purchase_target IS NOT NULL;
-CREATE INDEX payment_attempts_cycle_id_idx ON billing.payment_attempts (merchant_id, cycle_id)
-    WHERE cycle_id IS NOT NULL;
+CREATE INDEX payment_attempts_renewal_due_at_idx ON billing.payment_attempts (merchant_id, subscription_id, renewal_due_at, attempted_at)
+    WHERE renewal_due_at IS NOT NULL;
+-- The CCBill callback rebills no read has listed yet.
+CREATE INDEX payment_attempts_unlisted_callback_idx ON billing.payment_attempts (merchant_id, psp_id, ltrim(transaction_id, '0'))
+    WHERE rail = 'ccbill' AND observed_via = 'webhook' AND renewal_due_at IS NOT NULL AND provider_listed_at IS NULL;
 CREATE INDEX payment_attempts_invoice_id_attempted_at_idx ON billing.payment_attempts (merchant_id, invoice_id, attempted_at)
     WHERE invoice_id IS NOT NULL;
 CREATE INDEX payment_attempts_payment_id_idx ON billing.payment_attempts (merchant_id, payment_id)

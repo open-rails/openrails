@@ -212,8 +212,8 @@ func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subs
 		return false, nil
 	}
 	q := d.Gen(ctx)
-	schedules, err := q.ListProviderSchedules(ctx, gen.ListProviderSchedulesParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, ProviderReference: sub.RailSubscriptionID})
-	if err != nil || len(schedules) > 0 {
+	versions, err := q.ListProviderTerms(ctx, gen.ListProviderTermsParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	if err != nil || len(versions) > 0 {
 		return false, err
 	}
 	row, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID})
@@ -224,12 +224,8 @@ func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subs
 	if err != nil || !price.ProviderOwned || !t.billsTerms(price) {
 		return false, err
 	}
-	hours := *price.BillingIntervalHours
-	bill, err := scheduleBill(ctx, q, sub, row, price.Currency, price.Amount, nil, hours)
-	if err != nil {
-		return false, err
-	}
-	if err := observed.DeclareSchedule(ctx, d, t.Source+":"+t.TransactionID, bill, t.RenewedOn, hours, 0, now); err != nil {
+	if err := observed.AcceptTerms(ctx, d, t.Source+":"+t.TransactionID, observed.Terms{SubscriptionID: sub.ID, PriceID: price.ID, Amount: price.Amount,
+		Currency: price.Currency, FromDue: t.RenewedOn, Hours: *price.BillingIntervalHours}, now); err != nil {
 		return false, fmt.Errorf("accept the schedule CCBill's renewal states: %w", err)
 	}
 	if _, err := findings.Clear(ctx, q, sub.MerchantID, FindingScheduleUnresolved, "subscription:"+sub.ID.String()); err != nil {
@@ -486,7 +482,7 @@ func inLastPaidPeriod(ctx context.Context, d *db.DB, sub *models.Subscription, a
 			return false, err
 		}
 		if hours > 0 || months > 0 {
-			start = addCycle(end.UTC(), -hours, -months)
+			start = addCycle(end.UTC(), -1, hours, months)
 		}
 	}
 	return !at.Before(start) && !at.After(end.Add(boundarySlack)), nil

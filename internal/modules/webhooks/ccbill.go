@@ -836,14 +836,8 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 			return fmt.Errorf("failed to update subscription: %w", err)
 		}
 
-		schedule := bill
-		schedule.Payment, schedule.Settled, schedule.SettlementSource = nil, false, ""
-		schedule.Total = recurringAmount
-		schedule.Lines = append([]observed.Line(nil), bill.Lines...)
-		cadenceHours := recurringDays * 24
-		schedule.Lines[0].Amount, schedule.Lines[0].UnitAmount = recurringAmount, recurringAmount
-		schedule.Lines[0].BillingIntervalHours = &cadenceHours
-		if err := observed.DeclareSchedule(ctx, txdb, "ccbill_upgrade:"+ccBillSubID, schedule, *periodEnd, cadenceHours, 0, now); err != nil {
+		if err := observed.AcceptTerms(ctx, txdb, "ccbill_upgrade:"+ccBillSubID, observed.Terms{SubscriptionID: subscription.ID, PriceID: newPrice.ID,
+			Amount: recurringAmount, Currency: bill.Currency, FromDue: *periodEnd, Hours: recurringDays * 24}, now); err != nil {
 			return fmt.Errorf("record accepted CCBill upgrade schedule: %w", err)
 		}
 
@@ -1546,7 +1540,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		if _, terminal := subscriptions.TerminalCancelReason(sub); terminal && !reactivated {
 			blocked = subscriptions.ErrTerminalTransitionBlocked
 		}
-		if err := attempts.Record(ctx, d.Gen(ctx), attempts.Attempt{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailCCBill), Kind: attempts.Rebill, Owner: attempts.OwnerProvider, ProviderSchedule: true, ObservedVia: "webhook", Approved: true, TransactionID: transactionID, Amount: bill.Total, Currency: bill.Currency, At: *at, SubscriptionID: &sub.ID, Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: bill.PeriodStart}, InvoiceID: nil}); err != nil {
+		if err := attempts.Record(ctx, d.Gen(ctx), attempts.Attempt{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailCCBill), Kind: attempts.Rebill, Owner: attempts.OwnerProvider, ProviderSchedule: true, ObservedVia: "webhook", Approved: true, TransactionID: transactionID, Amount: bill.Total, Currency: bill.Currency, At: *at, SubscriptionID: &sub.ID, Renewal: &attempts.Renewal{SubscriptionID: sub.ID, DueAt: bill.PeriodStart}, InvoiceID: nil}); err != nil {
 			return err
 		}
 		return s.lifecycleIn(d).RenewMembership(ctx, params)
@@ -1658,11 +1652,23 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 		if renewalAt != nil {
 			receipt.DueAt = *renewalAt
 		}
+		answer := decline.Evidence{Code: strings.TrimSpace(data.FailureCode), Text: strings.TrimSpace(data.FailureReason)}
 		bill, err := observed.ScheduleBill(ctx, d, sub, receipt)
+		if paid := (*observed.CyclePaidError)(nil); errors.As(err, &paid) {
+			// Delivered after the retry that paid its cycle: it bills
+			// nothing and is still that renewal's attempt.
+			due := paid.Due
+			if due.IsZero() {
+				due = ccbillDeclinedPeriod(sub, renewalAt)
+			}
+			s.Log.InfoContext(ctx, "CCBill RenewalFailure of a period already paid changes nothing", "subscription_id", sub.ID, "renewal_date", data.RenewalDate)
+			return s.recordCCBillDecline(ctx, d, sub, due, nil, transactionID, *at, answer)
+		}
 		if err != nil {
 			return err
 		}
-		if _, err := observed.Record(ctx, d, bill, now); err != nil {
+		placed, err := observed.Record(ctx, d, bill, now)
+		if err != nil {
 			return err
 		}
 		// The paid-through is CCBill's day boundary; the declined bill's due
@@ -1674,7 +1680,7 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 		}
 		if !unpaid || sub.Status != models.StatusPastDue {
 			s.Log.InfoContext(ctx, "CCBill RenewalFailure changes nothing: the period is paid or the membership ended", "subscription_id", sub.ID, "status", sub.Status, "renewal_date", data.RenewalDate)
-			return nil
+			return s.recordCCBillDecline(ctx, d, sub, bill.PeriodStart, &placed.Invoice.ID, transactionID, *at, answer)
 		}
 		// CCBill's announced retry is informational; CCBill runs it.
 		sub.NextRetryAt = capCCBillRetryAt(nextRetryAt, sub.CurrentPeriodEndsAt)
@@ -1689,7 +1695,7 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 		if err := s.recordNotices(ctx, d, ccbillNotice{data: billing.NotificationData{Rail: billing.RailCCBill, RailSubscriptionID: railSubID, TransactionID: transactionID, FailureCode: data.FailureCode, FailureReason: data.FailureReason}}.build(sub, lifecycle.NoticePaymentFailed)); err != nil {
 			return err
 		}
-		return s.recordCCBillDecline(ctx, d, sub, period, transactionID, *at, decline.Evidence{Code: strings.TrimSpace(data.FailureCode), Text: strings.TrimSpace(data.FailureReason)})
+		return s.recordCCBillDecline(ctx, d, sub, bill.PeriodStart, &placed.Invoice.ID, transactionID, *at, answer)
 	})
 	if err != nil {
 		return err
@@ -1711,27 +1717,22 @@ func ccbillDeclinedPeriod(sub *models.Subscription, renewalAt *time.Time) time.T
 	return paidThrough
 }
 
-// recordCCBillDecline records CCBill's declined rebill as its cycle's
-// attempt, when CCBill dated it. CCBill's RenewalFailure states no amount or
-// currency: the attempt's stay unknown, and its cycle bills the price.
-func (s *CCBillWebhookService) recordCCBillDecline(ctx context.Context, d *db.DB, sub *models.Subscription, due time.Time, transactionID string, at time.Time, answer decline.Evidence) error {
-	if sub.Price == nil {
-		price, err := catalog.NewPriceService(d).GetByID(ctx, sub.PriceID)
-		if err != nil {
-			return err
-		}
-		sub.Price = price
-	}
-	amount, err := subscriptions.SeatAmount(sub.Price.Amount, sub.Quantity)
-	if err != nil {
-		return err
-	}
-	return attempts.Record(ctx, d.Gen(ctx), attempts.Attempt{
+// recordCCBillDecline records CCBill's declined rebill as the attempt of the
+// renewal due at due (none when zero), the cycle's start as an approved
+// rebill's is, naming the cycle invoice it was placed on, if any. Each answer is an attempt, once
+// per transaction. CCBill's RenewalFailure states no amount or currency: the
+// attempt's stay unknown, and its renewal bills its terms.
+func (s *CCBillWebhookService) recordCCBillDecline(ctx context.Context, d *db.DB, sub *models.Subscription, due time.Time, invoice *uuid.UUID, transactionID string, at time.Time, answer decline.Evidence) error {
+	a := attempts.Attempt{
 		MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailCCBill),
 		Kind: attempts.Rebill, Owner: attempts.OwnerOf(sub.CollectionPolicy), ProviderSchedule: true, ObservedVia: "webhook",
 		Answer: answer, TransactionID: strings.TrimSpace(transactionID), At: at, SubscriptionID: &sub.ID, PaymentMethodID: sub.PaymentMethodID,
-		Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: due, Terms: &attempts.CycleTerms{Amount: amount, Currency: sub.Price.Currency}},
-	})
+		InvoiceID: invoice,
+	}
+	if !due.IsZero() {
+		a.Renewal = &attempts.Renewal{SubscriptionID: sub.ID, DueAt: due}
+	}
+	return attempts.Record(ctx, d.Gen(ctx), a)
 }
 
 // handleCancel mirrors CCBill ending its schedule. A cancel CCBill states was

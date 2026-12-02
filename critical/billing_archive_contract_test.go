@@ -778,7 +778,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, fleet.Stop(t.Context()))
 
 		// The pull froze its agreement, fenced its signed execution and
-		// settled its receipt; its attempt and its bill name that execution.
+		// settled its receipt; its attempt names that execution and its bill.
 		var pull, attempt string
 		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id::text, result_evidence->'execution'->>'attempt_id' FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
 			" WHERE merchant_id = $1 AND intent_type = 'solana_pull' AND status = 'succeeded'", merchant.UUID()).Scan(&pull, &attempt))
@@ -787,7 +787,7 @@ func TestBillingArchive(t *testing.T) {
 				"pull":               archivedRow(t, w, merchant, "provider_intents", "id = $2", pull),
 				"next pull":          archivedRow(t, w, merchant, "provider_intents", "intent_type = 'solana_pull' AND status = 'pending'"),
 				"attempt":            archivedRow(t, w, merchant, "collection_attempts", "id = $2", attempt),
-				"bill":               archivedRow(t, w, merchant, "provider_bills", "source_kind = 'solana_pull' AND source_key = $2", pull),
+				"bill":               archivedRow(t, w, merchant, "invoices", "source_kind = 'solana_pull' AND source_key = $2", pull),
 				"subscription":       archivedRow(t, w, merchant, "subscriptions", "id = $2", sub.ID.UUID()),
 				"chain subscription": archivedRow(t, w, merchant, "solana_subscriptions", "subscription_id = $2", sub.ID.UUID()),
 			}
@@ -799,7 +799,7 @@ func TestBillingArchive(t *testing.T) {
 		require.Contains(t, evidence, "solana_receipt")
 		require.NotEmpty(t, evidence["execution"])
 		require.Equal(t, evidence["execution"], renewed["attempt"]["rail_state"].(map[string]any)["solana_execution"])
-		require.Equal(t, evidence["execution"], renewed["bill"]["snapshot"].(map[string]any)["execution"])
+		require.Equal(t, renewed["bill"]["id"], renewed["attempt"]["invoice_id"])
 
 		// The merchant exports its book and restores it: the pull, its
 		// attempt and bill, and the subscription come through exactly.

@@ -37,7 +37,7 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 		if err != nil {
 			return invoice, false, err
 		}
-		if invoice.CustomerID != b.CustomerID || invoice.Currency != b.Currency || invoice.Total != b.Total || invoice.PspID != nil && *invoice.PspID != b.PSPID || invoice.SubscriptionID != nil && !sameID(invoice.SubscriptionID, b.SubscriptionID) {
+		if invoice.CustomerID != b.CustomerID || invoice.Currency != b.Currency || invoice.PspID != nil && *invoice.PspID != b.PSPID || invoice.SubscriptionID != nil && !sameID(invoice.SubscriptionID, b.SubscriptionID) {
 			return invoice, false, ErrConflict
 		}
 		if differentAccount {
@@ -49,14 +49,21 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 		if err != nil {
 			return invoice, false, err
 		}
-		if len(lines) != len(b.Lines) {
-			return invoice, false, ErrConflict
-		}
-		for i, l := range lines {
-			x := b.Lines[i]
-			if !sameID(l.PriceID, x.PriceID) || !sameID(l.ProductID, x.ProductID) || l.Amount != x.Amount || l.UnitAmount != x.UnitAmount || !sameQuantity(l.Quantity, x.Quantity) || models.DerefStr(l.Source) != x.Source {
-				return invoice, false, ErrConflict
+		// A checkout buying several subscriptions holds a bill of each: the
+		// lines of the bill's subscription.
+		if b.SubscriptionID != nil {
+			var own []gen.BillingInvoiceLine
+			for _, l := range lines {
+				if sameID(l.SubscriptionID, b.SubscriptionID) {
+					own = append(own, l)
+				}
 			}
+			if len(own) > 0 {
+				lines = own
+			}
+		}
+		if err := sameLines(lines, b.Lines); err != nil {
+			return invoice, false, err
 		}
 		n, err := q.BindObservedInvoiceOwner(ctx, gen.BindObservedInvoiceOwnerParams{MerchantID: merchantID, InvoiceID: invoice.ID, CollectionOwner: b.Owner, PspID: b.PSPID})
 		if err != nil {
@@ -80,7 +87,7 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 	if err := db.EnsureCustomerRowQ(ctx, q, merchantID, b.CustomerID); err != nil {
 		return gen.BillingInvoice{}, false, err
 	}
-	params := gen.CreateObservedInvoiceParams{MerchantID: merchantID, ID: uuidutil.NewV7(), CustomerID: b.CustomerID, Origin: "subscription", Currency: b.Currency, Total: b.Total, PspID: b.PSPID, CollectionOwner: b.Owner, SubscriptionBillKind: &b.Kind, SubscriptionID: b.SubscriptionID, PeriodStartsAt: &b.PeriodStart, PeriodEndsAt: &b.PeriodEnd, Now: now}
+	params := gen.CreateObservedInvoiceParams{MerchantID: merchantID, ID: uuidutil.NewV7(), CustomerID: b.CustomerID, Origin: "subscription", Currency: b.Currency, Total: b.Total, PspID: b.PSPID, CollectionOwner: b.Owner, SubscriptionBillKind: &b.Kind, SubscriptionID: b.SubscriptionID, PeriodStartsAt: &b.PeriodStart, PeriodEndsAt: &b.PeriodEnd, SourceKind: b.SourceKind, SourceKey: b.SourceKey, Now: now}
 	due := b.DueAt
 	if due.IsZero() {
 		due = b.PeriodStart
@@ -106,6 +113,41 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 		}
 	}
 	return invoice, true, nil
+}
+
+// sameLines reports whether lines are a bill's: the same prices, products,
+// quantities and amounts, in order, totalling the bill.
+func sameLines(lines []gen.BillingInvoiceLine, bill []Line) error {
+	if len(lines) != len(bill) {
+		return ErrConflict
+	}
+	for i, l := range lines {
+		x := bill[i]
+		if !sameID(l.PriceID, x.PriceID) || !sameID(l.ProductID, x.ProductID) || l.Amount != x.Amount || l.UnitAmount != x.UnitAmount || !sameQuantity(l.Quantity, x.Quantity) || models.DerefStr(l.Source) != x.Source {
+			return ErrConflict
+		}
+	}
+	return nil
+}
+
+// sameBill reports whether a bill replays the invoice its source recorded:
+// its subscription, kind, period and lines.
+func sameBill(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, b Bill) error {
+	kind := b.Kind
+	if kind == KindUnknown || kind == "purchase" {
+		kind = ""
+	}
+	if !sameID(invoice.SubscriptionID, b.SubscriptionID) || models.DerefStr(invoice.SubscriptionBillKind) != kind {
+		return ErrConflict
+	}
+	if b.Kind != "purchase" && (invoice.PeriodStartsAt == nil || !invoice.PeriodStartsAt.Equal(b.PeriodStart) || invoice.PeriodEndsAt == nil || !invoice.PeriodEndsAt.Equal(b.PeriodEnd)) {
+		return ErrConflict
+	}
+	lines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: invoice.MerchantID, InvoiceIds: []uuid.UUID{invoice.ID}})
+	if err != nil {
+		return err
+	}
+	return sameLines(lines, b.Lines)
 }
 
 // A platform renewal can settle on its accepted attempt's account. An observed

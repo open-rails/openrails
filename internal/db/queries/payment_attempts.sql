@@ -4,7 +4,7 @@ INSERT INTO billing.payment_attempts (
     id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via,
     outcome, decline_cause, reason, action, response_code, response_text, transaction_id, avs_result, cvv_result,
     card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target,
-    subscription_id, payment_method_id, payment_id, provider_intent_id, step, cycle_id,
+    subscription_id, payment_method_id, payment_id, provider_intent_id, step, renewal_due_at,
     card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id,
     advice_code, network_advice_code, client_network, checkout_session_id
 ) VALUES (
@@ -17,7 +17,7 @@ INSERT INTO billing.payment_attempts (
     sqlc.arg(amount)::bigint, sqlc.narg(currency)::text, sqlc.arg(attempted_at)::timestamptz,
     sqlc.narg(purchase_id)::uuid, sqlc.narg(purchase_target)::text, sqlc.narg(subscription_id)::uuid,
     sqlc.narg(payment_method_id)::uuid, sqlc.narg(payment_id)::uuid, sqlc.narg(provider_intent_id)::uuid,
-    sqlc.arg(step)::text, sqlc.narg(cycle_id)::uuid,
+    sqlc.arg(step)::text, sqlc.narg(renewal_due_at)::timestamptz,
     sqlc.narg(card_bin)::text, sqlc.narg(issuer_code)::text, sqlc.narg(issuer_text)::text,
     sqlc.narg(mandate_id)::uuid, sqlc.narg(sent_initial_transaction_id)::text,
     sqlc.narg(invoice_id)::uuid, sqlc.narg(advice_code)::text, sqlc.narg(network_advice_code)::text,
@@ -70,7 +70,7 @@ WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(payment_id)::uuid IS NULL OR a.payment_id = sqlc.narg(payment_id)::uuid)
   AND (sqlc.narg(invoice_id)::uuid IS NULL OR a.invoice_id = sqlc.narg(invoice_id)::uuid)
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR a.subscription_id = sqlc.narg(subscription_id)::uuid)
-  AND (sqlc.narg(cycle_id)::uuid IS NULL OR a.cycle_id = sqlc.narg(cycle_id)::uuid)
+  AND (sqlc.narg(renewal_due_at)::timestamptz IS NULL OR a.renewal_due_at = sqlc.narg(renewal_due_at)::timestamptz)
   AND (sqlc.narg(transaction_ids)::text[] IS NULL OR a.transaction_id = ANY(sqlc.narg(transaction_ids)::text[]))
   AND (sqlc.narg(since)::timestamptz IS NULL OR a.attempted_at >= sqlc.narg(since)::timestamptz)
   AND (sqlc.narg(until)::timestamptz IS NULL OR a.attempted_at < sqlc.narg(until)::timestamptz)
@@ -88,10 +88,11 @@ ORDER BY attempted_at DESC, id DESC;
 SELECT * FROM billing.payment_attempts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
--- name: ListCycleAttempts :many
--- A rebill cycle's attempts, oldest first.
+-- name: ListRenewalAttempts :many
+-- A renewal's attempts, oldest first.
 SELECT * FROM billing.payment_attempts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND cycle_id = sqlc.arg(cycle_id)::uuid
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND renewal_due_at = sqlc.arg(due_at)::timestamptz
 ORDER BY attempted_at, id;
 
 -- Attempts past their retention, batched: row_limit bounds one statement and
@@ -113,10 +114,9 @@ SELECT count(*)::int AS declines,
        coalesce((array_agg(pa.reason ORDER BY pa.attempted_at DESC, pa.id DESC))[1], '')::text AS reason,
        coalesce((array_agg(pa.action ORDER BY pa.attempted_at DESC, pa.id DESC))[1], '')::text AS action,
        coalesce((array_agg(pa.issuer_code ORDER BY pa.attempted_at DESC, pa.id DESC))[1], '')::text AS issuer_code
-FROM billing.rebill_cycles c
-JOIN billing.payment_attempts pa ON pa.merchant_id = c.merchant_id AND pa.cycle_id = c.id
-WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND c.subscription_id = sqlc.arg(subscription_id)::uuid
-  AND c.due_at = sqlc.arg(due_at)::timestamptz
+FROM billing.payment_attempts pa
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pa.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND pa.renewal_due_at = sqlc.arg(due_at)::timestamptz
   AND pa.outcome <> 'approved'
   AND pa.payment_method_id = sqlc.arg(payment_method_id)::uuid;

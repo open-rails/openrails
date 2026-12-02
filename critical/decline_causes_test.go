@@ -88,7 +88,8 @@ func TestDeclineCauses(t *testing.T) {
 				_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" (id, merchant_id) VALUES ($1, $2)", customer, merchant)
 				require.NoError(t, err)
 				kind, entry := "initial", "new"
-				var cycle, subscription *uuid.UUID
+				var subscription *uuid.UUID
+				var due *time.Time
 				if tc.cycle {
 					kind, entry = "dunning_retry", "saved"
 					product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership"})
@@ -99,19 +100,14 @@ func TestDeclineCauses(t *testing.T) {
 						VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', 'active', $6)`,
 						subscription, merchant, customer, product.ID.UUID(), psps.Items[0].ID.UUID(), a.clock.Now().Add(-24*time.Hour))
 					require.NoError(t, err)
-					cycle = ptr(uuid.New())
-					_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "rebill_cycles"}.Sanitize()+
-						` (id, merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency)
-						VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', $6, 1000000, 'USD')`,
-						cycle, merchant, subscription, customer, psps.Items[0].ID.UUID(), a.clock.Now().Add(-10*time.Minute))
-					require.NoError(t, err)
+					due = ptr(a.clock.Now().Add(-10 * time.Minute))
 				}
 				attempt := func(outcome, cause, reason, action, code, issuer string) {
 					t.Helper()
 					_, err := a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "payment_attempts"}.Sanitize()+
-						` (merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, outcome, decline_cause, reason, action, response_code, issuer_code, amount, currency, attempted_at, step, cycle_id, subscription_id)
+						` (merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, outcome, decline_cause, reason, action, response_code, issuer_code, amount, currency, attempted_at, step, renewal_due_at, subscription_id)
 						VALUES ($1, $2, $3, 'nmi', $11, $12, $13, 'openrails', 'response', $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''), 1000000, 'USD', $10, '', $14, $15)`,
-						merchant, customer, psps.Items[0].ID.UUID(), outcome, cause, reason, action, code, issuer, a.clock.Now().Add(-10*time.Minute), kind, tc.owner, entry, cycle, subscription)
+						merchant, customer, psps.Items[0].ID.UUID(), outcome, cause, reason, action, code, issuer, a.clock.Now().Add(-10*time.Minute), kind, tc.owner, entry, due, subscription)
 					require.NoError(t, err)
 				}
 				if tc.cycle {
@@ -633,11 +629,11 @@ func TestDeclineCauses(t *testing.T) {
 			card.outcome, card.cause, card.reason, card.issuer, card.cited = outcome, cause, reason, issuer, cited
 			return card
 		}
-		record := func(kind string, cycle *uuid.UUID, r answer) {
+		record := func(kind string, due *time.Time, r answer) {
 			t.Helper()
 			at = at.Add(time.Minute)
 			entry, action := "new", ""
-			if cycle != nil {
+			if due != nil {
 				entry = "saved"
 			}
 			if r.outcome != "approved" {
@@ -652,26 +648,25 @@ func TestDeclineCauses(t *testing.T) {
 				sent = "storing-" + uuid.NewString()
 			}
 			_, err := a.pool.Exec(ctx, `INSERT INTO `+table("payment_attempts")+` (merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via,
-				outcome, decline_cause, reason, action, card_brand, card_bin, token_type, issuer_code, cycle_id, subscription_id, mandate_id, sent_initial_transaction_id,
+				outcome, decline_cause, reason, action, card_brand, card_bin, token_type, issuer_code, renewal_due_at, subscription_id, mandate_id, sent_initial_transaction_id,
 				amount, currency, attempted_at, step)
 				VALUES ($1, $2, $3, 'nmi', $4, 'nmi_schedule', $5, 'openrails', 'response', $6, NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''), $10, $11, $12, NULLIF($13, ''),
 				$14, $15, $16, NULLIF($17, ''), 10000000, 'USD', $18, '')`,
-				merchant, customer, psp, kind, entry, r.outcome, r.cause, r.reason, action, r.brand, r.bin, r.token, r.issuer, cycle, sub.ID.UUID(), cites, sent, at)
+				merchant, customer, psp, kind, entry, r.outcome, r.cause, r.reason, action, r.brand, r.bin, r.token, r.issuer, due, sub.ID.UUID(), cites, sent, at)
 			require.NoError(t, err)
 		}
-		cycle := func(missed bool) *uuid.UUID {
+		// A renewal is its attempts for one due; a missed one, its recorded
+		// miss.
+		cycle := func(missed bool) *time.Time {
 			t.Helper()
 			at = at.Add(time.Minute)
-			id := uuid.New()
-			var missedAt *time.Time
-			var reason *string
+			due := at
 			if missed {
-				missedAt, reason = &at, ptr("not_attempted")
+				_, err := a.pool.Exec(ctx, `INSERT INTO `+table("subscription_changes")+` (merchant_id, subscription_id, kind, occurred_at, decision, from_current_period_ends_at)
+					VALUES ($1, $2, 'renewal_missed', $3, 'provider_stalled', $3)`, merchant, sub.ID.UUID(), due)
+				require.NoError(t, err)
 			}
-			_, err := a.pool.Exec(ctx, `INSERT INTO `+table("rebill_cycles")+` (id, merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency, missed_at, miss_reason)
-				VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', $6, 10000000, 'USD', $7, $8)`, id, merchant, sub.ID.UUID(), customer, psp, at, missedAt, reason)
-			require.NoError(t, err)
-			return &id
+			return &due
 		}
 		// New-card sales: six approved, four declined by the customer, the
 		// issuer or fraud, one refused by the gateway, one that errored.

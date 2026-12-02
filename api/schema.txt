@@ -1473,7 +1473,8 @@ table billing.payment_attempts
   column provider_intent_id uuid
   column step text NOT NULL
   column created_at timestamp with time zone NOT NULL DEFAULT now()
-  column cycle_id uuid
+  column renewal_due_at timestamp with time zone
+  column provider_listed_at timestamp with time zone
   column card_bin text
   column issuer_code text
   column issuer_text text
@@ -1495,8 +1496,6 @@ table billing.payment_attempts
   constraint payment_attempts_client_network_check CHECK ((client_network ~ '^[A-Za-z0-9_-]{22}$'::text))
   constraint payment_attempts_currency_check CHECK (((currency ~ '^[A-Z0-9]{3,12}$'::text) OR ((currency IS NULL) AND (amount = 0))))
   constraint payment_attempts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
-  constraint payment_attempts_cycle_check CHECK (((kind = ANY (ARRAY['rebill'::text, 'dunning_retry'::text, 'customer_retry'::text])) = (cycle_id IS NOT NULL)))
-  constraint payment_attempts_cycle_id_fkey FOREIGN KEY (merchant_id, cycle_id) REFERENCES billing.rebill_cycles(merchant_id, id)
   constraint payment_attempts_decline_cause_check CHECK ((decline_cause = ANY (ARRAY['customer'::text, 'issuer'::text, 'fraud'::text, 'merchant'::text, 'processing'::text, 'unknown'::text])))
   constraint payment_attempts_invoice_id_fkey FOREIGN KEY (merchant_id, invoice_id) REFERENCES billing.invoices(merchant_id, id) ON DELETE SET NULL (invoice_id)
   constraint payment_attempts_issuer_check CHECK (((length(issuer_code) <= 32) AND (length(issuer_text) <= 128)))
@@ -1521,7 +1520,6 @@ table billing.payment_attempts
   constraint payment_attempts_token_type_check CHECK ((token_type = ANY (ARRAY['network_token'::text, 'pan_via_proxy'::text, 'psp_token'::text])))
   index CREATE INDEX payment_attempts_attempted_at_time_idx ON billing.payment_attempts USING btree (merchant_id, attempted_at)
   index CREATE INDEX payment_attempts_customer_id_purchase_target_attempted_at_idx ON billing.payment_attempts USING btree (merchant_id, customer_id, purchase_target, attempted_at) WHERE (purchase_target IS NOT NULL)
-  index CREATE INDEX payment_attempts_cycle_id_idx ON billing.payment_attempts USING btree (merchant_id, cycle_id) WHERE (cycle_id IS NOT NULL)
   index CREATE INDEX payment_attempts_invoice_id_attempted_at_idx ON billing.payment_attempts USING btree (merchant_id, invoice_id, attempted_at) WHERE (invoice_id IS NOT NULL)
   index CREATE INDEX payment_attempts_payment_id_idx ON billing.payment_attempts USING btree (merchant_id, payment_id) WHERE (payment_id IS NOT NULL)
   index CREATE INDEX payment_attempts_payment_method_id_idx ON billing.payment_attempts USING btree (merchant_id, payment_method_id) WHERE (payment_method_id IS NOT NULL)
@@ -1888,28 +1886,6 @@ table billing.products
   trigger CREATE TRIGGER no_product_delete BEFORE DELETE ON billing.products FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
   trigger CREATE TRIGGER no_product_truncate BEFORE TRUNCATE ON billing.products FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
-table billing.provider_bills
-  column merchant_id uuid NOT NULL
-  column psp_id uuid NOT NULL
-  column source_kind text NOT NULL
-  column source_key text NOT NULL
-  column invoice_id uuid NOT NULL
-  column customer_id uuid NOT NULL
-  column snapshot jsonb NOT NULL
-  column provider_reference text NOT NULL
-  column settlement_source text
-  column non_cash_amount bigint NOT NULL DEFAULT 0
-  column settled_at timestamp with time zone
-  column created_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint provider_bills_identity_check CHECK ((((octet_length(source_kind) >= 1) AND (octet_length(source_kind) <= 128)) AND ((octet_length(source_key) >= 1) AND (octet_length(source_key) <= 512)) AND (octet_length(provider_reference) <= 512)))
-  constraint provider_bills_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices(merchant_id, customer_id, id) ON DELETE RESTRICT
-  constraint provider_bills_pkey PRIMARY KEY (merchant_id, psp_id, source_kind, source_key)
-  constraint provider_bills_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT
-  constraint provider_bills_settlement_check CHECK (((non_cash_amount >= 0) AND ((settled_at IS NULL) = (settlement_source IS NULL)) AND (settlement_source = ANY (ARRAY['cash'::text, 'credit'::text, 'out_of_band'::text, 'mixed'::text]))))
-  constraint provider_bills_snapshot_check CHECK (((jsonb_typeof(snapshot) = 'object'::text) AND (octet_length((snapshot)::text) <= 262144)))
-  index CREATE INDEX provider_bills_invoice_id_idx ON billing.provider_bills USING btree (merchant_id, invoice_id)
-  index CREATE UNIQUE INDEX provider_bills_pkey ON billing.provider_bills USING btree (merchant_id, psp_id, source_kind, source_key)
-
 table billing.provider_catalog_objects
   column merchant_id uuid NOT NULL
   column psp_id uuid NOT NULL
@@ -1939,25 +1915,6 @@ table billing.provider_catalog_objects
   constraint provider_catalog_objects_terms_check CHECK (((kind = 'price'::text) OR ((product_ref IS NULL) AND (amount IS NULL) AND (currency IS NULL) AND (billing_interval_hours IS NULL) AND (billing_interval_months IS NULL))))
   constraint provider_catalog_objects_text_check CHECK (((product_ref <> ''::text) AND (name <> ''::text)))
   index CREATE UNIQUE INDEX provider_catalog_objects_pkey ON billing.provider_catalog_objects USING btree (merchant_id, psp_id, kind, ref)
-
-table billing.provider_cycle_receipts
-  column merchant_id uuid NOT NULL
-  column psp_id uuid NOT NULL
-  column transaction_id text NOT NULL
-  column subscription_id uuid NOT NULL
-  column schedule_source_reference text NOT NULL
-  column due_at timestamp with time zone NOT NULL
-  column amount bigint NOT NULL
-  column currency text NOT NULL
-  column occurred_at timestamp with time zone NOT NULL
-  column approved boolean NOT NULL
-  constraint provider_cycle_receipts_amount_check CHECK ((amount >= 0))
-  constraint provider_cycle_receipts_merchant_id_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id)
-  constraint provider_cycle_receipts_merchant_id_subscription_id_schedu_fkey FOREIGN KEY (merchant_id, subscription_id, schedule_source_reference) REFERENCES billing.provider_schedules(merchant_id, subscription_id, source_reference)
-  constraint provider_cycle_receipts_pkey PRIMARY KEY (merchant_id, psp_id, transaction_id)
-  constraint provider_cycle_receipts_transaction_id_check CHECK ((transaction_id <> ''::text))
-  index CREATE UNIQUE INDEX provider_cycle_receipts_pkey ON billing.provider_cycle_receipts USING btree (merchant_id, psp_id, transaction_id)
-  index CREATE INDEX provider_cycle_receipts_settled_schedule_idx ON billing.provider_cycle_receipts USING btree (merchant_id, subscription_id, schedule_source_reference, due_at DESC) WHERE approved
 
 table billing.provider_intents
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2035,51 +1992,6 @@ table billing.provider_intents
   index CREATE UNIQUE INDEX provider_intents_subscription_id_open_manual_rebill_key ON billing.provider_intents USING btree (merchant_id, subscription_id) WHERE ((intent_type = 'manual_rebill'::text) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
   index CREATE UNIQUE INDEX provider_intents_subscription_id_tier_change_subscription_key ON billing.provider_intents USING btree (merchant_id, subscription_id) WHERE ((intent_type = ANY (ARRAY['nmi_upgrade'::text, 'stripe_tier_change'::text, 'initial_membership'::text])) AND (subscription_id IS NOT NULL) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
   index CREATE INDEX provider_intents_updated_at_idx ON billing.provider_intents USING btree (merchant_id, updated_at) WHERE ((status = ANY (ARRAY['succeeded'::text, 'failed_terminal'::text, 'superseded'::text, 'expired'::text])) AND (intent_type = ANY (ARRAY['nmi_delete_subscription'::text, 'stripe_cancel_subscription'::text, 'stripe_resume_subscription'::text, 'ccbill_cancel_subscription'::text, 'nmi_payment_method_update'::text, 'nmi_payment_source_update'::text, 'nmi_schedule_pause'::text, 'nmi_card_vault'::text, 'network_token'::text, 'stripe_archive_price'::text, 'stripe_archive_product'::text, 'solana_sunset_plan'::text, 'account_updater'::text])))
-
-table billing.provider_listed_rebills
-  column merchant_id uuid NOT NULL
-  column psp_id uuid NOT NULL
-  column transaction_key text NOT NULL
-  column subscription_key text NOT NULL
-  column amount text
-  column listed_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint provider_listed_rebills_amount_check CHECK (((octet_length(amount) >= 1) AND (octet_length(amount) <= 64)))
-  constraint provider_listed_rebills_pkey PRIMARY KEY (merchant_id, psp_id, transaction_key)
-  constraint provider_listed_rebills_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT
-  constraint provider_listed_rebills_subscription_key_check CHECK (((octet_length(subscription_key) >= 1) AND (octet_length(subscription_key) <= 128)))
-  constraint provider_listed_rebills_transaction_key_check CHECK (((octet_length(transaction_key) >= 1) AND (octet_length(transaction_key) <= 128)))
-  index CREATE INDEX provider_listed_rebills_listed_at_idx ON billing.provider_listed_rebills USING btree (merchant_id, listed_at)
-  index CREATE UNIQUE INDEX provider_listed_rebills_pkey ON billing.provider_listed_rebills USING btree (merchant_id, psp_id, transaction_key)
-
-table billing.provider_schedules
-  column merchant_id uuid NOT NULL
-  column subscription_id uuid NOT NULL
-  column customer_id uuid NOT NULL
-  column psp_id uuid NOT NULL
-  column initial_invoice_id uuid
-  column accepted_version bigint NOT NULL
-  column source_reference text NOT NULL
-  column provider_reference text NOT NULL
-  column first_due_at timestamp with time zone NOT NULL
-  column cadence_hours integer NOT NULL
-  column cadence_months integer NOT NULL
-  column accepted_bill jsonb NOT NULL
-  column created_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint provider_schedules_accepted_version_check CHECK ((accepted_version > 0))
-  constraint provider_schedules_cadence_hours_check CHECK ((cadence_hours >= 0))
-  constraint provider_schedules_cadence_months_check CHECK (((cadence_months >= 0) AND (cadence_months <= 1200)))
-  constraint provider_schedules_check CHECK (((cadence_hours > 0) <> (cadence_months > 0)))
-  constraint provider_schedules_merchant_id_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
-  constraint provider_schedules_merchant_id_initial_invoice_id_fkey FOREIGN KEY (merchant_id, initial_invoice_id) REFERENCES billing.invoices(merchant_id, id)
-  constraint provider_schedules_merchant_id_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id)
-  constraint provider_schedules_merchant_id_subscription_id_accepted_ver_key UNIQUE (merchant_id, subscription_id, accepted_version)
-  constraint provider_schedules_merchant_id_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id)
-  constraint provider_schedules_pkey PRIMARY KEY (merchant_id, subscription_id, source_reference)
-  constraint provider_schedules_provider_reference_check CHECK (((octet_length(provider_reference) >= 1) AND (octet_length(provider_reference) <= 512)))
-  constraint provider_schedules_source_reference_check CHECK (((octet_length(source_reference) >= 1) AND (octet_length(source_reference) <= 512)))
-  index CREATE INDEX provider_schedules_due_idx ON billing.provider_schedules USING btree (merchant_id, subscription_id, first_due_at, accepted_version)
-  index CREATE UNIQUE INDEX provider_schedules_merchant_id_subscription_id_accepted_ver_key ON billing.provider_schedules USING btree (merchant_id, subscription_id, accepted_version)
-  index CREATE UNIQUE INDEX provider_schedules_pkey ON billing.provider_schedules USING btree (merchant_id, subscription_id, source_reference)
 
 table billing.provisioning_tokens
   column merchant_id uuid NOT NULL
@@ -2210,36 +2122,6 @@ table billing.psps
   index CREATE UNIQUE INDEX psps_live_credential_fingerprint_key ON billing.psps USING btree (rail, environment, credential_fingerprint) WHERE ((credential_duplicate_at IS NULL) AND (credential_fingerprint IS NOT NULL))
   index CREATE UNIQUE INDEX psps_pkey ON billing.psps USING btree (merchant_id, id)
   index CREATE UNIQUE INDEX psps_rail_live_account_id_key ON billing.psps USING btree (rail, live, account_id)
-
-table billing.rebill_cycles
-  column id uuid NOT NULL DEFAULT uuidv7()
-  column merchant_id uuid NOT NULL
-  column subscription_id uuid NOT NULL
-  column customer_id uuid NOT NULL
-  column psp_id uuid NOT NULL
-  column rail text NOT NULL
-  column owner text NOT NULL
-  column due_at timestamp with time zone NOT NULL
-  column amount bigint NOT NULL
-  column currency text NOT NULL
-  column created_at timestamp with time zone NOT NULL DEFAULT now()
-  column missed_at timestamp with time zone
-  column miss_reason text
-  constraint rebill_cycles_amount_check CHECK ((amount >= 0))
-  constraint rebill_cycles_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
-  constraint rebill_cycles_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
-  constraint rebill_cycles_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
-  constraint rebill_cycles_miss_reason_check CHECK ((miss_reason = ANY (ARRAY['held'::text, 'refused'::text, 'method_unusable'::text, 'not_attempted'::text, 'provider_skipped'::text, 'provider_stalled'::text, 'provider_reversed'::text, 'provider_unrecorded'::text, 'schedule_gone'::text])))
-  constraint rebill_cycles_missed_check CHECK (((missed_at IS NULL) = (miss_reason IS NULL)))
-  constraint rebill_cycles_owner_check CHECK ((owner = ANY (ARRAY['engine'::text, 'nmi_schedule'::text, 'provider'::text])))
-  constraint rebill_cycles_pkey PRIMARY KEY (merchant_id, id)
-  constraint rebill_cycles_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
-  constraint rebill_cycles_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE CASCADE
-  index CREATE INDEX rebill_cycles_customer_id_idx ON billing.rebill_cycles USING btree (merchant_id, customer_id)
-  index CREATE INDEX rebill_cycles_due_at_idx ON billing.rebill_cycles USING btree (merchant_id, due_at)
-  index CREATE UNIQUE INDEX rebill_cycles_pkey ON billing.rebill_cycles USING btree (merchant_id, id)
-  index CREATE INDEX rebill_cycles_psp_id_due_at_idx ON billing.rebill_cycles USING btree (merchant_id, psp_id, due_at)
-  index CREATE UNIQUE INDEX rebill_cycles_subscription_id_due_at_key ON billing.rebill_cycles USING btree (merchant_id, subscription_id, due_at)
 
 table billing.run_leases
   column key text NOT NULL

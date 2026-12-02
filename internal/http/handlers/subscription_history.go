@@ -74,7 +74,9 @@ func GetSubscriptionHistory(r *httprequest.Request) {
 		return subscriptionHistoryCursor{Version: 1, Merchant: mid, Subscription: id.UUID(), At: row.At, Source: row.Source, ID: row.ID}
 	})
 	r.SuccessJSON(billing.SubscriptionHistory{
-		Events: pagination.Map(page, subscriptionHistoryEntry),
+		Events: pagination.Map(page, func(row gen.ListSubscriptionHistoryRow) billing.SubscriptionHistoryEntry {
+			return subscriptionHistoryEntry(id, row)
+		}),
 		Coverage: billing.SubscriptionHistoryCoverage{
 			Sources:       []string{"subscription_transition", "payment_attempt", "provider_operation", "subscription_billing_change"},
 			RetentionDays: 761,
@@ -83,7 +85,7 @@ func GetSubscriptionHistory(r *httprequest.Request) {
 	})
 }
 
-func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.SubscriptionHistoryEntry {
+func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListSubscriptionHistoryRow) billing.SubscriptionHistoryEntry {
 	out := billing.SubscriptionHistoryEntry{At: row.At, RecordedAt: row.RecordedAt}
 	if row.AttributionOrigin != "" || row.Actor != "" || row.Executor != "" || (row.Source != 2 && row.OperationID != nil) {
 		out.Attribution = &billing.SubscriptionHistoryAttribution{Origin: row.AttributionOrigin, Actor: row.Actor, Executor: row.Executor}
@@ -120,8 +122,8 @@ func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.Subscr
 			id := billing.PaymentID(*row.PaymentID)
 			out.Attempt.PaymentID = &id
 		}
-		if row.CycleID != nil {
-			id := billing.RenewalID(*row.CycleID)
+		if row.RenewalDueAt != nil {
+			id := billing.NewRenewalID(subscription, *row.RenewalDueAt)
 			out.Attempt.RenewalID = &id
 		}
 		if row.PaymentMethodID != nil {

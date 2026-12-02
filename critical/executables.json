@@ -308,6 +308,15 @@
     "OR-J15-S126": [
       "TestPSPReadQueue/OR-J15-S126/a-verification-whose-notice-was-missed-is-read-at-the-next-retry-while-its-psps-job-sleeps"
     ],
+    "OR-J15-S127": [
+      "TestProviderRenewals/OR-J15-S127/an-nmi-decline-read-again-after-its-recovery-binds-its-original-invoice"
+    ],
+    "OR-J15-S128": [
+      "TestProviderRenewals/OR-J15-S128/a-reversed-nmi-cycle-is-decided-once-and-never-collected"
+    ],
+    "OR-J15-S129": [
+      "TestProviderRenewals/OR-J15-S129/an-nmi-decline-after-a-month-end-renewal-holds-its-cycle-for-a-later-charge"
+    ],
     "OR-J15-S07": [
       "TestVerificationBinding/OR-J15-S07/verification-burst-reads-only-flagged-subscriptions"
     ],
@@ -2113,10 +2122,10 @@
       "TestChurnByPSP/OR-J53-S16/churn-per-psp-is-each-psps-subscriptions-and-a-move-between-psps-is-churn-on-neither"
     ],
     "OR-J53-S17": [
-      "TestOverviewObserved/OR-J53-S17/a-provider-renewal-nothing-recorded-is-unobserved-never-lost-and-in-no-rate"
+      "TestOverviewObserved/OR-J53-S17/a-provider-renewal-nothing-recorded-is-no-renewal-counted-lost-or-in-a-rate"
     ],
     "OR-J53-S18": [
-      "TestOverviewObserved/OR-J53-S18/a-forecast-whose-only-renewal-history-is-unobserved-assumes-the-involuntary-churn-for-failed-payments"
+      "TestOverviewObserved/OR-J53-S18/a-forecast-without-renewal-history-assumes-the-involuntary-churn-for-failed-payments"
     ],
     "OR-J53-S19": [
       "TestRevenueOnRead/OR-J53-S19/revenue-figures-plan-by-index-and-a-past-month-stays"
@@ -2769,6 +2778,9 @@
     ],
     "OR-J41-S36": [
       "TestRevenueReversals/OR-J41-S36/a-provider-discount-never-reaches-a-credit-line"
+    ],
+    "OR-J41-S38": [
+      "TestProviderRenewals/OR-J41-S38/a-checkout-buying-two-subscriptions-records-each-once-on-one-invoice"
     ],
     "OR-J04-S80": [
       "TestBillingPass/OR-J04-S80/two-passes-started-together-one-scans-the-other-exits-and-neither-holds-a-session"
@@ -3736,6 +3748,15 @@
     "OR-J60-S43": [
       "TestOneReadsRun/OR-J60-S43/a-reads-run-that-begins-while-another-reads-the-psp-waits-for-it"
     ],
+    "OR-J60-S44": [
+      "TestProviderRenewals/OR-J60-S44/a-renamed-product-keeps-its-accepted-name-on-the-next-provider-renewal"
+    ],
+    "OR-J60-S45": [
+      "TestProviderRenewals/OR-J60-S45/a-ccbill-decline-delivered-after-its-paid-retry-is-that-renewals-first-attempt"
+    ],
+    "OR-J60-S46": [
+      "TestProviderRenewals/OR-J60-S46/a-ccbill-decline-and-its-paid-retry-are-one-renewal"
+    ],
     "OR-J59-S12": [
       "TestReturningCustomer/OR-J59-S12/a-return-after-a-paid-subscription-is-a-reactivation"
     ],
@@ -3926,6 +3947,9 @@
     ],
     "OR-J38-S126": [
       "TestMerchantConsole/OR-J38-S126/console-subscription-dates-filter-the-days-the-list-shows"
+    ],
+    "OR-J38-S127": [
+      "TestProviderRenewals/OR-J38-S127/a-rebill-a-read-lists-before-its-callback-raises-nothing"
     ],
     "OR-J38-S122": [
       "TestMerchantConsole/OR-J38-S122/console-shared-cards-name-each-account-on-a-card"

@@ -38,7 +38,6 @@ var excludedTables = map[string]string{
 	"leases":                   "gate leases: a live one refuses the archive, and gates sync new ones at the destination",
 	"usage_holds":              "live gates' usage holds: a live lease refuses the archive, and gates hold afresh at the destination",
 	"payment_attempts":         "decline analytics, kept 25 months; money is payments and provider_intents",
-	"rebill_cycles":            "rebill analytics: expected rebills, derived from subscriptions",
 	"idempotency_keys":         "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
 	"dashboard_configs":        "presentation",
 	delivery.Table:             "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
@@ -55,7 +54,6 @@ var excludedTables = map[string]string{
 	"imports":                       "import working state: the destination imports its book and pulls its PSPs again",
 	"import_records":                "import working state: what each source id landed as; the destination imports again",
 	"provider_catalog_objects":      "provider observations; the destination observes again",
-	"provider_listed_rebills":       "provider observations: the rebills a CCBill read listed; the destination reads again",
 	"parked_provider_subscriptions": "converge working state: the next provider event parks again",
 }
 
@@ -76,8 +74,7 @@ var excludedColumns = map[string]string{
 	"usage_deliveries":         "merchant_id id lease_id customer_ids events created_at",
 	"leases":                   "merchant_id id created_at last_sync_at settled_through_n closed_at receipts",
 	"usage_holds":              "merchant_id lease_id customer_id limit_key unit amount updated_at",
-	"payment_attempts":         "id merchant_id customer_id psp_id rail kind owner card_entry source observed_via reason action response_code response_text transaction_id avs_result cvv_result card_brand card_last4 token_type amount currency attempted_at purchase_id purchase_target subscription_id payment_method_id payment_id provider_intent_id step created_at cycle_id card_bin issuer_code issuer_text mandate_id sent_initial_transaction_id invoice_id outcome decline_cause advice_code network_advice_code client_network checkout_session_id",
-	"rebill_cycles":            "id merchant_id subscription_id customer_id psp_id rail owner due_at amount currency created_at missed_at miss_reason",
+	"payment_attempts":         "id merchant_id customer_id psp_id rail kind owner card_entry source observed_via reason action response_code response_text transaction_id avs_result cvv_result card_brand card_last4 token_type amount currency attempted_at purchase_id purchase_target subscription_id payment_method_id payment_id provider_intent_id step created_at renewal_due_at provider_listed_at card_bin issuer_code issuer_text mandate_id sent_initial_transaction_id invoice_id outcome decline_cause advice_code network_advice_code client_network checkout_session_id",
 	"idempotency_keys":         "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
 	"carts":                    "merchant_id customer_id lines last_changed_at created_at",
 	"dashboard_configs":        "merchant_id layout updated_at updated_by",
@@ -94,7 +91,6 @@ var excludedColumns = map[string]string{
 	"operator_findings":        "id merchant_id finding_type rail psp_id cause_key severity requires_review recommended_action last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id import_id episode opened_at previous_resolved_at alert_pending_at notified_episode acknowledged_episode acknowledged_at acknowledged_by snoozed_until snoozed_episode snoozed_severity snoozed_by",
 	"operator_finding_records": "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
 
-	"provider_listed_rebills":       "merchant_id psp_id transaction_key subscription_key amount listed_at",
 	"provider_catalog_objects":      "merchant_id psp_id kind ref product_ref name active deleted_at amount currency billing_interval_hours billing_interval_months observed_at observed_via created_at updated_at",
 	"parked_provider_subscriptions": "merchant_id id psp_id rail subscription_ref reason price_ref customer_ref import_owned evidence parked_at last_seen_at released_at released_by",
 }
@@ -421,15 +417,16 @@ var referenceChecks = []rowCheck{
 	 AND a.id=balance_transactions.payment_id
 	 AND a.customer_id=balance_transactions.customer_id AND a.invoice_id=balance_transactions.invoice_id
 	 AND a.currency=balance_transactions.currency AND a.reversal_kind IS NULL))`},
-	// A settled Solana pull is one signed transaction: its bill, its
-	// operation and its attempt hold the same fenced execution.
-	{"provider_bills", `snapshot ? 'execution' AND NOT EXISTS (
+	// A settled Solana pull is one signed transaction: its operation and its
+	// attempt hold the same fenced execution, on the invoice its bill records.
+	{"invoices", `source_kind = 'solana_pull' AND EXISTS (
+ SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id=$1 AND i.id::text=invoices.source_key AND i.result_evidence ? 'execution')
+ AND NOT EXISTS (
  SELECT 1 FROM billing.provider_intents i JOIN billing.collection_attempts a ON a.merchant_id=i.merchant_id
  AND a.id::text=i.result_evidence->'execution'->>'attempt_id'
- WHERE i.merchant_id=$1 AND i.id::text=provider_bills.source_key AND i.intent_type='solana_pull' AND i.psp_id=provider_bills.psp_id
- AND i.result_evidence->'execution'=provider_bills.snapshot->'execution'
- AND a.rail_state->'solana_execution'=provider_bills.snapshot->'execution'
- AND a.invoice_id=provider_bills.invoice_id AND a.psp_id=provider_bills.psp_id)`},
+ WHERE i.merchant_id=$1 AND i.id::text=invoices.source_key AND i.intent_type='solana_pull' AND i.psp_id=invoices.psp_id
+ AND a.rail_state->'solana_execution'=i.result_evidence->'execution'
+ AND a.invoice_id=invoices.id AND a.psp_id=invoices.psp_id)`},
 	{"provider_intents", `(subscription_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id=$1 AND s.id=provider_intents.subscription_id))
 	 OR (payment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=provider_intents.payment_id))
 	 OR (price_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=provider_intents.price_id))`},

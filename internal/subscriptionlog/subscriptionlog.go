@@ -345,6 +345,18 @@ func AccessShortened(ctx context.Context, q *gen.Queries, merchantID, subscripti
 	return nil
 }
 
+// RenewalMissed records that the subscription's renewal due at due was
+// missed, for reason, at at. The first decision stands: decided is false when
+// one is already recorded.
+func RenewalMissed(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, due time.Time, reason string, at time.Time, by Attribution) (decided bool, err error) {
+	n, err := q.InsertRenewalMissed(ctx, gen.InsertRenewalMissedParams{MerchantID: merchantID, SubscriptionID: subscriptionID, OccurredAt: at, Reason: reason, DueAt: due,
+		Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor), OperationID: by.OperationID})
+	if err != nil {
+		return false, fmt.Errorf("record renewal missed of %s: %w", subscriptionID, err)
+	}
+	return n == 1, nil
+}
+
 // CardVersion records a change to a card as a change of every live
 // subscription renewing on it, attributed to by (else to source).
 func CardVersion(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID uuid.UUID, kind, source string, by Attribution) error {

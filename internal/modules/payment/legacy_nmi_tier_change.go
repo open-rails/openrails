@@ -114,13 +114,13 @@ func (s *PurchaseService) nmiCalendarAnchor(ctx context.Context, sub *models.Sub
 	if target.BillingIntervalMonths == nil {
 		return nil, nil
 	}
-	schedules, err := s.SubscriptionService.Database().Gen(ctx).ListProviderSchedules(ctx, gen.ListProviderSchedulesParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, ProviderReference: sub.RailSubscriptionID})
+	versions, err := s.SubscriptionService.Database().Gen(ctx).ListAcceptedProviderTerms(ctx, gen.ListAcceptedProviderTermsParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
 	if err != nil {
 		return nil, err
 	}
-	for i := len(schedules) - 1; i >= 0; i-- {
-		accepted := schedules[i]
-		if accepted.PspID != sub.PspID || accepted.CustomerID != sub.CustomerID || int(accepted.CadenceMonths) != *target.BillingIntervalMonths {
+	for i := len(versions) - 1; i >= 0; i-- {
+		accepted := versions[i]
+		if int(accepted.CadenceMonths) != *target.BillingIntervalMonths {
 			continue
 		}
 		if anchor, err := observed.CalendarScheduleAnchor(accepted, *sub.CurrentPeriodEndsAt); err == nil {

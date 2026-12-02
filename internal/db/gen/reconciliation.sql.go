@@ -1521,7 +1521,7 @@ LEFT JOIN billing.operator_finding_records f ON f.merchant_id = s.merchant_id AN
 WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.deleted_at IS NULL
   AND s.rail IN ('nmi', 'ccbill') AND s.collection_policy <> 'engine' AND s.price_id IS NOT NULL AND s.rail_subscription_id IS NOT NULL
   AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_schedules ps WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.provider_terms pt WHERE pt.merchant_id = s.merchant_id AND pt.subscription_id = s.id)
   AND 'subscription:' || s.id::text > $3::text
 ORDER BY 2
 LIMIT $4::int
@@ -1985,9 +1985,9 @@ JOIN billing.payments p ON p.merchant_id = f.merchant_id AND p.psp_id = f.psp_id
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.id = p.subscription_id
 WHERE f.merchant_id = $1::uuid AND f.psp_id = $2::uuid
   AND f.finding_type = 'pull.charge.unconfirmed' AND f.resolved_at IS NULL
-  AND EXISTS (SELECT 1 FROM billing.provider_listed_rebills l
-              WHERE l.merchant_id = f.merchant_id AND l.psp_id = f.psp_id AND l.transaction_key = ltrim(f.cause_key, '0')
-                AND l.subscription_key = s.rail_subscription_key)
+  AND EXISTS (SELECT 1 FROM billing.payment_attempts a
+              WHERE a.merchant_id = p.merchant_id AND a.psp_id = p.psp_id AND a.transaction_id = p.transaction_id
+                AND a.provider_listed_at IS NOT NULL)
 `
 
 type ReconcileListConfirmedUnconfirmedChargesParams struct {
@@ -2256,9 +2256,9 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
        subscriptions.access_duration_hours_snapshot, subscriptions.provider_access_default_snapshot,
        scheduled.price_id AS scheduled_price_id,
        price.currency AS price_currency,
-       COALESCE((SELECT ps.source_reference FROM billing.provider_schedules ps
-                 WHERE ps.merchant_id = subscriptions.merchant_id AND ps.subscription_id = subscriptions.id
-                 ORDER BY ps.accepted_version DESC LIMIT 1), '')::text AS accepted_schedule_source,
+       COALESCE((SELECT pt.source FROM billing.provider_terms pt
+                 WHERE pt.merchant_id = subscriptions.merchant_id AND pt.subscription_id = subscriptions.id
+                 ORDER BY pt.version DESC LIMIT 1), '')::text AS accepted_schedule_source,
        EXISTS (SELECT 1 FROM billing.provider_intents ri
                WHERE ri.merchant_id = subscriptions.merchant_id AND ri.subscription_id = subscriptions.id
                  AND ri.intent_type = 'nmi_upgrade'
@@ -2367,21 +2367,16 @@ func (q *Queries) ReconcileListSubscriptionsByRails(ctx context.Context, arg Rec
 
 const reconcileListUnconfirmedCallbackRebills = `-- name: ReconcileListUnconfirmedCallbackRebills :many
 SELECT p.id, p.customer_id, p.subscription_id, p.transaction_id, p.amount, p.currency, p.occurred_at, p.created_at,
-       s.rail_subscription_id, other.subscription_key AS listed_subscription_key, other.amount AS listed_amount
+       s.rail_subscription_id
 FROM billing.payments p
 LEFT JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.id = p.subscription_id
-LEFT JOIN billing.provider_listed_rebills other ON other.merchant_id = p.merchant_id AND other.psp_id = p.psp_id
-  AND other.transaction_key = ltrim(p.transaction_id, '0')
 WHERE p.merchant_id = $1::uuid AND p.psp_id = $2::uuid AND p.rail = 'ccbill'
   AND p.created_at >= $3::timestamptz AND p.created_at < $4::timestamptz
   AND p.deleted_at IS NULL AND p.amount > 0 AND p.channel = 'rail'
   AND p.reversal_kind IS NULL
   AND EXISTS (SELECT 1 FROM billing.payment_attempts a
               WHERE a.merchant_id = p.merchant_id AND a.psp_id = p.psp_id AND a.transaction_id = p.transaction_id
-                AND a.observed_via = 'webhook' AND a.kind IN ('rebill', 'dunning_retry', 'customer_retry'))
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_listed_rebills l
-              WHERE l.merchant_id = p.merchant_id AND l.psp_id = p.psp_id AND l.transaction_key = ltrim(p.transaction_id, '0')
-                AND l.subscription_key = s.rail_subscription_key)
+                AND a.observed_via = 'webhook' AND a.renewal_due_at IS NOT NULL AND a.provider_listed_at IS NULL)
 ORDER BY p.created_at, p.id
 `
 
@@ -2393,23 +2388,20 @@ type ReconcileListUnconfirmedCallbackRebillsParams struct {
 }
 
 type ReconcileListUnconfirmedCallbackRebillsRow struct {
-	ID                    uuid.UUID
-	CustomerID            uuid.UUID
-	SubscriptionID        *uuid.UUID
-	TransactionID         string
-	Amount                int64
-	Currency              string
-	OccurredAt            time.Time
-	CreatedAt             time.Time
-	RailSubscriptionID    *string
-	ListedSubscriptionKey *string
-	ListedAmount          *string
+	ID                 uuid.UUID
+	CustomerID         uuid.UUID
+	SubscriptionID     *uuid.UUID
+	TransactionID      string
+	Amount             int64
+	Currency           string
+	OccurredAt         time.Time
+	CreatedAt          time.Time
+	RailSubscriptionID *string
 }
 
 // The PSP's CCBill rebills recorded from its callbacks, received (created_at,
 // the server's clock) in [received_from, received_before), that no read has
 // listed under their subscription: positive rail charges, no reversals.
-// A listing of the transaction under another subscription is evidence only.
 func (q *Queries) ReconcileListUnconfirmedCallbackRebills(ctx context.Context, arg ReconcileListUnconfirmedCallbackRebillsParams) ([]ReconcileListUnconfirmedCallbackRebillsRow, error) {
 	rows, err := q.db.Query(ctx, reconcileListUnconfirmedCallbackRebills,
 		arg.MerchantID,
@@ -2434,8 +2426,6 @@ func (q *Queries) ReconcileListUnconfirmedCallbackRebills(ctx context.Context, a
 			&i.OccurredAt,
 			&i.CreatedAt,
 			&i.RailSubscriptionID,
-			&i.ListedSubscriptionKey,
-			&i.ListedAmount,
 		); err != nil {
 			return nil, err
 		}
@@ -2597,35 +2587,6 @@ func (q *Queries) ReconcilePSPHasExecutingOperations(ctx context.Context, arg Re
 	return column_1, err
 }
 
-const recordProviderListedRebills = `-- name: RecordProviderListedRebills :exec
-INSERT INTO billing.provider_listed_rebills (merchant_id, psp_id, transaction_key, subscription_key, amount, listed_at)
-SELECT $1::uuid, $2::uuid, l.transaction_key, l.subscription_key, NULLIF(l.amount, ''), $3::timestamptz
-FROM unnest($4::text[], $5::text[], $6::text[]) AS l (transaction_key, subscription_key, amount)
-ON CONFLICT (merchant_id, psp_id, transaction_key) DO NOTHING
-`
-
-type RecordProviderListedRebillsParams struct {
-	MerchantID       uuid.UUID
-	PspID            uuid.UUID
-	ListedAt         time.Time
-	TransactionKeys  []string
-	SubscriptionKeys []string
-	Amounts          []string
-}
-
-// The rebills a read of the PSP listed; the first listing stands.
-func (q *Queries) RecordProviderListedRebills(ctx context.Context, arg RecordProviderListedRebillsParams) error {
-	_, err := q.db.Exec(ctx, recordProviderListedRebills,
-		arg.MerchantID,
-		arg.PspID,
-		arg.ListedAt,
-		arg.TransactionKeys,
-		arg.SubscriptionKeys,
-		arg.Amounts,
-	)
-	return err
-}
-
 const resolveProposal = `-- name: ResolveProposal :many
 UPDATE billing.operator_findings
 SET resolution = $1::text,
@@ -2688,6 +2649,38 @@ func (q *Queries) ResolveProposal(ctx context.Context, arg ResolveProposalParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const stampListedRebills = `-- name: StampListedRebills :exec
+UPDATE billing.payment_attempts a SET provider_listed_at = $1::timestamptz
+FROM billing.subscriptions s
+WHERE a.merchant_id = $2::uuid AND a.psp_id = $3::uuid
+  AND a.rail = 'ccbill' AND a.observed_via = 'webhook' AND a.renewal_due_at IS NOT NULL AND a.provider_listed_at IS NULL
+  AND ltrim(a.transaction_id, '0') = ANY($4::text[])
+  AND s.merchant_id = a.merchant_id AND s.id = a.subscription_id
+  AND (ltrim(a.transaction_id, '0') || ':' || s.rail_subscription_key) = ANY($5::text[])
+`
+
+type StampListedRebillsParams struct {
+	ListedAt   time.Time
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Keys       []string
+	Listings   []string
+}
+
+// The PSP's CCBill callback rebills a read listed under their subscription;
+// the first listing stands. keys are the listed transaction ids without
+// leading zeros, and listings each key with its subscription's key.
+func (q *Queries) StampListedRebills(ctx context.Context, arg StampListedRebillsParams) error {
+	_, err := q.db.Exec(ctx, stampListedRebills,
+		arg.ListedAt,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Keys,
+		arg.Listings,
+	)
+	return err
 }
 
 const summarizeHeldEngineRenewals = `-- name: SummarizeHeldEngineRenewals :one

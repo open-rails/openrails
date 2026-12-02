@@ -416,19 +416,8 @@ export const invoiceSchema = z.object({
   /** Only `engine` invoices accept generic payment commands. */
   collection_owner: z.string().nullish(),
   collection_psp_id: z.string().nullish(),
-  provider_bills: z
-    .array(
-      z.object({
-        psp_id: z.string(),
-        kind: z.string(),
-        reference: z.string(),
-        settlement_source: z.string().nullish(),
-        non_cash_amount: amount,
-        settled_at: time.nullish(),
-      })
-    )
-    .nullish()
-    .transform((bills) => bills ?? []),
+  /** The provider bill a provider-run invoice records; null otherwise. */
+  source: z.object({ kind: z.string(), key: z.string() }).nullish(),
   status: z.string(),
   number: z.number().int().nullish(),
   currency: z.string(),

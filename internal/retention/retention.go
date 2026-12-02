@@ -28,8 +28,8 @@ const (
 	// ProviderWrites keeps a finished outbox intent (OutboxIntentTypes) and an
 	// operation log entry 25 months.
 	ProviderWrites = 761 * Day
-	// PaymentAttempts keeps payment attempts, rebill cycles and NMI history
-	// months 25 months.
+	// PaymentAttempts keeps payment attempts, and so the renewals they make,
+	// and NMI history months 25 months.
 	PaymentAttempts = 761 * Day
 	// ExpiredCollectionAttempts keeps a collection attempt that expired without
 	// reaching a provider 90 days past its expiry.
@@ -67,9 +67,6 @@ const (
 	ResolvedFindings = 366 * Day
 	// ReleasedParks keeps a released park 90 days past its release.
 	ReleasedParks = 90 * Day
-	// ListedRebills keeps a rebill a CCBill read listed 90 days, past the
-	// 30 days a callback rebill is checked against it.
-	ListedRebills = 90 * Day
 	// CustomerMessages keeps delivery records for two years for processor case review.
 	CustomerMessages = 731 * Day
 )

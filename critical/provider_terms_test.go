@@ -35,7 +35,7 @@ func TestProviderTermVersions(t *testing.T) {
 		}, 2*time.Minute, 100*time.Millisecond, "the first read settles it")
 		sub := onlySubscription(t, c.a.alpha, m.customer)
 		id := sub.ID.UUID()
-		require.Equal(t, 1, c.count(t, "provider_schedules", "subscription_id = $2 AND accepted_bill->>'Total' = '10000000'", id), "NMI's terms are its first version")
+		require.Equal(t, 1, c.count(t, "provider_terms", "subscription_id = $2 AND amount = 10000000", id), "NMI's terms are its first version")
 		psp := readOf(t, c, "nmi").PSP.ID
 		readAgain := func(why string) {
 			t.Helper()
@@ -53,16 +53,16 @@ func TestProviderTermVersions(t *testing.T) {
 		c.p.core.EditSchedule(m.schedule, func(s *nmimock.Schedule) { s.Amount, s.NextBilling = "12.00", changed })
 		c.a.clock.Advance(claimDay)
 		readAgain("the read of the new terms settles it")
-		require.Equal(t, 1, c.count(t, "provider_schedules", "subscription_id = $2 AND accepted_bill->>'Total' = '12000000' AND accepted_bill->>'Currency' = 'USD' AND cadence_hours = 168 AND first_due_at = $3",
+		require.Equal(t, 1, c.count(t, "provider_terms", "subscription_id = $2 AND amount = 12000000 AND currency = 'USD' AND cadence_hours = 168 AND from_due_at = $3",
 			id, changed), "the new terms are a version from NMI's next charge")
-		require.Equal(t, 2, c.count(t, "provider_schedules", "subscription_id = $2", id), "the first version stands")
+		require.Equal(t, 2, c.count(t, "provider_terms", "subscription_id = $2", id), "the first version stands")
 
 		// Past the change, a read of the same terms adds no version and
 		// writes the history again.
 		c.a.clock.Advance(changed.Add(3 * claimDay).Sub(c.a.clock.Now()))
 		c.p.core.EditSchedule(m.schedule, func(s *nmimock.Schedule) { s.NextBilling = changed.Add(7 * claimDay) })
 		readAgain("the read past the change settles it")
-		require.Equal(t, 2, c.count(t, "provider_schedules", "subscription_id = $2", id), "the same terms are no new version")
+		require.Equal(t, 2, c.count(t, "provider_terms", "subscription_id = $2", id), "the same terms are no new version")
 
 		// Its history: $10.00 a week from its start, $12.00 a week from the
 		// change, never the new amount before it.
