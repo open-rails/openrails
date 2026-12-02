@@ -4134,6 +4134,9 @@
     ],
     "OR-J32-S17": [
       "TestMerchantHost/OR-J32-S17/claims-hold-no-pooled-connection-and-an-unverified-email-takes-no-lock"
+    ],
+    "OR-J07-S22": [
+      "TestDirectoryAuthority/OR-J07-S22/a-retried-erasure-of-a-customer-never-provisioned-answers-the-waiting-one"
     ]
   }
 }

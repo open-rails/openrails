@@ -159,6 +159,7 @@ Checks:
 - Every budget query but `CountErasureUnits` leaves out `kind = 'erase_contact'`, and `holdKeys` fences an erasure with its scope's key alone.
 - OR-J07-S08: two erasures run at once, name the token and queue their drain; the third waits under an erasure hold, its contact already gone; a rotated token's erasure waits too; two actors' revocations still fit the merchant's limit, the third opening the merchant's hold; a configuration-only person cannot clear the erasure hold, a provisioning-only person can, and so can a root operator holding the unlock.
 - OR-J07-S09: a waiting erasure leaves no contact on a customer read, a search or a message, and the directory can provision the User again, even with an old client date.
+- A retry is the same erasure: one by the same actor still pending for the customer under the same terms answers it (`FindPending`), so a contact never provisioned, which has no provisioning to key it by, spends the budget once. OR-J07-S22.
 
 ## Tests
 
