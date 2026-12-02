@@ -14,7 +14,9 @@ import (
 
 const activateTierRules = `-- name: ActivateTierRules :exec
 UPDATE billing.merchants SET tier_rules_revision = $1::bigint,
-    tier_rules_digest = NULLIF($2::text, '')
+    tier_rules_digest = NULLIF($2::text, ''),
+    tier_rules_generation = tier_rules_generation
+        + (tier_rules_digest IS DISTINCT FROM NULLIF($2::text, ''))::int
 WHERE id = $3::uuid
 `
 
@@ -24,25 +26,28 @@ type ActivateTierRulesParams struct {
 	MerchantID uuid.UUID
 }
 
+// A change of the digest starts a generation: every tier computed before it
+// awaits recomputation.
 func (q *Queries) ActivateTierRules(ctx context.Context, arg ActivateTierRulesParams) error {
 	_, err := q.db.Exec(ctx, activateTierRules, arg.Revision, arg.Digest, arg.MerchantID)
 	return err
 }
 
 const getActiveTierRules = `-- name: GetActiveTierRules :one
-SELECT tier_rules_revision, COALESCE(tier_rules_digest, '')::text AS digest
+SELECT tier_rules_revision, COALESCE(tier_rules_digest, '')::text AS digest, tier_rules_generation
 FROM billing.merchants WHERE id = $1::uuid
 `
 
 type GetActiveTierRulesRow struct {
-	TierRulesRevision int64
-	Digest            string
+	TierRulesRevision   int64
+	Digest              string
+	TierRulesGeneration int64
 }
 
 func (q *Queries) GetActiveTierRules(ctx context.Context, merchantID uuid.UUID) (GetActiveTierRulesRow, error) {
 	row := q.db.QueryRow(ctx, getActiveTierRules, merchantID)
 	var i GetActiveTierRulesRow
-	err := row.Scan(&i.TierRulesRevision, &i.Digest)
+	err := row.Scan(&i.TierRulesRevision, &i.Digest, &i.TierRulesGeneration)
 	return i, err
 }
 
@@ -85,32 +90,34 @@ func (q *Queries) ListDueTierAccounts(ctx context.Context, arg ListDueTierAccoun
 }
 
 const listDueTierMerchants = `-- name: ListDueTierMerchants :many
-SELECT DISTINCT merchant_id FROM billing.customer_tiers
-WHERE next_tier_at <= $1::timestamptz
-  AND merchant_id > $2::uuid
-ORDER BY merchant_id LIMIT $3::int
+SELECT m.id FROM billing.merchants m
+WHERE m.id > $1::uuid AND (
+    EXISTS (SELECT 1 FROM billing.customer_tiers t WHERE t.merchant_id = m.id AND t.next_tier_at <= $2::timestamptz)
+    OR EXISTS (SELECT 1 FROM billing.customer_tiers t WHERE t.merchant_id = m.id AND t.rules_generation < m.tier_rules_generation))
+ORDER BY m.id LIMIT $3::int
 `
 
 type ListDueTierMerchantsParams struct {
-	At            time.Time
 	AfterMerchant uuid.UUID
+	At            time.Time
 	RowLimit      int32
 }
 
-// CROSS-MERCHANT: directory of merchants with a due tier evaluation.
+// CROSS-MERCHANT: directory of merchants with a tier due, or computed under
+// rules since replaced: one indexed probe of each per merchant.
 func (q *Queries) ListDueTierMerchants(ctx context.Context, arg ListDueTierMerchantsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listDueTierMerchants, arg.At, arg.AfterMerchant, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listDueTierMerchants, arg.AfterMerchant, arg.At, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var items []uuid.UUID
 	for rows.Next() {
-		var merchant_id uuid.UUID
-		if err := rows.Scan(&merchant_id); err != nil {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, merchant_id)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -181,40 +188,34 @@ func (q *Queries) ListPaymentTierInputs(ctx context.Context, arg ListPaymentTier
 	return items, nil
 }
 
-const listTierProjectionAccounts = `-- name: ListTierProjectionAccounts :many
+const listStaleTierAccounts = `-- name: ListStaleTierAccounts :many
 SELECT customer_id, currency FROM billing.customer_tiers
-WHERE merchant_id = $1::uuid
-  AND (customer_id, currency) > ($2::uuid, $3::text)
-ORDER BY customer_id, currency LIMIT $4::int
-FOR UPDATE
+WHERE merchant_id = $1::uuid AND rules_generation < $2::bigint
+ORDER BY rules_generation LIMIT $3::int
+FOR UPDATE SKIP LOCKED
 `
 
-type ListTierProjectionAccountsParams struct {
-	MerchantID    uuid.UUID
-	AfterCustomer uuid.UUID
-	AfterCurrency string
-	RowLimit      int32
+type ListStaleTierAccountsParams struct {
+	MerchantID uuid.UUID
+	Generation int64
+	RowLimit   int32
 }
 
-type ListTierProjectionAccountsRow struct {
+type ListStaleTierAccountsRow struct {
 	CustomerID uuid.UUID
 	Currency   string
 }
 
-func (q *Queries) ListTierProjectionAccounts(ctx context.Context, arg ListTierProjectionAccountsParams) ([]ListTierProjectionAccountsRow, error) {
-	rows, err := q.db.Query(ctx, listTierProjectionAccounts,
-		arg.MerchantID,
-		arg.AfterCustomer,
-		arg.AfterCurrency,
-		arg.RowLimit,
-	)
+// Tiers computed under rules since replaced, a page at a time.
+func (q *Queries) ListStaleTierAccounts(ctx context.Context, arg ListStaleTierAccountsParams) ([]ListStaleTierAccountsRow, error) {
+	rows, err := q.db.Query(ctx, listStaleTierAccounts, arg.MerchantID, arg.Generation, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListTierProjectionAccountsRow
+	var items []ListStaleTierAccountsRow
 	for rows.Next() {
-		var i ListTierProjectionAccountsRow
+		var i ListStaleTierAccountsRow
 		if err := rows.Scan(&i.CustomerID, &i.Currency); err != nil {
 			return nil, err
 		}
@@ -282,18 +283,30 @@ func (q *Queries) MarkCustomerTiersDue(ctx context.Context, arg MarkCustomerTier
 	return err
 }
 
+const merchantHasCustomerTiers = `-- name: MerchantHasCustomerTiers :one
+SELECT EXISTS (SELECT 1 FROM billing.customer_tiers WHERE merchant_id = $1::uuid)::boolean
+`
+
+func (q *Queries) MerchantHasCustomerTiers(ctx context.Context, merchantID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, merchantHasCustomerTiers, merchantID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const setCustomerEarnedTiers = `-- name: SetCustomerEarnedTiers :exec
-UPDATE billing.customer_tiers t SET earned_tier = p.tier, next_tier_at = p.next_at
-FROM jsonb_to_recordset($2::jsonb) AS p(customer_id uuid, currency text, tier text, next_at timestamptz)
-WHERE t.merchant_id = $1::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency
+UPDATE billing.customer_tiers t SET earned_tier = p.tier, next_tier_at = p.next_at, rules_generation = $1::bigint
+FROM jsonb_to_recordset($3::jsonb) AS p(customer_id uuid, currency text, tier text, next_at timestamptz)
+WHERE t.merchant_id = $2::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency
 `
 
 type SetCustomerEarnedTiersParams struct {
+	Generation int64
 	MerchantID uuid.UUID
 	Tiers      []byte
 }
 
 func (q *Queries) SetCustomerEarnedTiers(ctx context.Context, arg SetCustomerEarnedTiersParams) error {
-	_, err := q.db.Exec(ctx, setCustomerEarnedTiers, arg.MerchantID, arg.Tiers)
+	_, err := q.db.Exec(ctx, setCustomerEarnedTiers, arg.Generation, arg.MerchantID, arg.Tiers)
 	return err
 }

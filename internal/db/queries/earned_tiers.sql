@@ -5,13 +5,20 @@ SELECT pg_advisory_xact_lock(hashtextextended('openrails.earned-tier:' || sqlc.a
 SELECT pg_advisory_xact_lock_shared(hashtextextended('openrails.earned-tier:' || sqlc.arg(merchant_id)::uuid::text, 0));
 
 -- name: GetActiveTierRules :one
-SELECT tier_rules_revision, COALESCE(tier_rules_digest, '')::text AS digest
+SELECT tier_rules_revision, COALESCE(tier_rules_digest, '')::text AS digest, tier_rules_generation
 FROM billing.merchants WHERE id = sqlc.arg(merchant_id)::uuid;
 
 -- name: ActivateTierRules :exec
+-- A change of the digest starts a generation: every tier computed before it
+-- awaits recomputation.
 UPDATE billing.merchants SET tier_rules_revision = sqlc.arg(revision)::bigint,
-    tier_rules_digest = NULLIF(sqlc.arg(digest)::text, '')
+    tier_rules_digest = NULLIF(sqlc.arg(digest)::text, ''),
+    tier_rules_generation = tier_rules_generation
+        + (tier_rules_digest IS DISTINCT FROM NULLIF(sqlc.arg(digest)::text, ''))::int
 WHERE id = sqlc.arg(merchant_id)::uuid;
+
+-- name: MerchantHasCustomerTiers :one
+SELECT EXISTS (SELECT 1 FROM billing.customer_tiers WHERE merchant_id = sqlc.arg(merchant_id)::uuid)::boolean;
 
 -- name: LockCustomerTierAccounts :exec
 -- Serialize receipt writes before reading their aggregate from a fresh snapshot.
@@ -45,7 +52,7 @@ LEFT JOIN LATERAL (
 ) t ON true;
 
 -- name: SetCustomerEarnedTiers :exec
-UPDATE billing.customer_tiers t SET earned_tier = p.tier, next_tier_at = p.next_at
+UPDATE billing.customer_tiers t SET earned_tier = p.tier, next_tier_at = p.next_at, rules_generation = sqlc.arg(generation)::bigint
 FROM jsonb_to_recordset(sqlc.arg(tiers)::jsonb) AS p(customer_id uuid, currency text, tier text, next_at timestamptz)
 WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency;
 
@@ -56,19 +63,21 @@ UPDATE billing.customer_tiers t SET next_tier_at = sqlc.arg(at)::timestamptz
 FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS p(customer_id uuid, currency text)
 WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency;
 
--- name: ListTierProjectionAccounts :many
+-- name: ListStaleTierAccounts :many
+-- Tiers computed under rules since replaced, a page at a time.
 SELECT customer_id, currency FROM billing.customer_tiers
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (customer_id, currency) > (sqlc.arg(after_customer)::uuid, sqlc.arg(after_currency)::text)
-ORDER BY customer_id, currency LIMIT sqlc.arg(row_limit)::int
-FOR UPDATE;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rules_generation < sqlc.arg(generation)::bigint
+ORDER BY rules_generation LIMIT sqlc.arg(row_limit)::int
+FOR UPDATE SKIP LOCKED;
 
 -- name: ListDueTierMerchants :many
--- CROSS-MERCHANT: directory of merchants with a due tier evaluation.
-SELECT DISTINCT merchant_id FROM billing.customer_tiers
-WHERE next_tier_at <= sqlc.arg(at)::timestamptz
-  AND merchant_id > sqlc.arg(after_merchant)::uuid
-ORDER BY merchant_id LIMIT sqlc.arg(row_limit)::int;
+-- CROSS-MERCHANT: directory of merchants with a tier due, or computed under
+-- rules since replaced: one indexed probe of each per merchant.
+SELECT m.id FROM billing.merchants m
+WHERE m.id > sqlc.arg(after_merchant)::uuid AND (
+    EXISTS (SELECT 1 FROM billing.customer_tiers t WHERE t.merchant_id = m.id AND t.next_tier_at <= sqlc.arg(at)::timestamptz)
+    OR EXISTS (SELECT 1 FROM billing.customer_tiers t WHERE t.merchant_id = m.id AND t.rules_generation < m.tier_rules_generation))
+ORDER BY m.id LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListDueTierAccounts :many
 SELECT customer_id, currency FROM billing.customer_tiers

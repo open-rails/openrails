@@ -2230,6 +2230,9 @@
     "OR-J23-S54": [
       "TestTrustTiers/OR-J23-S54/a-tier-awaiting-refresh-serves-the-last-tier-and-refuses-no-batch"
     ],
+    "OR-J23-S55": [
+      "TestTrustTiers/OR-J23-S55/publishing-trust-rules-locks-no-tier-and-a-refresh-recomputes-them"
+    ],
     "OR-J24-S37": [
       "TestLeaseSyncs/OR-J24-S37/a-batch-reporters-usage-only-sync-answers-as-before"
     ],

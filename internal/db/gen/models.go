@@ -184,6 +184,8 @@ type BillingCustomerTier struct {
 	EarnedTier *string
 	// The next age threshold, or when a refresh fell due.
 	NextTierAt *time.Time
+	// The merchants.tier_rules_generation earned_tier was computed under; NULL until first computed.
+	RulesGeneration *int64
 }
 
 // A merchant's saved staff-dashboard layout (which widgets, where); a merchant without a row sees the built-in overview.
@@ -805,8 +807,12 @@ type BillingMerchant struct {
 	RetiredAt               *time.Time
 	GroupReleaseCompletedAt *time.Time
 	CatalogRevision         int64
-	TierRulesRevision       int64
-	TierRulesDigest         *string
+	// The configuration revision whose trust rules are active: an older load cannot publish over them.
+	TierRulesRevision int64
+	// The digest of the active trust rules; NULL when there are none.
+	TierRulesDigest *string
+	// Counts the changes of the active trust rules: a customer tier computed under an earlier generation awaits recomputation.
+	TierRulesGeneration int64
 	// Last rename; the rename interval counts from it.
 	SlugChangedAt *time.Time
 	// The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.

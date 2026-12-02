@@ -313,12 +313,62 @@ func TestTrustTiers(t *testing.T) {
 
 		// A replica serving the active rules takes the refresh at once.
 		startReplicaFleet(t, s.a.world, replica)
-		require.Eventually(t, func() bool {
-			c, err := s.a.alpha.GetCustomer(t.Context(), bob(s))
-			return err == nil && len(c.TrustLevels) > 0 && c.TrustLevels[0].TrustLevel == "builder"
-		}, 20*time.Second, 50*time.Millisecond, "bob is evaluated under the $5 rules")
+		awaitTrust(t, s, bob(s), "builder")
 		requireTrust(t, s, bob(s), "builder", billing.TrustLevelRule, 10_000_000)
 		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 30_000_000)
+	})
+
+	t.Run("OR-J23-S55/publishing-trust-rules-locks-no-tier-and-a-refresh-recomputes-them", func(t *testing.T) {
+		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
+		s.buy(t, "rules-alice")
+		s.buyAs(t, s.a.bobToken, "rules-bob")
+		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
+		requireTrust(t, s, bob(s), freeTier, billing.TrustLevelDefault, 10_000_000)
+
+		// A payment write in flight holds Alice's tier.
+		held, err := s.a.pool.Begin(t.Context())
+		require.NoError(t, err)
+		_, err = held.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{s.a.schema, "customer_tiers"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR UPDATE",
+			s.a.alpha.MerchantID().UUID(), alice(s).UUID())
+		require.NoError(t, err)
+
+		// Another replica publishes a $5 builder without waiting for it.
+		type started struct {
+			engine *openrails.Engine
+			err    error
+		}
+		done := make(chan started, 1)
+		go func() {
+			engine, err := openrails.New(t.Context(), tierConfig(s.a.world, usdTier("builder", 5_000_000, 0)), s.a.deps)
+			done <- started{engine, err}
+		}()
+		var replica *openrails.Engine
+		t.Cleanup(func() {
+			_ = held.Rollback(context.Background())
+			if replica == nil {
+				if r := <-done; r.engine != nil {
+					_ = r.engine.Close(context.Background())
+				}
+			}
+		})
+		select {
+		case r := <-done:
+			require.NoError(t, r.err)
+			replica = r.engine
+			t.Cleanup(func() { require.NoError(t, replica.Close(context.Background())) })
+		case <-time.After(20 * time.Second):
+			require.FailNow(t, "publishing the rules waited on a customer's tier")
+		}
+		// The tiers computed under the $15 rules serve until recomputed.
+		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
+		requireTrust(t, s, bob(s), freeTier, billing.TrustLevelDefault, 10_000_000)
+		require.Positive(t, tierRefreshesQueued(t, s.a.world), "the publish queues their refresh")
+		require.NoError(t, held.Rollback(t.Context()))
+
+		startReplicaFleet(t, s.a.world, replica)
+		awaitTrust(t, s, alice(s), "builder")
+		awaitTrust(t, s, bob(s), "builder")
+		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 10_000_000)
 	})
 
 	t.Run("OR-J23-S49/trust-tiers-that-cannot-be-met-in-order-are-refused", func(t *testing.T) {
@@ -384,25 +434,31 @@ func TestTrustTiers(t *testing.T) {
 		require.NoError(t, err)
 		s := &sales{a: a}
 		requireTrust(t, s, customer, "builder", billing.TrustLevelRule, 5_000_000)
+		startFleet(t, a.world)
 		stricter := bound(usdTier("builder", 6_000_000, 0)).MerchantSettings
 		_, err = a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &stricter})
 		require.NoError(t, err)
+		awaitTrust(t, s, customer, freeTier)
 		requireTrust(t, s, customer, freeTier, billing.TrustLevelDefault, 5_000_000)
 
 	})
 }
 
-// tierReplica is another engine on w's database whose merchant alpha
-// declares tiers: loading them publishes them while w's engine still serves
-// its own.
-func tierReplica(t *testing.T, w *world, tiers ...billing.TrustTier) *openrails.Engine {
-	t.Helper()
+// tierConfig is w's configuration with merchant alpha declaring tiers.
+func tierConfig(w *world, tiers ...billing.TrustTier) openrails.Config {
 	cfg := w.cfg
 	cfg.Merchants = append([]billing.MerchantDeclaration(nil), w.cfg.Merchants...)
 	m := cfgMerchant(cfg, "alpha")
 	m.TrustTiers = tiers
 	setCfgMerchant(&cfg, "alpha", m)
-	engine, err := openrails.New(t.Context(), cfg, w.deps)
+	return cfg
+}
+
+// tierReplica is another engine on w's database on tierConfig: loading it
+// publishes the tiers while w's engine still serves its own.
+func tierReplica(t *testing.T, w *world, tiers ...billing.TrustTier) *openrails.Engine {
+	t.Helper()
+	engine, err := openrails.New(t.Context(), tierConfig(w, tiers...), w.deps)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 	return engine
@@ -430,4 +486,21 @@ func tierRefreshesQueued(t *testing.T, w *world) int {
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()+
 		" WHERE kind = 'openrails.tier_refresh' AND state IN ('available', 'pending', 'retryable', 'scheduled')").Scan(&n))
 	return n
+}
+
+// awaitTrust waits for a refresh to bring the customer's USD tier to level.
+func awaitTrust(t *testing.T, s *sales, customer billing.CustomerID, level string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		c, err := s.a.alpha.GetCustomer(t.Context(), customer)
+		if err != nil {
+			return false
+		}
+		for _, l := range c.TrustLevels {
+			if l.Currency == "USD" {
+				return l.TrustLevel == level
+			}
+		}
+		return false
+	}, 20*time.Second, 50*time.Millisecond, "the refresh brings %s to %s", customer, level)
 }

@@ -40,7 +40,7 @@ func (q *Queries) CountMatchingPurgeInventories(ctx context.Context, arg CountMa
 }
 
 const getMerchantByGroupID = `-- name: GetMerchantByGroupID :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, retired_at, group_release_completed_at, catalog_revision, tier_rules_revision, tier_rules_digest, slug_changed_at, tenant_id FROM billing.merchants WHERE permission_group_id = $1::text
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, retired_at, group_release_completed_at, catalog_revision, tier_rules_revision, tier_rules_digest, tier_rules_generation, slug_changed_at, tenant_id FROM billing.merchants WHERE permission_group_id = $1::text
 `
 
 // Includes retired rows so a group cannot silently acquire a new identity.
@@ -60,6 +60,7 @@ func (q *Queries) GetMerchantByGroupID(ctx context.Context, groupID string) (Bil
 		&i.CatalogRevision,
 		&i.TierRulesRevision,
 		&i.TierRulesDigest,
+		&i.TierRulesGeneration,
 		&i.SlugChangedAt,
 		&i.TenantID,
 	)
@@ -99,7 +100,7 @@ func (q *Queries) GetMerchantBySlugOrAlias(ctx context.Context, slug string) (Ge
 }
 
 const getUnretiredLiveMerchant = `-- name: GetUnretiredLiveMerchant :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, retired_at, group_release_completed_at, catalog_revision, tier_rules_revision, tier_rules_digest, slug_changed_at, tenant_id FROM billing.merchants
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, retired_at, group_release_completed_at, catalog_revision, tier_rules_revision, tier_rules_digest, tier_rules_generation, slug_changed_at, tenant_id FROM billing.merchants
 WHERE id = $1::uuid AND deleted_at IS NULL AND retired_at IS NULL
 `
 
@@ -119,6 +120,7 @@ func (q *Queries) GetUnretiredLiveMerchant(ctx context.Context, id uuid.UUID) (B
 		&i.CatalogRevision,
 		&i.TierRulesRevision,
 		&i.TierRulesDigest,
+		&i.TierRulesGeneration,
 		&i.SlugChangedAt,
 		&i.TenantID,
 	)

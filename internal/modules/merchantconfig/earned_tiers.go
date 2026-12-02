@@ -77,10 +77,11 @@ func (s Settings) tierRulesDigest() string {
 // TierUpdate freezes the rules for one transaction under the merchant's
 // shared rule lock.
 type TierUpdate struct {
-	q        *gen.Queries
-	merchant uuid.UUID
-	settings *Settings
-	now      time.Time
+	q          *gen.Queries
+	merchant   uuid.UUID
+	settings   *Settings
+	generation int64
+	now        time.Time
 }
 
 // PrepareTierUpdate orders rule publication with tier evaluation. A writer
@@ -103,6 +104,7 @@ func PrepareTierUpdate(ctx context.Context, q *gen.Queries, merchant uuid.UUID, 
 	if err != nil {
 		return u, err
 	}
+	u.generation = active.TierRulesGeneration
 	switch {
 	case active.Digest == "":
 		u.settings = &Settings{}
@@ -212,14 +214,17 @@ func (u TierUpdate) write(ctx context.Context, tiers []earnedTierRow) error {
 	if err != nil {
 		return err
 	}
-	return u.q.SetCustomerEarnedTiers(ctx, gen.SetCustomerEarnedTiersParams{MerchantID: u.merchant, Tiers: raw})
+	return u.q.SetCustomerEarnedTiers(ctx, gen.SetCustomerEarnedTiersParams{MerchantID: u.merchant, Tiers: raw, Generation: u.generation})
 }
 
 const tierPage = 128
 
-// PublishTierRules projects all affected accounts before the cache publishes
-// the document. The exclusive lock orders the projection with payment writes.
-func (s Settings) PublishTierRules(ctx context.Context, q *gen.Queries, merchant uuid.UUID, revision int64, now time.Time) error {
+// PublishTierRules makes s's rules the active ones: a short write under
+// the exclusive rule lock, which orders it with the payment writes that
+// evaluate tiers. Changed rules start a generation; the tiers computed before
+// it keep serving until openrails.tier_refresh recomputes them, a page per
+// transaction.
+func (s Settings) PublishTierRules(ctx context.Context, q *gen.Queries, merchant uuid.UUID, revision int64) error {
 	if err := q.LockTierRulesForWrite(ctx, merchant); err != nil {
 		return err
 	}
@@ -231,35 +236,24 @@ func (s Settings) PublishTierRules(ctx context.Context, q *gen.Queries, merchant
 		return errTierRulesChanged
 	}
 	digest := s.tierRulesDigest()
-	if active.Digest != digest {
-		u := TierUpdate{q: q, merchant: merchant, settings: &s, now: now}
-		args := gen.ListTierProjectionAccountsParams{MerchantID: merchant, RowLimit: tierPage}
-		for {
-			rows, err := q.ListTierProjectionAccounts(ctx, args)
-			if err != nil {
-				return err
-			}
-			accounts := make([]TierAccount, 0, len(rows))
-			for _, row := range rows {
-				accounts = append(accounts, TierAccount{row.CustomerID, row.Currency})
-				args.AfterCustomer, args.AfterCurrency = row.CustomerID, row.Currency
-			}
-			if err := u.evaluate(ctx, accounts); err != nil {
-				return err
-			}
-			if len(rows) < tierPage {
-				break
-			}
-		}
-	}
 	if active.TierRulesRevision == revision && active.Digest == digest {
 		return nil
 	}
-	return q.ActivateTierRules(ctx, gen.ActivateTierRulesParams{MerchantID: merchant, Revision: revision, Digest: digest})
+	if err := q.ActivateTierRules(ctx, gen.ActivateTierRulesParams{MerchantID: merchant, Revision: revision, Digest: digest}); err != nil {
+		return err
+	}
+	if active.Digest == digest {
+		return nil
+	}
+	if has, err := q.MerchantHasCustomerTiers(ctx, merchant); err != nil || !has {
+		return err
+	}
+	return QueueTierRefresh(ctx, q, merchant)
 }
 
 // RefreshDueTiers is the billing pass's refresh of every merchant with a
-// tier due: an age threshold, or a write a replica could not evaluate.
+// tier due (an age threshold, or a write a replica could not evaluate) or
+// computed under rules since replaced.
 func RefreshDueTiers(ctx context.Context, d *db.DB, now time.Time) error {
 	failed := failures.New("refresh earned tiers")
 	args := gen.ListDueTierMerchantsParams{At: now, RowLimit: tierPage}
@@ -280,12 +274,13 @@ func RefreshDueTiers(ctx context.Context, d *db.DB, now time.Time) error {
 	}
 }
 
-// RefreshMerchantTiers evaluates the merchant's due tiers under the active
-// rules, a page per transaction. A replica serving other rules refuses it
-// (errTierRulesChanged), so one that serves them takes it.
+// RefreshMerchantTiers evaluates under the active rules the merchant's tiers
+// computed under earlier ones, then its due tiers, a page per transaction.
+// A row a payment write holds is left to that write. A replica serving other
+// rules refuses it (errTierRulesChanged), so one that serves them takes it.
 func RefreshMerchantTiers(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.Time) error {
 	for {
-		var count int
+		more := false
 		err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			q := d.NewWithPgxTx(tx).Gen(ctx)
 			u, err := PrepareTierUpdate(ctx, q, merchant, now)
@@ -295,18 +290,31 @@ func RefreshMerchantTiers(ctx context.Context, d *db.DB, merchant uuid.UUID, now
 			if u.settings == nil {
 				return errTierRulesChanged
 			}
-			rows, err := q.ListDueTierAccounts(ctx, gen.ListDueTierAccountsParams{MerchantID: merchant, At: now, RowLimit: tierPage})
+			stale, err := q.ListStaleTierAccounts(ctx, gen.ListStaleTierAccountsParams{MerchantID: merchant, Generation: u.generation, RowLimit: tierPage})
 			if err != nil {
 				return err
 			}
-			count = len(rows)
-			accounts := make([]TierAccount, 0, len(rows))
-			for _, row := range rows {
+			accounts := make([]TierAccount, 0, tierPage)
+			for _, row := range stale {
 				accounts = append(accounts, TierAccount{row.CustomerID, row.Currency})
+			}
+			more = len(stale) == tierPage
+			if !more {
+				room := tierPage - len(stale)
+				due, err := q.ListDueTierAccounts(ctx, gen.ListDueTierAccountsParams{MerchantID: merchant, At: now, RowLimit: int32(room)}) // #nosec G115 -- at most tierPage
+				if err != nil {
+					return err
+				}
+				for _, row := range due {
+					if a := (TierAccount{row.CustomerID, row.Currency}); !slices.Contains(accounts, a) {
+						accounts = append(accounts, a)
+					}
+				}
+				more = len(due) == room
 			}
 			return u.evaluate(ctx, accounts)
 		})
-		if err != nil || count < tierPage {
+		if err != nil || !more {
 			return err
 		}
 	}

@@ -261,7 +261,7 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 		if err != nil {
 			return err
 		}
-		return settings.PublishTierRules(ctx, q, id.UUID(), set.Merchant.Revision, r.Clock.Now().UTC())
+		return settings.PublishTierRules(ctx, q, id.UUID(), set.Merchant.Revision)
 	})
 	if err != nil {
 		if errors.Is(err, scim.ErrTokenTooShort) || errors.Is(err, scim.ErrTokenInUse) {

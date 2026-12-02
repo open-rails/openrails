@@ -76,6 +76,7 @@ CREATE TABLE billing.merchants (
     catalog_revision bigint NOT NULL DEFAULT 0 CHECK (catalog_revision >= 0),
     tier_rules_revision bigint NOT NULL DEFAULT 0,
     tier_rules_digest text CHECK (tier_rules_digest IS NULL OR length(tier_rules_digest) = 64),
+    tier_rules_generation bigint NOT NULL DEFAULT 0 CHECK (tier_rules_generation >= 0),
     slug_changed_at timestamptz,
     tenant_id uuid,
     PRIMARY KEY (id),
@@ -86,6 +87,9 @@ COMMENT ON COLUMN billing.merchants.slug IS 'Public name, unique among live merc
 COMMENT ON COLUMN billing.merchants.permission_group_id IS 'The merchant''s AuthKit permission group, with no foreign key into the auth schema; NULL for a host-owned merchant without a control plane.';
 COMMENT ON COLUMN billing.merchants.slug_changed_at IS 'Last rename; the rename interval counts from it.';
 COMMENT ON COLUMN billing.merchants.tenant_id IS 'The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.';
+COMMENT ON COLUMN billing.merchants.tier_rules_revision IS 'The configuration revision whose trust rules are active: an older load cannot publish over them.';
+COMMENT ON COLUMN billing.merchants.tier_rules_digest IS 'The digest of the active trust rules; NULL when there are none.';
+COMMENT ON COLUMN billing.merchants.tier_rules_generation IS 'Counts the changes of the active trust rules: a customer tier computed under an earlier generation awaits recomputation.';
 
 CREATE UNIQUE INDEX merchants_permission_group_id_key ON billing.merchants (permission_group_id)
     WHERE permission_group_id IS NOT NULL;
@@ -2474,13 +2478,16 @@ CREATE TABLE billing.customer_tiers (
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     earned_tier text CHECK (earned_tier <> ''),
     next_tier_at timestamptz,
+    rules_generation bigint CHECK (rules_generation >= 0),
     PRIMARY KEY (merchant_id, customer_id, currency),
     CONSTRAINT customer_tiers_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id)
 );
 COMMENT ON TABLE billing.customer_tiers IS 'The resolved earned trust tier and next evaluation per customer and currency.';
 COMMENT ON COLUMN billing.customer_tiers.earned_tier IS 'The last tier earned under the merchant rules; it serves while a refresh is due. NULL until first computed.';
 COMMENT ON COLUMN billing.customer_tiers.next_tier_at IS 'The next age threshold, or when a refresh fell due.';
+COMMENT ON COLUMN billing.customer_tiers.rules_generation IS 'The merchants.tier_rules_generation earned_tier was computed under; NULL until first computed.';
 CREATE INDEX customer_tiers_next_tier_idx ON billing.customer_tiers (merchant_id, next_tier_at) WHERE next_tier_at IS NOT NULL;
+CREATE INDEX customer_tiers_rules_generation_idx ON billing.customer_tiers (merchant_id, rules_generation);
 
 ALTER TABLE billing.invoices ADD CONSTRAINT invoices_payment_id_fkey
     FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
