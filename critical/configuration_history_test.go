@@ -140,9 +140,8 @@ limits:
     overrun: admit_while_positive
 products:
   basic:
-    entitlements: [daily]
     display_name: Basic
-    entitlements: [` + basicKeys + `]
+    entitlements: [daily, ` + basicKeys + `]
     prices:
       monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
   plus: ` + plus + `
@@ -187,7 +186,7 @@ products:
 		plusChange, basicChange := next.Products["plus"], next.Products["basic"]
 		plusChange.DisplayName = catalog.Value("Plus HD")
 		plusChange.Entitlements = catalog.Value([]string{"hd", "uhd"})
-		basicChange.Entitlements = catalog.Value([]string{})
+		basicChange.Entitlements = catalog.Value([]string{"daily"})
 		next.Products["plus"], next.Products["basic"] = plusChange, basicChange
 		_, err = a.alphaRemote.ApplyCatalog(t.Context(), next)
 		require.NoError(t, err)
