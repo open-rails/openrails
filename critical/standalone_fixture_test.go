@@ -206,6 +206,21 @@ func (w *standaloneWorld) authorize(t *testing.T, req *http.Request, token, nonc
 
 func (w *standaloneWorld) command(t *testing.T, in any, out any) {
 	t.Helper()
+	result, message := w.control(t, in)
+	require.Empty(t, message)
+	require.NoError(t, json.Unmarshal(result, out))
+}
+
+// commandError runs a control command that must fail and returns its error.
+func (w *standaloneWorld) commandError(t *testing.T, in any) string {
+	t.Helper()
+	_, message := w.control(t, in)
+	require.NotEmpty(t, message, "the command must fail")
+	return message
+}
+
+func (w *standaloneWorld) control(t *testing.T, in any) (json.RawMessage, string) {
+	t.Helper()
 	data, err := json.Marshal(in)
 	require.NoError(t, err)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, w.ControlURL, bytes.NewReader(data))
@@ -218,6 +233,5 @@ func (w *standaloneWorld) command(t *testing.T, in any, out any) {
 		Error  string
 	}
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&envelope))
-	require.Empty(t, envelope.Error)
-	require.NoError(t, json.Unmarshal(envelope.Result, out))
+	return envelope.Result, envelope.Error
 }

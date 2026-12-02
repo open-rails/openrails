@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/iam"
@@ -208,6 +209,9 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merch
 		tn, err := req.Merchants.GetBySlug(ctx, slug)
 		switch {
 		case err == nil:
+			if err := bindDeclared(ctx, req.Database, req.ControlPlane, tn); err != nil {
+				return nil, err
+			}
 			id = tn.ID
 		case !errors.Is(err, billing.ErrMerchantNotFound):
 			return nil, fmt.Errorf("merchant bootstrap: lookup %q: %w", slug, err)
@@ -216,6 +220,9 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merch
 		default:
 			if tn, err = provisionMerchantIdentity(ctx, req.Database, req.ControlPlane, slug, mt); err != nil {
 				return nil, err
+			}
+			if err := gen.New(req.Database.Qx(ctx)).MarkMerchantManifestBound(ctx, uuid.UUID(tn.ID)); err != nil {
+				return nil, fmt.Errorf("merchant bootstrap: mark %q bound: %w", slug, err)
 			}
 			id = tn.ID
 		}
@@ -231,6 +238,35 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merch
 		return nil, fmt.Errorf("merchant bootstrap: configure %q: %w", slug, merchantbootstrap.Rejected(refused))
 	}
 	return tn, nil
+}
+
+// bindDeclared lets the manifest configure tn, a merchant it found by name,
+// only when the manifest created or bound it before, or no user owns it; it
+// then records the binding. A merchant a user claimed has a user owner from
+// its creation, so a name taken before the manifest declared it never
+// receives the manifest's configuration.
+func bindDeclared(ctx context.Context, database *db.DB, cp *controlplane.ControlPlane, tn *merchants.Merchant) error {
+	q := gen.New(database.Qx(ctx))
+	bound, err := q.MerchantManifestBound(ctx, uuid.UUID(tn.ID))
+	if err != nil {
+		return fmt.Errorf("merchant bootstrap: read %q binding: %w", tn.Slug, err)
+	}
+	if bound != nil && *bound {
+		return nil
+	}
+	if cp != nil {
+		owned, err := cp.MerchantHasUserOwner(ctx, tn.PermissionGroupID)
+		if err != nil {
+			return fmt.Errorf("merchant bootstrap: read %q owners: %w", tn.Slug, err)
+		}
+		if owned {
+			return fmt.Errorf("%w: merchant bootstrap: %q belongs to a merchant a user owns, which the manifest did not create; rename one of them", billing.ErrConflict, tn.Slug)
+		}
+	}
+	if err := q.MarkMerchantManifestBound(ctx, uuid.UUID(tn.ID)); err != nil {
+		return fmt.Errorf("merchant bootstrap: mark %q bound: %w", tn.Slug, err)
+	}
+	return nil
 }
 
 func provisionMerchantIdentity(ctx context.Context, database *db.DB, cp *controlplane.ControlPlane, slug string, mt MerchantConfig) (*merchants.Merchant, error) {

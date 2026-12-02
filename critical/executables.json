@@ -867,6 +867,12 @@
     "OR-J32-S11": [
       "TestMerchantHost/OR-J32-S11/deleting-a-merchant-deletes-its-permission-group"
     ],
+    "OR-J32-S12": [
+      "TestMerchantHost/OR-J32-S12/only-an-owner-renames-a-merchant"
+    ],
+    "OR-J32-S13": [
+      "TestMerchantHost/OR-J32-S13/the-manifest-never-configures-a-merchant-a-user-claimed-under-a-declared-name"
+    ],
     "OR-J34-S01": [
       "TestDestructiveControls/OR-J34-S01/ceiling-persists-original-actor-target-and-denied-effect"
     ],

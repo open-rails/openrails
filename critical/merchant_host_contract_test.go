@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,6 +93,8 @@ func TestMerchantHost(t *testing.T) {
 		var found billing.MerchantName
 		w.command(t, map[string]any{"Op": "host-find", "ID": "single-owner"}, &found)
 		require.Equal(t, winner, found.ID)
+		var assigned bool
+		w.command(t, map[string]any{"Op": "host-membership", "Merchant": winner, "ID": w.AliceID}, &assigned)
 		var again billing.MerchantName
 		w.command(t, map[string]any{"Op": "host-rename", "Merchant": winner, "Account": w.AliceID, "Body": billing.RenameMerchantParams{Name: "renamed-again"}}, &again)
 		require.Equal(t, winner, again.ID, "no interval holds a second rename")
@@ -194,6 +198,69 @@ func TestMerchantHost(t *testing.T) {
 		w.command(t, map[string]any{"Op": "host-delete-unused", "Merchant": old.MerchantID, "ID": old.GroupID}, &deletion)
 		require.False(t, deletion.Deleted)
 		require.Equal(t, billing.UnusedMerchantRefusedNotLive, deletion.Refusal)
+	})
+	t.Run("OR-J32-S12/only-an-owner-renames-a-merchant", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		m := hostProvision(t, w, "owned-shop")
+		var assigned bool
+		w.command(t, map[string]any{"Op": "host-membership", "Merchant": m.MerchantID, "ID": w.AliceID}, &assigned)
+		refused := w.commandError(t, map[string]any{"Op": "host-rename", "Merchant": m.MerchantID, "Account": w.BobID, "Body": billing.RenameMerchantParams{Name: "taken-over"}})
+		require.Contains(t, refused, "only an owner", "a user on no team of the merchant renames nothing")
+		var found billing.MerchantName
+		w.command(t, map[string]any{"Op": "host-find", "ID": "owned-shop"}, &found)
+		require.Equal(t, m.MerchantID, found.ID, "the refused rename leaves the name in place")
+		var renamed billing.MerchantName
+		w.command(t, map[string]any{"Op": "host-rename", "Merchant": m.MerchantID, "Account": w.AliceID, "Body": billing.RenameMerchantParams{Name: "owner-renamed"}}, &renamed)
+		require.Equal(t, "owner-renamed", renamed.Name, "its owner renames it")
+	})
+	t.Run("OR-J32-S13/the-manifest-never-configures-a-merchant-a-user-claimed-under-a-declared-name", func(t *testing.T) {
+		w := newWorld(t)
+		t.Cleanup(func() {
+			_, _ = w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
+		})
+		keys := staffKeys(t)
+		run := func(args ...string) string {
+			t.Helper()
+			out, err := staffCLI(t, w, keys, nil, args...).CombinedOutput()
+			require.NoError(t, err, "%v: %s", args, out)
+			return string(out)
+		}
+		users := filepath.Join(t.TempDir(), "users.yaml")
+		require.NoError(t, os.WriteFile(users, []byte(`users:
+  - email: claimer@critical.invalid
+    username: claimer
+    email_verified: true
+    password: { plaintext: "Seeded-member-7", enforce: true }
+`), 0o600))
+		run("push-auth-bootstrap", "--file", users)
+		var claimer string
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id::text FROM "+pgx.Identifier{w.schema + "_auth", "users"}.Sanitize()+" WHERE email = 'claimer@critical.invalid'").Scan(&claimer))
+		run("merchants", "create", "claimed-shop", "--owner-user-id", claimer)
+		run("merchants", "create", "operator-shop")
+
+		manifest := filepath.Join(t.TempDir(), "merchant.yaml")
+		require.NoError(t, os.WriteFile(manifest, []byte("version: 1\nmerchants:\n  claimed-shop:\n    display_name: Declared Shop\n  operator-shop:\n    display_name: Operator Shop\n  fresh-shop:\n    display_name: Fresh Shop\n"), 0o600))
+		cmd := staffCLI(t, w, keys, nil, "run-worker", "--merchant-manifest", manifest)
+		log := &lockedBuffer{}
+		cmd.Stdout, cmd.Stderr = log, log
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		require.Eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest: %s", log)
+		require.Contains(t, log.String(), "a user owns", "the boot reports the name it would not bind: %s", log)
+
+		bound := map[string]bool{}
+		rows, err := w.pool.Query(t.Context(), "SELECT slug, manifest_bound_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize())
+		require.NoError(t, err)
+		for rows.Next() {
+			var slug string
+			var ok bool
+			require.NoError(t, rows.Scan(&slug, &ok))
+			bound[slug] = ok
+		}
+		require.NoError(t, rows.Err())
+		require.False(t, bound["claimed-shop"], "the merchant a user claimed never receives the manifest's configuration")
+		require.True(t, bound["operator-shop"], "an operator's merchant without a user owner is bound")
+		require.True(t, bound["fresh-shop"], "a merchant the manifest creates is bound")
 	})
 	t.Run("OR-J32-S10/a-renamed-merchant-answers-only-at-its-new-name", func(t *testing.T) {
 		w := newStandaloneWorld(t)
