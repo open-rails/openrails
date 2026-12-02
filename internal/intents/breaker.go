@@ -2,6 +2,7 @@ package intents
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sort"
 
@@ -92,6 +93,16 @@ func writeSpend(ctx context.Context, in gen.BillingProviderIntent) destructive.S
 func breakerTripKeys(merchantID uuid.UUID) []string {
 	m := "merchant:" + merchantID.String()
 	return []string{m, "deployment", "cleanup:" + m, "cleanup:deployment"}
+}
+
+// isChargebackStop is the NMI delete of a schedule whose charge a provider's
+// notice charged back (payment protection, NMIDeletePayload.Chargeback).
+func isChargebackStop(in gen.BillingProviderIntent) bool {
+	if in.Origin != string(OriginProvider) || in.IntentType != TypeNMIDeleteSubscription || in.SubscriptionID == nil {
+		return false
+	}
+	var p NMIDeletePayload
+	return json.Unmarshal(in.Payload, &p) == nil && p.Chargeback != ""
 }
 
 // These rows are emitted by customer cancellation admission. Their handler

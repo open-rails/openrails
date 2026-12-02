@@ -248,10 +248,10 @@ func (r *Runner) gates(ctx context.Context, intent gen.BillingProviderIntent, mo
 
 // WaitsOnArming reports an intent the merchant's destructive arming holds: a
 // delete convergence or an operator queues, but a customer's own accepted
-// cancel.
+// cancel or the stop a provider's chargeback notice requires.
 func WaitsOnArming(in gen.BillingProviderIntent) bool {
 	_, armed := armedIntentTypes[in.IntentType]
-	return armed && !isAcceptedCustomerCancel(in)
+	return armed && !isAcceptedCustomerCancel(in) && !isChargebackStop(in)
 }
 
 // Preview is the runner's gates for intent under mode, with the merchant's

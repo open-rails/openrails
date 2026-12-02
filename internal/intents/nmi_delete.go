@@ -32,6 +32,9 @@ var errNMIDeleteTargetChanged = errors.New("NMI delete target binding changed; h
 type NMIDeletePayload struct {
 	UserID             string `json:"user_id"`
 	RailSubscriptionID string `json:"rail_subscription_id"`
+	// Chargeback names the dispute (dsp_…) a provider's notice charged back
+	// the schedule's charge in: its stop runs whatever the merchant's arming.
+	Chargeback string `json:"chargeback,omitempty"`
 }
 
 // NMIDeleteIdempotencyKey names one exact provider target. Re-canceling that
