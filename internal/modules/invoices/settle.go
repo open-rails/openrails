@@ -304,25 +304,44 @@ func (s *Service) reclaim(ctx context.Context, q *gen.Queries, invoice *Invoice,
 // products require entitlements the customer no longer holds. q is the
 // caller's transaction, holding the customer lock.
 func (s *Service) StillBuyable(ctx context.Context, q *gen.Queries, invoice *Invoice, at time.Time) error {
-	refused, err := s.claimRefusal(ctx, q, invoice, at)
+	return s.stillBuyable(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.ID, invoice.Origin, invoice.Lines, at)
+}
+
+// CheckoutStillBuyable checks the same current claims and entitlement requirements
+// for a checkout's frozen products before admitting its payment.
+func (s *Service) CheckoutStillBuyable(ctx context.Context, q *gen.Queries, session gen.BillingCheckoutSession, checkoutLines []gen.BillingCheckoutSessionLine, at time.Time) error {
+	lines := make([]gen.BillingInvoiceLine, 0, len(checkoutLines))
+	for _, line := range checkoutLines {
+		product := line.ProductID
+		lines = append(lines, gen.BillingInvoiceLine{ProductID: &product, ClaimKey: line.ClaimKey})
+	}
+	return s.stillBuyable(ctx, q, session.MerchantID, session.CustomerID, session.ID, session.Origin, lines, at)
+}
+
+func (s *Service) stillBuyable(ctx context.Context, q *gen.Queries, merchantID, customerID, holderID uuid.UUID, origin string, lines []gen.BillingInvoiceLine, at time.Time) error {
+	refused, err := s.frozenClaimRefusal(ctx, q, merchantID, customerID, holderID, lines, at)
 	if err != nil {
 		return err
 	}
 	if refused != nil {
 		return apperr.Conflictf("%s", refused.Message)
 	}
-	return entitled(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Origin, invoice.Lines, at)
+	return entitled(ctx, q, merchantID, customerID, origin, lines, at)
 }
 
 // claimRefusal is why another purchase holds one of invoice's unique lines,
 // nil when none does.
 func (s *Service) claimRefusal(ctx context.Context, q *gen.Queries, invoice *Invoice, at time.Time) (*billing.InvoiceLineRefusal, error) {
-	held := &Quote{Lines: make([]QuotedLine, 0, len(invoice.Lines))}
-	for _, l := range invoice.Lines {
+	return s.frozenClaimRefusal(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.ID, invoice.Lines, at)
+}
+
+func (s *Service) frozenClaimRefusal(ctx context.Context, q *gen.Queries, merchantID, customerID, holderID uuid.UUID, lines []gen.BillingInvoiceLine, at time.Time) (*billing.InvoiceLineRefusal, error) {
+	held := &Quote{Lines: make([]QuotedLine, 0, len(lines))}
+	for _, l := range lines {
 		if l.ClaimKey == nil {
 			continue
 		}
-		product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: invoice.MerchantID, ID: models.DerefUUID(l.ProductID)})
+		product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: models.DerefUUID(l.ProductID)})
 		if err != nil {
 			return nil, err
 		}
@@ -332,7 +351,7 @@ func (s *Service) claimRefusal(ctx context.Context, q *gen.Queries, invoice *Inv
 		}
 		held.Lines = append(held.Lines, QuotedLine{Product: p, ClaimKey: *l.ClaimKey})
 	}
-	if err := s.refuseOwned(ctx, q, invoice.MerchantID, invoice.CustomerID, held, invoice.ID, at); err != nil {
+	if err := s.refuseOwned(ctx, q, merchantID, customerID, held, holderID, at); err != nil {
 		return nil, err
 	}
 	for _, l := range held.Lines {

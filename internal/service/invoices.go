@@ -779,17 +779,24 @@ func (s *Service) frozenQuote(ctx context.Context, invoice *invoices.Invoice) (f
 		if l.PriceID == nil || l.ProductID == nil {
 			return out, invoices.ErrNotPayable
 		}
-		price, err := s.rt.PriceService.GetByID(ctx, *l.PriceID)
-		if err != nil {
+		if err := s.frozenLine(ctx, &out, *l.PriceID, *l.ProductID); err != nil {
 			return out, err
 		}
-		product, err := s.rt.ProductService.GetByID(ctx, *l.ProductID)
-		if err != nil {
-			return out, err
-		}
-		out.prices, out.products = append(out.prices, price), append(out.products, product)
 	}
 	return out, nil
+}
+
+func (s *Service) frozenLine(ctx context.Context, out *frozenLines, priceID, productID uuid.UUID) error {
+	price, err := s.rt.PriceService.GetByID(ctx, priceID)
+	if err != nil {
+		return err
+	}
+	product, err := s.rt.ProductService.GetByID(ctx, productID)
+	if err != nil {
+		return err
+	}
+	out.prices, out.products = append(out.prices, price), append(out.products, product)
+	return nil
 }
 
 // invoiceOptions are the PSPs that sell the lines. For customer, the customer

@@ -47,6 +47,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/abuse"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
@@ -376,6 +377,9 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		MoneyCharger:             moneyCharger,
 		RailCustomerService:      serviceInstances.RailCustomerService,
 	}
+
+	runtime.Checkouts = checkout.New(database, runtime.Invoices, clock, serviceInstances.CollectionAttemptService.AbandonCollectionAttempt)
+	serviceInstances.CollectionAttemptService.SetCheckouts(runtime.Checkouts)
 
 	runtime.Disputes = disputes.New(database, clock)
 	runtime.Disputes.Log = logger

@@ -3265,6 +3265,9 @@
     "OR-J08-S73": [
       "TestMerchantInvoicesStayOpen/OR-J08-S73/a-merchant-voids-its-invoice-well-past-30-days"
     ],
+    "OR-J08-S76": [
+      "TestCheckoutSessionLifecycle/OR-J08-S76/a-hosted-checkout-issues-one-invoice-only-at-settlement"
+    ],
     "OR-J08-S75": [
       "TestMerchantInvoicesStayOpen/OR-J08-S75/money-on-a-void-bill-is-refunded"
     ],

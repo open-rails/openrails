@@ -78,8 +78,10 @@ const (
 	MerchantEventsRead Permission = "merchant:events:read"
 	RootEventsRead     Permission = "root:events:read"
 	// Merchant invoices: previewed, created and withdrawn.
-	MerchantInvoicesManage Permission = "merchant:invoices:manage"
-	RootInvoicesManage     Permission = "root:invoices:manage"
+	MerchantCheckoutSessionsManage Permission = "merchant:checkout_sessions:manage"
+	RootCheckoutSessionsManage     Permission = "root:checkout_sessions:manage"
+	MerchantInvoicesManage         Permission = "merchant:invoices:manage"
+	RootInvoicesManage             Permission = "root:invoices:manage"
 	// SCIM provisioning (/v1/app/scim/v2): a merchant's directory reading
 	// and pushing its users, its customers' contacts.
 	MerchantProvisioningRead   Permission = "merchant:provisioning:read"
@@ -99,7 +101,7 @@ func Permissions() []Permission {
 		MerchantPendingActionsRead, RootPendingActionsRead, MerchantPendingActionsManage, RootPendingActionsManage,
 		MerchantEntitlementsRead, RootEntitlementsRead, MerchantCatalogRead, RootCatalogRead,
 		MerchantUsageRead, RootUsageRead, MerchantUsageManage, RootUsageManage,
-		MerchantEventsRead, RootEventsRead, MerchantInvoicesManage, RootInvoicesManage,
+		MerchantEventsRead, RootEventsRead, MerchantInvoicesManage, RootInvoicesManage, MerchantCheckoutSessionsManage, RootCheckoutSessionsManage,
 		MerchantProvisioningRead, RootProvisioningRead, MerchantProvisioningManage, RootProvisioningManage,
 		RootAdminRateLimitsUnlock,
 	}

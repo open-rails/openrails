@@ -1,0 +1,176 @@
+package handlers
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/api"
+	httprequest "github.com/open-rails/openrails/internal/http/request"
+	billingservice "github.com/open-rails/openrails/internal/service"
+)
+
+func checkoutSessionID(r *httprequest.Request) (billing.CheckoutSessionID, bool) {
+	id, err := billing.ParseCheckoutSessionID(r.Param("id"))
+	if err != nil || id.IsZero() {
+		r.APIError(api.Coded(billing.CodeResourceNotFound, "checkout session not found"))
+		return billing.CheckoutSessionID{}, false
+	}
+	return id, true
+}
+
+func CreateMyCheckoutSession(r *httprequest.Request) {
+	var p billing.CreateMyCheckoutSessionParams
+	if !r.BindJSON(&p) || refuseCardNumber(r, p) {
+		return
+	}
+	actor := invoiceActor(r, false)
+	if actor == nil {
+		return
+	}
+	var key string
+	if strings.TrimSpace(r.Header("Idempotency-Key")) != "" {
+		if key = invoiceKey(r); key == "" {
+			return
+		}
+	}
+	svc := invoiceService(r)
+	if svc == nil {
+		return
+	}
+	session, replay, err := svc.CreateMyCheckoutSession(r.Request.Context(), *actor, p, key)
+	writeCheckoutCreated(r, session, replay, err)
+}
+
+func CreateMerchantCheckoutSession(r *httprequest.Request) {
+	var p billing.CreateCheckoutSessionParams
+	if !r.BindJSON(&p) || refuseCardNumber(r, p) {
+		return
+	}
+	key := invoiceKey(r)
+	if key == "" {
+		return
+	}
+	svc := invoiceService(r)
+	if svc == nil {
+		return
+	}
+	session, replay, err := svc.CreateMerchantCheckoutSession(r.Request.Context(), p, key)
+	writeCheckoutCreated(r, session, replay, err)
+}
+
+func writeCheckoutCreated(r *httprequest.Request, session *billing.CheckoutSession, replay bool, err error) {
+	if err != nil {
+		writeInvoiceError(r, err)
+		return
+	}
+	status := http.StatusCreated
+	if replay {
+		status = http.StatusOK
+	}
+	r.SetHeader("Cache-Control", "no-store")
+	r.JSON(status, session)
+}
+
+func GetMyCheckoutSession(r *httprequest.Request) {
+	id, ok := checkoutSessionID(r)
+	if !ok {
+		return
+	}
+	actor := invoiceActor(r, false)
+	svc := invoiceService(r)
+	if actor == nil || svc == nil {
+		return
+	}
+	session, err := svc.GetCheckoutSession(r.Request.Context(), *actor, id)
+	writeCheckout(r, session, err)
+}
+
+func GetCheckoutSession(r *httprequest.Request) {
+	id, ok := checkoutSessionID(r)
+	svc := invoiceService(r)
+	if !ok || svc == nil {
+		return
+	}
+	session, err := svc.GetCheckoutSession(r.Request.Context(), billingservice.InvoiceActor{}, id)
+	writeCheckout(r, session, err)
+}
+
+func ExpireMyCheckoutSession(r *httprequest.Request) {
+	actor := invoiceActor(r, false)
+	if actor != nil {
+		expireCheckoutSession(r, actor.Customer.UUID())
+	}
+}
+
+func ExpireMerchantCheckoutSession(r *httprequest.Request) {
+	expireCheckoutSession(r, uuid.Nil)
+}
+
+func expireCheckoutSession(r *httprequest.Request, customer uuid.UUID) {
+	id, ok := checkoutSessionID(r)
+	svc := invoiceService(r)
+	if !ok || svc == nil {
+		return
+	}
+	session, err := svc.ExpireCheckoutSession(r.Request.Context(), id, customer)
+	writeCheckout(r, session, err)
+}
+
+func PayMyCheckoutSession(r *httprequest.Request) {
+	id, ok := checkoutSessionID(r)
+	if !ok {
+		return
+	}
+	actor := invoiceActor(r, true)
+	if actor == nil {
+		return
+	}
+	var p billing.PayInvoiceParams
+	if !r.BindJSON(&p) || refuseCardNumber(r, p) {
+		return
+	}
+	key := invoiceKey(r)
+	if key == "" {
+		return
+	}
+	svc := invoiceService(r)
+	if svc == nil {
+		return
+	}
+	session, failed, err := svc.PayCheckoutSession(r.Request.Context(), *actor, id, p, key)
+	if err != nil {
+		writeInvoiceError(r, err)
+		return
+	}
+	if failed {
+		r.ErrorCode(billing.CodePaymentFailed, "The payment page could not be opened.")
+		return
+	}
+	writeCheckout(r, session, nil)
+}
+
+func ConfirmMyCheckoutSession(r *httprequest.Request) {
+	id, ok := checkoutSessionID(r)
+	if !ok {
+		return
+	}
+	actor := invoiceActor(r, true)
+	svc := invoiceService(r)
+	if actor == nil || svc == nil {
+		return
+	}
+	session, err := svc.ConfirmCheckoutSession(r.Request.Context(), *actor, id)
+	writeCheckout(r, session, err)
+}
+
+func writeCheckout(r *httprequest.Request, session *billing.CheckoutSession, err error) {
+	if err != nil {
+		writeInvoiceError(r, err)
+		return
+	}
+	r.SetHeader("Cache-Control", "no-store")
+	r.JSON(http.StatusOK, session)
+}

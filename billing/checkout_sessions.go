@@ -104,3 +104,11 @@ type CheckoutPayURLParams struct {
 	CancelURL           *string `json:"cancel_url,omitempty"`
 	SavedPaymentMethods bool    `json:"saved_payment_methods,omitempty"`
 }
+
+// CreateMyCheckoutSessionParams prepares the authenticated customer's purchase.
+type CreateMyCheckoutSessionParams struct {
+	Lines         []InvoiceLineParams `json:"lines,omitempty"`
+	Cart          bool                `json:"cart,omitempty"`
+	ExpectedTotal *int64              `json:"expected_total,string,omitempty"`
+	Attribution   *InvoiceAttribution `json:"attribution,omitempty"`
+}

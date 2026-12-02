@@ -56,17 +56,19 @@ const (
 	// deployment does not have (Deps.ClickHouse).
 	CodeEventStoreRequired ErrorCode = "event_store_required"
 	// Invoices.
-	CodeAlreadyOwned             ErrorCode = "already_owned"
-	CodeEntitlementRequired      ErrorCode = "entitlement_required"
-	CodeInvoiceLineUnavailable   ErrorCode = "invoice_line_unavailable"
-	CodeQuantityNotAllowed       ErrorCode = "quantity_not_allowed"
-	CodeInvoiceTotalChanged      ErrorCode = "invoice_total_changed"
-	CodeInvoicePaymentInProgress ErrorCode = "invoice_payment_in_progress"
-	CodeInvoiceNotPayable        ErrorCode = "invoice_not_payable"
-	CodeInvoiceNotCancelable     ErrorCode = "invoice_not_cancelable"
-	CodeInvoiceNotVoidable       ErrorCode = "invoice_not_voidable"
-	CodeInvoiceActionNotAllowed  ErrorCode = "invoice_action_not_allowed"
-	CodePaymentOptionUnavailable ErrorCode = "payment_option_unavailable"
+	CodeAlreadyOwned                ErrorCode = "already_owned"
+	CodeEntitlementRequired         ErrorCode = "entitlement_required"
+	CodeInvoiceLineUnavailable      ErrorCode = "invoice_line_unavailable"
+	CodeQuantityNotAllowed          ErrorCode = "quantity_not_allowed"
+	CodeInvoiceTotalChanged         ErrorCode = "invoice_total_changed"
+	CodeInvoicePaymentInProgress    ErrorCode = "invoice_payment_in_progress"
+	CodeInvoiceNotPayable           ErrorCode = "invoice_not_payable"
+	CodeInvoiceNotCancelable        ErrorCode = "invoice_not_cancelable"
+	CodeInvoiceNotVoidable          ErrorCode = "invoice_not_voidable"
+	CodeCheckoutSessionNotPayable   ErrorCode = "checkout_session_not_payable"
+	CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
+	CodeInvoiceActionNotAllowed     ErrorCode = "invoice_action_not_allowed"
+	CodePaymentOptionUnavailable    ErrorCode = "payment_option_unavailable"
 	// Payments recorded outside OpenRails.
 	CodePaymentExceedsDue       ErrorCode = "payment_exceeds_due"
 	CodeInvoiceHasRecurringLine ErrorCode = "invoice_has_recurring_line"
@@ -408,6 +410,8 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid, void, canceled or expired."},
 	{CodeInvoiceNotCancelable, 409, invalid, "Only an open checkout, or one awaiting the customer's action, can be canceled."},
 	{CodeInvoiceNotVoidable, 409, invalid, "An open merchant invoice can be voided while its payment is idle or awaiting the customer."},
+	{CodeCheckoutSessionNotPayable, 409, invalid, "The checkout is complete or expired."},
+	{CodeCheckoutSessionNotExpirable, 409, invalid, "The checkout is complete or its payment is processing."},
 	{CodeInvoiceActionNotAllowed, 409, invalid, "The invoice's origin or status does not allow this action."},
 	{CodePaymentOptionUnavailable, 422, invalid, "No PSP that can take the invoice's lines accepts this payment."},
 	{CodeInvoiceHasRecurringLine, 409, invalid, "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid."},

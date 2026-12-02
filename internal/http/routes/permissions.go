@@ -64,12 +64,13 @@ var (
 	needPendingActionsRead = Pair{billing.MerchantPendingActionsRead, billing.RootPendingActionsRead}
 	needPendingActions     = Pair{billing.MerchantPendingActionsManage, billing.RootPendingActionsManage}
 
-	needEntitlements = Pair{billing.MerchantEntitlementsRead, billing.RootEntitlementsRead}
-	needCatalogRead  = Pair{billing.MerchantCatalogRead, billing.RootCatalogRead}
-	needUsageRead    = Pair{billing.MerchantUsageRead, billing.RootUsageRead}
-	needUsage        = Pair{billing.MerchantUsageManage, billing.RootUsageManage}
-	needEvents       = Pair{billing.MerchantEventsRead, billing.RootEventsRead}
-	needInvoices     = Pair{billing.MerchantInvoicesManage, billing.RootInvoicesManage}
+	needEntitlements     = Pair{billing.MerchantEntitlementsRead, billing.RootEntitlementsRead}
+	needCatalogRead      = Pair{billing.MerchantCatalogRead, billing.RootCatalogRead}
+	needUsageRead        = Pair{billing.MerchantUsageRead, billing.RootUsageRead}
+	needUsage            = Pair{billing.MerchantUsageManage, billing.RootUsageManage}
+	needEvents           = Pair{billing.MerchantEventsRead, billing.RootEventsRead}
+	needInvoices         = Pair{billing.MerchantInvoicesManage, billing.RootInvoicesManage}
+	needCheckoutSessions = Pair{billing.MerchantCheckoutSessionsManage, billing.RootCheckoutSessionsManage}
 
 	needProvisioningRead = Pair{billing.MerchantProvisioningRead, billing.RootProvisioningRead}
 	needProvisioning     = Pair{billing.MerchantProvisioningManage, billing.RootProvisioningManage}

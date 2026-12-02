@@ -41,6 +41,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/abuse"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
@@ -241,7 +242,8 @@ type Runtime struct {
 	PurchaseService          *payment.PurchaseService
 	CollectionAttemptService *payment.CollectionAttemptService
 	// Invoices are purchases (#1168).
-	Invoices *invoices.Service
+	Invoices  *invoices.Service
+	Checkouts *checkout.Service
 	// Idempotency claims request keys (#1099).
 	Idempotency *idempotency.Store
 

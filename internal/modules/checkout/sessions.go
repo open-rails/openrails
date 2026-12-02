@@ -25,7 +25,8 @@ const lifetime = 24 * time.Hour
 
 var (
 	ErrNotFound     = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Checkout session not found.")
-	ErrNotExpirable = apperr.New(http.StatusConflict, "checkout_session_not_expirable", "The checkout session cannot be expired.")
+	ErrNotExpirable = apperr.New(http.StatusConflict, billing.CodeCheckoutSessionNotExpirable, "The checkout session cannot be expired.")
+	ErrNotPayable   = apperr.New(http.StatusConflict, billing.CodeCheckoutSessionNotPayable, "The checkout session takes no payment.")
 )
 
 // Service creates, freezes and reads purchases before they have an invoice.
@@ -347,4 +348,33 @@ func asInt(n *int32) *int {
 	}
 	v := int(*n)
 	return &v
+}
+
+// StillBuyable verifies the session's claims and entitlement conditions through
+// the same purchase rules an invoice uses.
+func (s *Service) StillBuyable(ctx context.Context, q *gen.Queries, session *Session, at time.Time) error {
+	return s.invoices.CheckoutStillBuyable(ctx, q, session.BillingCheckoutSession, session.Lines, at)
+}
+
+// Declined closes the attempt and returns an open checkout to its pay form.
+func (s *Service) Declined(ctx context.Context, d *db.DB, session, attempt uuid.UUID, failure *billing.PaymentFailure) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	q := d.Gen(ctx)
+	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{
+		MerchantID: mid.UUID(), ID: attempt, Status: "failed", Now: now,
+	}); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(failure)
+	if err != nil {
+		return err
+	}
+	_, err = q.SetCheckoutPaymentFailed(ctx, gen.SetCheckoutPaymentFailedParams{
+		MerchantID: mid.UUID(), ID: session, AttemptID: attempt, LastPaymentError: raw, Now: now,
+	})
+	return err
 }
