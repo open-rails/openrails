@@ -40,7 +40,8 @@ route's documentation; this page is about the tasks.
   stops its background work.
 - `Client.MerchantID()` is the merchant the handle acts on.
 - `Client.ActingFor(invoker)` returns a handle whose calls act for a signed-in
-  person. Operation audit records use the same identity as an HTTP call. In process, a call that names no one is the host's own work.
+  person: the destructive-action breaker names them exactly as on their own
+  HTTP call. In process, a call that names no one is the host's own work.
   On a remote handle it is an error: there the credential names the caller.
 - `Client.Uncached()` returns a handle that skips the read caches
   ([caching](#caching)).

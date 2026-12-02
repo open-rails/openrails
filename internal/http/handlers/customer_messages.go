@@ -104,7 +104,6 @@ func CreateTestMessage(r *httprequest.Request) {
 		if errors.As(err, &limited) && limited.Code == billing.CodeRateLimitExceeded {
 			r.SetHeader("Retry-After", fmt.Sprint(limited.Metadata["retry_after_seconds"]))
 		}
-		setRetryAfter(r, err)
 		writeRefusal(r, err, "test message failed")
 		return
 	}

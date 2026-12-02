@@ -899,7 +899,6 @@ export type DestructiveHold = {
   id: string
   merchant_id: string
   scope: string
-  activity: string
   action: string
   window: string
   observed: number

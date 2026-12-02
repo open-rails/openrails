@@ -235,7 +235,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		own := save()
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+own.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
-		require.Equal(t, 1, removals(), "the customer's removal keeps its own provider operation")
+		require.Equal(t, 1, removals(), "the customer's own removal is counted by its operation, not as an admitted action")
 
 		// Each counted once, its provider delete included: the hour's two are
 		// spent, and the next removal is refused.
@@ -247,7 +247,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)
 		require.Equal(t, "merchant", holds.Items[0].Scope)
-		require.Equal(t, "nmi_vault_delete", holds.Items[0].Action)
+		require.Equal(t, "delete_payment_method", holds.Items[0].Action)
 		require.EqualValues(t, 2, holds.Items[0].Observed)
 		require.EqualValues(t, 2, holds.Items[0].Ceiling)
 		kept, err := a.alpha.ListPaymentMethods(t.Context(), third.CustomerID, billing.PaymentMethodListParams{})

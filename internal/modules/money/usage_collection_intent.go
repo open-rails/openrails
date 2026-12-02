@@ -178,9 +178,6 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		// Nothing reached the provider: park without consuming the attempt.
 		return intents.Parked("collection not armed: " + err.Error())
 	}
-	if err := intents.AdmitCharge(ctx, h.DB, intent, h.now()); err != nil {
-		return intents.Parked(err.Error())
-	}
 	// Write-ahead fence: from here on the charge may exist at the provider.
 	store := intents.NewStore(h.DB)
 	proof, first, err := store.BeginCollectedPayment(ctx, intent, h.now())
@@ -269,9 +266,6 @@ func (h *InvoiceCollectionHandler) replayStripe(ctx context.Context, intent gen.
 	prepared, err := h.Charger.Prepare(ctx, h.chargeRequest(intent, p))
 	if err != nil {
 		return intents.Ambiguous("stripe replay not armed: " + err.Error())
-	}
-	if err := intents.AdmitCharge(ctx, h.DB, intent, h.now()); err != nil {
-		return intents.Parked(err.Error())
 	}
 	res, err := prepared.Submit(ctx)
 	return h.classify(ctx, intent, p, res, err)

@@ -31,7 +31,7 @@ Each write type is a `Handler` (`Execute`, `Verify`, `CheckRelevance`,
    to `psps` with `rail`), origin, and an `idempotency_key` unique per merchant.
    Its `openrails.provider_operation` wake commits in the same transaction.
 2. The `Runner` claims it (`in_flight`, a lease, `attempts` bumped as a fencing token) and checks the handler, `CheckRelevance`, `GateExecution`, the merchant's destructive arming and the destructive-action breaker; a charge also checks `RebillHold`. A refusal parks it, refunding the attempt, for `ParkRetryInterval` (5 minutes); a write-posture refusal, a disarmed merchant's destructive one and held rebills park until the control changes (`controls.Set` raising the writes, arming destructive actions or releasing rebills, and `controls.ArmBook`, wake it in their commit) or `PostureHoldRecheck` (a day), each reason logged once per merchant; one that must wait (`WaitUntil`) stays pending until then with no attempt and no `operation_log` entry; one no longer relevant is superseded, and a collection held by write posture goes unknown and is read back.
-3. The runner records `provider_intents.sent_attempt` for the claim's own attempt. An irreversible provider write checks the breaker before sending. The `attempting` entry goes to `operation_log` ([history](history.md)) ahead, on its own statement, and `Execute` runs; its result is written ahead too, and a hold commits with the intent's transition. An entry over the log's bounds keeps the start of its reason and evidence and says `truncated`. A charge first calls `Store.RequireClaim` on its own connection: the claim must still hold a lease beyond `ProviderCallHold` (30 s).
+3. An irreversible type's breaker admission (`Admissions.AdmitWrite`) sets `provider_intents.sent_attempt` under its lock, for the claim's own attempt only; a park clears it. The `attempting` entry goes to `operation_log` ([history](history.md)) ahead, on its own statement, and `Execute` runs; its result is written ahead too, and a hold commits with the intent's transition. An entry over the log's bounds keeps the start of its reason and evidence and says `truncated`. A charge first calls `Store.RequireClaim` on its own connection: the claim must still hold a lease beyond `ProviderCallHold` (30 s).
 4. The outcome is written on a detached context (`LedgerWriteContext`):
    `succeeded`, `failed_retryable` (provably not executed), `unknown_needs_verify`,
    `failed_terminal`, or parked. A lapsed lease becomes unknown, never a
@@ -315,11 +315,16 @@ accepted cancel, and the NMI delete of a schedule whose charge a provider's
 notice charged back, skip the arming but still pass the write posture). Every
 irreversible write (`IrreversibleIntentTypes`: those, Stripe cancels, refunds
 and decline cleanups, `nmi_vault_discard`) passes the destructive-action breaker
-at execution ([quotas](../standalone.md#destructive-action-breaker)). Queued writes wait if the relevant scope is tripped. Each logical external write spends one unit just before dispatch. Convergence cancellations also pass the merchant's arming check. A cancellation held by that control leaves its row `unverified` with access. Operations record `actor`, `subject`
+at execution ([quotas](../standalone.md#destructive-action-breaker)): held, it
+parks unsent while its merchant's or the deployment's scope is tripped; one no
+admitted action spent for (a job's, a provider's) is counted as it is sent.
+Every convergence cancel
+passes `GateCancelPass` (the arming, then the cancel budget); a held cancel
+leaves the row `unverified` with access. Operations record `actor`, `subject`
 and `credential`; uncertainty never triggers a compensating cancel or refund.
 
 Checks:
-- Irreversible provider dispatches check the external-write breaker immediately before the effect.
+- `Runner.executeOne` checks `AllowDestructive` and `Breaker.Check` before `Execute`.
 - OR-J34-S06, S30: a held webhook cancel keeps access; disarming mid-pull holds its retractions.
 - `PlanUndoRun` refuses `NeverRollbackableTables` (including `operation_log` and `webhook_events`).
 

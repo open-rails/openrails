@@ -302,6 +302,13 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if overrides != nil {
 		sender, renderer = overrides.EmailSender, overrides.MessageRenderer
 	}
+	// Operator alerts and AuthKit still use the deployment's sender.
+	alertEmailSender := alerting.NewMailSender(sender, merchantconfig.NewStore(database))
+	alertService := alerting.NewService(alerting.Deps{
+		DB:    database,
+		Email: alertEmailSender,
+		Clock: clock,
+	})
 
 	// Card-abuse guard (#371): the captcha accelerator over the ledger below.
 	// It needs a captcha to solve; nil (safe no-op) otherwise, and the
@@ -372,6 +379,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		MoneyService:          serviceInstances.MoneyService,
 		MetricsService:        serviceInstances.MetricsService,
 		DashboardService:      serviceInstances.DashboardService,
+		AlertService:          alertService,
 		WebhookHealth:         &webhookhealth.Recorder{DB: database, Clock: clock, Log: logger},
 		MoneyCharger:          moneyCharger,
 		RailCustomerService:   serviceInstances.RailCustomerService,
@@ -387,10 +395,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// Arm the late-bound resolvers built above (#788): they close over
 	// runtimeRef, so every post-boot Merchants bind is visible immediately.
 	runtime.DestructiveAdmissions = runtime.NewDestructiveAdmissions(clock)
-	runtime.AlertService = alerting.NewService(alerting.Deps{
-		DB: database, Admissions: runtime.DestructiveAdmissions,
-		Email: alerting.NewMailSender(sender, merchantconfig.NewStore(database)), Clock: clock,
-	})
 	runtime.Disputes.Admissions, runtime.Disputes.Postures = runtime.DestructiveAdmissions, runtime.Posture()
 	runtime.Disputes.Lifecycle = runtime.SubscriptionLifecycleService
 	// Redirect PSPs and bank challenges come back to the payment page itself.
@@ -479,6 +483,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	runtime.DeferredDeletes = systemDeferredDeletes
 	if runtime.CustomerSubscriptionService != nil {
 		runtime.CustomerSubscriptionService.SetProviderCancelScheduler(userDeferredDeletes)
+		runtime.CustomerSubscriptionService.Breaker = runtime.DestructiveAdmissions
 	}
 	if runtime.SubscriptionLifecycleService != nil {
 		runtime.SubscriptionLifecycleService.SetProviderCancelScheduler(systemDeferredDeletes)
@@ -527,7 +532,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// silent local↔remote split).
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
 	runtime.Contacts, runtime.HostUserInfo = directory, hostUserInfo
-	runtime.Messages = &messages.Service{DB: database, Admissions: runtime.DestructiveAdmissions, Email: sender, Contacts: directory,
+	runtime.Messages = &messages.Service{DB: database, Email: sender, Contacts: directory,
 		Profiles: merchantconfig.NewStore(database), Renderer: renderer, Abuse: abuseState, Clock: clock, Log: logger}
 
 	// Every instance paces each NMI account on one schedule, in Redis.

@@ -37,12 +37,8 @@ const (
 	EraseContact Kind = "erase_contact"
 )
 
-// UnqualifiedActorIssuer identifies an invoker whose issuer was unavailable.
-// An operator with the same ID cannot clear that actor's hold.
-const UnqualifiedActorIssuer = "openrails:unqualified"
-
-// Actor records attribution. Issuer and ID identify the principal even when
-// a credential rotates.
+// Actor is verified command attribution. Credential is audit only; rotation
+// never changes the issuer-qualified principal whose allowance is counted.
 type Actor struct {
 	Issuer     string
 	ID         string
@@ -115,7 +111,7 @@ func (c Command) originName() string {
 	return "staff"
 }
 
-// actorKey identifies a command’s actor across credential changes.
+// actorKey is whose allowance the action spends.
 func (c Command) actorKey() string { return c.Actor.key() }
 
 func (c Command) validate() error {
@@ -133,6 +129,11 @@ func (c Command) validate() error {
 	}
 	return c.Actor.validate()
 }
+
+// ReservationLife is how long an admitted command may wait to start while it
+// still holds budget: one a crash or an abandoned batch left reserved stops
+// counting after it. A started one counts until it finishes.
+const ReservationLife = 15 * time.Minute
 
 type State string
 

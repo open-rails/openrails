@@ -4,7 +4,7 @@ import { en } from "../../locales/en"
 // Staff wording for refusals the shared customer strings do not cover.
 const staffErrors: Record<string, string> = {
   destructive_actions_held:
-    "This action is held. Check the merchant's controls and open holds on the Ops page.",
+    "Refunds, revokes and cancels are paused for you after several in a short time. Someone else can clear the hold on the Ops page.",
   authorization_unavailable:
     "Billing couldn't check your permissions just now. Try again in a moment.",
   permission_required: "Your role doesn't allow this.",

@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -147,8 +146,7 @@ func Enabled(s billing.MessageSettings, eventType string, data billing.Notificat
 
 // Service sends customer messages.
 type Service struct {
-	DB         *db.DB
-	Admissions *destructive.Admissions
+	DB *db.DB
 	// Email is the deployment's sender; nil sends nothing.
 	Email    config.EmailSender
 	Contacts identity.Directory

@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/eventlog"
 )
 
@@ -33,11 +32,8 @@ const (
 
 // SendArgs is one message's send job.
 type SendArgs struct {
-	MerchantID  uuid.UUID `json:"merchant_id" river:"unique"`
-	MessageID   uuid.UUID `json:"message_id" river:"unique"`
-	ActorIssuer string    `json:"actor_issuer,omitempty"`
-	ActorID     string    `json:"actor_id,omitempty"`
-	Credential  string    `json:"credential,omitempty"`
+	MerchantID uuid.UUID `json:"merchant_id"`
+	MessageID  uuid.UUID `json:"message_id"`
 }
 
 func (SendArgs) Kind() string { return SendKind }
@@ -94,11 +90,7 @@ func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 		})
 		return at, err
 	}
-	args := SendArgs{MerchantID: f.MerchantID, MessageID: message.ID}
-	if actor, err := destructive.ActorFromContext(ctx); err == nil {
-		args.ActorIssuer, args.ActorID, args.Credential = actor.Issuer, actor.ID, actor.Credential
-	}
-	if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil {
+	if _, err := db.InsertRiverJobWith(ctx, q, SendArgs{MerchantID: f.MerchantID, MessageID: message.ID}, nil); err != nil {
 		return time.Time{}, fmt.Errorf("queue the customer message of %s: %w", f.EventType, err)
 	}
 	return at, nil

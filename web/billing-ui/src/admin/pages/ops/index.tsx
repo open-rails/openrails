@@ -729,15 +729,9 @@ function ResolveFindingDialog({
   )
 }
 
-const holdActivities: Readonly<Record<string, string>> = {
-  actions: "refunds, provider cancellations or deletions",
-  charge: "charges",
-  email: "outbound notifications",
-  decline_cleanup: "declined-card vault cleanups",
-  erasure: "contact erasures",
-}
-
-// DestructiveHolds lists the open holds by activity and who can clear them.
+// DestructiveHolds lists the open holds the destructive-action limit put on
+// refunds, revokes and cancels, the deployment's wherever it tripped, each
+// with when it ends by itself, and lets a different person clear one.
 function DestructiveHolds({ canUpdate }: { canUpdate: boolean }) {
   const { text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
@@ -749,7 +743,7 @@ function DestructiveHolds({ canUpdate }: { canUpdate: boolean }) {
     <Card>
       <CardHeader>
         <CardTitle className="text-sm">
-          <AdminMessage id={"Activity holds"} />
+          <AdminMessage id={"Holds on refunds and cancels"} />
         </CardTitle>
       </CardHeader>
       <CardContent className="grid gap-3">
@@ -758,19 +752,21 @@ function DestructiveHolds({ canUpdate }: { canUpdate: boolean }) {
             key={hold.id}
             className="flex flex-wrap items-center justify-between gap-3"
             data-hold-scope={hold.scope}
-            data-hold-activity={hold.activity}
           >
             <div className="min-w-0 text-sm">
               <p>
                 {adminText(
                   hold.scope === "deployment"
                     ? "All merchants together reached the deployment's limit of"
-                    : "This merchant reached the limit of"
+                    : hold.scope === "actor"
+                      ? "A staff member reached the limit of"
+                      : "Staff reached the limit of"
                 )}{" "}
                 {hold.ceiling}{" "}
-                {adminText(holdActivities[hold.activity] ?? "external writes")}{" "}
                 {adminText(
-                  hold.window === "hour" ? "in an hour." : "in a day."
+                  hold.window === "hour"
+                    ? "refunds, revokes or cancels in an hour."
+                    : "refunds, revokes or cancels in a day."
                 )}{" "}
                 {adminText(
                   hold.scope === "deployment"
@@ -848,7 +844,7 @@ function ClearHoldDialog({
           <DialogDescription>
             <AdminMessage
               id={
-                "Clearing this hold lets the affected activity resume. A different operator must clear it."
+                "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it."
               }
             />
           </DialogDescription>

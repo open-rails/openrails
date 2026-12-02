@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -492,7 +493,10 @@ products:
 		require.Equal(t, concurrent[0], concurrent[1])
 	})
 	t.Run("OR-J05-S14/meter-edits-preserve-document-keys-and-aggregations", func(t *testing.T) {
-		a := newAuthorityWorld(t)
+		a := newAuthorityWorld(t, func(w *world) {
+			// The meter edits are many: the merchant's hourly quota is its daily one.
+			w.limits = func(l *destructive.Limits) { l.Merchant.Hour = l.Merchant.Day }
+		})
 		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"meters":{"Mixed Case":{"event_type":"x","aggregation":"count"},"maximum":{"event_type":"x","value_property":"units","aggregation":"max"}}}`))
 		require.NoError(t, err)
 		receipt, err := a.alphaRemote.ApplyCatalog(t.Context(), document)

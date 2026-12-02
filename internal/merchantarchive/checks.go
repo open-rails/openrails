@@ -26,7 +26,6 @@ var excludedTables = map[string]string{
 	"eventlog_streams":             "deployment cursor identity; never import source cursors",
 	"destructive_actions":          "deployment command admissions; never imported, re-exported or reset by merchant restore",
 	"destructive_holds":            "deployment incident authority and clears; never imported or reset by merchant restore",
-	"external_write_admissions":    "deployment breaker spend; never imported or reset by merchant restore",
 	"notification_issue_revisions": "account-notification ordering transferred explicitly, not financial history",
 	"merchants":                    "destination identity is explicitly provisioned",
 	"merchant_slug_aliases":        "former names are directory identity, not billing history",
@@ -72,7 +71,6 @@ var excludedColumns = map[string]string{
 	"eventlog_streams":             "merchant_id epoch position head_id pruned_through pruned_id recorded_at",
 	"destructive_actions":          "merchant_id id admission_sequence kind target action_key request_digest origin actor_issuer actor_id actor_key credential units admitted_at state started_at finished_at completion_sequence result",
 	"destructive_holds":            "merchant_id id scope scope_key actor_issuer actor_id credential action_kind target window_name observed requested ceiling opened_at cleared_at clear_through_sequence cleared_by_issuer cleared_by_id clear_reason",
-	"external_write_admissions":    "merchant_id class operation_key kind target admitted_at admission_sequence",
 	"book_identity":                "singleton system_identifier database_oid schema_oid armed_by armed_at book_id tagging_started_at event_store_id event_store_attached_at",
 	"merchant_controls":            "merchant_id writes rebills_held destructive_armed first_pull_completed_at inbox_restore_required changed_by reason changed_at",
 	"run_leases":                   "key holder expires_at claimed_at",
@@ -138,7 +136,7 @@ var omittedColumns = map[string]string{
 	// The breaker's sent attempt and admission: the destination's breaker
 	// counts its own. An approval is the source operator's: the destination's
 	// approves anew.
-	"provider_intents": "destructive_run_class destructive_action_id sent_attempt approved_at approved_by originator_issuer originator_id",
+	"provider_intents": "destructive_run_class destructive_action_id sent_attempt approved_at approved_by admitted_at",
 	"price_migrations": "destructive_action_id",
 	// Derived from the lines: a restored open invoice is not found by it.
 	"invoices": "lines_digest",

@@ -30,7 +30,6 @@ var Tables = map[string]Table{
 	"eventlog_streams":             {Class: State},
 	"destructive_actions":          {Permanent, permanent},
 	"destructive_holds":            {Permanent, permanent},
-	"external_write_admissions":    {Permanent, permanent},
 	"notification_issue_revisions": {Class: State},
 	// Money, credit lots, owed usage and receipts.
 	"ledger_accounts":            {Permanent, permanent},
