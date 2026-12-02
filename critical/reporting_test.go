@@ -143,9 +143,6 @@ func orderRefusals(t *testing.T) {
 	require.Equal(t, `each order term needs exactly one of "measure" or "dimension"`, refusals["order[0]"]["message"])
 }
 
-// Santiago moved its clocks from midnight to 01:00 on 2026-09-06: that day
-// starts at the transition. A sale at 01:30 counts on it, and a day chart
-// across it has one row per date, each starting at its first instant.
 // truncatedRows: a series cut at its limit says so over the wire; the same
 // series within it does not.
 func truncatedRows(t *testing.T) {
@@ -163,6 +160,9 @@ func truncatedRows(t *testing.T) {
 	require.True(t, cut.Truncated, "the rows past the limit are reported, never dropped silently")
 }
 
+// Santiago moved its clocks from midnight to 01:00 on 2026-09-06: that day
+// starts at the transition. A sale at 01:30 counts on it, and a day chart
+// across it has one row per date, each starting at its first instant.
 func midnightTransition(t *testing.T) {
 	before, after := time.FixedZone("-04", -4*3600), time.FixedZone("-03", -3*3600)
 	sold := time.Date(2026, 9, 6, 1, 30, 0, 0, after)

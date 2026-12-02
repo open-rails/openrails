@@ -80,8 +80,14 @@ func TestCustomerProofResolution(t *testing.T) {
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
-		before, err := a.alpha.GetCustomer(t.Context(), customer)
-		require.NoError(t, err)
+		signedIn := func() bool {
+			t.Helper()
+			var at *time.Time
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT signed_in_at FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+				a.alpha.MerchantID().UUID(), customer.UUID()).Scan(&at))
+			return at != nil
+		}
+		require.False(t, signedIn())
 		provider := &proofAuthenticator{bindingAuthenticator{Authenticator: a.auth.Authenticator()}}
 		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://critical.invalid/customer-proof", nil)
 		require.NoError(t, err)
@@ -96,9 +102,7 @@ func TestCustomerProofResolution(t *testing.T) {
 			require.Nil(t, binding.Issuer, "the native customer's stored SQL NULL is preserved")
 		}
 		require.EqualValues(t, 1, provider.calls.Load())
-		after, err := a.alpha.GetCustomer(t.Context(), customer)
-		require.NoError(t, err)
-		require.Equal(t, before.CreatedAt, after.CreatedAt, "reading proof must not admit the customer again")
+		require.False(t, signedIn(), "reading proof must not admit the customer: no sign-in is recorded")
 		other := billing.CustomerID(uuid.MustParse(a.bob.ID))
 		present(t, a.auth, request, a.bobToken)
 		missing, err := provider.Authenticate(request)

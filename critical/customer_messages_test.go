@@ -1107,12 +1107,21 @@ func TestCustomerMessages(t *testing.T) {
 		require.NoError(t, err)
 		current := subscriptionState(t, a, sub.ID, "active")
 		require.Nil(t, current.CanceledAt, "a refund never cancels")
+		// The convergence notify pass records the revoked period's end.
+		database, err := producerDB(a.pool, a.schema)
+		require.NoError(t, err)
+		alice := customerOf(a.alice).UUID()
+		_, err = converge.NewConvergeEngine(database, a.clock).Converge(merchant.WithID(t.Context(), a.alpha.MerchantID()), converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &alice})
+		require.NoError(t, err)
 		liveMoney(t, a.world)
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
 		require.Contains(t, receipt.Text, "We refunded 10.00 USD")
-		log, err := customerMessages(t, a.alpha, customerOf(a.alice))
-		require.NoError(t, err)
+		var log []billing.CustomerMessage
+		require.Eventually(t, func() bool {
+			log, err = customerMessages(t, a.alpha, customerOf(a.alice))
+			return err == nil && len(ofType(log, "premium_ended")) > 0
+		}, 20*time.Second, 50*time.Millisecond, "the refunded period's access end is recorded")
 		for _, end := range ofType(log, "premium_ended") {
 			require.Equal(t, billing.MessageDisabled, end.Status, "a refund's access end confirms nothing by default")
 		}
