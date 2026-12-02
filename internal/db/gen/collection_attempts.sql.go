@@ -15,7 +15,7 @@ import (
 const bindSolanaCollectionAttempt = `-- name: BindSolanaCollectionAttempt :execrows
 UPDATE billing.collection_attempts SET
     reference = $2,
-    rail_state = $3,
+    rail_state = COALESCE(rail_state, '{}'::jsonb) || $3::jsonb,
     updated_at = $4
 WHERE collection_attempts.merchant_id = $5::uuid AND id = $1
   AND rail = 'solana'
@@ -235,70 +235,35 @@ func (q *Queries) GetCollectionAttemptByID(ctx context.Context, arg GetCollectio
 	return i, err
 }
 
-const updateCollectionAttempt = `-- name: UpdateCollectionAttempt :execrows
-UPDATE billing.collection_attempts SET
-    customer_id = $2::uuid,
-    rail = $3::text,
-    status = $4::text,
-    amount = $5::bigint,
-    currency = $6::text,
-    expires_at = $7,
-    reference = $8,
-    transaction_id = $9,
-    payment_id = $10,
-    subscription_id = $11,
-    metadata = $12,
-    rail_fields = $13,
-    rail_state = $14,
-    psp_id = $15::uuid,
-    updated_at = $16
-WHERE collection_attempts.merchant_id = $17::uuid AND id = $1
-  AND deleted_at IS NULL
-  AND invoice_id IS NOT NULL
-  AND customer_id=$2::uuid AND rail=$3::text
-  AND amount IS NOT DISTINCT FROM $5::bigint AND currency IS NOT DISTINCT FROM $6::text
-  AND psp_id=$15::uuid
+const saveSolanaSubscriptionPDA = `-- name: SaveSolanaSubscriptionPDA :execrows
+UPDATE billing.collection_attempts
+SET rail_state = jsonb_set(rail_state, '{subscription_pda}', to_jsonb($1::text)),
+    updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid
+  AND rail = 'solana' AND status = 'requires_action' AND deleted_at IS NULL
+  AND reference = $5::text
+  AND rail_state ->> 'subscriber_wallet' = $6::text
+  AND (rail_state ->> 'subscription_pda' IS NULL OR rail_state ->> 'subscription_pda' = $1::text)
 `
 
-type UpdateCollectionAttemptParams struct {
-	ID             uuid.UUID
-	CustomerID     uuid.UUID
-	Rail           string
-	Status         string
-	Amount         *int64
-	Currency       *string
-	ExpiresAt      *time.Time
-	Reference      *string
-	TransactionID  *string
-	PaymentID      *uuid.UUID
-	SubscriptionID *uuid.UUID
-	Metadata       []byte
-	RailFields     []byte
-	RailState      []byte
-	PspID          uuid.UUID
-	UpdatedAt      time.Time
-	MerchantID     uuid.UUID
+type SaveSolanaSubscriptionPDAParams struct {
+	SubscriptionPda string
+	UpdatedAt       time.Time
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+	Reference       string
+	Wallet          string
 }
 
-func (q *Queries) UpdateCollectionAttempt(ctx context.Context, arg UpdateCollectionAttemptParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateCollectionAttempt,
-		arg.ID,
-		arg.CustomerID,
-		arg.Rail,
-		arg.Status,
-		arg.Amount,
-		arg.Currency,
-		arg.ExpiresAt,
-		arg.Reference,
-		arg.TransactionID,
-		arg.PaymentID,
-		arg.SubscriptionID,
-		arg.Metadata,
-		arg.RailFields,
-		arg.RailState,
-		arg.PspID,
+// Only the wallet bound to the live reference can prepare its subscription.
+func (q *Queries) SaveSolanaSubscriptionPDA(ctx context.Context, arg SaveSolanaSubscriptionPDAParams) (int64, error) {
+	result, err := q.db.Exec(ctx, saveSolanaSubscriptionPDA,
+		arg.SubscriptionPda,
 		arg.UpdatedAt,
 		arg.MerchantID,
+		arg.ID,
+		arg.Reference,
+		arg.Wallet,
 	)
 	if err != nil {
 		return 0, err
