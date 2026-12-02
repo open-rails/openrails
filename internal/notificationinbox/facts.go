@@ -149,10 +149,11 @@ var collectionKinds = []string{notice.PaymentFailed, notice.UpdateMethod, notice
 // ResolveInvoice resolves the payment notices of an invoice that settled,
 // closed or was voided, of only the kinds its state could have published;
 // before is the invoice as it stood before that change. A failed collection
-// leaves its count; a renewal awaiting authentication, its status until an
-// attempt starts again, and the attempt that awaited after. A renewal's
-// failed collection is told on its subscription's notices, which the
-// subscription resolves as it leaves dunning: the invoice has none of its own.
+// leaves its count. A renewal's failed collection is told on its
+// subscription's notices, which the subscription resolves as it leaves
+// dunning: the invoice has none of its own. An authentication the invoice
+// awaited is resolved while the log shows its notice open, the one evidence a
+// retried attempt no longer holds.
 func ResolveInvoice(ctx context.Context, d *db.DB, before gen.BillingInvoice) error {
 	var refs []notice.Ref
 	renewal := before.Origin == string(billing.InvoiceOriginSubscription)
@@ -162,15 +163,13 @@ func ResolveInvoice(ctx context.Context, d *db.DB, before gen.BillingInvoice) er
 		}
 	}
 	q := d.Gen(ctx)
-	awaited := before.PaymentStatus == string(billing.PaymentIntentRequiresAction)
-	if !awaited && renewal {
-		var err error
-		if awaited, err = q.InvoiceAwaitedCustomer(ctx, gen.InvoiceAwaitedCustomerParams{MerchantID: before.MerchantID, InvoiceID: before.ID}); err != nil {
-			return err
-		}
+	auth := notice.Invoice(before.ID, notice.AuthenticationNeeded)
+	open, err := Open(ctx, q, before.CustomerID, auth)
+	if err != nil {
+		return err
 	}
-	if awaited {
-		refs = append(refs, notice.Invoice(before.ID, notice.AuthenticationNeeded))
+	if open {
+		refs = append(refs, auth)
 	}
 	return Resolve(ctx, q, before.CustomerID, db.BusinessTimeOf(q, time.Now()), refs...)
 }
