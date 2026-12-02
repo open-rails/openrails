@@ -55,6 +55,7 @@ pkg openrails, method (*Client) GetAccessTenure(context.Context, billing.Custome
 pkg openrails, method (*Client) GetAdminAccess(context.Context) (*billing.AdminAccess, error)
 pkg openrails, method (*Client) GetBalance(context.Context, billing.CustomerID, billing.GetBalanceParams) (*billing.Balance, error)
 pkg openrails, method (*Client) GetCatalogDocument(context.Context) (*catalog.Application, error)
+pkg openrails, method (*Client) GetCheckoutCollectionAttempt(context.Context, string, billing.CheckoutSessionID) (*billing.CollectionAttempt, error)
 pkg openrails, method (*Client) GetCheckoutSession(context.Context, billing.CheckoutSessionID) (*billing.CheckoutSession, error)
 pkg openrails, method (*Client) GetCreditGrant(context.Context, billing.CreditGrantID) (*billing.CreditGrant, error)
 pkg openrails, method (*Client) GetCustomer(context.Context, billing.CustomerID) (*billing.Customer, error)
@@ -1766,9 +1767,10 @@ pkg openrails/billing, type ClickHouseConfig struct, Database string `yaml:"-"`
 pkg openrails/billing, type CollectionAttempt struct
 pkg openrails/billing, type CollectionAttempt struct, Amount int64 `json:"amount,string"`
 pkg openrails/billing, type CollectionAttempt struct, AttemptID CollectionAttemptID `json:"attempt_id"`
+pkg openrails/billing, type CollectionAttempt struct, CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id,omitempty"`
 pkg openrails/billing, type CollectionAttempt struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type CollectionAttempt struct, CustomerID CustomerID `json:"customer_id"`
-pkg openrails/billing, type CollectionAttempt struct, InvoiceID InvoiceID `json:"invoice_id"`
+pkg openrails/billing, type CollectionAttempt struct, InvoiceID *InvoiceID `json:"invoice_id,omitempty"`
 pkg openrails/billing, type CollectionAttempt struct, PSPID PSPID `json:"psp_id"`
 pkg openrails/billing, type CollectionAttempt struct, PaymentID *PaymentID `json:"payment_id,omitempty"`
 pkg openrails/billing, type CollectionAttempt struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
@@ -1841,6 +1843,7 @@ pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Attribution *I
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Cart bool `json:"cart,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, ExpectedTotal *int64 `json:"expected_total,string,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Lines []InvoiceLineParams `json:"lines,omitempty"`
+pkg openrails/billing, type CreateMyCheckoutSessionParams struct, PayURL *MyInvoicePayURLParams `json:"pay_url,omitempty"`
 pkg openrails/billing, type CreateMyInvoiceParams struct
 pkg openrails/billing, type CreateMyInvoiceParams struct, Attribution *InvoiceAttribution `json:"attribution,omitempty"`
 pkg openrails/billing, type CreateMyInvoiceParams struct, Cart bool `json:"cart,omitempty"`
@@ -2350,6 +2353,7 @@ pkg openrails/billing, type ErrorCodeInfo struct, Meaning string
 pkg openrails/billing, type ErrorCodeInfo struct, Status int
 pkg openrails/billing, type ErrorCodeInfo struct, Type ErrorType
 pkg openrails/billing, type ErrorDetails struct
+pkg openrails/billing, type ErrorDetails struct, CheckoutSession *CheckoutSession `json:"checkout_session,omitempty"`
 pkg openrails/billing, type ErrorDetails struct, Code ErrorCode `json:"code"`
 pkg openrails/billing, type ErrorDetails struct, Invoice *Invoice `json:"invoice,omitempty"`
 pkg openrails/billing, type ErrorDetails struct, Message string `json:"message"`
@@ -3552,6 +3556,7 @@ pkg openrails/billing, type Payment struct, Amount int64 `json:"amount,string"`
 pkg openrails/billing, type Payment struct, AmountRefunded int64 `json:"amount_refunded,string"`
 pkg openrails/billing, type Payment struct, Card *CardDetails `json:"card"`
 pkg openrails/billing, type Payment struct, Channel PaymentChannel `json:"channel"`
+pkg openrails/billing, type Payment struct, CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id"`
 pkg openrails/billing, type Payment struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Payment struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type Payment struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`

@@ -117,6 +117,16 @@ func (c *Client) CreateCheckoutSession(ctx context.Context, idempotencyKey strin
 	return &out, nil
 }
 
+// GetCheckoutCollectionAttempt reads the attempt for the original checkout
+// payment key.
+func (c *Client) GetCheckoutCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.CheckoutSessionID) (*billing.CollectionAttempt, error) {
+	var out billing.CollectionAttempt
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/checkout-sessions/{id}/collection-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ExpireCheckoutSession abandons an open purchase.
 func (c *Client) ExpireCheckoutSession(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
 	var out billing.CheckoutSession

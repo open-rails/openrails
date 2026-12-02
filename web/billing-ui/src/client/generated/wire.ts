@@ -452,7 +452,8 @@ export type ClearDestructiveHoldParams = {
 }
 
 export type CollectionAttempt = {
-  invoice_id: string
+  invoice_id?: string
+  checkout_session_id?: string
   customer_id: string
   attempt_id: string
   state: string
@@ -533,6 +534,7 @@ export type CreateMyCheckoutSessionParams = {
   lines?: InvoiceLineParams[]
   cart?: boolean
   expected_total?: string
+  pay_url?: MyInvoicePayURLParams
   attribution?: InvoiceAttribution
 }
 
@@ -1110,6 +1112,7 @@ export type ErrorDetails = {
   param?: string
   metadata?: Record<string, unknown>
   invoice?: Invoice
+  checkout_session?: CheckoutSession
 }
 
 export type Event = {
@@ -2075,6 +2078,7 @@ export type Payment = {
   customer_contact?: CustomerContact
   subscription_id: string | null
   invoice_id: string | null
+  checkout_session_id: string | null
   quantity: number | null
   channel: "manual" | "rail"
   rail: "ccbill" | "nmi" | "solana" | "stripe" | null

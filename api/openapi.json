@@ -1597,6 +1597,60 @@
         ]
       }
     },
+    "/v1/me/checkout-sessions/{id}/collection-attempt": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionAttempt"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "idempotency_key_required",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      }
+    },
     "/v1/me/checkout-sessions/{id}/pay": {
       "post": {
         "tags": [
@@ -1788,6 +1842,44 @@
         ]
       }
     },
+    "/v1/me/checkout-sessions/{id}/pay-url-failure": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      }
+    },
     "/v1/app/checkout-sessions": {
       "post": {
         "tags": [
@@ -1889,6 +1981,75 @@
         "x-openrails-error-sets": [
           "tier:application",
           "request"
+        ]
+      }
+    },
+    "/v1/app/checkout-sessions/{id}/collection-attempt": {
+      "get": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "GetCheckoutCollectionAttempt",
+        "description": "GetCheckoutCollectionAttempt reads the attempt for the original checkout payment key.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionAttempt"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:checkout_sessions:manage",
+          "root": "root:checkout_sessions:manage"
+        },
+        "x-openrails-errors": [
+          "idempotency_key_required",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application"
         ]
       }
     },
@@ -18148,6 +18309,9 @@
           "invoice_id": {
             "type": "string"
           },
+          "checkout_session_id": {
+            "type": "string"
+          },
           "customer_id": {
             "type": "string"
           },
@@ -18175,7 +18339,6 @@
           }
         },
         "required": [
-          "invoice_id",
           "customer_id",
           "attempt_id",
           "state",
@@ -18410,6 +18573,9 @@
           "expected_total": {
             "type": "string",
             "description": "A number as a decimal string."
+          },
+          "pay_url": {
+            "$ref": "#/components/schemas/MyInvoicePayURLParams"
           },
           "attribution": {
             "$ref": "#/components/schemas/InvoiceAttribution"
@@ -21165,6 +21331,9 @@
           },
           "invoice": {
             "$ref": "#/components/schemas/Invoice"
+          },
+          "checkout_session": {
+            "$ref": "#/components/schemas/CheckoutSession"
           }
         },
         "required": [
@@ -26437,6 +26606,16 @@
               }
             ]
           },
+          "checkout_session_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "quantity": {
             "oneOf": [
               {
@@ -26564,6 +26743,7 @@
           "customer_id",
           "subscription_id",
           "invoice_id",
+          "checkout_session_id",
           "quantity",
           "channel",
           "rail",
