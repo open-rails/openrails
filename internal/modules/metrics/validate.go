@@ -406,6 +406,11 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 
 var lastRangeRe = regexp.MustCompile(`^([0-9]+)([hdwmy])$`)
 
+// maxWindow is the hours in 10,000 years: a window of more units leaves
+// years 1-9999 in any unit, and clamping to it keeps the arithmetic from
+// wrapping back into them.
+const maxWindow = 10_000 * 366 * 24
+
 // resolveLast turns a relative window ("24h", "7d", "12w", "6m", "1y") into
 // a range ending now: hours the instants before now, any other an inclusive
 // day range in zone ending today: "7d" = the past 7 calendar days including
@@ -420,6 +425,7 @@ func resolveLast(last string, now time.Time, zone *time.Location) (from, to time
 	if err != nil || n < 1 {
 		return time.Time{}, time.Time{}, false
 	}
+	n = min(n, maxWindow)
 	if m[2] == "h" {
 		// Days, then hours: a time.Duration of N hours overflows.
 		return now.UTC().AddDate(0, 0, -n/24).Add(-time.Duration(n%24) * time.Hour), now.UTC(), true
@@ -452,6 +458,7 @@ func resolveNext(next string, now time.Time, zone *time.Location) (from, to time
 	if err != nil || n < 1 {
 		return time.Time{}, time.Time{}, false
 	}
+	n = min(n, maxWindow)
 	if m[2] == "h" {
 		return now.UTC(), now.UTC().AddDate(0, 0, n/24).Add(time.Duration(n%24) * time.Hour), true
 	}
