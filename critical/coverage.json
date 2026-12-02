@@ -1263,6 +1263,16 @@
       "name": "A merchant holding a late checkout payment on an expired session, refunded because the customer already owned what it bought, exports its book and restores it with that payment, its refund and the session they name"
     },
     {
+      "id": "OR-J31-S20",
+      "journey": "J31",
+      "name": "A merchant whose customer bought on a CCBill FlexForm exports its book and restores it with the sale's collection attempt intact: the FlexForm, customer, billing interval and provider price it sold"
+    },
+    {
+      "id": "OR-J31-S21",
+      "journey": "J31",
+      "name": "A merchant whose Solana subscription has renewed by a pull exports its book and restores it with the pull's frozen agreement, its fenced execution on the pull, attempt and bill, and the subscription intact, and the destination's next pull renews it again"
+    },
+    {
       "id": "OR-J32-S01",
       "journey": "J32",
       "name": "Provision find list and rename merchant retain stable identity"

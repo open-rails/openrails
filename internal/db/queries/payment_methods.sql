@@ -52,17 +52,6 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   AND c.id = sqlc.arg(custodian_id)::uuid
 FOR SHARE OF p, c;
 
--- name: DiscardPaymentMethod :execrows
--- A card deleted at its holder outside an operation (a declined purchase's
--- new card) stays as a removed tombstone.
-UPDATE billing.payment_methods
-SET status = CASE WHEN status IN ('active', 'requires_action') THEN 'removed' ELSE status END,
-    setup_ref = NULL,
-    park_reason = 'removed:' || id::text,
-    updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND NOT COALESCE(park_reason LIKE 'removed:%', false);
-
 -- name: ListPaymentMethodsByCustomer :many
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
@@ -166,17 +155,6 @@ SELECT DISTINCT ON (a.payment_method_id)
 FROM billing.payment_attempts a
 WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.payment_method_id = ANY(sqlc.arg(ids)::uuid[]) AND a.kind <> 'verify'
 ORDER BY a.payment_method_id, a.attempted_at DESC, a.id DESC;
-
--- name: CountPaymentMethodsSharingCustomerRef :one
--- #682 shared-vault guard: how many OTHER stored methods share this rail
--- customer-scope handle (e.g. an imported multi-card NMI vault) within the
--- merchant.
-SELECT count(*) FROM billing.payment_methods
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND rail = $1
-  AND rail_customer_ref = sqlc.arg(rail_customer_ref)::text
-  AND NOT COALESCE(park_reason LIKE 'removed:%', false)
-  AND id <> sqlc.arg(exclude_id);
 
 -- name: GetPaymentMethodByFingerprint :one
 -- Dedup lookup: an intent whose fingerprint matches a stored card's current

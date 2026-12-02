@@ -166,7 +166,7 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 		case err == nil:
 			// The gateway named the vault itself, so a lost answer could never
 			// be settled by a read: server card entry is unsafe on it.
-			if err := DiscardVault(ctx, h.DB, intent.MerchantID, pspOf(intent), created.CustomerVaultID, "", h.now()); err != nil {
+			if err := DiscardVault(ctx, h.DB, intent.MerchantID, pspOf(intent), created.CustomerVaultID, h.now()); err != nil {
 				return Ambiguous("queue the removal of the vault the gateway named itself: " + err.Error())
 			}
 			return Terminal("the gateway did not keep the requested customer vault id; server card entry cannot be used with it")
@@ -198,7 +198,7 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 		if saved {
 			return Succeeded(map[string]any{"vault_id": vault, "billing_id": billingEntry, "confirmation": "payment_method_saved", "intent_id": intent.ID})
 		}
-		if err := DiscardVault(ctx, h.DB, intent.MerchantID, pspOf(intent), vault, "", h.now()); err != nil {
+		if err := DiscardVault(ctx, h.DB, intent.MerchantID, pspOf(intent), vault, h.now()); err != nil {
 			return Ambiguous("queue the unreferenced card vault's removal: " + err.Error())
 		}
 		return reenterCard("the card was vaulted after its request ended; the vault was removed and the card is entered again")

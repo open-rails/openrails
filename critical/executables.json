@@ -837,6 +837,12 @@
     "OR-J31-S19": [
       "TestBillingArchive/OR-J31-S19/a-late-checkout-payment-held-for-refund-moves-with-its-session"
     ],
+    "OR-J31-S20": [
+      "TestBillingArchive/OR-J31-S20/a-ccbill-flexform-sale-moves-with-the-book-and-its-attempt"
+    ],
+    "OR-J31-S21": [
+      "TestBillingArchive/OR-J31-S21/a-renewed-solana-subscription-moves-with-its-pull-and-keeps-renewing"
+    ],
     "OR-J32-S01": [
       "TestMerchantHost/OR-J32-S01/provision-find-list-rename-retains-identity"
     ],

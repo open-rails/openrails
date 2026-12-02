@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -179,6 +180,16 @@ func moneyStringValue(v any) bool {
 	n, err := strconv.ParseInt(s, 10, 64)
 	return err == nil && strconv.FormatInt(n, 10) == s
 }
+
+// hoursText is a positive whole number of hours in canonical decimal.
+func hoursText(v any) bool {
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	n, err := strconv.Atoi(s)
+	return err == nil && strconv.Itoa(n) == s && n > 0 && n <= syntax.MaxDurationHours
+}
 func booleanValue(v any) bool { _, ok := v.(bool); return ok }
 func numberValue(v any) bool {
 	n, ok := v.(json.Number)
@@ -330,7 +341,7 @@ var jsonRules = map[string]jsonRule{
 	"provider_intents.nmi_vault_delete.payload":         object(map[string]jsonRule{"billing_entry_only": booleanValue, "user_id": uuidValue, "payment_method_id": uuidValue, "rail_customer_ref": textValue, "rail_method_ref": textValue}),
 	"provider_intents.nmi_vault_delete.result_evidence": object(map[string]jsonRule{"deleted": booleanValue, "verified_absent": booleanValue, "verified_entry_absent": booleanValue, "already_absent": booleanValue, "no_rail_customer_ref": booleanValue, "vault_id": textValue, "billing_id": textValue, "scoped_to_billing_entry": textValue}),
 
-	"provider_intents.nmi_vault_discard.payload":         object(map[string]jsonRule{"vault_id": textValue, "billing_id": textValue}),
+	"provider_intents.nmi_vault_discard.payload":         object(map[string]jsonRule{"vault_id": textValue}),
 	"provider_intents.nmi_vault_discard.result_evidence": object(map[string]jsonRule{"deleted": booleanValue, "already_absent": booleanValue, "verified_absent": booleanValue, "vault_id": textValue}),
 	"provider_intents.platform_method_delete.payload": object(map[string]jsonRule{
 		"customer_id": uuidValue, "payment_method_id": uuidValue, "instrument": instrumentJSON, "tenant_id": textValue, "environment": textValue,
@@ -483,15 +494,20 @@ var jsonRules = map[string]jsonRule{
 	"event_store.usage_events.event":  metadataJSON,
 	"collection_attempts.metadata":    metadataJSON,
 	"collection_attempts.rail_fields": nullable(object(map[string]jsonRule{"rail": textValue, "psp": textValue, "payment_method_id": textValue, "token_symbol": textValue, "flow": textValue, "wallet": textValue, "email": textValue, "name_on_card": textValue, "first_name": textValue, "last_name": textValue, "address1": textValue, "city": textValue, "state": textValue, "zip": textValue, "country": textValue})),
+	// An attempt's operation, hosted page (Stripe Checkout, or a CCBill
+	// FlexForm with what it sold), Solana quote, Solana subscribe or the
+	// signed execution of a Solana pull.
 	"collection_attempts.rail_state": nullable(object(map[string]jsonRule{
-		"operation_id": uuidValue, "flow": textValue, "return_url": textValue, "checkout_session_id": textValue, "checkout_url": textValue,
+		"operation_id": uuidValue, "solana_execution": solanaExecution, "flow": textValue, "return_url": textValue, "checkout_session_id": textValue, "checkout_url": textValue,
+		"flex_id": textValue, "recurring_billing_option_id": textValue, "username": textValue, "interval_hours": hoursText, "price_id": uuidValue,
 		"token_symbol": textValue, "token_mint": textValue, "token_decimals": textValue, "recipient": textValue, "token_amount": moneyStringValue,
 		"token_price_usd": numberValue, "fx_rate": numberValue, "fx_currency": textValue, "quoted_at": textValue, "quote_expires_at": textValue,
 		"plan_id": solanaPlanIDValue, "mint_symbol": textValue, "amount_base_units": moneyStringValue, "period_hours": textValue, "plan_created_at": textValue,
 		"payer": textValue, "subscriber_wallet": textValue, "subscription_pda": textValue, "plan_owner": textValue, "treasury": textValue,
 	})),
-	"provider_intents.solana_pull.payload": object(map[string]jsonRule{"subscription_pda": textValue, "row_id": uuidValue, "next_pull_at": textValue}),
-	"provider_intents.payload":             nullable(emptyObject),
+	"provider_intents.solana_pull.payload":         solanaPullPayloadJSON,
+	"provider_intents.solana_pull.result_evidence": solanaPullEvidenceJSON,
+	"provider_intents.payload":                     nullable(emptyObject),
 	// A refund's accepted terms and how it ended: settled, or released with
 	// nothing refunded. A slimmed tombstone keeps no evidence.
 	"provider_intents.nmi_refund.payload":            refundPayloadJSON,
