@@ -25,9 +25,7 @@ A customer's prepaid balance in a currency is a set of credit lots: staff grants
 
 ### Spending
 
-- A gate decides a request against available and what it has in flight itself;
-  it never reports the balance in flight. A lease sync takes its usage into the
-  event store, pending at its provisional price until it posts (OR-J22-S01).
+- A gate decides a request against available less what it holds itself; the balance takes no usage hold. A lease sync takes its usage into the event store, pending at its provisional price until it posts (OR-J22-S01).
 - A posting (`postUsageTx`, of usage and running charges together) runs `spendBalanceThenOwedTx` once for what it takes. The balance leg is capped at what the spendable lots have available (`ListSpendableCreditLots`: started and unexpired with units left, `credit_lots_live_idx`), and `balance.Book.Spend` locks and draws them soonest expiry first, one `spend` per lot at the posting's key. The rest is `owed_accrual` plus `owed_items`, usage revenue as it accrues; a period whose price fell gives its difference back as a new lot worth its units at face (`balance.Book.GiveBack`, a positive `spend`), a revenue adjustment. A posting of usage is never re-gated (`preAuthorized`): beyond the balance it is owed even without a credit line.
 - A spend's money is recognised on read at the lot's rate: usage revenue outside an invoice, the line's revenue for an invoice priced in the lot's unit (`balance.Book.SpendInto`). A gift's spend is no revenue.
 - Owed repaid from a lot (`owed.Repay`) is an `owed_repayment` on the lot: the balance and owed fall together. Owed accrued at face; a lot worth less paid it at a discount, a revenue adjustment, and one worth more brings the rest as usage revenue.

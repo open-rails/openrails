@@ -21,14 +21,15 @@ import (
 // Gate admits requests against a merchant's usage limits in the host's
 // process. Each sync answers views: where each customer the gate serves
 // stands on its limits, which reserve nothing. Every decision takes the
-// request's cost from the view, less what the gate has in flight, with no
-// I/O; nothing is decided or held on the server. Overshoot is bounded by
-// what other gates admit within about four syncs, plus one request per
-// gate. While OpenRails is unreachable the gate keeps
-// deciding on its views, spending at most its share of each. The gate syncs
-// while it is active, carrying the usage its tickets captured, which the
-// server prices exactly. It works over the remote Client and the embedded
-// engine's alike. Use one gate per merchant handle and process.
+// request's cost from the view, less what the gate itself holds (open
+// tickets and unsettled usage), with no I/O; nothing is decided on the
+// server. What a gate holds across a sync reaches other gates' views as its
+// usage holds. Overshoot is bounded by what other gates admit within about
+// four syncs, plus one request per gate. While OpenRails is unreachable the
+// gate keeps deciding on its views, spending at most its share of each. The
+// gate syncs while it is active, carrying the usage its tickets captured,
+// which the server prices exactly. It works over the remote Client and the
+// embedded engine's alike. Use one gate per merchant handle and process.
 type Gate struct {
 	c *Client
 	g *gateState
@@ -174,7 +175,7 @@ func (g *Gate) Record(ctx context.Context, u billing.UsageParams) error {
 }
 
 // ListCustomerLimits is where the customer stands on each limit, for
-// display: its views' lines with what the gate has in flight added, or a
+// display: its views' lines with what the gate holds added, or a
 // read when the gate has no view of it. It never adds spendable capacity.
 func (g *Gate) ListCustomerLimits(ctx context.Context, customer billing.CustomerID) ([]billing.CustomerLimit, error) {
 	if customer.IsZero() {
@@ -193,7 +194,7 @@ func (g *Gate) Flush(ctx context.Context) error {
 }
 
 // Close sends pending usage and ends the gate's lease
-// (SyncLeasesParams.Close), which clears its in-flight report, then stops syncing, within ctx (or a bound when ctx has
+// (SyncLeasesParams.Close), which clears its usage holds, then stops syncing, within ctx (or a bound when ctx has
 // no deadline). A sync that cannot reach OpenRails is retried until then;
 // usage still unsent at the end is named in the error, and without an Outbox
 // it is lost when the process exits. Close after the gate's tickets are
@@ -245,7 +246,7 @@ type Ticket struct {
 	spendRates map[string]float64
 	admittedAt time.Time
 	// build is the gate's sync count when the ticket was admitted: it is
-	// reported in flight once a sync built after it has passed.
+	// reported as a usage hold once a sync built after it has passed.
 	build int64
 }
 

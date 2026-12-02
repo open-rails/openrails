@@ -9,7 +9,7 @@ import (
 )
 
 // SyncLeases syncs one gate's lease in one transaction: its usage settles in
-// order and its in-flight report is replaced; each view it names is answered
+// order and its usage holds are replaced; each view it names is answered
 // once it committed. allows is the credential's customer scope.
 func (s *Service) SyncLeases(ctx context.Context, params billing.SyncLeasesParams, allows func(billing.CustomerID) bool) (*billing.SyncLeasesResult, error) {
 	ctx, release, err := s.pin(ctx)

@@ -77,7 +77,7 @@ var Tables = map[string]Table{
 	"idempotency_keys":              {Rows, "rows are deleted at expires_at."},
 	"limit_windows":                 {Rows, "rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at."},
 	"leases":                        {Rows, "rows are deleted 61 days after last_sync_at."},
-	"lease_in_flight":               {Rows, "rows; each sync replaces its lease's rows, close clears them, and they go with the lease."},
+	"usage_holds":                   {Rows, "rows; each sync replaces its lease's rows, close clears them, and they go with the lease."},
 	"solana_pay_references":         {Rows, "settled references are deleted after their 7-day watch window."},
 	"webhook_health_daily":          {Rows, "rows are deleted 13 months (397 days) after day_at."},
 	"delivery_receipts":             {Rows, "rows are deleted two years (731 days) after created_at."},

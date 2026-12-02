@@ -573,8 +573,9 @@ func unitOverrun(t *testing.T) {
 	_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
 	require.NoError(t, err)
 
-	// What a gate has in flight is held of the unit balance it decides on: a
-	// request beyond what is left is refused. The server holds nothing.
+	// What a gate holds is taken from the unit balance it decides on: a
+	// request beyond what is left is refused. The balance takes no usage
+	// hold.
 	g := newGate(t, a.alpha, openrails.GateDeps{})
 	images := func(id, invoker string, n int64) decided {
 		ticket, err := g.Admit(t.Context(), billing.AdmitParams{RequestID: id, CustomerID: s.alice, Invoker: invoker, InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD",
