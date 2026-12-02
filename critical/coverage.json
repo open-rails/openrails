@@ -5823,6 +5823,11 @@
       "name": "Exact provider subscription identity coalesces aliases and retries, refuses conflicting declarations regardless of order, preserves newer evidence and holds new charge-only rows for verified identity"
     },
     {
+      "id": "OR-J61-S36",
+      "journey": "J61",
+      "name": "A book preview reports the apply result, including blocked rows, and leaves billing data and background jobs untouched"
+    },
+    {
       "id": "OR-J38-S102",
       "journey": "J38",
       "name": "The same canonical CCBill subscription ID on two subaccounts lands separately and replay preserves each account's subscription, provider spelling and import record"

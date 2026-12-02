@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -193,6 +194,57 @@ func (c *claimWorld) noMoney(t *testing.T) {
 }
 
 func TestImportBook(t *testing.T) {
+	t.Run("OR-J61-S36/preview-reports-the-apply-and-rolls-back-every-row", func(t *testing.T) {
+		c := newClaimWorld(t)
+		live := c.schedule(t, c.now.Add(-claimDay), c.now.Add(claimDay))
+		valid := c.subscription(live, "live", nil)
+		blocked := c.subscription(live, "unknown-price", nil)
+		blocked.RailSubscriptionID = "8000990001"
+		blocked.Price = billing.PriceID(uuid.New())
+		book := billing.DeclaredBilling{
+			AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{valid, blocked},
+		}
+		snapshot := func() map[string]int {
+			t.Helper()
+			counts := map[string]int{}
+			for _, table := range []string{
+				"customers", "subscriptions", "product_access", "imports", "import_records",
+				"psp_reads", "operator_findings", "operator_finding_records", "eventlog_events",
+				"invoice_lines", "payments", "provider_intents",
+			} {
+				counts[table] = c.count(t, table, "true")
+			}
+			var jobs int
+			require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+
+				pgx.Identifier{c.a.schema + "_river", "river_job"}.Sanitize()).Scan(&jobs))
+			counts["river_job"] = jobs
+			return counts
+		}
+		preview := func() billing.BillingImportResult {
+			t.Helper()
+			status, raw := c.a.request(t, http.MethodPost, "/v1/merchant/billing-import/preview", c.a.alphaKey.Secret, book)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var result billing.BillingImportResult
+			require.NoError(t, json.Unmarshal(raw, &result))
+			return result
+		}
+
+		before := snapshot()
+		result := preview()
+		require.Equal(t, []string{"live"}, result.Imported)
+		require.Equal(t, []string{"unknown-price"}, result.Blocked)
+		require.Equal(t, before, snapshot())
+		require.Empty(t, c.p.core.Calls())
+
+		applied := c.post(t, book)
+		require.Equal(t, result, *applied)
+		require.Equal(t, before["subscriptions"]+1, c.count(t, "subscriptions", "true"))
+		require.Greater(t, c.count(t, "psp_reads", "true"), before["psp_reads"])
+		after := snapshot()
+		require.Equal(t, []string{"live"}, preview().Skipped)
+		require.Equal(t, after, snapshot())
+	})
 	t.Run("OR-J61-S01/a-book-lands-only-what-a-provider-cannot-state", func(t *testing.T) {
 		c := newClaimWorld(t)
 		live := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
