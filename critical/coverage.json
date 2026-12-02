@@ -2195,7 +2195,7 @@
     {
       "id": "OR-J34-S43",
       "journey": "J34",
-      "name": "A restore waits a day, by the deployment's clock, after a prune that can still be undone"
+      "name": "A restore waits while a prune is running and can replay immediately once it finishes"
     },
     {
       "id": "OR-J34-S44",
@@ -3100,7 +3100,7 @@
     {
       "id": "OR-J42-S08",
       "journey": "J42",
-      "name": "A prune is a correction, not churn, and removes the pruned subscription's scheduled churn; undoing it is a correction back that writes the churn again"
+      "name": "A prune records a maintenance result and an MRR correction, and removes the affected subscription's scheduled churn"
     },
     {
       "id": "OR-J42-S11",
@@ -4065,7 +4065,7 @@
     {
       "id": "OR-J41-S13",
       "journey": "J41",
-      "name": "A prune that hides booked money or a recognising subscription raises a finding its undo resolves"
+      "name": "A prune that hides booked money or a recognising subscription raises a finding"
     },
     {
       "id": "OR-J41-S14",

@@ -4,7 +4,7 @@
 // baseline states its class (tables.go lists them):
 //   - permanent: the ledger, credit lots, payments, owed usage, usage receipts
 //     and card prints, receipts, operation authorizations, refusals, running charges,
-//     maintenance runs and destructive before-images; also an invoice attempt
+//     maintenance runs; also an invoice attempt
 //     that reached a provider, and a cost observation while its operation is
 //     open;
 //   - rows: deleted by the hourly cleanup;

@@ -261,23 +261,6 @@ type BillingDestructiveHold struct {
 	ClearReason          *string
 }
 
-// Copies of each row a destructive run changed, as it was before, so `openrails undo-run` can put it back. Retention: permanent, never pruned.
-type BillingDestructiveRunBeforeImage struct {
-	ID               uuid.UUID
-	MerchantID       uuid.UUID
-	DestructiveRunID uuid.UUID
-	TableName        string
-	RowID            uuid.UUID
-	// to_jsonb(row) captured inside the run; the restore reads typed columns from it.
-	Before     []byte
-	CapturedAt time.Time
-	// When the reverse replayed the image; an access image gives back only the end of a window the run bounded.
-	RestoredAt          *time.Time
-	DestructiveRunClass string
-	// The subscription's lifecycle_rev after the run's write; the reverse restores the row only while it still matches, never when NULL.
-	AfterLifecycleRev *int64
-}
-
 // Disputes over a charge (inquiries, chargebacks, cases resolved before filing), one row per provider case, with their status and money outcome. Retention: permanent, never pruned.
 type BillingDispute struct {
 	MerchantID uuid.UUID
@@ -578,7 +561,7 @@ type BillingInvoiceAttempt struct {
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID
 	PspID          uuid.UUID
-	// Set only by openrails prune; undo-run clears it.
+	// Set by openrails prune.
 	DeletedAt           *time.Time
 	DestructiveRunID    *uuid.UUID
 	DestructiveRunClass *string
@@ -777,8 +760,6 @@ type BillingMaintenanceRun struct {
 	Coverage     []byte
 	ExpectedRows *int64
 	Affected     []byte
-	ReversedAt   *time.Time
-	ReversedBy   *string
 	Note         *string
 	Summary      []byte
 	// A purge's row counts, secret names and omitted resources; not a backup.
@@ -1088,7 +1069,7 @@ type BillingOperatorFinding struct {
 	Source *string
 	// SHA-256 of the change's kind and evidence; a dismissed proposal returns only with another digest.
 	EvidenceDigest *string
-	// The approval run that applied the proposal; undo-run reverses it.
+	// The approval run that applied the proposal.
 	ApprovalRunID *uuid.UUID
 	// The import an import.* finding names; NULL once it is deleted.
 	ImportID *uuid.UUID
@@ -1226,7 +1207,7 @@ type BillingPayment struct {
 	ReversalKind *string
 	// Credential form presented to the network: network_token | pan_via_proxy | psp_token. NULL = unknown/legacy; excluded from token_type-dimensioned metrics.
 	TokenType *string
-	// Soft delete: set, the row is invisible to every live read. Only `openrails prune` sets it, and `openrails undo-run` clears it.
+	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
 	DeletedAt           *time.Time
 	DestructiveRunID    *uuid.UUID
 	DestructiveRunClass *string
@@ -2021,7 +2002,7 @@ type BillingSubscription struct {
 	CustomerID          uuid.UUID
 	// PSP that produced this remote subscription mirror row. Required.
 	PspID uuid.UUID
-	// Soft delete: set, the row is invisible to every live read. Only `openrails prune` sets it, and `openrails undo-run` clears it.
+	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
 	DeletedAt           *time.Time
 	DestructiveRunID    *uuid.UUID
 	DestructiveRunClass *string

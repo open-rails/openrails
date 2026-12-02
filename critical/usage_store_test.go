@@ -772,7 +772,7 @@ products:
 			return context.Canceled
 		})
 		runtime := engine.Graph(target.engine).Runtime
-		_, err = merchantarchive.Restore(ctx, runtime.DB, runtime.Clock, client.MerchantID(), bytes.NewReader(archive))
+		_, err = merchantarchive.Restore(ctx, runtime.DB, client.MerchantID(), bytes.NewReader(archive))
 		require.ErrorIs(t, err, context.Canceled)
 		var inboxHeld bool
 		err = target.pool.QueryRow(t.Context(), "SELECT inbox_restore_required FROM "+pgx.Identifier{target.schema, "merchant_controls"}.Sanitize()+

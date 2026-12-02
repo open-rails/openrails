@@ -25,7 +25,7 @@ func (q *Queries) LockLiveMerchantForSecretWrite(ctx context.Context, id uuid.UU
 }
 
 const lockMerchantSecretCleanupRun = `-- name: LockMerchantSecretCleanupRun :one
-SELECT r.id, r.merchant_id, r.kind, r.actor, r.psp_id, r.started_at, r.finished_at, r.status, r.coverage, r.expected_rows, r.affected, r.reversed_at, r.reversed_by, r.note, r.summary, r.inventory_manifest, r.inventory_total_rows, r.run_class FROM billing.maintenance_runs r
+SELECT r.id, r.merchant_id, r.kind, r.actor, r.psp_id, r.started_at, r.finished_at, r.status, r.coverage, r.expected_rows, r.affected, r.note, r.summary, r.inventory_manifest, r.inventory_total_rows, r.run_class FROM billing.maintenance_runs r
 JOIN billing.merchants m ON m.id=r.merchant_id
 WHERE r.merchant_id=$1::uuid AND r.id=$2::uuid
   AND r.kind='merchant_purge' AND m.deleted_at IS NOT NULL
@@ -53,8 +53,6 @@ func (q *Queries) LockMerchantSecretCleanupRun(ctx context.Context, arg LockMerc
 		&i.Coverage,
 		&i.ExpectedRows,
 		&i.Affected,
-		&i.ReversedAt,
-		&i.ReversedBy,
 		&i.Note,
 		&i.Summary,
 		&i.InventoryManifest,

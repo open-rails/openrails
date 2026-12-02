@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/archivewire"
 	"github.com/open-rails/openrails/internal/balancedeadline"
@@ -170,16 +169,13 @@ func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.
 // Restore validates and inserts billing rows in one PostgreSQL transaction.
 // It discards imported ClickHouse usage if that transaction fails.
 // A matching committed receipt is a no-op even if the target has since advanced.
-func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id billing.MerchantID, in io.Reader) (Result, error) {
+func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.Reader) (Result, error) {
 	var result Result
 	if database == nil || id.IsZero() {
 		return result, &Error{Code: "merchant_mismatch"}
 	}
 	if database.DataPool() == nil {
 		return result, db.ErrCallerTransaction
-	}
-	if clock == nil {
-		return result, errors.New("merchantarchive: a restore needs the deployment's clock")
 	}
 	header, verified, err := archivewire.ReadHeader(in)
 	if err != nil {
@@ -226,8 +222,7 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 			if err := q.SetCatalogBatchMerchant(ctx, id.String()); err != nil {
 				return err
 			}
-			undoSince := clock.Now().UTC().Add(-archiveUndoWindow)
-			if err := destructiveArchiveBarrier(ctx, tx, id, &undoSince); err != nil {
+			if err := destructiveArchiveBarrier(ctx, tx, id, true); err != nil {
 				return err
 			}
 			var done *gen.GetCompletedBillingRestoreRow
@@ -325,7 +320,7 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := books.RebuildRollups(ctx, q, id.UUID()); err != nil {
 			return err
 		}
-		if err := paymentlog.Rebuild(ctx, q, id.UUID(), clock.Now().UTC()); err != nil {
+		if err := paymentlog.Rebuild(ctx, q, id.UUID(), db.BusinessTimeOf(q, restoreNow)); err != nil {
 			return err
 		}
 		if err := finishRestore(ctx, q, id, receipt, info.Digest, info.Rows); err != nil {

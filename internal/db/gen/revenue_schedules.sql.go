@@ -810,42 +810,6 @@ func (q *Queries) PaymentBookedCash(ctx context.Context, arg PaymentBookedCashPa
 	return booked, err
 }
 
-const resolvePrunedBooksFindings = `-- name: ResolvePrunedBooksFindings :many
-UPDATE billing.operator_findings
-   SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
- WHERE merchant_id = $1::uuid
-   AND finding_type IN ('books.payment.pruned', 'books.subscription.pruned')
-   AND cause_key = $2::text
-   AND status IN ('reconcile_required', 'requires_review')
-RETURNING id
-`
-
-type ResolvePrunedBooksFindingsParams struct {
-	MerchantID uuid.UUID
-	RunID      string
-}
-
-// A prune undone: the books' findings it raised close.
-func (q *Queries) ResolvePrunedBooksFindings(ctx context.Context, arg ResolvePrunedBooksFindingsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, resolvePrunedBooksFindings, arg.MerchantID, arg.RunID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const revenueRecognitionDueBefore = `-- name: RevenueRecognitionDueBefore :one
 SELECT EXISTS (
     SELECT 1 FROM billing.revenue_schedules
