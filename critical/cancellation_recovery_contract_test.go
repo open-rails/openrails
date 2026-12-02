@@ -249,6 +249,9 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		require.Contains(t, string(raw), string(billing.CodeProviderWritesDisabled))
+		require.Contains(t, string(raw), "the merchant is not taking payments right now", "the customer reads the customer-safe refusal")
+		require.NotContains(t, string(raw), "provider writes are off")
+		require.NotContains(t, string(raw), "openrails merchant writes", "staff's reason and fix are not the customer's")
 		subscriptionState(t, a, sub.ID, "canceled")
 		var resumes int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+

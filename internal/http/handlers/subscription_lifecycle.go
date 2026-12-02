@@ -20,6 +20,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
@@ -233,17 +234,29 @@ func resume(r *httprequest.Request, sub *models.Subscription, origin intents.Ori
 // Stripe resume operation (cancel_at_period_end false) commit together, then
 // the operation runs here; one that cannot finish now its worker carries out.
 // A resume Stripe could not be told of now is refused before anything
-// commits: provider writes off, or Stripe not configured for its PSP.
+// commits: provider writes off, or Stripe not configured for its PSP. Staff
+// read why; a customer reads the customer-safe refusal, and why goes to the
+// log.
 func resumeStripe(ctx context.Context, r *httprequest.Request, sub *models.Subscription, origin intents.Origin) error {
+	refuse := func(code billing.ErrorCode, why string) error {
+		if origin != intents.OriginUser {
+			return apperr.New(http.StatusServiceUnavailable, code, why)
+		}
+		r.Log.WarnContext(ctx, "customer resume refused", "subscription_id", sub.ID, "reason", why)
+		return payment.ErrProviderWritesDisabled
+	}
 	if posture := (controls.View{DB: r.State.DB}).Posture(ctx, sub.MerchantID); posture.ReadOnly() {
-		return apperr.New(http.StatusServiceUnavailable, billing.CodeProviderWritesDisabled, "provider writes are off, so Stripe cannot be told of the resume: "+posture.Reason)
+		return refuse(billing.CodeProviderWritesDisabled, "provider writes are off, so Stripe cannot be told of the resume: "+posture.Reason)
 	}
 	_, key, err := subscriptions.RequireStripeSecretKey(ctx, r.State.RailConfigs)
 	if err != nil {
+		if origin == intents.OriginUser {
+			return refuse(billing.CodeProviderWritesDisabled, err.Error())
+		}
 		return err
 	}
 	if err := r.State.StripeClients.WriteDisarmed(ctx, key); err != nil {
-		return apperr.New(http.StatusServiceUnavailable, billing.CodeProviderWritesDisabled, "the Stripe key cannot write, so Stripe cannot be told of the resume: "+err.Error())
+		return refuse(billing.CodeProviderWritesDisabled, "the Stripe key cannot write, so Stripe cannot be told of the resume: "+err.Error())
 	}
 	var operation uuid.UUID
 	_, err = r.State.SubscriptionLifecycleService.ResumeMembership(ctx, &subscriptions.ResumeMembershipParams{SubscriptionID: sub.ID,

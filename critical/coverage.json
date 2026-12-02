@@ -575,7 +575,7 @@
     {
       "id": "OR-J17-S08",
       "journey": "J17",
-      "name": "A Stripe resume Stripe cannot be told of (provider writes off) is refused, and nothing commits"
+      "name": "A Stripe resume is refused while provider writes are off, with the customer-safe message, and commits nothing"
     },
     {
       "id": "OR-J17-S09",
