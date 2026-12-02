@@ -33,6 +33,32 @@ func TestReporting(t *testing.T) {
 	t.Run("OR-J53-S08/a-sort-term-the-query-cannot-order-by-is-refused-on-its-order-param", orderRefusals)
 	t.Run("OR-J53-S09/nmis-own-history-is-no-measure-authorizations-are-measured-on-attempts", noNMIHistory)
 	t.Run("OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown", noImportOnlyMetrics)
+	t.Run("OR-J53-S45/a-dashboard-save-validates-in-the-merchants-accounting-zone", dashboardAccountingZone)
+}
+
+func dashboardAccountingZone(t *testing.T) {
+	a := newAuthorityWorld(t, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.Accounting = &billing.AccountingSettings{Timezone: "America/Los_Angeles"}
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
+	q := billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "day",
+		Range: &billing.MetricsRange{From: "2025-01-01T01:00:00Z", To: "2026-02-04T23:00:00Z"}}
+	widget := billing.DashboardWidget{ID: "cash", Title: "Cash", Viz: "line", Grid: billing.DashboardGrid{W: 6, H: 4}, Query: q}
+	_, err := a.alphaRemote.SetDashboard(t.Context(), billing.SetDashboardParams{Widgets: []billing.DashboardWidget{widget}})
+	var refusal *billing.StatusError
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, http.StatusBadRequest, refusal.Status)
+	require.Equal(t, billing.CodeDashboardInvalid, refusal.Code)
+	listed, ok := refusal.Metadata["errors"].([]any)
+	require.True(t, ok, "%v", refusal.Metadata)
+	require.Len(t, listed, 1)
+	field, ok := listed[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "range_too_many_buckets", field["code"])
+	require.Equal(t, "widgets[0].query.range", field["param"])
+	_, err = a.alphaRemote.QueryMetrics(t.Context(), q)
+	require.Equal(t, "range_too_many_buckets", metricRefusals(t, err)["range"]["code"])
 }
 
 // NMI's own transaction history is no measure: the schema names no

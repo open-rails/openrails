@@ -3,6 +3,8 @@
 package critical_test
 
 import (
+	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
@@ -16,6 +18,27 @@ import (
 // accountant's monthly report shows.
 func TestRevenueReport(t *testing.T) {
 	t.Run("OR-J53-S15/a-new-york-merchants-june-and-july-from-plans-a-purchase-credits-and-owed-with-no-fees", revenueReport)
+	t.Run("OR-J53-S44/a-month-that-has-not-started-is-refused", revenueReportMonthAhead)
+}
+
+func revenueReportMonthAhead(t *testing.T) {
+	a := newAuthorityWorld(t)
+	now := a.clock.Now().In(time.UTC)
+	next := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC).Format("2006-01")
+	for _, month := range []string{next, "2999-12"} {
+		status, raw := a.request(t, http.MethodGet, "/v1/metrics/revenue-report?month="+month, a.alphaKey.Secret, nil)
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		var refused struct {
+			Error billing.ErrorDetails `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &refused))
+		require.Equal(t, billing.ErrorTypeInvalidRequest, refused.Error.Type)
+		require.Equal(t, billing.CodeInvalidParam, refused.Error.Code)
+		require.Equal(t, ptr("month"), refused.Error.Param)
+		require.Equal(t, "month has not started", refused.Error.Message)
+	}
+	status, raw := a.request(t, http.MethodGet, "/v1/metrics/revenue-report?month="+now.Format("2006-01"), a.alphaKey.Secret, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
 }
 
 // An annual calendar plan ($120) and a lifetime purchase ($30, $5 of it
