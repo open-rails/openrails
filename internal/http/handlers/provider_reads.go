@@ -71,7 +71,7 @@ func providerRead(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p b
 	out := billing.ProviderRead{PSP: p, Readable: readable(p.Rail)}
 	out.CatchUp = billing.ProviderCatchUp{Read: row.Done, Total: row.Done + row.Waiting, Queued: row.Queued}
 	if row.Queued > 0 {
-		next, err := q.NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: merchantID, PspID: p.ID.UUID()})
+		next, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: merchantID, PspID: p.ID.UUID()})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return out, err
 		}

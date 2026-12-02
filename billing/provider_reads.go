@@ -20,7 +20,8 @@ type ProviderCatchUp struct {
 	Read  int64 `json:"read"`
 	Total int64 `json:"total"`
 	// Queued counts the subscriptions whose reads wait, a person's Read now
-	// included; NextAt is when the next is due, null when none waits.
+	// included and a verification, read at its own pace, not; NextAt is when
+	// the next is due, null when none waits.
 	Queued int64      `json:"queued"`
 	NextAt *time.Time `json:"next_at"`
 	// FinishesAt is when the catch-up ends at the pace of the last hour; null
