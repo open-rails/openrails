@@ -281,7 +281,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 			return err
 		}
 		// It now spends only its balance, which is watched as a prepaid one.
-		if err := db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency, false, false); err != nil {
+		if err := db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency); err != nil {
 			return err
 		}
 		open, err := q.ListOpenUsageInvoicesOfCurrency(ctx, gen.ListOpenUsageInvoicesOfCurrencyParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency, RowLimit: openUsageInvoiceLimit})

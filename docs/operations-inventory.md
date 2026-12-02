@@ -162,7 +162,6 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | --- | ---: | --- |
 | [admission_support.sql](../internal/db/queries/admission_support.sql) | 1 | `customers` |
 | [balance.sql](../internal/db/queries/balance.sql) | 4 | `balance_transactions`, `balances`, `credit_lots` |
-| [balance_alerts.sql](../internal/db/queries/balance_alerts.sql) | 2 | `notification_issue_revisions` |
 | [carts.sql](../internal/db/queries/carts.sql) | 3 | `carts` |
 | [catalog_applications.sql](../internal/db/queries/catalog_applications.sql) | 2 | `catalog_applications`, `merchants` |
 | [catalog_definitions.sql](../internal/db/queries/catalog_definitions.sql) | 1 | `catalog_meters` |

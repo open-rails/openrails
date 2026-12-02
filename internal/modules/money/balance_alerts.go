@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/open-rails/openrails/catalog"
@@ -226,77 +225,23 @@ func (s *MoneyService) ApplyBalanceAction(ctx context.Context, q *gen.Queries, c
 		p.low = p.line > 0 && view.available <= satAdd(view.spendFloor, p.line)
 		p.depleted = view.available <= view.floor
 	}
-	lowKey := "balance.low:" + change.Currency
-	depletedKey := "balance.depleted:" + change.Currency
-	var rearm []string
-	if change.RearmLow || change.Funded && !p.low {
-		rearm = append(rearm, lowKey)
-	}
-	if change.Funded && !p.depleted {
-		rearm = append(rearm, depletedKey)
-	}
-	if len(rearm) > 0 {
-		if err := q.CloseBalanceAlerts(ctx, gen.CloseBalanceAlertsParams{
-			MerchantID: change.MerchantID, CustomerID: change.CustomerID, IssueKeys: rearm,
-		}); err != nil {
-			return err
-		}
-	}
 	event := billing.BalanceHostEvent{
 		CustomerID: billing.CustomerID(change.CustomerID), Currency: catalog.Currency(change.Currency),
 		AvailableAmount: bal.Available(), OwedAmount: view.owed, AccrualRatePerHour: view.accrualRate,
 		LowBalanceAmount: p.line, AsOf: bal.AsOf, DepletesAt: p.depletesAt,
 	}
-	var notice models.NotificationEventType
-	var noticeID uuid.UUID
-	open := func(key string, hostType billing.HostEventType, customerType models.NotificationEventType) error {
-		id := uuidutil.NewV7()
-		n, err := q.OpenBalanceAlert(ctx, gen.OpenBalanceAlertParams{
-			MerchantID: change.MerchantID, CustomerID: change.CustomerID, IssueKey: key, SourceEvent: id,
-		})
-		if err != nil || n == 0 {
-			return err
-		}
-		if err := enqueueBalanceEvent(ctx, q, change.MerchantID, hostType, event, id); err != nil {
-			return err
-		}
-		notice, noticeID = customerType, id
-		return nil
-	}
-	if p.low {
-		if err := open(lowKey, billing.HostEventBalanceLow, models.NotificationBalanceLow); err != nil {
-			return err
-		}
-	}
-	if p.depleted {
-		if err := open(depletedKey, billing.HostEventBalanceDepleted, models.NotificationBalanceDepleted); err != nil {
-			return err
-		}
-	}
-	if notice != "" {
-		reason := ""
-		if notice == models.NotificationBalanceDepleted && change.Expired {
-			reason = "expired"
-		}
-		if err := notifyBalance(ctx, q, change.MerchantID, notice, event, reason, noticeID); err != nil {
-			return err
-		}
+	if err := tellBalanceAlerts(ctx, q, change, p, event); err != nil {
+		return err
 	}
 	// Accrual and expiry can move a balance without another request.
 	if view.accrualRate > 0 {
-		openKeys, err := q.ListOpenBalanceAlerts(ctx, gen.ListOpenBalanceAlertsParams{
-			MerchantID: change.MerchantID, CustomerID: change.CustomerID, IssueKeys: []string{lowKey, depletedKey},
-		})
-		if err != nil {
-			return err
-		}
-		consider := func(key string, at *time.Time) {
-			if at != nil && at.After(bal.AsOf) && (next == nil || at.Before(*next)) && !slices.Contains(openKeys, key) {
+		consider := func(at *time.Time) {
+			if at != nil && at.After(bal.AsOf) && (next == nil || at.Before(*next)) {
 				next = at
 			}
 		}
-		consider(lowKey, p.lowAt)
-		consider(depletedKey, p.depletesAt)
+		consider(p.lowAt)
+		consider(p.depletesAt)
 	}
 	if next == nil {
 		return nil
@@ -320,7 +265,7 @@ func (s *MoneyService) CheckBalanceDeadline(ctx context.Context, txDB *db.DB, cu
 	if err := s.ExpireCreditLotsInTx(ctx, txDB, customer, currency, s.now()); err != nil {
 		return err
 	}
-	return db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency, false, false)
+	return db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency)
 }
 
 // LowBalanceLines are the effective low-balance lines of a customer's
@@ -399,7 +344,7 @@ func SetLowBalanceLinesTx(ctx context.Context, q *gen.Queries, merchantID, custo
 		return err
 	}
 	for _, currency := range changed {
-		if err := db.MarkBalanceChanged(ctx, q, merchantID, customer, currency, false, true); err != nil {
+		if err := db.MarkBalanceChanged(ctx, q, merchantID, customer, currency); err != nil {
 			return err
 		}
 	}
@@ -415,19 +360,69 @@ func ValidateLowBalanceLine(line billing.LowBalanceLine, param string) error {
 	return nil
 }
 
-// enqueueBalanceEvent writes one host event per alert episode.
-func enqueueBalanceEvent(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, eventType billing.HostEventType, event billing.BalanceHostEvent, id uuid.UUID) error {
+// tellBalanceAlerts tells the host, and the customer, of the balance alerts
+// p finds open: an alert is open while the balance is at or under its line.
+// Each is told once per generation, the balance's latest funding and the line
+// it is judged at: a check while it stays open tells nothing again, and a
+// funding re-arms both. Crossing both lines at once tells two host events and
+// one depleted customer notice.
+func tellBalanceAlerts(ctx context.Context, q *gen.Queries, change db.BalanceChange, p balanceProjection, event billing.BalanceHostEvent) error {
+	if !p.low && !p.depleted {
+		return nil
+	}
+	generation, err := q.LatestBalanceFunding(ctx, gen.LatestBalanceFundingParams{MerchantID: change.MerchantID, CustomerID: change.CustomerID, Currency: change.Currency})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	var notice models.NotificationEventType
+	var noticeID uuid.UUID
+	tell := func(hostType billing.HostEventType, customerType models.NotificationEventType) error {
+		key := fmt.Sprintf("%s:%s:%s:%s:%d", hostType, change.CustomerID, change.Currency, generation, p.line)
+		told, err := q.NotificationFactExists(ctx, gen.NotificationFactExistsParams{MerchantID: change.MerchantID, ID: hostevents.ID(key)})
+		if err != nil || told {
+			return err
+		}
+		if err := enqueueBalanceEvent(ctx, q, change.MerchantID, hostType, event, key); err != nil {
+			return err
+		}
+		at := time.Unix(0, 0)
+		if generation != uuid.Nil {
+			at = uuidutil.TimeOf(generation)
+		}
+		notice, noticeID = customerType, uuidutil.DerivedV7(at, uuidutil.DeterministicNamespace, uuidutil.Name("balance_alert", key))
+		return nil
+	}
+	if p.low {
+		if err := tell(billing.HostEventBalanceLow, models.NotificationBalanceLow); err != nil {
+			return err
+		}
+	}
+	if p.depleted {
+		if err := tell(billing.HostEventBalanceDepleted, models.NotificationBalanceDepleted); err != nil {
+			return err
+		}
+	}
+	if notice == "" {
+		return nil
+	}
+	reason := ""
+	if notice == models.NotificationBalanceDepleted && change.Expired {
+		reason = "expired"
+	}
+	return notifyBalance(ctx, q, change.MerchantID, notice, event, reason, noticeID)
+}
+
+// enqueueBalanceEvent writes one host event per alert, deduplicated by key.
+func enqueueBalanceEvent(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, eventType billing.HostEventType, event billing.BalanceHostEvent, key string) error {
 	data, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
 	currency := string(event.Currency)
-	err = hostevents.Record(ctx, q, hostevents.Fact{
+	return hostevents.Record(ctx, q, hostevents.Fact{
 		MerchantID: merchantID, EventType: string(eventType), SubjectType: "customer", SubjectID: event.CustomerID.UUID(),
-		Currency: &currency, OccurredAt: event.AsOf, Data: data,
-		DedupeKey: fmt.Sprintf("%s:%s", eventType, id),
+		Currency: &currency, OccurredAt: event.AsOf, Data: data, DedupeKey: key,
 	})
-	return err
 }
 
 // notifyBalance records the customer notice and queues configured delivery.

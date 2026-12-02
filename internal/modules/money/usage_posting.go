@@ -588,7 +588,7 @@ func (s *MoneyService) creditFall(ctx context.Context, q *gen.Queries, merchantI
 	if _, err := balance.New(q, merchantID, func() time.Time { return now }).GiveBack(ctx, customer, currency, amount, coord, receiptID.String()); err != nil {
 		return fmt.Errorf("usage receipt %s: give the usage back: %w", receiptID, err)
 	}
-	return db.MarkBalanceChanged(ctx, q, merchantID, customer, currency, true, false)
+	return db.MarkBalanceChanged(ctx, q, merchantID, customer, currency)
 }
 
 // periodTotals are a customer's running totals a posting prices, by period,

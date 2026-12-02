@@ -1,19 +1,9 @@
--- name: OpenBalanceAlert :execrows
-INSERT INTO billing.notification_issue_revisions AS r (merchant_id, customer_id, issue_key, revision, withdrawn, source_event)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(issue_key)::text, 1, false, sqlc.arg(source_event)::uuid)
-ON CONFLICT (merchant_id, customer_id, issue_key) DO UPDATE
-SET revision=r.revision+1, withdrawn=false, source_event=EXCLUDED.source_event
-WHERE r.withdrawn;
-
--- name: CloseBalanceAlerts :exec
-UPDATE billing.notification_issue_revisions SET revision=revision+1, withdrawn=true, source_event=NULL
+-- name: LatestBalanceFunding :one
+-- The balance's latest funding: the generation its alerts are told in.
+SELECT id FROM billing.balance_transactions
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
-  AND issue_key=ANY(sqlc.arg(issue_keys)::text[]) AND NOT withdrawn;
-
--- name: ListOpenBalanceAlerts :many
-SELECT issue_key FROM billing.notification_issue_revisions
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
-  AND issue_key=ANY(sqlc.arg(issue_keys)::text[]) AND NOT withdrawn;
+  AND currency=sqlc.arg(currency)::text AND type IN ('deposit', 'owed_payment')
+ORDER BY created_at DESC, id DESC LIMIT 1;
 
 -- name: LockBalanceCustomers :exec
 SELECT id FROM billing.customers

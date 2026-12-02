@@ -364,7 +364,7 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 	if restored, err := q.RestoreMoneyCollection(ctx, gen.RestoreMoneyCollectionParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency, Now: now}); err != nil {
 		return nil, nil, err
 	} else if restored > 0 {
-		if err := db.MarkBalanceChanged(ctx, q, merchantID, c.Customer, c.Currency, false, false); err != nil {
+		if err := db.MarkBalanceChanged(ctx, q, merchantID, c.Customer, c.Currency); err != nil {
 			return nil, nil, err
 		}
 	}

@@ -2402,6 +2402,9 @@ CREATE UNIQUE INDEX balance_transactions_lot_once_key ON billing.balance_transac
     WHERE type IN ('deposit', 'expire');
 COMMENT ON INDEX billing.balance_transactions_lot_once_key IS 'One deposit and one expiry per lot.';
 CREATE INDEX balance_transactions_customer_id_created_at_idx ON billing.balance_transactions (merchant_id, customer_id, currency, created_at DESC, id);
+CREATE INDEX balance_transactions_funding_idx ON billing.balance_transactions (merchant_id, customer_id, currency, created_at DESC, id DESC)
+    WHERE type IN ('deposit', 'owed_payment');
+COMMENT ON INDEX billing.balance_transactions_funding_idx IS 'A balance''s latest funding: the generation its low and depleted alerts are told in.';
 CREATE INDEX balance_transactions_lot_id_idx ON billing.balance_transactions (merchant_id, lot_id, id)
     WHERE lot_id IS NOT NULL;
 CREATE INDEX balance_transactions_occurred_at_idx ON billing.balance_transactions (merchant_id, occurred_at);

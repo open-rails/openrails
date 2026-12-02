@@ -12,21 +12,25 @@ import (
 	"github.com/google/uuid"
 )
 
-const closeBalanceAlerts = `-- name: CloseBalanceAlerts :exec
-UPDATE billing.notification_issue_revisions SET revision=revision+1, withdrawn=true, source_event=NULL
+const latestBalanceFunding = `-- name: LatestBalanceFunding :one
+SELECT id FROM billing.balance_transactions
 WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
-  AND issue_key=ANY($3::text[]) AND NOT withdrawn
+  AND currency=$3::text AND type IN ('deposit', 'owed_payment')
+ORDER BY created_at DESC, id DESC LIMIT 1
 `
 
-type CloseBalanceAlertsParams struct {
+type LatestBalanceFundingParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	IssueKeys  []string
+	Currency   string
 }
 
-func (q *Queries) CloseBalanceAlerts(ctx context.Context, arg CloseBalanceAlertsParams) error {
-	_, err := q.db.Exec(ctx, closeBalanceAlerts, arg.MerchantID, arg.CustomerID, arg.IssueKeys)
-	return err
+// The balance's latest funding: the generation its alerts are told in.
+func (q *Queries) LatestBalanceFunding(ctx context.Context, arg LatestBalanceFundingParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, latestBalanceFunding, arg.MerchantID, arg.CustomerID, arg.Currency)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const listBalanceDeadlineAccounts = `-- name: ListBalanceDeadlineAccounts :many
@@ -56,38 +60,6 @@ func (q *Queries) ListBalanceDeadlineAccounts(ctx context.Context, merchantID uu
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listOpenBalanceAlerts = `-- name: ListOpenBalanceAlerts :many
-SELECT issue_key FROM billing.notification_issue_revisions
-WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
-  AND issue_key=ANY($3::text[]) AND NOT withdrawn
-`
-
-type ListOpenBalanceAlertsParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	IssueKeys  []string
-}
-
-func (q *Queries) ListOpenBalanceAlerts(ctx context.Context, arg ListOpenBalanceAlertsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listOpenBalanceAlerts, arg.MerchantID, arg.CustomerID, arg.IssueKeys)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var issue_key string
-		if err := rows.Scan(&issue_key); err != nil {
-			return nil, err
-		}
-		items = append(items, issue_key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -170,32 +142,4 @@ func (q *Queries) NextBalanceCreditExpiry(ctx context.Context, arg NextBalanceCr
 	var expires_at *time.Time
 	err := row.Scan(&expires_at)
 	return expires_at, err
-}
-
-const openBalanceAlert = `-- name: OpenBalanceAlert :execrows
-INSERT INTO billing.notification_issue_revisions AS r (merchant_id, customer_id, issue_key, revision, withdrawn, source_event)
-VALUES ($1::uuid, $2::uuid, $3::text, 1, false, $4::uuid)
-ON CONFLICT (merchant_id, customer_id, issue_key) DO UPDATE
-SET revision=r.revision+1, withdrawn=false, source_event=EXCLUDED.source_event
-WHERE r.withdrawn
-`
-
-type OpenBalanceAlertParams struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	IssueKey    string
-	SourceEvent uuid.UUID
-}
-
-func (q *Queries) OpenBalanceAlert(ctx context.Context, arg OpenBalanceAlertParams) (int64, error) {
-	result, err := q.db.Exec(ctx, openBalanceAlert,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.IssueKey,
-		arg.SourceEvent,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
