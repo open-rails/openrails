@@ -56,6 +56,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			if f.d.SourceID != f.recordSource {
 				sources = append(sources, f.d.SourceID)
 			}
+			sources = append(sources, aliases[f.d.SourceID]...)
 			lookup.PspIds, lookup.Rails, lookup.Refs = append(lookup.PspIds, f.psp), append(lookup.Rails, string(f.d.Rail)), append(lookup.Refs, f.d.RailSubscriptionID)
 		}
 	}
@@ -75,12 +76,15 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			ids = append(ids, r.BillingSubscription.ID)
 		}
 	}
-	// A row named by one of its charges is the subscription its record
-	// landed as, pending or resolved.
+	// Older charge-only records can identify a pending or resolved subscription.
 	var charged []uuid.UUID
+	for _, rec := range records {
+		if rec.ObjectID != nil && (rec.State == stateAwaitingSchedule || rec.State == stateUnresolved) {
+			charged = append(charged, *rec.ObjectID)
+		}
+	}
 	for _, f := range facts {
-		if rec, ok := records[f.d.SourceID]; ok && rec.ObjectID != nil &&
-			(f.d.RailTransactionID != "" || rec.State == stateAwaitingSchedule || rec.State == stateUnresolved) {
+		if rec, ok := records[f.recordSource]; ok && rec.ObjectID != nil && f.d.RailTransactionID != "" {
 			charged = append(charged, *rec.ObjectID)
 		}
 	}
@@ -127,11 +131,17 @@ func (l *landing) subscriptions(ctx context.Context) error {
 		key := f.key()
 		rec, recorded := records[f.recordSource]
 		if f.d.RailSubscriptionID != "" {
-			if legacy, ok := records[f.d.SourceID]; ok && legacy.ObjectID != nil {
-				if pending, loaded := held[legacy.ObjectID.String()]; loaded && pending.PspID == f.psp && pending.RailSubscriptionID == nil {
-					l.refuseSubscription(f, billing.ImportReasonScheduleHeld, "the earlier charge-only subscription is awaiting provider verification")
-					continue
+			pending := func(source string) bool {
+				legacy, ok := records[source]
+				if !ok || legacy.ObjectID == nil {
+					return false
 				}
+				sub, loaded := held[legacy.ObjectID.String()]
+				return loaded && sub.PspID == f.psp && sub.RailSubscriptionID == nil
+			}
+			if pending(f.d.SourceID) || slices.ContainsFunc(aliases[f.d.SourceID], pending) {
+				l.refuseSubscription(f, billing.ImportReasonScheduleHeld, "the earlier charge-only subscription is awaiting provider verification")
+				continue
 			}
 		}
 		if f.d.RailTransactionID != "" {

@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/identity"
+	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -225,14 +226,15 @@ func (im *Importer) link(ctx context.Context, row gen.BillingImport) error {
 		}
 		return nil, ""
 	}, func(r gen.BillingImportRecord, u linkUpdate) {
+		ref := rails.SubscriptionKey(l.rail, refOf(r))
 		switch {
 		case u.customer != uuid.Nil:
-			subOf[refOf(r)] = u.customer
+			subOf[ref] = u.customer
 			if vault := deref(r.CustomerRef); vault != "" {
 				subsOfVault[vault] = append(subsOfVault[vault], candidate{u.customer, "subscription:" + refOf(r)})
 			}
 		case u.state == billing.PSPImportConflict:
-			conflicted["subscription:"+refOf(r)] = true
+			conflicted["subscription:"+ref] = true
 		}
 	}); err != nil {
 		return err
@@ -251,14 +253,15 @@ func (im *Importer) link(ctx context.Context, row gen.BillingImport) error {
 		return err
 	}
 	if err := l.pass(ctx, row, billing.PSPImportTransaction, func(r gen.BillingImportRecord) ([]candidate, string) {
-		sub, vault := "subscription:"+deref(r.SubscriptionRef), "customer:"+deref(r.CustomerRef)
+		ref := rails.SubscriptionKey(l.rail, deref(r.SubscriptionRef))
+		sub, vault := "subscription:"+ref, "customer:"+deref(r.CustomerRef)
 		for _, parent := range []string{sub, vault} {
 			if conflicted[parent] {
 				return nil, parent + " is in conflict"
 			}
 		}
 		var out []candidate
-		if c, ok := subOf[deref(r.SubscriptionRef)]; ok {
+		if c, ok := subOf[ref]; ok {
 			out = append(out, candidate{c, sub})
 		}
 		if c, ok := custOf[deref(r.CustomerRef)]; ok {

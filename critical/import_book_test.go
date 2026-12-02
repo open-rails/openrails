@@ -407,8 +407,10 @@ func TestImportBook(t *testing.T) {
 
 		// A caller cannot rebind a pending charge-only record by supplying
 		// a guessed schedule. Its existing UUID awaits the provider's read.
-		exact := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(live, "sub-live", nil)}})
-		require.Equal(t, []string{"sub-live"}, exact.Blocked)
+		exact := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
+			c.subscription(live, "sub-live", nil), c.subscription(live, "alias", nil),
+		}})
+		require.ElementsMatch(t, []string{"sub-live", "alias"}, exact.Blocked)
 		require.Equal(t, 1, c.count(t, "subscriptions", "customer_id = $2", live.customer.UUID()))
 		require.Equal(t, l.ID, bySource("sub-live").ID)
 

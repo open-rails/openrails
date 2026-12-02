@@ -616,7 +616,7 @@ func TestPSPImport(t *testing.T) {
 		member := func(u authtest.User, rebill string) string {
 			id := iw.ccbill.AddMember(ccbillmock.Member{Username: u.Username, Email: u.Email, Signup: signup, Rebill: &next})
 			if rebill != "" {
-				iw.ccbill.AddRebill(ccbillmock.Rebill{SubscriptionID: id, At: rebilled, Amount: rebill})
+				iw.ccbill.AddRebill(ccbillmock.Rebill{SubscriptionID: "0" + id, At: rebilled, Amount: rebill})
 			}
 			return id
 		}
