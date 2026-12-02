@@ -193,6 +193,10 @@ func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacy
 		// nmi was last read at its book's as_of and cannot be read since.
 		readThrough(t, a, "nmi", nmi.asOf)
 	}
+	// What the books queued before the fleet started (live's history read
+	// among it) runs before business time jumps: run after, it would read
+	// the 24 days ahead as its own past.
+	workSettled(t, fleet)
 	a.clock.Advance(24 * 24 * time.Hour)
 	p.core.RunDue()
 	require.NoError(t, p.persist(t.Context()))
@@ -244,8 +248,54 @@ func renewalRead(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], l
 	for _, j := range jobs.Jobs {
 		waiting = append(waiting, fmt.Sprintf("%s %s at %s %v", j.Kind, j.State, j.ScheduledAt.UTC().Format(time.RFC3339), j.Errors))
 	}
-	t.Fatalf("live's renewal is not read: the member is %s (due %s, clock %s); verification %s; reads %q; jobs %q", last,
-		live.dues[0].UTC().Format(time.RFC3339), a.clock.Now().UTC().Format(time.RFC3339), verification, reads, waiting)
+	var payments, changes []string
+	rows, err = a.pool.Query(t.Context(), "SELECT purchased_at, amount, status FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
+		" WHERE merchant_id = $1 AND subscription_id = $2 ORDER BY purchased_at", a.alpha.MerchantID().UUID(), live.subs[0].UUID())
+	require.NoError(t, err)
+	for rows.Next() {
+		var at time.Time
+		var amount int64
+		var status string
+		require.NoError(t, rows.Scan(&at, &amount, &status))
+		payments = append(payments, fmt.Sprintf("%s %d %s", at.UTC().Format(time.RFC3339), amount, status))
+	}
+	require.NoError(t, rows.Err())
+	rows, err = a.pool.Query(t.Context(), "SELECT kind, coalesce(from_status, ''), coalesce(to_status, ''), to_current_period_ends_at FROM "+pgx.Identifier{a.schema, "subscription_changes"}.Sanitize()+
+		" WHERE merchant_id = $1 AND subscription_id = $2 ORDER BY occurred_at, id", a.alpha.MerchantID().UUID(), live.subs[0].UUID())
+	require.NoError(t, err)
+	for rows.Next() {
+		var kind, from, to string
+		var end *time.Time
+		require.NoError(t, rows.Scan(&kind, &from, &to, &end))
+		changes = append(changes, fmt.Sprintf("%s %s->%s through %v", kind, from, to, end))
+	}
+	require.NoError(t, rows.Err())
+	t.Fatalf("live's renewal is not read: the member is %s (due %s, clock %s); verification %s; reads %q; jobs %q; payments %q; changes %q", last,
+		live.dues[0].UTC().Format(time.RFC3339), a.clock.Now().UTC().Format(time.RFC3339), verification, reads, waiting, payments, changes)
+}
+
+// workSettled waits until the fleet's billing queue has nothing to run within
+// the next half minute: no job waiting, running, or snoozed or retrying for
+// sooner.
+func workSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	var due []string
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Queues(openrails.QueueBilling).States(rivertype.JobStateAvailable, rivertype.JobStatePending,
+			rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled).First(100))
+		require.NoError(t, err)
+		due = due[:0]
+		soon := time.Now().Add(30 * time.Second)
+		for _, j := range jobs.Jobs {
+			if j.ScheduledAt.Before(soon) {
+				due = append(due, fmt.Sprintf("%s %s", j.Kind, j.State))
+			}
+		}
+		if len(due) == 0 {
+			return
+		}
+	}
+	t.Fatalf("the queued work never settled: %q", due)
 }
 
 // cashByDay is the cash series over window under filters, by bucket.
