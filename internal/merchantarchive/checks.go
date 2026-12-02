@@ -128,8 +128,8 @@ var omittedColumns = map[string]string{
 	// Derived from the lines: a restored open invoice is not found by it.
 	"invoices": "lines_digest",
 	// The earned tier is evaluated from the payments restored
-	// (paymentlog.Rebuild).
-	"money_accounts": "earned_tier tier_next_at tier_rules_generation",
+	// (paymentlog.Rebuild); the destination checks and tells its own alerts.
+	"money_accounts": "earned_tier tier_next_at tier_rules_generation low_alerted_at depleted_alerted_at",
 	// The lines the last look stored: a restored watch looks at each change
 	// until its next look stores them again.
 }

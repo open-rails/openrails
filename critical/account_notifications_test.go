@@ -11,12 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/user-intelligence/notify"
@@ -446,5 +450,127 @@ func TestNoticesFollowState(t *testing.T) {
 		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment_method_failed"}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, facts.Events, 1, "one email a dunning case: the retry updates the inbox only")
+	})
+
+	t.Run("OR-J39-S35/a-payment-notice-stays-while-provider-dunning-turns-unverified", func(t *testing.T) {
+		var inbox *notifypg.Store
+		a, accounts, sub := stripePastDueMembership(t, accountInbox(t, &inbox))
+		key := "subscription:" + sub.ID.UUID().String() + ":payment_method_failed"
+		// Stripe's failed renewal is shown, as OpenRails published it.
+		publisher, err := inbox.Publisher(notify.Producer{Origin: notify.OriginScope{System: "openrails", Scope: a.alpha.MerchantID().String()}, Visibility: notify.VisibilityTenant})
+		require.NoError(t, err)
+		require.NoError(t, publisher.Publish(t.Context(), []notify.Publication{{RecipientID: a.alice.ID, ID: key, Kind: "payment_method_failed",
+			Data: json.RawMessage(`{"retry_status":"unknown"}`), CreatedAt: a.clock.Now()}}))
+		require.Equal(t, []string{key}, noticeIDs(t, inbox, a.alice.ID))
+
+		// Its grace ends with no word from Stripe: the due pass unverifies it.
+		var grace *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT grace_ends_at FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1",
+			sub.ID.UUID()).Scan(&grace))
+		require.NotNil(t, grace)
+		a.clock.Advance(grace.Add(time.Minute).Sub(a.clock.Now()))
+		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+*sub.RailSubscriptionID)
+		fleet := quietFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		require.Eventually(t, func() bool {
+			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			return err == nil && current.Status != billing.SubscriptionStatus("past_due")
+		}, 20*time.Second, 20*time.Millisecond, "the due pass moved it out of dunning, keeping access")
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.NotEqual(t, billing.SubscriptionStatus("canceled"), current.Status)
+		require.Eventually(t, func() bool {
+			return accounts.count("sk_test_old", "/v1/subscriptions/"+*sub.RailSubscriptionID) > asked
+		}, 20*time.Second, 20*time.Millisecond)
+		require.Equal(t, []string{key}, noticeIDs(t, inbox, a.alice.ID), "an unverified renewal is no evidence: its notice stays")
+	})
+
+	t.Run("OR-J39-S36/a-renewals-authentication-notice-is-withdrawn-when-its-retried-invoice-closes", func(t *testing.T) {
+		var inbox *notifypg.Store
+		a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox))
+		p.core.SetDecline("4242", "auth")
+		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		var item notify.Item
+		require.Eventually(t, func() bool {
+			items := accountNotices(t, inbox, a.alice.ID)
+			if len(items) == 1 {
+				item = items[0]
+				return true
+			}
+			return false
+		}, 20*time.Second, 20*time.Millisecond)
+		require.Equal(t, "payment_authentication_required", item.Kind)
+		var data billing.NotificationData
+		require.NoError(t, json.Unmarshal(item.Data, &data))
+		invoiceID := data.InvoiceID.UUID()
+		key := "invoice:" + invoiceID.String() + ":payment_authentication_required"
+		require.Equal(t, key, item.Origin.ID)
+
+		// The authentication is abandoned and the renewal retried on a new
+		// attempt, which leaves the invoice processing with no error.
+		var awaited, psp uuid.UUID
+		var rail string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.attempt_id, i.psp_id, x.rail FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" i JOIN "+
+			pgx.Identifier{a.schema, "invoice_attempts"}.Sanitize()+" x ON x.merchant_id = i.merchant_id AND x.id = i.attempt_id WHERE i.id = $1", invoiceID).Scan(&awaited, &psp, &rail))
+		rt := embedded.Graph(a.engine).Runtime
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		mid, retry := a.alpha.MerchantID().UUID(), uuid.New()
+		abandoned := billing.PaymentFailure{Reason: "authentication_abandoned", Message: "The customer never authenticated the renewal."}
+		require.NoError(t, rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			d := rt.DB.NewWithPgxTx(tx)
+			if err := invoices.RenewalUnpaid(ctx, d, mid, invoiceID, awaited, abandoned, a.clock.Now()); err != nil {
+				return err
+			}
+			invoice, err := d.Gen(ctx).LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: mid, ID: invoiceID})
+			if err != nil {
+				return err
+			}
+			return invoices.StartRenewalAttempt(ctx, d.Gen(ctx), invoice, retry, psp, rail, nil, a.clock.Now())
+		}))
+		require.Contains(t, noticeIDs(t, inbox, a.alice.ID), key, "a retry resolves nothing")
+
+		// The subscription ends and the retry moves no money: the renewal is
+		// void, and its authentication request goes with it.
+		_, err := a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Membership ends now", RevokeAccess: true})
+		require.NoError(t, err)
+		subscriptionState(t, a, sub.ID, "canceled")
+		require.NoError(t, rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return invoices.RenewalUnpaid(ctx, rt.DB.NewWithPgxTx(tx), mid, invoiceID, retry, abandoned, a.clock.Now())
+		}))
+		voided, err := a.alpha.GetInvoice(t.Context(), billing.InvoiceID(invoiceID))
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceVoid, voided.Status)
+		require.NotContains(t, noticeIDs(t, inbox, a.alice.ID), key, "the attempt that awaited the customer is the evidence")
+	})
+
+	t.Run("OR-J39-S37/a-restored-subscription-withdraws-its-access-ended-notice", func(t *testing.T) {
+		var inbox *notifypg.Store
+		a := ccbillWebhookWorld(t, accountInbox(t, &inbox))
+		price := ccbillMemberPrice(t, a.alpha)
+		erin := authtest.NewUser(t, a.auth)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		due := now.Add(-25 * time.Hour)
+		const ref = "0556677889900112233"
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(erin), price, ref[1:], "0812233445566778806", due))
+		status, body := ccbillNotice(t, a, "Cancellation", map[string]any{"subscriptionId": ref, "reason": "user", "source": "webAdmin", "timestamp": due.Add(-24 * time.Hour).Format(time.DateTime)})
+		require.Equal(t, http.StatusOK, status, body)
+		canceled := onlySubscription(t, a.alpha, customerOf(erin))
+		require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
+		key := "subscription:" + canceled.ID.UUID().String() + ":premium_ended"
+		require.Eventually(t, func() bool { return slices.Equal(noticeIDs(t, inbox, erin.ID), []string{key}) }, 20*time.Second, 20*time.Millisecond,
+			"the member is told its access ended")
+
+		// The member reactivates and CCBill's rebill restores the subscription.
+		status, body = ccbillNotice(t, a, "UserReactivation", map[string]any{"subscriptionId": ref, "transactionId": "0912233445566778806"})
+		require.Equal(t, http.StatusOK, status, body)
+		status, body = ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": ref, "transactionId": "0912233445566778807",
+			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": now.Add(720 * time.Hour).Format(time.DateOnly),
+			"cardType": "VISA", "last4": "1111"})
+		require.Equal(t, http.StatusOK, status, body)
+		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, customerOf(erin)).Status)
+		require.Eventually(t, func() bool { return len(noticeIDs(t, inbox, erin.ID)) == 0 }, 20*time.Second, 20*time.Millisecond,
+			"the restored access withdraws the access-ended notice")
 	})
 }

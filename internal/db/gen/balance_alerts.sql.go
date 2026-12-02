@@ -12,25 +12,31 @@ import (
 	"github.com/google/uuid"
 )
 
-const latestBalanceFunding = `-- name: LatestBalanceFunding :one
-SELECT id FROM billing.balance_transactions
+const getBalanceAlerts = `-- name: GetBalanceAlerts :one
+SELECT low_alerted_at, depleted_alerted_at FROM billing.money_accounts
 WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
-  AND currency=$3::text AND type IN ('deposit', 'owed_payment')
-ORDER BY created_at DESC, id DESC LIMIT 1
+  AND currency=$3::text
+FOR NO KEY UPDATE
 `
 
-type LatestBalanceFundingParams struct {
+type GetBalanceAlertsParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
 }
 
-// The balance's latest funding: the generation its alerts are told in.
-func (q *Queries) LatestBalanceFunding(ctx context.Context, arg LatestBalanceFundingParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, latestBalanceFunding, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+type GetBalanceAlertsRow struct {
+	LowAlertedAt      *time.Time
+	DepletedAlertedAt *time.Time
+}
+
+// An account's alert state, locked for its check: when each alert was told
+// in its current crossing, NULL while armed.
+func (q *Queries) GetBalanceAlerts(ctx context.Context, arg GetBalanceAlertsParams) (GetBalanceAlertsRow, error) {
+	row := q.db.QueryRow(ctx, getBalanceAlerts, arg.MerchantID, arg.CustomerID, arg.Currency)
+	var i GetBalanceAlertsRow
+	err := row.Scan(&i.LowAlertedAt, &i.DepletedAlertedAt)
+	return i, err
 }
 
 const listBalanceDeadlineAccounts = `-- name: ListBalanceDeadlineAccounts :many
@@ -142,4 +148,48 @@ func (q *Queries) NextBalanceCreditExpiry(ctx context.Context, arg NextBalanceCr
 	var expires_at *time.Time
 	err := row.Scan(&expires_at)
 	return expires_at, err
+}
+
+const rearmLowBalanceAlerts = `-- name: RearmLowBalanceAlerts :exec
+UPDATE billing.money_accounts SET low_alerted_at=NULL
+WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
+  AND currency=ANY($3::text[]) AND low_alerted_at IS NOT NULL
+`
+
+type RearmLowBalanceAlertsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currencies []string
+}
+
+// A changed low line re-arms its currency's low alert.
+func (q *Queries) RearmLowBalanceAlerts(ctx context.Context, arg RearmLowBalanceAlertsParams) error {
+	_, err := q.db.Exec(ctx, rearmLowBalanceAlerts, arg.MerchantID, arg.CustomerID, arg.Currencies)
+	return err
+}
+
+const setBalanceAlerts = `-- name: SetBalanceAlerts :exec
+UPDATE billing.money_accounts
+SET low_alerted_at=$1::timestamptz, depleted_alerted_at=$2::timestamptz
+WHERE merchant_id=$3::uuid AND customer_id=$4::uuid
+  AND currency=$5::text
+`
+
+type SetBalanceAlertsParams struct {
+	LowAlertedAt      *time.Time
+	DepletedAlertedAt *time.Time
+	MerchantID        uuid.UUID
+	CustomerID        uuid.UUID
+	Currency          string
+}
+
+func (q *Queries) SetBalanceAlerts(ctx context.Context, arg SetBalanceAlertsParams) error {
+	_, err := q.db.Exec(ctx, setBalanceAlerts,
+		arg.LowAlertedAt,
+		arg.DepletedAlertedAt,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+	)
+	return err
 }

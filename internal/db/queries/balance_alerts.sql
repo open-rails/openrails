@@ -1,9 +1,22 @@
--- name: LatestBalanceFunding :one
--- The balance's latest funding: the generation its alerts are told in.
-SELECT id FROM billing.balance_transactions
+-- name: GetBalanceAlerts :one
+-- An account's alert state, locked for its check: when each alert was told
+-- in its current crossing, NULL while armed.
+SELECT low_alerted_at, depleted_alerted_at FROM billing.money_accounts
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
-  AND currency=sqlc.arg(currency)::text AND type IN ('deposit', 'owed_payment')
-ORDER BY created_at DESC, id DESC LIMIT 1;
+  AND currency=sqlc.arg(currency)::text
+FOR NO KEY UPDATE;
+
+-- name: SetBalanceAlerts :exec
+UPDATE billing.money_accounts
+SET low_alerted_at=sqlc.narg(low_alerted_at)::timestamptz, depleted_alerted_at=sqlc.narg(depleted_alerted_at)::timestamptz
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
+  AND currency=sqlc.arg(currency)::text;
+
+-- name: RearmLowBalanceAlerts :exec
+-- A changed low line re-arms its currency's low alert.
+UPDATE billing.money_accounts SET low_alerted_at=NULL
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
+  AND currency=ANY(sqlc.arg(currencies)::text[]) AND low_alerted_at IS NOT NULL;
 
 -- name: LockBalanceCustomers :exec
 SELECT id FROM billing.customers

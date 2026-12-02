@@ -61,7 +61,7 @@ func missingNoticeFindings(t *testing.T, w *world) []string {
 // stripePastDueMembership imports a Stripe subscription whose provider is
 // still dunning it: past_due, as Stripe's read states it, Stripe's own
 // retries unknown to OpenRails.
-func stripePastDueMembership(t *testing.T) (*authorityWorld, *stripeAccounts, *billing.Subscription) {
+func stripePastDueMembership(t *testing.T, configure ...func(*world)) (*authorityWorld, *stripeAccounts, *billing.Subscription) {
 	t.Helper()
 	var accounts *stripeAccounts
 	a := newAuthorityWorld(t, func(w *world) {
@@ -70,6 +70,9 @@ func stripePastDueMembership(t *testing.T) (*authorityWorld, *stripeAccounts, *b
 		m := cfgMerchant(w.cfg, "alpha")
 		m.PSPs = billing.PSPs{"old": stripePSP("acct_old", "sk_test_old", false)}
 		setCfgMerchant(&w.cfg, "alpha", m)
+		for _, change := range configure {
+			change(w)
+		}
 	})
 	old := accounts.accounts["sk_test_old"].core
 	old.AddProduct("prod_legacy", "Legacy membership")

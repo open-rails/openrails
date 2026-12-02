@@ -87,23 +87,39 @@ func Withdraw(ctx context.Context, d *db.DB, customerID uuid.UUID, keys []string
 	})
 }
 
-// HadPaymentIssue reports an invoice, as it stood before its change, whose
-// collection failed or awaited the customer: only such an invoice shows
-// payment notices.
-func HadPaymentIssue(invoice gen.BillingInvoice) bool {
-	return len(invoice.LastPaymentError) > 0 || invoice.PaymentStatus == string(billing.InvoicePaymentRequiresAction) ||
-		invoice.CollectionFailedAt != nil || invoice.CollectionFailureCount != nil && *invoice.CollectionFailureCount > 0
-}
+// The kinds an invoice's notices take: its collection's, and a renewal's
+// authentication.
+var (
+	collectionKinds = []string{"payment_method_failed", "payment_method_update_required", "invoice_collection_stopped"}
+	authKind        = "payment_authentication_required"
+)
 
 // WithdrawInvoice withdraws the payment notices of an invoice that settled,
-// closed or was voided; before is the invoice as it stood before that change.
+// closed or was voided, of only the kinds its state could have published;
+// before is the invoice as it stood before that change. A failed collection
+// leaves its count; a renewal awaiting authentication, its status until an
+// attempt starts again, and the attempt that awaited after.
 func WithdrawInvoice(ctx context.Context, d *db.DB, before gen.BillingInvoice) error {
-	if !HadPaymentIssue(before) {
+	if d.Notifications() == nil {
 		return nil
 	}
-	keys := make([]string, 0, len(PaymentIssueKinds()))
-	for _, kind := range PaymentIssueKinds() {
-		keys = append(keys, IssueKey("invoice", before.ID, kind))
+	var kinds []string
+	if before.CollectionFailedAt != nil || before.CollectionFailureCount != nil && *before.CollectionFailureCount > 0 {
+		kinds = append(kinds, collectionKinds...)
+	}
+	awaited := before.PaymentStatus == string(billing.InvoicePaymentRequiresAction)
+	if !awaited && before.Origin == string(billing.InvoiceOriginSubscription) {
+		var err error
+		if awaited, err = d.Gen(ctx).InvoiceAwaitedCustomer(ctx, gen.InvoiceAwaitedCustomerParams{MerchantID: before.MerchantID, InvoiceID: before.ID}); err != nil {
+			return err
+		}
+	}
+	if awaited {
+		kinds = append(kinds, authKind)
+	}
+	keys := make([]string, len(kinds))
+	for i, kind := range kinds {
+		keys[i] = IssueKey("invoice", before.ID, kind)
 	}
 	return Withdraw(ctx, d, before.CustomerID, keys)
 }

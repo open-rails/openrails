@@ -54,6 +54,26 @@ func (q *Queries) GetNotificationFactForDelivery(ctx context.Context, arg GetNot
 	return i, err
 }
 
+const invoiceAwaitedCustomer = `-- name: InvoiceAwaitedCustomer :one
+SELECT EXISTS (SELECT 1 FROM billing.invoice_attempts
+WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
+  AND status IN ('requires_action', 'failed'))::boolean AS awaited
+`
+
+type InvoiceAwaitedCustomerParams struct {
+	MerchantID uuid.UUID
+	InvoiceID  uuid.UUID
+}
+
+// Whether an attempt on the invoice awaited the customer or failed: durable
+// evidence of an authentication notice a later attempt no longer shows.
+func (q *Queries) InvoiceAwaitedCustomer(ctx context.Context, arg InvoiceAwaitedCustomerParams) (bool, error) {
+	row := q.db.QueryRow(ctx, invoiceAwaitedCustomer, arg.MerchantID, arg.InvoiceID)
+	var awaited bool
+	err := row.Scan(&awaited)
+	return awaited, err
+}
+
 const listRestoredProductSubscriptions = `-- name: ListRestoredProductSubscriptions :many
 SELECT prior.id FROM billing.subscriptions prior
 JOIN billing.subscriptions current ON current.merchant_id = prior.merchant_id

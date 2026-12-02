@@ -757,8 +757,12 @@ type BillingMoneyAccount struct {
 	UsageDueAt *time.Time
 	// When its unposted usage and running charges next post: the end of the accounting-zone day of the oldest. NULL with none.
 	UsagePostDueAt *time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.
+	LowAlertedAt *time.Time
+	// When its depleted alert was told, nothing left to spend; NULL while armed: spending capacity back.
+	DepletedAlertedAt *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // Each change in a customer's MRR in one currency (new, expansion, contraction, churn, reactivation, correction): the history MRR reports sum. Retention: permanent, never pruned.
@@ -1777,7 +1781,7 @@ type BillingSubscription struct {
 	Rail               string
 	CollectionPolicy   string
 	RailSubscriptionID *string
-	// The subscription's own card. NULL on a card subscription (NMI, or Stripe collected by OpenRails) follows its customer's default card for the currency of its price.
+	// The subscription's own card. NULL on a priced card subscription (NMI, or Stripe collected by OpenRails) follows its customer's default card.
 	PaymentMethodID *uuid.UUID
 	// When the current period began; NULL with current_period_ends_at set when no source recorded it (an import knows the paid-through, not the paid cycle's start). Its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time

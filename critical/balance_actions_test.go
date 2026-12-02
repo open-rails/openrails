@@ -206,6 +206,39 @@ func TestBalanceActions(t *testing.T) {
 		require.EqualValues(t, 900, lotExpired(t, w.alpha, lot))
 		requireDepletedNotice(t, w, customer, "expired")
 	})
+	t.Run("OR-J25-S52/an-alert-is-told-once-a-crossing-and-re-arms-above-its-line-or-at-a-new-line", func(t *testing.T) {
+		w := setup(t)
+		customer, _ := fundForBalance(t, w, 1000, nil)
+		depleted := func() int { return len(balanceFacts(t, w, customer, "balance.depleted")) }
+		spend(t, w.alpha, customer, "first-crossing", 500)
+		checkLowActions(t, w, customer, 1)
+		w.clock.Advance(time.Second)
+		spend(t, w.alpha, customer, "still-low", 10)
+		checkLowActions(t, w, customer, 1)
+		// Back above the line, the alert re-arms: the next crossing is told.
+		fund(t, w.alpha, customer, "above-the-line", 600)
+		w.clock.Advance(time.Second)
+		spend(t, w.alpha, customer, "second-crossing", 600)
+		balance(t, w.alpha, customer, 490, 1110, 1600)
+		checkLowActions(t, w, customer, 2)
+		w.clock.Advance(time.Second)
+		spend(t, w.alpha, customer, "spent-out", 490)
+		require.Equal(t, 1, depleted())
+		checkLowActions(t, w, customer, 2)
+		// A changed low line re-tells low at it, and never depleted.
+		setLine := func(amount *int64) {
+			t.Helper()
+			_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "USD", Amount: amount}}})
+			require.NoError(t, err)
+		}
+		setLine(ptr(int64(700)))
+		checkLowActions(t, w, customer, 3)
+		require.Equal(t, 1, depleted(), "depleted ignores the low line")
+		// A line changed back is a new line too.
+		setLine(nil)
+		checkLowActions(t, w, customer, 4)
+		require.Equal(t, 1, depleted())
+	})
 	t.Run("concurrent-debits-send-one-alert-and-funding-rearms-it", func(t *testing.T) {
 		w := setup(t)
 		customer, _ := fundForBalance(t, w, 1000, nil)
