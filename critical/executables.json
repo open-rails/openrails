@@ -3582,8 +3582,8 @@
     ],
     "OR-J39-S60": [
       "TestNoticesFollowState/OR-J39-S60/a-readonly-merchant-holds-its-notices-and-lets-their-withdrawals-through",
-      "TestNoticesFollowState/OR-J39-S60/a-readonly-merchant-holds-its-notices-and-lets-their-withdrawals-through/a-failure-waits-for-writes",
-      "TestNoticesFollowState/OR-J39-S60/a-readonly-merchant-holds-its-notices-and-lets-their-withdrawals-through/a-resolution-passes-and-the-held-failure-stays-withdrawn"
+      "TestNoticesFollowState/OR-J39-S60/a-readonly-merchant-holds-its-notices-and-lets-their-withdrawals-through/a-notice-waits-for-writes",
+      "TestNoticesFollowState/OR-J39-S60/a-readonly-merchant-holds-its-notices-and-lets-their-withdrawals-through/a-resolution-passes-and-the-held-notice-stays-withdrawn"
     ],
     "OR-J39-S61": [
       "TestNoticesFollowState/OR-J39-S61/a-resolution-an-operator-command-records-reaches-the-inbox"

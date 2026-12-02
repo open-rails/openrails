@@ -5615,7 +5615,7 @@
     {
       "id": "OR-J39-S60",
       "journey": "J39",
-      "name": "A readonly merchant holds its notices' publications: a Stripe decline received while writes are readonly reaches no inbox and arrives once they are on; a resolution while readonly is delivered at once, and the held failure arriving later leaves the notice withdrawn"
+      "name": "A readonly merchant holds its notices' publications: a Stripe card-updater ask recorded while writes are readonly reaches no inbox and arrives once they are on; a resolution while readonly is delivered at once, and the held ask arriving later leaves the notice withdrawn"
     },
     {
       "id": "OR-J39-S61",
