@@ -3611,6 +3611,9 @@
     "OR-J04-S99": [
       "TestInvoicePaymentBrowser/OR-J04-S99/a-buy-button-shows-its-new-checkout-without-reading-it-or-the-merchant-config-again"
     ],
+    "OR-J04-S100": [
+      "TestInvoicePaymentBrowser/OR-J04-S100/a-second-buy-button-click-reopens-the-customers-open-checkout"
+    ],
     "OR-J16-S80": [
       "TestResumedCollection/OR-J16-S80/a-renewal-declined-during-a-pause-is-dunned-from-the-first-own-attempt"
     ],

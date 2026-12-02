@@ -157,6 +157,15 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 		require.Equal(t, 1, checkouts)
 		require.Zero(t, attempts, "opening checkout starts no payment")
 	})
+	t.Run("OR-J04-S100/a-second-buy-button-click-reopens-the-customers-open-checkout", func(t *testing.T) {
+		s, _ := invoicePaymentBrowser(t, "OR-ORDERPAY-06", "buy")
+		customer := billing.CustomerID(uuid.MustParse(s.alice.ID))
+		sessions, err := s.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Len(t, sessions.Items, 1, "two clicks open one checkout")
+		require.Equal(t, billing.CheckoutSessionOpen, sessions.Items[0].Status)
+		require.Nil(t, sessions.Items[0].InvoiceID)
+	})
 	t.Run("OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-03")
 		require.Equal(t, 1, collectionAttempts(t, s.world, invoice))

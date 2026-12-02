@@ -97,7 +97,6 @@ export function BuyButton({
   const [paying, setPaying] = React.useState<Paying>()
   const [starting, setStarting] = React.useState(false)
   const [failure, setFailure] = React.useState<string>()
-  const pendingCheckout = React.useRef<{ body: string; key: string } | undefined>(undefined)
   const paid = (session: CheckoutSession) => {
     if (session.status !== "complete") return
     setPaying(undefined)
@@ -111,26 +110,19 @@ export function BuyButton({
     try {
       const { merchant } = await customerConfig.get()
       const embedded = framesCheckout(merchant.embed_origins)
-      const input = {
-        lines: [{ price_id: price.id, ...(amount ? { amount } : {}) }],
-        ...(embedded ? { payUrl: { embedded: true } } : {}),
-        ...(attribution ? { attribution } : {}),
-      }
-      const body = JSON.stringify(input)
-      const pending = pendingCheckout.current
-      const key = pending?.body === body ? pending.key : crypto.randomUUID()
-      pendingCheckout.current = { body, key }
       let session: CheckoutSession
       try {
+        // No key: OpenRails answers the customer's open checkout of these
+        // lines, so a second click, a closed dialog or a reload reopens it.
         session = await client.createCheckoutSession({
-          ...input,
-          idempotencyKey: key,
+          lines: [{ price_id: price.id, ...(amount ? { amount } : {}) }],
+          ...(embedded ? { payUrl: { embedded: true } } : {}),
+          ...(attribution ? { attribution } : {}),
         })
-        pendingCheckout.current = undefined
       } catch (err) {
         const held = heldBy(err)
+        // Only a checkout made with a pay URL answers its URL.
         if (!held || embedded) throw err
-        pendingCheckout.current = undefined
         setPaying({ kind: "inline", sessionId: held })
         return
       }

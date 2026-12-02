@@ -5633,6 +5633,11 @@
       "name": "A BuyButton shows the checkout its click created without another checkout or merchant-config read, and creating checkout issues no invoice"
     },
     {
+      "id": "OR-J04-S100",
+      "journey": "J04",
+      "name": "A second BuyButton click after its dialog closed sends no Idempotency-Key and reopens the customer's open checkout: one session, answered again with 200"
+    },
+    {
       "id": "OR-J53-S42",
       "journey": "J53",
       "name": "Metrics rest on provider records: the schema names no undated-renewal, unpriced, reported-evidence, opening or reported-decline measure, dimension or value, and a query naming one is refused"

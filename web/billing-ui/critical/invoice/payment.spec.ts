@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test"
+import { test, expect, type Page, type Response } from "@playwright/test"
 
 // Each pay's Idempotency-Key, each read back of one, and the invoice's reads
 // (GET and confirm) with how many were in flight at once.
@@ -168,4 +168,27 @@ test("OR-ORDERPAY-05: the buy button shows its new checkout without reading it o
   expect(creates, "checkout create requests").toBe(1)
   expect(reads, "reads of the new checkout or an invoice").toBe(0)
   expect(configs, "merchant config reads").toBe(1)
+})
+
+test("OR-ORDERPAY-06: a second click on the buy button reopens the customer's open checkout", async ({
+  page,
+}) => {
+  const created = (response: Response) =>
+    response.request().method() === "POST" &&
+    new URL(response.url()).pathname === "/v1/me/checkout-sessions"
+  await page.goto("/")
+  await expect(page.locator("body")).toHaveAttribute("data-ready", "true")
+  const buy = page.getByRole("button", { name: "Buy", exact: true })
+  const dialog = page.getByRole("dialog")
+  const [first] = await Promise.all([page.waitForResponse(created), buy.click()])
+  await expect(dialog.getByText("Total", { exact: true })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(dialog).toBeHidden()
+  const [second] = await Promise.all([page.waitForResponse(created), buy.click()])
+  await expect(dialog.getByText("Total", { exact: true })).toBeVisible()
+  expect(first.request().headers()["idempotency-key"], "the first create sends no key").toBeUndefined()
+  expect(second.request().headers()["idempotency-key"], "the second create sends no key").toBeUndefined()
+  expect(first.status()).toBe(201)
+  expect(second.status(), "the open checkout answers again").toBe(200)
+  expect((await second.json()).id).toBe((await first.json()).id)
 })

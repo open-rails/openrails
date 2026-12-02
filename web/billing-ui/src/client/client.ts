@@ -452,14 +452,18 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       uiLanguage = locale
     },
 
-    /** Prepares a checkout from selected lines or the current cart. */
+    /**
+     * Prepares a checkout from selected lines or the current cart. Without
+     * `idempotencyKey`, OpenRails answers the customer's open checkout of the
+     * same lines, so a second click or a reload reopens it.
+     */
     createCheckoutSession(input: {
       lines?: { price_id: string; quantity?: number; amount?: string }[]
       cart?: boolean
       expectedTotal?: string
       payUrl?: wire.MyCheckoutPayURLParams
       attribution?: Partial<wire.Attribution>
-      idempotencyKey: string
+      idempotencyKey?: string
     }): Promise<CheckoutSession> {
       return json(checkoutSessionSchema, "/me/checkout-sessions", {
         method: "POST",
@@ -469,7 +473,9 @@ export function createBillingClient(options: BillingClientOptions = {}) {
           pay_url: input.payUrl,
           attribution: input.attribution,
         },
-        headers: { "Idempotency-Key": input.idempotencyKey },
+        headers: input.idempotencyKey
+          ? { "Idempotency-Key": input.idempotencyKey }
+          : undefined,
       })
     },
 
