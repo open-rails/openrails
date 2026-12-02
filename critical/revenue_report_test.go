@@ -69,6 +69,9 @@ func revenueReport(t *testing.T) {
 	a.clock.Advance(time.Date(2026, time.July, 12, 0, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
 	expireLapsed(t, s)
 	a.clock.Advance(time.Date(2026, time.July, 20, 12, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
+	// Stripe holds the dispute, with its $15 fee, for the fee read.
+	disputed, _ := (&mixedSale{a: a, p: s.p}).charge(t, packA)
+	s.p.core.ChargeDispute("dp_s15_pack", disputed, "needs_response", "fraudulent")
 	s.chargeback(t, packA, "dp_s15_pack", 1000)
 	balance(t, a.alpha, s.customer, 1_000_000, 0, 1_000_000)
 
