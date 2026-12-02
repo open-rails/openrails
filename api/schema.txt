@@ -1073,7 +1073,6 @@ table billing.merchants
   column rebills_held boolean NOT NULL DEFAULT true
   column destructive_armed boolean NOT NULL DEFAULT false
   column first_pull_completed_at timestamp with time zone
-  column inbox_restore_required boolean NOT NULL DEFAULT false
   constraint merchants_catalog_revision_check CHECK ((catalog_revision >= 0))
   constraint merchants_permission_group_deleted_check CHECK (((permission_group_deleted_at IS NULL) OR ((deleted_at IS NOT NULL) AND (permission_group_id IS NOT NULL))))
   constraint merchants_pkey PRIMARY KEY (id)
@@ -1242,17 +1241,14 @@ table billing.mrr_risk_episodes
   index CREATE UNIQUE INDEX mrr_risk_episodes_subscription_id_reason_key ON billing.mrr_risk_episodes USING btree (merchant_id, subscription_id, reason) WHERE (left_at IS NULL)
   trigger CREATE TRIGGER immutable_mrr_risk_episodes_delete BEFORE DELETE ON billing.mrr_risk_episodes FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
-table billing.notification_issue_revisions
-  column merchant_id uuid NOT NULL
-  column customer_id uuid NOT NULL
-  column issue_key text NOT NULL
-  column revision bigint NOT NULL
-  column withdrawn boolean NOT NULL
-  column source_event uuid
-  constraint notification_issue_revisions_merchant_id_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE CASCADE
-  constraint notification_issue_revisions_pkey PRIMARY KEY (merchant_id, customer_id, issue_key)
-  constraint notification_issue_revisions_revision_check CHECK ((revision > 0))
-  index CREATE UNIQUE INDEX notification_issue_revisions_pkey ON billing.notification_issue_revisions USING btree (merchant_id, customer_id, issue_key)
+table billing.notification_versions
+  column recipient uuid NOT NULL
+  column id text NOT NULL
+  column version bigint NOT NULL
+  constraint notification_versions_id_check CHECK (((octet_length(id) >= 1) AND (octet_length(id) <= 512)))
+  constraint notification_versions_pkey PRIMARY KEY (recipient, id)
+  constraint notification_versions_version_check CHECK ((version > 0))
+  index CREATE UNIQUE INDEX notification_versions_pkey ON billing.notification_versions USING btree (recipient, id)
 
 table billing.operation_log
   column merchant_id uuid NOT NULL

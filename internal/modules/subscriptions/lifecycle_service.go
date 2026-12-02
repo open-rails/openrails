@@ -2428,14 +2428,19 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			data.RetryStatus, data.RecoveryAction = billing.NotificationRetryUnknown, billing.NotificationRecoveryUpdatePaymentMethod
 			data.NextAttemptAt = nil
 		}
-		// One payment-issue notice a case: its first failed attempt's. A
-		// retry, or a later ask for a card, sends nothing more.
+		if data.RetriesLeft, err = retriesLeft(ctx, db, subscription); err != nil {
+			return err
+		}
+		// One payment-issue fact and email a case: its first failed
+		// attempt's. Each attempt while the case lasts updates its inbox
+		// notice in place.
 		notification := &models.NotificationEvent{
 			ID:         PaymentIssueNoticeID(subscription),
 			CustomerID: subscription.CustomerID,
 			EventType:  eventType,
 			Data:       data,
 			CreatedAt:  now,
+			Ongoing:    inDunningStatus(subscription.Status),
 		}
 		if err := notificationRepo.CreateIfAbsent(ctx, notification); err != nil {
 			return fmt.Errorf("create payment failed notification: %w", err)

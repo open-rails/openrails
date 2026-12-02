@@ -56,7 +56,7 @@ Checks:
 - `Client.EventReader` maps `invalid_cursor` and `event_cursor_expired` the same way for both clients.
 
 ### 6. Data lifecycle
-`internal/retention/tables.go` classes `eventlog_events` as rows (event retention) and `eventlog_streams` and `notification_issue_revisions` as state; each table comment states its class. None is partitioned. A customer's SCIM erasure clears its notification facts in the log (`eventlog.EraseCustomer`, under the stream's lock, so a fact committing beside it is cleared too) and keeps its host facts, which are billing; a merchant purge deletes the merchant's notification facts (`PurgeMerchantNotificationFacts`).
+`internal/retention/tables.go` classes `eventlog_events` as rows (event retention) and `eventlog_streams` as state; each table comment states its class. None is partitioned. A customer's SCIM erasure clears its notification facts in the log (`eventlog.EraseCustomer`, under the stream's lock, so a fact committing beside it is cleared too) and keeps its host facts, which are billing; a merchant purge deletes the merchant's notification facts (`PurgeMerchantNotificationFacts`).
 
 Checks:
 - `CleanupExpiredDataWorker.sweepDeployment` prunes the log in bounded batches, at `retention.EventLog`, 90 days.

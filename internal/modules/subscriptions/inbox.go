@@ -52,17 +52,14 @@ func invoiceIssue(id uuid.UUID, kind string) string {
 	return notificationinbox.IssueKey("invoice", id, kind)
 }
 
+// publishInbox publishes n's notice with its content now, in tx.
 func publishInbox(ctx context.Context, d *db.DB, tx pgx.Tx, n *models.NotificationEvent) error {
 	if d.Notifications() == nil {
 		return nil
 	}
-	if !n.Data.SubscriptionID.IsZero() {
-		switch n.EventType {
-		case models.NotificationPremiumStarted, models.NotificationPremiumRenewed:
-			if err := withdrawRestoredSubscription(ctx, d, n.CustomerID, n.Data.SubscriptionID.UUID(), n.CreatedAt); err != nil {
-				return err
-			}
-
+	if n.EventType == models.NotificationPremiumStarted && !n.Data.SubscriptionID.IsZero() {
+		if err := withdrawRestoredSubscriptions(ctx, d, n.CustomerID, n.Data.SubscriptionID.UUID(), n.CreatedAt); err != nil {
+			return err
 		}
 	}
 	key, selected := inboxKey(n)
@@ -77,23 +74,14 @@ func publishInbox(ctx context.Context, d *db.DB, tx pgx.Tx, n *models.Notificati
 	if err != nil {
 		return err
 	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	revision, err := issueRevision(ctx, tx, mid.UUID(), n.CustomerID, key, n.ID)
-	if err != nil {
-		return err
-	}
-	in := notify.Publication{RecipientID: recipient.ID, ID: key, Revision: revision,
-		Kind: string(n.EventType), Data: data, CreatedAt: n.CreatedAt,
+	in := notify.Publication{RecipientID: recipient.ID, ID: key, Kind: string(n.EventType), Data: data, CreatedAt: n.CreatedAt,
 		ActionRequested: billing.CustomerNotificationActionRequested(string(n.EventType))}
 	return channel.Sink.Publish(ctx, []notify.Publication{in}, tx)
 }
 
-// A new subscription may restore the same product that an older one lost.
-// Select those identities from authoritative billing rows, never the inbox.
-func withdrawRestoredSubscription(ctx context.Context, d *db.DB, customerID, subscriptionID uuid.UUID, at time.Time) error {
+// A new subscription may restore the product older ones lost: their
+// access-ended notices go. Selected from billing rows, never the inbox.
+func withdrawRestoredSubscriptions(ctx context.Context, d *db.DB, customerID, subscriptionID uuid.UUID, at time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -102,55 +90,60 @@ func withdrawRestoredSubscription(ctx context.Context, d *db.DB, customerID, sub
 	if err != nil || !active {
 		return err
 	}
-	if err := WithdrawSubscriptionPaymentNotices(ctx, d, customerID, subscriptionID); err != nil {
-		return err
-	}
 	ids, err := d.Gen(ctx).ListRestoredProductSubscriptions(ctx, gen.ListRestoredProductSubscriptionsParams{MerchantID: mid.UUID(), CustomerID: customerID, SubscriptionID: subscriptionID, AtTime: at})
 	if err != nil {
 		return err
 	}
 	keys := make([]string, 0, len(ids))
 	for _, id := range ids {
-		keys = append(keys, subscriptionIssue(id, "premium_ended"))
+		if id != subscriptionID {
+			keys = append(keys, subscriptionIssue(id, string(models.NotificationPremiumEnded)))
+		}
 	}
 	return notificationinbox.Withdraw(ctx, d, customerID, keys)
 }
 
-// issueRevision serializes all producers of one exact issue, even if their
-// domain transitions lock different source rows. Repeated withdrawals reuse the
-// same tombstone; new source facts advance the revision and may reopen it.
-func issueRevision(ctx context.Context, tx pgx.Tx, merchantID, customerID uuid.UUID, key string, sourceEvent uuid.UUID) (int64, error) {
-	if err := notificationinbox.RequireOrdering(ctx, tx, merchantID); err != nil {
-		return 0, err
-	}
-	var event *uuid.UUID
-	if sourceEvent != uuid.Nil {
-		event = &sourceEvent
-	}
-	return gen.New(tx).PublishNotificationIssue(ctx, gen.PublishNotificationIssueParams{MerchantID: merchantID, CustomerID: customerID, IssueKey: key, SourceEvent: event})
+func inDunningStatus(s models.SubscriptionStatus) bool {
+	return s == models.StatusPastDue || s == models.StatusAwaitingMethod
 }
 
-// WithdrawSubscriptionPaymentNotices follows confirmed payment or reinstatement.
-// The caller has already updated the subscription in the same transaction.
-func WithdrawSubscriptionPaymentNotices(ctx context.Context, d *db.DB, customerID, subscriptionID uuid.UUID) error {
-	keys := make([]string, 0, len(notificationinbox.PaymentIssueKinds()))
-	for _, kind := range notificationinbox.PaymentIssueKinds() {
-		keys = append(keys, subscriptionIssue(subscriptionID, kind))
+// clearedNotices are the keys of the notices whose state a subscription's
+// change from one status to another clears: leaving dunning clears its
+// payment notices (and, back to active, its access-ended one); a
+// cancellation clears an ask for a card.
+func clearedNotices(id uuid.UUID, from, to models.SubscriptionStatus) []string {
+	var kinds []string
+	switch {
+	case from == to:
+	case inDunningStatus(from) && !inDunningStatus(to):
+		kinds = notificationinbox.PaymentIssueKinds()
+		if to == models.StatusActive {
+			kinds = append(kinds, string(models.NotificationPremiumEnded))
+		}
+	case to == models.StatusCanceled:
+		kinds = []string{string(models.NotificationPaymentMethodUpdateRequired)}
 	}
-	return notificationinbox.Withdraw(ctx, d, customerID, keys)
+	keys := make([]string, len(kinds))
+	for i, kind := range kinds {
+		keys[i] = subscriptionIssue(id, kind)
+	}
+	return keys
+}
+
+// WithdrawSubscriptionPaymentNotices follows sub's change from status from,
+// once saved: paid, reinstated or ended (clearedNotices).
+func WithdrawSubscriptionPaymentNotices(ctx context.Context, d *db.DB, sub *models.Subscription, from models.SubscriptionStatus) error {
+	return notificationinbox.Withdraw(ctx, d, sub.CustomerID, clearedNotices(sub.ID, from, sub.Status))
 }
 
 // WithdrawMethodNotice follows an accepted replacement, without asserting that
 // any remaining outstanding balance has been paid.
 func WithdrawMethodNotice(ctx context.Context, d *db.DB, customerID, subscriptionID uuid.UUID) error {
-	return notificationinbox.Withdraw(ctx, d, customerID, []string{subscriptionIssue(subscriptionID, "payment_method_update_required")})
+	return notificationinbox.Withdraw(ctx, d, customerID, []string{subscriptionIssue(subscriptionID, string(models.NotificationPaymentMethodUpdateRequired))})
 }
 
-// WithdrawInvoicePaymentNotices follows settled payment for this exact invoice.
-func WithdrawInvoicePaymentNotices(ctx context.Context, d *db.DB, customerID, invoiceID uuid.UUID) error {
-	keys := make([]string, 0, len(notificationinbox.PaymentIssueKinds()))
-	for _, kind := range notificationinbox.PaymentIssueKinds() {
-		keys = append(keys, invoiceIssue(invoiceID, kind))
-	}
-	return notificationinbox.Withdraw(ctx, d, customerID, keys)
+// WithdrawInvoicePaymentNotices follows settled payment for this exact
+// invoice; before is the invoice as it stood before it settled.
+func WithdrawInvoicePaymentNotices(ctx context.Context, d *db.DB, before gen.BillingInvoice) error {
+	return notificationinbox.WithdrawInvoice(ctx, d, before)
 }

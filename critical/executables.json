@@ -3319,6 +3319,12 @@
     "OR-J39-S32": [
       "TestCustomerMessages/OR-J39-S32/competing-workers-that-saw-the-same-receipt-send-once"
     ],
+    "OR-J39-S33": [
+      "TestNoticesFollowState/OR-J39-S33/two-subscriptions-on-one-expired-card-show-and-clear-their-notices"
+    ],
+    "OR-J39-S34": [
+      "TestNoticesFollowState/OR-J39-S34/a-payment-notices-retry-count-updates-in-place-under-one-id"
+    ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
     ],

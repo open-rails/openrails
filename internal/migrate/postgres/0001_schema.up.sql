@@ -81,7 +81,6 @@ CREATE TABLE billing.merchants (
     rebills_held boolean NOT NULL DEFAULT true,
     destructive_armed boolean NOT NULL DEFAULT false,
     first_pull_completed_at timestamptz,
-    inbox_restore_required boolean NOT NULL DEFAULT false,
     PRIMARY KEY (id),
     CONSTRAINT merchants_tenant_group_check CHECK (tenant_id IS NULL OR (permission_group_id IS NOT NULL AND permission_group_id = id::text)),
     CONSTRAINT merchants_permission_group_deleted_check CHECK (permission_group_deleted_at IS NULL OR (deleted_at IS NOT NULL AND permission_group_id IS NOT NULL))
@@ -98,7 +97,6 @@ COMMENT ON COLUMN billing.merchants.writes IS 'Provider writes: limited holds wh
 COMMENT ON COLUMN billing.merchants.rebills_held IS 'While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.';
 COMMENT ON COLUMN billing.merchants.destructive_armed IS 'Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.';
 COMMENT ON COLUMN billing.merchants.first_pull_completed_at IS 'When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.';
-COMMENT ON COLUMN billing.merchants.inbox_restore_required IS 'Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.';
 
 CREATE UNIQUE INDEX merchants_permission_group_id_key ON billing.merchants (permission_group_id)
     WHERE permission_group_id IS NOT NULL;
@@ -3527,17 +3525,13 @@ COMMENT ON TABLE billing.delivery_receipts IS 'CRM delivery outcomes for billing
 CREATE INDEX delivery_receipts_subject_idx ON billing.delivery_receipts (scope_id, subject_id, created_at, id);
 CREATE INDEX delivery_receipts_created_at_idx ON billing.delivery_receipts (scope_id, created_at, id);
 
-CREATE TABLE billing.notification_issue_revisions (
-    merchant_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    issue_key text NOT NULL,
-    revision bigint NOT NULL CHECK (revision > 0),
-    withdrawn boolean NOT NULL,
-    source_event uuid,
-    PRIMARY KEY (merchant_id, customer_id, issue_key),
-    CONSTRAINT notification_issue_revisions_merchant_id_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
+CREATE TABLE billing.notification_versions (
+    recipient uuid NOT NULL,
+    id text NOT NULL CHECK (octet_length(id) BETWEEN 1 AND 512),
+    version bigint NOT NULL CHECK (version > 0),
+    PRIMARY KEY (recipient, id)
 );
-COMMENT ON TABLE billing.notification_issue_revisions IS 'A revision counter per customer inbox notice (e.g. a failed payment on one subscription), so its publishes and withdrawals reach the account inbox in order.';
+COMMENT ON TABLE billing.notification_versions IS 'User Intelligence''s inbox queue (notify/river): the last version it numbered for each customer notice OpenRails publishes or withdraws, by inbox recipient. Written only by the queue in the billing transaction; erased with its recipient.';
 
 CREATE TABLE billing.eventlog_streams (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,

@@ -153,17 +153,20 @@ func (r *SubscriptionRepo) ReplaceForTierChange(ctx context.Context, oldSub, new
 	})
 }
 
+// UpdateAt saves s; a change that clears the state a notice follows
+// withdraws it in the same transaction.
 func (r *SubscriptionRepo) UpdateAt(ctx context.Context, s *models.Subscription, now time.Time) error {
-	if s.Status == models.StatusCanceled && r.db.Notifications() != nil {
-		return r.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			txdb := r.db.NewWithPgxTx(tx)
-			if err := NewSubscriptionRepo(txdb).updateAt(ctx, s, now); err != nil {
-				return err
-			}
-			return WithdrawSubscriptionPaymentNotices(ctx, txdb, s.CustomerID, s.ID)
-		})
+	from := s.LoadedStatus()
+	if r.db.Notifications() == nil || len(clearedNotices(s.ID, from, s.Status)) == 0 {
+		return r.updateAt(ctx, s, now)
 	}
-	return r.updateAt(ctx, s, now)
+	return r.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := r.db.NewWithPgxTx(tx)
+		if err := NewSubscriptionRepo(txdb).updateAt(ctx, s, now); err != nil {
+			return err
+		}
+		return WithdrawSubscriptionPaymentNotices(ctx, txdb, s, from)
+	})
 }
 
 func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription, now time.Time) error {

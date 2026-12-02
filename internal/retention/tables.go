@@ -26,11 +26,11 @@ const permanent = "permanent, never pruned."
 // Tables classifies every table of the schema; TestTablesMatchSchema holds it
 // to api/schema.txt and the tables' comments.
 var Tables = map[string]Table{
-	"eventlog_events":              {Rows, "events expire after the configured event retention, independently of reader progress."},
-	"eventlog_streams":             {Class: State},
-	"destructive_actions":          {Permanent, permanent},
-	"destructive_holds":            {Permanent, permanent},
-	"notification_issue_revisions": {Class: State},
+	"eventlog_events":       {Rows, "events expire after the configured event retention, independently of reader progress."},
+	"eventlog_streams":      {Class: State},
+	"destructive_actions":   {Permanent, permanent},
+	"destructive_holds":     {Permanent, permanent},
+	"notification_versions": {Class: State},
 	// Money, credit lots, owed usage and receipts.
 	"balance_transactions":       {Permanent, permanent},
 	"balances":                   {Class: State},

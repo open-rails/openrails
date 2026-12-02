@@ -31,7 +31,8 @@ func NewNotificationService(d *db.DB) *NotificationService { return &Notificatio
 // CreateIfAbsent records notification once by its caller-supplied ID, with its
 // customer message (billingfact.Record). An existing ID is success, which lets
 // retrying fan-out jobs converge without duplicating deliveries that already
-// succeeded.
+// succeeded. Its inbox notice is published with the fact, and again with each
+// call while it is Ongoing.
 func (r *NotificationService) CreateIfAbsent(ctx context.Context, notification *models.NotificationEvent) error {
 	return r.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := r.db.NewWithPgxTx(tx)
@@ -40,8 +41,26 @@ func (r *NotificationService) CreateIfAbsent(ctx context.Context, notification *
 			return err
 		}
 		at, err := billingfact.Record(ctx, txdb.Gen(ctx), fact)
-		if err != nil || at.IsZero() {
-			return err // An old fact cannot become a newer notification revision.
+		if err != nil {
+			return err
+		}
+		if at.IsZero() {
+			if !notification.Ongoing {
+				return nil // An old fact is no news.
+			}
+			// The notice keeps its fact's time; one erased or pruned is gone.
+			mid, err := merchant.Require(ctx)
+			if err != nil {
+				return err
+			}
+			first, err := txdb.Gen(ctx).GetNotificationFactForDelivery(ctx, gen.GetNotificationFactForDeliveryParams{MerchantID: mid.UUID(), ID: "ntf_" + notification.ID.String()})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			at = first.OccurredAt
 		}
 		notification.CreatedAt = at
 		return publishInbox(ctx, txdb, tx, notification)

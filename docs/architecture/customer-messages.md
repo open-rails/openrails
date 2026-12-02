@@ -18,13 +18,13 @@ OpenRails emails a merchant's customers about their billing: receipts, payment p
 
 **What the facts carry.** Endings record their cause for the confirmation: `CancelMembershipTx` (`CancelMembershipParams.EndedReason`: `admin` for staff, `refund` for a refund), `FailMembership` (`expired` or `non_recoverable` when a decline ends the subscription, with the renewal's `amount_due`; one payment-issue fact per dunning case, `subscriptions.PaymentIssueNoticeID`) and `ExpireAwaitingMethod` (`expired`); the converge `notifyPass` records `access_ended`. `refund_completed` is written by `PaymentService.queueRefundReceipt` where a refund settles (one the provider reported only within `RefundReceiptWindow`, seven days of its refund time), with `voided` for a reversal `VoidTransactionID` names. `premium_started` carries the first period and, when charged, the amount (`membershipCharge`).
 
-**Account inbox.** With `Deps.Notifications` set, `publishInbox` runs inside `NotificationService.create`'s transaction. `inboxKey` selects payment issues (`notificationinbox.PaymentIssueKinds`) not caused by a checkout or change click, `premium_ended` with `access_ended`, and `premium_renewed` with `downgrade_applied`; every other fact stays in the log only. `issueRevision` upserts `notification_issue_revisions` (`PublishNotificationIssue`) under `notificationinbox.RequireOrdering` (a per-merchant shared advisory lock, refused while `merchants.inbox_restore_required`, which an archive restore sets), then `Sink.Publish` joins the same transaction. `notificationinbox.Withdraw` bumps and tombstones only keys that were published: on settlement (`WithdrawInvoicePaymentNotices`, `WithdrawInvoice`), an accepted card (`WithdrawMethodNotice`), confirmed payment or reinstatement (`WithdrawSubscriptionPaymentNotices`) and restored access. The channel's `Recipient` maps the exact issuer and customer UUID; `openrails.Notifications` skips other merchants and unlisted issuers. `LocalClient.ExportNotificationOrdering` takes `LockOrdering` for its snapshot; `RestoreNotificationOrdering` re-arms the channel after an archive restore.
+**Account inbox.** A notice is current state under a deterministic key (`notificationinbox.IssueKey`: `subscription:<id>:<kind>`, `invoice:<id>:<kind>`): OpenRails publishes its content when the state that drives it changes and withdraws it when that state clears, remembering nothing it published; User Intelligence's channel numbers each key's versions in commit order. With `Deps.Notifications` set, `publishInbox` runs inside `NotificationService.CreateIfAbsent`'s transaction. `inboxKey` selects payment issues (`notificationinbox.PaymentIssueKinds`) not caused by a checkout or change click, `premium_ended` with `access_ended`, and `premium_renewed` with `downgrade_applied`; every other fact stays in the log only. A fact publishes its notice once, except an `Ongoing` one (a renewal in dunning, a card asked for): each failed attempt or ask republishes its current content, such as `retries_left`, at its fact's time, while the email stays one a case. Withdrawals follow the state, not the inbox: `SubscriptionRepo.UpdateAt` withdraws a subscription's payment notices when it leaves `past_due` or `awaiting_method` (and its access-ended notice when it is active again) and its card notice when it is canceled (`WithdrawSubscriptionPaymentNotices`); an accepted card withdraws the card notice (`WithdrawMethodNotice`); an invoice that settles, closes or is voided withdraws its notices when its collection had failed or awaited the customer (`WithdrawInvoicePaymentNotices`, `notificationinbox.WithdrawInvoice`); a new subscription withdraws the access-ended notices of those its product restores. A withdrawal of a notice never published is harmless. The channel's `Recipient` maps the exact issuer and customer UUID; `openrails.Notifications` skips other merchants and unlisted issuers.
 
 **Email.** One sender per deployment: `Deps.Email` (`config.EmailSender`: `Send`, `CheckHealth`); nil sends none. `smtpmail.EmailSender` (`adapters/smtpmail`) wraps a `helpers/smtp` sender a host opened; the standalone server builds one from `email_smtp` (`hostdeps.NewEmailSender`; it does not connect until it sends) and lends it to AuthKit for account email (`controlplane.AuthKitSender`). Neither sets a `Message-ID`: helpers/smtp mints a random one, so a send repeated after a crash is not deduplicated by mail clients. The same sender carries merchant alerts ([findings and alerts](findings.md)).
 
 ## Interfaces
 
-- Go: `Client.ListCustomerMessages`, `PreviewMessage`, `CreateTestMessage`; `LocalClient.ExportNotificationOrdering`, `RestoreNotificationOrdering`; `Deps.Notifications` (`openrails.NotificationChannel`), `Deps.Email`, `Deps.MessageRenderer`; `billing.MerchantProfile.NotificationURL`.
+- Go: `Client.ListCustomerMessages`, `PreviewMessage`, `CreateTestMessage`; `Deps.Notifications` (`openrails.NotificationChannel`), `Deps.Email`, `Deps.MessageRenderer`; `billing.MerchantProfile.NotificationURL`.
 - HTTP: `GET /v1/admin/customers/{customer_id}/messages` (`merchant:customer:read`), `POST /v1/merchant/messages/preview` (`merchant:config:read`), `POST /v1/merchant/messages/test` (`merchant:config:manage`).
 - Configuration: the merchant's `messages` document and `alert_email`, `email_smtp`.
 - Jobs: `openrails.customer_message`, `openrails.cleanup_expired_data`.
@@ -57,20 +57,21 @@ Checks:
 ### 5. Contracts match the code
 Every route here is one catalog entry (`internal/http/routes/messages.go`) that generates its `Client` method, OpenAPI and TypeScript types; the in-process and remote `Client` both send it through `Client.send`. `billing.CustomerMessage`, `MessageData` and `MessageSettings` are in `api/go.txt`, and templates read `MessageData` of `MessageDataVersion`.
 
-The baseline declares `delivery_receipts` itself: the columns, constraints and indexes User Intelligence's store declares, with OpenRails' keys to `merchants` and `customers` and its `email` channel check.
+The baseline declares `delivery_receipts` itself: the columns, constraints and indexes User Intelligence's store declares, with OpenRails' keys to `merchants` and `customers` and its `email` channel check. It holds the inbox queue's `notification_versions` exactly as `notify/river.SchemaV1` declares it, for a host that queues the channel in the billing database.
 
 Checks:
 - `go run ./scripts/contracts` finds `client_gen.go`, `api/openapi.json`, `api/go.txt` and the route tables current.
 - `TestBaselineHoldsDeliveryReceipts` fails when the baseline's `delivery_receipts` lacks a column, constraint or index the store declares, or its status check differs from the store's statuses.
+- `TestBaselineHoldsNotificationVersions` fails when the baseline's `notification_versions` differs from the queue's.
 - OR-J39-S16 reads the message log in process and remotely alike.
 
 ### 6. Data lifecycle
-`internal/retention/tables.go` classes User Intelligence's `delivery_receipts` as rows (deleted 731 days after `created_at`, `retention.CustomerMessages`: dispute evidence), and `notification_issue_revisions` as state; each table comment states its class. None is partitioned. A customer's erasure deletes their messages, and a merchant purge all of the merchant's; a merchant archive carries no message.
+`internal/retention/tables.go` classes User Intelligence's `delivery_receipts` as rows (deleted 731 days after `created_at`, `retention.CustomerMessages`: dispute evidence), and the queue's `notification_versions` as state, erased with its recipient by the host (`Delivery.EraseRecipientTx`); each table comment states its class. None is partitioned. A customer's erasure deletes their messages, and a merchant purge all of the merchant's; a merchant archive carries no message.
 
 Checks:
 - `CleanupExpiredDataWorker` deletes messages past 731 days in bounded batches through `DeleteBefore`.
 - SCIM erasure removes the subject’s receipts and merchant purge removes that scope’s receipts.
-- `merchantarchive` excludes User Intelligence's `delivery_receipts` and the inbox ordering state (`excludedTables`: a restore sends nothing again).
+- `merchantarchive` excludes User Intelligence's `delivery_receipts` and `notification_versions` (`excludedTables`: a restore sends nothing again, and the destination's queue numbers versions past the source's by its clock).
 
 ### 7. Work scales with activity
 A message and its send job are written by its fact's transaction; nothing reads for messages to queue.
@@ -79,6 +80,7 @@ Checks:
 - `billingfact.Record` queues the job with the fact (OR-J39-S26: a fleet the engine never started sends it; OR-J39-S27: a fact recorded twice queues one message and one job).
 - `Claim` counts recent sends for one customer using `delivery_receipts_subject_idx`.
 - `SendArgs.InsertOpts` deduplicates by args across states, completed included.
+- Inbox notices are published and withdrawn by the transactions that change their state, never by a read of the inbox: OR-J39-S33 (two subscriptions on one expired card show their payment and card notices, a card-updater replacement withdraws the card notices, the paid renewals the payment notices, and a later failure shows them again) and OR-J39-S34 (a retry updates its notice's `retries_left` in place, unread again, and emails nothing more).
 
 ### 8. Abuse protection
 A customer is sent at most ten messages an hour. A test message goes only to the merchant's `alert_email`: its request has no address, and a merchant sends ten an hour. `alert_email` and `from_email` are one mailbox each, stored as its address. Templates escape every value in HTML, call a fixed set of functions and render in time and size linear in their source.

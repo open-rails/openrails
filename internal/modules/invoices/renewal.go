@@ -179,6 +179,7 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	if n, err := q.SetInvoiceComplete(ctx, gen.SetInvoiceCompleteParams{MerchantID: merchantID, ID: invoiceID, Number: number, PaymentID: payment, Now: now}); err != nil || n != 1 {
 		return errors.Join(err, fmt.Errorf("renewal invoice %s did not complete", invoiceID))
 	}
+	before := invoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceComplete), string(billing.InvoicePaymentSucceeded)
 	lines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: merchantID, InvoiceIds: []uuid.UUID{invoiceID}})
 	if err != nil {
@@ -195,7 +196,7 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	if err := invoiceEvent(ctx, q, &invoice, "invoice.completed", now, map[string]any{"number": number, "payment_id": payment.String()}); err != nil {
 		return err
 	}
-	return notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID)
+	return notificationinbox.WithdrawInvoice(ctx, d, before)
 }
 
 // RenewalUnpaid ends a collection attempt that moved no money: the renewal
@@ -246,6 +247,7 @@ func voidRenewal(ctx context.Context, d *db.DB, invoice *gen.BillingInvoice, pay
 	if err != nil || n == 0 {
 		return err
 	}
+	before := *invoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.InvoicePaymentRequiresPaymentMethod)
 	extra := map[string]any{}
 	if payment != nil {
@@ -255,7 +257,7 @@ func voidRenewal(ctx context.Context, d *db.DB, invoice *gen.BillingInvoice, pay
 	if err := invoiceEvent(ctx, q, invoice, "invoice.voided", now, extra); err != nil {
 		return err
 	}
-	return notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID)
+	return notificationinbox.WithdrawInvoice(ctx, d, before)
 }
 
 // RenewalAwaitsCustomer marks the renewal invoice's payment as waiting for the

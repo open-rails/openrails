@@ -233,8 +233,9 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 		}
 		return "", err
 	}
+	before := invoice.BillingInvoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceComplete), string(billing.InvoicePaymentSucceeded)
-	if err := subscriptions.WithdrawInvoicePaymentNotices(ctx, d, invoice.CustomerID, invoice.ID); err != nil {
+	if err := subscriptions.WithdrawInvoicePaymentNotices(ctx, d, before); err != nil {
 		return "", err
 	}
 	services := map[uuid.UUID]revenue.Service{}

@@ -233,7 +233,7 @@ func NoticeOf(sub *models.Subscription, kind lifecycle.NoticeKind, granted *life
 	if inDunning(sub, kind) {
 		id = PaymentIssueNoticeID(sub)
 	}
-	return &models.NotificationEvent{ID: id, CustomerID: sub.CustomerID, EventType: models.NotificationEventType(kind), Data: data, CreatedAt: now}
+	return &models.NotificationEvent{ID: id, CustomerID: sub.CustomerID, EventType: models.NotificationEventType(kind), Data: data, CreatedAt: now, Ongoing: inDunning(sub, kind)}
 }
 
 // ApplyScheduledTier opens a scheduled period-end tier change on a provider

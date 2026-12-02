@@ -673,6 +673,7 @@ func (s *Service) close(ctx context.Context, customerID, id uuid.UUID, status bi
 // attempt awaiting its customer, which the caller abandons once committed.
 func (s *Service) closeLocked(ctx context.Context, d *db.DB, invoice *Invoice, status billing.InvoiceStatus, now time.Time) (*uuid.UUID, error) {
 	q := d.Gen(ctx)
+	before := invoice.BillingInvoice
 	if _, err := q.CloseInvoice(ctx, gen.CloseInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Status: string(status), Now: now}); err != nil {
 		return nil, err
 	}
@@ -692,7 +693,7 @@ func (s *Service) closeLocked(ctx context.Context, d *db.DB, invoice *Invoice, s
 	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice."+string(status), now, nil); err != nil {
 		return nil, err
 	}
-	return awaiting, notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID)
+	return awaiting, notificationinbox.WithdrawInvoice(ctx, d, before)
 }
 
 func attemptClosed(status billing.InvoiceStatus) string {

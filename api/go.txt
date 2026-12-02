@@ -184,8 +184,6 @@ pkg openrails, method (*Gate) Flush(context.Context) error
 pkg openrails, method (*Gate) ListCustomerLimits(context.Context, billing.CustomerID) ([]billing.CustomerLimit, error)
 pkg openrails, method (*Gate) Record(context.Context, billing.UsageParams) error
 pkg openrails, method (*LocalClient) Client() *Client
-pkg openrails, method (*LocalClient) ExportNotificationOrdering(context.Context) (billing.NotificationOrderingSnapshot, error)
-pkg openrails, method (*LocalClient) RestoreNotificationOrdering(context.Context, billing.NotificationOrderingSnapshot) error
 pkg openrails, method (*LocalClient) StartRunningChargeTx(context.Context, pgx.Tx, billing.StartRunningChargeParams) (*billing.RunningCharge, error)
 pkg openrails, method (*LocalClient) StopRunningChargeTx(context.Context, pgx.Tx, string, billing.StopRunningChargeParams) (*billing.RunningCharge, error)
 pkg openrails, method (*Remote) Close(context.Context) error
@@ -3194,6 +3192,7 @@ pkg openrails/billing, type NotificationData struct, RailSubscriptionID string `
 pkg openrails/billing, type NotificationData struct, Reason string `json:"reason,omitempty"`
 pkg openrails/billing, type NotificationData struct, RecoveryAction NotificationRecoveryAction `json:"recovery_action,omitempty"`
 pkg openrails/billing, type NotificationData struct, RefundedPaymentID PaymentID `json:"refunded_payment_id,omitzero"`
+pkg openrails/billing, type NotificationData struct, RetriesLeft *int `json:"retries_left,omitempty"`
 pkg openrails/billing, type NotificationData struct, RetryStatus NotificationRetryStatus `json:"retry_status,omitempty"`
 pkg openrails/billing, type NotificationData struct, Source string `json:"source,omitempty"`
 pkg openrails/billing, type NotificationData struct, SubscriptionID SubscriptionID `json:"subscription_id,omitzero"`
@@ -3213,15 +3212,6 @@ pkg openrails/billing, type NotificationEvent struct, ID NotificationID `json:"i
 pkg openrails/billing, type NotificationEvent struct, MerchantID MerchantID `json:"merchant_id"`
 pkg openrails/billing, type NotificationEvent struct, Optional bool `json:"optional,omitempty"`
 pkg openrails/billing, type NotificationID [16]byte
-pkg openrails/billing, type NotificationOrdering struct
-pkg openrails/billing, type NotificationOrdering struct, CustomerID CustomerID `json:"customer_id"`
-pkg openrails/billing, type NotificationOrdering struct, Key string `json:"key"`
-pkg openrails/billing, type NotificationOrdering struct, Revision int64 `json:"revision"`
-pkg openrails/billing, type NotificationOrdering struct, SourceEvent *uuid.UUID `json:"source_event,omitempty"`
-pkg openrails/billing, type NotificationOrdering struct, Withdrawn bool `json:"withdrawn"`
-pkg openrails/billing, type NotificationOrderingSnapshot struct
-pkg openrails/billing, type NotificationOrderingSnapshot struct, MerchantID MerchantID `json:"merchant_id"`
-pkg openrails/billing, type NotificationOrderingSnapshot struct, Ordering []NotificationOrdering `json:"ordering"`
 pkg openrails/billing, type NotificationRecoveryAction string
 pkg openrails/billing, type NotificationRetryStatus string
 pkg openrails/billing, type OutboxItem struct

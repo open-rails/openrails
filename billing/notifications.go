@@ -127,6 +127,9 @@ type NotificationData struct {
 	// payment_method_failed, payment_method_update_required,
 	// invoice_collection_stopped); InvoiceID names it. CollectionMethod, on
 	// invoice_due, records whether collection is automatic or invoiced.
+	// RetriesLeft, on a subscription's payment issue, is how many more times
+	// its renewal is retried on OpenRails' schedule; absent where a provider
+	// retries.
 	AmountDue        *int64                     `json:"amount_due,omitempty,string"`
 	DueAt            *time.Time                 `json:"due_at,omitempty"`
 	CollectionMethod InvoiceCollectionMethod    `json:"collection_method,omitempty"`
@@ -134,6 +137,7 @@ type NotificationData struct {
 	FailureReason    string                     `json:"failure_reason,omitempty"`
 	DeclineOutcome   string                     `json:"decline_outcome,omitempty"`
 	NextAttemptAt    *time.Time                 `json:"next_attempt_at,omitempty"`
+	RetriesLeft      *int                       `json:"retries_left,omitempty"`
 	RetryStatus      NotificationRetryStatus    `json:"retry_status,omitempty"`
 	RecoveryAction   NotificationRecoveryAction `json:"recovery_action,omitempty"`
 
