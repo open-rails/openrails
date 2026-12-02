@@ -3004,6 +3004,21 @@
     "OR-J09-S80": [
       "TestCheckoutBoundaries/OR-J09-S80/an-unconfirmed-vault-refusal-keeps-the-card"
     ],
+    "OR-J09-S81": [
+      "TestPaymentsAreMoneyThatMoved/OR-J09-S81/a-decline-writes-no-payment"
+    ],
+    "OR-J09-S82": [
+      "TestPaymentsAreMoneyThatMoved/OR-J09-S82/a-lost-sale-answer-recovers-one-payment"
+    ],
+    "OR-J09-S83": [
+      "TestPaymentsAreMoneyThatMoved/OR-J09-S83/a-refunded-sale-reads-refunded"
+    ],
+    "OR-J09-S84": [
+      "TestPaymentsAreMoneyThatMoved/OR-J09-S84/an-nmi-subscription-purchase-leaves-one-payment"
+    ],
+    "OR-J09-S85": [
+      "TestPaymentsAreMoneyThatMoved/OR-J09-S85/the-settlement-feed-publishes-each-charge-once"
+    ],
     "OR-J28-S17": [
       "TestCCBillWebhookToken/OR-J28-S17/a-declared-webhook-token-is-required-and-the-source-address-still-is"
     ],

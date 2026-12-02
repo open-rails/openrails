@@ -4683,6 +4683,31 @@
       "name": "An NMI vault refusal the vault lookup does not confirm missing, because the vault exists or the lookup fails, keeps the card chargeable"
     },
     {
+      "id": "OR-J09-S81",
+      "journey": "J09",
+      "name": "A decline writes no payment: its attempt records it, and the schema refuses a charge row that failed, waits or reads refunded"
+    },
+    {
+      "id": "OR-J09-S82",
+      "journey": "J09",
+      "name": "A sale whose answer was lost before its record is held only by its attempt, then NMI's read settles it into exactly one payment the attempt names, published once and never resent"
+    },
+    {
+      "id": "OR-J09-S83",
+      "journey": "J09",
+      "name": "A refunded sale reads partially refunded, then refunded, from its reversals alone, in its detail and the filtered list; the charge row stores no status"
+    },
+    {
+      "id": "OR-J09-S84",
+      "journey": "J09",
+      "name": "An NMI subscription purchase leaves one payment: the sale, on the invoice that bought it and naming its subscription, listed by customer, subscription and invoice, counted as an initial charge"
+    },
+    {
+      "id": "OR-J09-S85",
+      "journey": "J09",
+      "name": "The settlement feed publishes each rail charge once; its refunds, a replayed refund and a merchant's recorded remittance publish nothing"
+    },
+    {
       "id": "OR-J28-S17",
       "journey": "J28",
       "name": "A CCBill PSP that declares a webhook token refuses a delivery without it or with a wrong one, and the right token from outside CCBill's addresses: a forged renewal extends nothing"
