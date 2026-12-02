@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -329,9 +330,24 @@ func TestSingleOwnership(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
 
+		// An empty order search proves nothing: the stalled sale stays unresolved.
+		unresolved := func(t *testing.T) int {
+			found, err := nmi.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: payment.SaleUnresolvedFinding, Status: "requires_review"})
+			require.NoError(t, err)
+			return len(found.Items)
+		}
+		require.Eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			return unresolved(t) == 1
+		}, 20*time.Second, 100*time.Millisecond)
+		stalled, err := nmi.alpha.GetCheckoutSession(t.Context(), cart.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentIntentProcessing, stalled.Payment.Status)
+
 		// NMI shows the stalled sale: the film is delivered and the book refunded.
+		// The verifier reads again once half the sale's 16-minute age has passed.
 		journal.core.Reveal()
-		nmi.clock.Advance(6 * time.Minute)
+		nmi.clock.Advance(9 * time.Minute)
 		var settled *billing.CheckoutSession
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
@@ -339,6 +355,7 @@ func TestSingleOwnership(t *testing.T) {
 			settled, err = nmi.alpha.GetCheckoutSession(t.Context(), cart.ID)
 			return err == nil && settled.Status == billing.CheckoutSessionComplete
 		}, 30*time.Second, 100*time.Millisecond)
+		require.Zero(t, unresolved(t), "the settled sale closes its finding")
 		payment, err := nmi.alpha.GetPayment(t.Context(), *settled.Payment.PaymentID)
 		require.NoError(t, err)
 		require.EqualValues(t, 8_000_000, payment.Amount)
