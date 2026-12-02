@@ -285,6 +285,6 @@ func TestScheduleEnds(t *testing.T) {
 	require.Equal(t, at("2026-04-01T04:00:00Z"), next.UTC())
 
 	// A calendar term only when the service is exactly its months.
-	require.Equal(t, 12, Service{Starts: at("2025-02-28T00:00:00Z"), Ends: at("2026-02-28T00:00:00Z"), Months: 12}.calendar().Months)
-	require.Zero(t, Service{Starts: at("2025-02-28T00:00:00Z"), Ends: at("2026-03-31T00:00:00Z"), Months: 12}.calendar().Months)
+	require.Equal(t, 12, Service{Starts: at("2025-02-28T00:00:00Z"), Ends: at("2026-02-28T00:00:00Z"), Months: 12}.Calendar().Months)
+	require.Zero(t, Service{Starts: at("2025-02-28T00:00:00Z"), Ends: at("2026-03-31T00:00:00Z"), Months: 12}.Calendar().Months)
 }

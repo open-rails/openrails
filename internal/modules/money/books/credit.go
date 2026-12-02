@@ -30,13 +30,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
-	"time"
+		"time"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/modules/money/revenue"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -93,24 +93,10 @@ func (l CreditLot) Booked() bool { return l.Paid() && l.DeferredCredited > 0 }
 // Deferred is the lot's money still deferred.
 func (l CreditLot) Deferred() int64 { return l.DeferredCredited - l.DeferredDebited }
 
-// Worth is what n of the lot's units are worth at its rate: P less the money of
-// the units drawn, rounded down, so drawing every unit releases exactly P.
-func (l CreditLot) Worth(n int64) int64 {
-	if !l.Paid() || l.Units <= 0 {
-		return 0
-	}
-	n = min(max(n, 0), l.Units)
-	return l.PaidAmount - mulDiv(l.PaidAmount, l.Units-n, l.Units)
-}
+// Worth is what n of the lot's units are worth at its rate (revenue.Worth).
+func (l CreditLot) Worth(n int64) int64 { return revenue.Worth(l.PaidAmount, l.Units, n) }
 
-// mulDiv is floor(a*b/c) for non-negative a, b and positive c, exact past int64.
-func mulDiv(a, b, c int64) int64 {
-	if a <= 0 || b <= 0 || c <= 0 {
-		return 0
-	}
-	p := new(big.Int).Mul(big.NewInt(a), big.NewInt(b))
-	return p.Quo(p, big.NewInt(c)).Int64()
-}
+func mulDiv(a, b, c int64) int64 { return revenue.MulDiv(a, b, c) }
 
 func (l CreditLot) deferredRef() Ref {
 	return Ref{Type: DeferredRevenueCredit, Customer: ptrUUID(l.Customer)}

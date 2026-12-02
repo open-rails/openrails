@@ -475,3 +475,91 @@ func cashOf(t *testing.T, w *world, zone *time.Location, from, to time.Time) map
 	require.NoError(t, rows.Err())
 	return out
 }
+
+// Revenue, deferred revenue and credit figures are computed on read from the
+// billing record: each measure plans by index over the payments, invoices and
+// their lines, credit lots, balance transactions, owed items and processor
+// fees, and a past month reads the same once later activity lands.
+func TestRevenueOnRead(t *testing.T) {
+	t.Run("OR-J53-S19/revenue-figures-plan-by-index-and-a-past-month-stays", revenueFiguresPlanByIndex)
+}
+
+func revenueFiguresPlanByIndex(t *testing.T) {
+	start := time.Date(2026, time.June, 15, 10, 0, 0, 0, time.UTC)
+	s := newCreditShop(t, atClock(start))
+	a, w := s.a, s.a.world
+	buy(t, a, s.p, "s19-monthly", []billing.InvoiceLineParams{{PriceID: calendarPrice(t, a, "s19-monthly", 10_000_000, 1)}}, 10_000_000)
+	buy(t, a, s.p, "s19-pass", []billing.InvoiceLineParams{{PriceID: oneOffPrice(t, a, "s19-pass", 6_000_000, ptr(240))}}, 6_000_000)
+	s.buy(t, s.pack(t, "s19-pack", 11_000_000, 10_000_000, 30), 10_000_000, "s19-pack")
+	s.spend(t, 2_000_000, "s19-spend")
+	fleet := quietFleet(t, w)
+	require.False(t, runPass(t, fleet))
+
+	york, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	mid := a.alpha.MerchantID().UUID()
+	indexed := []string{"payments", "invoices", "invoice_lines", "credit_lots", "balance_transactions", "balances", "owed_items", "processor_fees"}
+	planned := 0
+	for _, zone := range []*time.Location{time.UTC, york} {
+		for _, name := range []string{"recognized_revenue", "balance", "credits_sold", "cash", "scheduled_revenue"} {
+			i := slices.IndexFunc(metrics.Measures, func(m metrics.Measure) bool { return m.Name == name && !m.Internal })
+			require.GreaterOrEqual(t, i, 0, name)
+			measure := metrics.Measures[i]
+			variants := [][]string{nil}
+			for _, d := range measure.Dims {
+				variants = append(variants, []string{d})
+			}
+			for _, by := range variants {
+				for _, timed := range []bool{false, true} {
+					q := billing.QueryMetricsParams{Measures: []string{name}, By: by, Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-07-31"}}
+					if measure.Per != "" && !slices.Contains(by, measure.Per) {
+						q.Filters = map[string][]string{measure.Per: {"deferred_revenue"}}
+					}
+					if timed {
+						q.By, q.Grain = append([]string{"time"}, q.By...), "week"
+					}
+					plan, refused := metrics.ValidateIn(&q, a.clock.Now(), zone)
+					require.Nil(t, refused, "%+v", q)
+					statements, err := metrics.Statements(plan, mid)
+					require.NoError(t, err)
+					require.NotEmpty(t, statements, "%s reads the record", name)
+					for _, st := range statements {
+						sql, err := sqlschema.Rewrite(st.SQL, w.schema)
+						require.NoError(t, err)
+						explained := explainWithoutSeqScan(t, w.pool, sql, st.Args, "%s: %s", st.Family, sql)
+						var plans []struct {
+							Plan planNode `json:"Plan"`
+						}
+						require.NoError(t, json.Unmarshal([]byte(explained), &plans))
+						for _, node := range plans[0].Plan.all() {
+							where := fmt.Sprintf("%s by %v in %s, %s", name, q.By, zone, node.Relation)
+							require.False(t, strings.HasPrefix(node.Relation, "ledger_") || node.Relation == "revenue_schedules", "%s reads a book", where)
+							if slices.Contains(indexed, node.Relation) {
+								require.NotEqual(t, "Seq Scan", node.Type, "%s is scanned whole: %s", where, explained)
+							}
+						}
+						planned++
+					}
+				}
+			}
+		}
+	}
+	require.Greater(t, planned, 40)
+
+	// June and the balances on 25 June, read on 25 June, read the same once
+	// July's boundary, a later sale and a spend have landed.
+	a.clock.Advance(10*24*time.Hour + time.Hour)
+	require.False(t, runPass(t, fleet))
+	june := billing.QueryMetricsParams{Measures: []string{"recognized_revenue", "credits_sold", "cash"}, By: []string{"account"}, Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-06-30"}}
+	held := billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"account"}, Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-06-25"}}
+	read := func(q billing.QueryMetricsParams) []map[string]any { return metricTable(t, a.alpha, q) }
+	before, heldBefore := read(june), read(held)
+	require.NotEmpty(t, keyed(t, heldBefore, "balance", "account"))
+
+	a.clock.Advance(time.Date(2026, time.July, 2, 0, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
+	require.False(t, runPass(t, fleet))
+	s.buy(t, s.pack(t, "s19-later", 11_000_000, 10_000_000, 30), 10_000_000, "s19-later")
+	s.spend(t, 1_000_000, "s19-later-spend")
+	require.ElementsMatch(t, before, read(june), "a past month reads what it read then")
+	require.ElementsMatch(t, heldBefore, read(held), "a past balance reads what it read then")
+}

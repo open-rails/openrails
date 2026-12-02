@@ -17,8 +17,8 @@ import (
 )
 
 func TestLedgerMaintenance(t *testing.T) {
-	t.Run("OR-J31-S02/restore-ledger-is-validated-at-commit", func(t *testing.T) {
-		for _, mode := range []string{"valid", "unfinished", "malformed", "changed-after-finish"} {
+	t.Run("OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit", func(t *testing.T) {
+		for _, mode := range []string{"valid", "unfinished", "balance", "lot", "changed-after-finish"} {
 			t.Run(mode, func(t *testing.T) {
 				source := newWorld(t)
 				w, client := archiveTarget(t, source)
@@ -32,24 +32,32 @@ func TestLedgerMaintenance(t *testing.T) {
 				var receipt uuid.UUID
 				require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "maintenance_runs"}.Sanitize()+
 					" (merchant_id,kind,actor) VALUES ($1,'billing_restore','merchantarchive') RETURNING id", merchant).Scan(&receipt))
-				// Deliberately malformed imported state: a counter has no transfer.
-				// Assertions exercise the shipped database contract at COMMIT.
-				corrupt := func() {
-					_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "ledger_accounts"}.Sanitize()+
-						" (merchant_id,book,class,account_type,currency,debits_must_not_exceed_credits,credits_must_not_exceed_debits,credits_posted) VALUES ($1,'units','issued','units_sold','USD',false,false,1)", merchant)
+				// Deliberately malformed imported state: a balance or a lot no
+				// transaction accounts for. The database refuses it at COMMIT.
+				corrupt := func(what string) {
+					var customer uuid.UUID
+					require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "customers"}.Sanitize()+" (merchant_id) VALUES ($1) RETURNING id", merchant).Scan(&customer))
+					if what == "lot" {
+						_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "credit_lots"}.Sanitize()+
+							" (merchant_id,customer_id,unit,unit_scale,units,units_remaining,funding_source,source,invoker,starts_at) VALUES ($1,$2,'USD',6,5,5,'grant','critical','critical',now())", merchant, customer)
+						require.NoError(t, err)
+						return
+					}
+					_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "balances"}.Sanitize()+
+						" (merchant_id,customer_id,currency,amount,owed) VALUES ($1,$2,'USD',1,0)", merchant, customer)
 					require.NoError(t, err)
 				}
-				if mode == "malformed" {
-					corrupt()
+				if mode == "balance" || mode == "lot" {
+					corrupt(mode)
 				}
 				if mode != "unfinished" {
 					_, err = tx.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "maintenance_runs"}.Sanitize()+
 						" SET status='completed',finished_at=now(),summary=jsonb_build_object('digest',$2::text,'rows',0) WHERE merchant_id=$1 AND id=$3",
 						merchant, strings.Repeat("a", 64), receipt)
-					require.NoError(t, err, "receipt finalization leaves the ledger check to COMMIT")
+					require.NoError(t, err, "receipt finalization leaves the balance check to COMMIT")
 				}
 				if mode == "changed-after-finish" {
-					corrupt()
+					corrupt("balance")
 				}
 				err = tx.Commit(t.Context())
 				switch mode {
@@ -58,7 +66,7 @@ func TestLedgerMaintenance(t *testing.T) {
 				case "unfinished":
 					require.ErrorContains(t, err, "unfinished billing restore")
 				default:
-					require.ErrorContains(t, err, "billing restore ledger integrity mismatch")
+					require.ErrorContains(t, err, "billing restore balance integrity mismatch")
 				}
 				if mode != "valid" {
 					// The refused transaction leaves an empty, usable destination.

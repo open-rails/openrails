@@ -740,7 +740,7 @@ func (s *schedule) reduce(x int64, serving bool) (contra, deferred int64) {
 	if serving {
 		s.funded -= x
 		was := s.recognized
-		s.recognized = s.service.target(s.funded, s.through)
+		s.recognized = s.service.Earned(s.funded, s.through)
 		contra = was - s.recognized
 		return contra, x - contra
 	}
@@ -764,7 +764,7 @@ func (s *schedule) restore(y, contra int64, serving bool, end time.Time) (c, def
 	if serving {
 		s.funded += y
 		was := s.recognized
-		s.recognized = s.service.target(s.funded, s.through)
+		s.recognized = s.service.Earned(s.funded, s.through)
 		c = s.recognized - was
 		return c, y - c, 0
 	}
@@ -772,7 +772,7 @@ func (s *schedule) restore(y, contra int64, serving bool, end time.Time) (c, def
 	c = min(contra, y)
 	s.funded += y
 	s.recognized += c
-	earned = max(s.service.target(s.funded, end)-s.recognized, 0)
+	earned = max(s.service.Earned(s.funded, end)-s.recognized, 0)
 	if !pending {
 		// Forfeited now: what the service did not earn by its end.
 		s.forfeited += s.funded - s.recognized - earned

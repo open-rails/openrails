@@ -3,11 +3,10 @@ package books
 import (
 	"context"
 	"fmt"
-	"math/bits"
-	"time"
+		"time"
 
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/shared/calendarutil"
+	"github.com/open-rails/openrails/internal/modules/money/revenue"
 )
 
 // The general ledger's operations, the first part of each posting's
@@ -32,104 +31,15 @@ const (
 	PointInTime Method = "point_in_time"
 )
 
-// Service is the service a line sells: [Starts, Ends), in Months calendar
-// months when it is sold by the month (each an equal share), else by elapsed
-// time.
-type Service struct {
-	Starts, Ends time.Time
-	Months       int
-}
+// Service is the service a line sells (revenue.Service).
+type Service = revenue.Service
 
-// calendar is s, by the month only when it is exactly Months calendar months.
-func (s Service) calendar() Service {
-	if s.Months > 1 && !s.Ends.Equal(calendarutil.AddMonths(s.Starts, s.Months)) {
-		s.Months = 0
-	}
-	return s
-}
+func share(f, num, den int64) int64 { return revenue.Share(f, num, den) }
 
-// boundary is where the service's i-th month ends; Ends from the last.
-func (s Service) boundary(i int) time.Time {
-	if i >= s.Months {
-		return s.Ends
-	}
-	if b := calendarutil.AddMonths(s.Starts, i); b.Before(s.Ends) {
-		return b
-	}
-	return s.Ends
-}
+func spread(amount int64, weights []int64) []int64 { return revenue.Spread(amount, weights) }
 
-// target is how much of funded is earned by t: nothing before the service
-// starts, all of it from its end, the elapsed share between (rounded down).
-func (s Service) target(funded int64, t time.Time) int64 {
-	if !t.Before(s.Ends) {
-		return funded
-	}
-	if !t.After(s.Starts) {
-		return 0
-	}
-	if s.Months <= 1 {
-		return share(funded, t.Sub(s.Starts).Microseconds(), s.Ends.Sub(s.Starts).Microseconds())
-	}
-	k := 0
-	for k+1 < s.Months && !s.boundary(k+1).After(t) {
-		k++
-	}
-	from, to := s.boundary(k), s.boundary(k+1)
-	month := to.Sub(from).Microseconds()
-	return share(funded, int64(k)*month+t.Sub(from).Microseconds(), int64(s.Months)*month)
-}
-
-// share is ⌊f × num ÷ den⌋, in 128 bits; f from num ≥ den.
-func share(f, num, den int64) int64 {
-	if f <= 0 || num <= 0 || den <= 0 {
-		return 0
-	}
-	if num >= den {
-		return f
-	}
-	hi, lo := bits.Mul64(uint64(f), uint64(num))
-	q, _ := bits.Div64(hi, lo, uint64(den))
-	return int64(q) // #nosec G115 -- q < f
-}
-
-// spread divides amount over weights in proportion, rounding cumulatively so
-// the parts sum to amount exactly; a part never exceeds its weight when amount
-// does not exceed their sum.
-func spread(amount int64, weights []int64) []int64 {
-	parts := make([]int64, len(weights))
-	var total int64
-	for _, w := range weights {
-		total += max(w, 0)
-	}
-	if amount <= 0 || total <= 0 {
-		return parts
-	}
-	var before, given int64
-	for i, w := range weights {
-		before += max(w, 0)
-		upto := share(amount, before, total)
-		if before >= total {
-			upto = amount
-		}
-		parts[i] = upto - given
-		given = upto
-	}
-	return parts
-}
-
-// MonthStart is the instant the next 1st begins in loc after t: where the
-// accounting month that holds t ends. The 1st begins as PostgreSQL resolves
-// its midnight (calendarutil.DayStart): at the transition where clocks spring
-// forward over it, at the later one where it happens twice. An instant in that
-// repeated hour is still before its 1st begins.
-func MonthStart(t time.Time, loc *time.Location) time.Time {
-	l := t.In(loc)
-	if b := calendarutil.DayStart(l.Year(), l.Month(), 1, loc); b.After(t) {
-		return b
-	}
-	return calendarutil.DayStart(l.Year(), l.Month()+1, 1, loc)
-}
+// MonthStart is where the accounting month that holds t ends (revenue.MonthStart).
+func MonthStart(t time.Time, loc *time.Location) time.Time { return revenue.MonthStart(t, loc) }
 
 // schedule is a revenue schedule's terms and progress.
 type schedule struct {
@@ -189,7 +99,7 @@ func (s *schedule) catchUp(at time.Time, loc *time.Location) ([]recognition, *ti
 	end := s.end()
 	var steps []recognition
 	if upto := minTime(at, end); upto.After(s.through) || !at.Before(end) {
-		steps = s.earn(steps, OpRecognition, at, at, s.service.target(s.funded, upto))
+		steps = s.earn(steps, OpRecognition, at, at, s.service.Earned(s.funded, upto))
 		s.through = maxTime(s.through, upto)
 	}
 	if at.Before(end) {
@@ -224,7 +134,7 @@ func (s *schedule) progress(ctx context.Context, loc *time.Location, now time.Ti
 	var steps []recognition
 	// An end undone takes back what it forfeited, never more: revenue a
 	// reversal took is no forfeit.
-	if back := min(s.recognized-s.service.target(s.funded, s.through), s.forfeited); back > 0 && (s.ended == nil || s.ended.After(s.through)) {
+	if back := min(s.recognized-s.service.Earned(s.funded, s.through), s.forfeited); back > 0 && (s.ended == nil || s.ended.After(s.through)) {
 		s.reinstatements++
 		steps = append(steps, recognition{op: OpReinstatement, at: s.through, gen: s.reinstatements, dated: now, amount: back})
 		s.recognized -= back
@@ -244,14 +154,14 @@ func (s *schedule) progress(ctx context.Context, loc *time.Location, now time.Ti
 		if b.After(now) {
 			return steps, &b, nil
 		}
-		steps = s.earn(steps, OpRecognition, b, b.Add(-time.Microsecond), s.service.target(s.funded, b))
+		steps = s.earn(steps, OpRecognition, b, b.Add(-time.Microsecond), s.service.Earned(s.funded, b))
 		s.through = b
 	}
 	if end.After(now) {
 		return steps, &end, nil
 	}
 	dated := end.Add(-time.Microsecond)
-	steps = s.earn(steps, OpRecognition, end, dated, s.service.target(s.funded, end))
+	steps = s.earn(steps, OpRecognition, end, dated, s.service.Earned(s.funded, end))
 	if s.ended != nil && forfeit {
 		steps = s.forfeit(steps, end, dated)
 	}

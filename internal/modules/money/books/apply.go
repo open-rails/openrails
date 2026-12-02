@@ -549,7 +549,7 @@ func planLine(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, l
 		case line.BillingIntervalHours != nil:
 			p.service = Service{Starts: *invoice.CompletedAt, Ends: invoice.CompletedAt.Add(time.Duration(*line.BillingIntervalHours) * time.Hour)}
 		}
-		p.service = p.service.calendar()
+		p.service = p.service.Calendar()
 		// An end before the schedule existed (a charge after cancellation, a
 		// subscription imported canceled) reaches it here; later ones by
 		// trigger, and an undone one is taken back. A replaced subscription

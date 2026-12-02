@@ -503,6 +503,15 @@
     "OR-J22-S63": [
       "TestCreditLotCounters/OR-J22-S63/expired-credit-follows-its-original-payment-through-dispute-recovery"
     ],
+    "OR-J22-S64": [
+      "TestBalance/OR-J22-S64/a-balance-is-its-lots-and-transactions"
+    ],
+    "OR-J22-S65": [
+      "TestBalance/OR-J22-S65/concurrent-spend-expiry-and-refund-on-one-customer-commit-in-order-and-other-customers-never-wait"
+    ],
+    "OR-J22-S66": [
+      "TestBalance/OR-J22-S66/a-units-scale-is-its-lots-and-survives-a-restart"
+    ],
     "OR-J22-S03": [
       "TestCreditExpiry/OR-J22-S03/usage-before-a-lapse-spends-the-lot-before-it-expires"
     ],
@@ -771,11 +780,12 @@
     ],
     "OR-J31-S02": [
       "TestBillingArchive/OR-J31-S02/wrong-merchant-corrupt-and-occupied-target-refuse-atomically",
-      "TestLedgerMaintenance/OR-J31-S02/restore-ledger-is-validated-at-commit",
-      "TestLedgerMaintenance/OR-J31-S02/restore-ledger-is-validated-at-commit/valid",
-      "TestLedgerMaintenance/OR-J31-S02/restore-ledger-is-validated-at-commit/unfinished",
-      "TestLedgerMaintenance/OR-J31-S02/restore-ledger-is-validated-at-commit/malformed",
-      "TestLedgerMaintenance/OR-J31-S02/restore-ledger-is-validated-at-commit/changed-after-finish"
+      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit",
+      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/valid",
+      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/unfinished",
+      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/balance",
+      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/lot",
+      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/changed-after-finish"
     ],
     "OR-J31-S03": [
       "TestBillingArchive/OR-J31-S03/restored-custody-cannot-charge-before-explicit-arm"
@@ -2001,6 +2011,9 @@
     ],
     "OR-J53-S18": [
       "TestOverviewObserved/OR-J53-S18/a-forecast-whose-only-renewal-history-is-unobserved-assumes-the-involuntary-churn-for-failed-payments"
+    ],
+    "OR-J53-S19": [
+      "TestRevenueOnRead/OR-J53-S19/revenue-figures-plan-by-index-and-a-past-month-stays"
     ],
     "OR-J53-S20": [
       "TestOverviewObserved/OR-J53-S20/the-overviews-at-risk-mrr-is-dunning-and-card-expiry-each-subscription-once"

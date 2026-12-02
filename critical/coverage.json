@@ -728,6 +728,21 @@
       "name": "A chargeback of expired credit moves its original lot's units from expiry to refunded; winning the dispute restores them to expiry"
     },
     {
+      "id": "OR-J22-S64",
+      "journey": "J22",
+      "name": "A customer's balance is its credit lots and their append-only balance transactions: after spends across lots, an expiry and a partial refund the balances row, each lot's remaining units and the transactions agree with the public reads, and none of them can be rewritten"
+    },
+    {
+      "id": "OR-J22-S65",
+      "journey": "J22",
+      "name": "A spend, an expiry and a refund racing on one customer commit one at a time in lock order and never overdraw its balance, while another customer's spend never waits for them"
+    },
+    {
+      "id": "OR-J22-S66",
+      "journey": "J22",
+      "name": "A unit's scale is written on each of its lots: a restart on a file that rescales a unit with lots keeps their scale, while a unit only prices name takes the file's"
+    },
+    {
       "id": "OR-J22-S03",
       "journey": "J22",
       "name": "Usage before a lot's lapse posts through the lapse and spends the lot before what is left expires"
@@ -1155,7 +1170,7 @@
     {
       "id": "OR-J31-S02",
       "journey": "J31",
-      "name": "Wrong tenant occupied target or corrupt archive fails atomically"
+      "name": "A billing restore whose balance or credit lot disagrees with its balance transactions, or that is unfinished, is refused at commit and leaves the destination usable"
     },
     {
       "id": "OR-J31-S03",
@@ -3641,6 +3656,11 @@
       "id": "OR-J53-S18",
       "journey": "J53",
       "name": "A member's only renewal history in the three months before the next 30 days is two unobserved renewals: expected_rebill_rate is null, expected_involuntary_rate and expected_cancel_rate are known and zero, so expected_renewal_revenue is the renewal due in full, known, and the overview's forecast reads the same"
+    },
+    {
+      "id": "OR-J53-S19",
+      "journey": "J53",
+      "name": "Recognised revenue, deferred revenue and credit balances, credits sold, cash with its fees and scheduled revenue are computed on read: every measure by each dimension, by time and not, in two zones, plans by index over the billing record with no book, and a past month and balance read the same once later activity lands"
     },
     {
       "id": "OR-J53-S20",
