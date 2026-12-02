@@ -755,37 +755,48 @@ function DestructiveHolds({ canUpdate }: { canUpdate: boolean }) {
             data-hold-scope={hold.scope}
           >
             <div className="min-w-0 text-sm">
-              <p>
-                {adminText(
-                  hold.scope === "deployment"
-                    ? "All merchants together reached the deployment's limit of"
-                    : hold.scope === "actor"
-                      ? "A staff member reached the limit of"
-                      : "Staff reached the limit of"
-                )}{" "}
-                {hold.ceiling}{" "}
-                {adminText(
-                  hold.window === "hour"
-                    ? "refunds, revokes or cancels in an hour."
-                    : "refunds, revokes or cancels in a day."
-                )}{" "}
-                {adminText(
-                  hold.scope === "deployment"
-                    ? "They are paused at every merchant"
-                    : "These are paused"
-                )}{" "}
-                {hold.ends_at ? (
-                  <>
-                    {adminText("until about")}{" "}
-                    <time dateTime={hold.ends_at} data-testid="hold-ends-at">
-                      {formatDate(hold.ends_at)}
-                    </time>
-                    {adminText(", or until someone clears the hold.")}
-                  </>
-                ) : (
-                  adminText("until someone clears the hold.")
-                )}
-              </p>
+              {hold.scope === "erasure" ? (
+                <p>
+                  {adminText("Contact erasures reached the limit of")}{" "}
+                  {hold.ceiling}{" "}
+                  {adminText(
+                    hold.window === "hour" ? "in an hour." : "in a day."
+                  )}{" "}
+                  {adminText("The rest wait until someone clears the hold.")}
+                </p>
+              ) : (
+                <p>
+                  {adminText(
+                    hold.scope === "deployment"
+                      ? "All merchants together reached the deployment's limit of"
+                      : hold.scope === "actor"
+                        ? "A staff member reached the limit of"
+                        : "Staff reached the limit of"
+                  )}{" "}
+                  {hold.ceiling}{" "}
+                  {adminText(
+                    hold.window === "hour"
+                      ? "refunds, revokes or cancels in an hour."
+                      : "refunds, revokes or cancels in a day."
+                  )}{" "}
+                  {adminText(
+                    hold.scope === "deployment"
+                      ? "They are paused at every merchant"
+                      : "These are paused"
+                  )}{" "}
+                  {hold.ends_at ? (
+                    <>
+                      {adminText("until about")}{" "}
+                      <time dateTime={hold.ends_at} data-testid="hold-ends-at">
+                        {formatDate(hold.ends_at)}
+                      </time>
+                      {adminText(", or until someone clears the hold.")}
+                    </>
+                  ) : (
+                    adminText("until someone clears the hold.")
+                  )}
+                </p>
+              )}
               <p className="text-xs text-muted-foreground">
                 <AdminMessage id={"Held since"} /> {formatDate(hold.opened_at)}
               </p>
@@ -845,7 +856,9 @@ function ClearHoldDialog({
           <DialogDescription>
             <AdminMessage
               id={
-                "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it."
+                hold.scope === "erasure"
+                  ? "The waiting contact erasures run. Someone other than the person whose erasure it stopped must clear it."
+                  : "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it."
               }
             />
           </DialogDescription>
@@ -859,7 +872,7 @@ function ClearHoldDialog({
             // Awaited, not a mutate callback: the refreshed list drops the
             // hold and this dialog with it before such a callback would run.
             try {
-              await clear.mutateAsync({ id: hold.id, reason: trimmed })
+              await clear.mutateAsync({ hold, reason: trimmed })
             } catch {
               return // shown from clear.error
             }
