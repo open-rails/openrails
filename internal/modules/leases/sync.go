@@ -1,7 +1,6 @@
 // Package leases syncs usage streams: in one transaction per sync it settles
-// usage in order, as far as its time allows. After commit it inserts the usage
-// into the event store and
-// answers views of the customers they serve.
+// usage in order, as far as its time allows. After commit it inserts the
+// usage into the event store and answers views of the customers it serves.
 //
 // A sync locks its lease, shares the merchant's catalog fence, and locks
 // customers in ID order before settling new usage. Lease progress, balance

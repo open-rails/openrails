@@ -863,8 +863,8 @@ func (g *gateState) answerWaitersLocked(answered []string, refused map[string]er
 }
 
 // evict drops the views no request used within viewKeep, and the least
-// recently used past maxGateViews. A view with anything in flight stays: the
-// server's views leave out this gate's report, so only it counts that.
+// recently used past maxGateViews. A view stays while the gate has open
+// or queued work against it.
 func (g *gateState) evict() {
 	g.vmu.Lock()
 	defer g.vmu.Unlock()
