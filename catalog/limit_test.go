@@ -32,5 +32,24 @@ limits:
 	_, err = ParseApplicationYAML([]byte("schema_version: 1\nlimits:\n  weekly: {counts: [{meter: tokens}]}\n"))
 	require.ErrorContains(t, err, `unknown field "counts"`)
 	_, err = ParseApplicationYAML([]byte("schema_version: 1\nlimits:\n  spend: {product: pro, meter: tokens, unit: USD, capacity: 100, reset: {kind: month}}\n"))
-	require.ErrorContains(t, err, "a currency limit counts the rated amount and takes no meter")
+	require.ErrorContains(t, err, "a currency limit requires the rated-spend meter")
+}
+
+func TestTierLimitWithRatedSpend(t *testing.T) {
+	app, err := ParseApplicationYAML([]byte(`schema_version: 1
+limits:
+  daily:
+    tier: free
+    meter: rated-spend
+    unit: USD
+    capacity: 100
+    reset: {kind: rolling, window_seconds: 86400}
+`))
+	require.NoError(t, err)
+	limit := app.Limits["daily"]
+	require.Equal(t, Value("free"), limit.Tier)
+	require.Equal(t, Value(RatedSpendMeter), limit.Meter)
+
+	_, err = ParseApplicationYAML([]byte("schema_version: 1\nlimits:\n  daily: {product: pro, tier: free}\n"))
+	require.ErrorContains(t, err, "requires exactly one of product or tier")
 }

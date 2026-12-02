@@ -108,7 +108,7 @@ FOR UPDATE;
 -- references, purchase lines among them, are PricesHoldReferences'.
 SELECT (
     EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
-    OR EXISTS (SELECT 1 FROM billing.credit_grants WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
+    OR EXISTS (SELECT 1 FROM billing.credit_lots WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
     OR EXISTS (SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND from_product_id = sqlc.arg(product_id)::uuid)
 )::boolean AS referenced;

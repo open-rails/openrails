@@ -152,7 +152,7 @@ type Runtime struct {
 	MoneyService         *money.MoneyService
 	// MetricsService is the #733 merchant analytics query engine.
 	MetricsService *metrics.Service
-	// Disputes records disputes and fraud reports and evaluates the card
+	// Disputes records disputes and fraud warnings and evaluates the card
 	// networks' monitoring programs.
 	Disputes *disputes.Service
 	// DashboardService is the merchant's saved dashboard layout.

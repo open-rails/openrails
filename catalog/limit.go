@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 )
@@ -12,6 +13,9 @@ import (
 // BalanceLimit is the built-in limit of a customer's prepaid balance and
 // credit line, per currency. It is never declared.
 const BalanceLimit = "balance"
+
+// RatedSpendMeter measures the rated amount in a limit's currency.
+const RatedSpendMeter string = "rated-spend"
 
 // ResetKind is when a limit's window starts over.
 type ResetKind string
@@ -110,11 +114,12 @@ func (o Overrun) Validate() error {
 	return nil
 }
 
-// ApplyLimit declares one product's allowance under its catalog key. A named
-// unit counts one meter. A currency unit counts the rated amount.
+// ApplyLimit declares a metered allowance granted by a product or a customer
+// tier. A currency limit uses the rated-spend meter.
 type ApplyLimit struct {
 	ExpectedRevision *int64            `json:"expected_revision,omitempty"`
 	Product          Field[string]     `json:"product,omitzero"`
+	Tier             Field[string]     `json:"tier,omitzero"`
 	Meter            Field[string]     `json:"meter,omitzero"`
 	Unit             Field[string]     `json:"unit,omitzero"`
 	Capacity         Field[Capacity]   `json:"capacity,omitzero"`
@@ -153,7 +158,7 @@ func (l ApplyLimit) validate() error {
 	if err := validateApplicationFields(l); err != nil {
 		return err
 	}
-	if l.Product.Null || l.Unit.Null || l.Capacity.Null || l.Reset.Null || l.Overrun.Null {
+	if l.Product.Null || l.Tier.Null || l.Meter.Null || l.Unit.Null || l.Capacity.Null || l.Reset.Null || l.Overrun.Null {
 		return fmt.Errorf("nonnullable field is null")
 	}
 	if l.Unit.Set {
@@ -171,14 +176,26 @@ func (l ApplyLimit) validate() error {
 			return err
 		}
 	}
+	if l.Product.Set && l.Tier.Set {
+		return fmt.Errorf("a limit requires exactly one of product or tier")
+	}
 	if l.Product.Set && l.Product.Value == "" {
 		return fmt.Errorf("product is required")
+	}
+	if l.Tier.Set {
+		name := strings.TrimSpace(l.Tier.Value)
+		if name == "" || len(name) > 64 {
+			return fmt.Errorf("tier must contain 1 to 64 bytes")
+		}
 	}
 	if l.Capacity.Set && l.Capacity.Value < 0 {
 		return fmt.Errorf("capacity cannot be negative")
 	}
-	if l.Unit.Set && syntax.LimitUnitCurrency(l.Unit.Value) && l.Meter.Value != "" {
-		return fmt.Errorf("a currency limit counts the rated amount and takes no meter")
+	if l.Meter.Set {
+		if l.Unit.Set {
+			return syntax.ValidateLimitMeasurement(l.Meter.Value, l.Unit.Value)
+		}
+		return syntax.ValidateApplicationKey(l.Meter.Value, "meter")
 	}
 	return nil
 }

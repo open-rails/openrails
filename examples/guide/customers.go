@@ -17,7 +17,6 @@ func RaiseLimits(ctx context.Context, shop *openrails.Client, customer billing.C
 	}
 	_, err = shop.UpdateCustomer(ctx, c.ID, billing.UpdateCustomerParams{
 		CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 75_000_000}}, // $75 of arrears
-		Limits:       []billing.LimitOverride{{Limit: "weekly", Capacity: 8000}},   // replaces the plan's
 	})
 	return err
 	// guide:end

@@ -36,6 +36,22 @@ import (
 
 const receiptEvent = "one_off_purchase_completed"
 
+type receiptMailbox struct {
+	alertMailbox
+	atSend  chan struct{}
+	release <-chan struct{}
+}
+
+func (m *receiptMailbox) Send(ctx context.Context, email openrails.Email) error {
+	m.atSend <- struct{}{}
+	select {
+	case <-m.release:
+		return m.alertMailbox.Send(ctx, email)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S01/a-paid-invoice-sends-one-receipt-across-retries", func(t *testing.T) {
 		mail := &alertMailbox{refuse: 1}
@@ -66,6 +82,72 @@ func TestCustomerMessages(t *testing.T) {
 		require.Equal(t, a.alice.Email, deref(log[0].Recipient))
 		require.Nil(t, log[0].LastError)
 	})
+	t.Run("OR-J39-S32/competing-workers-that-saw-the-same-receipt-send-once", func(t *testing.T) {
+		smtpAccepted := make(chan struct{})
+		mail := &receiptMailbox{atSend: make(chan struct{}, 2), release: smtpAccepted}
+		atRenderer := make(chan struct{}, 2)
+		release := make(chan struct{})
+		a, _ := newPaymentWorld(t, func(w *world) {
+			w.deps.Email = mail
+			w.deps.MessageRenderer = func(ctx context.Context, _ billing.MessageData) (billing.MessageContent, bool, error) {
+				atRenderer <- struct{}{}
+				select {
+				case <-release:
+					return billing.MessageContent{}, false, nil
+				case <-ctx.Done():
+					return billing.MessageContent{}, false, ctx.Err()
+				}
+			}
+		})
+		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		paidExternally(t, a, alice, messageSale(t, a), "competing-receipt")
+		msgs, err := customerMessages(t, a.alpha, alice)
+		require.NoError(t, err)
+		require.Len(t, msgs, 1)
+		require.Equal(t, billing.MessageQueued, msgs[0].Status)
+		args := billingfact.SendArgs{MerchantID: a.alpha.MerchantID().UUID(), MessageID: msgs[0].ID.UUID()}
+		service := embedded.Graph(a.engine).Runtime.Messages
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		result := make(chan error, 2)
+		for range 2 {
+			go func() { result <- service.Send(ctx, args, false) }()
+		}
+		for range 2 {
+			select {
+			case <-atRenderer:
+			case <-ctx.Done():
+				t.Fatal("both workers did not reach the claim with the same receipt snapshot")
+			}
+		}
+		close(release)
+		select {
+		case <-mail.atSend:
+		case <-ctx.Done():
+			t.Fatal("no worker reached the sender")
+		}
+		// Hold the accepted attempt in sending until its competitor returns.
+		// Otherwise the first worker could finish before the second's claim.
+		select {
+		case <-mail.atSend:
+			t.Fatal("both workers reached the sender for one receipt")
+		case err := <-result:
+			require.NoError(t, err)
+		case <-ctx.Done():
+			t.Fatal("the stale worker did not return")
+		}
+		close(smtpAccepted)
+		select {
+		case err := <-result:
+			require.NoError(t, err)
+		case <-ctx.Done():
+			t.Fatal("the accepted attempt did not settle")
+		}
+		require.Len(t, mail.to(a.alice.Email), 1)
+		log := settledMessages(t, a.world, alice, 1)
+		require.Equal(t, billing.MessageSent, log[0].Status)
+		require.Equal(t, 1, log[0].Attempts)
+	})
 	t.Run("OR-J39-S02/a-billing-restore-sends-customers-nothing-again", func(t *testing.T) {
 		source := newWorld(t)
 		merchantID := source.alpha.MerchantID()
@@ -80,13 +162,13 @@ func TestCustomerMessages(t *testing.T) {
 			require.NoError(t, w.pool.QueryRow(t.Context(), query, merchantID.UUID()).Scan(&n))
 			return n
 		}
-		messages := "SELECT count(*) FROM " + pgx.Identifier{source.schema, "customer_messages"}.Sanitize() + " WHERE merchant_id = $1"
+		messages := "SELECT count(*) FROM " + pgx.Identifier{source.schema, "delivery_receipts"}.Sanitize() + " WHERE scope_id = $1"
 		require.Equal(t, 1, count(source, messages), "the source logged the fact's message")
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source)
 		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err)
-		require.Zero(t, count(target, "SELECT count(*) FROM "+pgx.Identifier{target.schema, "customer_messages"}.Sanitize()+" WHERE merchant_id = $1"),
+		require.Zero(t, count(target, "SELECT count(*) FROM "+pgx.Identifier{target.schema, "delivery_receipts"}.Sanitize()+" WHERE scope_id = $1"),
 			"the restore logs no message")
 		require.Zero(t, count(target, "SELECT count(*) FROM "+pgx.Identifier{target.schema + "_river", "river_job"}.Sanitize()+
 			" WHERE kind = 'openrails.customer_message' AND args->>'merchant_id' = $1::text"), "and queues no send job")
@@ -882,55 +964,6 @@ func TestCustomerMessages(t *testing.T) {
 		log, err := customerMessages(t, a.alpha, erased)
 		require.NoError(t, err)
 		require.Empty(t, log, "and queues no message")
-	})
-	t.Run("OR-J39-S32/two-sends-racing-for-one-message-send-it-once", func(t *testing.T) {
-		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
-		alice := customerOf(a.alice)
-		paidExternally(t, a, alice, messageSale(t, a), "raced-receipt")
-		log, err := customerMessages(t, a.alpha, alice)
-		require.NoError(t, err)
-		require.Len(t, log, 1)
-		require.Equal(t, billing.MessageQueued, log[0].Status)
-		mid := a.alpha.MerchantID().UUID()
-
-		// Both sends read the queued message, then wait on the customer's send
-		// lock, which the scenario holds.
-		const key = "hashtextextended('openrails.customer_messages:' || $1::uuid::text || ':' || $2::uuid::text, 0)"
-		lock, err := a.pool.Begin(t.Context())
-		require.NoError(t, err)
-		defer func() { _ = lock.Rollback(context.Background()) }()
-		_, err = lock.Exec(t.Context(), "SELECT pg_advisory_xact_lock("+key+")", mid, alice.UUID())
-		require.NoError(t, err)
-		messages := embedded.Graph(a.engine).Runtime.Messages
-		args := billingfact.SendArgs{MerchantID: mid, MessageID: log[0].ID.UUID()}
-		done := make(chan error, 2)
-		for range 2 {
-			go func() {
-				done <- messages.Send(merchant.WithID(context.Background(), a.alpha.MerchantID()), args, false)
-			}()
-		}
-		require.Eventually(t, func() bool {
-			var waiting int
-			err := a.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_locks l, (SELECT "+key+" AS k) h WHERE l.locktype = 'advisory' AND NOT l.granted"+
-				" AND l.classid = ((h.k >> 32) & 4294967295)::oid AND l.objid = (h.k & 4294967295)::oid AND l.objsubid = 1", mid, alice.UUID()).Scan(&waiting)
-			return err == nil && waiting == 2
-		}, 20*time.Second, 20*time.Millisecond, "both sends wait to claim the message")
-		require.NoError(t, lock.Rollback(t.Context()))
-		for range 2 {
-			select {
-			case err := <-done:
-				require.NoError(t, err)
-			case <-time.After(30 * time.Second):
-				t.Fatal("a send never returned")
-			}
-		}
-		require.Len(t, mail.to(a.alice.Email), 1, "the send that lost the claim sends nothing")
-		log, err = customerMessages(t, a.alpha, alice)
-		require.NoError(t, err)
-		require.Len(t, log, 1)
-		require.Equal(t, billing.MessageSent, log[0].Status)
-		require.Equal(t, 1, log[0].Attempts)
 	})
 }
 

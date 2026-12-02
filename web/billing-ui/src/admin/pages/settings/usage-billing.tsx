@@ -38,7 +38,6 @@ import type {
   TrustTier,
   UsageBillingCurrency,
 } from "#orck/client/generated/wire"
-import { allows } from "#orck/admin/pages/customers/spending-limits"
 import { useConfigurationEdit } from "./configuration-edit"
 
 // useUsageBillingShown is whether the Usage billing tab shows: the merchant
@@ -182,7 +181,7 @@ export function UsageBillingTab() {
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                {["Tier", "Reached by", "It allows"].map((h) => (
+                {["Tier", "Reached by"].map((h) => (
                   <TableHead key={h} className="text-muted-foreground">
                     {text(h)}
                   </TableHead>
@@ -195,9 +194,6 @@ export function UsageBillingTab() {
                   <TableCell className="font-medium">{tier.name}</TableCell>
                   <TableCell className="whitespace-normal">
                     {requirementsText(tier, text)}
-                  </TableCell>
-                  <TableCell className="whitespace-normal">
-                    {tierAllows(configuration, tier) || text("No limit")}
                   </TableCell>
                 </TableRow>
               ))}
@@ -232,19 +228,6 @@ function requirementsText(tier: TrustTier, text: (s: string) => string) {
       ].filter(Boolean)
       return `${code}: ${parts.join(", ") || text("any payment")}`
     })
-    .join(" · ")
-}
-
-// tierAllows is the spend windows of the policy bound to tier, in each
-// currency it names.
-function tierAllows(configuration: MerchantConfigurationState, tier: TrustTier) {
-  const currencies = [
-    ...new Set(tier.requirements.map((r) => r.currency.toUpperCase())),
-  ]
-  return [
-    ...new Set(currencies.map((c) => allows(configuration, tier.name, c))),
-  ]
-    .filter(Boolean)
     .join(" · ")
 }
 

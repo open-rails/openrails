@@ -340,7 +340,7 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 		// Standalone movements already stored remain readable beside folded ones.
 		legacy, err := json.Marshal(map[string]any{"version": 1, "revision": first.Revision, "price_id": first.ID, "archived": false})
 		require.NoError(t, err)
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "change_log"}.Sanitize()+" (merchant_id, occurred_at, actor, source, object_type, object_id, action, changes) VALUES ($1, $2, 'system', 'api', 'price', 'tiered:monthly', 'move', $3)", a.alpha.MerchantID().UUID(), moves[len(moves)-1].OccurredAt.Add(-time.Hour), legacy)
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "merchant_config_changes"}.Sanitize()+" (merchant_id, occurred_at, actor, source, object_type, object_id, action, changes) VALUES ($1, $2, 'system', 'api', 'price', 'tiered:monthly', 'move', $3)", a.alpha.MerchantID().UUID(), moves[len(moves)-1].OccurredAt.Add(-time.Hour), legacy)
 		require.NoError(t, err)
 		mixed, err := a.alphaRemote.ListPriceHistory(t.Context(), second.ID, billing.PageRequest{})
 		require.NoError(t, err)

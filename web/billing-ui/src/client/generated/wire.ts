@@ -20,12 +20,6 @@ export type AcknowledgeFindingsParams = {
   ids?: string[]
 }
 
-export type AdjustCustomerLimitParams = {
-  limit?: string
-  amount?: string
-  source_id?: string
-}
-
 export type AdminAccess = {
   admin: "none" | "read" | "update"
   catalog: "none" | "read" | "update"
@@ -101,6 +95,7 @@ export type ApplyFixedPrice = {
 export type ApplyLimit = {
   expected_revision?: number
   product?: string | null
+  tier?: string | null
   meter?: string | null
   unit?: string | null
   capacity?: string | null
@@ -196,7 +191,7 @@ export type BalanceTransaction = {
   id: string
   customer_id: string
   currency: string
-  type: "deposit" | "expire" | "owed_accrual" | "owed_payment" | "owed_reopened" | "owed_repayment" | "owed_writeoff" | "refund" | "refund_failed" | "refund_pending" | "refund_reversed" | "spend"
+  type: "deposit" | "expire" | "owed_accrual" | "owed_payment" | "owed_reopened" | "owed_repayment" | "owed_writeoff" | "refund" | "spend"
   amount: string
   credit_grant_id: string | null
   invoker: string | null
@@ -246,7 +241,6 @@ export type BillingImportResult = {
 export type BillingPolicy = {
   name: string
   outstanding_cap_amount?: string
-  spend_windows?: BudgetWindow[]
   collection_threshold_amount?: string
   delinquency_grace_days?: number
   delinquency_amount_floor?: string
@@ -620,8 +614,7 @@ export type CreditGrant = {
   remaining_amount: string
   expired_amount: string
   refunded_amount: string
-  refunding_amount: string
-  state: "active" | "expired" | "pending" | "refund_pending" | "refunded" | "scheduled" | "spent"
+  state: "active" | "expired" | "pending" | "refunded" | "scheduled" | "spent"
   funding_source: "grant" | "import" | "promotion" | "purchase" | "recurring"
   paid_amount: string | null
   paid_currency: string | null
@@ -757,7 +750,6 @@ export type CustomerSettings = {
   credit_limits: CreditLimit[]
   trust_levels: TrustLevel[]
   low_balance_lines: LowBalanceLine[]
-  limits: LimitOverride[]
   billing_policy: string | null
   invoice_profile: InvoiceProfile | null
 }
@@ -921,7 +913,7 @@ export type Dispute = {
   psp_id: string
   customer_id: string | null
   payment_id: string | null
-  kind: "chargeback" | "inquiry" | "prevented" | "unknown"
+  kind: "chargeback" | "fraud_warning" | "inquiry" | "prevented" | "unknown"
   status: "closed" | "lost" | "open" | "unreported" | "won"
   network: "amex" | "diners" | "discover" | "jcb" | "mastercard" | "other" | "unionpay" | "unknown" | "visa"
   reason: "authorization" | "canceled_recurring" | "credit_not_processed" | "duplicate" | "fraud" | "not_as_described" | "not_received" | "other" | "processing_error" | "unknown" | "unrecognized"
@@ -931,10 +923,11 @@ export type Dispute = {
   currency: string | null
   disputed_at: string
   chargeback_at: string | null
-  evidence_due_at: string | null
   closed_at: string | null
   reversal_payment_id: string | null
   recovery_payment_id: string | null
+  actionable: boolean | null
+  response: "disputed" | "nothing_to_refund" | "pending" | "recorded" | "refunded" | null
 }
 
 export type DisputeStanding = {
@@ -1208,6 +1201,13 @@ export type HeldEntitlements = {
   truncated: boolean
 }
 
+export type InFlight = {
+  customer_id?: string
+  limit?: string
+  unit?: string
+  amount?: string
+}
+
 export type Invoice = {
   id: string
   customer_id: string
@@ -1419,7 +1419,6 @@ export type LeaseUsage = {
   customer_id?: string
   invoker?: string
   invoker_type?: "customer" | "delegated"
-  trust_level?: string | null
   roles?: string[]
   resource?: string | null
   currency?: string
@@ -1447,9 +1446,10 @@ export type LeaseUsageResult = {
 
 export type Limit = {
   key: string
-  product_id: string
-  product: string
-  meter: string | null
+  product_id?: string
+  product?: string
+  tier?: string
+  meter: string
   unit: string
   capacity: string
   reset: LimitReset
@@ -1457,17 +1457,6 @@ export type Limit = {
   revision: number
   created_at: string
   updated_at: string
-}
-
-export type LimitCapacity = {
-  limit: string
-  capacity: string
-}
-
-export type LimitOverride = {
-  inherit?: boolean
-  limit: string
-  capacity: string
 }
 
 export type LimitReset = {
@@ -1482,9 +1471,9 @@ export type LimitSet = {
   trust_level: string
   trust_level_source: "default" | "explicit" | "rule"
   limits: string[]
-  capacities: LimitCapacity[]
+  spend_rates: Record<string, number> | null
   credit_line: string
-  balance_deny_code: "budget_exceeded" | "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "limit_reached" | "outstanding_cap_reached"
+  balance_deny_code: "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "limit_reached" | "outstanding_cap_reached"
   refusal: Refusal | null
 }
 
@@ -2519,7 +2508,7 @@ export type RefundPaymentParams = {
 }
 
 export type Refusal = {
-  deny_code: "budget_exceeded" | "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "limit_reached" | "outstanding_cap_reached"
+  deny_code: "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "limit_reached" | "outstanding_cap_reached"
   limit: string | null
   resets_at: string | null
   retry_after_seconds: number | null
@@ -2639,6 +2628,7 @@ export type SetDefaultPaymentMethodParams = {
 
 export type SetLimitParams = {
   product?: string
+  tier?: string
   meter?: string
   unit?: string
   capacity?: string
@@ -2952,6 +2942,7 @@ export type SubscriptionTerms = {
 export type SyncLeasesParams = {
   lease_id?: string
   usage?: LeaseUsage[]
+  in_flight?: InFlight[]
   views?: ViewParams[]
   close?: boolean
 }
@@ -3004,7 +2995,6 @@ export type UpdateCustomerParams = {
   credit_limits?: CreditLimit[]
   trust_levels?: TrustLevel[]
   low_balance_lines?: LowBalanceLine[]
-  limits?: LimitOverride[]
   billing_policy?: string | null
   invoice_profile?: InvoiceProfile | null
 }
@@ -3188,6 +3178,7 @@ export type ViewCount = {
 
 export type ViewLimit = {
   limit: string
+  meter: string
   unit: string
   reset: LimitReset | null
   overrun: "admit_while_positive" | "require_estimate"
@@ -3219,7 +3210,6 @@ export type ViewParams = {
   customer_id?: string
   invoker?: string
   invoker_type?: "customer" | "delegated"
-  trust_level?: string | null
   roles?: string[]
   resource?: string | null
   currency?: string

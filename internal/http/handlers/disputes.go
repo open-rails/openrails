@@ -119,7 +119,7 @@ func disputeToAPI(d gen.BillingDispute) billing.Dispute {
 		ID: billing.DisputeID(d.ID), ProviderRef: d.ProviderRef, Rail: billing.Rail(d.Rail), PSPID: billing.PSPID(d.PspID),
 		Kind: billing.DisputeKind(d.Kind), Status: billing.DisputeStatus(d.Status), Network: billing.CardNetwork(d.Network),
 		Reason: billing.DisputeReason(d.Reason), Amount: d.Amount, DisputedAt: d.DisputedAt.UTC(),
-		ChargebackAt: utcPtr(d.ChargebackAt), EvidenceDueAt: utcPtr(d.EvidenceDueAt), ClosedAt: utcPtr(d.ClosedAt),
+		ChargebackAt: utcPtr(d.ChargebackAt), ClosedAt: utcPtr(d.ClosedAt), Actionable: d.Actionable,
 	}
 	if d.ReasonCode != nil {
 		out.ReasonCode = *d.ReasonCode
@@ -146,6 +146,10 @@ func disputeToAPI(d gen.BillingDispute) billing.Dispute {
 	if d.RecoveryPaymentID != nil {
 		payment := billing.PaymentID(*d.RecoveryPaymentID)
 		out.RecoveryPaymentID = &payment
+	}
+	if d.Response != nil {
+		response := billing.DisputeResponse(*d.Response)
+		out.Response = &response
 	}
 	return out
 }
