@@ -588,7 +588,7 @@ func TestNMIRecovery(t *testing.T) {
 					// A failed read waits for the hourly verification retry, which
 					// reads the charge.
 					a.clock.Advance(time.Hour)
-					runRegistered(t, fleet, "openrails.billing_pass", 2)
+					wakeJobs(t, fleet, "openrails.psp_reads")
 				} else {
 					// NMI's notice of the moved schedule is what reads the charge again.
 					nmiScheduleNotice(t, a, "evt_lagging_index", *sub.RailSubscriptionID)

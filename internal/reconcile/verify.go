@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -105,7 +106,8 @@ func (v *Verifier) wakeRead(ctx context.Context, mid, psp uuid.UUID, immediate b
 		if immediate {
 			return WakePSPReads(ctx, d, mid, psp)
 		}
-		return d.QueueRiverJobNowTx(ctx, tx, PSPReadsArgs{MerchantID: mid, PSPID: psp}, nil)
+		_, err := d.InsertRiverJobTx(ctx, tx, PSPReadsArgs{MerchantID: mid, PSPID: psp}, nil)
+		return err
 	})
 }
 
@@ -121,12 +123,17 @@ func (v *Verifier) lifecycle() *subscriptions.SubscriptionLifecycleService {
 // Pass reads the merchant's queued verifications as part of an operator refresh.
 func (v *Verifier) Pass(ctx context.Context, mid billing.MerchantID) error {
 	v.init()
-	psps, err := v.DB.Gen(ctx).ListPSPVerificationAccounts(ctx, mid.UUID())
+	psps, err := v.DB.Gen(ctx).ExpeditePSPVerifications(ctx, gen.ExpeditePSPVerificationsParams{MerchantID: mid.UUID(), Now: v.Clock.Now().UTC()})
 	if err != nil {
 		return err
 	}
 	var errs error
+	seen := map[uuid.UUID]bool{}
 	for _, psp := range psps {
+		if seen[psp] {
+			continue
+		}
+		seen[psp] = true
 		_, err := v.ReadQueued(ctx, mid, psp)
 		errs = errors.Join(errs, err)
 	}

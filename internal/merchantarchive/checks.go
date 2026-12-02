@@ -121,8 +121,7 @@ var omittedColumns = map[string]string{
 	// the merchant's to edit: the customer signs in again at the destination.
 	"customers": "signed_in_at",
 	// How many transactions a daily read answered is the source's own read;
-	// the destination's first daily read counts its own. page is an
-	// interrupted bulk verification's cursor: its rows stay at the source.
+	// the destination's first daily read counts its own.
 	"psp_refresh_watermarks": "rows_read",
 	// Credential evidence belongs to the source deployment's configuration;
 	// the destination validates and fingerprints its own.

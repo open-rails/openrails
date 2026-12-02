@@ -486,18 +486,19 @@ func TestBackgroundJobs(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool {
 			n, failed := verificationRead(t, a, sub.ID)
-			return n == 3 && failed != ""
-		}, 20*time.Second, 20*time.Millisecond, "the verifier tries a failing read three times, then leaves the row unverified")
+			return n == 1 && failed != ""
+		}, 20*time.Second, 20*time.Millisecond, "a failed read leaves the verification queued")
 		failed := reads.Load()
 		require.NotZero(t, failed)
 		for _, wait := range []time.Duration{0, 59 * time.Minute} {
 			a.clock.Advance(wait)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			wakeJobs(t, fleet, "openrails.psp_reads")
 			require.Never(t, func() bool { return reads.Load() != failed }, time.Second, 20*time.Millisecond, "a failed read waits for the hourly retry")
 		}
 		down.Store(false)
 		a.clock.Advance(time.Minute)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
 			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.rebill.missed"})
 			return err == nil && len(findings.Items) == 1

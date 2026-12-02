@@ -53,11 +53,11 @@ UPDATE billing.psp_reads
 SET due_at = sqlc.arg(due_at)::timestamptz, attempts = attempts + 1, last_read_at = sqlc.arg(read_at)::timestamptz, last_error = sqlc.narg(last_error)::text, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]);
 
--- name: ListPSPVerificationAccounts :many
--- The merchant's PSPs with verifications to read.
-SELECT DISTINCT psp_id FROM billing.psp_reads
+-- name: ExpeditePSPVerifications :many
+-- An operator refresh reads pending verifications now.
+UPDATE billing.psp_reads SET due_at = LEAST(due_at, sqlc.arg(now)::timestamptz)
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND reason = 'unverified'
-ORDER BY psp_id;
+RETURNING psp_id;
 
 -- CROSS-MERCHANT: recover missed verification wake-ups by merchant and PSP.
 -- name: ListDuePSPReadAccounts :many
