@@ -283,6 +283,11 @@
       "name": "Successful one-off charge commits exact payment invoice access and event"
     },
     {
+      "id": "OR-J34-S55",
+      "journey": "J34",
+      "name": "A charge limit of one admits one checkout and replays its receipt. The next charge stays pending before reaching the provider, and replay still books one charge"
+    },
+    {
       "id": "OR-J09-S02",
       "journey": "J09",
       "name": "Required customer action resolves once through confirmation"

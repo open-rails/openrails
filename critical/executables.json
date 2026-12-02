@@ -171,6 +171,9 @@
     "OR-J09-S01": [
       "TestCheckout/OR-J09-S01/real-charge-invoice-access-and-committed-event"
     ],
+    "OR-J34-S55": [
+      "TestExternalChargeBreaker/OR-J34-S55/the-next-new-charge-waits-before-reaching-the-gateway"
+    ],
     "OR-J09-S02": [
       "TestCheckoutBoundaries/OR-J09-S02/customer-challenge-settles-only-after-confirmation"
     ],
