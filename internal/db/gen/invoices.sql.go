@@ -261,15 +261,21 @@ func (q *Queries) CreateInvoiceLine(ctx context.Context, arg CreateInvoiceLinePa
 }
 
 const createRenewalInvoice = `-- name: CreateRenewalInvoice :execrows
+WITH original AS (
+    SELECT s.checkout_invoice_id, o.checkout_session_id
+    FROM billing.subscriptions s
+    JOIN billing.invoices o ON o.merchant_id = s.merchant_id AND o.id = s.checkout_invoice_id
+    WHERE s.merchant_id = $1::uuid AND s.id = $6::uuid
+)
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind, checkout_invoice_id
+    subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind, checkout_invoice_id, checkout_session_id
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, 'subscription',
     'open', 'requires_payment_method', $4::text, $5::bigint,
     $6::uuid, $7::timestamptz, $8::timestamptz,
     $9::timestamptz, $10::timestamptz, $10::timestamptz, 'renewal',
-    (SELECT s.checkout_invoice_id FROM billing.subscriptions s WHERE s.merchant_id = $1::uuid AND s.id = $6::uuid)
+    (SELECT checkout_invoice_id FROM original), (SELECT checkout_session_id FROM original)
 )
 ON CONFLICT (merchant_id, subscription_id, period_starts_at) WHERE origin = 'subscription' AND collection_owner = 'engine' AND subscription_bill_kind = 'renewal' DO NOTHING
 `
@@ -1975,7 +1981,8 @@ UPDATE billing.subscriptions s
 SET checkout_invoice_id = o.id
 FROM billing.invoices o
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.checkout_invoice_id IS NULL
-  AND o.merchant_id = s.merchant_id AND o.id = $3::uuid AND o.purchase_number IS NOT NULL
+  AND o.merchant_id = s.merchant_id AND o.customer_id = s.customer_id AND o.id = $3::uuid
+  AND (o.checkout_session_id IS NOT NULL OR o.purchase_number IS NOT NULL)
 RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 
