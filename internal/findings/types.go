@@ -54,6 +54,8 @@ var registry = []Spec{
 	{Type: "life.charge_after_cancel", Label: "Charged after cancellation", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.customer.messages_rate_limited", Label: "Customer messages rate-limited", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 	{Type: "life.customer.messages_sender_refused", Label: "Mail server refused the sender", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
+	{Type: "life.customer.messages_send_failing", Label: "Customer messages keep failing to send", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
+	{Type: "life.customer.messages_no_sender", Label: "Customer messages have no sender", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
 	{Type: "life.decline.unmapped", Label: "Decline code without a meaning", Severity: SeverityLow, Class: ClassInfo, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertNone},
 	// A breaker trip, one per trip; it alerts as itself (alertjob.HoldAlert).
 	{Type: "life.checkout_session.late_payment", Label: "Payment after its checkout closed", Severity: SeverityCritical, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},

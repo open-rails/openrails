@@ -145,7 +145,7 @@ func sample(eventType string) fact {
 	case models.NotificationPremiumStarted:
 		d.SubscriptionID, d.Amount, d.PeriodStartsAt, d.PeriodEndsAt = sub, amount(9_990_000), &at, &later
 	case models.NotificationPremiumRenewed:
-		d.SubscriptionID, d.PeriodStartsAt, d.PeriodEndsAt = sub, &at, &later
+		d.SubscriptionID, d.Amount, d.PeriodStartsAt, d.PeriodEndsAt = sub, amount(9_990_000), &at, &later
 	case models.NotificationPremiumEnded:
 		d.SubscriptionID, d.Reason, d.EndedAt, d.AccessEnded = sub, "user_cancel", &at, true
 	case models.NotificationSubscriptionCanceled:

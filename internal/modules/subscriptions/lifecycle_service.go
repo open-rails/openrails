@@ -1109,6 +1109,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 		}
 		notification, err := s.applyRenewalEffects(ctx, db, subscription, renewalEffects{
 			PeriodStart: periodStartsAt, PeriodEnd: periodEndsAt,
+			Amount: amount, Currency: catalogwire.Currency(currency),
 			Downgrade: applyingDowngrade, ProductName: productName,
 			FromProductID: fromProductID, FromProductName: fromProductName,
 			PreserveLifecycle: preserveLifecycle, Reinstate: params.AllowTerminalReactivation, KeepCanceled: params.KeepCanceled,

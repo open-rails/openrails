@@ -1882,7 +1882,7 @@
       "TestCustomerMessages/OR-J39-S04/a-fact-on-a-test-psp-is-test-environment-and-the-fact-is-emitted"
     ],
     "OR-J39-S05": [
-      "TestCustomerMessages/OR-J39-S05/messages-past-the-hourly-cap-are-rate-limited-with-a-finding"
+      "TestCustomerMessages/OR-J39-S05/a-message-past-the-hourly-cap-waits-with-a-finding"
     ],
     "OR-J39-S06": [
       "TestCustomerMessages/OR-J39-S06/erasing-a-customer-erases-its-message-log"
@@ -3402,6 +3402,33 @@
     ],
     "OR-J39-S32": [
       "TestCustomerMessages/OR-J39-S32/competing-workers-that-saw-the-same-receipt-send-once"
+    ],
+    "OR-J39-S41": [
+      "TestCustomerMessages/OR-J39-S41/mail-outages-wait-without-attempts-and-a-missing-sender-raises-a-finding",
+      "TestCustomerMessages/OR-J39-S41/mail-outages-wait-without-attempts-and-a-missing-sender-raises-a-finding/an-outage-waits",
+      "TestCustomerMessages/OR-J39-S41/mail-outages-wait-without-attempts-and-a-missing-sender-raises-a-finding/no-sender-is-a-finding"
+    ],
+    "OR-J39-S42": [
+      "TestCustomerMessages/OR-J39-S42/a-message-past-the-cap-is-sent-once-the-window-passes"
+    ],
+    "OR-J39-S43": [
+      "TestCustomerMessages/OR-J39-S43/an-enabled-renewal-email-shows-the-amount-charged"
+    ],
+    "OR-J39-S44": [
+      "TestCustomerMessages/OR-J39-S44/access-ended-notices-are-deduplicated-per-product"
+    ],
+    "OR-J39-S46": [
+      "TestCustomerMessages/OR-J39-S46/a-data-refusal-raises-a-sender-finding-without-the-reply-text"
+    ],
+    "OR-J39-S47": [
+      "TestCustomerMessages/OR-J39-S47/a-misconfigured-sender-holds-a-message-until-it-is-too-old-then-fails-it-with-its-reason",
+      "TestCustomerMessages/OR-J39-S47/a-misconfigured-sender-holds-a-message-until-it-is-too-old-then-fails-it-with-its-reason/wrong-credentials",
+      "TestCustomerMessages/OR-J39-S47/a-misconfigured-sender-holds-a-message-until-it-is-too-old-then-fails-it-with-its-reason/no-from-address"
+    ],
+    "OR-J39-S48": [
+      "TestCustomerMessages/OR-J39-S48/an-outage-or-the-cap-ends-a-message-once-it-is-too-old-to-wait",
+      "TestCustomerMessages/OR-J39-S48/an-outage-or-the-cap-ends-a-message-once-it-is-too-old-to-wait/outage",
+      "TestCustomerMessages/OR-J39-S48/an-outage-or-the-cap-ends-a-message-once-it-is-too-old-to-wait/cap"
     ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"

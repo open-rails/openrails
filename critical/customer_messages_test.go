@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/textproto"
 	"slices"
 	"strings"
 	"sync"
@@ -32,7 +34,9 @@ import (
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -539,7 +543,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.Empty(t, mail.all(), "a test PSP's facts send no automatic email")
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, alice))
 	})
-	t.Run("OR-J39-S05/messages-past-the-hourly-cap-are-rate-limited-with-a-finding", func(t *testing.T) {
+	t.Run("OR-J39-S05/a-message-past-the-hourly-cap-waits-with-a-finding", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
@@ -547,19 +551,273 @@ func TestCustomerMessages(t *testing.T) {
 		for i := range 11 {
 			paidExternally(t, a, alice, lines, fmt.Sprintf("capped-%02d", i))
 		}
-		startFleet(t, a.world)
-		log := settledMessages(t, a.world, alice, 11)
-		statuses := map[billing.MessageStatus]int{}
-		for _, m := range log {
-			statuses[m.Status]++
-		}
-		require.Equal(t, map[billing.MessageStatus]int{billing.MessageSent: 10, billing.MessageRateLimited: 1}, statuses)
+		fleet := startFleet(t, a.world)
+		var log []billing.CustomerMessage
+		require.Eventually(t, func() bool {
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
+			if err != nil || len(jobs.Jobs) != 1 {
+				return false
+			}
+			log, err = customerMessages(t, a.alpha, alice)
+			return err == nil && len(log) == 11 && len(ofStatus(log, billing.MessageSent)) == 10
+		}, 30*time.Second, 20*time.Millisecond, "the message past the cap waits, its job snoozed")
+		waiting := ofStatus(log, billing.MessageQueued)
+		require.Len(t, waiting, 1)
+		require.Zero(t, waiting[0].Attempts)
 		require.Len(t, mail.to(a.alice.Email), 10)
 		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.messages_rate_limited"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
 		require.Equal(t, alice.String(), findings.Items[0].SubjectKey)
 		require.Equal(t, billing.FindingStatus("requires_review"), findings.Items[0].Status)
+	})
+	t.Run("OR-J39-S41/mail-outages-wait-without-attempts-and-a-missing-sender-raises-a-finding", func(t *testing.T) {
+		t.Run("an-outage-waits", func(t *testing.T) {
+			sender := &swappableSender{to: &offlineMailbox{}}
+			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = sender })
+			alice := customerOf(a.alice)
+			paidExternally(t, a, alice, messageSale(t, a), "outage-receipt")
+			args, service := messageJob(t, a, alice)
+			for range 3 {
+				var snooze *rivertype.JobSnoozeError
+				require.ErrorAs(t, service.Send(t.Context(), args, true), &snooze, "even the last attempt waits")
+				require.Equal(t, 15*time.Minute, snooze.Duration)
+			}
+			log, err := customerMessages(t, a.alpha, alice)
+			require.NoError(t, err)
+			require.Len(t, log, 1)
+			require.Equal(t, billing.MessageQueued, log[0].Status)
+			require.Equal(t, 3, log[0].Attempts)
+			require.Equal(t, billing.MessageSendFailed, lastError(log[0]))
+			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.messages_send_failing"})
+			require.NoError(t, err)
+			require.Len(t, findings.Items, 1)
+			require.Equal(t, "deployment_sender", findings.Items[0].SubjectKey)
+			require.EqualValues(t, 3, findings.Items[0].Evidence["attempts"])
+			require.NotContains(t, findings.Items[0].Evidence, "recipient")
+			mail := &alertMailbox{}
+			sender.set(mail)
+			require.NoError(t, service.Send(t.Context(), args, true))
+			log = settledMessages(t, a.world, alice, 1)
+			require.Equal(t, billing.MessageSent, log[0].Status)
+			require.Equal(t, 4, log[0].Attempts)
+			require.Len(t, mail.to(a.alice.Email), 1)
+			findings, err = a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.messages_send_failing"})
+			require.NoError(t, err)
+			require.Empty(t, findings.Items, "the accepted send resolves it")
+		})
+		t.Run("no-sender-is-a-finding", func(t *testing.T) {
+			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = nil })
+			alice := customerOf(a.alice)
+			paidExternally(t, a, alice, messageSale(t, a), "no-sender-receipt")
+			args, service := messageJob(t, a, alice)
+			require.NoError(t, service.Send(t.Context(), args, true))
+			log := settledMessages(t, a.world, alice, 1)
+			require.Equal(t, billing.MessageFailed, log[0].Status)
+			require.Equal(t, billing.MessageNoSender, lastError(log[0]))
+			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.messages_no_sender"})
+			require.NoError(t, err)
+			require.Len(t, findings.Items, 1)
+			require.Equal(t, "no_sender", findings.Items[0].SubjectKey)
+		})
+	})
+	t.Run("OR-J39-S42/a-message-past-the-cap-is-sent-once-the-window-passes", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		alice := customerOf(a.alice)
+		lines := messageSale(t, a)
+		for i := range 11 {
+			paidExternally(t, a, alice, lines, fmt.Sprintf("delayed-%02d", i))
+		}
+		log, err := customerMessages(t, a.alpha, alice)
+		require.NoError(t, err)
+		require.Len(t, log, 11)
+		service := embedded.Graph(a.engine).Runtime.Messages
+		for _, m := range log[:10] {
+			require.NoError(t, service.Send(t.Context(), billingfact.SendArgs{MerchantID: a.alpha.MerchantID().UUID(), MessageID: m.ID.UUID()}, false))
+		}
+		args := billingfact.SendArgs{MerchantID: a.alpha.MerchantID().UUID(), MessageID: log[10].ID.UUID()}
+		var snooze *rivertype.JobSnoozeError
+		require.ErrorAs(t, service.Send(t.Context(), args, true), &snooze, "even the last attempt waits")
+		require.Equal(t, messages.RateWindow/messages.RateCap, snooze.Duration)
+		log, err = customerMessages(t, a.alpha, alice)
+		require.NoError(t, err)
+		require.Equal(t, billing.MessageQueued, log[10].Status)
+		require.Zero(t, log[10].Attempts)
+		require.Len(t, mail.to(a.alice.Email), 10)
+		a.clock.Advance(messages.RateWindow + time.Second)
+		require.NoError(t, service.Send(t.Context(), args, true))
+		log = settledMessages(t, a.world, alice, 11)
+		for _, m := range log {
+			require.Equal(t, billing.MessageSent, m.Status)
+			require.Equal(t, 1, m.Attempts)
+		}
+		require.Len(t, mail.to(a.alice.Email), 11)
+	})
+	t.Run("OR-J39-S43/an-enabled-renewal-email-shows-the-amount-charged", func(t *testing.T) {
+		mail := &alertMailbox{}
+		on := true
+		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) {
+			w.deps.Email = mail
+			declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"premium_renewed": {Enabled: &on}}})
+		})
+		executeEngineRenewal(t, a, sub)
+		renewalSettled(t, a, p, sub, *sub.CurrentPeriodEndsAt)
+		liveMoney(t, a.world)
+		startFleet(t, a.world)
+		receipt := sentAbout(t, a, mail, "premium_renewed", "Your subscription to Alpha has renewed")
+		require.Contains(t, receipt.Text, "Amount: 10.00 USD")
+	})
+	t.Run("OR-J39-S44/access-ended-notices-are-deduplicated-per-product", func(t *testing.T) {
+		w := newWorld(t, func(w *world) {
+			w.posture = "full"
+			publicPastClock(w, 0)
+		})
+		customer := billing.CustomerID(uuid.New())
+		productA, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pass-a", DisplayName: "Pass A"})
+		require.NoError(t, err)
+		productB, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pass-b", DisplayName: "Pass B"})
+		require.NoError(t, err)
+		_, err = w.alpha.CreateProductAccess(t.Context(), "pass-a", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: productA.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+		// A lapses untold; B's ending is told after A closed, as a
+		// subscription end processed late is.
+		w.clock.Advance(90 * time.Minute)
+		now := w.clock.Now()
+		require.NoError(t, subscriptions.NewNotificationService(database).RecordAccessEnded(ctx, customer.UUID(), productB.ID, billing.SubscriptionID{}, now, now, "critical"))
+		require.Equal(t, 1, accessEndedNotices(t, w, customer))
+		id := customer.UUID()
+		_, err = converge.NewConvergeEngine(database, w.clock).Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
+		require.NoError(t, err)
+		require.Equal(t, 2, accessEndedNotices(t, w, customer), "B's ending does not stand in for A's")
+	})
+	t.Run("OR-J39-S46/a-data-refusal-raises-a-sender-finding-without-the-reply-text", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = &dataRefusedMailbox{} })
+		alice := customerOf(a.alice)
+		paidExternally(t, a, alice, messageSale(t, a), "data-refused-receipt")
+		args, service := messageJob(t, a, alice)
+		err := service.Send(t.Context(), args, false)
+		require.Error(t, err)
+		var snooze *rivertype.JobSnoozeError
+		require.False(t, errors.As(err, &snooze), "a DATA refusal may be about this message: it uses an attempt")
+		log, err := customerMessages(t, a.alpha, alice)
+		require.NoError(t, err)
+		require.Len(t, log, 1)
+		require.Equal(t, billing.MessageQueued, log[0].Status, "retried with its attempts")
+		require.Equal(t, 1, log[0].Attempts)
+		require.Equal(t, billing.MessageSendFailed, lastError(log[0]))
+		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.messages_sender_refused"})
+		require.NoError(t, err)
+		require.Len(t, findings.Items, 1)
+		require.Equal(t, "DATA", findings.Items[0].Evidence["step"])
+		require.EqualValues(t, 554, findings.Items[0].Evidence["reply_code"])
+		require.Empty(t, findings.Items[0].Evidence["reply"], "a DATA reply can quote the recipient")
+	})
+	t.Run("OR-J39-S47/a-misconfigured-sender-holds-a-message-until-it-is-too-old-then-fails-it-with-its-reason", func(t *testing.T) {
+		for _, c := range []struct {
+			name   string
+			sender func(*testing.T, *smtptest.Server) openrails.EmailSender
+			code   billing.MessageError
+			step   string
+		}{
+			{"wrong-credentials", func(t *testing.T, server *smtptest.Server) openrails.EmailSender {
+				return smtpSender(t, server, "a-wrong-one")
+			}, billing.MessageSenderRefused, "AUTH"},
+			{"no-from-address", func(t *testing.T, server *smtptest.Server) openrails.EmailSender {
+				sender, err := smtp.New(smtp.Config{Host: server.Host, Port: server.Port, Timeout: 5 * time.Second})
+				require.NoError(t, err)
+				return smtpmail.EmailSender(sender)
+			}, billing.MessageNoFromAddress, "From"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				server := smtptest.Start(t, smtptest.Options{Username: "openrails", Password: "the-right-one"})
+				a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = c.sender(t, server) })
+				alice := customerOf(a.alice)
+				paidExternally(t, a, alice, messageSale(t, a), "misconfigured-"+c.name)
+				args, service := messageJob(t, a, alice)
+				var snooze *rivertype.JobSnoozeError
+				require.ErrorAs(t, service.Send(t.Context(), args, true), &snooze, "even the last attempt waits for the sender")
+				require.Equal(t, 15*time.Minute, snooze.Duration)
+				log, err := customerMessages(t, a.alpha, alice)
+				require.NoError(t, err)
+				require.Len(t, log, 1)
+				require.Equal(t, billing.MessageQueued, log[0].Status)
+				require.Equal(t, c.code, lastError(log[0]))
+				findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.messages_sender_refused"})
+				require.NoError(t, err)
+				require.Len(t, findings.Items, 1)
+				require.Equal(t, c.step, findings.Items[0].Evidence["step"])
+
+				// The receipt's age is read on the database's clock, which ran
+				// on while the scenario's stood still.
+				a.clock.Advance(messages.MaxWait + time.Hour)
+				require.NoError(t, service.Send(t.Context(), args, false), "too old to wait again, it ends and its job completes")
+				log, err = customerMessages(t, a.alpha, alice)
+				require.NoError(t, err)
+				require.Equal(t, billing.MessageFailed, log[0].Status)
+				require.Equal(t, c.code, lastError(log[0]))
+				require.Equal(t, 2, log[0].Attempts)
+				require.NoError(t, service.Send(t.Context(), args, false), "an ended message is not tried again")
+				log, err = customerMessages(t, a.alpha, alice)
+				require.NoError(t, err)
+				require.Equal(t, 2, log[0].Attempts)
+				require.Empty(t, server.Messages())
+			})
+		}
+	})
+	t.Run("OR-J39-S48/an-outage-or-the-cap-ends-a-message-once-it-is-too-old-to-wait", func(t *testing.T) {
+		t.Run("outage", func(t *testing.T) {
+			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = &offlineMailbox{} })
+			alice := customerOf(a.alice)
+			paidExternally(t, a, alice, messageSale(t, a), "outage-expires")
+			args, service := messageJob(t, a, alice)
+			var snooze *rivertype.JobSnoozeError
+			require.ErrorAs(t, service.Send(t.Context(), args, true), &snooze)
+			a.clock.Advance(messages.MaxWait + time.Hour)
+			require.NoError(t, service.Send(t.Context(), args, false))
+			log, err := customerMessages(t, a.alpha, alice)
+			require.NoError(t, err)
+			require.Len(t, log, 1)
+			require.Equal(t, billing.MessageFailed, log[0].Status)
+			require.Equal(t, billing.MessageSendFailed, lastError(log[0]))
+			require.Equal(t, 2, log[0].Attempts)
+		})
+		t.Run("cap", func(t *testing.T) {
+			mail := &alertMailbox{}
+			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+			alice := customerOf(a.alice)
+			lines := messageSale(t, a)
+			for i := range 21 {
+				paidExternally(t, a, alice, lines, fmt.Sprintf("capped-expires-%02d", i))
+			}
+			log, err := customerMessages(t, a.alpha, alice)
+			require.NoError(t, err)
+			require.Len(t, log, 21)
+			service := embedded.Graph(a.engine).Runtime.Messages
+			send := func(m billing.CustomerMessage, last bool) error {
+				return service.Send(t.Context(), billingfact.SendArgs{MerchantID: a.alpha.MerchantID().UUID(), MessageID: m.ID.UUID()}, last)
+			}
+			for _, m := range log[:10] {
+				require.NoError(t, send(m, false))
+			}
+			var snooze *rivertype.JobSnoozeError
+			require.ErrorAs(t, send(log[10], false), &snooze)
+			// Past MaxWait, ten newer messages fill the window again.
+			a.clock.Advance(messages.MaxWait + time.Hour)
+			for _, m := range log[11:] {
+				require.NoError(t, send(m, false))
+			}
+			require.NoError(t, send(log[10], false), "past the cap and too old to wait, it ends")
+			after, err := customerMessages(t, a.alpha, alice)
+			require.NoError(t, err)
+			require.Equal(t, billing.MessageRateLimited, after[10].Status)
+			require.Zero(t, after[10].Attempts)
+			require.Len(t, ofStatus(after, billing.MessageSent), 20)
+			require.Len(t, mail.to(a.alice.Email), 20)
+		})
 	})
 	t.Run("OR-J39-S06/erasing-a-customer-erases-its-message-log", func(t *testing.T) {
 		mail := &alertMailbox{}
@@ -1010,12 +1268,12 @@ func TestCustomerMessages(t *testing.T) {
 			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = sender })
 			alice := customerOf(a.alice)
 			paidExternally(t, a, alice, messageSale(t, a), "refused-sender")
-			startFleet(t, a.world)
+			fleet := startFleet(t, a.world)
 			require.Eventually(t, func() bool {
 				log, err := customerMessages(t, a.alpha, alice)
 				return err == nil && len(log) == 1 && log[0].Status == billing.MessageQueued && log[0].Attempts >= 1 &&
-					lastError(log[0]) == billing.MessageSendFailed
-			}, 30*time.Second, 20*time.Millisecond, "a refused sender is retried")
+					lastError(log[0]) == billing.MessageSenderRefused
+			}, 30*time.Second, 20*time.Millisecond, "a refused sender waits")
 			// Each finding change follows the attempt's settle, in a
 			// transaction of its own.
 			senderFindings := func() ([]billing.Finding, bool) {
@@ -1038,6 +1296,13 @@ func TestCustomerMessages(t *testing.T) {
 			// Its credentials fixed, the sender takes a retry, which resolves
 			// the finding.
 			sender.set(smtpSender(t, server, "the-right-one"))
+			require.Eventually(t, func() bool {
+				jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
+				return err == nil && len(jobs.Jobs) == 1
+			}, 30*time.Second, 20*time.Millisecond, "the waiting message's job is snoozed")
+			_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+
+				" SET scheduled_at = now() WHERE kind = 'openrails.customer_message' AND state = 'scheduled'")
+			require.NoError(t, err)
 			require.Equal(t, billing.MessageSent, settledMessages(t, a.world, alice, 1)[0].Status)
 			require.Len(t, server.Messages(), 1)
 			require.Eventually(t, func() bool {
@@ -1618,6 +1883,20 @@ func (m *stalledMailbox) Send(ctx context.Context, _ openrails.Email) error {
 
 func (m *stalledMailbox) CheckHealth(context.Context) error { return nil }
 
+// dataRefusedMailbox's mail server refuses every message at DATA.
+type dataRefusedMailbox struct{ alertMailbox }
+
+func (*dataRefusedMailbox) Send(context.Context, openrails.Email) error {
+	return fmt.Errorf("smtp: DATA: %w", &textproto.Error{Code: 554, Msg: "5.7.1 rejected for a@example.test"})
+}
+
+// offlineMailbox's mail server cannot be reached.
+type offlineMailbox struct{ alertMailbox }
+
+func (*offlineMailbox) Send(context.Context, openrails.Email) error {
+	return fmt.Errorf("smtp: %w", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")})
+}
+
 // promptFleet is a fleet that retries a failed job at once and runs no
 // periodic pass, so a message reaches its last attempt within a scenario.
 func promptFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
@@ -1639,6 +1918,27 @@ type retryAtOnce struct{}
 
 func (retryAtOnce) NextRetry(*rivertype.JobRow) time.Time {
 	return time.Now().Add(10 * time.Millisecond)
+}
+
+// messageJob is the send job of the customer's one message and the service
+// that works it, for a scenario that runs its attempts itself.
+func messageJob(t *testing.T, a *authorityWorld, customer billing.CustomerID) (billingfact.SendArgs, *messages.Service) {
+	t.Helper()
+	log, err := customerMessages(t, a.alpha, customer)
+	require.NoError(t, err)
+	require.Len(t, log, 1)
+	return billingfact.SendArgs{MerchantID: a.alpha.MerchantID().UUID(), MessageID: log[0].ID.UUID()}, embedded.Graph(a.engine).Runtime.Messages
+}
+
+// ofStatus is log's messages in status.
+func ofStatus(log []billing.CustomerMessage, status billing.MessageStatus) []billing.CustomerMessage {
+	var out []billing.CustomerMessage
+	for _, m := range log {
+		if m.Status == status {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // lastError is m's last error; empty after a send.

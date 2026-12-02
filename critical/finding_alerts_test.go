@@ -350,7 +350,10 @@ func TestFindingAlerts(t *testing.T) {
 			paidExternally(t, a, alice, lines, fmt.Sprintf("alert-capped-%02d", i))
 		}
 		fleet := startFleet(t, a.world)
-		settledMessages(t, a.world, alice, 12)
+		require.Eventually(t, func() bool {
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
+			return err == nil && len(jobs.Jobs) == 2
+		}, 30*time.Second, 20*time.Millisecond, "both messages past the cap wait")
 		limited, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.messages_rate_limited"})
 		require.NoError(t, err)
 		require.Len(t, limited.Items, 1)

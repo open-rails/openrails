@@ -3360,7 +3360,7 @@
     {
       "id": "OR-J39-S05",
       "journey": "J39",
-      "name": "Past ten messages an hour a customer's message is rate_limited and the merchant has a finding"
+      "name": "Past ten messages an hour a customer's message waits queued, its job snoozed, and the merchant has a finding"
     },
     {
       "id": "OR-J39-S06",
@@ -3430,7 +3430,7 @@
     {
       "id": "OR-J39-S19",
       "journey": "J39",
-      "name": "Only a mail server's refusal of the recipient is final: a refused sender is retried and opens the merchant's finding, which its next send resolves"
+      "name": "Only a mail server's refusal of the recipient is final: a refused sender waits as sender_refused and opens the merchant's finding, which its next send resolves"
     },
     {
       "id": "OR-J39-S20",
@@ -5281,6 +5281,41 @@
       "id": "OR-J39-S32",
       "journey": "J39",
       "name": "Two workers that observed the same queued receipt admit one attempt and send one email"
+    },
+    {
+      "id": "OR-J39-S41",
+      "journey": "J39",
+      "name": "A mail outage snoozes the message even on its last attempt, raises the send-failing finding from the third attempt and sends once the sender recovers, which resolves it; no sender fails no_sender with a finding"
+    },
+    {
+      "id": "OR-J39-S42",
+      "journey": "J39",
+      "name": "A message past the hourly cap stays queued even on its last attempt, uses no attempt, and is sent once the window passes"
+    },
+    {
+      "id": "OR-J39-S43",
+      "journey": "J39",
+      "name": "A merchant that turns on renewal emails sends the amount and currency an engine renewal charged"
+    },
+    {
+      "id": "OR-J39-S44",
+      "journey": "J39",
+      "name": "Another product's access-ended notice told after a close does not stand in for that close's notice"
+    },
+    {
+      "id": "OR-J39-S46",
+      "journey": "J39",
+      "name": "A 5xx to DATA uses an attempt and raises the sender-refused finding with step DATA and its code, without the reply text"
+    },
+    {
+      "id": "OR-J39-S47",
+      "journey": "J39",
+      "name": "Wrong SMTP credentials or no From address hold a message, even on its last attempt, as sender_refused or no_from_address with a finding; once MaxWait old it fails with that reason and its job completes"
+    },
+    {
+      "id": "OR-J39-S48",
+      "journey": "J39",
+      "name": "A message an outage holds fails send_failed once MaxWait old, and one the cap holds that long ends rate_limited"
     },
     {
       "id": "OR-J37-S76",

@@ -214,7 +214,8 @@ const (
 	MessageTestEnvironment MessageStatus = "test_environment"
 	// MessageNoContact: the customer has no address.
 	MessageNoContact MessageStatus = "no_contact"
-	// MessageRateLimited: the customer was sent the hourly cap already.
+	// MessageRateLimited: the customer stayed at the hourly cap until the
+	// message was too old to send. Until then it waits queued.
 	MessageRateLimited MessageStatus = "rate_limited"
 	// MessageFailed: it will not be sent; LastError says why.
 	MessageFailed MessageStatus = "failed"
@@ -225,12 +226,22 @@ type MessageError string
 
 const (
 	// MessageSendFailed: the sender failed, or the mail server refused it
-	// other than for its recipient; the job retries it, and the last attempt
-	// fails it.
+	// other than for its recipient or sender; the job retries it, and the
+	// last attempt fails it. A mail outage (no connection, a timeout, a 4xx
+	// before RCPT TO) uses no attempt: it waits until the message is too old
+	// to send.
 	MessageSendFailed MessageError = "send_failed"
 	// MessageRefused: the mail server refused the recipient for good (a 5xx
 	// to RCPT TO).
 	MessageRefused MessageError = "refused"
+	// MessageSenderRefused: the mail server refused the deployment's sender
+	// (a 5xx to AUTH or MAIL FROM). The message waits for the sender to be
+	// fixed until it is too old to send.
+	MessageSenderRefused MessageError = "sender_refused"
+	// MessageNoFromAddress: neither the merchant's profile nor the sender
+	// names a From address. The message waits for one until it is too old
+	// to send.
+	MessageNoFromAddress MessageError = "no_from_address"
 	// MessageRenderFailed: neither the host's renderer nor a template gave
 	// it a subject and a body.
 	MessageRenderFailed MessageError = "render_failed"

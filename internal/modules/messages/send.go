@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/mail"
 	"net/textproto"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingfact"
@@ -30,10 +32,11 @@ import (
 // Send settles args' message on the job's attempt. A message already settled
 // or erased is done. Each attempt resolves, in order, whether the merchant's
 // provider writes are readonly, whether the merchant sends its event type,
-// whether the fact's PSP moves real money, the
-// customer's address and the hourly cap; each that stops it is where it
-// ends. Otherwise it renders and sends it. On the last attempt an error
-// fails it.
+// whether the fact's PSP moves real money and the customer's address; each
+// that stops it is where it ends. Otherwise it renders it, and sends it
+// unless the hourly cap holds it. The cap, a mail outage and a refused
+// sender snooze the job without using an attempt until the message is
+// MaxWait old; then it ends. On the last attempt another error fails it.
 func (s *Service) Send(ctx context.Context, args billingfact.SendArgs, last bool) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
 	q := s.DB.Gen(ctx)
@@ -59,7 +62,8 @@ func (s *Service) Send(ctx context.Context, args billingfact.SendArgs, last bool
 	err = s.send(ctx, m, last)
 	if err != nil && last {
 		var failed sendError
-		if !errors.As(err, &failed) {
+		var snoozed *river.JobSnoozeError
+		if !errors.As(err, &failed) && !errors.As(err, &snoozed) {
 			_ = s.settle(ctx, m, settled{status: statusFailed, attempts: m.Attempts, code: errUnavailable})
 		}
 	}
@@ -74,6 +78,23 @@ type messageForDelivery struct {
 
 // maxRecipient is the longest address the log holds.
 const maxRecipient = 320
+
+const (
+	// outageRetry is how long a message waits out a mail outage or a
+	// refused sender.
+	outageRetry = 15 * time.Minute
+	// capRetry is how long a message past the cap waits: about one send
+	// leaves the window meanwhile.
+	capRetry = RateWindow / RateCap
+	// sendFailingAttempts is the attempt whose failure raises the
+	// send-failing finding: one blip is not an outage.
+	sendFailingAttempts = 3
+)
+
+// expired is whether m has waited as long as a message may.
+func expired(m messageForDelivery, now time.Time) bool {
+	return now.Sub(m.CreatedAt) >= MaxWait
+}
 
 // sendError is a send the sender refused, its message settled already.
 type sendError struct{ error }
@@ -109,7 +130,10 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) err
 		return err
 	}
 	if r.status != "" {
-		return end(r.status, r.code)
+		if err := end(r.status, r.code); err != nil || r.code != errNoSender {
+			return err
+		}
+		return s.noSender(ctx)
 	}
 	contact, to := r.contact, r.to
 	profile, err := s.profile(ctx)
@@ -137,6 +161,7 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) err
 	case errors.As(err, &retry) && !last:
 		return err
 	case err != nil:
+		s.Log.WarnContext(ctx, "customer messages: render failed", "merchant_id", m.ScopeID, "message_id", m.ID, "event_type", m.Category, logx.Err(err))
 		return end(statusFailed, errRenderFailed)
 	}
 	claimed, err := s.claim(ctx, m, to.Address)
@@ -149,27 +174,47 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) err
 		Subject: content.Subject, Text: content.Text, HTML: content.HTML,
 	})
 	now := s.Clock.Now().UTC()
-	refusal, reply := refusalOf(sendErr)
-	var settleErr error
-	switch {
-	case sendErr == nil:
+	if sendErr == nil {
 		if err := s.settle(ctx, m, settled{status: statusSent, attempts: attempts, sentAt: &now}); err != nil {
 			return err
 		}
 		s.senderAccepted(ctx, profile.FromEmail)
 		return nil
-	case refusal == recipientRefused:
+	}
+	refusal, step, reply := refusalOf(sendErr)
+	if refusal == recipientRefused {
 		return s.settle(ctx, m, settled{status: statusFailed, attempts: attempts, code: errRefused})
-	case last:
-		settleErr = s.settle(ctx, m, settled{status: statusFailed, attempts: attempts, code: errSendFailed})
-	default:
-		settleErr = s.settle(ctx, m, settled{status: statusQueued, attempts: attempts, code: errSendFailed})
 	}
-	if refusal == senderRefused {
-		settleErr = errors.Join(settleErr, s.senderRefused(ctx, m, profile.FromEmail, sendErr, reply, now))
+	code := errSendFailed
+	switch {
+	case refusal == senderRefused && step == stepFrom:
+		code = errNoFromAddress
+	case refusal == senderRefused:
+		code = errSenderRefused
 	}
-	if settleErr != nil {
+	// A wait uses no attempt; a message too old to wait again ends.
+	waits, ended := refusal.waits(), false
+	if waits && expired(m, now) {
+		waits, ended = false, true
+	}
+	status := statusQueued
+	if ended || last && !waits {
+		status = statusFailed
+	}
+	settleErr := s.settle(ctx, m, settled{status: status, attempts: attempts, code: code})
+	switch {
+	case refusal == senderRefused || refusal == dataRefused:
+		settleErr = errors.Join(settleErr, s.senderRefused(ctx, m, profile.FromEmail, step, reply, now))
+	case attempts >= sendFailingAttempts:
+		settleErr = errors.Join(settleErr, s.sendFailing(ctx, m, profile.FromEmail, attempts))
+	}
+	switch {
+	case waits:
+		return errors.Join(river.JobSnooze(outageRetry), settleErr)
+	case settleErr != nil:
 		return errors.Join(sendErr, settleErr)
+	case ended:
+		return nil
 	}
 	return sendError{sendErr}
 }
@@ -231,12 +276,13 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 }
 
 // claim marks the message sending to recipient unless the customer was sent
-// RateCap messages in the last RateWindow; then it is rate_limited, and the
-// merchant has a finding. False when it does not send, as when another send
-// claimed or ended it since m was read.
+// RateCap messages in the last RateWindow; then it waits, its job snoozed,
+// or once MaxWait old it is rate_limited, and the merchant has a finding.
+// False when it does not send, as when another send claimed or ended it
+// since m was read.
 func (s *Service) claim(ctx context.Context, m messageForDelivery, recipient string) (bool, error) {
 	now := s.Clock.Now().UTC()
-	claimed := false
+	claimed, waits := false, false
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		store := db.MessageReceipts(gen.New(tx))
 		result, err := store.Claim(ctx, tx, m.Receipt, delivery.Attempt{Address: recipient, Now: now, Since: now.Add(-RateWindow), Limit: RateCap})
@@ -244,17 +290,22 @@ func (s *Service) claim(ctx context.Context, m messageForDelivery, recipient str
 			return err
 		}
 		if result == delivery.Capped {
-			settled, err := store.Settle(ctx, tx, m.Receipt, delivery.Settlement{Status: statusRateLimited, Now: now})
-			if err != nil || !settled {
-				return err
+			if waits = !expired(m, now); !waits {
+				settled, err := store.Settle(ctx, tx, m.Receipt, delivery.Settlement{Status: statusRateLimited, Now: now})
+				if err != nil || !settled {
+					return err
+				}
 			}
 			return alerting.RecordMessageRateLimit(ctx, s.DB.NewWithPgxTx(tx), now, alerting.MessageRateLimit{
-				CustomerID: m.SubjectID, MessageID: m.ID, EventType: m.Category, Cap: RateCap, Window: RateWindow,
+				CustomerID: m.SubjectID, MessageID: m.ID, EventType: m.Category, Cap: RateCap, Window: RateWindow, MaxWait: MaxWait,
 			})
 		}
 		claimed = true
 		return nil
 	})
+	if err == nil && waits {
+		return false, river.JobSnooze(capRetry)
+	}
 	return claimed, err
 }
 
@@ -281,28 +332,45 @@ func (s *Service) settle(ctx context.Context, m messageForDelivery, v settled) e
 	return err
 }
 
-// senderAccepted resolves the merchant's sender-refused finding: the sender
-// took a message from from. A failure waits for the next message.
+// senderAccepted resolves the merchant's mail findings: the sender took a
+// message from from. A failure waits for the next message.
 func (s *Service) senderAccepted(ctx context.Context, from string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()
-	if err := alerting.ResolveMessageSenderRefused(ctx, s.DB, from); err != nil {
-		s.Log.WarnContext(ctx, "customer messages: the sender-refused finding was not resolved", logx.Err(err))
+	if err := errors.Join(alerting.ResolveMessageSenderRefused(ctx, s.DB, from), alerting.ResolveMessageSendFailing(ctx, s.DB, from),
+		alerting.ResolveMessageNoSender(ctx, s.DB)); err != nil {
+		s.Log.WarnContext(ctx, "customer messages: mail findings were not resolved", logx.Err(err))
 	}
 }
 
-// senderRefused raises the merchant's finding for a mail server that refused
-// its sender; the message is retried.
-func (s *Service) senderRefused(ctx context.Context, m messageForDelivery, from string, err error, reply *textproto.Error, now time.Time) error {
+// senderRefused raises the merchant's finding for a sender the mail server
+// refused at step, or one with no From address.
+func (s *Service) senderRefused(ctx context.Context, m messageForDelivery, from, step string, reply *textproto.Error, now time.Time) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()
-	step := "MAIL FROM"
-	if strings.Contains(err.Error(), "AUTH: ") {
-		step = "AUTH"
+	r := alerting.MessageSenderRefusal{From: from, Step: step, MessageID: m.ID, EventType: m.Category, MaxWait: MaxWait}
+	if reply != nil {
+		r.Code = reply.Code
+		// A reply to DATA can quote the recipient.
+		if step != "DATA" {
+			r.Reply = reply.Msg
+		}
 	}
-	return alerting.RecordMessageSenderRefused(ctx, s.DB, now, alerting.MessageSenderRefusal{
-		From: from, Step: step, Code: reply.Code, Reply: reply.Msg, MessageID: m.ID, EventType: m.Category,
-	})
+	return alerting.RecordMessageSenderRefused(ctx, s.DB, now, r)
+}
+
+// sendFailing raises the send-failing finding of from.
+func (s *Service) sendFailing(ctx context.Context, m messageForDelivery, from string, attempts int32) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	defer cancel()
+	return alerting.RecordMessageSendFailing(ctx, s.DB, alerting.MessageSendFailure{From: from, Attempts: attempts, MessageID: m.ID, EventType: m.Category})
+}
+
+// noSender raises the merchant's no-sender finding.
+func (s *Service) noSender(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	defer cancel()
+	return alerting.RecordMessageNoSender(ctx, s.DB)
 }
 
 // hostError is a failure of the host's renderer: retried like a send.
@@ -375,30 +443,68 @@ func (s *Service) profile(ctx context.Context) (models.MerchantProfileConfigurat
 type refusal int
 
 const (
-	// retryable: another attempt may send it.
+	// retryable: another attempt may send it; it uses one.
 	retryable refusal = iota
 	// recipientRefused: the mail server refused the recipient for good.
 	recipientRefused
-	// senderRefused: the mail server refused the sender (AUTH or MAIL
-	// FROM); another attempt may send it once the sender is fixed.
+	// senderRefused: the deployment's sender cannot send as it is (a 5xx to
+	// AUTH or MAIL FROM, or no From address); the message waits for it.
 	senderRefused
+	// dataRefused: a 5xx to DATA, which may be about this message (its size
+	// or content); it uses an attempt like any retry.
+	dataRefused
+	// outage: the mail server, or the way to it, is down (a network error, a
+	// timeout, a 4xx before RCPT TO); the message waits.
+	outage
 )
 
-// refusalOf reads a sender's error. helpers/smtp names the step a reply
-// answered ("smtp: RCPT TO: 550 …") and exposes nothing else, so the step is
-// read from its text: only a 5xx to RCPT TO refuses this recipient for good.
-func refusalOf(err error) (refusal, *textproto.Error) {
+// waits is whether the message waits without using an attempt.
+func (r refusal) waits() bool { return r == senderRefused || r == outage }
+
+// stepFrom is senderRefused's step for a send with no From address.
+const stepFrom = "From"
+
+// refusalOf reads a sender's error, with the step a sender refusal answered.
+// helpers/smtp names the step a reply answered ("smtp: RCPT TO: 550 …") and
+// exposes nothing else, so the step is read from its text: only a 5xx to
+// RCPT TO refuses this recipient for good.
+func refusalOf(err error) (refusal, string, *textproto.Error) {
+	if errors.Is(err, config.ErrNoFromAddress) {
+		return senderRefused, stepFrom, nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return retryable, "", nil
+	}
 	var reply *textproto.Error
-	if !errors.As(err, &reply) || reply.Code < 500 || reply.Code > 599 {
-		return retryable, nil
+	if !errors.As(err, &reply) {
+		var network net.Error
+		if errors.As(err, &network) || errors.Is(err, context.DeadlineExceeded) {
+			return outage, "", nil
+		}
+		return retryable, "", nil
 	}
-	switch text := err.Error(); {
-	case strings.Contains(text, "RCPT TO: "):
-		return recipientRefused, reply
-	case strings.Contains(text, "MAIL FROM: "), strings.Contains(text, "AUTH: "):
-		return senderRefused, reply
+	step := ""
+	for _, s := range []string{"RCPT TO", "MAIL FROM", "AUTH", "DATA"} {
+		if strings.Contains(err.Error(), s+": ") {
+			step = s
+			break
+		}
 	}
-	return retryable, reply
+	switch {
+	case reply.Code >= 400 && reply.Code <= 499 && step != "RCPT TO" && step != "DATA":
+		return outage, "", reply
+	case reply.Code < 500 || reply.Code > 599:
+		return retryable, "", reply
+	}
+	switch step {
+	case "RCPT TO":
+		return recipientRefused, step, reply
+	case "MAIL FROM", "AUTH":
+		return senderRefused, step, reply
+	case "DATA":
+		return dataRefused, step, reply
+	}
+	return retryable, "", reply
 }
 
 func optional(id uuid.UUID) *uuid.UUID {

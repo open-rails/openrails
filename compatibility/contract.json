@@ -346,7 +346,7 @@
       "const (\n\tMerchantCustomerRead Permission = \"merchant:customer:read\"\n\tRootCustomerRead     Permission = \"root:customer:read\"\n\n\tMerchantCustomerManage Permission = \"merchant:customer:manage\"\n\tRootCustomerManage     Permission = \"root:customer:manage\"\n\n\tMerchantCatalogManage Permission = \"merchant:catalog:manage\"\n\tRootCatalogManage     Permission = \"root:catalog:manage\"\n\n\tMerchantConfigRead   Permission = \"merchant:config:read\"\n\tRootConfigRead       Permission = \"root:config:read\"\n\tMerchantConfigManage Permission = \"merchant:config:manage\"\n\tRootConfigManage     Permission = \"root:config:manage\"\n\n\tMerchantMetricsRead Permission = \"merchant:metrics:read\"\n\tRootMetricsRead     Permission = \"root:metrics:read\"\n\n\tMerchantPendingActionsRead   Permission = \"merchant:pending-actions:read\"\n\tRootPendingActionsRead       Permission = \"root:pending-actions:read\"\n\tMerchantPendingActionsManage Permission = \"merchant:pending-actions:manage\"\n\tRootPendingActionsManage     Permission = \"root:pending-actions:manage\"\n\n\tMerchantEntitlementsRead Permission = \"merchant:entitlements:read\"\n\tRootEntitlementsRead     Permission = \"root:entitlements:read\"\n\n\tMerchantCatalogRead Permission = \"merchant:catalog:read\"\n\tRootCatalogRead     Permission = \"root:catalog:read\"\n\n\tMerchantUsageRead Permission = \"merchant:usage:read\"\n\tRootUsageRead     Permission = \"root:usage:read\"\n\n\tMerchantUsageManage Permission = \"merchant:usage:manage\"\n\tRootUsageManage     Permission = \"root:usage:manage\"\n\n\tMerchantEventsRead Permission = \"merchant:events:read\"\n\tRootEventsRead     Permission = \"root:events:read\"\n\n\tMerchantInvoicesManage Permission = \"merchant:invoices:manage\"\n\tRootInvoicesManage     Permission = \"root:invoices:manage\"\n\n\tMerchantProvisioningRead   Permission = \"merchant:provisioning:read\"\n\tRootProvisioningRead       Permission = \"root:provisioning:read\"\n\tMerchantProvisioningManage Permission = \"merchant:provisioning:manage\"\n\tRootProvisioningManage     Permission = \"root:provisioning:manage\"\n)",
       "const (\n\tMerchantGroupPersona = \"merchant\"\n\tCustomerGroupPersona = \"customer\"\n)",
       "const (\n\tMessageQueued MessageStatus = \"queued\"\n\n\tMessageSending MessageStatus = \"sending\"\n\n\tMessageSent MessageStatus = \"sent\"\n\n\tMessageDisabled MessageStatus = \"disabled\"\n\n\tMessageReadOnly MessageStatus = \"readonly\"\n\n\tMessageTestEnvironment MessageStatus = \"test_environment\"\n\n\tMessageNoContact MessageStatus = \"no_contact\"\n\n\tMessageRateLimited MessageStatus = \"rate_limited\"\n\n\tMessageFailed MessageStatus = \"failed\"\n)",
-      "const (\n\tMessageSendFailed MessageError = \"send_failed\"\n\n\tMessageRefused MessageError = \"refused\"\n\n\tMessageRenderFailed MessageError = \"render_failed\"\n\n\tMessageInvalidRecipient MessageError = \"invalid_recipient\"\n\n\tMessageNoSender MessageError = \"no_sender\"\n\n\tMessageEventMissing MessageError = \"event_missing\"\n\n\tMessageEventUnreadable MessageError = \"event_unreadable\"\n\n\tMessageUnavailable MessageError = \"unavailable\"\n)",
+      "const (\n\tMessageSendFailed MessageError = \"send_failed\"\n\n\tMessageRefused MessageError = \"refused\"\n\n\tMessageSenderRefused MessageError = \"sender_refused\"\n\n\tMessageNoFromAddress MessageError = \"no_from_address\"\n\n\tMessageRenderFailed MessageError = \"render_failed\"\n\n\tMessageInvalidRecipient MessageError = \"invalid_recipient\"\n\n\tMessageNoSender MessageError = \"no_sender\"\n\n\tMessageEventMissing MessageError = \"event_missing\"\n\n\tMessageEventUnreadable MessageError = \"event_unreadable\"\n\n\tMessageUnavailable MessageError = \"unavailable\"\n)",
       "const (\n\tMigrationKeepGrandfathered MigrationFallback = \"keep_grandfathered\"\n\n\tMigrationCancelAtPeriodEnd MigrationFallback = \"cancel_at_period_end\"\n)",
       "const (\n\tMigrationScheduled PriceMigrationDisposition = \"scheduled\"\n\n\tMigrationSkipped PriceMigrationDisposition = \"skipped\"\n\n\tMigrationBlocked PriceMigrationDisposition = \"blocked\"\n)",
       "const (\n\tNetworkVisa       CardNetwork = \"visa\"\n\tNetworkMastercard CardNetwork = \"mastercard\"\n\tNetworkAmex       CardNetwork = \"amex\"\n\tNetworkDiscover   CardNetwork = \"discover\"\n\tNetworkJCB        CardNetwork = \"jcb\"\n\tNetworkDiners     CardNetwork = \"diners\"\n\tNetworkUnionPay   CardNetwork = \"unionpay\"\n\tNetworkOther      CardNetwork = \"other\"\n\tNetworkUnknown    CardNetwork = \"unknown\"\n)",
@@ -2198,8 +2198,9 @@
     },
     "adapters/smtpmail/smtpmail.go": {
       "cmp": "cmp",
+      "config": "github.com/open-rails/openrails/internal/config",
       "context": "context",
-      "errors": "errors",
+      "fmt": "fmt",
       "mail": "net/mail",
       "openrails": "github.com/open-rails/openrails",
       "smtp": "github.com/open-rails/helpers/smtp",
@@ -2761,6 +2762,7 @@
     "internal/config/deps.go": {
       "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
+      "errors": "errors",
       "notify": "github.com/open-rails/user-intelligence/notify"
     },
     "internal/contract/model.go": {
