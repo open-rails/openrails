@@ -1315,7 +1315,7 @@
     {
       "id": "OR-J32-S14",
       "journey": "J32",
-      "name": "With a free allowance of one, a user's claims sent at once create one merchant; the rest are refused for a payment method on file"
+      "name": "With a free allowance of one, a user's claims sent at once create one merchant; the rest are refused, for a payment method on file or because another claim of theirs is running"
     },
     {
       "id": "OR-J32-S15",

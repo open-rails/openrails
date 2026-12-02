@@ -195,15 +195,6 @@ func (q *Queries) ListLiveMerchantsByGroupIDs(ctx context.Context, groupIds []st
 	return items, nil
 }
 
-const lockMerchantCreator = `-- name: LockMerchantCreator :exec
-SELECT pg_advisory_lock(hashtextextended('openrails.merchant_creation:' || $1::text, 0))
-`
-
-func (q *Queries) LockMerchantCreator(ctx context.Context, ownerUserID string) error {
-	_, err := q.db.Exec(ctx, lockMerchantCreator, ownerUserID)
-	return err
-}
-
 const lockMerchantManifestBootstrap = `-- name: LockMerchantManifestBootstrap :exec
 SELECT pg_advisory_lock($1::bigint)
 `
@@ -258,4 +249,26 @@ type RenameMerchantParams struct {
 func (q *Queries) RenameMerchant(ctx context.Context, arg RenameMerchantParams) error {
 	_, err := q.db.Exec(ctx, renameMerchant, arg.Slug, arg.ID)
 	return err
+}
+
+const tryLockMerchantCreator = `-- name: TryLockMerchantCreator :one
+SELECT pg_try_advisory_lock(hashtextextended('openrails.merchant_creation:' || $1::text, 0))
+`
+
+func (q *Queries) TryLockMerchantCreator(ctx context.Context, ownerUserID string) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockMerchantCreator, ownerUserID)
+	var pg_try_advisory_lock bool
+	err := row.Scan(&pg_try_advisory_lock)
+	return pg_try_advisory_lock, err
+}
+
+const unlockMerchantCreator = `-- name: UnlockMerchantCreator :one
+SELECT pg_advisory_unlock(hashtextextended('openrails.merchant_creation:' || $1::text, 0))
+`
+
+func (q *Queries) UnlockMerchantCreator(ctx context.Context, ownerUserID string) (bool, error) {
+	row := q.db.QueryRow(ctx, unlockMerchantCreator, ownerUserID)
+	var pg_advisory_unlock bool
+	err := row.Scan(&pg_advisory_unlock)
+	return pg_advisory_unlock, err
 }

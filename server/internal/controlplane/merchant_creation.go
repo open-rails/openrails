@@ -94,7 +94,7 @@ func (c *ControlPlane) EnforceMerchantCreationPolicy(ctx context.Context, name, 
 		return fmt.Errorf("resolve creating user: %w", err)
 	}
 	if !u.EmailVerified {
-		return billing.ErrMerchantCreationEmailUnverified
+		return fmt.Errorf("%w: %w", billing.ErrMerchantCreationRefused, billing.ErrMerchantCreationEmailUnverified)
 	}
 	if admit := c.merchantCreation.Admission; admit != nil {
 		if err := admit(ctx, billing.NormalizeMerchantSlug(name), ownerUserID); err != nil {
@@ -104,24 +104,36 @@ func (c *ControlPlane) EnforceMerchantCreationPolicy(ctx context.Context, name, 
 	return nil
 }
 
-// LockMerchantCreator serializes ownerUserID's merchant claims, so an
-// allowance counted by the admission gate still holds when the merchant is
-// created: concurrent claims are admitted one at a time. The release closes
-// the lock's session. A claim without a user or a creation policy takes none.
+// LockMerchantCreator admits one of ownerUserID's merchant claims at a time,
+// so an allowance counted by the admission gate still holds when the merchant
+// is created. A claim while another of the user's runs is refused at once
+// (billing.ErrMerchantCreationRefused) rather than waiting, so no connection
+// is held for it. A claim without a user or a creation policy takes no lock.
 func (c *ControlPlane) LockMerchantCreator(ctx context.Context, ownerUserID string) (func(), error) {
 	ownerUserID = strings.TrimSpace(ownerUserID)
 	if c == nil || c.merchantCreation == nil || ownerUserID == "" {
 		return func() {}, nil
 	}
-	pooled, err := c.pool.Raw().Acquire(ctx)
+	conn, err := c.pool.Raw().Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("merchant creation: acquire lock connection: %w", err)
 	}
-	conn := pooled.Hijack()
-	release := func() { _ = conn.Close(context.WithoutCancel(ctx)) }
-	if err := gen.New(conn).LockMerchantCreator(ctx, ownerUserID); err != nil {
-		release()
-		return nil, fmt.Errorf("merchant creation: lock %s: %w", ownerUserID, err)
+	q := gen.New(conn)
+	held, err := q.TryLockMerchantCreator(ctx, ownerUserID)
+	if err != nil {
+		conn.Hijack().Close(context.WithoutCancel(ctx))
+		return nil, fmt.Errorf("merchant creation: lock: %w", err)
 	}
-	return release, nil
+	if !held {
+		conn.Release()
+		return nil, fmt.Errorf("%w: another merchant claim of this user is in progress; try again", billing.ErrMerchantCreationRefused)
+	}
+	return func() {
+		if unlocked, err := q.UnlockMerchantCreator(context.WithoutCancel(ctx), ownerUserID); err != nil || !unlocked {
+			// Closing the session releases a lock the unlock did not.
+			_ = conn.Hijack().Close(context.WithoutCancel(ctx))
+			return
+		}
+		conn.Release()
+	}, nil
 }

@@ -215,9 +215,9 @@ func TestMerchantHost(t *testing.T) {
 				created++
 				continue
 			}
-			require.Contains(t, result.Error, "payment method", "a claim past the allowance is refused for a payment method")
+			require.Regexp(t, "payment method|in progress", result.Error, "a claim past the allowance, or beside one of the user's running, is refused")
 		}
-		require.Equal(t, 1, created, "claims sent at once are admitted one at a time")
+		require.Equal(t, 1, created, "claims sent at once never exceed the allowance")
 		var members []billing.UserMerchant
 		w.command(t, map[string]any{"Op": "host-memberships", "ID": owner}, &members)
 		require.Len(t, members, 1, "the user owns one merchant")
