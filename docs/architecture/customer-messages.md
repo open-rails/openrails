@@ -57,8 +57,11 @@ Checks:
 ### 5. Contracts match the code
 Every route here is one catalog entry (`internal/http/routes/messages.go`) that generates its `Client` method, OpenAPI and TypeScript types; the in-process and remote `Client` both send it through `Client.send`. `billing.CustomerMessage`, `MessageData` and `MessageSettings` are in `api/go.txt`, and templates read `MessageData` of `MessageDataVersion`.
 
+The baseline declares `delivery_receipts` itself: the columns, constraints and indexes User Intelligence's store declares, with OpenRails' keys to `merchants` and `customers` and its `email` channel check.
+
 Checks:
 - `go run ./scripts/contracts` finds `client_gen.go`, `api/openapi.json`, `api/go.txt` and the route tables current.
+- `TestBaselineHoldsDeliveryReceipts` fails when the baseline's `delivery_receipts` lacks a column, constraint or index the store declares.
 - OR-J39-S16 reads the message log in process and remotely alike.
 
 ### 6. Data lifecycle

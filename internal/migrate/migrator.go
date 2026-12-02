@@ -109,9 +109,6 @@ func loadChain(chain fs.FS, schema string) ([]migratekit.Migration, error) {
 	if err != nil {
 		return nil, fmt.Errorf("openrails: load migrations: %w", err)
 	}
-	for i := range migrations {
-		migrations[i].Content = postgresmigrations.IncludeSharedDDL(migrations[i].Content)
-	}
 	return rewriteMigrationsSchema(migrations, schema)
 }
 

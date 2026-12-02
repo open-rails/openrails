@@ -60,7 +60,7 @@ func Migrations() ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		sum := sha256.Sum256([]byte(postgresmigrations.IncludeSharedDDL(string(body))))
+		sum := sha256.Sum256(body)
 		lines[i] = "migration " + name + " sha256:" + hex.EncodeToString(sum[:])
 	}
 	return lines, nil
