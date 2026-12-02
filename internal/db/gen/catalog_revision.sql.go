@@ -151,6 +151,11 @@ SELECT EXISTS (
       AND s.status IN ('active', 'pending', 'past_due', 'awaiting_method', 'unverified')
       AND (EXISTS (SELECT 1 FROM billing.scheduled_changes c
                    WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+        OR EXISTS (SELECT 1 FROM billing.prices p
+                   JOIN billing.price_migrations m ON m.merchant_id = p.merchant_id AND m.canceled_at IS NULL AND m.created_at >= s.created_at
+                     AND (m.from_price_id = p.id
+                          OR (m.from_product_id = p.product_id AND m.from_price_key = p.key AND m.to_price_id <> p.id AND m.created_at >= p.created_at))
+                   WHERE p.merchant_id = s.merchant_id AND p.id = s.price_id)
         OR EXISTS (SELECT 1 FROM billing.provider_intents i
                    WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
                      AND i.intent_type IN ('nmi_upgrade', 'stripe_tier_change', 'initial_membership')
@@ -164,7 +169,8 @@ type ProductTierGroupBlockedParams struct {
 }
 
 // Whether a live subscription of the product has a plan change in flight: a
-// scheduled change or an open tier intent. Its tier group cannot move then.
+// scheduled change, a live price migration of its price or an open tier
+// intent. Its tier group cannot move then.
 func (q *Queries) ProductTierGroupBlocked(ctx context.Context, arg ProductTierGroupBlockedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, productTierGroupBlocked, arg.MerchantID, arg.ProductID)
 	var blocked bool

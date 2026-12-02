@@ -96,7 +96,10 @@ export function PriceDetailPage() {
       </p>
     )
 
-  const isPending = !!latestBatch && latestBatch.scheduled > 0
+  const isPending =
+    !!latestBatch &&
+    !latestBatch.canceled_at &&
+    latestBatch.scheduled + latestBatch.pushed > 0
 
   return (
     <div className="flex flex-col gap-4">
@@ -246,24 +249,30 @@ export function PriceDetailPage() {
           <CardContent className="flex flex-col gap-2 text-sm">
             <p>
               {latestBatch.applied}
-              <AdminMessage id={" of"} />{" "}
-              {latestBatch.applied +
-                latestBatch.scheduled +
-                latestBatch.canceled}{" "}
+              <AdminMessage id={" of"} /> {latestBatch.matched}{" "}
               <AdminMessage id={"moved"} />
               {latestBatch.scheduled > 0 &&
-                ` · ${latestBatch.scheduled} still scheduled`}
-              {" · effective"}
-              {formatDate(latestBatch.effective_at)}
+                ` · ${latestBatch.scheduled} waiting for their renewal`}
+              {latestBatch.pushed > 0 &&
+                ` · ${latestBatch.pushed} switching at the provider`}
+              {latestBatch.canceled > 0 &&
+                ` · ${latestBatch.canceled} stopped`}
+              {" · effective "}
+              {formatDate(
+                latestBatch.notice_ends_at &&
+                  latestBatch.notice_ends_at > latestBatch.effective_at
+                  ? latestBatch.notice_ends_at
+                  : latestBatch.effective_at
+              )}
             </p>
-            {latestBatch.skipped > 0 && (
+            {latestBatch.blocked > 0 && (
               <p className="text-xs text-muted-foreground">
-                {latestBatch.skipped}
+                {latestBatch.blocked}
                 <AdminMessage id={" subscription"} />
-                {latestBatch.skipped === 1 ? " was" : "s were"}
+                {latestBatch.blocked === 1 ? " keeps" : "s keep"}
                 <AdminMessage
                   id={
-                    " left alone because another change was already scheduled for them."
+                    " its price: its provider cannot be moved from OpenRails."
                   }
                 />
               </p>
@@ -301,7 +310,7 @@ function CancelMigrationButton({ migrationId }: { migrationId: string }) {
         try {
           const result = await cancelBatch.mutateAsync(migrationId)
           toast.success(
-            `Canceled ${result.canceled} pending move${result.canceled === 1 ? "" : "s"}. Already-migrated subscribers stay migrated.`
+            `Stopped ${result.canceled} pending move${result.canceled === 1 ? "" : "s"}. Already-migrated subscribers stay migrated.`
           )
           const release = result.rail_release_required.length
           if (release > 0)

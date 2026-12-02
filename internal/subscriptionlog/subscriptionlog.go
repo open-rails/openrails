@@ -1,5 +1,5 @@
 // Package subscriptionlog writes what a subscription write changed, in the
-// writer's transaction: its change log (status, card and retry changes), its
+// writer's transaction: its change log (status, price, card and retry changes), its
 // cancellations and the pending import end a decided cancel supersedes, its
 // verification, the stored-card check it needs, the park it closes, its MRR
 // (mrrhistory), its revenue schedules' end (books) and its ended renewals
@@ -35,11 +35,25 @@ type Attribution struct {
 	// ProviderEnd is a cancel its provider decided: a read's or notice's end
 	// (subscriptions.WithProviderRead), not OpenRails' dunning or a person's.
 	ProviderEnd bool
+	// PriceMigrationID is the migration whose move a price change is.
+	PriceMigrationID *uuid.UUID
 }
 
 // By is the context's attribution with decision.
 func By(ctx context.Context, decision string) Attribution {
-	return Attribution{Attribution: history.FromContext(ctx), Decision: decision}
+	by := Attribution{Attribution: history.FromContext(ctx), Decision: decision}
+	if id, ok := ctx.Value(priceMigrationKey{}).(uuid.UUID); ok {
+		by.PriceMigrationID = &id
+	}
+	return by
+}
+
+type priceMigrationKey struct{}
+
+// WithPriceMigration names the price migration whose move the writes under
+// ctx make: their price changes are its applied moves.
+func WithPriceMigration(ctx context.Context, id uuid.UUID) context.Context {
+	return context.WithValue(ctx, priceMigrationKey{}, id)
 }
 
 // UnverifiedChannel prefixes the per-schema channel a subscription becoming
@@ -157,11 +171,18 @@ func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 	return nil
 }
 
-// billingChanges records a change of the subscription's own card and of its
-// retry schedule.
+// billingChanges records a change of the subscription's price, of its own
+// card and of its retry schedule.
 func billingChanges(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
 	if old == nil {
 		return nil
+	}
+	if s.PriceID != nil && !sameID(old.PriceID, s.PriceID) {
+		p := change(s, "price", by)
+		p.FromPriceID, p.ToPriceID, p.PriceMigrationID = old.PriceID, s.PriceID, by.PriceMigrationID
+		if err := q.InsertSubscriptionChange(ctx, p); err != nil {
+			return fmt.Errorf("record price change of %s: %w", s.ID, err)
+		}
 	}
 	if !sameID(old.PaymentMethodID, s.PaymentMethodID) {
 		p := change(s, "card_selection", by)

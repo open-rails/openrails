@@ -16,14 +16,12 @@ const (
 	ScheduledChangeScheduled ScheduledChangeStatus = "scheduled"
 	ScheduledChangeApplied   ScheduledChangeStatus = "applied"
 	ScheduledChangeCanceled  ScheduledChangeStatus = "canceled"
-	// ScheduledChangeBlocked is a migration's move its provider could not take.
-	ScheduledChangeBlocked ScheduledChangeStatus = "blocked"
-	// ScheduledChangeSkipped is a migration's move that no longer applied.
-	ScheduledChangeSkipped ScheduledChangeStatus = "skipped"
 )
 
-// ScheduledChange is one subscription's change waiting for its renewal. At
-// most one is scheduled per subscription.
+// ScheduledChange is one subscription's change waiting for its renewal: a
+// scheduled_changes row (a customer's or staff's), at most one per
+// subscription, or a price migration's move computed from its rule (no ID,
+// Source migration).
 type ScheduledChange struct {
 	ID               uuid.UUID
 	MerchantID       uuid.UUID
@@ -36,13 +34,9 @@ type ScheduledChange struct {
 	Source           billing.ScheduledChangeSource
 	PriceMigrationID *uuid.UUID
 	Status           ScheduledChangeStatus
-	BlockedReason    string
-	// AcknowledgedShortNotice records a price increase scheduled inside the
-	// merchant's notice window under an explicit acknowledgement.
-	AcknowledgedShortNotice bool
-	CreatedAt               time.Time
-	AppliedAt               *time.Time
-	CanceledAt              *time.Time
+	CreatedAt        time.Time
+	AppliedAt        *time.Time
+	CanceledAt       *time.Time
 }
 
 // IsDue reports whether the renewal happening at now applies it: the
@@ -71,9 +65,8 @@ func (c *ScheduledChange) View() *billing.ScheduledChange {
 func ScheduledChangeFromGen(r gen.BillingScheduledChange) *ScheduledChange {
 	out := &ScheduledChange{
 		ID: r.ID, MerchantID: r.MerchantID, SubscriptionID: r.SubscriptionID, FromPriceID: r.FromPriceID,
-		PriceID: r.PriceID, EffectiveAt: r.EffectiveAt, Source: billing.ScheduledChangeSource(r.Source),
-		PriceMigrationID: r.PriceMigrationID, Status: ScheduledChangeStatus(r.Status), BlockedReason: DerefStr(r.BlockedReason),
-		AcknowledgedShortNotice: r.AcknowledgedShortNotice, CreatedAt: r.CreatedAt, AppliedAt: r.AppliedAt, CanceledAt: r.CanceledAt,
+		PriceID: r.PriceID, EffectiveAt: r.EffectiveAt, Source: billing.ScheduledChangeChange,
+		Status: ScheduledChangeStatus(r.Status), CreatedAt: r.CreatedAt, AppliedAt: r.AppliedAt, CanceledAt: r.CanceledAt,
 	}
 	if r.Quantity != nil {
 		q := int(*r.Quantity)

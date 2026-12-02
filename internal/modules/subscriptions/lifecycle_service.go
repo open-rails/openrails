@@ -795,6 +795,10 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			psp = params.PaymentPSPID
 		}
 		ctx = db.WithPSPID(ctx, psp)
+		if id := params.Prepared.PriceMigrationID; id != nil {
+			// The terms bill a price migration's target: the move it makes.
+			ctx = subscriptionlog.WithPriceMigration(ctx, *id)
+		}
 	}
 	renewalApplied := false
 
@@ -919,7 +923,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			}
 			price = &models.Price{ID: terms.PriceID, ProductID: terms.ProductID, Amount: terms.Amount, Currency: terms.Currency}
 			newProduct = &models.Product{ID: terms.ProductID, DisplayName: terms.ProductName}
-			applyingDowngrade = applied != nil && applied.Source == billing.ScheduledChangeChange && applied.PriceID != applied.FromPriceID
+			applyingDowngrade = applied != nil && applied.PriceID != applied.FromPriceID
 		} else if bill := params.ProviderBill; bill != nil {
 			// The provider's finalized line is the paid agreement. A changed
 			// local catalog or scheduled change cannot reprice that receipt.
@@ -964,11 +968,11 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 						return fmt.Errorf("failed to get the scheduled product: %w", err)
 					}
 				}
-				s.Log.DebugContext(ctx, "Applying the scheduled change on renewal", "subscription_id", subscription.ID, "scheduled_change_id", change.ID, "source", change.Source, "old_price_id", subscription.PriceID, "new_price_id", price.ID)
+				s.Log.DebugContext(ctx, "Applying the scheduled change on renewal", "subscription_id", subscription.ID, "scheduled_change_id", change.ID, "old_price_id", subscription.PriceID, "new_price_id", price.ID)
 				if err := ApplyChange(ctx, db, change.ID, s.now()); err != nil {
 					return fmt.Errorf("failed to mark the scheduled change applied: %w", err)
 				}
-				applyingDowngrade = change.Source == billing.ScheduledChangeChange && change.PriceID != subscription.PriceID
+				applyingDowngrade = change.PriceID != subscription.PriceID
 				subscription.PriceID, subscription.ProductID = price.ID, price.ProductID
 			} else if price, err = priceService.GetByID(ctx, subscription.PriceID); err != nil {
 				return fmt.Errorf("failed to get price: %w", err)

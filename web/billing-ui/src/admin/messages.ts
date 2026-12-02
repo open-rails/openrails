@@ -63,8 +63,8 @@ export const billingAdminMessages = {
     " days away. Card networks require that much notice before a price goes up. You can change the number in Settings.",
   " days. Pick a shorter range.": " days. Pick a shorter range.",
   " is not a supported currency.": " is not a supported currency.",
-  " left alone because another change was already scheduled for them.":
-    " left alone because another change was already scheduled for them.",
+  " its price: its provider cannot be moved from OpenRails.":
+    " its price: its provider cannot be moved from OpenRails.",
   " linked; ": " linked; ",
   " more": " more",
   " of": " of",

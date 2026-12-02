@@ -168,17 +168,15 @@ type RenewalChange struct {
 	PriceID         uuid.UUID
 	// Quantity is the seats from the renewal on; nil for a price without them.
 	Quantity *int
-	// Staff schedule the change at the customer's request; they may also
-	// cancel a pending price migration by asking for what the subscription
-	// bills now.
+	// Staff schedule the change at the customer's request.
 	Staff *StaffChange
 }
 
 // ReplaceScheduledChange makes c the subscription's pending change, replacing
 // a pending tier or seat change. A target that is what the subscription bills
 // now only cancels the pending change and answers nil. Nothing is charged; a
-// renewal that already froze its terms refuses, and so does a pending price
-// migration unless staff cancel it.
+// renewal that already froze its terms refuses. A price migration's move
+// waits while it is pending.
 func (r *SubscriptionRepo) ReplaceScheduledChange(ctx context.Context, id uuid.UUID, c RenewalChange, now time.Time) (*models.ScheduledChange, error) {
 	var out *models.ScheduledChange
 	err := r.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -202,9 +200,6 @@ func (r *SubscriptionRepo) ReplaceScheduledChange(ctx context.Context, id uuid.U
 		}
 		clears := c.PriceID == sub.PriceID && SameQuantity(c.Quantity, sub.Quantity)
 		if pending != nil {
-			if pending.Source != billing.ScheduledChangeChange && !(clears && c.Staff != nil) {
-				return ErrChangeAlreadyScheduled
-			}
 			if pending.PriceID == c.PriceID && SameQuantity(pending.Quantity, c.Quantity) {
 				out = pending
 				return nil
@@ -222,7 +217,7 @@ func (r *SubscriptionRepo) ReplaceScheduledChange(ctx context.Context, id uuid.U
 			}
 			return queueScheduledStaffNotice(ctx, d, sub, c.PriceID, c.Quantity, "canceled:"+pending.ID.String(), now)
 		}
-		out, err = ScheduleChange(ctx, d, sub, NewScheduledChange{PriceID: c.PriceID, Quantity: CloneQuantity(c.Quantity), Source: billing.ScheduledChangeChange, Staff: c.Staff}, now)
+		out, err = ScheduleChange(ctx, d, sub, NewScheduledChange{PriceID: c.PriceID, Quantity: CloneQuantity(c.Quantity), Staff: c.Staff}, now)
 		if err != nil || c.Staff == nil {
 			return err
 		}
@@ -235,7 +230,7 @@ func (r *SubscriptionRepo) ReplaceScheduledChange(ctx context.Context, id uuid.U
 // seats no longer apply, its price (another tier's) still does.
 func keepPendingPrice(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) error {
 	pending, err := PendingChange(ctx, d, sub.ID)
-	if err != nil || pending == nil || pending.Source != billing.ScheduledChangeChange || pending.Quantity == nil {
+	if err != nil || pending == nil || pending.Quantity == nil {
 		return err
 	}
 	if err := cancelChange(ctx, d, pending.ID, now); err != nil {
@@ -244,7 +239,7 @@ func keepPendingPrice(ctx context.Context, d *db.DB, sub *models.Subscription, n
 	if pending.PriceID == sub.PriceID {
 		return nil
 	}
-	_, err = insertChange(ctx, d, sub, NewScheduledChange{PriceID: pending.PriceID, Source: billing.ScheduledChangeChange}, now)
+	_, err = insertChange(ctx, d, sub, NewScheduledChange{PriceID: pending.PriceID}, now)
 	return err
 }
 

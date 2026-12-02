@@ -125,10 +125,9 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `platform_vault_unavailable` | 409 | `invalid_request_error` | The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared custodian. |
 | `price_change_currency_mismatch` | 422 | `invalid_request_error` | The target price must be in the subscription's currency. |
 | `price_change_target_archived` | 422 | `invalid_request_error` | The target price is archived. |
-| `price_increase_notice_too_short` | 422 | `invalid_request_error` | effective_at is inside the merchant's notice window for a price increase. |
 | `price_key_cadence_conflict` | 409 | `invalid_request_error` | The product's default price key is held by a price on another cadence. |
 | `price_key_not_found` | 404 | `invalid_request_error` | No price holds this key. |
-| `price_migration_in_progress` | 409 | `invalid_request_error` | The same price migration is being created by another request; retry once it answers. |
+| `price_migration_in_progress` | 409 | `invalid_request_error` | A live price migration already moves these prices' subscribers; cancel it first. |
 | `price_migration_not_found` | 404 | `invalid_request_error` | The price migration does not exist. |
 | `price_not_found` | 404 | `invalid_request_error` | The price does not exist. |
 | `price_not_sellable` | 400 | `invalid_request_error` | None of the price's methods can sell it. |

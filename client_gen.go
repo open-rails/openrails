@@ -444,9 +444,9 @@ func (c *Client) SetSubscriptionPaymentMethod(ctx context.Context, id billing.Su
 }
 
 // CreatePriceMigration moves the subscribers of one price, or of every
-// version of a price key, to another price at each one's renewal. It admits
-// every subscriber it counts before reading any and reaches them a page at a
-// time: preparing is true until the last page.
+// version of a price key, to another price at each one's renewal: one rule,
+// applied as each renews. The same request again answers the same migration;
+// prices a live migration already moves are refused.
 func (c *Client) CreatePriceMigration(ctx context.Context, params billing.CreatePriceMigrationParams) (*billing.PriceMigration, error) {
 	var out billing.PriceMigration
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/catalog/price-migrations", body: params}, &out); err != nil {
@@ -483,7 +483,8 @@ func (c *Client) GetPriceMigration(ctx context.Context, id billing.PriceMigratio
 	return &out, nil
 }
 
-// CancelPriceMigration cancels the migration's still-scheduled moves.
+// CancelPriceMigration stops the migration's moves not yet applied or
+// pushed.
 func (c *Client) CancelPriceMigration(ctx context.Context, id billing.PriceMigrationID) (*billing.PriceMigrationCancel, error) {
 	var out billing.PriceMigrationCancel
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/catalog/price-migrations/{id}/cancel", args: []string{id.String()}}, &out); err != nil {

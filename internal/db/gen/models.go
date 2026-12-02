@@ -1257,7 +1257,7 @@ type BillingPriceKey struct {
 	UpdatedAt  time.Time
 }
 
-// A bulk move of subscribers from one price to another, applied to each subscription at its first renewal on or after effective_at. Retention: permanent, never pruned.
+// A rule moving the subscribers of one price, or of every version of a price key but the target that existed at creation, to another price: each subscription created by created_at moves at its first renewal on or after greatest(effective_at, notice_ends_at). Moves are computed, never stored. Retention: permanent, never pruned.
 type BillingPriceMigration struct {
 	MerchantID    uuid.UUID
 	ID            uuid.UUID
@@ -1265,16 +1265,15 @@ type BillingPriceMigration struct {
 	FromProductID *uuid.UUID
 	FromPriceKey  *string
 	ToPriceID     uuid.UUID
-	EffectiveAt   time.Time
-	// For subscriptions OpenRails cannot move (CCBill, Solana, an unreachable NMI schedule): keep them on the old price, or record that they should end, which OpenRails does not do.
-	FallbackPolicy       string
-	SubscriptionsMatched int32
-	SubscriptionsSkipped int32
-	CreatedAt            time.Time
-	// When its still-scheduled changes were canceled; a canceled migration is never re-driven.
+	// What one seat of to_price_id adds to MRR.
+	UnitMrr     int64
+	EffectiveAt time.Time
+	// The end of the merchant's notice window from created_at when the move raises a source's cost per unit of time unacknowledged: no one moves before it.
+	NoticeEndsAt            *time.Time
+	AcknowledgedShortNotice bool
+	CreatedAt               time.Time
+	// When it stopped: moves not yet applied or pushed never happen.
 	CanceledAt *time.Time
-	// The admitted action; unresolved changes keep its reservation.
-	DestructiveActionID *uuid.UUID
 }
 
 // Links a price to its objects at each PSP: the provider object it mirrors (NMI plan, Stripe price, CCBill FlexForm) or the Solana plan published for it.
@@ -1655,7 +1654,7 @@ type BillingRunningCharge struct {
 	UpdatedAt    time.Time
 }
 
-// A price or seat-count change to a subscription that waits for its next renewal (from the customer, staff or a price migration), and its outcome. Retention: permanent, never pruned.
+// A customer's or staff's price or seat-count change to a subscription that waits for its next renewal, and its outcome. A price migration's moves are its rule's, never rows here. Retention: permanent, never pruned.
 type BillingScheduledChange struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
@@ -1665,18 +1664,13 @@ type BillingScheduledChange struct {
 	PriceID     uuid.UUID
 	Quantity    *int32
 	// What one seat of price_id adds to MRR.
-	UnitMrr          int64
-	EffectiveAt      time.Time
-	Source           string
-	PriceMigrationID *uuid.UUID
-	Status           string
-	BlockedReason    *string
-	// A price increase inside the merchant's notice window, acknowledged by the request.
-	AcknowledgedShortNotice bool
-	CreatedAt               time.Time
-	AppliedAt               *time.Time
-	CanceledAt              *time.Time
-	// Staff who scheduled it for the customer; NULL for the customer's own change and a migration.
+	UnitMrr     int64
+	EffectiveAt time.Time
+	Status      string
+	CreatedAt   time.Time
+	AppliedAt   *time.Time
+	CanceledAt  *time.Time
+	// Staff who scheduled it for the customer; NULL for the customer's own change.
 	Invoker *string
 	Reason  *string
 }
@@ -1854,7 +1848,7 @@ type BillingSubscriptionCancellation struct {
 	ReversedAt *time.Time
 }
 
-// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
+// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
 type BillingSubscriptionChange struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
@@ -1886,6 +1880,9 @@ type BillingSubscriptionChange struct {
 	Actor                   *string
 	Executor                *string
 	OperationID             *uuid.UUID
+	FromPriceID             *uuid.UUID
+	ToPriceID               *uuid.UUID
+	PriceMigrationID        *uuid.UUID
 }
 
 // What each subscription adds to monthly recurring revenue (MRR) now, in its currency, and whether that MRR is at risk; MRR movements are settled from it.

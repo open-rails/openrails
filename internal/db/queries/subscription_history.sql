@@ -12,8 +12,11 @@ WITH changes AS (
            NULL::uuid AS cycle_id, NULL::uuid AS payment_method_id, NULL::uuid AS psp_id,
            0::bigint AS amount, ''::text AS currency, 0::int AS attempt,
            COALESCE(c.origin, '')::text AS attribution_origin, COALESCE(c.actor, '')::text AS actor, COALESCE(c.executor, '')::text AS executor,
-           c.from_payment_method_id, c.to_payment_method_id, c.from_next_retry_at, c.to_next_retry_at, c.from_last_retry_at, c.to_last_retry_at, c.from_retry_attempts, c.to_retry_attempts, c.from_transient_retries, c.to_transient_retries, c.from_grace_ends_at, c.to_grace_ends_at
+           c.from_payment_method_id, c.to_payment_method_id, c.from_next_retry_at, c.to_next_retry_at, c.from_last_retry_at, c.to_last_retry_at, c.from_retry_attempts, c.to_retry_attempts, c.from_transient_retries, c.to_transient_retries, c.from_grace_ends_at, c.to_grace_ends_at,
+           fp.public_id AS from_price_id, tp.public_id AS to_price_id, c.price_migration_id
     FROM billing.subscription_changes c
+    LEFT JOIN billing.prices fp ON fp.merchant_id = c.merchant_id AND fp.id = c.from_price_id
+    LEFT JOIN billing.prices tp ON tp.merchant_id = c.merchant_id AND tp.id = c.to_price_id
     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = sqlc.arg(subscription_id)::uuid
       AND (sqlc.narg(after_at)::timestamptz IS NULL
            OR (c.occurred_at, 1::int, c.id) < (sqlc.narg(after_at)::timestamptz, sqlc.arg(after_source)::int, sqlc.arg(after_id)::uuid))
@@ -27,7 +30,8 @@ WITH changes AS (
            a.provider_intent_id AS operation_id, a.invoice_id, a.payment_id, a.cycle_id, a.payment_method_id,
            a.psp_id, a.amount, COALESCE(a.currency, '')::text AS currency, 0::int AS attempt,
            ''::text AS attribution_origin, ''::text AS actor, ''::text AS executor,
-           NULL::uuid AS from_payment_method_id, NULL::uuid AS to_payment_method_id, NULL::timestamptz AS from_next_retry_at, NULL::timestamptz AS to_next_retry_at, NULL::timestamptz AS from_last_retry_at, NULL::timestamptz AS to_last_retry_at, NULL::int AS from_retry_attempts, NULL::int AS to_retry_attempts, NULL::int AS from_transient_retries, NULL::int AS to_transient_retries, NULL::timestamptz AS from_grace_ends_at, NULL::timestamptz AS to_grace_ends_at
+           NULL::uuid AS from_payment_method_id, NULL::uuid AS to_payment_method_id, NULL::timestamptz AS from_next_retry_at, NULL::timestamptz AS to_next_retry_at, NULL::timestamptz AS from_last_retry_at, NULL::timestamptz AS to_last_retry_at, NULL::int AS from_retry_attempts, NULL::int AS to_retry_attempts, NULL::int AS from_transient_retries, NULL::int AS to_transient_retries, NULL::timestamptz AS from_grace_ends_at, NULL::timestamptz AS to_grace_ends_at,
+           NULL::text AS from_price_id, NULL::text AS to_price_id, NULL::uuid AS price_migration_id
     FROM billing.payment_attempts a
     WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.subscription_id = sqlc.arg(subscription_id)::uuid
       AND (sqlc.narg(after_at)::timestamptz IS NULL
@@ -45,7 +49,8 @@ WITH changes AS (
            COALESCE(l.changes->>'origin', '')::text AS attribution_origin,
            (CASE WHEN l.actor ~ '^(staff|customer):' THEN substr(l.actor, strpos(l.actor, ':') + 1) ELSE '' END)::text AS actor,
            COALESCE(l.changes->>'executor', '')::text AS executor,
-           NULL::uuid AS from_payment_method_id, NULL::uuid AS to_payment_method_id, NULL::timestamptz AS from_next_retry_at, NULL::timestamptz AS to_next_retry_at, NULL::timestamptz AS from_last_retry_at, NULL::timestamptz AS to_last_retry_at, NULL::int AS from_retry_attempts, NULL::int AS to_retry_attempts, NULL::int AS from_transient_retries, NULL::int AS to_transient_retries, NULL::timestamptz AS from_grace_ends_at, NULL::timestamptz AS to_grace_ends_at
+           NULL::uuid AS from_payment_method_id, NULL::uuid AS to_payment_method_id, NULL::timestamptz AS from_next_retry_at, NULL::timestamptz AS to_next_retry_at, NULL::timestamptz AS from_last_retry_at, NULL::timestamptz AS to_last_retry_at, NULL::int AS from_retry_attempts, NULL::int AS to_retry_attempts, NULL::int AS from_transient_retries, NULL::int AS to_transient_retries, NULL::timestamptz AS from_grace_ends_at, NULL::timestamptz AS to_grace_ends_at,
+           NULL::text AS from_price_id, NULL::text AS to_price_id, NULL::uuid AS price_migration_id
     FROM billing.operation_log l
     WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.subscription_id = sqlc.arg(subscription_id)::uuid
       AND (sqlc.narg(after_at)::timestamptz IS NULL

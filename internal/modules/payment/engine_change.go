@@ -368,9 +368,8 @@ func scheduleRefusal(err error) error {
 }
 
 // engineScheduleAdmissible refuses what the period-end renewal could not
-// honour, and a change to another tier while one is pending: a pending price
-// migration is canceled only by staff, and a pending tier change by changing
-// back.
+// honour, and a change to another tier while one is pending: a pending tier
+// change is canceled by changing back.
 func (s *PurchaseService) engineScheduleAdmissible(c *changeTarget) error {
 	if c.currentPrice.BillingIntervalMonths != nil || c.price.BillingIntervalMonths != nil {
 		return &TierChangeError{Code: billing.CodeSubscriptionChangeRefused, Message: "calendar subscription plan changes are not supported"}
@@ -379,7 +378,7 @@ func (s *PurchaseService) engineScheduleAdmissible(c *changeTarget) error {
 	if sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.IsZero() {
 		return ErrTierChangePeriodUnknown
 	}
-	if c.pending != nil && (c.pending.Source != billing.ScheduledChangeChange || c.tier && c.pending.PriceID != c.price.ID) {
+	if c.pending != nil && c.tier && c.pending.PriceID != c.price.ID {
 		return errTierChangeScheduled
 	}
 	if !c.tier {

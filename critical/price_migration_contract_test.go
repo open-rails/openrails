@@ -43,7 +43,73 @@ func migrationPrice(t *testing.T, a *authorityWorld, sub *billing.Subscription, 
 	return price
 }
 
+// effectAmounts are the provider's charges, in cents.
+func effectAmounts(t *testing.T, p *providerLedger) []int64 {
+	t.Helper()
+	var amounts []int64
+	for _, effect := range p.effects(t) {
+		amounts = append(amounts, effect.Amount)
+	}
+	return amounts
+}
+
+// renewTo advances to at and runs the billing pass until each subscription
+// renewed onto its price.
+func renewTo(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], at time.Time, want map[billing.SubscriptionID]billing.PriceID) {
+	t.Helper()
+	a.clock.Advance(at.Sub(a.clock.Now()))
+	runRegistered(t, fleet, "openrails.billing_pass", 2)
+	for id, price := range want {
+		require.Eventually(t, func() bool {
+			current, err := a.alpha.GetSubscription(t.Context(), id)
+			return err == nil && *current.PriceID == price && current.CurrentPeriodStartsAt.Equal(at)
+		}, 20*time.Second, 20*time.Millisecond, "%s renews on %s at %s", id, price, at)
+	}
+}
+
 func TestPriceMigrationContracts(t *testing.T) {
+	t.Run("OR-J19-S01/an-engine-renewal-moves-on-or-after-the-date", func(t *testing.T) {
+		a, p, alice := purchasedMembership(t)
+		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "bob-membership")
+		target := migrationPrice(t, a, alice, "migration-thirty", 30_000_000)
+		reserved := upgradePrice(t, a, alice)
+		_, err := a.alpha.ChangeSubscription(t.Context(), "bob-reserved-change", bob.ID, billing.ChangeSubscriptionParams{PriceID: &reserved.ID, Reason: "Already accepted customer change"})
+		require.NoError(t, err)
+		first, second := *alice.CurrentPeriodEndsAt, alice.CurrentPeriodEndsAt.Add(24*time.Hour)
+		// After the first renewal's boundary: it bills the old price.
+		params := billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, EffectiveAt: first.Add(time.Hour), AcknowledgeShortNotice: true}
+		preview, err := a.alpha.PreviewPriceMigration(t.Context(), params)
+		require.NoError(t, err)
+		require.Equal(t, 2, preview.Matched)
+		require.Equal(t, 2, preview.Scheduled, "bob's own change only defers his move")
+		migration, err := a.alpha.CreatePriceMigration(t.Context(), params)
+		require.NoError(t, err)
+		require.Equal(t, 2, migration.Scheduled)
+		require.Nil(t, migration.NoticeEndsAt)
+		before, err := a.alpha.GetSubscription(t.Context(), alice.ID)
+		require.NoError(t, err)
+		require.Equal(t, alice.PriceID, before.PriceID)
+		require.NotNil(t, before.ScheduledChange)
+		require.Equal(t, billing.ScheduledChangeMigration, before.ScheduledChange.Source)
+		require.Equal(t, migration.ID, *before.ScheduledChange.PriceMigrationID)
+		require.Equal(t, target.ID, before.ScheduledChange.PriceID)
+		require.True(t, before.ScheduledChange.EffectiveAt.Equal(first.Add(time.Hour)))
+		bobs, err := a.alpha.GetSubscription(t.Context(), bob.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.ScheduledChangeChange, bobs.ScheduledChange.Source, "his own change comes first")
+		fleet := startFleet(t, a.world)
+		a.clock.Advance(first.Sub(a.clock.Now()) - time.Microsecond)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		require.Len(t, p.effects(t), 2, "a migration never collects early")
+		renewTo(t, a, fleet, first, map[billing.SubscriptionID]billing.PriceID{alice.ID: *alice.PriceID, bob.ID: reserved.ID})
+		renewTo(t, a, fleet, second, map[billing.SubscriptionID]billing.PriceID{alice.ID: target.ID, bob.ID: reserved.ID})
+		result, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
+		require.NoError(t, err)
+		require.Equal(t, 1, result.Applied)
+		require.Zero(t, result.Scheduled)
+		require.Equal(t, 1, result.Matched, "bob left for his own price")
+		require.ElementsMatch(t, []int64{1000, 1000, 1000, 2000, 3000, 2000}, effectAmounts(t, p))
+	})
 	t.Run("OR-J19-S02/failed-provider-push-is-retried-by-its-operation", func(t *testing.T) {
 		a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
 		target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "replacement-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
@@ -51,9 +117,8 @@ func TestPriceMigrationContracts(t *testing.T) {
 		p.core.FailScheduleUpdates(1)
 		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
-		require.Equal(t, 1, migration.Scheduled, "the push is recorded with the move")
+		require.Equal(t, 1, migration.Scheduled, "the push is queued with the migration")
 		require.Zero(t, migration.Blocked)
-		require.False(t, migrationSettled(t, a.world, migration.ID))
 		fleet := manualFleet(t, a.world)
 		require.Eventually(t, func() bool {
 			wakeOperations(t, fleet)
@@ -75,9 +140,9 @@ func TestPriceMigrationContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, target.ID, *current.PriceID)
 		require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
+		require.Nil(t, current.ScheduledChange)
 		require.Equal(t, "20.00", p.core.Schedule(*sub.RailSubscriptionID).Amount)
 		require.Len(t, p.core.ScheduleUpdates(*sub.RailSubscriptionID), 2, "one failed push and one retry")
-		require.True(t, migrationSettled(t, a.world, migration.ID), "the command settles with its last move")
 		p.money(t, 1, 1000)
 	})
 	t.Run("OR-J19-S08", func(t *testing.T) {
@@ -101,7 +166,6 @@ func TestPriceMigrationContracts(t *testing.T) {
 					result, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
 					return err == nil && result.Blocked == 1
 				}, 20*time.Second, 50*time.Millisecond, "a push NMI can never take blocks its move")
-				require.True(t, migrationSettled(t, a.world, migration.ID), "a blocked move is terminal")
 				findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.price_migration.blocked"})
 				require.NoError(t, err)
 				require.Len(t, findings.Items, 1)
@@ -122,7 +186,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 				require.NoError(t, err)
 				require.Equal(t, sub.PriceID, current.PriceID)
-				require.Nil(t, current.ScheduledChange)
+				require.Nil(t, current.ScheduledChange, "a blocked move is no pending change")
 				result, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
 				require.NoError(t, err)
 				require.Equal(t, 1, result.Blocked)
@@ -131,60 +195,44 @@ func TestPriceMigrationContracts(t *testing.T) {
 		}
 	})
 	t.Run("OR-J19-S03", func(t *testing.T) {
-		for _, profile := range []string{"pending", "already-applied"} {
+		for _, profile := range []string{"before-renewal", "after-renewal"} {
 			t.Run(profile, func(t *testing.T) {
 				a, p, alice := purchasedMembership(t)
-				bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "ineligible-membership")
+				bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "cancelable-bob")
 				target := migrationPrice(t, a, alice, "cancelable-migration", 30_000_000)
-				reserved := upgradePrice(t, a, alice)
-				_, err := a.alpha.ChangeSubscription(t.Context(), "ineligible-change", bob.ID, billing.ChangeSubscriptionParams{PriceID: &reserved.ID, Reason: "Retain this accepted change"})
-				require.NoError(t, err)
 				migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 				require.NoError(t, err)
-				require.Equal(t, 1, migration.Scheduled)
-				require.Equal(t, 1, migration.Skipped)
+				require.Equal(t, 2, migration.Scheduled)
 				fleet := startFleet(t, a.world)
-				if profile == "already-applied" {
-					a.clock.Advance(alice.CurrentPeriodEndsAt.Sub(a.clock.Now()))
-					runRegistered(t, fleet, "openrails.billing_pass", 2)
-					require.Eventually(t, func() bool {
-						current, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
-						return err == nil && current.Applied == 1
-					}, 20*time.Second, 20*time.Millisecond)
+				first, second := *alice.CurrentPeriodEndsAt, alice.CurrentPeriodEndsAt.Add(24*time.Hour)
+				price := *alice.PriceID
+				if profile == "after-renewal" {
+					renewTo(t, a, fleet, first, map[billing.SubscriptionID]billing.PriceID{alice.ID: target.ID, bob.ID: target.ID})
+					price = target.ID
 				}
 				canceled, err := a.alpha.CancelPriceMigration(t.Context(), migration.ID)
 				require.NoError(t, err)
-				if profile == "pending" {
-					require.Equal(t, 1, canceled.Canceled)
-					a.clock.Advance(alice.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+				require.NotNil(t, canceled.PriceMigration.CanceledAt)
+				require.Empty(t, canceled.RailReleaseRequired)
+				if profile == "before-renewal" {
+					require.Equal(t, 2, canceled.Canceled, "both moves stop")
+					require.Zero(t, canceled.PriceMigration.Applied)
+					for _, sub := range []*billing.Subscription{alice, bob} {
+						current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+						require.NoError(t, err)
+						require.Nil(t, current.ScheduledChange)
+					}
+					renewTo(t, a, fleet, first, map[billing.SubscriptionID]billing.PriceID{alice.ID: price, bob.ID: price})
+					require.ElementsMatch(t, []int64{1000, 1000, 1000, 1000}, effectAmounts(t, p), "everyone renews at the old price")
 				} else {
-					require.Zero(t, canceled.Canceled)
-					require.Equal(t, 1, canceled.PriceMigration.Applied)
+					require.Zero(t, canceled.Canceled, "both moves were made")
+					require.Equal(t, 2, canceled.PriceMigration.Applied)
 				}
-				runRegistered(t, fleet, "openrails.billing_pass", 2)
-				alicePrice := *alice.PriceID
-				aliceAmount := int64(1000)
-				if profile == "already-applied" {
-					alicePrice, aliceAmount = target.ID, 3000
-				}
-				for _, expected := range []struct {
-					sub   *billing.Subscription
-					price billing.PriceID
-				}{{alice, alicePrice}, {bob, reserved.ID}} {
-					require.Eventually(t, func() bool {
-						current, err := a.alpha.GetSubscription(t.Context(), expected.sub.ID)
-						return err == nil && *current.PriceID == expected.price && current.CurrentPeriodStartsAt.Equal(*expected.sub.CurrentPeriodEndsAt)
-					}, 20*time.Second, 20*time.Millisecond)
-				}
-				var amounts []int64
-				for _, effect := range p.effects(t) {
-					amounts = append(amounts, effect.Amount)
-				}
-				require.ElementsMatch(t, []int64{1000, 1000, aliceAmount, 2000}, amounts)
+				renewTo(t, a, fleet, second, map[billing.SubscriptionID]billing.PriceID{alice.ID: price, bob.ID: price})
 				repeated, err := a.alpha.CancelPriceMigration(t.Context(), migration.ID)
 				require.NoError(t, err)
-				require.Zero(t, repeated.Canceled)
-				require.Len(t, p.effects(t), 4)
+				require.Zero(t, repeated.Canceled, "a second cancel stops nothing")
+				require.Equal(t, canceled.PriceMigration.CanceledAt, repeated.PriceMigration.CanceledAt)
 			})
 		}
 	})
@@ -207,165 +255,129 @@ func TestPriceMigrationContracts(t *testing.T) {
 		}
 		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
-		require.Equal(t, 1, migration.Skipped)
-		require.Zero(t, migration.Scheduled)
-		require.Zero(t, migration.Applied)
-		pending, err := a.alpha.GetSubscription(t.Context(), sub.ID)
-		require.NoError(t, err)
-		require.Nil(t, pending.ScheduledChange)
-		require.Equal(t, sub.PriceID, pending.PriceID)
+		require.Equal(t, 1, migration.Scheduled)
 		gate.unblock()
 		renewalSettled(t, a, p, sub, due)
-		result, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, 1, result.Skipped)
-		require.Zero(t, result.Applied)
-	})
-	t.Run("OR-J19-S01/only-eligible-subscription-moves-at-the-paid-boundary", func(t *testing.T) {
-		a, p, alice := purchasedMembership(t)
-		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "bob-membership")
-		target := migrationPrice(t, a, alice, "migration-thirty", 30_000_000)
-		reserved := upgradePrice(t, a, alice)
-		_, err := a.alpha.ChangeSubscription(t.Context(), "bob-reserved-change", bob.ID, billing.ChangeSubscriptionParams{PriceID: &reserved.ID, Reason: "Already accepted customer change"})
-		require.NoError(t, err)
-		params := billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, EffectiveAt: *alice.CurrentPeriodEndsAt, AcknowledgeShortNotice: true}
-		preview, err := a.alpha.PreviewPriceMigration(t.Context(), params)
-		require.NoError(t, err)
-		require.Equal(t, 2, preview.Matched)
-		require.Equal(t, 1, preview.Scheduled)
-		require.Equal(t, 1, preview.Skipped)
-		migration, err := a.alpha.CreatePriceMigration(t.Context(), params)
-		require.NoError(t, err)
-		require.Equal(t, 1, migration.Scheduled)
-		require.Equal(t, 1, migration.Skipped)
-		before, err := a.alpha.GetSubscription(t.Context(), alice.ID)
-		require.NoError(t, err)
-		require.Equal(t, alice.PriceID, before.PriceID)
-		require.NotNil(t, before.ScheduledChange)
-		require.Equal(t, migration.ID, *before.ScheduledChange.PriceMigrationID)
-		fleet := startFleet(t, a.world)
-		a.clock.Advance(alice.CurrentPeriodEndsAt.Sub(a.clock.Now()) - time.Microsecond)
-		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Len(t, p.effects(t), 2, "migration cannot collect early")
-		a.clock.Advance(time.Microsecond)
-		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		for _, expected := range []struct {
-			sub   *billing.Subscription
-			price billing.PriceID
-		}{{alice, target.ID}, {bob, reserved.ID}} {
-			require.Eventually(t, func() bool {
-				current, err := a.alpha.GetSubscription(t.Context(), expected.sub.ID)
-				return err == nil && *current.PriceID == expected.price && current.CurrentPeriodStartsAt.Equal(*expected.sub.CurrentPeriodEndsAt)
-			}, 20*time.Second, 20*time.Millisecond)
-		}
+		require.Equal(t, sub.PriceID, current.PriceID, "the accepted renewal bills what it admitted")
+		require.NotNil(t, current.ScheduledChange, "the move waits for the next renewal")
+		renewTo(t, a, fleet, due.Add(24*time.Hour), map[billing.SubscriptionID]billing.PriceID{sub.ID: target.ID})
 		result, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
 		require.NoError(t, err)
 		require.Equal(t, 1, result.Applied)
-		require.Zero(t, result.Scheduled)
-		require.Equal(t, 1, result.Skipped)
-		var amounts []int64
-		for _, effect := range p.effects(t) {
-			amounts = append(amounts, effect.Amount)
-		}
-		require.ElementsMatch(t, []int64{1000, 1000, 2000, 3000}, amounts)
-		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Len(t, p.effects(t), 4)
+		require.Equal(t, []int64{1000, 1000, 3000}, effectAmounts(t, p))
 	})
-	t.Run("OR-J19-S05/move-that-no-longer-applies-is-skipped-and-settles-its-migration", func(t *testing.T) {
+	t.Run("OR-J19-S05/a-target-archived-since-moves-no-one", func(t *testing.T) {
 		a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
 		target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "withdrawn-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
 		require.Equal(t, 1, migration.Scheduled)
-		require.False(t, migrationSettled(t, a.world, migration.ID))
 		_, err = a.alpha.UpdatePrice(t.Context(), target.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
+		result, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
+		require.NoError(t, err)
+		require.Equal(t, 1, result.Blocked, "an archived target takes no one")
+		require.Zero(t, result.Scheduled)
 		fleet := manualFleet(t, a.world)
 		require.Eventually(t, func() bool {
 			wakeOperations(t, fleet)
-			result, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
-			return err == nil && result.Skipped == 1
+			return operationsIdle(t, fleet)
 		}, 20*time.Second, 50*time.Millisecond)
-		result, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
-		require.NoError(t, err)
-		require.Zero(t, result.Scheduled)
-		require.Zero(t, result.Blocked)
-		require.Zero(t, result.Applied)
-		require.True(t, migrationSettled(t, a.world, migration.ID), "a skipped move is terminal and settles its migration")
 		require.Empty(t, p.core.ScheduleUpdates(*sub.RailSubscriptionID))
 		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, sub.PriceID, current.PriceID)
 		require.Nil(t, current.ScheduledChange)
 	})
-	t.Run("OR-J19-S06/notice-follows-cost-per-unit-of-time", func(t *testing.T) {
-		// 10.00 per 24 hours, no seats, inside the default notice window.
-		a, p, sub := purchasedMembership(t)
-		price := func(key string, amount int64, hours *int, seats *catalog.Quantity) billing.PriceID {
-			access := ptr(24)
-			if hours != nil {
-				access = hours
-			}
-			created, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: hours, AccessDurationHours: access, Quantity: seats}})
-			require.NoError(t, err)
-			return created.ID
-		}
-		halfDay := price("half-day", 9_000_000, ptr(12), nil)
-		cheaperDay := price("cheaper-day", 9_000_000, ptr(24), nil)
+	t.Run("OR-J19-S06", func(t *testing.T) {
+		// 10.00 per 24 hours; a 30.00 day raises it, inside a one-day notice
+		// window that ends just after the first renewal.
 		for _, c := range []struct {
-			name   string
-			to     billing.PriceID
-			notice bool
-		}{
-			{"lower-amount-shorter-cadence", halfDay, true},
-			{"seat-minimum", price("team-day", 5_000_000, ptr(24), &catalog.Quantity{Min: 3, Max: 10}), true},
-			{"lower-amount", cheaperDay, false},
-			{"equal-cost-per-hour", price("three-days", 30_000_000, ptr(72), nil), false},
-			{"higher-amount-lower-cost-per-hour", price("week", 60_000_000, ptr(168), nil), false},
-		} {
-			preview, err := a.alpha.PreviewPriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: c.to})
-			require.NoError(t, err, c.name)
-			require.Len(t, preview.Outcomes, 1, c.name)
-			if !c.notice {
-				require.Equal(t, billing.MigrationScheduled, preview.Outcomes[0].Disposition, c.name)
-				continue
-			}
-			require.Equal(t, billing.MigrationSkipped, preview.Outcomes[0].Disposition, c.name)
-			require.Contains(t, *preview.Outcomes[0].Reason, "notice window", c.name)
+			name         string
+			acknowledged bool
+		}{{"unacknowledged-moves-a-renewal-later", false}, {"acknowledged-moves-at-the-next-renewal", true}} {
+			t.Run(c.name, func(t *testing.T) {
+				a, p, sub := purchasedMembership(t)
+				_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{RepriceNoticeWindowDays: ptr(1)}})
+				require.NoError(t, err)
+				target := migrationPrice(t, a, sub, "thirty-day", 30_000_000)
+				// An hour into the period: the window ends an hour past its renewal.
+				a.clock.Advance(time.Hour)
+				migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: c.acknowledged})
+				require.NoError(t, err)
+				require.Equal(t, 1, migration.Scheduled, "a short notice defers, never skips")
+				require.Equal(t, c.acknowledged, migration.AcknowledgedShortNotice)
+				first, second := *sub.CurrentPeriodEndsAt, sub.CurrentPeriodEndsAt.Add(24*time.Hour)
+				moves := first
+				if !c.acknowledged {
+					require.NotNil(t, migration.NoticeEndsAt)
+					require.True(t, migration.NoticeEndsAt.After(first) && migration.NoticeEndsAt.Before(second), "%s", migration.NoticeEndsAt)
+					moves = second
+				} else {
+					require.Nil(t, migration.NoticeEndsAt)
+				}
+				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+				require.NoError(t, err)
+				require.NotNil(t, current.ScheduledChange)
+				fleet := startFleet(t, a.world)
+				price := target.ID
+				if !c.acknowledged {
+					price = *sub.PriceID
+				}
+				renewTo(t, a, fleet, first, map[billing.SubscriptionID]billing.PriceID{sub.ID: price})
+				renewTo(t, a, fleet, second, map[billing.SubscriptionID]billing.PriceID{sub.ID: target.ID})
+				amounts := []int64{1000, 3000, 3000}
+				if moves == second {
+					amounts = []int64{1000, 1000, 3000}
+				}
+				require.Equal(t, amounts, effectAmounts(t, p))
+			})
 		}
-
-		oneTime := price("one-time", 1_000_000, nil, nil)
-		for _, create := range []bool{false, true} {
-			params := billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: oneTime, AcknowledgeShortNotice: true}
-			var err error
-			if create {
-				_, err = a.alpha.CreatePriceMigration(t.Context(), params)
-			} else {
-				_, err = a.alpha.PreviewPriceMigration(t.Context(), params)
+		t.Run("a-lower-price-needs-no-notice-and-a-one-time-target-is-refused", func(t *testing.T) {
+			a, _, sub := purchasedMembership(t)
+			price := func(key string, amount int64, hours *int, seats *catalog.Quantity) billing.PriceID {
+				access := ptr(24)
+				if hours != nil {
+					access = hours
+				}
+				created, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: hours, AccessDurationHours: access, Quantity: seats}})
+				require.NoError(t, err)
+				return created.ID
 			}
-			var refusal *billing.StatusError
-			require.ErrorAs(t, err, &refusal)
-			require.Equal(t, http.StatusBadRequest, refusal.Status)
-			require.Equal(t, billing.CodeInvalidParam, refusal.Code)
-		}
-
-		refused, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: halfDay, ArchiveSource: ptr(false)})
-		require.NoError(t, err)
-		require.Equal(t, 1, refused.Skipped)
-		require.Zero(t, refused.Scheduled)
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
-		require.NoError(t, err)
-		require.Nil(t, current.ScheduledChange)
-
-		moved, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: cheaperDay})
-		require.NoError(t, err)
-		require.Equal(t, 1, moved.Scheduled)
-		current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
-		require.NoError(t, err)
-		require.NotNil(t, current.ScheduledChange)
-		require.Equal(t, cheaperDay, current.ScheduledChange.PriceID)
-		require.Len(t, p.effects(t), 1, "a migration charges nothing")
+			for _, c := range []struct {
+				name   string
+				to     billing.PriceID
+				notice bool
+			}{
+				{"lower-amount-shorter-cadence", price("half-day", 9_000_000, ptr(12), nil), true},
+				{"seat-minimum", price("team-day", 5_000_000, ptr(24), &catalog.Quantity{Min: 3, Max: 10}), true},
+				{"lower-amount", price("cheaper-day", 9_000_000, ptr(24), nil), false},
+				{"equal-cost-per-hour", price("three-days", 30_000_000, ptr(72), nil), false},
+				{"higher-amount-lower-cost-per-hour", price("week", 60_000_000, ptr(168), nil), false},
+			} {
+				preview, err := a.alpha.PreviewPriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: c.to})
+				require.NoError(t, err, c.name)
+				require.Equal(t, 1, preview.Scheduled, c.name)
+				require.Equal(t, c.notice, preview.NoticeEndsAt != nil, c.name)
+			}
+			oneTime := price("one-time", 1_000_000, nil, nil)
+			for _, create := range []bool{false, true} {
+				params := billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: oneTime, AcknowledgeShortNotice: true}
+				var err error
+				if create {
+					_, err = a.alpha.CreatePriceMigration(t.Context(), params)
+				} else {
+					_, err = a.alpha.PreviewPriceMigration(t.Context(), params)
+				}
+				var refusal *billing.StatusError
+				require.ErrorAs(t, err, &refusal)
+				require.Equal(t, http.StatusBadRequest, refusal.Status)
+				require.Equal(t, billing.CodeInvalidParam, refusal.Code)
+			}
+		})
 	})
 	t.Run("OR-J19-S07/stripe-push-keeps-the-seats-and-replays-a-lost-schedule-create", func(t *testing.T) {
 		s := stripeSeatMembership(t)
@@ -412,10 +424,44 @@ func TestPriceMigrationContracts(t *testing.T) {
 		require.Equal(t, key+":phases", writes[0].IdempotencyKey)
 		require.Equal(t, s.phasesForm("price_gold_v2", nil), writes[0].Form, "the new price bills the same three seats from the switch")
 		require.Len(t, s.stripe.Mutations("/v1/subscription_schedules"), 2, "Stripe attached one schedule and wrote its phases once")
+		require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
 		result, err := s.alpha.GetPriceMigration(t.Context(), migration.ID)
 		require.NoError(t, err)
 		require.Zero(t, result.Blocked)
-		require.Equal(t, 1, result.Scheduled, "the move waits for Stripe's switch")
+		require.Zero(t, result.Scheduled)
+		require.Equal(t, 1, result.Pushed, "the move waits for Stripe's switch")
+	})
+	t.Run("OR-J19-S24/an-nmi-amount-is-pushed-in-the-last-period-and-the-subscription-moves", func(t *testing.T) {
+		a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
+		target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "next-period-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		require.NoError(t, err)
+		due := *sub.CurrentPeriodEndsAt
+		// The move is past the current period: NMI's next rebill keeps the old
+		// amount, so nothing is pushed yet.
+		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, EffectiveAt: due.Add(time.Hour), AcknowledgeShortNotice: true})
+		require.NoError(t, err)
+		require.Equal(t, 1, migration.Scheduled)
+		require.Empty(t, p.core.ScheduleUpdates(*sub.RailSubscriptionID))
+		// NMI rebills at the old amount; the renewed period is the last before
+		// the move.
+		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+		require.NoError(t, p.persist(t.Context()))
+		a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		nmiRenewalReadback(t, a, p, sub)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		require.Eventually(t, func() bool {
+			result, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
+			return err == nil && result.Applied == 1
+		}, 20*time.Second, 50*time.Millisecond, "the push lands in the last period and the subscription moves")
+		require.Equal(t, "20.00", p.core.Schedule(*sub.RailSubscriptionID).Amount)
+		require.Len(t, p.core.ScheduleUpdates(*sub.RailSubscriptionID), 1)
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, target.ID, *current.PriceID)
+		require.True(t, current.CurrentPeriodEndsAt.Equal(due.Add(7*24*time.Hour)), "the rebill date never moves")
 	})
 }
 
@@ -442,13 +488,4 @@ func wakeOperations(t *testing.T, fleet *river.Client[pgx.Tx]) {
 		_, err = fleet.JobRetry(t.Context(), job.ID)
 		require.NoError(t, err)
 	}
-}
-
-// migrationSettled reports whether the migration's command finished.
-func migrationSettled(t *testing.T, w *world, id billing.PriceMigrationID) bool {
-	t.Helper()
-	var state string
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT a.state FROM "+pgx.Identifier{w.schema, "destructive_actions"}.Sanitize()+" a JOIN "+
-		pgx.Identifier{w.schema, "price_migrations"}.Sanitize()+" m ON m.merchant_id = a.merchant_id AND m.destructive_action_id = a.id WHERE m.id = $1", id.UUID()).Scan(&state))
-	return state == "succeeded"
 }

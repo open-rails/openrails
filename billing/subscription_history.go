@@ -105,11 +105,15 @@ type SubscriptionHistoryChange struct {
 	Decision string                          `json:"decision,omitempty"`
 	From     SubscriptionHistoryBillingState `json:"from"`
 	To       SubscriptionHistoryBillingState `json:"to"`
+	// PriceMigrationID is the price migration a price change was the move of.
+	PriceMigrationID *PriceMigrationID `json:"price_migration_id,omitempty"`
 }
 
-// SubscriptionHistoryBillingState is an observed selection or retry schedule.
-// Retry dates are historical stored values, never promises to attempt a charge.
+// SubscriptionHistoryBillingState is an observed price, selection or retry
+// schedule. Retry dates are historical stored values, never promises to
+// attempt a charge.
 type SubscriptionHistoryBillingState struct {
+	PriceID          *PriceID         `json:"price_id,omitempty"`
 	PaymentMethodID  *PaymentMethodID `json:"payment_method_id,omitempty"`
 	NextRetryAt      *time.Time       `json:"next_retry_at,omitempty"`
 	LastRetryAt      *time.Time       `json:"last_retry_at,omitempty"`
