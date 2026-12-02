@@ -130,7 +130,7 @@ func (s *Service) applyFraudWarningPolicy(ctx context.Context, id uuid.UUID) err
 				return err
 			}
 			for _, sub := range own {
-				if err := endSubscription(ctx, d, s.Lifecycle, sub, models.CancelTypeMerchant, true, cause); err != nil {
+				if err := endSubscription(ctx, d, s.Lifecycle, sub, models.CancelTypeMerchant, true, cause, intents.NewProviderCancelScheduler(d, intents.OriginProvider, cause)); err != nil {
 					return err
 				}
 			}
@@ -164,8 +164,10 @@ func (s *Service) applyFraudWarningPolicy(ctx context.Context, id uuid.UUID) err
 	})
 }
 
-// protectChargeback blocks the charged-back card and cancels the other
-// subscriptions a provider bills on it. The cancellations require arming.
+// protectChargeback blocks the charged-back card and stops the NMI schedule
+// the charge paid for, then cancels the other subscriptions a provider bills
+// on the card. The cancellations require arming; the first step requires it
+// only for a case a pull found.
 func (s *Service) protectChargeback(ctx context.Context, id uuid.UUID) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -196,6 +198,9 @@ func (s *Service) protectChargeback(ctx context.Context, id uuid.UUID) error {
 	block := s.command(mid.UUID(), destructive.BlockPaymentMethod, billing.DisputeID(id).String(), "dispute:"+id.String()+":block")
 	if err := s.admitted(ctx, block, g, func(ctx context.Context, d *db.DB) error {
 		if err := s.BlockCard(ctx, d, payment, &dispute); err != nil {
+			return err
+		}
+		if err := stopCharged(ctx, d, s.Lifecycle, payment, billing.DisputeID(id), !g.pulled); err != nil {
 			return err
 		}
 		return s.finishProtectionIfAlone(ctx, d, payment, func() error { return done(ctx, d) })
@@ -233,7 +238,7 @@ func (s *Service) cancelOthers(ctx context.Context, d *db.DB, payment *models.Pa
 		return err
 	}
 	for _, sub := range others {
-		if err := endSubscription(ctx, d, s.Lifecycle, sub, models.CancelTypeMerchant, false, cause); err != nil {
+		if err := endSubscription(ctx, d, s.Lifecycle, sub, models.CancelTypeMerchant, false, cause, intents.NewProviderCancelScheduler(d, intents.OriginProvider, cause)); err != nil {
 			return err
 		}
 	}

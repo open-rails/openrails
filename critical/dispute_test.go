@@ -188,9 +188,12 @@ func disputeOtherScheduleFinal(t *testing.T) {
 }
 
 // A chargeback of one of a customer's two NMI schedules on one card ends what
-// the reversed charge bought. The other schedule's own payment stands: a
-// merchant cancel naming the case stops it renewing, its access runs to the
-// end of its paid period, NMI never bills it again, and then its access ends.
+// the reversed charge bought, and NMI deletes the charged schedule though the
+// merchant's destructive actions are disarmed: the notice is the provider's
+// word. The other schedule's own payment stands: once armed, a merchant
+// cancel naming the case stops it renewing, its access runs to the end of its
+// paid period, NMI deletes it, and then its access ends. NMI never bills the
+// card again.
 func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	c := newClaimWorld(t)
 	c.p.core.AddPlan(nmimock.Plan{ID: "weekly-extra", Name: "Weekly extra", Amount: "15.00", Days: 7})
@@ -232,8 +235,8 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	paidThrough := *other.CurrentPeriodEndsAt
 	require.True(t, paidThrough.After(c.a.clock.Now()), "the other schedule is paid ahead")
 
-	// Her bank charges back the first schedule's sale.
-	armDestructive(t, c.a, true)
+	// Her bank charges back the first schedule's sale; destructive actions
+	// are disarmed.
 	status, body := nmiSignedDelivery(t, c.a, map[string]any{"event_id": "ann-member-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
 		"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
 		"chargebacks": []map[string]string{{"id": "cb-ann-member", "date": ann.start.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "ann-member-chargeback")
@@ -247,7 +250,18 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	require.Equal(t, billing.CancelTypeChargeback, *ended.CancelType)
 	require.False(t, entitled(t, c.a.alpha, ann.customer, "nmi:member"), "the reversed charge's access ends")
 	require.Contains(t, cardStatuses(t, c.a, ann.customer), "disputed", "the card is never charged again")
+	require.Eventually(t, func() bool {
+		wakeJobs(t, fleet, "openrails.provider_operation")
+		return !c.p.core.ScheduleLive(ann.schedule) && c.count(t, "provider_intents", "subscription_id = $2 AND intent_type = 'nmi_delete_subscription' AND status = 'succeeded' AND payload->>'chargeback' = $3",
+			charged.ID.UUID(), cases.Items[0].ID.String()) == 1
+	}, time.Minute, 200*time.Millisecond, "the notice deletes the charged schedule at NMI, disarmed, and the stop names the case")
+	require.Zero(t, c.count(t, "merchant_controls", "destructive_armed"), "nothing armed destructive actions")
 
+	// Stopping the other schedule waits for arming.
+	require.NotNil(t, waiting(t, c.a), "the other schedule's cancel waits for arming")
+	require.Equal(t, "active", c.stored(t, extra).Status)
+	require.True(t, c.p.core.ScheduleLive(extra.schedule))
+	armMerchant(t, c.a)
 	stopped := subscriptionState(t, c.a, other.ID, "canceled")
 	require.True(t, entitled(t, c.a.alpha, ann.customer, "nmi:extra"), "its own payment was not reversed, so its access stands")
 	before, err := c.a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:extra"}, At: paidThrough.Add(-time.Minute)})
@@ -267,10 +281,10 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 		return !c.p.core.ScheduleLive(extra.schedule)
 	}, time.Minute, 200*time.Millisecond, "NMI deletes the other schedule")
 	advanceTo(c.a.world, paidThrough.Add(time.Hour))
-	for _, sale := range c.p.core.RunDue() {
-		require.NotEqual(t, extra.schedule, sale.ScheduleID, "NMI never bills the other schedule again")
+	require.Empty(t, c.p.core.RunDue(), "NMI never bills the card again")
+	for _, sub := range []billing.SubscriptionID{charged.ID, other.ID} {
+		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND amount > 0", sub.UUID()), "its one sale")
 	}
-	require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2", other.ID.UUID()), "its one payment")
 	require.False(t, entitled(t, c.a.alpha, ann.customer, "nmi:extra"), "its access ends with its paid period")
 	subscriptionState(t, c.a, other.ID, "canceled")
 }
