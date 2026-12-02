@@ -1078,6 +1078,9 @@
     "OR-J06-S152": [
       "TestMerchantConfigEdits/OR-J06-S152/a-configuration-write-whose-reload-fails-spends-one-action-that-the-window-ends"
     ],
+    "OR-J06-S153": [
+      "TestMerchantConfigEdits/OR-J06-S153/concurrent-edits-without-a-revision-each-merge-over-the-last"
+    ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
     ],

@@ -14,24 +14,33 @@ import (
 // this session never consumes a slot in the caller's pool or holds a SQL
 // transaction open. Closing it releases the advisory lock even after failure.
 func (d *DB) LockUsagePolicy(ctx context.Context, merchant billing.MerchantID) (func(), error) {
+	return d.lockMerchant(ctx, merchant, "openrails:usage-policy:")
+}
+
+// LockMerchantConfiguration serializes merchant configuration edits across processes.
+func (d *DB) LockMerchantConfiguration(ctx context.Context, merchant billing.MerchantID) (func(), error) {
+	return d.lockMerchant(ctx, merchant, "openrails:merchant-configuration:")
+}
+
+func (d *DB) lockMerchant(ctx context.Context, merchant billing.MerchantID, keyPrefix string) (func(), error) {
 	if d == nil || d.pool == nil || merchant.IsZero() {
-		return nil, fmt.Errorf("usage policy lock requires a pool and merchant")
+		return nil, fmt.Errorf("%slock requires a pool and merchant", keyPrefix)
 	}
 	acquire, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	conn, err := d.ConnectSession(acquire)
 	if err != nil {
-		return nil, fmt.Errorf("connect usage policy lock: %w", err)
+		return nil, fmt.Errorf("connect %slock: %w", keyPrefix, err)
 	}
 	close := func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = conn.Close(cleanup)
 	}
-	key := "openrails:usage-policy:" + d.rw.schema() + ":" + merchant.String()
+	key := keyPrefix + d.rw.schema() + ":" + merchant.String()
 	if err := gen.New(conn).LockUsagePolicy(acquire, key); err != nil {
 		close()
-		return nil, fmt.Errorf("lock usage policy: %w", err)
+		return nil, fmt.Errorf("lock %s: %w", keyPrefix, err)
 	}
 	return close, nil
 }

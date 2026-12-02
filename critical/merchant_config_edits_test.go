@@ -425,4 +425,54 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []string{"succeeded"}, states)
 	})
+
+	t.Run("OR-J06-S153/concurrent-edits-without-a-revision-each-merge-over-the-last", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		before := merchantConfigState(t, a)
+		profile := map[string]any{
+			"logo_url":             "https://alpha.example/logo.png",
+			"support_url":          "https://alpha.example/support",
+			"subscribe_url":        "https://alpha.example/subscribe",
+			"billing_url":          "https://alpha.example/billing",
+			"terms_url":            "https://alpha.example/terms",
+			"privacy_url":          "https://alpha.example/privacy",
+			"statement_descriptor": "ALPHA SHOP",
+			"from_email":           "billing@alpha.example",
+		}
+		patches := []map[string]any{
+			{"display_name": "Alpha Shop"},
+			{"alert_email": "alerts@alpha.example"},
+		}
+		for field, value := range profile {
+			patches = append(patches, map[string]any{"profile": map[string]any{field: value}})
+		}
+		results := make([]struct {
+			status int
+			raw    []byte
+			err    error
+		}, len(patches))
+		start := make(chan struct{})
+		ctx := t.Context()
+		var wg sync.WaitGroup
+		for i, patch := range patches {
+			wg.Go(func() {
+				<-start
+				results[i].status, results[i].raw, results[i].err = a.do(ctx, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, patch)
+			})
+		}
+		close(start)
+		wg.Wait()
+		for _, result := range results {
+			require.NoError(t, result.err)
+			require.Equal(t, http.StatusOK, result.status, string(result.raw))
+		}
+		state := merchantConfigState(t, a)
+		require.Equal(t, "Alpha Shop", state["display_name"])
+		require.Equal(t, "alerts@alpha.example", state["alert_email"])
+		require.Equal(t, profile, state["profile"])
+
+		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"expected_revision": before["revision"], "display_name": "Stale"})
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"revision_mismatch"`)
+	})
 }

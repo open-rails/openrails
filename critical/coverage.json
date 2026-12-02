@@ -1963,6 +1963,11 @@
       "name": "A configuration write whose reload fails spends one action that the window ends, not one held for good"
     },
     {
+      "id": "OR-J06-S153",
+      "journey": "J06",
+      "name": "Concurrent configuration edits without a revision each merge over the last; one naming a stale revision is refused"
+    },
+    {
       "id": "OR-J06-S14",
       "journey": "J06",
       "name": "A threshold finding flapping within a day alerts once"
