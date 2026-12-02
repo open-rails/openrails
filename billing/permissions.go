@@ -78,8 +78,8 @@ const (
 	MerchantEventsRead Permission = "merchant:events:read"
 	RootEventsRead     Permission = "root:events:read"
 	// Merchant invoices: previewed, created and withdrawn.
-	MerchantCheckoutSessionsManage Permission = "merchant:checkout_sessions:manage"
-	RootCheckoutSessionsManage     Permission = "root:checkout_sessions:manage"
+	MerchantCheckoutSessionsManage Permission = "merchant:checkout-sessions:manage"
+	RootCheckoutSessionsManage     Permission = "root:checkout-sessions:manage"
 	MerchantInvoicesManage         Permission = "merchant:invoices:manage"
 	RootInvoicesManage             Permission = "root:invoices:manage"
 	// SCIM provisioning (/v1/app/scim/v2): a merchant's directory reading
