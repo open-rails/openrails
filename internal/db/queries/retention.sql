@@ -90,21 +90,15 @@ FROM (
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT le.merchant_id AS mid
-       FROM billing.usage_streams le
+       FROM billing.leases le
       WHERE (sqlc.narg(after)::uuid IS NULL OR le.merchant_id > sqlc.narg(after)::uuid)
         AND le.last_sync_at < sqlc.arg(replay_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT la.merchant_id AS mid
-       FROM billing.limit_adjustments la
+       FROM billing.limit_resets la
       WHERE (sqlc.narg(after)::uuid IS NULL OR la.merchant_id > sqlc.narg(after)::uuid)
-        AND la.created_at < sqlc.arg(replay_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT cm.merchant_id AS mid
-       FROM billing.customer_messages cm
-      WHERE (sqlc.narg(after)::uuid IS NULL OR cm.merchant_id > sqlc.narg(after)::uuid)
-        AND cm.created_at < sqlc.arg(message_cutoff)::timestamptz
+        AND la.reset_at < sqlc.arg(replay_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT lr.merchant_id AS mid
@@ -236,12 +230,12 @@ WHERE (w.merchant_id, w.customer_id, w.limit_key, w.window_starts_at) IN (
     FOR UPDATE SKIP LOCKED
 );
 
--- Expire the usage stream cursor and its replay receipts.
+-- A lease goes with its holds.
 -- name: DeleteLeasesBefore :execrows
-DELETE FROM billing.usage_streams l
+DELETE FROM billing.leases l
 WHERE (l.merchant_id, l.id) IN (
     SELECT e.merchant_id, e.id
-    FROM billing.usage_streams e
+    FROM billing.leases e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.last_sync_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY e.last_sync_at
     LIMIT sqlc.arg(row_limit)::int
@@ -265,24 +259,13 @@ WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key
     FOR UPDATE SKIP LOCKED
 );
 
--- name: DeleteLimitAdjustmentsBefore :execrows
-DELETE FROM billing.limit_adjustments a
+-- name: DeleteLimitResetsBefore :execrows
+DELETE FROM billing.limit_resets a
 WHERE (a.merchant_id, a.customer_id, a.source_id) IN (
     SELECT e.merchant_id, e.customer_id, e.source_id
-    FROM billing.limit_adjustments e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.created_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY e.created_at
-    LIMIT sqlc.arg(row_limit)::int
-    FOR UPDATE SKIP LOCKED
-);
-
--- name: DeleteCustomerMessagesBefore :execrows
-DELETE FROM billing.customer_messages m
-WHERE (m.merchant_id, m.id) IN (
-    SELECT e.merchant_id, e.id
-    FROM billing.customer_messages e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.created_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY e.created_at
+    FROM billing.limit_resets e
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.reset_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.reset_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED
 );

@@ -320,7 +320,7 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 		if err := books.RebuildRollups(ctx, q, id.UUID()); err != nil {
 			return err
 		}
-		if err := paymentlog.Rebuild(ctx, q, id.UUID()); err != nil {
+		if err := paymentlog.Rebuild(ctx, q, id.UUID(), db.BusinessTimeOf(q, restoreNow)); err != nil {
 			return err
 		}
 		if err := finishRestore(ctx, q, id, receipt, info.Digest, info.Rows); err != nil {

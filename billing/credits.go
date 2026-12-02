@@ -96,29 +96,25 @@ const (
 )
 
 // CreditGrantState is where a credit grant stands. The first that holds
-// wins: pending, when none of its units has posted; refund_pending,
-// while pending refunds of its payment hold units off its balance (RefundingAmount);
+// wins: pending, when none of its units has posted;
 // refunded, when settled refunds or chargebacks took all of it, whatever its expiry;
 // expired, past its expiry; spent, when nothing is left (what refunds took is
 // in RefundedAmount); scheduled, before it starts; else active.
 type CreditGrantState string
 
 const (
-	CreditGrantActive        CreditGrantState = "active"
-	CreditGrantScheduled     CreditGrantState = "scheduled"
-	CreditGrantPending       CreditGrantState = "pending"
-	CreditGrantRefundPending CreditGrantState = "refund_pending"
-	CreditGrantSpent         CreditGrantState = "spent"
-	CreditGrantExpired       CreditGrantState = "expired"
-	CreditGrantRefunded      CreditGrantState = "refunded"
+	CreditGrantActive    CreditGrantState = "active"
+	CreditGrantScheduled CreditGrantState = "scheduled"
+	CreditGrantPending   CreditGrantState = "pending"
+	CreditGrantSpent     CreditGrantState = "spent"
+	CreditGrantExpired   CreditGrantState = "expired"
+	CreditGrantRefunded  CreditGrantState = "refunded"
 )
 
 // CreditGrant is one lot of prepaid credit on a customer's balance, spent
 // soonest expiry first. Amount is what it delivered; RemainingAmount what is
 // left, and the spent, expired and refunded amounts what left it.
-// RefundedAmount is what settled refunds and chargebacks took; RefundingAmount
-// what pending refunds hold off the balance until they settle (back on the lot
-// if refused).
+// RefundedAmount is what settled refunds and chargebacks took.
 // PaidAmount and PaidCurrency are what was paid for it, null for a gift.
 // SourceID is the funding's id: the payment that bought it, or the caller's
 // key. Replayed: a create that found the grant already made.
@@ -131,7 +127,6 @@ type CreditGrant struct {
 	RemainingAmount int64               `json:"remaining_amount,string"`
 	ExpiredAmount   int64               `json:"expired_amount,string"`
 	RefundedAmount  int64               `json:"refunded_amount,string"`
-	RefundingAmount int64               `json:"refunding_amount,string"`
 	State           CreditGrantState    `json:"state"`
 	FundingSource   CreditFundingSource `json:"funding_source"`
 	PaidAmount      *int64              `json:"paid_amount,string"`
@@ -174,14 +169,8 @@ const (
 	BalanceTransactionDeposit BalanceTransactionType = "deposit"
 	BalanceTransactionSpend   BalanceTransactionType = "spend"
 	BalanceTransactionExpire  BalanceTransactionType = "expire"
-	// Refund takes units off the balance for a refund or chargeback of the
-	// payment that bought their lot: refund_pending until a refund settles,
-	// refund_failed if the provider refused it. RefundReversed gives units
-	// back (a refused refund, a refund that settled for less, a won dispute).
-	BalanceTransactionRefund         BalanceTransactionType = "refund"
-	BalanceTransactionRefundPending  BalanceTransactionType = "refund_pending"
-	BalanceTransactionRefundFailed   BalanceTransactionType = "refund_failed"
-	BalanceTransactionRefundReversed BalanceTransactionType = "refund_reversed"
+	// Refund removes live units when a refund or chargeback settles.
+	BalanceTransactionRefund BalanceTransactionType = "refund"
 	// The owed_ types move what the customer owes in arrears.
 	BalanceTransactionOwedAccrual  BalanceTransactionType = "owed_accrual"
 	BalanceTransactionOwedPayment  BalanceTransactionType = "owed_payment"
@@ -420,7 +409,7 @@ type MerchantSettings struct {
 	// Accounting is how the merchant's books are dated; a patch replaces it
 	// whole.
 	Accounting *AccountingSettings `json:"accounting,omitempty"`
-	// BillingPolicies are named spend limits: a cap on what is owed, spend windows, or both.
+	// BillingPolicies set arrears, collection and failed-usage terms.
 	BillingPolicies []BillingPolicy `json:"billing_policies,omitempty"`
 	// BillingPolicyBindings choose the merchant default policy and each trust tier's.
 	BillingPolicyBindings []BillingPolicyBinding `json:"billing_policy_bindings,omitempty"`
@@ -469,9 +458,6 @@ type BillingPolicy struct {
 	// it, and a request past it is refused with outstanding_cap_reached. Zero
 	// defers to the merchant's usage terms.
 	OutstandingCapAmount int64 `json:"outstanding_cap_amount,omitempty,string"`
-	// SpendWindows are the rolling NEW-spend ceilings, refused with
-	// budget_exceeded.
-	SpendWindows []BudgetWindow `json:"spend_windows,omitempty"`
 	// CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor
 	// override the merchant-wide invoice policy for customers bound here; nil defers
 	// to it. DelinquencyGraceDays is 0 to 3650 days. DelinquencyAmountFloor is in
@@ -487,8 +473,8 @@ type BillingPolicy struct {
 	// windows: at most Limit of host-reported wasted spend is forgiven per window;
 	// direct-customer overage is charged.
 	BadSpendWindows []BudgetWindow `json:"bad_spend_windows,omitempty"`
-	// PolicyCurrency is the currency of the policy's amounts and of a spend or
-	// bad-spend window that names none; absent, the request's. The outstanding
+	// PolicyCurrency is the currency of the policy's amounts and of a
+	// failed-usage window that names none; absent, the request's. The outstanding
 	// cap and collection threshold bind only money in it, in admission and
 	// usage billing; windows are converted to the request's currency.
 	PolicyCurrency catalog.Currency `json:"policy_currency,omitempty"`

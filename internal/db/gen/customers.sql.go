@@ -56,7 +56,7 @@ INSERT INTO billing.customers (id, merchant_id)
 VALUES ($1, $2)
 ON CONFLICT (merchant_id, id) DO UPDATE SET
   last_seen_at = now()
-RETURNING id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo
+RETURNING id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at
 `
 
 type EnsureCustomerParams struct {
@@ -86,6 +86,14 @@ func (q *Queries) EnsureCustomer(ctx context.Context, arg EnsureCustomerParams) 
 		&i.InvoiceTax,
 		&i.InvoiceBillingContacts,
 		&i.InvoiceMemo,
+		&i.LowBalanceAmounts,
+		&i.ContactEmail,
+		&i.ContactDisplayName,
+		&i.ContactUserName,
+		&i.ContactActive,
+		&i.ContactProvisionedAt,
+		&i.ContactDirectoryUpdatedAt,
+		&i.ContactUpdatedAt,
 	)
 	return i, err
 }
@@ -127,7 +135,7 @@ func (q *Queries) EnsureCustomerRows(ctx context.Context, arg EnsureCustomerRows
 }
 
 const getCustomer = `-- name: GetCustomer :one
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at FROM billing.customers
 WHERE merchant_id = $1 AND id = $2
 `
 
@@ -153,12 +161,20 @@ func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Billi
 		&i.InvoiceTax,
 		&i.InvoiceBillingContacts,
 		&i.InvoiceMemo,
+		&i.LowBalanceAmounts,
+		&i.ContactEmail,
+		&i.ContactDisplayName,
+		&i.ContactUserName,
+		&i.ContactActive,
+		&i.ContactProvisionedAt,
+		&i.ContactDirectoryUpdatedAt,
+		&i.ContactUpdatedAt,
 	)
 	return i, err
 }
 
 const listCustomers = `-- name: ListCustomers :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo FROM billing.customers c
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at FROM billing.customers c
 WHERE c.merchant_id = $1
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -202,6 +218,14 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 			&i.InvoiceTax,
 			&i.InvoiceBillingContacts,
 			&i.InvoiceMemo,
+			&i.LowBalanceAmounts,
+			&i.ContactEmail,
+			&i.ContactDisplayName,
+			&i.ContactUserName,
+			&i.ContactActive,
+			&i.ContactProvisionedAt,
+			&i.ContactDirectoryUpdatedAt,
+			&i.ContactUpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -214,7 +238,7 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 }
 
 const listCustomersByIDRange = `-- name: ListCustomersByIDRange :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at FROM billing.customers
 WHERE merchant_id = $1::uuid AND id BETWEEN $2::uuid AND $3::uuid
 ORDER BY created_at DESC, id DESC
 LIMIT $4::int
@@ -257,6 +281,14 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 			&i.InvoiceTax,
 			&i.InvoiceBillingContacts,
 			&i.InvoiceMemo,
+			&i.LowBalanceAmounts,
+			&i.ContactEmail,
+			&i.ContactDisplayName,
+			&i.ContactUserName,
+			&i.ContactActive,
+			&i.ContactProvisionedAt,
+			&i.ContactDirectoryUpdatedAt,
+			&i.ContactUpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -269,7 +301,7 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 }
 
 const listCustomersByIDs = `-- name: ListCustomersByIDs :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at FROM billing.customers
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY created_at DESC, id DESC
 `
@@ -302,6 +334,14 @@ func (q *Queries) ListCustomersByIDs(ctx context.Context, arg ListCustomersByIDs
 			&i.InvoiceTax,
 			&i.InvoiceBillingContacts,
 			&i.InvoiceMemo,
+			&i.LowBalanceAmounts,
+			&i.ContactEmail,
+			&i.ContactDisplayName,
+			&i.ContactUserName,
+			&i.ContactActive,
+			&i.ContactProvisionedAt,
+			&i.ContactDirectoryUpdatedAt,
+			&i.ContactUpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -352,7 +392,7 @@ func (q *Queries) ListMemberCustomerIDs(ctx context.Context, arg ListMemberCusto
 }
 
 const listMemberCustomers = `-- name: ListMemberCustomers :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo FROM billing.customers c
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at FROM billing.customers c
 WHERE c.merchant_id = $1::uuid
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -405,6 +445,14 @@ func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustome
 			&i.InvoiceTax,
 			&i.InvoiceBillingContacts,
 			&i.InvoiceMemo,
+			&i.LowBalanceAmounts,
+			&i.ContactEmail,
+			&i.ContactDisplayName,
+			&i.ContactUserName,
+			&i.ContactActive,
+			&i.ContactProvisionedAt,
+			&i.ContactDirectoryUpdatedAt,
+			&i.ContactUpdatedAt,
 		); err != nil {
 			return nil, err
 		}

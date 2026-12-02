@@ -50,6 +50,25 @@ type BillingCatalogApplication struct {
 	AppliedAt       time.Time
 }
 
+// A metered usage limit granted by a product or an effective customer tier.
+type BillingCatalogLimit struct {
+	MerchantID uuid.UUID
+	Key        string
+	ProductID  *uuid.UUID
+	Tier       *string
+	// NULL represents the built-in rated-spend meter.
+	MeterKey      *string
+	Unit          string
+	Capacity      int64
+	ResetKind     string
+	WindowSeconds *int32
+	ResetAnchor   *string
+	Overrun       string
+	Revision      int64
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
 // Usage meters a merchant bills on: which usage event type each counts and how it adds them up (sum, count, max...), for metered pricing.
 type BillingCatalogMeter struct {
 	MerchantID uuid.UUID
@@ -68,44 +87,8 @@ type BillingCatalogMeter struct {
 	Revision int64
 }
 
-// Usage allowance and window for one product, measured by a meter or rated currency.
-type BillingCatalogProductLimit struct {
-	MerchantID    uuid.UUID
-	Key           string
-	ProductID     uuid.UUID
-	MeterKey      *string
-	Unit          string
-	Capacity      int64
-	ResetKind     string
-	WindowSeconds *int32
-	ResetAnchor   *string
-	Overrun       string
-	Revision      int64
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-}
-
-// History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
-type BillingChangeLog struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	OccurredAt time.Time
-	// staff:<invoker>, customer:<invoker>, provider:<rail>, or system, file or vault.
-	Actor      string
-	Source     string
-	ObjectType string
-	// The object's key: product:price for a price, the merchant id for the merchant and messages.
-	ObjectID string
-	Action   string
-	// The changed fields before and after, versioned; a credential reads "changed".
-	Changes     []byte
-	Reason      *string
-	RequestID   *string
-	OperationID *uuid.UUID
-}
-
 // Credit lots: prepaid money or units added to a customer's balance (bought, given or imported), each with its own expiry; spending takes the soonest-expiring first. Retention: permanent, never pruned.
-type BillingCreditGrant struct {
+type BillingCreditLot struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	CustomerID uuid.UUID
@@ -135,27 +118,11 @@ type BillingCreditGrant struct {
 	UnitsCredited int64
 	// Units the ledger debited from the lot on its balance account: spends, repayments, expiries and refunds. Remaining is units_credited - units_debited.
 	UnitsDebited int64
-	// Units pending refunds of the lot's payment withdrew from its balance (credit_refund at their own ids): off the balance at once, their money still deferred until each refund settles, or back on the balance (credit_refund_restore) when one fails. Kept by credits.Lots.SyncRefunding.
-	UnitsRefunding int64
-	CreatedAt      time.Time
+	CreatedAt    time.Time
 	// Money of the lot's price the general ledger deferred: legs crediting its customer's deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by books.Write.
 	DeferredCredited int64
 	// Money of the lot released from deferral: spent, expired or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.
 	DeferredDebited int64
-}
-
-// How much of a credit lot each refund or chargeback took back (or a won dispute restored), in money and units, fixed when it first settles. Retention: permanent, never pruned.
-type BillingCreditReversalShare struct {
-	MerchantID    uuid.UUID
-	ReversalID    uuid.UUID
-	CreditGrantID uuid.UUID
-	// The reversal whose share this is: the row's own, or the chargeback a recovery restored.
-	OriginID uuid.UUID
-	// The lot's money it took, or restored of origin_id's, in the lot's paid_currency.
-	Cash int64
-	// The lot's units it took, or restored of origin_id's.
-	Units     int64
-	CreatedAt time.Time
 }
 
 // Card vaults a merchant has connected (Basis Theory, Hyperswitch, or its partition of the platform vault), one row per vault account; cards stored there point here. A PSP's settings name one by its key; a card its PSP keeps itself has no row. A vault account belongs to one merchant only, so no merchant can name another's vault and charge its cards; settings and credentials stay in the merchant's configuration.
@@ -192,75 +159,33 @@ type BillingCustomer struct {
 	InvoiceTax              []byte
 	InvoiceBillingContacts  []byte
 	InvoiceMemo             *string
-}
-
-// A customer's email, name and username as the merchant's directory last reported them (SCIM, its import or the customer's sign-in), used to address and show it.
-type BillingCustomerContact struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	Email       *string
-	DisplayName *string
-	UserName    *string
+	// Low-balance notice thresholds by currency. A missing currency inherits the merchant's setting, and zero disables the notice.
+	LowBalanceAmounts []byte
+	// The email from the merchant directory, its import or the customer's sign-in.
+	ContactEmail       *string
+	ContactDisplayName *string
+	ContactUserName    *string
 	// SCIM active, shown but never enforced.
-	Active *bool
-	// The User's SCIM meta.created; NULL when no SCIM client holds it.
-	ProvisionedAt *time.Time
-	// When the directory last changed these values: a SCIM write or erasure by OpenRails' clock, an import by its as_of; NULL from a sign-in's undated claims. An older write is ignored.
-	DirectoryUpdatedAt *time.Time
-	CreatedAt          time.Time
-	// Last write here, served as SCIM meta.lastModified.
-	UpdatedAt time.Time
+	ContactActive *bool
+	// The User's SCIM meta.created. NULL when no SCIM client holds it.
+	ContactProvisionedAt *time.Time
+	// The last directory report, dated by the OpenRails clock for SCIM and erasure, by as_of for imports, or by the sign-in claims. Undated claims leave this NULL.
+	ContactDirectoryUpdatedAt *time.Time
+	// The last write to the kept directory contact, served as SCIM meta.lastModified. NULL until a contact is kept.
+	ContactUpdatedAt *time.Time
 }
 
-// A customer's own capacity for a limit, overriding the product's allowance. No row inherits the product's allowance.
-type BillingCustomerLimitOverride struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	LimitKey   string
-	Capacity   int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-}
-
-// A customer's own low-balance threshold per currency for balance notices; without a row the merchant's default applies.
-type BillingCustomerLowBalanceLine struct {
+// The resolved earned trust tier and next evaluation per customer and currency.
+type BillingCustomerTier struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
-	Amount     int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-}
-
-// Each message to a customer about one billing fact on one channel (email today), and whether and when it was sent. Retention: rows are deleted two years (731 days) after created_at.
-type BillingCustomerMessage struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-	// The fact it is about, ntf_<event_id> in the event log; kept after the fact is pruned. Its message is the fact's deduplication.
-	EventID   uuid.UUID
-	EventType string
-	Channel   string
-	// Settled by the send job: sent, or why not; readonly is never sent later.
-	Status        string
-	Attempts      int32
-	LastErrorCode *string
-	Recipient     *string
-	// When the sender accepted the message.
-	SentAt    *time.Time
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
-// What each customer has paid per currency, net of refunds and chargebacks, and when it first paid; the merchant's trust-tier rules read it.
-type BillingCustomerPaidTotal struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	// Settled receipts (books.ReceiptOf: taken at a rail on a PSP, or recorded by the merchant) plus the signed amounts of their settled refunds, chargebacks and won disputes, in native units.
-	NetPaidAmount int64
-	// The earliest settled receipt's purchased_at; NULL when none counts.
-	FirstPaidAt *time.Time
+	// The last tier earned under the merchant rules; it serves while a refresh is due. NULL until first computed.
+	EarnedTier *string
+	// The next age threshold, or when a refresh fell due.
+	NextTierAt *time.Time
+	// The merchants.tier_rules_generation earned_tier was computed under; NULL until first computed.
+	RulesGeneration *int64
 }
 
 // A merchant's saved staff-dashboard layout (which widgets, where); a merchant without a row sees the built-in overview.
@@ -269,6 +194,23 @@ type BillingDashboardConfig struct {
 	Layout     []byte
 	UpdatedAt  time.Time
 	UpdatedBy  *string
+}
+
+// CRM delivery outcomes for billing email. Retention: rows are deleted two years (731 days) after created_at.
+type BillingDeliveryReceipt struct {
+	ScopeID       uuid.UUID
+	ID            uuid.UUID
+	SubjectID     uuid.UUID
+	SourceID      uuid.UUID
+	Category      string
+	Channel       string
+	Status        string
+	Attempts      int32
+	LastErrorCode *string
+	Address       *string
+	SentAt        *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // The record of each destructive command admitted (refund, cancellation, card removal, revocation, write-off, catalog change...): who asked, on what, and how it ended. Retention: permanent, never pruned.
@@ -659,6 +601,32 @@ type BillingInvoiceLine struct {
 	BillingIntervalMonths *int32
 }
 
+// A connection from a host's usage gate (or batch job) that reports usage and in-flight work against limits; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
+type BillingLease struct {
+	MerchantID uuid.UUID
+	// The UUID the client chose; lse_ on the wire.
+	ID         uuid.UUID
+	CreatedAt  time.Time
+	LastSyncAt time.Time
+	// The highest usage item number settled; items settle in order.
+	SettledThroughN int64
+	// Usage against a closed lease still settles.
+	ClosedAt *time.Time
+	// The latest settlements' receipts, oldest first.
+	Receipts []byte
+}
+
+// Work a gate has admitted but not yet settled, per lease and customer limit or spend window; other gates count it against the window's capacity. Retention: rows; each sync replaces its lease's rows, close clears them, and they go with the lease.
+type BillingLeaseInFlight struct {
+	MerchantID uuid.UUID
+	LeaseID    uuid.UUID
+	CustomerID uuid.UUID
+	LimitKey   string
+	Unit       string
+	Amount     int64
+	UpdatedAt  time.Time
+}
+
 // Accounts of the double-entry ledger: customers' balances and what they owe (units book) and the merchant's money accounts (general ledger), each in one currency. Retention: permanent, never pruned.
 type BillingLedgerAccount struct {
 	ID         uuid.UUID
@@ -751,33 +719,28 @@ type BillingLedgerUnit struct {
 	CreatedAt  time.Time
 }
 
-// One staff adjustment or reset of a customer's limit window. Retention: rows are deleted 61 days after created_at.
-type BillingLimitAdjustment struct {
-	MerchantID     uuid.UUID
-	CustomerID     uuid.UUID
-	SourceID       string
-	LimitKey       string
-	Kind           string
-	Amount         int64
-	WindowStartsAt time.Time
-	CreatedAt      time.Time
+// A staff reset of a customer's calendar limit window. Retention: rows are deleted 61 days after reset_at.
+type BillingLimitReset struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	SourceID   string
+	LimitKey   string
+	ResetAt    time.Time
 }
 
 // How much of a usage limit a customer has used in each window (e.g. this hour or this billing period), against the capacity it had. Retention: rows are deleted a day after window_ends_at, 61 days after it once reached_at is set; a row without an end stays while its customer does.
 type BillingLimitWindow struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	// A declared limit's key, or spend:<hash> for a billing policy's spend window.
+	// A catalog limit's key.
 	LimitKey string
 	// 1970-01-01 for the one row of a lifetime or rate limit.
 	WindowStartsAt time.Time
 	// NULL for a lifetime or rate limit.
 	WindowEndsAt *time.Time
-	// Capacity at the last write, before adjustments; reads use the live capacity.
+	// Capacity at the last write; reads use the live capacity.
 	Capacity int64
-	// Capacity staff added to this window only (negative takes it away).
-	Adjusted int64
-	// When settled usage first reached capacity.
+	// When usage and holds first reached capacity.
 	ReachedAt *time.Time
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -854,10 +817,35 @@ type BillingMerchant struct {
 	RetiredAt               *time.Time
 	GroupReleaseCompletedAt *time.Time
 	CatalogRevision         int64
+	// The configuration revision whose trust rules are active: an older load cannot publish over them.
+	TierRulesRevision int64
+	// The digest of the active trust rules; NULL when there are none.
+	TierRulesDigest *string
+	// Counts the changes of the active trust rules: a customer tier computed under an earlier generation awaits recomputation.
+	TierRulesGeneration int64
 	// Last rename; the rename interval counts from it.
 	SlugChangedAt *time.Time
 	// The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.
 	TenantID *uuid.UUID
+}
+
+// History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
+type BillingMerchantConfigChange struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	OccurredAt time.Time
+	// staff:<invoker>, customer:<invoker>, provider:<rail>, or system, file or vault.
+	Actor      string
+	Source     string
+	ObjectType string
+	// The object's key: product:price for a price, the merchant id for the merchant and messages.
+	ObjectID string
+	Action   string
+	// The changed fields before and after, versioned; a credential reads "changed".
+	Changes     []byte
+	Reason      *string
+	RequestID   *string
+	OperationID *uuid.UUID
 }
 
 // A merchant's three operator safety switches: how much OpenRails may write to its PSPs, whether its automatic charges are held, and whether destructive actions run. No row means all off: readonly, rebills held, destructive disarmed.
@@ -1195,16 +1183,18 @@ type BillingPayment struct {
 	// Links a payment to the subscription that generated it (nullable for one-off payments)
 	SubscriptionID    *uuid.UUID
 	RefundedPaymentID *uuid.UUID
-	DiscountCode      *string
-	DiscountReason    *string
-	DiscountMetadata  []byte
-	Metadata          []byte
-	PurchasedAt       time.Time
-	CreatedAt         time.Time
-	CardBrand         *string
-	CardLast4         *string
-	MerchantID        uuid.UUID
-	CustomerID        uuid.UUID
+	// Live units removed when a purchased-credit reversal settled, including zero. A NULL means no credit adjustment has been recorded.
+	CreditAdjustmentUnits *int64
+	DiscountCode          *string
+	DiscountReason        *string
+	DiscountMetadata      []byte
+	Metadata              []byte
+	PurchasedAt           time.Time
+	CreatedAt             time.Time
+	CardBrand             *string
+	CardLast4             *string
+	MerchantID            uuid.UUID
+	CustomerID            uuid.UUID
 	// PSP that took this charge. Set exactly when channel = rail (payments_channel_psp_check).
 	PspID *uuid.UUID
 	// initial|renewal, stamped at write time by the purchase vs rebill paths; NULL = unknown (imported/pre-instrumentation rows).
@@ -2163,21 +2153,6 @@ type BillingUsageReceipt struct {
 	Forgiven int64
 	// [{running_charge_id, starts_at, ends_at, amount}] per running charge taken.
 	Charges []byte
-}
-
-// A host gate or batch job's numbered usage stream, with its settled cursor and replay receipts; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
-type BillingUsageStream struct {
-	MerchantID uuid.UUID
-	// The UUID the client chose; lse_ on the wire.
-	ID         uuid.UUID
-	CreatedAt  time.Time
-	LastSyncAt time.Time
-	// The highest usage item number settled; items settle in order.
-	SettledThroughN int64
-	// Usage against a closed lease still settles.
-	ClosedAt *time.Time
-	// The latest settlements' receipts, oldest first.
-	Receipts []byte
 }
 
 // Running usage totals per customer, currency, pricing period, meter cell and rate-card version: what is settled but unposted, then what each period posted. Retention: rows are deleted a day after their period's late usage window closes (36 days after period_ends_at), once none of the period's rows is unposted.

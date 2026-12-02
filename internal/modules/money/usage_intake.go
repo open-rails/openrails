@@ -22,10 +22,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
-	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -105,8 +105,6 @@ type UsageItem struct {
 	// AdmittedAt places an item in the windows current when its request was
 	// admitted; nil, in those current at intake.
 	AdmittedAt *time.Time
-	// Spend are the billing policy's spend windows the item counts toward.
-	Spend []limits.Claim
 	// FailedWindows are the windows a failed item counts toward: its grace,
 	// or its delegated invoker's cutoff.
 	FailedWindows []FailedUsageWindow
@@ -118,7 +116,7 @@ type UsageItem struct {
 
 // UsageResult is what taking in one item did. Err refuses the item, which
 // wrote nothing. Units are what it took from each limit, by key: the amount
-// for balance, a spend window or a currency limit, counted units for a named
+// for balance or a rated-spend limit, counted units for a named
 // one.
 type UsageResult struct {
 	Err      error
@@ -131,6 +129,9 @@ type UsageResult struct {
 // UsageIntake is a prepared batch of usage, ready to commit.
 type UsageIntake struct {
 	settled  *UsageSettlement
+	fx       *fx.Rates
+	quotes   map[[2]string]float64
+	tiers    map[uuid.UUID]map[string]string
 	merchant uuid.UUID
 	items    []UsageItem
 	Results  []UsageResult
@@ -180,7 +181,7 @@ func settleRefusal(err error) error {
 // It locks only the customers whose items open a window or charge a failure,
 // in id order, and locates their items again under the lock. It writes
 // nothing. An item that cannot be priced is refused alone.
-func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *UsageSettlement, items []UsageItem) (*UsageIntake, error) {
+func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *UsageSettlement, items []UsageItem, rates *fx.Rates) (*UsageIntake, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -191,7 +192,7 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	store := settled.store
 	merchantID := mid.UUID()
 	now := instant(s.now())
-	b := &UsageIntake{settled: settled, merchant: merchantID, items: items, Results: make([]UsageResult, len(items)),
+	b := &UsageIntake{fx: rates, quotes: map[[2]string]float64{}, settled: settled, merchant: merchantID, items: items, Results: make([]UsageResult, len(items)),
 		events: make([]*eventstore.UsageEvent, len(items)), prints: map[string]ratingCard{}, opens: map[uuid.UUID][]limitOpening{}, opened: map[uuid.UUID]bool{}, now: now}
 	from, to := now.Add(-retention.UsageIngestWindow), now.Add(retention.UsageClockSkew)
 	var eventTypes []string
@@ -258,8 +259,8 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 		return cmp.Or(compareUUID(x.customer, y.customer), strings.Compare(x.currency, y.currency))
 	})
 	// Rows, accounts and anchors are made and read for all customers at once.
+	var customers []uuid.UUID
 	if len(accounts) > 0 {
-		var customers []uuid.UUID
 		balances := make([]ledger.CustomerCurrency, len(accounts))
 		for i, a := range accounts {
 			if i == 0 || a.customer != accounts[i-1].customer {
@@ -286,15 +287,17 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	if err != nil {
 		return nil, err
 	}
+	if err := b.readLimitTiers(ctx, q, defs, accounts, customers); err != nil {
+		return nil, err
+	}
 	var meters map[string]limits.Meter
 	if len(defs) > 0 {
 		if meters, err = limits.Meters(ctx, q, merchantID); err != nil {
 			return nil, err
 		}
 	}
-	// Usage counts toward every limit that reads it; only a limit a product
-	// or override gives the customer capacity in refuses what it cannot
-	// count.
+	// The product grants govern first-use windows. Tier windows are timed and
+	// their metered usage follows the admitted timestamp.
 	granted := map[uuid.UUID]map[string]bool{}
 	if len(defs) > 0 {
 		for _, a := range accounts {
@@ -328,6 +331,55 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 		b.events[i] = b.event(i, it, priced[i])
 	}
 	return b, nil
+}
+
+// readLimitTiers reads the persisted currency tiers once for the batch.
+// Rated-spend quotas select the tier in their own metered currency.
+func (b *UsageIntake) readLimitTiers(ctx context.Context, q *gen.Queries, defs []limits.Definition, accounts []account, customers []uuid.UUID) error {
+	scoped := map[string][]uuid.UUID{}
+	rated := map[string]bool{}
+	named := false
+	for _, def := range defs {
+		if def.Tier == "" {
+			continue
+		}
+		if def.Meter == catalog.RatedSpendMeter {
+			scoped[def.Unit], rated[def.Unit] = customers, true
+		} else {
+			named = true
+		}
+	}
+	if named {
+		for _, a := range accounts {
+			if !rated[a.currency] && moneyutil.ValidateCurrency(a.currency) == nil {
+				scoped[a.currency] = append(scoped[a.currency], a.customer)
+			}
+		}
+	}
+	b.tiers = map[uuid.UUID]map[string]string{}
+	for _, currency := range slices.Sorted(maps.Keys(scoped)) {
+		rows, err := q.ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{MerchantID: b.merchant, CustomerIds: scoped[currency], Currency: currency})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			tier, err := merchantconfig.EffectiveTier(row.ExplicitTier, row.EarnedTier, row.TierWaiting)
+			if errors.Is(err, merchantconfig.ErrTierPending) {
+				// Admission refuses a customer whose first tier is pending, so
+				// what it reports was admitted under the default tier: it
+				// counts there, and the rest of the batch settles.
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if b.tiers[row.CustomerID] == nil {
+				b.tiers[row.CustomerID] = map[string]string{}
+			}
+			b.tiers[row.CustomerID][currency] = tier
+		}
+	}
+	return nil
 }
 
 // pricedItem is an item's pricing: its period and lapse segment, and what
@@ -389,12 +441,17 @@ func (s *MoneyService) priceItems(ctx context.Context, q *gen.Queries, b *UsageI
 		}
 		usage := limits.Usage{EventType: it.EventType, Dimensions: it.Dimensions, Metadata: it.Metadata}
 		for _, def := range defs {
-			if syntax.LimitUnitCurrency(def.Unit) || !limits.Counts(def, meters, it.EventType) {
+			if def.Meter == catalog.RatedSpendMeter || !limits.Counts(def, meters, it.EventType) {
 				continue
 			}
 			units, err := limits.Units(def, meters, usage)
 			if err != nil {
-				if !granted[it.Customer.UUID()][def.Key] {
+				customer := it.Customer.UUID()
+				hasGrant := granted[customer][def.Key]
+				if def.Tier != "" {
+					hasGrant = cmp.Or(b.tiers[customer][it.Currency], merchantconfig.DefaultTrustLevel) == def.Tier
+				}
+				if !hasGrant {
 					continue
 				}
 				b.Results[i].Err = settleRefusal(err)
@@ -577,7 +634,7 @@ func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *
 			continue
 		}
 		for _, def := range calendar {
-			if priced[i].units[def.Key] != 0 || def.Unit == it.Currency && b.Results[i].Amount != 0 {
+			if priced[i].units[def.Key] != 0 || def.Meter == catalog.RatedSpendMeter && moneyutil.ValidateCurrency(it.Currency) == nil && b.Results[i].Amount != 0 {
 				guarded[customer], again[customer] = true, true
 				break
 			}
@@ -613,13 +670,14 @@ func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *
 
 // locateItems finds the limit windows each item counts in: its hold's for a
 // limit the hold holds, those current when it was admitted for the rest, its
-// spend windows, and a failed item's grace or cutoff windows. A session or
+// and a failed item's grace or cutoff windows. A session or
 // first-use window not yet open opens at the item's second; later items of
 // the batch inside it count there too. only narrows it to some customers'
 // items.
 func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []limits.Definition, priced []pricedItem, only map[uuid.UUID]bool) error {
 	type located struct {
 		customer uuid.UUID
+		currency string
 		at       time.Time
 	}
 	type quota struct {
@@ -684,9 +742,6 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 			p.limits = append(p.limits, eventstore.UsageLimit{Key: key, WindowStartsAt: w.StartsAt.UTC(), WindowEndsAt: w.EndsAt, Units: units})
 			res.Units[key] = addSat(res.Units[key], units)
 		}
-		for _, c := range it.Spend {
-			add(c.Key, c.Window, amount)
-		}
 		if len(defs) == 0 {
 			continue
 		}
@@ -696,11 +751,17 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 		if b.now.Before(readAt) {
 			readAt = b.now
 		}
-		k := located{customer, readAt}
+		k := located{customer, it.Currency, readAt}
 		current, ok := windows[k]
 		if !ok {
 			var err error
+			currencyTiers := b.tiers[customer]
+			if currencyTiers == nil {
+				currencyTiers = map[string]string{}
+			}
+			eligibleTiers := append([]string{merchantconfig.DefaultTrustLevel}, slices.Collect(maps.Values(currencyTiers))...)
 			reader := limits.Customer{Q: q, Events: b.settled.store, MerchantID: b.merchant, CustomerID: customer, Now: readAt,
+				Tiers: eligibleTiers, CurrencyTiers: currencyTiers, RequestCurrency: it.Currency,
 				Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 					return s.PricingPeriod(ctx, q, b.merchant, customer, unit, at)
 				}}
@@ -717,8 +778,13 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 				continue
 			}
 			units, counts := p.units[def.Key]
-			if def.Unit == it.Currency {
-				units, counts = amount, true
+			if def.Meter == catalog.RatedSpendMeter && amount != 0 && moneyutil.ValidateCurrency(it.Currency) == nil {
+				var err error
+				units, err = b.ratedSpend(ctx, it.Currency, def.Unit, amount)
+				if err != nil {
+					return fmt.Errorf("measure rated spend for limit %s: %w", def.Key, err)
+				}
+				counts = true
 			}
 			if !counts || units == 0 {
 				continue
@@ -753,6 +819,27 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 		}
 	}
 	return nil
+}
+
+// ratedSpend holds one quote per pair through the transaction. A missing quote
+// rolls back the intake, so a retry can settle the charge and its quota together.
+func (b *UsageIntake) ratedSpend(ctx context.Context, from, to string, amount int64) (int64, error) {
+	if from == to {
+		return amount, nil
+	}
+	key := [2]string{from, to}
+	rate, ok := b.quotes[key]
+	if !ok {
+		if b.fx == nil {
+			return 0, fmt.Errorf("FX conversion required for %s -> %s", from, to)
+		}
+		quote, err := b.fx.Quote(ctx, from, to)
+		if err != nil {
+			return 0, err
+		}
+		rate, b.quotes[key] = quote.Rate, quote.Rate
+	}
+	return fx.ConvertAtRate(from, to, amount, rate)
 }
 
 // opening is the session or first-use window an item admitted at opens, or

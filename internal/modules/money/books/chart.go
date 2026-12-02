@@ -74,7 +74,7 @@ const (
 	UnitsGranted  AccountType = "units_granted"
 	UnitsRedeemed AccountType = "units_redeemed"
 	UnitsExpired  AccountType = "units_expired"
-	UnitsRefunded AccountType = "units_refunded"
+	UnitsRemoved  AccountType = "units_removed"
 )
 
 // The general ledger's accounts.
@@ -126,7 +126,7 @@ var chart = []Account{
 	{Type: UnitsGranted, Book: Units, Class: Issued, Scope: System},
 	{Type: UnitsRedeemed, Book: Units, Class: Retired, Scope: System},
 	{Type: UnitsExpired, Book: Units, Class: Retired, Scope: System},
-	{Type: UnitsRefunded, Book: Units, Class: Retired, Scope: System},
+	{Type: UnitsRemoved, Book: Units, Class: Retired, Scope: System},
 
 	{Type: CashClearing, Book: General, Class: Asset, Scope: PSP},
 	{Type: ExternalReceipts, Book: General, Class: Asset, Scope: System},

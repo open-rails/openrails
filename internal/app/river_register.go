@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/money/fees"
 	"github.com/open-rails/openrails/internal/modules/payment"
@@ -118,6 +119,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	// fraud report, and by a sale while one of its findings is open.
 	if err := addWorker(workers, &riverjobs.DisputeMonitorWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add dispute monitor worker: %w", err)
+	}
+	// A merchant's earned tiers a write left due, refreshed at once.
+	if err := addWorker(workers, &riverjobs.TierRefreshWorker{DB: r.DB, Clock: clock}); err != nil {
+		return fmt.Errorf("add tier refresh worker: %w", err)
 	}
 	// What a chargeback or fraud report calls for, once the gates admit it.
 	if err := addWorker(workers, &riverjobs.PaymentProtectionWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
@@ -244,6 +249,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		{Kind: riverjobs.KindDunning, Run: dunning.Pass, DueBy: dunning.DueBy},
 		{Kind: riverjobs.KindPSPReadRetry, Run: r.Verifier.RetryDue},
 		{Kind: riverjobs.KindCreditExpiry, Run: creditExpiry.Pass, DueBy: creditExpiry.DueBy},
+		{Kind: riverjobs.KindEarnedTierRefresh, Run: func(ctx context.Context) error {
+			return merchantconfig.RefreshDueTiers(ctx, r.DB, clock.Now().UTC())
+		}},
 		{Kind: riverjobs.KindDelinquency, Run: delinquency.Pass},
 		{Kind: riverjobs.KindInvoiceExpiry, Run: expiry.Pass, DueBy: expiry.DueBy},
 		{Kind: riverjobs.KindRevenueRecognition, Run: recognition.Pass, DueBy: recognition.DueBy},

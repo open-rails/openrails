@@ -42,7 +42,7 @@ func lotMatchesLedger(t *testing.T, w *world, id billing.CreditGrantID) billing.
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT g.units, g.units_credited, g.units_debited,"+
 		" COALESCE(sum(t.amount) FILTER (WHERE t.credit_account_id = g.account_id), 0)::bigint,"+
 		" COALESCE(sum(t.amount) FILTER (WHERE t.debit_account_id = g.account_id), 0)::bigint"+
-		" FROM "+pgx.Identifier{w.schema, "credit_grants"}.Sanitize()+" g LEFT JOIN "+pgx.Identifier{w.schema, "ledger_transfers"}.Sanitize()+
+		" FROM "+pgx.Identifier{w.schema, "credit_lots"}.Sanitize()+" g LEFT JOIN "+pgx.Identifier{w.schema, "ledger_transfers"}.Sanitize()+
 		" t ON t.merchant_id = g.merchant_id AND t.credit_grant_id = g.id WHERE g.merchant_id = $1 AND g.id = $2"+
 		" GROUP BY g.units, g.units_credited, g.units_debited", w.alpha.MerchantID().UUID(), id.UUID()).
 		Scan(&units, &credited, &debited, &loggedCredited, &loggedDebited))
@@ -53,10 +53,10 @@ func lotMatchesLedger(t *testing.T, w *world, id billing.CreditGrantID) billing.
 	require.LessOrEqual(t, debited, credited, "a lot never gives more than it holds")
 	if credited == 0 {
 		require.Equal(t, billing.CreditGrantPending, lot.State, "a lot none of whose units posted is pending")
-		require.Zero(t, lot.SpentAmount+lot.ExpiredAmount+lot.RefundedAmount+lot.RefundingAmount+lot.RemainingAmount)
+		require.Zero(t, lot.SpentAmount+lot.ExpiredAmount+lot.RefundedAmount+lot.RemainingAmount)
 		return *lot
 	}
-	require.Equal(t, lot.Amount, lot.SpentAmount+lot.ExpiredAmount+lot.RefundedAmount+lot.RefundingAmount+lot.RemainingAmount,
+	require.Equal(t, lot.Amount, lot.SpentAmount+lot.ExpiredAmount+lot.RefundedAmount+lot.RemainingAmount,
 		"what left the lot and what is left make up what it delivered")
 	return *lot
 }
@@ -133,15 +133,15 @@ func lotViewEqualsLedger(t *testing.T) {
 	require.EqualValues(t, 4_000_000, lotMatchesLedger(t, w, otherGrant[0].ID).RemainingAmount)
 	balance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
 
-	// Restore: the won dispute puts the pack back.
+	// Recovery leaves the adjusted lot and the other available credit as they stood.
 	dispute["status"] = "won"
 	m.notice(t, "evt_lot_counters_dispute_won", "charge.dispute.closed", dispute)
 	lot = lotMatchesLedger(t, w, pack.ID)
-	require.Zero(t, lot.RefundedAmount)
-	require.EqualValues(t, 25_000_000, lot.RemainingAmount)
-	require.Equal(t, billing.CreditGrantActive, lot.State)
+	require.EqualValues(t, 25_000_000, lot.RefundedAmount)
+	require.Zero(t, lot.RemainingAmount)
+	require.Equal(t, billing.CreditGrantRefunded, lot.State)
 	require.EqualValues(t, 4_000_000, lotMatchesLedger(t, w, otherGrant[0].ID).RemainingAmount)
-	balance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
+	balance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
 
 	for _, id := range []billing.CreditGrantID{pack.ID, expiring[0].ID, otherGrant[0].ID, topUp[0].ID} {
 		lotMatchesLedger(t, w, id)
@@ -152,12 +152,12 @@ func lotViewEqualsLedger(t *testing.T) {
 	tx, err := w.pool.Begin(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	table := pgx.Identifier{w.schema, "credit_grants"}.Sanitize()
-	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" DISABLE TRIGGER guard_credit_grant_facts")
+	table := pgx.Identifier{w.schema, "credit_lots"}.Sanitize()
+	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" DISABLE TRIGGER guard_credit_lot_facts")
 	require.NoError(t, err)
-	_, err = tx.Exec(t.Context(), "UPDATE "+table+" SET units_debited = units_debited + 1 WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), pack.ID.UUID())
+	_, err = tx.Exec(t.Context(), "UPDATE "+table+" SET units_credited = units_credited + 1 WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), pack.ID.UUID())
 	require.NoError(t, err)
-	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" ENABLE TRIGGER guard_credit_grant_facts")
+	_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" ENABLE TRIGGER guard_credit_lot_facts")
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(t.Context()))
 	output, err := hostCLIResult(t, w, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String())
@@ -209,10 +209,10 @@ func unpostedDepositNotSpendable(t *testing.T) {
 	// A lot recorded without its deposit, as an interrupted writer or an old
 	// import left it; it lapses first, so spending would draw it first.
 	unposted := uuid.New()
-	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "credit_grants"}.Sanitize()+
+	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "credit_lots"}.Sanitize()+
 		" (merchant_id, id, customer_id, account_id, unit, units, funding_source, source, source_id, invoker, starts_at, expires_at)"+
 		" SELECT merchant_id, $3, customer_id, account_id, unit, 5000, 'grant', 'critical', 'unposted', invoker, $4, $5"+
-		" FROM "+pgx.Identifier{w.schema, "credit_grants"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+		" FROM "+pgx.Identifier{w.schema, "credit_lots"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 		w.alpha.MerchantID().UUID(), posted[0].ID.UUID(), unposted, w.clock.Now().Add(-time.Minute), w.clock.Now().AddDate(0, 2, 0))
 	require.NoError(t, err)
 	lot := lotMatchesLedger(t, w, billing.CreditGrantID(unposted))
@@ -353,8 +353,8 @@ func expiredLotReversalView(t *testing.T) {
 	require.EqualValues(t, 55_000_000, read.ExpiredAmount)
 	_, reversal := s.chargeback(t, payment, "dp_expired_pack", 2500)
 	read = lotMatchesLedger(t, w, lot)
-	require.EqualValues(t, 27_500_000, read.ExpiredAmount)
-	require.EqualValues(t, 27_500_000, read.RefundedAmount)
+	require.EqualValues(t, 55_000_000, read.ExpiredAmount)
+	require.Zero(t, read.RefundedAmount)
 	s.recover(t, payment, reversal, 25_000_000, "dp_expired_pack_recovered")
 	read = lotMatchesLedger(t, w, lot)
 	require.EqualValues(t, 55_000_000, read.ExpiredAmount)

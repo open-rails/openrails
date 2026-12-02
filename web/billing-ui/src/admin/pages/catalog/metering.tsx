@@ -42,7 +42,7 @@ import {
   summarizeMeteredPrice,
 } from "./metering-model"
 import { MeteredPriceEditor } from "./metered-price-editor"
-import { ProductLimits } from "./product-limits"
+import { CatalogLimits } from "./limits"
 
 const PAGE_SIZE = 200
 
@@ -209,7 +209,7 @@ export function CatalogMeteringPage() {
           />
         </>
       )}
-      {state !== "permission" && <ProductLimits writesAllowed={writesAllowed} />}
+      {state !== "permission" && <CatalogLimits writesAllowed={writesAllowed} />}
     </div>
   )
 }

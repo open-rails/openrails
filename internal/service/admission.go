@@ -58,15 +58,12 @@ func (s *Service) invokerWastedSpendPolicy(ctx context.Context) ([]abuse.WastedW
 // customerWastedWindows resolves the customer's wasted-spend budget windows from the
 // bound billing policy's bad_spend windows (#488) at the customer's current tier;
 // a window that names no currency is in the policy's policy_currency.
-func (s *Service) customerWastedWindows(ctx context.Context, customer identity.CustomerID, currency, trustLevel string) ([]abuse.WastedWindow, error) {
-	if trustLevel == "" {
-		level, err := s.moneyService().TrustLevel(ctx, customer, currency)
-		if err != nil {
-			return nil, err
-		}
-		trustLevel = level.TrustLevel
+func (s *Service) customerWastedWindows(ctx context.Context, customer identity.CustomerID, currency string) ([]abuse.WastedWindow, error) {
+	level, err := s.moneyService().TrustLevel(ctx, customer, currency)
+	if err != nil {
+		return nil, err
 	}
-	pol, err := admission.NewBillingPolicyStore(s.rt.DB).Resolve(ctx, customer, trustLevel)
+	pol, err := admission.NewBillingPolicyStore(s.rt.DB).Resolve(ctx, customer, level.TrustLevel)
 	if err != nil {
 		return nil, err
 	}
@@ -84,14 +81,14 @@ func (s *Service) customerWastedWindows(ctx context.Context, customer identity.C
 // in currency: a delegated invoker's cutoff (the merchant's configuration, or
 // DefaultInvokerWastedWindows), else the customer's grace (its billing policy's
 // bad_spend_windows at its trust level). Limits in another currency are
-// converted, as spend windows are.
+// converted to the usage currency.
 func (s *Service) failedUsageWindows(ctx context.Context, customer identity.CustomerID, invokerType billing.InvokerType, currency string) ([]money.FailedUsageWindow, error) {
 	var windows []abuse.WastedWindow
 	var err error
 	if invokerType == billing.InvokerTypeDelegated {
 		windows, err = s.invokerWastedSpendPolicy(ctx)
 	} else {
-		windows, err = s.customerWastedWindows(ctx, customer, currency, "")
+		windows, err = s.customerWastedWindows(ctx, customer, currency)
 	}
 	if err != nil {
 		return nil, err

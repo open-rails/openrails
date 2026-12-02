@@ -48,7 +48,6 @@ var registry = []Spec{
 
 	// Derivations converge repairs; those it repairs as it sees them are a log.
 	{Type: "derive.access.unjustified", Label: "Access without a source", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
-	{Type: "derive.credit_refunding.mismatch", Label: "Refunded credit lot repaired", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPass, Alert: AlertNone},
 	{Type: "derive.grant_effect.mismatch", Label: "Access out of step with its grant", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
 	{Type: "derive.grant_effect.missing", Label: "Grant's access restored", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPass, Alert: AlertNone},
 	{Type: "derive.grant.excess", Label: "Grant of a refunded payment", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},

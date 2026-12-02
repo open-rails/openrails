@@ -1,6 +1,7 @@
-// Package leases syncs usage streams: in one transaction per sync it settles
-// usage in order, as far as its time allows. After commit it inserts the
-// usage into the event store and answers views of the customers it serves.
+// Package leases syncs gates' leases: in one transaction per sync it settles
+// their usage in order, as far as its time allows, and keeps their in-flight
+// reports; once it committed it inserts the usage into the event store and
+// answers views of the customers they serve.
 //
 // A sync locks its lease, shares the merchant's catalog fence, and locks
 // customers in ID order before settling new usage. Lease progress, balance
@@ -18,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +37,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/admission"
@@ -93,6 +96,7 @@ type Syncer struct {
 	DB       *db.DB
 	Money    *money.MoneyService
 	Admitter *admission.Admitter
+	FX       *fx.Rates
 	// FailedWindows are the windows a failed report counts toward; read
 	// before the sync's transaction.
 	FailedWindows func(ctx context.Context, customer identity.CustomerID, invokerType billing.InvokerType, currency string) ([]money.FailedUsageWindow, error)
@@ -145,6 +149,11 @@ func invalid(param, format string, args ...any) error {
 	return apperr.Invalidf(format, args...).WithParam(param)
 }
 
+var (
+	limitKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+	unitPattern     = regexp.MustCompile(`^([a-z][a-z0-9_]{0,63}|[A-Z0-9]{3,12})$`)
+)
+
 // validate refuses a sync whose shape is wrong before anything is read. A
 // view request or usage item is refused alone, never the sync.
 func validate(p billing.SyncLeasesParams) error {
@@ -155,8 +164,24 @@ func validate(p billing.SyncLeasesParams) error {
 		return invalid("lease_id", "lease_id must be a UUIDv7")
 	case len(p.Usage) > billing.MaxSyncUsageItems:
 		return invalid("usage", "a sync carries at most %d usage items", billing.MaxSyncUsageItems)
+	case len(p.InFlight) > billing.MaxSyncInFlight:
+		return invalid("in_flight", "a sync carries at most %d in-flight lines", billing.MaxSyncInFlight)
 	case len(p.Views) > billing.MaxSyncViews:
 		return invalid("views", "a sync asks for at most %d views", billing.MaxSyncViews)
+	}
+	for i, f := range p.InFlight {
+		switch {
+		case f.CustomerID.IsZero():
+			return invalid(fmt.Sprintf("in_flight[%d].customer_id", i), "customer_id is required")
+		case f.Limit == catalog.BalanceLimit:
+			return invalid(fmt.Sprintf("in_flight[%d].limit", i), "the balance is not reported in flight: other gates see usage once it settles")
+		case !limitKeyPattern.MatchString(f.Limit):
+			return invalid(fmt.Sprintf("in_flight[%d].limit", i), "limit must be a limit key or a spend window")
+		case !unitPattern.MatchString(f.Unit):
+			return invalid(fmt.Sprintf("in_flight[%d].unit", i), "unit must be a unit or currency code")
+		case f.Amount < 0:
+			return invalid(fmt.Sprintf("in_flight[%d].amount", i), "amount must be nonnegative")
+		}
 	}
 	for i, u := range p.Usage {
 		if u.N <= 0 {
@@ -174,6 +199,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncLeasesParams) (*billing.
 	if err := validate(p); err != nil {
 		return nil, err
 	}
+	p.InFlight = clampInFlight(p.InFlight)
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -211,7 +237,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncLeasesParams) (*billing.
 		now := s.Now().UTC().Truncate(time.Microsecond)
 		d := s.DB.NewWithPgxTx(tx)
 		run = &syncRun{Syncer: s, ctx: ctx, q: q, merchant: mid.UUID(), now: now, p: p, began: began, settled: money.NewUsageSettlement(s.DB.EventStore()),
-			money: s.Money.WithDatabase(d), admitter: s.Admitter.Bind(d), failed: func(u billing.LeaseUsage) []money.FailedUsageWindow {
+			money: s.Money.WithDatabase(d), failed: func(u billing.LeaseUsage) []money.FailedUsageWindow {
 				return failed[windowKey{u.CustomerID, cmp.Or(u.InvokerType, billing.InvokerTypeCustomer), money.NormalizeCurrency(string(u.Currency))}]
 			}}
 		var err error
@@ -328,16 +354,13 @@ type syncRun struct {
 	now      time.Time
 	p        billing.SyncLeasesParams
 	money    *money.MoneyService
-	admitter *admission.Admitter
 	failed   func(billing.LeaseUsage) []money.FailedUsageWindow
 	// began is the sync's start by the real clock.
 	began time.Time
 
-	lease  gen.BillingUsageStream
+	lease  gen.BillingLease
 	result *billing.SyncLeasesResult
 	prefix prefix
-	// spend caches the billing policy of each item's attributes.
-	spend map[string]*admission.SpendPolicy
 	// settled is the usage it settled, inserted once it committed.
 	settled *money.UsageSettlement
 	// viewable are the currencies and units the views may be asked in.
@@ -396,7 +419,6 @@ func (r *syncRun) sync() (*billing.SyncLeasesResult, error) {
 			return nil, err
 		}
 	}
-	r.spend = map[string]*admission.SpendPolicy{}
 	r.result = &billing.SyncLeasesResult{Views: []billing.View{}, LimitSets: make([]*billing.LimitSet, len(r.p.Views)), RefusedViews: []billing.ViewRefusal{}, Pricing: []billing.ViewPricing{},
 		Usage: billing.LeaseUsageResult{Refused: []billing.LeaseUsageRefusal{}}}
 	// Usage settles first, always.
@@ -408,6 +430,13 @@ func (r *syncRun) sync() (*billing.SyncLeasesResult, error) {
 		return nil, err
 	}
 	closedAt := r.lease.ClosedAt
+	if r.p.Close || closedAt != nil {
+		if err := r.q.ClearLeaseInFlight(r.ctx, gen.ClearLeaseInFlightParams{MerchantID: r.merchant, LeaseID: r.lease.ID}); err != nil {
+			return nil, err
+		}
+	} else if err := r.report(); err != nil {
+		return nil, err
+	}
 	if r.p.Close && closedAt == nil {
 		if err := r.q.CloseLease(r.ctx, gen.CloseLeaseParams{ClosedAt: r.now, MerchantID: r.merchant, ID: r.lease.ID}); err != nil {
 			return nil, err
@@ -478,6 +507,58 @@ func (r *syncRun) lockLease() error {
 	return r.q.RenewLease(r.ctx, gen.RenewLeaseParams{Now: r.now, MerchantID: r.merchant, ID: id})
 }
 
+// report replaces the lease's in-flight report, writing only the lines that
+// changed: its own rows, never the customer's.
+func (r *syncRun) report() error {
+	type line struct {
+		customer    uuid.UUID
+		limit, unit string
+	}
+	want := map[line]int64{}
+	for _, f := range r.p.InFlight {
+		if f.Amount == 0 || (r.Allows != nil && !r.Allows(f.CustomerID)) {
+			continue
+		}
+		k := line{f.CustomerID.UUID(), f.Limit, f.Unit}
+		want[k] = satAdd(want[k], f.Amount)
+	}
+	rows, err := r.q.ListLeaseInFlight(r.ctx, gen.ListLeaseInFlightParams{MerchantID: r.merchant, LeaseID: r.lease.ID})
+	if err != nil {
+		return err
+	}
+	have := map[line]int64{}
+	for _, row := range rows {
+		k := line{row.CustomerID, row.LimitKey, row.Unit}
+		have[k] = row.Amount
+		if _, kept := want[k]; !kept {
+			if err := r.q.DeleteLeaseInFlight(r.ctx, gen.DeleteLeaseInFlightParams{MerchantID: r.merchant, LeaseID: r.lease.ID,
+				CustomerID: k.customer, LimitKey: k.limit, Unit: k.unit}); err != nil {
+				return err
+			}
+		}
+	}
+	keys := slices.Collect(func(yield func(line) bool) {
+		for k := range want {
+			if !yield(k) {
+				return
+			}
+		}
+	})
+	slices.SortFunc(keys, func(a, b line) int {
+		return cmp.Or(compareUUID(a.customer, b.customer), strings.Compare(a.limit, b.limit), strings.Compare(a.unit, b.unit))
+	})
+	for _, k := range keys {
+		if have[k] == want[k] {
+			continue
+		}
+		if err := r.q.UpsertLeaseInFlight(r.ctx, gen.UpsertLeaseInFlightParams{MerchantID: r.merchant, LeaseID: r.lease.ID, CustomerID: k.customer,
+			LimitKey: k.limit, Unit: k.unit, Amount: want[k], Now: r.now}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // settle settles the sync's usage prefix in order and answers what it
 // resent: through_n covers what settled, and items past it are neither
 // settled nor refused.
@@ -539,9 +620,6 @@ func (r *syncRun) settle() (int64, []receipt, error) {
 			}
 		}
 		stop := r.chunkEnd(end)
-		if err := r.resolveSpend(r.p.Usage[end:stop]); err != nil {
-			return 0, nil, err
-		}
 		var items []money.UsageItem
 		var index []int
 		for i := end; i < stop; i++ {
@@ -640,13 +718,6 @@ func (r *syncRun) checkItem(u billing.LeaseUsage) error {
 	return nil
 }
 
-// request is the admission request a usage item's invoker attributes name.
-func request(u billing.LeaseUsage, currency string) admission.AdmitRequest {
-	return admission.AdmitRequest{CustomerID: identity.CustomerID(u.CustomerID), Invoker: strings.TrimSpace(u.Invoker),
-		InvokerType: string(cmp.Or(u.InvokerType, billing.InvokerTypeCustomer)), TrustLevel: strings.TrimSpace(deref(u.TrustLevel)),
-		Roles: u.Roles, Resource: strings.TrimSpace(deref(u.Resource)), Currency: currency}
-}
-
 // chunkEnd is where the chunk of the prefix from start ends: at most
 // UsageChunkItems items naming at most UsageChunkCustomers customers.
 func (r *syncRun) chunkEnd(start int) int {
@@ -663,64 +734,8 @@ func (r *syncRun) chunkEnd(start int) int {
 	return i
 }
 
-// spendRequest is the admission request whose billing policy counts an
-// item's spend, and its key among the sync's policies; none for an item not
-// in a registry currency.
-func spendRequest(u billing.LeaseUsage) (string, admission.AdmitRequest, bool) {
-	currency := money.NormalizeCurrency(string(u.Currency))
-	if moneyutil.ValidateCurrency(currency) != nil {
-		return "", admission.AdmitRequest{}, false
-	}
-	req := request(u, currency)
-	roles := make([]string, len(req.Roles))
-	for i, role := range req.Roles {
-		roles[i] = role.String()
-	}
-	slices.Sort(roles)
-	return strings.Join([]string{u.CustomerID.String(), req.Invoker, req.InvokerType, req.TrustLevel, strings.Join(roles, ","), req.Resource, currency}, "\x00"), req, true
-}
-
-// resolveSpend resolves in one batch the billing policies of the items'
-// attributes the sync has not resolved yet. A policy that cannot be resolved
-// now (an FX outage, a policy the deployment cannot enforce) counts its
-// customer's usage in no spend window, as before usage had any: it still
-// settles.
-func (r *syncRun) resolveSpend(usage []billing.LeaseUsage) error {
-	var keys []string
-	var reqs []admission.AdmitRequest
-	asked := map[string]bool{}
-	for _, u := range usage {
-		if r.checkItem(u) != nil {
-			continue
-		}
-		key, req, ok := spendRequest(u)
-		if _, done := r.spend[key]; !ok || done || asked[key] {
-			continue
-		}
-		asked[key] = true
-		keys, reqs = append(keys, key), append(reqs, req)
-	}
-	if len(reqs) == 0 {
-		return nil
-	}
-	policies, errs, err := r.admitter.SpendPolicies(r.ctx, reqs)
-	if err != nil {
-		return err
-	}
-	for i, key := range keys {
-		if errs[i] != nil {
-			if !isolated(errs[i]) {
-				return errs[i]
-			}
-			policies[i] = nil
-		}
-		r.spend[key] = policies[i]
-	}
-	return nil
-}
-
 // usageItem is a lease's usage report as intake takes it, priced by the
-// cards in force and counted in the spend windows its attributes resolve to.
+// cards in force and counted by its meters.
 func (r *syncRun) usageItem(u billing.LeaseUsage) (money.UsageItem, error) {
 	if err := r.checkItem(u); err != nil {
 		return money.UsageItem{}, err
@@ -738,29 +753,6 @@ func (r *syncRun) usageItem(u billing.LeaseUsage) (money.UsageItem, error) {
 			item.FailedKey = key
 		}
 	}
-	key, _, ok := spendRequest(u)
-	if !ok {
-		return item, nil
-	}
-	at := r.now
-	if u.AdmittedAt != nil && u.AdmittedAt.Before(r.now) {
-		at = u.AdmittedAt.UTC()
-	}
-	policy, resolved := r.spend[key]
-	if !resolved {
-		if err := r.resolveSpend([]billing.LeaseUsage{u}); err != nil {
-			return money.UsageItem{}, err
-		}
-		policy = r.spend[key]
-	}
-	spend, err := policy.Windows(at)
-	if err != nil {
-		if !isolated(err) {
-			return money.UsageItem{}, err
-		}
-		spend = nil
-	}
-	item.Spend = spend
 	return item, nil
 }
 
@@ -772,9 +764,14 @@ func isolated(err error) bool {
 	return !errors.As(err, &pg) && !errors.Is(err, eventstore.ErrUnavailable) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, pgx.ErrTxClosed)
 }
 
-// Details is an item or view refusal on the wire.
+// Details is an item or view refusal on the wire. A view is refused alone
+// with a server status too, such as a tier awaiting its first evaluation.
 func Details(err error) (int, billing.ErrorDetails) {
-	if coded, ok := asCoded(err); ok {
+	coded, ok := asCoded(err)
+	if !ok {
+		ok = errors.As(err, &coded)
+	}
+	if ok {
 		d := billing.ErrorDetails{Type: api.TypeForCode(coded.Status, coded.Code), Code: coded.Code, Message: coded.Message, Metadata: coded.Metadata}
 		if coded.Message == "" {
 			d.Message = err.Error()
@@ -830,10 +827,35 @@ func itemDigest(u billing.LeaseUsage) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func compareUUID(a, b uuid.UUID) int { return strings.Compare(string(a[:]), string(b[:])) }
+
 func deref[T any](v *T) T {
 	var zero T
 	if v == nil {
 		return zero
 	}
 	return *v
+}
+
+func satAdd(a, b int64) int64 {
+	const maxInt64 = int64(^uint64(0) >> 1)
+	switch {
+	case b > 0 && a > maxInt64-b:
+		return maxInt64
+	case b < 0 && a < -maxInt64-1-b:
+		return -maxInt64 - 1
+	}
+	return a + b
+}
+
+// clampInFlight caps each in-flight amount at limits.MaxUnits. A report is a
+// short hold each sync replaces and only makes limits stricter, so an absurd
+// one (open tickets of absurd estimates) holds the most rather than failing
+// the sync, which would leave the gate's every customer unsettled.
+func clampInFlight(lines []billing.InFlight) []billing.InFlight {
+	out := slices.Clone(lines)
+	for i := range out {
+		out[i].Amount = min(out[i].Amount, limits.MaxUnits)
+	}
+	return out
 }

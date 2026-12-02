@@ -59,10 +59,10 @@ type contact struct {
 	active   bool
 }
 
-func contactOf(row gen.BillingCustomerContact) contact {
-	c := contact{userName: text(row.UserName), display: text(row.DisplayName), email: text(row.Email), active: true}
-	if row.Active != nil {
-		c.active = *row.Active
+func contactOf(row gen.BillingCustomer) contact {
+	c := contact{userName: text(row.ContactUserName), display: text(row.ContactDisplayName), email: text(row.ContactEmail), active: true}
+	if row.ContactActive != nil {
+		c.active = *row.ContactActive
 	}
 	return c
 }
@@ -82,9 +82,9 @@ func nonEmpty(s string) *string {
 }
 
 // userResource is a kept row as a User.
-func userResource(row gen.BillingCustomerContact, base string) User {
+func userResource(row gen.BillingCustomer, base string) User {
 	c := contactOf(row)
-	id := row.CustomerID.String()
+	id := row.ID.String()
 	u := User{Schemas: []string{UserSchema}, ID: id, ExternalID: id, UserName: c.userName, DisplayName: c.display, Active: c.active}
 	if c.display != "" {
 		u.Name = &Name{Formatted: c.display}
@@ -92,8 +92,8 @@ func userResource(row gen.BillingCustomerContact, base string) User {
 	if c.email != "" {
 		u.Emails = []Email{{Value: c.email, Primary: true}}
 	}
-	modified := row.UpdatedAt.UTC()
-	u.Meta = Meta{ResourceType: "User", Created: row.ProvisionedAt, LastModified: &modified, Location: base + "/Users/" + id}
+	modified := row.ContactUpdatedAt.UTC()
+	u.Meta = Meta{ResourceType: "User", Created: row.ContactProvisionedAt, LastModified: &modified, Location: base + "/Users/" + id}
 	if u.Meta.Created != nil {
 		created := u.Meta.Created.UTC()
 		u.Meta.Created = &created
@@ -329,10 +329,10 @@ func latest(at time.Time, stored *time.Time) *time.Time {
 }
 
 // write stores c on the row. Every writer goes through it.
-func write(ctx context.Context, q *gen.Queries, row gen.BillingCustomerContact, c contact, provisioned, directoryAt *time.Time) (gen.BillingCustomerContact, error) {
+func write(ctx context.Context, q *gen.Queries, row gen.BillingCustomer, c contact, provisioned, directoryAt *time.Time) (gen.BillingCustomer, error) {
 	active := c.active
 	return q.UpdateCustomerContact(ctx, gen.UpdateCustomerContactParams{
-		MerchantID: row.MerchantID, CustomerID: row.CustomerID,
+		MerchantID: row.MerchantID, CustomerID: row.ID,
 		Email: nonEmpty(c.email), DisplayName: nonEmpty(c.display), UserName: nonEmpty(c.userName), Active: &active,
 		ProvisionedAt: provisioned, DirectoryUpdatedAt: directoryAt,
 	})
@@ -355,50 +355,43 @@ func (s *Server) tx(ctx context.Context, fn func(q *gen.Queries) error) *Error {
 }
 
 // createUser provisions the User externalId names: the customer it is.
-func (s *Server) createUser(ctx context.Context, mid billing.MerchantID, in userInput) (gen.BillingCustomerContact, *Error) {
+func (s *Server) createUser(ctx context.Context, mid billing.MerchantID, in userInput) (gen.BillingCustomer, *Error) {
 	if in.externalID == nil {
-		return gen.BillingCustomerContact{}, badValue("externalId is required: the user's id at the host, a UUID")
+		return gen.BillingCustomer{}, badValue("externalId is required: the user's id at the host, a UUID")
 	}
 	id, ok := customerID(*in.externalID)
 	if !ok {
-		return gen.BillingCustomerContact{}, badValue("externalId must be the user's id at the host, a UUID")
+		return gen.BillingCustomer{}, badValue("externalId must be the user's id at the host, a UUID")
 	}
 	now := s.now()
-	var out gen.BillingCustomerContact
+	var out gen.BillingCustomer
 	e := s.tx(ctx, func(q *gen.Queries) error {
 		if err := db.EnsureCustomerRowQ(ctx, q, mid.UUID(), id); err != nil {
 			return err
 		}
 		row, err := q.GetCustomerContactForUpdate(ctx, gen.GetCustomerContactForUpdateParams{MerchantID: mid.UUID(), CustomerID: id})
 		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			active := in.contact.active
-			out, err = q.InsertCustomerContact(ctx, gen.InsertCustomerContactParams{
-				MerchantID: mid.UUID(), CustomerID: id, Email: nonEmpty(in.contact.email), DisplayName: nonEmpty(in.contact.display),
-				UserName: nonEmpty(in.contact.userName), Active: &active, ProvisionedAt: &now, DirectoryUpdatedAt: &now,
-			})
-			return err
 		case err != nil:
 			return err
-		case row.ProvisionedAt != nil:
+		case row.ContactProvisionedAt != nil:
 			return errorf(http.StatusConflict, "uniqueness", "the User %s exists", id)
 		}
 		// Claims came first: the newer report wins.
 		c := in.contact
-		if !newer(now, row.DirectoryUpdatedAt) {
+		if !newer(now, row.ContactDirectoryUpdatedAt) {
 			c = contactOf(row)
 		}
-		out, err = write(ctx, q, row, c, &now, latest(now, row.DirectoryUpdatedAt))
+		out, err = write(ctx, q, row, c, &now, latest(now, row.ContactDirectoryUpdatedAt))
 		return err
 	})
 	return out, e
 }
 
 // provisioned locks the User id names, which a SCIM client must hold.
-func provisioned(ctx context.Context, q *gen.Queries, mid billing.MerchantID, raw string) (gen.BillingCustomerContact, error) {
+func provisioned(ctx context.Context, q *gen.Queries, mid billing.MerchantID, raw string) (gen.BillingCustomer, error) {
 	id, ok := customerID(raw)
 	if !ok {
-		return gen.BillingCustomerContact{}, errNotFound
+		return gen.BillingCustomer{}, errNotFound
 	}
 	row, err := q.GetCustomerContactForUpdate(ctx, gen.GetCustomerContactForUpdateParams{MerchantID: mid.UUID(), CustomerID: id})
 	switch {
@@ -406,7 +399,7 @@ func provisioned(ctx context.Context, q *gen.Queries, mid billing.MerchantID, ra
 		return row, errNotFound
 	case err != nil:
 		return row, err
-	case row.ProvisionedAt == nil:
+	case row.ContactProvisionedAt == nil:
 		return row, errNotFound
 	}
 	return row, nil
@@ -414,33 +407,33 @@ func provisioned(ctx context.Context, q *gen.Queries, mid billing.MerchantID, ra
 
 // replaceUser replaces the User's attributes, unless what is held is dated
 // later than now (a book import's as_of).
-func (s *Server) replaceUser(ctx context.Context, mid billing.MerchantID, id string, in userInput) (gen.BillingCustomerContact, *Error) {
+func (s *Server) replaceUser(ctx context.Context, mid billing.MerchantID, id string, in userInput) (gen.BillingCustomer, *Error) {
 	if in.externalID != nil {
 		if got, ok := customerID(*in.externalID); !ok || got.String() != strings.ToLower(strings.TrimSpace(id)) {
-			return gen.BillingCustomerContact{}, errorf(http.StatusBadRequest, "mutability", "externalId is the User's id and cannot change")
+			return gen.BillingCustomer{}, errorf(http.StatusBadRequest, "mutability", "externalId is the User's id and cannot change")
 		}
 	}
 	at := s.now()
-	var out gen.BillingCustomerContact
+	var out gen.BillingCustomer
 	e := s.tx(ctx, func(q *gen.Queries) error {
 		row, err := provisioned(ctx, q, mid, id)
 		if err != nil {
 			return err
 		}
 		out = row
-		if !newer(at, row.DirectoryUpdatedAt) || contactOf(row) == in.contact {
+		if !newer(at, row.ContactDirectoryUpdatedAt) || contactOf(row) == in.contact {
 			return nil
 		}
-		out, err = write(ctx, q, row, in.contact, row.ProvisionedAt, latest(at, row.DirectoryUpdatedAt))
+		out, err = write(ctx, q, row, in.contact, row.ContactProvisionedAt, latest(at, row.ContactDirectoryUpdatedAt))
 		return err
 	})
 	return out, e
 }
 
 // patchUser applies a PatchOp to the User.
-func (s *Server) patchUser(ctx context.Context, mid billing.MerchantID, id string, ops []patchOp) (gen.BillingCustomerContact, *Error) {
+func (s *Server) patchUser(ctx context.Context, mid billing.MerchantID, id string, ops []patchOp) (gen.BillingCustomer, *Error) {
 	now := s.now()
-	var out gen.BillingCustomerContact
+	var out gen.BillingCustomer
 	e := s.tx(ctx, func(q *gen.Queries) error {
 		row, err := provisioned(ctx, q, mid, id)
 		if err != nil {
@@ -449,23 +442,23 @@ func (s *Server) patchUser(ctx context.Context, mid billing.MerchantID, id strin
 		out = row
 		c := contactOf(row)
 		for _, op := range ops {
-			if e := op.apply(&c, row.CustomerID); e != nil {
+			if e := op.apply(&c, row.ID); e != nil {
 				return e
 			}
 		}
 		if c == contactOf(row) {
 			return nil
 		}
-		out, err = write(ctx, q, row, c, row.ProvisionedAt, latest(now, row.DirectoryUpdatedAt))
+		out, err = write(ctx, q, row, c, row.ContactProvisionedAt, latest(now, row.ContactDirectoryUpdatedAt))
 		return err
 	})
 	return out, e
 }
 
-func (s *Server) getUser(ctx context.Context, mid billing.MerchantID, raw string) (gen.BillingCustomerContact, *Error) {
+func (s *Server) getUser(ctx context.Context, mid billing.MerchantID, raw string) (gen.BillingCustomer, *Error) {
 	id, ok := customerID(raw)
 	if !ok {
-		return gen.BillingCustomerContact{}, errNotFound
+		return gen.BillingCustomer{}, errNotFound
 	}
 	row, err := s.DB.Gen(ctx).GetProvisionedContact(ctx, gen.GetProvisionedContactParams{MerchantID: mid.UUID(), CustomerID: id})
 	switch {

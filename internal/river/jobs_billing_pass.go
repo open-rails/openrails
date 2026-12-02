@@ -160,6 +160,7 @@ func BillingPassTimeout() time.Duration {
 // billingScanBudgets are the scans' budgets.
 var billingScanBudgets = map[string]time.Duration{
 	KindUsageDeliverySweep:   DefaultTimeout,
+	KindEarnedTierRefresh:    DefaultTimeout,
 	KindUsagePosting:         DefaultTimeout,
 	KindDunning:              DefaultTimeout,
 	KindPSPReadRetry:         DefaultTimeout,
@@ -179,3 +180,6 @@ const KindStripeFees = "openrails.stripe_fees"
 
 // ScanBudget is a scan's budget inside the pass.
 func ScanBudget(kind string) time.Duration { return billingScanBudgets[kind] }
+
+// KindEarnedTierRefresh projects tiers whose next age threshold came due.
+const KindEarnedTierRefresh = "openrails.earned_tier_refresh"

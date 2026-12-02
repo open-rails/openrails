@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/modules/limits"
 )
 
@@ -25,9 +26,9 @@ type gateState struct {
 	outbox UsageOutbox
 	lease  billing.LeaseID
 
-	// vmu guards views, sets and prices. Lock order: mu, vmu, a view.
+	// vmu guards views, sets and prices. Lock order: mu, vmu, a customer.
 	vmu    sync.RWMutex
-	views  map[viewKey]*custView
+	views  map[billing.CustomerID]*customerViews
 	sets   map[string]*billing.LimitSet
 	prices map[[2]string]*pricing
 
@@ -39,9 +40,11 @@ type gateState struct {
 	// waiters the waits their answers close.
 	wanted  map[string]billing.ViewParams
 	waiters map[string]*viewWait
-	// active is anything done since the last sync; deferred a last sync that left its
+	// active is anything done since the last sync; reported is a last sync
+	// that reported something in flight; deferred a last sync that left its
 	// usage to the next to answer waiting requests sooner.
 	active   bool
+	reported bool
 	deferred bool
 	tickets  map[*Ticket]struct{}
 	queues   map[billing.LeaseID]*usageQueue
@@ -89,7 +92,7 @@ type viewWait struct {
 
 func newGateState(c *Client, outbox UsageOutbox) *gateState {
 	return &gateState{c: c, outbox: outbox, lease: newLeaseID(),
-		views: map[viewKey]*custView{}, sets: map[string]*billing.LimitSet{}, prices: map[[2]string]*pricing{},
+		views: map[billing.CustomerID]*customerViews{}, sets: map[string]*billing.LimitSet{}, prices: map[[2]string]*pricing{},
 		wanted: map[string]billing.ViewParams{}, waiters: map[string]*viewWait{}, tickets: map[*Ticket]struct{}{},
 		queues: map[billing.LeaseID]*usageQueue{}, synced: make(chan struct{}), recovered: outbox == nil,
 		kick: make(chan struct{}, 1), wkick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
@@ -131,7 +134,11 @@ func (g *gateState) lookup(attrs string, p billing.AdmitParams) (*billing.LimitS
 	if set == nil {
 		return nil, nil, nil
 	}
-	return set, g.views[viewKey{p.CustomerID, string(p.Currency)}], g.prices[[2]string{string(p.Currency), eventTypeOf(p)}]
+	group := g.views[p.CustomerID]
+	if group == nil {
+		return nil, nil, nil
+	}
+	return set, group.currencies[string(p.Currency)], g.prices[[2]string{string(p.Currency), eventTypeOf(p)}]
 }
 
 // lines are a view's lines a set claims, nil when one is missing.
@@ -192,14 +199,14 @@ func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams
 		if set != nil && v != nil {
 			lines := v.claimed(set)
 			if lines != nil {
-				costs, err := pr.costs(lines, r)
+				costs, err := pr.costs(lines, r, string(p.Currency), set.SpendRates)
 				if err != nil {
 					return nil, err
 				}
 				d := v.decide(*set, costs, now, g.offline())
 				switch d.verdict {
 				case verdictLocal:
-					return g.open(gate, p, v, d.takes, now), nil
+					return g.open(gate, p, v, d.takes, set.SpendRates, now), nil
 				case verdictRefuse:
 					return refusedTicket(gate, p, d.refusal), nil
 				case verdictShort:
@@ -221,10 +228,10 @@ func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams
 }
 
 // open is a locally admitted ticket.
-func (g *gateState) open(gate *Gate, p billing.AdmitParams, v *custView, takes []take, now time.Time) *Ticket {
+func (g *gateState) open(gate *Gate, p billing.AdmitParams, v *custView, takes []take, spendRates map[string]float64, now time.Time) *Ticket {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	t := &Ticket{gate: gate, params: p, view: v, takes: takes, admittedAt: now}
+	t := &Ticket{gate: gate, params: p, view: v, takes: takes, spendRates: spendRates, admittedAt: now, build: g.builds}
 	g.tickets[t] = struct{}{}
 	return t
 }
@@ -297,7 +304,7 @@ func (g *gateState) capture(ctx context.Context, t *Ticket, u billing.CaptureUsa
 	for i, tk := range t.takes {
 		lines[i] = tk.line
 	}
-	costs, err := pr.costs(lines, usageRequest(item))
+	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), t.spendRates)
 	if err != nil {
 		costs = make([]int64, len(t.takes))
 		for i, tk := range t.takes {
@@ -350,7 +357,7 @@ func (g *gateState) record(ctx context.Context, item billing.LeaseUsage) error {
 	var takes []take
 	if set != nil && v != nil {
 		if lines := v.claimed(set); lines != nil {
-			if costs, err := pr.costs(lines, usageRequest(item)); err == nil {
+			if costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), set.SpendRates); err == nil {
 				now := time.Now()
 				v.mu.Lock()
 				for i, l := range lines {
@@ -383,13 +390,18 @@ type usageQueue struct {
 	items []*queued
 }
 
-// queued is one usage item, its cost, and the view to refresh with its sync.
+// queued is one usage item, what it costs in its view, the view the sync
+// carrying it asks for, the sync count when it was captured, how many syncs
+// carried it, and whether its ticket was reported in flight.
 type queued struct {
-	item  billing.LeaseUsage
-	view  *custView
-	takes []take
-	attrs string
-	ask   billing.ViewParams
+	item     billing.LeaseUsage
+	view     *custView
+	takes    []take
+	attrs    string
+	ask      billing.ViewParams
+	build    int64
+	sends    int
+	reported bool
 }
 
 // write is one item for the outbox writer.
@@ -417,10 +429,12 @@ func (g *gateState) enqueue(ctx context.Context, item billing.LeaseUsage, v *cus
 		g.mu.Unlock()
 		return errGateClosed
 	}
-	e := &queued{item: item, view: v, takes: takes}
+	e := &queued{item: item, view: v, takes: takes, build: g.builds}
 	if t != nil && v != nil {
 		e.attrs, e.ask = attrsKey(t.params), viewParams(t.params)
 	}
+	// A ticket the last sync reported stays reported until its usage settles.
+	e.reported = t != nil && t.build < g.builds-1
 	if g.outbox == nil {
 		q := g.queueLocked(g.lease)
 		q.next++
@@ -552,12 +566,12 @@ func (g *gateState) run() {
 }
 
 // idle reports a gate with nothing to sync: no open ticket, no queued usage
-// or release, no view asked for and nothing done since the last sync.
-// It stops syncing and lets its lease lapse.
+// or release, no view asked for, nothing done since the last sync and
+// nothing reported in flight. It stops syncing and lets its lease lapse.
 func (g *gateState) idle() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.active || g.closing || len(g.tickets) > 0 || len(g.wanted) > 0 || len(g.waiters) > 0 {
+	if g.active || g.reported || g.closing || len(g.tickets) > 0 || len(g.wanted) > 0 || len(g.waiters) > 0 {
 		return false
 	}
 	for _, q := range g.queues {
@@ -612,6 +626,61 @@ func headLocked(q *usageQueue, limit int) []*queued {
 	return q.items[:min(len(q.items), limit)]
 }
 
+// inFlightLocked is what the gate reports in flight: the takes of tickets
+// open since before the previous sync (number prev) was built, and the costs
+// of usage captured before it that no sync has settled, by customer and
+// limit. The balance is never reported: other gates see usage once it
+// settles. carried is this sync's usage: an item it carries is never also
+// reported, first send or resend, so no view counts it twice. What the
+// server had no time to settle is carried again by the next sync, at once.
+func (g *gateState) inFlightLocked(carried map[*queued]bool, prev int64) []billing.InFlight {
+	type key struct {
+		customer    billing.CustomerID
+		limit, unit string
+	}
+	sum := map[key]int64{}
+	var order []key
+	add := func(v *custView, takes []take) {
+		if v == nil {
+			return
+		}
+		for _, t := range takes {
+			if t.limit == catalog.BalanceLimit {
+				continue
+			}
+			k := key{v.key.customer, t.limit, t.unit}
+			if _, ok := sum[k]; !ok {
+				order = append(order, k)
+			}
+			sum[k] = satAdd(sum[k], t.cost)
+		}
+	}
+	for t := range g.tickets {
+		if t.build < prev {
+			add(t.view, t.takes)
+		}
+	}
+	for _, e := range g.queues[g.lease].itemsOrNil() {
+		if !carried[e] && (e.reported || e.build < prev) {
+			add(e.view, e.takes)
+		}
+	}
+	out := make([]billing.InFlight, 0, len(order))
+	for _, k := range order {
+		if sum[k] > 0 && len(out) < billing.MaxSyncInFlight {
+			out = append(out, billing.InFlight{CustomerID: k.customer, Limit: k.limit, Unit: k.unit, Amount: sum[k]})
+		}
+	}
+	return out
+}
+
+func (q *usageQueue) itemsOrNil() []*queued {
+	if q == nil {
+		return nil
+	}
+	return q.items
+}
+
 // syncOnce is one sync of the lease, then the usage of earlier leases. A
 // closing gate's sync closes its lease.
 func (g *gateState) syncOnce() {
@@ -630,8 +699,10 @@ func (g *gateState) syncOnce() {
 	if coldOnly {
 		head = nil
 	}
+	carried := map[*queued]bool{}
 	usage := make([]billing.LeaseUsage, len(head))
 	for i, e := range head {
+		carried[e] = true
 		usage[i] = e.item
 		// The view of usage this sync settles comes back with it.
 		if e.attrs != "" && len(g.wanted) < billing.MaxSyncViews {
@@ -639,6 +710,10 @@ func (g *gateState) syncOnce() {
 				g.wanted[e.attrs] = e.ask
 			}
 		}
+	}
+	report := g.inFlightLocked(carried, build-1)
+	for _, e := range head {
+		e.sends++
 	}
 	var keys []string
 	var views []billing.ViewParams
@@ -652,7 +727,7 @@ func (g *gateState) syncOnce() {
 	g.active = false
 	g.mu.Unlock()
 
-	params := billing.SyncLeasesParams{LeaseID: g.lease, Usage: usage, Views: views, Close: closing}
+	params := billing.SyncLeasesParams{LeaseID: g.lease, Usage: usage, InFlight: report, Views: views, Close: closing}
 	sent := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	res, err := g.c.SyncLeases(ctx, params)
@@ -723,60 +798,57 @@ func (g *gateState) apply(params billing.SyncLeasesParams, keys []string, res *b
 		return nil
 	}
 	g.failure, g.unreachable, g.failedAt, g.downSince = nil, false, time.Time{}, time.Time{}
-	g.gates = res.Gates
+	g.gates, g.reported = res.Gates, len(params.InFlight) > 0
 	g.leaseClosed = g.leaseClosed || params.Close
 	acks, settled := g.settleLocked(g.lease, res.Usage)
 	g.applied = build
 	g.writing++
 	g.mu.Unlock()
 
-	// Settled usage leaves each view as the view is replaced; a new view is
-	// published once its lines are in, and limit sets after their views.
-	answered := map[viewKey]billing.View{}
-	for _, v := range res.Views {
-		answered[viewKey{v.CustomerID, normalizeCurrency(string(v.Currency))}] = v
+	// A quota may be shared by a view that settled usage and another
+	// currency's answer. Remove the takes before applying any answers so
+	// an answer always replaces the local settlement estimate.
+	type answer struct {
+		view *custView
+		data billing.View
 	}
-	g.vmu.RLock()
-	touched := map[*custView]bool{}
-	for v := range settled {
-		touched[v] = true
-	}
-	fresh := map[viewKey]*custView{}
-	for k := range answered {
-		if v := g.views[k]; v != nil {
-			touched[v] = true
-		} else {
-			fresh[k] = newCustView(k)
-		}
-	}
-	g.vmu.RUnlock()
-	for k, v := range fresh {
-		v.mu.Lock()
-		v.apply(answered[k], sent)
-		v.mu.Unlock()
-	}
-	for v := range touched {
-		v.mu.Lock()
-		view, ok := answered[v.key]
-		for _, e := range settled[v] {
-			for _, t := range e.takes {
-				t.span.unsent = satAdd(t.span.unsent, -t.cost)
-				if !ok {
-					// No new view shows it: the window holds it as the server does.
-					t.span.remaining = satAdd(t.span.remaining, -t.cost)
-				}
-			}
-		}
-		if ok {
-			v.apply(view, sent)
-		}
-		v.mu.Unlock()
+	type update struct {
+		settled []settledItem
+		answers []answer
 	}
 	g.vmu.Lock()
-	for k, v := range fresh {
-		if g.views[k] == nil {
-			g.views[k] = v
+	updates := map[*customerViews]*update{}
+	customerUpdate := func(c *customerViews) *update {
+		if updates[c] == nil {
+			updates[c] = &update{}
 		}
+		return updates[c]
+	}
+	for v, items := range settled {
+		u := customerUpdate(v.customerViews)
+		u.settled = append(u.settled, items...)
+	}
+	for _, data := range res.Views {
+		if g.views[data.CustomerID] == nil {
+			g.views[data.CustomerID] = newCustomerViews()
+		}
+		c := g.views[data.CustomerID]
+		v := c.view(viewKey{data.CustomerID, normalizeCurrency(string(data.Currency))})
+		u := customerUpdate(c)
+		u.answers = append(u.answers, answer{view: v, data: data})
+	}
+	for c, u := range updates {
+		c.mu.Lock()
+		for _, item := range u.settled {
+			for _, t := range item.takes {
+				t.span.unsent = satAdd(t.span.unsent, -t.cost)
+				t.span.remaining = satAdd(t.span.remaining, -t.cost)
+			}
+		}
+		for _, a := range u.answers {
+			a.view.apply(a.data, sent)
+		}
+		c.mu.Unlock()
 	}
 	for _, p := range res.Pricing {
 		g.prices[[2]string{normalizeCurrency(string(p.Currency)), p.EventType}] = newPricing(p)
@@ -863,35 +935,41 @@ func (g *gateState) answerWaitersLocked(answered []string, refused map[string]er
 }
 
 // evict drops the views no request used within viewKeep, and the least
-// recently used past maxGateViews. A view stays while the gate has open
-// or queued work against it.
+// recently used past maxGateViews. A view with anything in flight stays: the
+// server's views leave out this gate's report, so only it counts that.
 func (g *gateState) evict() {
 	g.vmu.Lock()
 	defer g.vmu.Unlock()
 	now := time.Now()
 	type used struct {
-		k viewKey
-		t time.Time
+		view *custView
+		at   time.Time
+	}
+	drop := func(v *custView) {
+		delete(v.currencies, v.key.currency)
+		if len(v.currencies) == 0 {
+			delete(g.views, v.key.customer)
+		}
 	}
 	var all []used
-	for k, v := range g.views {
-		v.mu.Lock()
-		t := v.used
-		busy := v.busyLocked()
-		v.mu.Unlock()
-		if busy {
-			continue
+	for _, c := range g.views {
+		c.mu.Lock()
+		for _, v := range c.currencies {
+			if v.busyLocked() {
+				continue
+			}
+			if !v.used.IsZero() && now.Sub(v.used) > viewKeep {
+				drop(v)
+				continue
+			}
+			all = append(all, used{v, v.used})
 		}
-		if !t.IsZero() && now.Sub(t) > viewKeep {
-			delete(g.views, k)
-			continue
-		}
-		all = append(all, used{k, t})
+		c.mu.Unlock()
 	}
 	if over := len(all) - maxGateViews; over > 0 {
-		sort.Slice(all, func(i, j int) bool { return all[i].t.Before(all[j].t) })
+		sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
 		for _, u := range all[:over] {
-			delete(g.views, u.k)
+			drop(u.view)
 		}
 	}
 }
@@ -1217,8 +1295,8 @@ func (g *gateState) closeLease(ctx context.Context) error {
 func (g *gateState) limits(ctx context.Context, customer billing.CustomerID) ([]billing.CustomerLimit, error) {
 	g.vmu.RLock()
 	var views []*custView
-	for k, v := range g.views {
-		if k.customer == customer {
+	if c := g.views[customer]; c != nil {
+		for _, v := range c.currencies {
 			views = append(views, v)
 		}
 	}
@@ -1234,8 +1312,15 @@ func (g *gateState) limits(ctx context.Context, customer billing.CustomerID) ([]
 		return page.Items, nil
 	}
 	var out []billing.CustomerLimit
+	seen := map[[2]string]bool{}
 	for _, v := range views {
-		out = append(out, v.display()...)
+		for _, line := range v.display() {
+			key := [2]string{line.Limit, line.Unit}
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, line)
+			}
+		}
 	}
 	slices.SortFunc(out, func(a, b billing.CustomerLimit) int {
 		if a.Limit != b.Limit {
