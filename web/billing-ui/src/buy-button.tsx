@@ -97,7 +97,7 @@ export function BuyButton({
   const [paying, setPaying] = React.useState<Paying>()
   const [starting, setStarting] = React.useState(false)
   const [failure, setFailure] = React.useState<string>()
-  const [createKey, setCreateKey] = React.useState(() => crypto.randomUUID())
+  const pendingCheckout = React.useRef<{ body: string; key: string } | undefined>(undefined)
   const paid = (session: CheckoutSession) => {
     if (session.status !== "complete") return
     setPaying(undefined)
@@ -111,19 +111,26 @@ export function BuyButton({
     try {
       const { merchant } = await customerConfig.get()
       const embedded = framesCheckout(merchant.embed_origins)
+      const input = {
+        lines: [{ price_id: price.id, ...(amount ? { amount } : {}) }],
+        ...(embedded ? { payUrl: { embedded: true } } : {}),
+        ...(attribution ? { attribution } : {}),
+      }
+      const body = JSON.stringify(input)
+      const pending = pendingCheckout.current
+      const key = pending?.body === body ? pending.key : crypto.randomUUID()
+      pendingCheckout.current = { body, key }
       let session: CheckoutSession
       try {
         session = await client.createCheckoutSession({
-          lines: [{ price_id: price.id, ...(amount ? { amount } : {}) }],
-          ...(embedded ? { payUrl: { embedded: true } } : {}),
-          ...(attribution ? { attribution } : {}),
-          idempotencyKey: createKey,
+          ...input,
+          idempotencyKey: key,
         })
-        setCreateKey(crypto.randomUUID())
+        pendingCheckout.current = undefined
       } catch (err) {
         const held = heldBy(err)
         if (!held || embedded) throw err
-        setCreateKey(crypto.randomUUID())
+        pendingCheckout.current = undefined
         setPaying({ kind: "inline", sessionId: held })
         return
       }
