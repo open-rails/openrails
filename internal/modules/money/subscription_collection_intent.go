@@ -128,21 +128,23 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 // obligationOutcome reads the obligation's shared order before every new attempt,
 // including the first one in this database. A restored or stale copy may not
 // know about a provider charge yet. Recover qualified payment/refusal facts and
-// hold visible unresolved work. Reads cannot serialize independent senders.
+// hold visible unresolved work. Reads cannot serialize independent senders. A
+// read that fails (paced out, unanswered) sent nothing: it is retried, never a
+// submitted charge.
 func (h *SubscriptionCollectionHandler) obligationOutcome(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload) (intents.Outcome, bool) {
 	if in.Rail == "stripe" {
 		return intents.Outcome{}, false
 	}
 	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Resolver, "")
 	if err != nil {
-		return h.unresolved(ctx, in, p, "the obligation's order cannot be read before a new attempt: "+err.Error()), true
+		return intents.Retryable("the obligation's order cannot be read before a new attempt: " + err.Error()), true
 	}
 	if found {
 		return h.completePaid(ctx, in, p, receipt), true
 	}
 	attempts, err := intents.ReadNMIOrderAttempts(ctx, in, h.Resolver)
 	if err != nil {
-		return h.unresolved(ctx, in, p, "the obligation's attempts cannot be qualified before submission: "+err.Error()), true
+		return intents.Retryable("the obligation's attempts cannot be qualified before submission: " + err.Error()), true
 	}
 	if attempts.Declined {
 		refusal := intents.RecurringDecline{ResponseCode: attempts.DeclineCode, Reference: attempts.DeclineTransactionID, Issuer: attempts.DeclineIssuer, At: attempts.DeclineAt}
@@ -392,6 +394,9 @@ func (h *SubscriptionCollectionHandler) Verify(ctx context.Context, in gen.Billi
 		return h.verifyStripeEngine(ctx, in, p, reference)
 	}
 	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Resolver, reference)
+	if err != nil && unsubmitted && reference == "" {
+		return intents.Retryable("unsubmitted renewal's order cannot be read: " + err.Error())
+	}
 	if err != nil {
 		return h.unresolved(ctx, in, p, "engine receipt did not qualify: "+err.Error())
 	}

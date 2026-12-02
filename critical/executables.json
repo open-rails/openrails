@@ -4143,6 +4143,9 @@
     ],
     "OR-J53-S46": [
       "TestReporting/OR-J53-S46/a-query-whose-rows-pass-its-limit-says-it-was-truncated"
+    ],
+    "OR-J26-S78": [
+      "TestNMIPacing/OR-J26-S78/a-renewal-whose-order-read-fails-before-any-sale-is-no-submitted-charge-and-is-collected-once-nmi-answers"
     ]
   }
 }

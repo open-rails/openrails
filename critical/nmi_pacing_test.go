@@ -4,11 +4,13 @@ package critical_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,7 +20,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -191,5 +195,44 @@ func TestNMIPacing(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "approved", cycle.FirstOutcome, "the rate-limited send is no attempt")
 		require.Len(t, cycle.Attempts, 1)
+	})
+
+	t.Run("OR-J26-S78/a-renewal-whose-order-read-fails-before-any-sale-is-no-submitted-charge-and-is-collected-once-nmi-answers", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		var down atomic.Bool
+		down.Store(true)
+		p.core.FailRequests(func(r *http.Request) bool {
+			if !down.Load() || !strings.HasSuffix(r.URL.Path, "/query.php") {
+				return false
+			}
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			form, _ := url.ParseQuery(string(body))
+			return form.Get("order_id") != ""
+		}, http.StatusServiceUnavailable, 1_000_000)
+		row := executeEngineRenewal(t, a, sub)
+		require.Equal(t, intents.StatusFailedRetryable, row.Status, "the read sent nothing: it is retried")
+		require.Empty(t, intents.EvidenceString(row, "submitted_at"), "no sale was fenced")
+		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.submission.unresolved"})
+		require.NoError(t, err)
+		require.Empty(t, findings.Items, "no sale was sent, so no charge is in doubt")
+		p.money(t, 1, 1000)
+
+		// NMI answers again: the next attempt reads the order and sends once.
+		down.Store(false)
+		rt := embedded.Graph(a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			var err error
+			row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+			return err
+		}))
+		require.Eventually(t, func() bool {
+			s, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			return err == nil && s.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
+		}, 20*time.Second, 20*time.Millisecond, "the renewal is collected")
+		p.money(t, 2, 2000)
+		findings, err = a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.submission.unresolved"})
+		require.NoError(t, err)
+		require.Empty(t, findings.Items)
 	})
 }
