@@ -122,6 +122,7 @@
       "func (c *Client) ListSubscriptions(ctx context.Context, params billing.SubscriptionListParams) (*billing.ListPage[billing.Subscription], error)",
       "func (c *Client) MarkInvoiceUncollectible(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error)",
       "func (c *Client) MerchantID() billing.MerchantID",
+      "func (c *Client) PreviewBillingImport(ctx context.Context, params billing.DeclaredBilling) (*billing.BillingImportResult, error)",
       "func (c *Client) PreviewInvoice(ctx context.Context, params billing.PreviewInvoiceParams) (*billing.InvoicePreview, error)",
       "func (c *Client) PreviewMessage(ctx context.Context, params billing.PreviewMessageParams) (*billing.MessagePreview, error)",
       "func (c *Client) PreviewPSPRouting(ctx context.Context, params billing.PreviewPSPRoutingParams) (*billing.PSPRoutingPreview, error)",

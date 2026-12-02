@@ -129,6 +129,7 @@ pkg openrails, method (*Client) ListSubscriptionChangeOptions(context.Context, b
 pkg openrails, method (*Client) ListSubscriptions(context.Context, billing.SubscriptionListParams) (*billing.ListPage[billing.Subscription], error)
 pkg openrails, method (*Client) MarkInvoiceUncollectible(context.Context, billing.InvoiceID) (*billing.Invoice, error)
 pkg openrails, method (*Client) MerchantID() billing.MerchantID
+pkg openrails, method (*Client) PreviewBillingImport(context.Context, billing.DeclaredBilling) (*billing.BillingImportResult, error)
 pkg openrails, method (*Client) PreviewInvoice(context.Context, billing.PreviewInvoiceParams) (*billing.InvoicePreview, error)
 pkg openrails, method (*Client) PreviewMessage(context.Context, billing.PreviewMessageParams) (*billing.MessagePreview, error)
 pkg openrails, method (*Client) PreviewPSPRouting(context.Context, billing.PreviewPSPRoutingParams) (*billing.PSPRoutingPreview, error)
