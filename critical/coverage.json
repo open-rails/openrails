@@ -5433,6 +5433,11 @@
       "name": "A provider-run subscription's terms are versions of its provider schedule: when NMI's record bills $12.00 a week instead of $10.00 from its next charge, a read accepts that as a new version from then and a read of the same terms adds none. Its MRR history values each stretch no bill paid by the version in force then: $10.00 a week from its start, $12.00 a week from the change and never before it; its MRR now is the version in force, and the price it disagrees with raises one life.subscription.price_mismatch finding"
     },
     {
+      "id": "OR-J60-S42",
+      "journey": "J60",
+      "name": "A history or transactions read that records NMI's renewal of a live imported schedule, charged at the end of its paid period, renews it as a verification read does: its period advances a weekly cycle from that end to cover the charge, its access covers the renewed period and its next renewal is due when that ends (renewals_due). A second read of the history and of the same transactions changes nothing, and a charge NMI shows late, dated before the period's end, is the member's payment and renews nothing; nothing is charged"
+    },
+    {
       "id": "OR-J61-S01",
       "journey": "J61",
       "name": "A book lands customers, card references, provider subscriptions unverified awaiting their provider's read with no start or period, ended ones canceled with no defaulted reason, comps and their access, records each source id, queues a read of what it created, and books no money and no provider write"
@@ -5666,6 +5671,11 @@
       "id": "OR-J15-S121",
       "journey": "J15",
       "name": "Customers holding one card (its fingerprint, else NMI's brand, last four and expiry) are one shared-card group while two of them hold a live subscription, newest first, each named with its live subscriptions; a card only one of them still subscribes on is not listed, a customer's own groups are listed by customer_id, and nothing is raised"
+    },
+    {
+      "id": "OR-J15-S122",
+      "journey": "J15",
+      "name": "A payment recorded since a live NMI schedule's period ended is no renewal: a pull's backfill records NMI's renewal and leaves the period, and past NMI's deadline the due pass asks NMI (unverified, access kept), whose read renews the period the payment paid; the payment is recorded once and nothing is charged"
     },
     {
       "id": "OR-J38-S121",

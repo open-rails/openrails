@@ -1031,12 +1031,6 @@ WHERE s.status = 'active'
   AND s.merchant_id > $3::uuid
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f
                   WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.payments p
-      WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
-        AND p.deleted_at IS NULL AND p.status = 'succeeded'
-        AND p.purchased_at >= s.current_period_ends_at
-  )
 ORDER BY s.merchant_id
 LIMIT $4::int
 `
@@ -1049,8 +1043,8 @@ type ListOverdueRenewalMerchantsParams struct {
 }
 
 // CROSS-MERCHANT: merchants holding an active provider-billed subscription
-// past its rail's deadline with no renewal payment (see ListOverdueRenewals),
-// ids in order after a cursor.
+// whose paid period ended before its rail's deadline (see
+// ListOverdueRenewals), ids in order after a cursor.
 func (q *Queries) ListOverdueRenewalMerchants(ctx context.Context, arg ListOverdueRenewalMerchantsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listOverdueRenewalMerchants,
 		arg.NmiOverdueBefore,
@@ -1088,12 +1082,6 @@ WHERE s.merchant_id = $1::uuid
   AND ((s.rail = 'nmi' AND s.current_period_ends_at < $2::timestamptz)
        OR (s.rail <> 'nmi' AND s.current_period_ends_at < $3::timestamptz))
   AND (s.current_period_ends_at, s.id) > ($4::timestamptz, $5::uuid)
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.payments p
-      WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
-        AND p.deleted_at IS NULL AND p.status = 'succeeded'
-        AND p.purchased_at >= s.current_period_ends_at
-  )
 ORDER BY s.current_period_ends_at, s.id
 LIMIT $6::int
 `
@@ -1114,12 +1102,13 @@ type ListOverdueRenewalsRow struct {
 	CurrentPeriodEndsAt *time.Time
 }
 
-// An active provider-billed subscription with no renewal payment whose paid
-// period ended before its rail's cutoff: nmi_overdue_before for an NMI
-// schedule, overdue_before for the rest. A clock reading only: the due pass
-// asks the provider (RenewalOverdue -> unverified). A stale PSP's renewals
-// are not overdue: its record ends before them. Oldest lapse first, a page
-// after the (period end, id) cursor.
+// An active provider-billed subscription whose paid period ended before its
+// rail's cutoff: nmi_overdue_before for an NMI schedule, overdue_before for
+// the rest. Only a renewal advances the period; a payment recorded since its
+// end is no renewal. A clock reading only: the due pass asks the provider
+// (RenewalOverdue -> unverified). A stale PSP's renewals are not overdue:
+// its record ends before them. Oldest lapse first, a page after the (period
+// end, id) cursor.
 func (q *Queries) ListOverdueRenewals(ctx context.Context, arg ListOverdueRenewalsParams) ([]ListOverdueRenewalsRow, error) {
 	rows, err := q.db.Query(ctx, listOverdueRenewals,
 		arg.MerchantID,
@@ -3131,31 +3120,6 @@ func (q *Queries) StartNMIBulkCheckpoint(ctx context.Context, arg StartNMIBulkCh
 	var i StartNMIBulkCheckpointRow
 	err := row.Scan(&i.WindowStartsAt, &i.NextPage)
 	return i, err
-}
-
-const subscriptionHasCompletedPayment = `-- name: SubscriptionHasCompletedPayment :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.payments p
-    WHERE p.merchant_id = $1::uuid
-      AND p.subscription_id = $2::uuid
-      AND p.deleted_at IS NULL AND p.status = 'succeeded'
-      AND ($3::timestamptz IS NULL OR p.purchased_at >= $3::timestamptz)
-)::bool AS paid
-`
-
-type SubscriptionHasCompletedPaymentParams struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	Since          *time.Time
-}
-
-// A LIFE repair's premise, re-checked under the row lock: a completed payment
-// for the subscription (at or after since, when given).
-func (q *Queries) SubscriptionHasCompletedPayment(ctx context.Context, arg SubscriptionHasCompletedPaymentParams) (bool, error) {
-	row := q.db.QueryRow(ctx, subscriptionHasCompletedPayment, arg.MerchantID, arg.SubscriptionID, arg.Since)
-	var paid bool
-	err := row.Scan(&paid)
-	return paid, err
 }
 
 const summarizeHeldEngineRenewals = `-- name: SummarizeHeldEngineRenewals :one

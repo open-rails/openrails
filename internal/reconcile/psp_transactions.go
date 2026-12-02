@@ -18,15 +18,17 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 // Once a day each armed NMI PSP's new transactions are read forward from its
 // transactions mark, NMI's transaction search by last change a thousand a
 // page, and placed and recorded as the history read places them: money
-// facts are recorded, anything that would end access is decided as a read
-// decides it, through the cancel gate. The reads are paced and write nothing
-// to the provider. A PSP never read starts its mark at its first read. The
-// read then walks the PSP's live roster, once a day (walkRosterDaily).
+// facts are recorded, a renewal charge renews its live subscription, and
+// anything that would end access is decided as a read decides it, through
+// the cancel gate. The reads are paced and write nothing to the provider. A
+// PSP never read starts its mark at its first read. The read then walks the
+// PSP's live roster, once a day (walkRosterDaily).
 
 // KindPSPTransactions reads one PSP's new transactions; with no PSP it is the
 // daily pass that queues every armed NMI PSP's.
@@ -90,7 +92,7 @@ func (v *Verifier) ReadNewTransactions(ctx context.Context, mid billing.Merchant
 		if client == nil {
 			return nil
 		}
-		if err := nmiNewTransactions(ctx, v.DB, client, mid.UUID(), psp, now); err != nil {
+		if err := nmiNewTransactions(ctx, v.DB, v.lifecycle(), client, mid.UUID(), psp, now); err != nil {
 			return err
 		}
 		// Once a day its live roster is walked for schedules the book lacks.
@@ -103,7 +105,7 @@ func (v *Verifier) ReadNewTransactions(ctx context.Context, mid billing.Merchant
 
 // nmiNewTransactions reads NMI's transactions changed in [mark - overlap,
 // now) and records them.
-func nmiNewTransactions(ctx context.Context, d *db.DB, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) error {
+func nmiNewTransactions(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) error {
 	q := d.Gen(ctx)
 	setMark := func(at time.Time, rows *int32) error {
 		return q.UpsertPSPTransactionsMark(ctx, gen.UpsertPSPTransactionsMarkParams{MerchantID: merchantID, PspID: psp, WatermarkAt: at, RowsRead: rows})
@@ -125,7 +127,7 @@ func nmiNewTransactions(ctx context.Context, d *db.DB, client *nmi.NMIClient, me
 	}); err != nil {
 		return fmt.Errorf("nmi transactions [%s, %s): %w", from.Format(time.RFC3339), now.Format(time.RFC3339), err)
 	}
-	if err := recordNMIHistory(ctx, d, client, merchantID, psp, txns, false, now); err != nil {
+	if err := recordNMIHistory(ctx, d, lc, client, merchantID, psp, txns, false, now); err != nil {
 		return err
 	}
 	d.Log.InfoContext(ctx, "psp transactions: NMI read", "psp_id", psp, "from", from, "through", now, "transactions", len(txns))
@@ -176,7 +178,7 @@ func (v *Verifier) ReadTransactionsWindow(ctx context.Context, mid billing.Merch
 		}); err != nil {
 			return fmt.Errorf("nmi transactions [%s, %s): %w", from.Format(time.RFC3339), to.Format(time.RFC3339), err)
 		}
-		if err := recordNMIHistory(ctx, v.DB, client, mid.UUID(), psp, txns, false, now); err != nil {
+		if err := recordNMIHistory(ctx, v.DB, v.lifecycle(), client, mid.UUID(), psp, txns, false, now); err != nil {
 			return err
 		}
 		v.Log.InfoContext(ctx, "psp transactions: NMI window read", "psp_id", psp, "from", from, "to", to, "transactions", len(txns))

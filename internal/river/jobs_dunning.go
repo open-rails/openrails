@@ -282,12 +282,14 @@ func (w *DunningWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
 	return len(ids) > 0, err
 }
 
-// overdueRenewals moves each provider-billed renewal still unpaid past its
-// rail's deadline to unverified, access kept: reconcile.NMIRebillDeadline for
-// an NMI schedule, reconcile.PeriodGrace for Stripe and CCBill. A clock
-// reading is not evidence, so it only asks the provider: the verifier reads
-// the row at once. The row leaves the due set. A stale PSP's renewals are
-// not overdue; a PSP found unreadable here goes stale and its rows wait.
+// overdueRenewals moves each provider-billed subscription whose paid period
+// ended before its rail's deadline to unverified, access kept:
+// reconcile.NMIRebillDeadline for an NMI schedule, reconcile.PeriodGrace for
+// Stripe and CCBill. Only a renewal advances the period; a payment recorded
+// since is none. A clock reading is not evidence, so it only asks the
+// provider: the verifier reads the row at once. The row leaves the due set.
+// A stale PSP's renewals are not overdue; a PSP found unreadable here goes
+// stale and its rows wait.
 func (w *DunningWorker) overdueRenewals(ctx context.Context, now time.Time) error {
 	if w.Lifecycle == nil {
 		return errors.New("overdue renewals: lifecycle not wired")
@@ -341,7 +343,8 @@ func (w *DunningWorker) overdueMerchantRenewals(ctx context.Context, mid uuid.UU
 
 // PlanOverdueRenewals calls fn, reading through d and writing nothing, for
 // each of mid's provider-billed renewals the pass would ask the provider
-// about at now: unpaid past its rail's deadline, its PSP readable.
+// about at now: its paid period ended before its rail's deadline, its PSP
+// readable.
 func (w *DunningWorker) PlanOverdueRenewals(ctx context.Context, d *db.DB, mid uuid.UUID, now time.Time, fn func(gen.ListOverdueRenewalsRow) error) error {
 	cutoffs := overdueCutoffs{nmi: now.Add(-reconcile.NMIRebillDeadline), other: now.Add(-reconcile.PeriodGrace)}
 	readable := map[uuid.UUID]bool{}

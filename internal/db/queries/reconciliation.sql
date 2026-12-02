@@ -419,8 +419,8 @@ WHERE id = sqlc.arg(id)
        OR (sqlc.narg(card_exp_year)::smallint IS NOT NULL AND card_exp_year IS DISTINCT FROM sqlc.narg(card_exp_year)::smallint));
 
 -- CROSS-MERCHANT: merchants holding an active provider-billed subscription
--- past its rail's deadline with no renewal payment (see ListOverdueRenewals),
--- ids in order after a cursor.
+-- whose paid period ended before its rail's deadline (see
+-- ListOverdueRenewals), ids in order after a cursor.
 -- name: ListOverdueRenewalMerchants :many
 SELECT DISTINCT s.merchant_id
 FROM billing.subscriptions s
@@ -432,21 +432,16 @@ WHERE s.status = 'active'
   AND s.merchant_id > sqlc.arg(after_merchant_id)::uuid
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f
                   WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.payments p
-      WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
-        AND p.deleted_at IS NULL AND p.status = 'succeeded'
-        AND p.purchased_at >= s.current_period_ends_at
-  )
 ORDER BY s.merchant_id
 LIMIT sqlc.arg(merchant_limit)::int;
 
--- An active provider-billed subscription with no renewal payment whose paid
--- period ended before its rail's cutoff: nmi_overdue_before for an NMI
--- schedule, overdue_before for the rest. A clock reading only: the due pass
--- asks the provider (RenewalOverdue -> unverified). A stale PSP's renewals
--- are not overdue: its record ends before them. Oldest lapse first, a page
--- after the (period end, id) cursor.
+-- An active provider-billed subscription whose paid period ended before its
+-- rail's cutoff: nmi_overdue_before for an NMI schedule, overdue_before for
+-- the rest. Only a renewal advances the period; a payment recorded since its
+-- end is no renewal. A clock reading only: the due pass asks the provider
+-- (RenewalOverdue -> unverified). A stale PSP's renewals are not overdue:
+-- its record ends before them. Oldest lapse first, a page after the (period
+-- end, id) cursor.
 -- name: ListOverdueRenewals :many
 SELECT s.id, s.psp_id, s.rail, s.current_period_ends_at
 FROM billing.subscriptions s
@@ -459,12 +454,6 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND ((s.rail = 'nmi' AND s.current_period_ends_at < sqlc.arg(nmi_overdue_before)::timestamptz)
        OR (s.rail <> 'nmi' AND s.current_period_ends_at < sqlc.arg(overdue_before)::timestamptz))
   AND (s.current_period_ends_at, s.id) > (sqlc.arg(after_due_at)::timestamptz, sqlc.arg(after_id)::uuid)
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.payments p
-      WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
-        AND p.deleted_at IS NULL AND p.status = 'succeeded'
-        AND p.purchased_at >= s.current_period_ends_at
-  )
 ORDER BY s.current_period_ends_at, s.id
 LIMIT sqlc.arg(row_limit)::int;
 
@@ -708,17 +697,6 @@ SELECT count(*)::bigint AS open_count,
 FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND status = 'unknown_needs_verify';
-
--- A LIFE repair's premise, re-checked under the row lock: a completed payment
--- for the subscription (at or after since, when given).
--- name: SubscriptionHasCompletedPayment :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.payments p
-    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND p.subscription_id = sqlc.arg(subscription_id)::uuid
-      AND p.deleted_at IS NULL AND p.status = 'succeeded'
-      AND (sqlc.narg(since)::timestamptz IS NULL OR p.purchased_at >= sqlc.narg(since)::timestamptz)
-)::bool AS paid;
 
 -- name: ListUnverifiedSubscriptionIDsIn :many
 -- The named rows the Verifier reads one by one: unverified, read from a

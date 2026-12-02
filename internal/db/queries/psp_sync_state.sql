@@ -91,9 +91,9 @@ ORDER BY merchant_id, psp_id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- What a catch-up reads: the PSP's provider-billed subscriptions the overdue
--- detector skipped while it was stale (a renewal past its rail's deadline with
--- no payment since), its unverified ones and those in dunning, whose ends wait
--- for it, oldest period first, a page after the (period end, id) cursor.
+-- detector skipped while it was stale (a paid period ended before its rail's
+-- deadline), its unverified ones and those in dunning, whose ends wait for
+-- it, oldest period first, a page after the (period end, id) cursor.
 -- name: ListCatchUpSubscriptions :many
 SELECT s.id, s.current_period_ends_at
 FROM billing.subscriptions s
@@ -102,12 +102,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id
   AND (s.status IN ('unverified', 'past_due', 'awaiting_method')
        OR (s.status = 'active'
            AND ((s.rail = 'nmi' AND s.current_period_ends_at < sqlc.arg(nmi_overdue_before)::timestamptz)
-                OR (s.rail <> 'nmi' AND s.current_period_ends_at < sqlc.arg(overdue_before)::timestamptz))
-           AND NOT EXISTS (
-               SELECT 1 FROM billing.payments p
-               WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
-                 AND p.deleted_at IS NULL AND p.status = 'succeeded'
-                 AND p.purchased_at >= s.current_period_ends_at)))
+                OR (s.rail <> 'nmi' AND s.current_period_ends_at < sqlc.arg(overdue_before)::timestamptz))))
   AND (COALESCE(s.current_period_ends_at, '0001-01-01 00:00:00+00'::timestamptz), s.id) > (sqlc.arg(after_due_at)::timestamptz, sqlc.arg(after_id)::uuid)
 ORDER BY COALESCE(s.current_period_ends_at, '0001-01-01 00:00:00+00'::timestamptz), s.id
 LIMIT sqlc.arg(row_limit)::int;
