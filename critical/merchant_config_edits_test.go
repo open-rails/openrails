@@ -16,9 +16,11 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/stretchr/testify/require"
@@ -395,5 +397,82 @@ func TestMerchantConfigEdits(t *testing.T) {
 		for _, e := range historyOf(t, a.alphaRemote, billing.LogListParams{ObjectType: billing.LogObjectMerchant, ObjectID: a.alpha.MerchantID().String()}) {
 			require.NotEqual(t, billing.LogActionDelete, e.Action, "a document that does not decode was never deleted")
 		}
+	})
+
+	t.Run("OR-J06-S152/a-configuration-write-whose-reload-fails-spends-one-action-that-the-window-ends", func(t *testing.T) {
+		var gate *vaultGate
+		a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
+		before := merchantConfigState(t, a)
+		var wrote atomic.Bool
+		gate.hold(func(r *http.Request) bool {
+			if r.Method != http.MethodGet {
+				wrote.Store(true)
+				return false
+			}
+			return wrote.Load()
+		})
+		status, raw, _, _ := timedEdit(t, a, http.MethodPatch, "/v1/merchant/configuration", map[string]any{"alert_email": "ops@alpha.example"})
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		gate.release()
+
+		require.Equal(t, int64(before["revision"].(float64))+1, vaultVersion(t, a, "merchant"))
+		held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
+		require.NoError(t, err)
+		require.Equal(t, "ops@alpha.example", held.Data["data"].(map[string]any)["alert_email"])
+		rows, err := a.pool.Query(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE merchant_id=$1 AND kind='configuration_change'", a.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		states, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		require.Equal(t, []string{"succeeded"}, states)
+	})
+
+	t.Run("OR-J06-S153/concurrent-edits-without-a-revision-each-merge-over-the-last", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		before := merchantConfigState(t, a)
+		profile := map[string]any{
+			"logo_url":             "https://alpha.example/logo.png",
+			"support_url":          "https://alpha.example/support",
+			"subscribe_url":        "https://alpha.example/subscribe",
+			"billing_url":          "https://alpha.example/billing",
+			"terms_url":            "https://alpha.example/terms",
+			"privacy_url":          "https://alpha.example/privacy",
+			"statement_descriptor": "ALPHA SHOP",
+			"from_email":           "billing@alpha.example",
+		}
+		patches := []map[string]any{
+			{"display_name": "Alpha Shop"},
+			{"alert_email": "alerts@alpha.example"},
+		}
+		for field, value := range profile {
+			patches = append(patches, map[string]any{"profile": map[string]any{field: value}})
+		}
+		results := make([]struct {
+			status int
+			raw    []byte
+			err    error
+		}, len(patches))
+		start := make(chan struct{})
+		ctx := t.Context()
+		var wg sync.WaitGroup
+		for i, patch := range patches {
+			wg.Go(func() {
+				<-start
+				results[i].status, results[i].raw, results[i].err = a.do(ctx, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, patch)
+			})
+		}
+		close(start)
+		wg.Wait()
+		for _, result := range results {
+			require.NoError(t, result.err)
+			require.Equal(t, http.StatusOK, result.status, string(result.raw))
+		}
+		state := merchantConfigState(t, a)
+		require.Equal(t, "Alpha Shop", state["display_name"])
+		require.Equal(t, "alerts@alpha.example", state["alert_email"])
+		require.Equal(t, profile, state["profile"])
+
+		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"expected_revision": before["revision"], "display_name": "Stale"})
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"revision_mismatch"`)
 	})
 }

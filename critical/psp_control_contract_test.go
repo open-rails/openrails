@@ -228,6 +228,41 @@ func TestPSPControls(t *testing.T) {
 		require.Zero(t, closed.SubjectCount)
 		require.Empty(t, findingRecords(t, a.alpha, finding.ID))
 	})
+	t.Run("OR-J06-S154/on-vault-a-duplicate-psp-re-keyed-or-archived-clears-its-finding", func(t *testing.T) {
+		for _, remedy := range []string{"re-keyed", "archived"} {
+			t.Run(remedy, func(t *testing.T) {
+				a, _ := newPSPWorld(t)
+				for _, key := range []string{"first", "second"} {
+					writeVaultDoc(t, a, "psps/"+key, map[string]any{
+						"rail": "nmi", "environment": "test", "gateway_id": key + "-gateway",
+						"secrets": map[string]any{"security_key": "critical-shared-nmi-key"},
+					})
+				}
+				require.Eventually(t, func() bool {
+					page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: merchants.DuplicateAccountFindingType})
+					return err == nil && len(page.Items) == 1 && page.Items[0].ResolvedAt == nil
+				}, 10*time.Second, 50*time.Millisecond)
+				finding := onlyFinding(t, a.world, merchants.DuplicateAccountFindingType)
+				require.Contains(t, findingRecords(t, a.alpha, finding.ID), finding.SubjectKey)
+				id, err := uuid.Parse(finding.SubjectKey)
+				require.NoError(t, err)
+				duplicate, err := a.alpha.GetPSP(t.Context(), billing.PSPID(id))
+				require.NoError(t, err)
+
+				editVaultDoc(t, a, "psps/"+duplicate.Key, func(doc map[string]any) {
+					if remedy == "re-keyed" {
+						doc["secrets"].(map[string]any)["security_key"] = "critical-distinct-nmi-key"
+					} else {
+						doc["archived"] = true
+					}
+				})
+				require.Eventually(t, func() bool {
+					closed, err := a.alpha.GetFinding(t.Context(), finding.ID)
+					return err == nil && closed.ResolvedAt != nil && len(findingRecords(t, a.alpha, finding.ID)) == 0
+				}, 10*time.Second, 50*time.Millisecond)
+			})
+		}
+	})
 	t.Run("OR-J06-S01/routing-binds-the-verified-account-and-currency", func(t *testing.T) {
 		a, p := newPSPWorld(t)
 		psp := takingPSP(t, a.alphaRemote, pspInput())
@@ -357,8 +392,8 @@ func TestPSPControls(t *testing.T) {
 					status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "readonly-purchase"})
 					require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 					require.Contains(t, string(raw), `"code":"provider_writes_disabled"`)
-					require.NotContains(t, string(raw), reason)
-					require.NotContains(t, string(raw), "openrails merchant writes")
+					require.Contains(t, string(raw), reason)
+					require.Contains(t, string(raw), "openrails merchant writes full")
 					require.Empty(t, p.provider.effects(t))
 					// Writes are one merchant's: alpha's are full while beta's stay readonly.
 					operator(t, a.world, "writes", "full", "alpha", "reviewed")
@@ -394,8 +429,8 @@ func TestPSPControls(t *testing.T) {
 			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "copied-book-purchase"})
 			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 			require.Contains(t, string(raw), `"code":"provider_writes_disabled"`)
-			require.NotContains(t, string(raw), "copy of the billing book")
-			require.NotContains(t, string(raw), "openrails book arm")
+			require.Contains(t, string(raw), "copy of the billing book")
+			require.Contains(t, string(raw), "openrails book arm")
 			require.Empty(t, p.provider.effects(t))
 			hostCLI(t, a.world, "book", "arm", "--by", "critical verified operator")
 			input.Payment.Token = p.provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})

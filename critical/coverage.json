@@ -1958,6 +1958,21 @@
       "name": "A proposal is its own finding of one record: approving closes it as approved with its approval run and record, a second approval answers already resolved, and a dismissed one reads ignored and leaves the open list"
     },
     {
+      "id": "OR-J06-S152",
+      "journey": "J06",
+      "name": "A configuration write whose reload fails spends one action that the window ends, not one held for good"
+    },
+    {
+      "id": "OR-J06-S153",
+      "journey": "J06",
+      "name": "Concurrent configuration edits without a revision each merge over the last; one naming a stale revision is refused"
+    },
+    {
+      "id": "OR-J06-S154",
+      "journey": "J06",
+      "name": "On Vault, a duplicate PSP re-keyed or archived clears its duplicate-account finding"
+    },
+    {
       "id": "OR-J06-S14",
       "journey": "J06",
       "name": "A threshold finding flapping within a day alerts once"
@@ -4835,7 +4850,7 @@
     {
       "id": "OR-J09-S79",
       "journey": "J09",
-      "name": "A saved card whose NMI vault is gone is parked by its refused sale: the next payment answers payment_method_stale and its renewal waits for a new card without a charge"
+      "name": "A saved card NMI answers missing (as a wrong key would) is kept, not parked: its refused sale raises a finding naming the PSP, a later sale on it is still sent, and a successful one closes the finding"
     },
     {
       "id": "OR-J09-S80",

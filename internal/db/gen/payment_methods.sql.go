@@ -1336,44 +1336,6 @@ func (q *Queries) LockStripePaymentState(ctx context.Context, lockKey string) er
 	return err
 }
 
-const parkNMIVaultPaymentMethod = `-- name: ParkNMIVaultPaymentMethod :execrows
-UPDATE billing.payment_methods SET
-    park_reason = 'nmi_vault_missing',
-    parked_at = now(),
-    updated_at = now()
-WHERE merchant_id = $1::uuid
-  AND id = $2::uuid
-  AND rail = 'nmi'
-  AND custodian = 'psp'
-  AND psp_id = $3::uuid
-  AND rail_customer_ref = $4::text
-  AND park_reason IS NULL
-`
-
-type ParkNMIVaultPaymentMethodParams struct {
-	MerchantID      uuid.UUID
-	ID              uuid.UUID
-	PspID           uuid.UUID
-	RailCustomerRef string
-}
-
-// A PSP-held NMI card whose vault NMI confirms is gone parks: charges on it
-// answer payment_method_stale until the customer adds a card. Keyed on the
-// card and the vault its sale named; an already-parked card keeps its first
-// park.
-func (q *Queries) ParkNMIVaultPaymentMethod(ctx context.Context, arg ParkNMIVaultPaymentMethodParams) (int64, error) {
-	result, err := q.db.Exec(ctx, parkNMIVaultPaymentMethod,
-		arg.MerchantID,
-		arg.ID,
-		arg.PspID,
-		arg.RailCustomerRef,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const parkPaymentMethodByMethodRef = `-- name: ParkPaymentMethodByMethodRef :many
 UPDATE billing.payment_methods SET
     park_reason = $1::text,

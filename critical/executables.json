@@ -1075,6 +1075,17 @@
     "OR-J06-S151": [
       "TestCancellationCustody/OR-J06-S151/a-proposal-closes-as-its-own-finding-approved-with-its-run-or-dismissed-as-ignored"
     ],
+    "OR-J06-S152": [
+      "TestMerchantConfigEdits/OR-J06-S152/a-configuration-write-whose-reload-fails-spends-one-action-that-the-window-ends"
+    ],
+    "OR-J06-S153": [
+      "TestMerchantConfigEdits/OR-J06-S153/concurrent-edits-without-a-revision-each-merge-over-the-last"
+    ],
+    "OR-J06-S154": [
+      "TestPSPControls/OR-J06-S154/on-vault-a-duplicate-psp-re-keyed-or-archived-clears-its-finding",
+      "TestPSPControls/OR-J06-S154/on-vault-a-duplicate-psp-re-keyed-or-archived-clears-its-finding/re-keyed",
+      "TestPSPControls/OR-J06-S154/on-vault-a-duplicate-psp-re-keyed-or-archived-clears-its-finding/archived"
+    ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
     ],
@@ -3095,7 +3106,7 @@
       "TestCheckoutBoundaries/OR-J09-S78/sub-cent-hosted-checkout-is-refused-before-any-session"
     ],
     "OR-J09-S79": [
-      "TestCheckoutBoundaries/OR-J09-S79/a-vanished-vault-parks-the-saved-card"
+      "TestCheckoutBoundaries/OR-J09-S79/a-vault-nmi-answers-missing-keeps-the-card-and-raises-a-finding-naming-its-psp"
     ],
     "OR-J09-S80": [
       "TestCheckoutBoundaries/OR-J09-S80/an-unconfirmed-vault-refusal-keeps-the-card"

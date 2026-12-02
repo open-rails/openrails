@@ -1555,7 +1555,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 	if err != nil {
 		if holdErr := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{Provider: string(models.RailCCBill),
 			Operation: "provider_bill_unresolved", TransactionID: transactionID, Err: err,
-			Action:   fmt.Sprintf("CCBill renewal %s on subscription %s could not be booked: %v. CCBill redelivers the notice, and `openrails provider-refresh --merchant NAME` reads the rebill again; either books it once the cause is fixed. If this finding stays open, escalate it to engineering.", transactionID, railSubID, err),
+			Action:   fmt.Sprintf("CCBill renewal %s on subscription %s could not be booked: %v. CCBill redelivers the notice, which books it once the cause is fixed. `openrails provider-refresh --merchant NAME` books it only while the PSP's refresh watermark (psp_refresh_watermarks) is still before the rebill: a refresh reads forward from its watermark and never reads an earlier rebill again. Otherwise, or if this finding stays open, escalate it to engineering.", transactionID, railSubID, err),
 			Metadata: map[string]any{"rail_subscription_id": railSubID, "next_renewal_date": data.NextRenewalDate}}); holdErr != nil {
 			return holdErr
 		}
