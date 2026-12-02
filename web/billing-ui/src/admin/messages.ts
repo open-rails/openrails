@@ -1547,6 +1547,8 @@ export const billingAdminMessages = {
   "Saving\u2026": "Saving\u2026",
   "Set credit limit": "Set credit limit",
   "0 turns credit off.": "0 turns credit off.",
+  "Use the default": "Use the default",
+  "Credit limit back to the default": "Credit limit back to the default",
   "Credit limit updated": "Credit limit updated",
   Issues: "Issues",
   Informational: "Informational",

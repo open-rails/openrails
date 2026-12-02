@@ -730,16 +730,21 @@ export function createMutations(
       const keys = merchantQueryKeys()
       return mutationOptions({
         mutationKey: [...keys.settings(), "customer-controls", "credit-limit"],
+        // inherit drops the customer's own limit for the merchant's default.
         mutationFn: ({
           customerId,
           currency,
           amount,
+          inherit,
         }: {
           customerId: string
           currency: string
           amount: string
+          inherit?: boolean
         }) =>
-          updateCustomer(customerId, { credit_limits: [{ currency, amount }] }),
+          updateCustomer(customerId, {
+            credit_limits: [{ currency, amount, ...(inherit && { inherit }) }],
+          }),
       })
     },
     lookupCustomerControls: () => {
