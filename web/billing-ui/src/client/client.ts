@@ -20,6 +20,7 @@ import {
   publicConfigSchema,
   listPageSchema,
   invoiceSchema,
+  checkoutSessionSchema,
   collectionAttemptSchema,
   cartSchema,
   paymentMethodSchema,
@@ -42,6 +43,7 @@ import {
   type CardCaptureReference,
   type NextAction,
   type Cart,
+  type CheckoutSession,
   type Invoice,
   type CollectionAttempt,
   type InvoicePaymentInput,
@@ -259,6 +261,30 @@ export interface InvoiceResult {
   error?: BillingError
 }
 
+export interface CheckoutSessionResult {
+  session: CheckoutSession
+  error?: BillingError
+}
+
+interface PaymentInput {
+  payment: InvoicePaymentInput
+  expectedTotal: string
+  reusable?: boolean
+  idempotencyKey: string
+}
+
+function paymentRequest(input: PaymentInput): RequestOptions {
+  return {
+    method: "POST",
+    body: {
+      payment: input.payment,
+      expected_total: input.expectedTotal,
+      ...(input.reusable === undefined ? {} : { reusable: input.reusable }),
+    },
+    headers: { "Idempotency-Key": input.idempotencyKey },
+  }
+}
+
 export function createBillingClient(options: BillingClientOptions = {}) {
   const base = (options.baseUrl ?? "/billing/v1").replace(/\/+$/, "")
   const doFetch =
@@ -397,6 +423,21 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     }
   }
 
+  async function checkoutSessionResult(
+    path: string,
+    opts: RequestOptions
+  ): Promise<CheckoutSessionResult> {
+    try {
+      return { session: await json(checkoutSessionSchema, path, opts) }
+    } catch (cause) {
+      if (isBillingError(cause) && cause.status === 402 && cause.checkoutSession) {
+        const session = checkoutSessionSchema.safeParse(cause.checkoutSession)
+        if (session.success) return { session: session.data, error: cause }
+      }
+      throw cause
+    }
+  }
+
   // The BillingProvider's locale, when the client names no language.
   let uiLanguage: string | undefined
 
@@ -406,6 +447,73 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     /** Sets the language sent when `language` is not given (BillingProvider's `locale`). */
     setLanguage(locale: string | undefined) {
       uiLanguage = locale
+    },
+
+    /** Prepares a checkout from selected lines or the current cart. */
+    createCheckoutSession(input: {
+      lines?: { price_id: string; quantity?: number; amount?: string }[]
+      cart?: boolean
+      expectedTotal?: string
+      payUrl?: wire.MyInvoicePayURLParams
+      attribution?: Partial<wire.InvoiceAttribution>
+      idempotencyKey: string
+    }): Promise<CheckoutSession> {
+      return json(checkoutSessionSchema, "/me/checkout-sessions", {
+        method: "POST",
+        body: {
+          ...(input.cart ? { cart: true } : { lines: input.lines ?? [] }),
+          expected_total: input.expectedTotal,
+          pay_url: input.payUrl,
+          attribution: input.attribution,
+        },
+        headers: { "Idempotency-Key": input.idempotencyKey },
+      })
+    },
+
+    getCheckoutSession(sessionId: string, signal?: AbortSignal): Promise<CheckoutSession> {
+      return json(checkoutSessionSchema, `/me/checkout-sessions/${id(sessionId)}`, { signal })
+    },
+
+    getCheckoutSessionCollectionAttempt(
+      sessionId: string,
+      idempotencyKey: string,
+      signal?: AbortSignal
+    ): Promise<CollectionAttempt> {
+      return json(
+        collectionAttemptSchema,
+        `/me/checkout-sessions/${id(sessionId)}/collection-attempt`,
+        { headers: { "Idempotency-Key": idempotencyKey }, signal }
+      )
+    },
+
+    payCheckoutSession(sessionId: string, input: PaymentInput): Promise<CheckoutSessionResult> {
+      return checkoutSessionResult(
+        `/me/checkout-sessions/${id(sessionId)}/pay`,
+        paymentRequest(input)
+      )
+    },
+
+    confirmCheckoutSession(
+      sessionId: string,
+      input?: { signature?: string; signal?: AbortSignal }
+    ): Promise<CheckoutSessionResult> {
+      return checkoutSessionResult(`/me/checkout-sessions/${id(sessionId)}/confirm`, {
+        method: "POST",
+        body: input?.signature ? { signature: input.signature } : {},
+        signal: input?.signal,
+      })
+    },
+
+    expireCheckoutSession(sessionId: string): Promise<CheckoutSession> {
+      return json(checkoutSessionSchema, `/me/checkout-sessions/${id(sessionId)}/expire`, {
+        method: "POST",
+      })
+    },
+
+    async reportCheckoutPayURLFailure(sessionId: string): Promise<void> {
+      await send(`/me/checkout-sessions/${id(sessionId)}/pay-url-failure`, {
+        method: "POST",
+      })
     },
 
     /** One page of the customer's subscriptions, newest first. */
@@ -718,24 +826,8 @@ export function createBillingClient(options: BillingClientOptions = {}) {
      * `idempotencyKey` is minted when the pay button renders: a retry with it
      * answers what the first request answered.
      */
-    payInvoice(
-      invoiceId: string,
-      input: {
-        payment: InvoicePaymentInput
-        expectedTotal: string
-        reusable?: boolean
-        idempotencyKey: string
-      }
-    ): Promise<InvoiceResult> {
-      return invoiceResult(`/me/invoices/${id(invoiceId)}/pay`, {
-        method: "POST",
-        body: {
-          payment: input.payment,
-          expected_total: input.expectedTotal,
-          ...(input.reusable === undefined ? {} : { reusable: input.reusable }),
-        },
-        headers: { "Idempotency-Key": input.idempotencyKey },
-      })
+    payInvoice(invoiceId: string, input: PaymentInput): Promise<InvoiceResult> {
+      return invoiceResult(`/me/invoices/${id(invoiceId)}/pay`, paymentRequest(input))
     },
 
     /** Reports that this page could not frame the invoice's pay URL. */

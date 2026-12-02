@@ -509,9 +509,41 @@ export const invoiceSchema = z.object({
 })
 export type Invoice = z.infer<typeof invoiceSchema>
 
-/** Exact original /invoices/{id}/pay request; reading never executes payment. */
+export const checkoutSessionSchema = invoiceSchema.pick({
+  id: true,
+  customer_id: true,
+  currency: true,
+  total: true,
+  payment: true,
+  payment_options: true,
+  pay_url: true,
+  embedded: true,
+  saved_payment_methods: true,
+  success_url: true,
+  cancel_url: true,
+  created_at: true,
+  completed_at: true,
+  expired_at: true,
+}).extend({
+  origin: z.enum(["customer", "merchant"]),
+  status: z.enum(["open", "complete", "expired"]),
+  invoice_id: z.string().nullable(),
+  expires_at: time,
+  lines: z.array(invoiceLineSchema.omit({
+    id: true,
+    source: true,
+    subscription_id: true,
+    product_access_id: true,
+  })),
+})
+
+/** A purchase whose invoice is issued when checkout completes. */
+export type CheckoutSession = z.infer<typeof checkoutSessionSchema>
+
+/** Receipt of the original payment request. */
 export const collectionAttemptSchema = z.object({
-  invoice_id: z.string(),
+  invoice_id: z.string().nullish(),
+  checkout_session_id: z.string().nullish(),
   customer_id: z.string(),
   attempt_id: z.string(),
   state: z.string(),
@@ -520,6 +552,8 @@ export const collectionAttemptSchema = z.object({
   psp_id: z.string(),
   amount,
   currency: z.string(),
+}).refine((attempt) => Boolean(attempt.invoice_id) !== Boolean(attempt.checkout_session_id), {
+  message: "A collection attempt must identify one bill or checkout session.",
 })
 export type CollectionAttempt = z.infer<typeof collectionAttemptSchema>
 

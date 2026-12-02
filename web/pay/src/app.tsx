@@ -1,28 +1,33 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   BillingProvider,
+  CheckoutPayment,
   PAYMENT_COMPLETE_MESSAGE,
   PAYMENT_RESIZE_MESSAGE,
   InvoicePayment,
   createBillingClient,
   type PaymentFallbacks,
 } from "@openrails/billing-ui"
-import { isBillingError, type CustomerConfig, type Invoice, type PublicConfig } from "@openrails/billing-ui/client"
+import { isBillingError, type CheckoutSession, type CustomerConfig, type Invoice, type PublicConfig } from "@openrails/billing-ui/client"
 
 import { paymentPageFetch } from "./api"
 import { CaptchaPrompt, captchaFetch } from "./captcha"
 
 type Ended = "not_found" | "expired" | "canceled" | "void" | "unavailable"
+type Payable = Invoice | CheckoutSession
 
 type State =
   | { kind: "loading" }
   | { kind: "ended"; reason: Ended }
-  | { kind: "ready"; config: PublicConfig; customer: CustomerConfig; invoice: Invoice }
+  | { kind: "ready"; config: PublicConfig; customer: CustomerConfig; payable: Payable }
 
 // Paid, or with the provider (Stripe redirects on a complete session even
 // while an asynchronous payment settles): the customer goes back to the
 // merchant, who fulfils on invoice.paid, never on this redirect.
-const settled = (invoice: Invoice) => invoice.status === "paid" || invoice.payment.status === "processing"
+const settled = (payable: Payable) =>
+  payable.status === "paid" || payable.status === "complete" || payable.payment.status === "processing"
+
+const isCheckout = (payable: Payable): payable is CheckoutSession => "invoice_id" in payable
 
 // An embedded payment page runs in the merchant's frame; opened on its own it
 // behaves as a hosted one.
@@ -36,7 +41,7 @@ const tellFrame = (origins: string[], message: Record<string, unknown>) => {
 
 // fallbacks are the checkout's, from the pay URL's fragment: applied as on
 // the merchant's own page.
-export function App({ invoiceId, secret, fallbacks }: { invoiceId: string; secret: string | null; fallbacks?: PaymentFallbacks }) {
+export function App({ payableId, secret, fallbacks }: { payableId: string; secret: string | null; fallbacks?: PaymentFallbacks }) {
   const config = useRef<PublicConfig | null>(null)
   // billing-ui's client: every call carries the secret, and a pay the server
   // challenges is resent with the customer's captcha token.
@@ -49,12 +54,15 @@ export function App({ invoiceId, secret, fallbacks }: { invoiceId: string; secre
   useEffect(() => {
     if (!client) return
     const abort = new AbortController()
-    // The deployment's configuration, and the invoice's merchant's: the secret
+    // The deployment's configuration and the payable's merchant: the secret
     // reads both, once, for the page and the payment form.
-    Promise.all([client.getConfig(abort.signal), client.getCustomerConfig(abort.signal), client.getInvoice(invoiceId, abort.signal)]).then(
-      ([loaded, customer, invoice]) => {
+    const readPayable = payableId.startsWith("cs_")
+      ? client.getCheckoutSession(payableId, abort.signal)
+      : client.getInvoice(payableId, abort.signal)
+    Promise.all([client.getConfig(abort.signal), client.getCustomerConfig(abort.signal), readPayable]).then(
+      ([loaded, customer, payable]) => {
         config.current = loaded
-        setState({ kind: "ready", config: loaded, customer, invoice })
+        setState({ kind: "ready", config: loaded, customer, payable })
       },
       (err: unknown) => {
         if (abort.signal.aborted) return
@@ -63,29 +71,31 @@ export function App({ invoiceId, secret, fallbacks }: { invoiceId: string; secre
       }
     )
     return () => abort.abort()
-  }, [client, invoiceId])
+  }, [client, payableId])
 
-  const embedded = state.kind === "ready" && framed && state.invoice.embedded
+  const embedded = state.kind === "ready" && framed && state.payable.embedded
   // The frame sizes itself to the page, so the page never scrolls inside it.
   useEffect(() => {
     document.documentElement.classList.toggle("framed", embedded)
   }, [embedded])
   const origins = state.kind === "ready" ? state.customer.merchant.embed_origins : []
-  // The invoice as it settled in the frame.
-  const [finished, setFinished] = useState<Invoice>()
-  const done = (invoice: Invoice) => {
-    if (!invoice.pay_url_expires_at) return
+  const [finished, setFinished] = useState<Payable>()
+  const done = (payable: Payable) => {
+    if (!isCheckout(payable) && !payable.pay_url_expires_at) return
     if (embedded) {
-      setFinished(invoice)
-      tellFrame(origins, { type: PAYMENT_COMPLETE_MESSAGE, invoice_id: invoice.id, success_url: invoice.success_url ?? null })
+      setFinished(payable)
+      const identity = isCheckout(payable)
+        ? { checkout_session_id: payable.id, invoice_id: payable.invoice_id }
+        : { invoice_id: payable.id }
+      tellFrame(origins, { type: PAYMENT_COMPLETE_MESSAGE, ...identity, success_url: payable.success_url ?? null })
       return
     }
     // A customer's own pay URL returns nowhere: the page says it is paid.
-    if (invoice.success_url) window.location.replace(invoice.success_url)
-    else setFinished(invoice)
+    if (payable.success_url) window.location.replace(payable.success_url)
+    else setFinished(payable)
   }
   useEffect(() => {
-    if (state.kind === "ready" && settled(state.invoice)) done(state.invoice)
+    if (state.kind === "ready" && settled(state.payable)) done(state.payable)
   }, [state])
   // The frame follows the page's height.
   useEffect(() => {
@@ -100,37 +110,40 @@ export function App({ invoiceId, secret, fallbacks }: { invoiceId: string; secre
   if (state.kind === "loading") return <Shell><p className="muted">Loading…</p></Shell>
   if (state.kind === "ended") return <Shell><Notice reason={state.reason} /></Shell>
 
-  const { customer, invoice } = state
+  const { customer, payable } = state
   const merchant = customer.merchant
-  const leaving = !embedded && !!invoice.success_url
+  const leaving = !embedded && !!payable.success_url
+  const form = {
+    client: client!,
+    savedPaymentMethods: payable.saved_payment_methods,
+    serverCardEntry: false,
+    wallets: true,
+    fallbacks,
+    onSettled: done,
+  }
   return (
     <Shell
       merchant={merchant.display_name}
       logo={merchant.logo_url ?? undefined}
-      back={embedded ? undefined : (invoice.cancel_url ?? undefined)}
+      back={embedded ? undefined : (payable.cancel_url ?? undefined)}
     >
-      {invoice.status === "canceled" || invoice.status === "void" || invoice.status === "expired" ? (
-        <Notice reason={invoice.status} />
-      ) : settled(invoice) || finished ? (
+      {payable.status === "canceled" || payable.status === "void" || payable.status === "expired" ? (
+        <Notice reason={payable.status} />
+      ) : settled(payable) || finished ? (
         <p className="muted" role="status">
           {leaving
             ? `Returning you to ${merchant.display_name || "the merchant"}…`
-            : (finished ?? invoice).payment.status === "processing"
+            : (finished ?? payable).payment.status === "processing"
               ? "Your payment is processing."
               : "Payment complete."}
         </p>
       ) : (
         <BillingProvider client={client!} config={state.config} customerConfig={customer}>
-          <InvoicePayment
-            invoiceId={invoice.id}
-            invoice={invoice}
-            client={client!}
-            savedPaymentMethods={invoice.saved_payment_methods}
-            serverCardEntry={false}
-            wallets
-            fallbacks={fallbacks}
-            onSettled={done}
-          />
+          {isCheckout(payable) ? (
+            <CheckoutPayment sessionId={payable.id} session={payable} {...form} />
+          ) : (
+            <InvoicePayment invoiceId={payable.id} invoice={payable} {...form} />
+          )}
           <CaptchaPrompt />
         </BillingProvider>
       )}
