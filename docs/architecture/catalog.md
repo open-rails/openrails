@@ -33,7 +33,7 @@ What a merchant sells: products, fixed and metered prices, meters and usage limi
 
 Every writer of the catalog tables calls `catalogrev` in its transaction: `catalogrev.Authored` advances `merchants.catalog_revision` once per transaction for the first row written (`openrails.catalog_revision_merchant_ids` remembers it), unless `openrails.catalog_batch_merchant_id` names the merchant (a document or a restore, which set it themselves; a document with `AdvanceCatalogRevision`). A write that changes nothing advances nothing; one that finds the merchant row held by another transaction is refused as a serialization failure (`40001`) to retry. A product, meter or limit write advances the object's `revision` when its content changed; a price version's revision and public id (`catalogrev.PriceIdentity`) and its key's revision (`catalogrev.StepPriceKeys`, once per version or PSP link written) are set by the writer; a restore rebuilds `price_keys`. A product's moved tier group is refused while a live subscription of it has a plan change in flight, else its subscriptions take it (`catalogrev.TierGroupMoved`, through `subscriptionlog`). A PSP link is checked against its price (`checkBinding`): our prices link only published Solana plans, a provider's price its one provider's object.
 
-**Prices are versions.** `writeCatalogPrice` archives the key's current row and creates or revives the row whose id derives from the terms (`RevivePrice`); the key's move is folded into its change's payload in `merchant_config_changes`, while a product's archive makes a standalone `move` entry; a price migration archives its sources with the catalog command, as an edit. `immutable_price_terms` lets only `archived`, `updated_at`, `deleted_at` and `sell_via` change, so an invoice keeps its terms. Product keys are valid-time rows in `product_entitlements`; a change emits `product.entitlements_changed`. `DeleteProduct` soft-deletes only what nothing refers to (`ProductHoldsReferences`, `PricesHoldReferences`), else `409 product_in_use`.
+**Prices are versions.** `writeCatalogPrice` archives the key's current row and creates or revives the row whose id derives from the terms (`RevivePrice`); the key's move is folded into its change's payload in `merchant_config_changes`, while a product's archive makes a standalone `move` entry; a price migration archives its sources with the catalog command, as an edit. `immutable_price_terms` lets only `archived`, `updated_at`, `deleted_at` and `sell_via` change, so an invoice keeps its terms. A product's keys are a list on its row (`products.entitlements`) with no history of their own; a change emits `product.entitlements_changed`. `DeleteProduct` soft-deletes only what nothing refers to (`ProductHoldsReferences`, `PricesHoldReferences`), else `409 product_in_use`.
 
 **Applying a document.** Validate and hash the canonical input, including its preconditions. Under the catalog lock, return a completed receipt if its hash already applied. Otherwise compare each declaration's `expected_revision` against its current product, price key, meter or limit. Stale changes are listed in `Conflicts`. Equal declarations requiring no work preserve the current state. Prepare provider references only for admitted declarations outside the database transaction. Commit if the merchant catalog revision still matches the prepared snapshot, or prepare again. A document with a conflict or warning is retryable. The finding `life.catalog.conflicts` tracks conflicts until a complete apply resolves it.
 
@@ -57,7 +57,7 @@ treasury (`solanaPlanID`); `verifySolanaCatalogReference` reads it back. Under a
 
 `internal/catalogrules` validates charge models and rates usage in integer micros ([usage billing](usage-billing.md)); `StripeCatalogService` (webhook endpoints) is [payment providers](payment-providers.md).
 
-Tables: `products`, `product_entitlements`, `prices`, `price_keys`, `price_psp_bindings`, `catalog_meters`, `catalog_limits`, `catalog_applications`; read-only here, `provider_catalog_objects`.
+Tables: `products` (its entitlement keys in `products.entitlements`), `prices`, `price_keys`, `price_psp_bindings`, `catalog_meters`, `catalog_limits`, `catalog_applications`; read-only here, `provider_catalog_objects`.
 
 ### Moving subscribers to other prices and products
 
@@ -178,7 +178,7 @@ Checks:
 
 ### 6. Data lifecycle
 
-`products`, `product_entitlements`, `prices`, `catalog_applications` and `price_migrations` are permanent, the rest state; none is partitioned. Products and prices soft-delete.
+`products`, `prices`, `catalog_applications` and `price_migrations` are permanent, the rest state; none is partitioned. Products and prices soft-delete.
 
 `merchant_config_changes`, the history of every catalog and configuration change, is permanent and append-only (`immutable_merchant_config_changes`): no update or delete, a merchant purge keeps it, and the merchant archive moves it. A restore does not require it empty (`merchantarchive.freshTables`): a destination records its own configuration's history as soon as that configuration loads, and a restore adds the archive's entries to it, once per merchant (the restore receipt makes a replay a no-op).
 

@@ -137,8 +137,7 @@ func (q *Queries) ListCatalogStatePrices(ctx context.Context, merchantID uuid.UU
 
 const listCatalogStateProducts = `-- name: ListCatalogStateProducts :many
 SELECT id, key, display_name, COALESCE(description, '')::text AS description,
-       COALESCE((SELECT jsonb_agg(pe.entitlement ORDER BY pe.entitlement) FROM billing.product_entitlements pe WHERE pe.merchant_id = products.merchant_id AND pe.product_id = products.id AND pe.removed_at IS NULL), '[]'::jsonb)::jsonb AS entitlements,
-       credit_grant, tier_group, tier_rank, ownership, required_entitlements, archived, revision
+       entitlements, credit_grant, tier_group, tier_rank, ownership, required_entitlements, archived, revision
 FROM billing.products
 WHERE merchant_id = $1::uuid AND deleted_at IS NULL
 ORDER BY key
@@ -149,7 +148,7 @@ type ListCatalogStateProductsRow struct {
 	Key                  string
 	DisplayName          string
 	Description          string
-	Entitlements         []byte
+	Entitlements         []string
 	CreditGrant          []byte
 	TierGroup            *string
 	TierRank             int32

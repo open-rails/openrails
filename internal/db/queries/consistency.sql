@@ -169,8 +169,7 @@ WITH scope AS (
 ), live AS (
     SELECT s.id, s.customer_id, s.product_id, s.tier_group, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
            CASE WHEN t.price_id IS NOT NULL THEN t.amount END AS provider_amount, CASE WHEN t.price_id IS NOT NULL THEN t.currency END AS provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.contact_email), '') AS email,
-           ARRAY(SELECT pe.entitlement::text FROM billing.product_entitlements pe
-                 WHERE pe.merchant_id = s.merchant_id AND pe.product_id = s.product_id AND pe.removed_at IS NULL)::text[] AS entitlements
+           COALESCE((SELECT p.entitlements FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id), '{}')::text[] AS entitlements
     FROM billing.subscriptions s
     JOIN scope ON scope.customer_id = s.customer_id
     JOIN billing.customers cc ON cc.merchant_id = s.merchant_id AND cc.id = s.customer_id

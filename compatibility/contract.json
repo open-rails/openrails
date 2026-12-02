@@ -5466,7 +5466,6 @@
     },
     "internal/service/catalog_entitlements.go": {
       "billing": "github.com/open-rails/openrails/billing",
-      "billingauth": "github.com/open-rails/openrails/internal/billingauth",
       "catalog": "github.com/open-rails/openrails/internal/modules/catalog",
       "catalogrev": "github.com/open-rails/openrails/internal/catalogrev",
       "catalogwire": "github.com/open-rails/openrails/catalog",

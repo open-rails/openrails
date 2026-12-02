@@ -123,7 +123,7 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 		CreatedAt:            now,
 		UpdatedAt:            now,
 	}
-	if err := products.Create(ctx, p, s.keyEdit(ctx)); err != nil {
+	if err := products.Create(ctx, p); err != nil {
 		return nil, catalogWrite(err)
 	}
 	// The database assigns the revision.
@@ -313,7 +313,6 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		Ownership:    req.Ownership,
 		SetOwnership: req.SetOwnership,
 		Archived:     req.Archived,
-		KeyEdit:      s.keyEdit(ctx),
 	})
 	if err != nil {
 		return nil, productLookup(err)
@@ -324,7 +323,7 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		if err != nil {
 			return nil, err
 		}
-		if err := announceKeyChanges(ctx, s.catalogDatabase().Gen(ctx), mid.UUID(), s.keyEdit(ctx).At, []*billing.EntitlementChange{&change}); err != nil {
+		if err := announceKeyChanges(ctx, s.catalogDatabase().Gen(ctx), mid.UUID(), s.now().UTC(), []*billing.EntitlementChange{&change}); err != nil {
 			return nil, err
 		}
 		if s.catalogKeyChanges != nil {

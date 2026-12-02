@@ -129,7 +129,7 @@ func memberWindows(edges, asOf string, sc productScope) string {
     WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.ends_at IS NULL AND pa.revoked_at IS NULL AND pa.starts_at <= g.hi` + sc.in("pa") + `
   ) x
   WHERE x.starts_at < x.closes_at
-    AND EXISTS (SELECT 1 FROM billing.product_entitlements pe WHERE pe.merchant_id = @m AND pe.product_id = x.product_id)
+    AND EXISTS (SELECT 1 FROM billing.products p WHERE p.merchant_id = @m AND p.id = x.product_id AND p.entitlements <> '{}')
 )`
 }
 

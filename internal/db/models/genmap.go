@@ -214,12 +214,25 @@ func ProductFromGen(p gen.BillingProduct) (*Product, error) {
 		Archived:             p.Archived,
 		CreatedAt:            p.CreatedAt,
 		UpdatedAt:            p.UpdatedAt,
+		Entitlements:         p.Entitlements,
 		RequiredEntitlements: p.RequiredEntitlements,
 	}
 	if err := FromJSONB(p.CreditGrant, &m.CreditGrant, "products.credit_grant"); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+func ProductsFromGen(rows []gen.BillingProduct) ([]*Product, error) {
+	out := make([]*Product, 0, len(rows))
+	for _, r := range rows {
+		m, err := ProductFromGen(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, nil
 }
 
 func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {

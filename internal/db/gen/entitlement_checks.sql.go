@@ -18,25 +18,27 @@ SELECT c.customer_id::uuid AS customer_id, k.key::text AS entitlement, COALESCE(
 FROM unnest($1::uuid[]) AS c(customer_id)
 CROSS JOIN unnest($2::text[]) AS k(key)
 CROSS JOIN LATERAL (
-    SELECT count(*) AS windows, max(pa.quantity) AS quantity FROM billing.product_entitlements pe
-    JOIN billing.product_access pa ON pa.merchant_id = pe.merchant_id AND pa.product_id = pe.product_id
-    WHERE pe.merchant_id = $3::uuid AND pe.entitlement = k.key
-      AND pe.added_at <= $4::timestamptz
-      AND (pe.removed_at IS NULL OR pe.removed_at > $4::timestamptz)
-      AND pa.customer_id = c.customer_id
-      AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-      AND pa.starts_at <= $4::timestamptz
-      AND (pa.ends_at IS NULL OR pa.ends_at > $4::timestamptz)
+    SELECT count(*) AS products, max(w.quantity) AS quantity
+    FROM billing.products p
+    CROSS JOIN LATERAL (
+        SELECT count(*) AS windows, max(pa.quantity) AS quantity FROM billing.product_access pa
+        WHERE pa.merchant_id = p.merchant_id AND pa.customer_id = c.customer_id AND pa.product_id = p.id
+          AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+          AND pa.starts_at <= $3::timestamptz
+          AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz)
+    ) w
+    WHERE p.merchant_id = $4::uuid AND p.entitlements @> ARRAY[k.key]::text[]
+      AND w.windows > 0
 ) held
-WHERE held.windows > 0
+WHERE held.products > 0
 LIMIT $5::int
 `
 
 type CheckDerivedEntitlementsParams struct {
 	CustomerIds  []uuid.UUID
 	Entitlements []string
-	MerchantID   uuid.UUID
 	AtTime       time.Time
+	MerchantID   uuid.UUID
 	RowLimit     int32
 }
 
@@ -47,19 +49,20 @@ type CheckDerivedEntitlementsRow struct {
 }
 
 // Derived entitlements: a customer holds a key at an instant when a live
-// product_access window of theirs covers it and the product granted the key
-// then (product_entitlements valid time). Nothing per customer stores keys.
+// product_access window of theirs covers it and the window's product grants
+// the key now (products.entitlements). Nothing per customer stores keys.
 // Which of the keys each customer holds, with the most seats a live window
 // gives (0: none per seat): one row per (customer, key) held, at most
 // row_limit (customers x keys). Key-first: for each pair, the products
-// granting the key, then the customer's live windows of each; the LATERAL
-// keeps the planner from scanning every window the customer holds instead.
+// granting the key, then the customer's live windows of each. Each level
+// aggregates, so neither is flattened into a join the planner could start
+// from every window the customer holds instead.
 func (q *Queries) CheckDerivedEntitlements(ctx context.Context, arg CheckDerivedEntitlementsParams) ([]CheckDerivedEntitlementsRow, error) {
 	rows, err := q.db.Query(ctx, checkDerivedEntitlements,
 		arg.CustomerIds,
 		arg.Entitlements,
-		arg.MerchantID,
 		arg.AtTime,
+		arg.MerchantID,
 		arg.RowLimit,
 	)
 	if err != nil {
@@ -84,27 +87,28 @@ const checkDerivedEntitlementsWithBoundary = `-- name: CheckDerivedEntitlementsW
 SELECT k.key::text AS entitlement, held.allowed, held.quantity, held.valid_until
 FROM unnest($1::text[]) AS k(key)
 CROSS JOIN LATERAL (
-    SELECT count(*) FILTER (WHERE span.starts_at <= $2::timestamptz) > 0 AS allowed,
-           COALESCE(max(pa.quantity) FILTER (WHERE span.starts_at <= $2::timestamptz), 0)::int AS quantity,
-           COALESCE(min(CASE WHEN span.starts_at > $2::timestamptz THEN span.starts_at ELSE span.ends_at END),
-                    $2::timestamptz) AS valid_until
-    FROM billing.product_entitlements pe
-    JOIN billing.product_access pa ON pa.merchant_id = pe.merchant_id AND pa.product_id = pe.product_id
+    SELECT COALESCE(bool_or(w.allowed), false)::boolean AS allowed,
+           COALESCE(max(w.quantity), 0)::int AS quantity,
+           COALESCE(min(w.valid_until), $2::timestamptz) AS valid_until
+    FROM billing.products p
     CROSS JOIN LATERAL (
-        SELECT greatest(pa.starts_at, pe.added_at) AS starts_at, least(pa.ends_at, pe.removed_at) AS ends_at
-    ) span
-    WHERE pe.merchant_id = $3::uuid AND pe.entitlement = k.key
-      AND pa.customer_id = $4::uuid
-      AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-      AND (span.ends_at IS NULL OR (span.ends_at > $2::timestamptz AND span.ends_at > span.starts_at))
+        SELECT count(*) FILTER (WHERE pa.starts_at <= $2::timestamptz) > 0 AS allowed,
+               max(pa.quantity) FILTER (WHERE pa.starts_at <= $2::timestamptz) AS quantity,
+               min(CASE WHEN pa.starts_at > $2::timestamptz THEN pa.starts_at ELSE pa.ends_at END) AS valid_until
+        FROM billing.product_access pa
+        WHERE pa.merchant_id = p.merchant_id AND pa.customer_id = $3::uuid AND pa.product_id = p.id
+          AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+          AND (pa.ends_at IS NULL OR (pa.ends_at > $2::timestamptz AND pa.ends_at > pa.starts_at))
+    ) w
+    WHERE p.merchant_id = $4::uuid AND p.entitlements @> ARRAY[k.key]::text[]
 ) held
 `
 
 type CheckDerivedEntitlementsWithBoundaryParams struct {
 	Entitlements []string
 	AtTime       time.Time
-	MerchantID   uuid.UUID
 	CustomerID   uuid.UUID
+	MerchantID   uuid.UUID
 }
 
 type CheckDerivedEntitlementsWithBoundaryRow struct {
@@ -115,15 +119,15 @@ type CheckDerivedEntitlementsWithBoundaryRow struct {
 }
 
 // For each exact key, answer access, seats, and the next possible change in
-// one snapshot. A grant can contribute only during the intersection of the
-// customer's access window and the interval when that product gives the key.
-// A boundary equal to at_time means that no future boundary exists.
+// one snapshot: the earliest start or end among the customer's windows of
+// the products granting the key. A boundary equal to at_time means that no
+// future boundary exists. Key-first, as CheckDerivedEntitlements.
 func (q *Queries) CheckDerivedEntitlementsWithBoundary(ctx context.Context, arg CheckDerivedEntitlementsWithBoundaryParams) ([]CheckDerivedEntitlementsWithBoundaryRow, error) {
 	rows, err := q.db.Query(ctx, checkDerivedEntitlementsWithBoundary,
 		arg.Entitlements,
 		arg.AtTime,
-		arg.MerchantID,
 		arg.CustomerID,
+		arg.MerchantID,
 	)
 	if err != nil {
 		return nil, err
@@ -149,11 +153,11 @@ func (q *Queries) CheckDerivedEntitlementsWithBoundary(ctx context.Context, arg 
 }
 
 const listDerivedEntitlementHolders = `-- name: ListDerivedEntitlementHolders :many
-SELECT x.customer_id, COALESCE(max(x.quantity), 0)::int AS quantity FROM billing.product_entitlements pe
+SELECT x.customer_id, COALESCE(max(x.quantity), 0)::int AS quantity FROM billing.products p
 CROSS JOIN LATERAL (
     SELECT pa.customer_id, max(pa.quantity) AS quantity FROM billing.product_access pa
-    WHERE pa.merchant_id = $1::uuid AND pa.product_id = pe.product_id
-      AND (pa.product_id, pa.customer_id) > (pe.product_id, $2::uuid)
+    WHERE pa.merchant_id = $1::uuid AND pa.product_id = p.id
+      AND (pa.product_id, pa.customer_id) > (p.id, $2::uuid)
       AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
       AND pa.starts_at <= $3::timestamptz
       AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz)
@@ -161,9 +165,7 @@ CROSS JOIN LATERAL (
     ORDER BY pa.customer_id
     LIMIT $4::int
 ) x
-WHERE pe.merchant_id = $1::uuid AND pe.entitlement = $5::text
-  AND pe.added_at <= $3::timestamptz
-  AND (pe.removed_at IS NULL OR pe.removed_at > $3::timestamptz)
+WHERE p.merchant_id = $1::uuid AND p.entitlements @> ARRAY[$5::text]
 GROUP BY 1
 ORDER BY 1
 LIMIT $4::int
@@ -216,28 +218,27 @@ func (q *Queries) ListDerivedEntitlementHolders(ctx context.Context, arg ListDer
 const listDerivedEntitlementsPage = `-- name: ListDerivedEntitlementsPage :many
 WITH owned AS MATERIALIZED (
     SELECT pa.customer_id, pa.product_id, max(pa.quantity) AS quantity FROM billing.product_access pa
-    WHERE pa.merchant_id = $1::uuid AND pa.customer_id = ANY ($8::uuid[])
+    WHERE pa.merchant_id = $1::uuid AND pa.customer_id = ANY ($7::uuid[])
       AND pa.customer_id >= $3::uuid
       AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-      AND pa.starts_at <= $6::timestamptz
-      AND (pa.ends_at IS NULL OR pa.ends_at > $6::timestamptz)
+      AND pa.starts_at <= $8::timestamptz
+      AND (pa.ends_at IS NULL OR pa.ends_at > $8::timestamptz)
     GROUP BY pa.customer_id, pa.product_id
 )
 SELECT o.customer_id::uuid AS customer_id, k.entitlement::text AS entitlement, COALESCE(max(o.quantity), 0)::int AS quantity FROM owned o
 CROSS JOIN LATERAL (
-    SELECT pe.entitlement FROM billing.product_entitlements pe
-    WHERE pe.merchant_id = $1::uuid AND pe.product_id = o.product_id
-      AND (pe.product_id, pe.entitlement) >= (o.product_id, $2::text)
-      AND (pe.product_id, pe.entitlement) > (o.product_id, CASE WHEN o.customer_id = $3::uuid THEN $4::text ELSE '' END)
-      AND ($5::text = '' OR pe.entitlement < $5::text)
-      AND pe.added_at <= $6::timestamptz
-      AND (pe.removed_at IS NULL OR pe.removed_at > $6::timestamptz)
-    ORDER BY pe.entitlement COLLATE "C"
-    LIMIT $7::int
+    SELECT e.key COLLATE "C" AS entitlement FROM billing.products p
+    CROSS JOIN LATERAL unnest(p.entitlements) AS e(key)
+    WHERE p.merchant_id = $1::uuid AND p.id = o.product_id
+      AND e.key COLLATE "C" >= $2::text
+      AND e.key COLLATE "C" > CASE WHEN o.customer_id = $3::uuid THEN $4::text ELSE '' END
+      AND ($5::text = '' OR e.key COLLATE "C" < $5::text)
+    ORDER BY 1
+    LIMIT $6::int
 ) k
 GROUP BY 1, 2
 ORDER BY 1, 2
-LIMIT $7::int
+LIMIT $6::int
 `
 
 type ListDerivedEntitlementsPageParams struct {
@@ -246,9 +247,9 @@ type ListDerivedEntitlementsPageParams struct {
 	AfterCustomer uuid.UUID
 	AfterKey      string
 	BeforeKey     string
-	AtTime        time.Time
 	RowLimit      int32
 	CustomerIds   []uuid.UUID
+	AtTime        time.Time
 }
 
 type ListDerivedEntitlementsPageRow struct {
@@ -259,11 +260,10 @@ type ListDerivedEntitlementsPageRow struct {
 
 // One keyset page of the keys customers hold at at_time, with the most seats
 // a live window gives (0: none per seat), in (customer, key) byte order: after (after_customer, after_key), from low_key and below
-// before_key (” is unbounded). Customer-first, one probe per held product;
-// the key bounds are (product, key) rows, so only the per-product index
-// serves them and no plan scans a key range of the catalog per held
-// product. Callers plan it for their parameters (a generic plan prices a
-// 3-product and a 50,000-product customer alike).
+// before_key (” is unbounded). Customer-first, one probe per held product:
+// its row by primary key, then its keys in range. Callers plan it for their
+// parameters (a generic plan prices a 3-product and a 50,000-product
+// customer alike).
 func (q *Queries) ListDerivedEntitlementsPage(ctx context.Context, arg ListDerivedEntitlementsPageParams) ([]ListDerivedEntitlementsPageRow, error) {
 	rows, err := q.db.Query(ctx, listDerivedEntitlementsPage,
 		arg.MerchantID,
@@ -271,9 +271,9 @@ func (q *Queries) ListDerivedEntitlementsPage(ctx context.Context, arg ListDeriv
 		arg.AfterCustomer,
 		arg.AfterKey,
 		arg.BeforeKey,
-		arg.AtTime,
 		arg.RowLimit,
 		arg.CustomerIds,
+		arg.AtTime,
 	)
 	if err != nil {
 		return nil, err
@@ -296,25 +296,22 @@ func (q *Queries) ListDerivedEntitlementsPage(ctx context.Context, arg ListDeriv
 const listEntitlementSources = `-- name: ListEntitlementSources :many
 SELECT k.key::text AS entitlement, pa.id AS access_id, pa.product_id, p.key AS product_key,
        pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at,
-       pa.grant_reason, pa.actor, pe.added_at AS key_added_at, pe.added_by AS key_added_by
+       pa.grant_reason, pa.actor
 FROM unnest($1::text[]) AS k(key)
-JOIN billing.product_entitlements pe ON pe.merchant_id = $2::uuid AND pe.entitlement = k.key
-JOIN billing.product_access pa ON pa.merchant_id = pe.merchant_id AND pa.product_id = pe.product_id
-JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
-WHERE pe.added_at <= $3::timestamptz
-  AND (pe.removed_at IS NULL OR pe.removed_at > $3::timestamptz)
-  AND pa.customer_id = $4::uuid
+JOIN billing.products p ON p.merchant_id = $2::uuid AND p.entitlements @> ARRAY[k.key]::text[]
+JOIN billing.product_access pa ON pa.merchant_id = p.merchant_id AND pa.product_id = p.id
+WHERE pa.customer_id = $3::uuid
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-  AND pa.starts_at <= $3::timestamptz
-  AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz)
+  AND pa.starts_at <= $4::timestamptz
+  AND (pa.ends_at IS NULL OR pa.ends_at > $4::timestamptz)
 ORDER BY k.key COLLATE "C", pa.starts_at, pa.id
 `
 
 type ListEntitlementSourcesParams struct {
 	Entitlements []string
 	MerchantID   uuid.UUID
-	AtTime       time.Time
 	CustomerID   uuid.UUID
+	AtTime       time.Time
 }
 
 type ListEntitlementSourcesRow struct {
@@ -329,18 +326,16 @@ type ListEntitlementSourcesRow struct {
 	EndsAt      *time.Time
 	GrantReason *string
 	Actor       *string
-	KeyAddedAt  time.Time
-	KeyAddedBy  string
 }
 
 // Why a customer holds each key at at_time: every live window of a product
-// granting it, with the window's source and the key's catalog provenance.
+// granting it, with the window's source.
 func (q *Queries) ListEntitlementSources(ctx context.Context, arg ListEntitlementSourcesParams) ([]ListEntitlementSourcesRow, error) {
 	rows, err := q.db.Query(ctx, listEntitlementSources,
 		arg.Entitlements,
 		arg.MerchantID,
-		arg.AtTime,
 		arg.CustomerID,
+		arg.AtTime,
 	)
 	if err != nil {
 		return nil, err
@@ -361,8 +356,6 @@ func (q *Queries) ListEntitlementSources(ctx context.Context, arg ListEntitlemen
 			&i.EndsAt,
 			&i.GrantReason,
 			&i.Actor,
-			&i.KeyAddedAt,
-			&i.KeyAddedBy,
 		); err != nil {
 			return nil, err
 		}

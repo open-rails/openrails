@@ -146,7 +146,7 @@ func (s *AdminSubscriptionService) attachProducts(ctx context.Context, subs []*m
 	}
 	products := make(map[uuid.UUID]*models.Product, len(rows))
 	for _, row := range rows {
-		product, err := d.ProductFromGen(ctx, row)
+		product, err := models.ProductFromGen(row)
 		if err != nil {
 			return err
 		}

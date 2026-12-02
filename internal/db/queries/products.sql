@@ -3,7 +3,7 @@
 -- name: CreateProduct :execrows
 INSERT INTO billing.products (
     id, merchant_id, key, display_name, description, credit_grant,
-    tier_group, tier_rank, ownership, required_entitlements, archived, created_at, updated_at
+    tier_group, tier_rank, ownership, required_entitlements, entitlements, archived, created_at, updated_at
 ) VALUES (
     $1,
     sqlc.arg(merchant_id)::uuid,
@@ -12,6 +12,7 @@ INSERT INTO billing.products (
     COALESCE(NULLIF(sqlc.arg(tier_rank)::int, 0), 0),
     sqlc.narg(ownership)::text,
     sqlc.arg(required_entitlements)::text[],
+    sqlc.arg(entitlements)::text[],
     sqlc.arg(archived)::boolean,
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     COALESCE(NULLIF(sqlc.arg(updated_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now())
@@ -39,9 +40,7 @@ WHERE products.merchant_id = sqlc.arg(merchant_id)::uuid AND deleted_at IS NULL
   AND (sqlc.narg(archived)::boolean IS NULL OR archived = sqlc.narg(archived)::boolean)
   AND (sqlc.arg(tier_group)::text = '' OR lower(btrim(tier_group)) = lower(btrim(sqlc.arg(tier_group)::text)))
   AND (sqlc.narg(keys)::text[] IS NULL OR key = ANY (sqlc.narg(keys)::text[]))
-  AND (sqlc.narg(entitlements)::text[] IS NULL OR id IN (
-    SELECT pe.product_id FROM billing.product_entitlements pe
-    WHERE pe.merchant_id = sqlc.arg(merchant_id)::uuid AND pe.entitlement = ANY (sqlc.narg(entitlements)::text[]) AND pe.removed_at IS NULL))
+  AND (sqlc.narg(entitlements)::text[] IS NULL OR entitlements && sqlc.narg(entitlements)::text[])
   -- For sale: some live price sells it new: one of ours, or a provider's
   -- that still sells (CCBill). A product without one is granted only.
   AND (sqlc.narg(for_sale)::boolean IS NULL OR sqlc.narg(for_sale)::boolean = EXISTS (
@@ -64,18 +63,19 @@ UPDATE billing.products SET
     tier_rank = COALESCE(sqlc.narg(tier_rank)::int, tier_rank),
     ownership = CASE WHEN sqlc.arg(set_ownership)::boolean THEN sqlc.narg(ownership)::text ELSE ownership END,
     required_entitlements = CASE WHEN sqlc.arg(set_required_entitlements)::boolean THEN sqlc.arg(required_entitlements)::text[] ELSE required_entitlements END,
+    entitlements = CASE WHEN sqlc.arg(set_entitlements)::boolean THEN sqlc.arg(entitlements)::text[] ELSE entitlements END,
     archived = COALESCE(sqlc.narg(archived)::boolean, archived),
     revision = revision + 1,
     updated_at = now()
 WHERE products.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL
-  AND (sqlc.arg(keys_changed)::boolean
-    OR display_name IS DISTINCT FROM COALESCE(sqlc.narg(display_name)::text, display_name)
+  AND (display_name IS DISTINCT FROM COALESCE(sqlc.narg(display_name)::text, display_name)
     OR (sqlc.arg(set_description)::boolean AND description IS DISTINCT FROM NULLIF(sqlc.narg(description)::text, ''))
     OR (sqlc.arg(set_credit_grant)::boolean AND credit_grant IS DISTINCT FROM sqlc.narg(credit_grant)::jsonb)
     OR (sqlc.arg(set_tier_group)::boolean AND tier_group IS DISTINCT FROM NULLIF(sqlc.narg(tier_group)::text, ''))
     OR tier_rank IS DISTINCT FROM COALESCE(sqlc.narg(tier_rank)::int, tier_rank)
     OR (sqlc.arg(set_ownership)::boolean AND ownership IS DISTINCT FROM sqlc.narg(ownership)::text)
     OR (sqlc.arg(set_required_entitlements)::boolean AND required_entitlements IS DISTINCT FROM sqlc.arg(required_entitlements)::text[])
+    OR (sqlc.arg(set_entitlements)::boolean AND entitlements IS DISTINCT FROM sqlc.arg(entitlements)::text[])
     OR archived IS DISTINCT FROM COALESCE(sqlc.narg(archived)::boolean, archived))
 RETURNING *;
 
@@ -90,6 +90,7 @@ UPDATE billing.products SET
     tier_rank = sqlc.arg(tier_rank)::int,
     ownership = sqlc.narg(ownership)::text,
     required_entitlements = sqlc.arg(required_entitlements)::text[],
+    entitlements = sqlc.arg(entitlements)::text[],
     archived = sqlc.arg(archived)::boolean,
     deleted_at = NULL,
     revision = revision + 1,
@@ -114,6 +115,52 @@ SELECT (
 )::boolean AS referenced;
 
 -- name: DeleteProduct :execrows
--- Deletes a product nothing refers to; deleted is always archived.
-UPDATE billing.products SET archived = true, deleted_at = now(), revision = revision + 1, updated_at = now()
+-- Deletes a product nothing refers to; deleted is always archived and
+-- grants no key.
+UPDATE billing.products SET archived = true, entitlements = '{}', deleted_at = now(), revision = revision + 1, updated_at = now()
 WHERE products.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL;
+
+-- name: StepProductRevisions :execrows
+-- A key edit is a product change.
+UPDATE billing.products
+SET revision = revision + 1, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(product_ids)::uuid[]);
+
+-- name: ReplaceEntitlement :many
+-- Replaces from_key with to_key, or removes it when to_key is NULL, on every
+-- product granting it, keeping each list in byte order. Returns those
+-- products and whether each gained to_key.
+WITH hit AS (
+    SELECT p.id, (sqlc.narg(to_key)::text IS NOT NULL AND NOT p.entitlements @> ARRAY[sqlc.narg(to_key)::text]) AS opened
+    FROM billing.products p
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.entitlements @> ARRAY[sqlc.arg(from_key)::text]
+), replaced AS (
+    UPDATE billing.products p
+    SET entitlements = ARRAY(
+            SELECT k.key FROM unnest(array_append(array_remove(array_remove(p.entitlements, sqlc.arg(from_key)::text), sqlc.narg(to_key)::text), sqlc.narg(to_key)::text)) AS k(key)
+            WHERE k.key IS NOT NULL ORDER BY k.key COLLATE "C"),
+        updated_at = now()
+    FROM hit
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = hit.id
+    RETURNING p.id, p.key, hit.opened
+)
+SELECT replaced.id AS product_id, replaced.key AS product_key, replaced.opened::boolean AS opened
+FROM replaced
+ORDER BY replaced.key;
+
+-- name: ListRecurringBenefitOverlaps :many
+-- Two recurring products granting one entitlement outside a shared tier
+-- group: a customer could hold both and pay twice for that benefit.
+WITH recurring AS MATERIALIZED (
+    SELECT p.id, p.key, p.tier_group, k.key AS entitlement
+    FROM billing.products p
+    CROSS JOIN LATERAL unnest(p.entitlements) AS k(key)
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND EXISTS (SELECT 1 FROM billing.prices x WHERE x.merchant_id = p.merchant_id AND x.product_id = p.id AND (x.billing_interval_hours IS NOT NULL OR x.billing_interval_months IS NOT NULL))
+)
+SELECT a.entitlement::text AS entitlement, a.key AS first_product, b.key AS second_product
+FROM recurring a
+JOIN recurring b ON b.entitlement = a.entitlement AND b.id > a.id
+WHERE a.tier_group IS NULL OR b.tier_group IS NULL OR a.tier_group <> b.tier_group
+ORDER BY a.entitlement COLLATE "C", a.key, b.key
+LIMIT 1000;

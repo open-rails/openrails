@@ -14,15 +14,17 @@ import (
 
 const getAccessTenure = `-- name: GetAccessTenure :many
 WITH windows AS (
-    SELECT pe.entitlement,
-           greatest(pa.starts_at, pe.added_at) AS starts_at,
-           least(pa.ends_at, pa.revoked_at, pe.removed_at, $2::timestamptz) AS ends_at
+    SELECT k.key AS entitlement,
+           pa.starts_at,
+           least(pa.ends_at, pa.revoked_at, $2::timestamptz) AS ends_at
     FROM billing.product_access pa
-    JOIN billing.product_entitlements pe ON pe.merchant_id = pa.merchant_id AND pe.product_id = pa.product_id
+    JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
+    CROSS JOIN LATERAL unnest(p.entitlements) AS k(key)
     WHERE pa.merchant_id = $3::uuid
       AND pa.customer_id = $4::uuid
       AND pa.deleted_at IS NULL
-      AND pe.entitlement = ANY($1::text[])
+      AND p.entitlements && $1::text[]
+      AND k.key = ANY($1::text[])
 ), merged AS (
     SELECT entitlement, range_agg(tstzrange(starts_at, ends_at, '[)')) AS held
     FROM windows WHERE starts_at < ends_at
@@ -52,10 +54,11 @@ type GetAccessTenureRow struct {
 	Seconds     int64
 }
 
-// One row per requested key. A key's valid-time history intersects every
-// product-access window; range_agg unions overlaps before time is counted.
-// Historical keys remain countable after retirement. Future access, removed
-// windows and other customers or merchants cannot contribute.
+// One row per requested key: the union of the customer's windows of the
+// products granting it now, up to at_time; range_agg unions overlaps before
+// time is counted. A key a product gained later counts from each window's
+// start; a removed key counts nowhere. Future access, removed windows and
+// other customers or merchants cannot contribute.
 func (q *Queries) GetAccessTenure(ctx context.Context, arg GetAccessTenureParams) ([]GetAccessTenureRow, error) {
 	rows, err := q.db.Query(ctx, getAccessTenure,
 		arg.Entitlements,

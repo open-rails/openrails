@@ -135,12 +135,9 @@ func TestEntitlementReadPlans(t *testing.T) {
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, "SELECT set_config('openrails.catalog_batch_merchant_id', $1, true)", mid.String())
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx, `WITH p AS (
-			INSERT INTO `+table("products")+` (merchant_id, key, display_name, tier_rank, archived)
-			SELECT $1, 'plan-' || lpad(n::text, 6, '0'), 'Plan', 0, false FROM generate_series(0, $2::int - 1) n
-			RETURNING id, key)
-			INSERT INTO `+table("product_entitlements")+` (merchant_id, product_id, entitlement, added_at, added_by)
-			SELECT $1, p.id, 'plan:' || substr(p.key, 6), $3, 'critical' FROM p`, mid, catalog, from)
+		_, err = tx.Exec(ctx, `INSERT INTO `+table("products")+` (merchant_id, key, display_name, tier_rank, archived, entitlements)
+			SELECT $1, 'plan-' || lpad(n::text, 6, '0'), 'Plan', 0, false, ARRAY['plan:' || lpad(n::text, 6, '0')]
+			FROM generate_series(0, $2::int - 1) n`, mid, catalog)
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, `INSERT INTO `+table("customers")+` (merchant_id, id)
 			SELECT $1::uuid, $2::uuid UNION ALL SELECT $1::uuid, gen_random_uuid() FROM generate_series(1, $3::int)`, mid, whale, crowd)
@@ -162,11 +159,11 @@ func TestEntitlementReadPlans(t *testing.T) {
 		// Steady state, as autovacuum keeps it: statistics current and every
 		// page all-visible, so index-only scans skip the heap.
 		for attempt := 1; ; attempt++ {
-			_, err := w.pool.Exec(ctx, "VACUUM (ANALYZE) "+table("products")+", "+table("product_entitlements")+", "+table("customers")+", "+table("product_access"))
+			_, err := w.pool.Exec(ctx, "VACUUM (ANALYZE) "+table("products")+", "+table("customers")+", "+table("product_access"))
 			require.NoError(t, err)
 			var pending int
 			require.NoError(t, w.pool.QueryRow(ctx, `SELECT count(*) FROM pg_class WHERE oid IN ($1::text::regclass, $2::text::regclass) AND relallvisible < relpages`,
-				table("product_entitlements"), table("product_access")).Scan(&pending))
+				table("products"), table("product_access")).Scan(&pending))
 			if pending == 0 {
 				break
 			}
@@ -196,22 +193,24 @@ func TestEntitlementReadPlans(t *testing.T) {
 		require.NotNil(t, valid.EvaluatedAt)
 		require.Nil(t, valid.ValidUntil, "no held window ends")
 
-		// An exact check probes the products granting each key, then the
-		// customer's windows of each: a few blocks a key, whatever they hold.
+		// An exact check probes the products granting each key (the GIN index
+		// on their keys), then the customer's windows of each: a few blocks a
+		// key, whatever they hold.
 		for _, name := range []string{"CheckDerivedEntitlements", "CheckDerivedEntitlementsWithBoundary"} {
 			plan, blocks := executed.explain(t, w.pool, name)
-			requirePlanShape(t, plan, "product_entitlements", "product_entitlements_entitlement_idx")
+			requirePlanShape(t, plan, "products", "products_entitlements_idx")
 			require.LessOrEqual(t, blocks, 16*len(keys), "%s touched %d blocks", name, blocks)
 		}
 		// A prefix page walks the customer's live windows once, seats
-		// included, then each held product's keys; never the catalog's keys.
+		// included, then each held product's row by its key, the keys with
+		// it; never the catalog's keys.
 		plan, blocks := executed.explain(t, w.pool, "ListDerivedEntitlementsPage")
 		scans := requirePlanShape(t, plan, "product_access", "product_access_customer_idx")
 		probes := map[string]bool{}
 		for _, scan := range scans[1:] {
 			probes[scanIndex(scan)] = true
 		}
-		require.Equal(t, map[string]bool{"product_entitlements_product_idx": true}, probes)
-		require.LessOrEqual(t, blocks, 4*held, "a prefix page touched %d blocks for %d held products", blocks, held)
+		require.Equal(t, map[string]bool{"products_pkey": true}, probes)
+		require.LessOrEqual(t, blocks, 5*held, "a prefix page touched %d blocks for %d held products", blocks, held)
 	})
 }

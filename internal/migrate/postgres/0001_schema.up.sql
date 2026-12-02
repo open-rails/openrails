@@ -59,6 +59,15 @@ CREATE FUNCTION billing.rail_subscription_key(rail text, ref text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT CASE WHEN rail = 'ccbill' THEN ltrim(ref, '0') ELSE ref END $$;
 COMMENT ON FUNCTION billing.rail_subscription_key(rail text, ref text) IS 'The identity of a provider subscription id on its rail: a CCBill id without its leading zeros, any other rail''s id as spelled.';
 
+-- Used by a check.
+CREATE FUNCTION billing.entitlement_keys_valid(keys text[]) RETURNS boolean
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT COALESCE(array_ndims(keys), 1) = 1
+       AND NOT EXISTS (SELECT 1 FROM unnest(keys) AS k(key) WHERE k.key IS NULL OR octet_length(k.key) > 256 OR btrim(k.key) = '')
+       AND cardinality(keys) = (SELECT count(DISTINCT k.key) FROM unnest(keys) AS k(key))
+$$;
+COMMENT ON FUNCTION billing.entitlement_keys_valid(keys text[]) IS 'A list of entitlement keys: one dimension, each key nonblank and at most 256 bytes, none twice.';
+
 -- ---------------------------------------------------------------------------
 -- Merchants
 -- ---------------------------------------------------------------------------
@@ -792,6 +801,7 @@ CREATE TABLE billing.products (
     ownership text CHECK (ownership IN ('unique', 'consumable', 'extend')),
     deleted_at timestamptz,
     required_entitlements text[] COLLATE "C" NOT NULL DEFAULT '{}' CHECK (cardinality(required_entitlements) <= 100 AND array_position(required_entitlements, NULL::text) IS NULL),
+    entitlements text[] COLLATE "C" NOT NULL DEFAULT '{}' CHECK (cardinality(entitlements) <= 10000 AND billing.entitlement_keys_valid(entitlements)),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT products_key_key UNIQUE (merchant_id, key),
     CONSTRAINT products_deleted_archived_check CHECK (deleted_at IS NULL OR archived)
@@ -799,14 +809,16 @@ CREATE TABLE billing.products (
 COMMENT ON TABLE billing.products IS 'The things a merchant sells (catalog products): name, tier group, ownership rule, entitlements and the credit a purchase grants; prices belong to a product. A product is archived or soft-deleted, never removed. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.products.tier_group IS 'Products in one group are mutually exclusive: moving between them is an upgrade or downgrade.';
 COMMENT ON COLUMN billing.products.tier_rank IS 'Higher is more premium; orders upgrades and downgrades within tier_group.';
-COMMENT ON COLUMN billing.products.revision IS 'Advances when the product or its entitlement keys change.';
+COMMENT ON COLUMN billing.products.revision IS 'Advances when the product changes, its entitlement keys included.';
 COMMENT ON COLUMN billing.products.credit_grant IS 'The credit a purchase grants; accepted purchases freeze its amount and expiry.';
 COMMENT ON COLUMN billing.products.ownership IS 'How holdings combine: unique (one live, per tier group), consumable (units stack) or extend (windows queue); NULL derives it.';
 COMMENT ON COLUMN billing.products.deleted_at IS 'Declaring the key again revives a deleted product.';
 COMMENT ON COLUMN billing.products.required_entitlements IS 'Keys a customer must hold to order the product, in byte order.';
+COMMENT ON COLUMN billing.products.entitlements IS 'Keys the product grants, in byte order: a holder holds them for each of its windows of the product, whenever each key was added; a removed key is held in none.';
 
 CREATE INDEX products_archived_idx ON billing.products (archived);
 CREATE INDEX products_created_at_id_idx ON billing.products (merchant_id, created_at DESC, id DESC);
+CREATE INDEX products_entitlements_idx ON billing.products USING gin (entitlements) WITH (fastupdate = off);
 CREATE INDEX products_key_idx ON billing.products (key);
 CREATE INDEX products_tier_group_idx ON billing.products (tier_group) WHERE tier_group IS NOT NULL;
 
@@ -825,44 +837,6 @@ CREATE TRIGGER immutable_product_identity BEFORE UPDATE ON billing.products
 CREATE TRIGGER no_product_delete BEFORE DELETE ON billing.products
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 CREATE TRIGGER no_product_truncate BEFORE TRUNCATE ON billing.products
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
-CREATE TABLE billing.product_entitlements (
-    id uuid NOT NULL DEFAULT uuidv7(),
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    product_id uuid NOT NULL,
-    entitlement text COLLATE "C" NOT NULL CHECK (octet_length(entitlement) BETWEEN 1 AND 256 AND btrim(entitlement) <> ''),
-    added_at timestamptz NOT NULL,
-    removed_at timestamptz,
-    added_by text NOT NULL CHECK (octet_length(added_by) BETWEEN 1 AND 255),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT product_entitlements_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
-    CONSTRAINT product_entitlements_window_check CHECK (removed_at IS NULL OR removed_at >= added_at)
-);
-COMMENT ON TABLE billing.product_entitlements IS 'History of the entitlement keys each product grants, one row per key and the period it was granted [added_at, removed_at). Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.product_entitlements.added_by IS 'A catalog application id (sha256:...), an operator, or migration.';
-
-CREATE INDEX product_entitlements_entitlement_idx ON billing.product_entitlements (merchant_id, entitlement) INCLUDE (product_id, added_at, removed_at);
-CREATE UNIQUE INDEX product_entitlements_live_key ON billing.product_entitlements (merchant_id, product_id, entitlement)
-    WHERE removed_at IS NULL;
-CREATE INDEX product_entitlements_product_idx ON billing.product_entitlements (merchant_id, product_id, entitlement, added_at) INCLUDE (removed_at);
-
-CREATE FUNCTION billing.guard_product_entitlement_history() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF TG_OP='DELETE' THEN
-        RAISE EXCEPTION 'product entitlement history is immutable' USING ERRCODE='23514';
-    END IF;
-    IF OLD.removed_at IS NOT NULL OR NEW.removed_at IS NULL
-       OR (to_jsonb(NEW)-ARRAY['removed_at']) IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['removed_at']) THEN
-        RAISE EXCEPTION 'a product entitlement row only closes, once' USING ERRCODE='23514';
-    END IF;
-    RETURN NEW;
-END $$;
-
-CREATE TRIGGER immutable_product_entitlement_history BEFORE DELETE OR UPDATE ON billing.product_entitlements
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_product_entitlement_history();
-CREATE TRIGGER immutable_product_entitlement_history_truncate BEFORE TRUNCATE ON billing.product_entitlements
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
 CREATE TABLE billing.catalog_meters (

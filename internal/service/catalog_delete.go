@@ -82,21 +82,6 @@ func (s *Service) deleteProduct(ctx context.Context, productID uuid.UUID) error 
 	if referenced {
 		return ErrProductInUse
 	}
-	// Its keys close first: no key query or benefit check sees them again.
-	keys, err := q.ListLiveProductEntitlements(ctx, gen.ListLiveProductEntitlementsParams{MerchantID: mid.UUID(), ProductIds: []uuid.UUID{productID}})
-	if err != nil {
-		return err
-	}
-	if len(keys) > 0 {
-		names := make([]string, len(keys))
-		for i, k := range keys {
-			names[i] = k.Entitlement
-		}
-		edit := s.keyEdit(ctx)
-		if _, err := q.RemoveProductEntitlements(ctx, gen.RemoveProductEntitlementsParams{MerchantID: mid.UUID(), ProductID: productID, Entitlements: names, At: edit.At}); err != nil {
-			return err
-		}
-	}
 	prices, err := q.DeleteProductPrices(ctx, gen.DeleteProductPricesParams{MerchantID: mid.UUID(), ProductID: productID})
 	if err != nil {
 		return err
