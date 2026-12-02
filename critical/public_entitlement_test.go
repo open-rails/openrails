@@ -563,7 +563,10 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Nil(t, current.ScheduledChange)
 		})
 		t.Run("staff-recorded-payment", func(t *testing.T) {
-			a, _ := newPaymentWorld(t)
+			// The world runs behind the database's clock: a payment dated
+			// when the key was held must not be in its future
+			// (payments_not_future_check).
+			a, _ := newPaymentWorld(t, func(w *world) { w.clock.Advance(-4 * time.Hour) })
 			customer := customerOf(a.alice)
 			pass, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "vip-pass", DisplayName: "VIP pass", Entitlements: []string{"vip:verified"}})
 			require.NoError(t, err)
