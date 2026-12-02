@@ -13,7 +13,11 @@ import (
 )
 
 const clearDestructiveHold = `-- name: ClearDestructiveHold :one
-UPDATE billing.destructive_holds SET cleared_at=$1::timestamptz,clear_through_sequence=greatest((SELECT coalesce(max(admission_sequence),0) FROM billing.destructive_actions),(SELECT coalesce(max(completion_sequence),0) FROM billing.destructive_actions)),cleared_by_issuer=$2::text,cleared_by_id=$3::text,clear_reason=$4::text
+UPDATE billing.destructive_holds
+SET cleared_at=$1::timestamptz,
+    clear_through_sequence=CASE WHEN scope='erasure' THEN greatest((SELECT coalesce(max(admission_sequence),0) FROM billing.destructive_actions),(SELECT coalesce(max(completion_sequence),0) FROM billing.destructive_actions))
+    ELSE (SELECT coalesce(max(admission_sequence),0) FROM billing.external_write_admissions) END,
+    cleared_by_issuer=$2::text,cleared_by_id=$3::text,clear_reason=$4::text
 WHERE merchant_id=$5::uuid AND id=$6::uuid AND cleared_at IS NULL RETURNING merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason
 `
 
@@ -270,73 +274,6 @@ func (q *Queries) DestructiveArchiveBarrier(ctx context.Context, arg Destructive
 	var barrier string
 	err := row.Scan(&barrier)
 	return barrier, err
-}
-
-const destructiveDeploymentActivityAtLeast = `-- name: DestructiveDeploymentActivityAtLeast :one
-SELECT count(*)::bigint AS active FROM (
- (SELECT DISTINCT s.merchant_id,s.customer_id FROM billing.subscriptions s
- JOIN billing.prices p ON p.merchant_id=s.merchant_id AND p.id=s.price_id
- JOIN billing.merchants m ON m.id=s.merchant_id
- WHERE s.status IN ('active','past_due') AND s.deleted_at IS NULL AND p.amount>0
- AND m.deleted_at IS NULL AND m.status='active'
- ORDER BY s.merchant_id,s.customer_id LIMIT $1::bigint)
- UNION
- (SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
- JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.purchased_at>=$2::timestamptz AND p.status='succeeded'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
- AND m.deleted_at IS NULL AND m.status='active'
- ORDER BY p.merchant_id,p.customer_id LIMIT $1::bigint)
- LIMIT $1::bigint
-) AS memberships
-`
-
-type DestructiveDeploymentActivityAtLeastParams struct {
-	Required int64
-	Since    time.Time
-}
-
-// Only read enough eligible memberships to decide this ceiling. Each source
-// stops at the threshold, so the final union holds at most twice that many IDs.
-func (q *Queries) DestructiveDeploymentActivityAtLeast(ctx context.Context, arg DestructiveDeploymentActivityAtLeastParams) (int64, error) {
-	row := q.db.QueryRow(ctx, destructiveDeploymentActivityAtLeast, arg.Required, arg.Since)
-	var active int64
-	err := row.Scan(&active)
-	return active, err
-}
-
-const destructiveMerchantActivityAtLeast = `-- name: DestructiveMerchantActivityAtLeast :one
-SELECT count(*)::bigint AS active FROM (
- (SELECT DISTINCT s.merchant_id,s.customer_id FROM billing.subscriptions s
- JOIN billing.prices p ON p.merchant_id=s.merchant_id AND p.id=s.price_id
- JOIN billing.merchants m ON m.id=s.merchant_id
- WHERE s.status IN ('active','past_due') AND s.deleted_at IS NULL AND p.amount>0
- AND m.deleted_at IS NULL AND m.status='active' AND s.merchant_id=$2::uuid
- ORDER BY s.merchant_id,s.customer_id LIMIT $1::bigint)
- UNION
- (SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
- JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.purchased_at>=$3::timestamptz AND p.status='succeeded'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
- AND m.deleted_at IS NULL AND m.status='active' AND p.merchant_id=$2::uuid
- ORDER BY p.merchant_id,p.customer_id LIMIT $1::bigint)
- LIMIT $1::bigint
-) AS memberships
-`
-
-type DestructiveMerchantActivityAtLeastParams struct {
-	Required   int64
-	MerchantID uuid.UUID
-	Since      time.Time
-}
-
-// Only read enough eligible memberships to decide this ceiling. Each source
-// stops at the threshold, so the final union holds at most twice that many IDs.
-func (q *Queries) DestructiveMerchantActivityAtLeast(ctx context.Context, arg DestructiveMerchantActivityAtLeastParams) (int64, error) {
-	row := q.db.QueryRow(ctx, destructiveMerchantActivityAtLeast, arg.Required, arg.MerchantID, arg.Since)
-	var active int64
-	err := row.Scan(&active)
-	return active, err
 }
 
 const destructiveScopeClearEpoch = `-- name: DestructiveScopeClearEpoch :one
@@ -596,7 +533,7 @@ func (q *Queries) GetDestructiveHold(ctx context.Context, arg GetDestructiveHold
 
 const getDestructiveHoldHome = `-- name: GetDestructiveHoldHome :one
 SELECT merchant_id FROM billing.destructive_holds
-WHERE id=$1::uuid AND (merchant_id=$2::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
+WHERE id=$1::uuid AND (merchant_id=$2::uuid OR (scope='deployment' AND cleared_at IS NULL))
 ORDER BY merchant_id=$2::uuid DESC LIMIT 1
 `
 
@@ -616,7 +553,7 @@ func (q *Queries) GetDestructiveHoldHome(ctx context.Context, arg GetDestructive
 
 const listDestructiveHolds = `-- name: ListDestructiveHolds :many
 SELECT merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason FROM billing.destructive_holds
-WHERE (merchant_id=$1::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
+WHERE (merchant_id=$1::uuid OR (scope='deployment' AND cleared_at IS NULL))
   AND ($2::uuid IS NULL OR id>$2::uuid)
 ORDER BY id LIMIT $3::int
 `
@@ -627,8 +564,7 @@ type ListDestructiveHoldsParams struct {
 	RowLimit   int32
 }
 
-// A merchant's holds are its own and the deployment's open trip, wherever it
-// opened: that trip refuses every merchant's destructive actions.
+// A merchant's holds are its own and the deployment's open trips.
 func (q *Queries) ListDestructiveHolds(ctx context.Context, arg ListDestructiveHoldsParams) ([]BillingDestructiveHold, error) {
 	rows, err := q.db.Query(ctx, listDestructiveHolds, arg.MerchantID, arg.AfterID, arg.RowLimit)
 	if err != nil {
@@ -671,7 +607,7 @@ func (q *Queries) ListDestructiveHolds(ctx context.Context, arg ListDestructiveH
 
 const listDestructiveHoldsByIDs = `-- name: ListDestructiveHoldsByIDs :many
 SELECT merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason FROM billing.destructive_holds
-WHERE (merchant_id=$1::uuid OR (scope_key='deployment' AND cleared_at IS NULL)) AND id=ANY($2::uuid[])
+WHERE (merchant_id=$1::uuid OR (scope='deployment' AND cleared_at IS NULL)) AND id=ANY($2::uuid[])
 ORDER BY id
 `
 
@@ -890,7 +826,7 @@ const lockDestructiveAdmissions = `-- name: LockDestructiveAdmissions :exec
 SELECT pg_advisory_xact_lock(hashtextextended('openrails:destructive-admissions:' || 'billing.destructive_actions'::regclass::oid::text,0))
 `
 
-// Command admission serializes only rare destructive commands, never billing.
+// Serialize external-write admissions and operator clears for this deployment.
 func (q *Queries) LockDestructiveAdmissions(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, lockDestructiveAdmissions)
 	return err
