@@ -124,12 +124,15 @@ ORDER BY p.purchased_at, p.id`
 FROM bills b
 JOIN billing.payments p ON p.merchant_id = b.merchant_id AND p.invoice_id = b.id
 JOIN billing.credit_lots lot ON lot.merchant_id = p.merchant_id AND lot.payment_id = p.id AND lot.paid_amount IS NOT NULL
-LEFT JOIN billing.balance_transactions x ON x.merchant_id = lot.merchant_id AND x.lot_id = lot.id AND x.type = 'refund'
-    AND EXISTS (SELECT 1 FROM billing.payments r WHERE r.merchant_id = x.merchant_id AND r.id = x.payment_id AND r.refunded_payment_id = lot.payment_id)`
+LEFT JOIN LATERAL (
+    SELECT x.merchant_id, x.lot_id, x.payment_id, x.amount, x.created_at, x.id FROM billing.balance_transactions x
+    JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payment_id
+    WHERE x.merchant_id = lot.merchant_id AND x.lot_id = lot.id AND x.type = 'refund' AND r.refunded_payment_id = lot.payment_id
+) x ON true`
 
 	// revenueUnitSQL: the lots' money each line priced in a merchant's unit
 	// was paid with, by spend.
-	revenueUnitSQL = revenueScope + `SELECT x.invoice_id, x.source_id, x.amount, x.created_at, lot.paid_amount, COALESCE(lot.paid_currency, lot.unit), lot.units, lot.source,
+	revenueUnitSQL = revenueScope + `SELECT x.invoice_id, x.source_id, x.amount, x.occurred_at, lot.paid_amount, COALESCE(lot.paid_currency, lot.unit), lot.units, lot.source,
        (SELECT COALESCE(sum(y.amount), 0) FROM billing.balance_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.lot_id = x.lot_id AND (y.created_at, y.id) < (x.created_at, x.id))::bigint
 FROM bills b
