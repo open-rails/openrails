@@ -599,6 +599,14 @@ export const cartSchema = z.object({
 })
 export type Cart = z.infer<typeof cartSchema>
 
+export const checkoutPreviewSchema = cartSchema.pick({
+  currency: true,
+  total: true,
+  lines: true,
+  payment_options: true,
+})
+export type CheckoutPreview = z.infer<typeof checkoutPreviewSchema>
+
 /**
  * How to pay an invoice: a saved card, a card just entered (the token of the
  * PSP's own fields, its `psp_id`), a Solana wallet (`token_symbol`, the

@@ -28,7 +28,7 @@ import { CustomerName } from "#orck/admin/components/customer-name"
 
 // ORIGINS name what an invoice bills.
 const ORIGINS: Record<string, string> = {
-  customer: "Purchase",
+  checkout: "Purchase",
   subscription: "Subscription",
   usage: "Usage",
   merchant: "Created by you",

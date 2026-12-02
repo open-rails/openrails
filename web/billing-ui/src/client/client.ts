@@ -20,6 +20,7 @@ import {
   publicConfigSchema,
   listPageSchema,
   invoiceSchema,
+  checkoutPreviewSchema,
   checkoutSessionSchema,
   collectionAttemptSchema,
   cartSchema,
@@ -43,6 +44,7 @@ import {
   type CardCaptureReference,
   type NextAction,
   type Cart,
+  type CheckoutPreview,
   type CheckoutSession,
   type Invoice,
   type CollectionAttempt,
@@ -399,6 +401,7 @@ export function createBillingClient(options: BillingClientOptions = {}) {
   const methodPage = listPageSchema(paymentMethodSchema)
   const paymentPage = listPageSchema(paymentSchema)
   const invoicePage = listPageSchema(invoiceSchema)
+  const checkoutPage = listPageSchema(checkoutSessionSchema)
   const entitlementPage = listPageSchema(customerEntitlementSchema)
   const limitPage = listPageSchema(customerLimitSchema)
   const changeOptionPage = listPageSchema(subscriptionChangeOptionSchema)
@@ -472,6 +475,28 @@ export function createBillingClient(options: BillingClientOptions = {}) {
 
     getCheckoutSession(sessionId: string, signal?: AbortSignal): Promise<CheckoutSession> {
       return json(checkoutSessionSchema, `/me/checkout-sessions/${id(sessionId)}`, { signal })
+    },
+
+    previewCheckoutSession(input: {
+      lines?: { price_id: string; quantity?: number; amount?: string }[]
+      cart?: boolean
+      signal?: AbortSignal
+    }): Promise<CheckoutPreview> {
+      return json(checkoutPreviewSchema, "/me/checkout-sessions/preview", {
+        method: "POST",
+        body: input.cart ? { cart: true } : { lines: input.lines ?? [] },
+        signal: input.signal,
+      })
+    },
+
+    listCheckoutSessions(opts: CursorOptions & {
+      status?: CheckoutSession["status"]
+      origin?: CheckoutSession["origin"]
+    } = {}): Promise<ListPage<CheckoutSession>> {
+      return json(checkoutPage, "/me/checkout-sessions", {
+        query: { ...cursorQuery(opts, 20), status: opts.status, origin: opts.origin },
+        signal: opts.signal,
+      })
     },
 
     getCheckoutSessionCollectionAttempt(

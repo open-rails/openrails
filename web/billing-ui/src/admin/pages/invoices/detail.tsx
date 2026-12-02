@@ -130,6 +130,11 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
         </Link>{" "}
         · {invoice.origin} · {invoice.currency}
       </p>
+      {invoice.checkout_session_id && (
+        <Link to={`/checkout-sessions/${invoice.checkout_session_id}`} className="text-sm underline">
+          <AdminMessage id="View checkout session" />
+        </Link>
+      )}
       <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(min(100%,max(10rem,calc((100%_-_2rem)/3))),1fr))]">
         {[
           ["Total", invoice.total],

@@ -3284,6 +3284,9 @@
     "OR-J08-S76": [
       "TestCheckoutSessionLifecycle/OR-J08-S76/a-hosted-checkout-issues-one-invoice-only-at-settlement"
     ],
+    "OR-J08-S88": [
+      "TestCheckoutConsole/OR-J08-S88/an-open-checkout-is-visible-separately-from-invoices"
+    ],
     "OR-J08-S77": [
       "TestCheckoutSessionLifecycle/OR-J08-S77/a-card-decline-and-a-later-success-keep-distinct-checkout-receipts"
     ],

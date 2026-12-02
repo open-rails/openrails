@@ -2,6 +2,7 @@ import type { AdminClient } from "./client"
 import { type PageRequest } from "./client"
 
 import type {
+  CheckoutSession,
   RecordExternalPaymentParams,
   ListPage,
   Invoice,
@@ -18,6 +19,12 @@ export interface InvoiceFilters {
   // ids reads the invoices of these ids, comma-separated, and takes no other
   // filter or page.
   ids?: string
+}
+
+export interface CheckoutFilters {
+  status?: string
+  origin?: string
+  customer_id?: string
 }
 
 // UsageAction is what staff do to an unpaid usage invoice.
@@ -45,6 +52,19 @@ export function createInvoiceEndpoints(client: AdminClient) {
 
   const getInvoice = (id: string, signal?: AbortSignal) =>
     api<Invoice>(`/admin/invoices/${id}`, { signal })
+
+  const listCheckoutSessions = (
+    filters: CheckoutFilters,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<CheckoutSession>>("/admin/checkout-sessions", {
+      query: { ...filters, ...page },
+      signal,
+    })
+
+  const getCheckoutSession = (id: string, signal?: AbortSignal) =>
+    api<CheckoutSession>(`/admin/checkout-sessions/${encodeURIComponent(id)}`, { signal })
 
   // An invoice's payments are payments naming it.
   const listInvoicePayments = (
@@ -76,5 +96,5 @@ export function createInvoiceEndpoints(client: AdminClient) {
       method: "POST",
     })
   }
-  return { listInvoices, getInvoice, listInvoicePayments, applyUsageAction }
+  return { listInvoices, getInvoice, listCheckoutSessions, getCheckoutSession, listInvoicePayments, applyUsageAction }
 }

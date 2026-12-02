@@ -5173,6 +5173,11 @@
       "name": "A hosted checkout has no invoice until its provider settles it; it then issues one paid invoice and both host events"
     },
     {
+      "id": "OR-J08-S88",
+      "journey": "J08",
+      "name": "Support staff can open a checkout session from its own console list and see its items, state and expiry before an invoice exists"
+    },
+    {
       "id": "OR-J08-S77",
       "journey": "J08",
       "name": "A checkout card decline leaves no invoice; a successful retry issues one invoice while retaining both attempt receipts"

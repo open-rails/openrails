@@ -1813,3 +1813,15 @@ test("console-shared-cards-name-each-account-on-a-card", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(fx.eve.email)
   await expect(page.getByTestId("shared-card-note")).toHaveCount(0)
 })
+
+test("console-checkout-is-separate-from-invoices", async ({ page }) => {
+  const fx = await fixture<{ checkoutID: string; description: string }>(page)
+  await open(page, "/checkout-sessions")
+  await expect(page.getByRole("heading", { name: "Checkout sessions" })).toBeVisible()
+  const checkout = page.getByRole("link", { name: fx.description, exact: true })
+  await checkout.click()
+  await expect(page).toHaveURL(new RegExp(`/checkout-sessions/${fx.checkoutID}$`))
+  await expect(page.getByRole("heading", { name: fx.description })).toBeVisible()
+  await expect(page.getByText("Expires", { exact: true })).toBeVisible()
+  await expect(page.getByRole("link", { name: "View paid invoice" })).toHaveCount(0)
+})
