@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/mail"
 	"net/textproto"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -44,8 +46,12 @@ func (s *Service) Send(ctx context.Context, args billingfact.SendArgs, last bool
 	if m.Status != statusQueued && m.Status != statusSending {
 		return nil
 	}
-	err = s.send(ctx, m, last)
-	if err != nil && last {
+	actor := destructive.Actor{Issuer: args.ActorIssuer, ID: args.ActorID, Credential: args.Credential}
+	if actor.Issuer == "" || actor.ID == "" {
+		actor = destructive.Actor{Issuer: "openrails:automation", ID: "customer_messages"}
+	}
+	err = s.send(ctx, m, actor, last)
+	if err != nil && last && !errors.Is(err, destructive.ErrHeld) {
 		var failed sendError
 		if !errors.As(err, &failed) {
 			_ = s.settle(ctx, m, settled{status: statusFailed, attempts: m.Attempts, code: errUnavailable})
@@ -60,7 +66,9 @@ const maxRecipient = 320
 // sendError is a send the sender refused, its message settled already.
 type sendError struct{ error }
 
-func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, last bool) error {
+var errUnclaimedMessage = errors.New("customer message settled before its dispatch claim")
+
+func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, actor destructive.Actor, last bool) error {
 	end := func(status, code string) error {
 		return s.settle(ctx, m, settled{status: status, attempts: m.Attempts, code: code})
 	}
@@ -121,7 +129,7 @@ func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, last bo
 	case err != nil:
 		return end(statusFailed, errRenderFailed)
 	}
-	claimed, err := s.claim(ctx, m, to.Address)
+	claimed, err := s.claim(ctx, m, actor, to.Address)
 	if err != nil || !claimed {
 		return err
 	}
@@ -211,16 +219,28 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 	return billing.MessageStatus(r.status), r.code, nil
 }
 
-// claim marks the message sending to recipient unless the customer was sent
-// RateCap messages in the last RateWindow; then it is rate_limited, and the
-// merchant has a finding. False when it does not send.
-func (s *Service) claim(ctx context.Context, m gen.GetCustomerMessageRow, recipient string) (bool, error) {
+// A claim spends the dispatch budget and records the attempt together.
+func (s *Service) claim(ctx context.Context, m gen.GetCustomerMessageRow, actor destructive.Actor, recipient string) (bool, error) {
+	if s.Admissions == nil {
+		return false, errors.New("customer email breaker is not wired")
+	}
 	now := s.Clock.Now().UTC()
 	claimed := false
+	var held error
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if err := q.LockCustomerMessages(ctx, gen.LockCustomerMessagesParams{MerchantID: m.MerchantID, CustomerID: m.CustomerID}); err != nil {
 			return err
+		}
+		current, err := q.GetCustomerMessage(ctx, gen.GetCustomerMessageParams{MerchantID: m.MerchantID, ID: m.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if current.Attempts != m.Attempts || current.Status != statusQueued && current.Status != statusSending {
+			return nil
 		}
 		sent, err := q.CountCustomerMessagesSince(ctx, gen.CountCustomerMessagesSinceParams{
 			MerchantID: m.MerchantID, CustomerID: m.CustomerID, ID: m.ID, Since: now.Add(-RateWindow),
@@ -237,11 +257,36 @@ func (s *Service) claim(ctx context.Context, m gen.GetCustomerMessageRow, recipi
 				CustomerID: m.CustomerID, MessageID: m.ID, EventType: m.EventType, Cap: RateCap, Window: RateWindow,
 			})
 		}
+		attempt, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		spend := destructive.Spend{
+			MerchantID: m.MerchantID, Class: destructive.Email, Units: 1,
+			Actor: actor,
+			Kind:  "send_customer_email", Target: fmt.Sprintf("customer_message:%s:%d", m.ID, m.Attempts+1),
+		}
+		if err := s.Admissions.AdmitExternalWriteTx(ctx, tx, spend, "customer_email:"+attempt.String()); err != nil {
+			if errors.Is(err, destructive.ErrHeld) {
+				held = err
+				return nil
+			}
+			return err
+		}
 		n, err := q.SettleCustomerMessage(ctx, settled{status: statusSending, attempts: m.Attempts + 1, recipient: recipient}.params(m, now))
+		if err == nil && n == 0 {
+			return errUnclaimedMessage
+		}
 		claimed = n == 1
 		return err
 	})
-	return claimed, err
+	if errors.Is(err, errUnclaimedMessage) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return claimed, held
 }
 
 // settled is where a message moves.

@@ -321,6 +321,9 @@ func (h *NMISaleIntentHandler) fenceSale(ctx context.Context, in gen.BillingProv
 	if err != nil {
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("instrument changed before submission", map[string]any{"not_executed": true})), false
 	}
+	if err := intents.AdmitCharge(ctx, h.database(), in, h.Sale.now()); err != nil {
+		return intents.Parked(err.Error()), false
+	}
 	// An NMI sale's submission time starts its receipt observation delay. It
 	// is written before the fence, so a fenced sale always carries it.
 	store := intents.NewStore(h.database())

@@ -300,7 +300,7 @@ A merchant renames at most every 72 hours, and a former name forwards and stays 
 | `rate_limits.subscribe.requests_per_minute` | `20` | a customer's subscription changes |
 | `rate_limits.webhook.requests_per_minute` | `1200` | provider callbacks |
 | `captcha.provider`, `captcha.site_key`, `captcha.secret_key` | `turnstile` | both keys set turn captcha on; `turnstile`, `recaptcha-v3` or `hcaptcha` |
-A bucket set to 0 is unlimited: a deployment whose gateway limits sets every bucket to 0. Captcha is on only with its keys. Every destructive action, a customer's own included, has fixed quotas ([destructive-action breaker](#destructive-action-breaker)). The example file sets the shipped limits explicitly:
+A bucket set to 0 is unlimited: a deployment whose gateway limits sets every bucket to 0. Captcha is on only with its keys. Irreversible external writes also have rolling quotas ([destructive-action breaker](#destructive-action-breaker)). The example file sets the shipped limits explicitly:
 
 ```yaml
 rate_limits:
@@ -818,18 +818,21 @@ Reading needs `merchant:pending-actions:read`, deciding `merchant:pending-action
 
 ## Destructive-action breaker
 
-One breaker counts every destructive action, whoever asks, once: a customer's own subscription cancel or card removal; a staff, application, host or automation refund, cancellation, payment-method removal, access or credit revocation, write-off, or change that archives or removes a catalog object's billable, access or routing terms; and an irreversible provider write no admitted action owns (a subscription delete or cancel at NMI, CCBill or Stripe, a card or vault delete, a refund). A command counts once whatever it touches: a price migration of many subscribers, or a catalog or configuration change of many objects, is one action, and the irreversible provider writes it causes are each gated as they execute. A batch counts each of its commands; replays and proven no-ops spend nothing; a billing import is no destructive action. Each is counted from its own record (`destructive_actions`, the subscription's status change, the provider operation), on the application's clock, so there is no separate ledger to drift.
+OpenRails checks the destructive-action breaker just before it makes an irreversible external write. A provider charge, refund, subscription cancellation or vault deletion uses this check. So does merchant email and configured outbound operator notification delivery. Local access revocations, cancellations, catalog edits and versioned configuration changes use their normal authorization, audit and recovery paths. If one local command queues several external writes, the breaker checks each external write before it runs.
 
-The quotas are fixed, per rolling hour and per rolling day, each the larger of a floor and a share of the customers active in the last 30 days (a live paid subscription or a payment):
+The same PostgreSQL breaker checks both the merchant's and the deployment's rolling one-hour and 24-hour windows, with separate budgets for charges, notifications and destructive provider writes. A provider operation with a durable idempotency key spends once per logical write. A subsequent dispatch still checks for an open hold. A send whose transport may deliver again on retry, such as SMTP, spends once per dispatch attempt. With hosted payments the gate protects the issuance of new payment authority by OpenRails. Provider-owned schedules and payment authority already issued continue at the provider.
 
-| Scope | Hour | Day |
-|---|---|---|
-| Merchant | 20, or 1 per 50 active (2 %) | 50, or 1 per 20 active (5 %) |
-| Deployment | 100, or 1 per 100 active (1 %), and at least twice the largest merchant's | 250, or 1 per 40 active (2.5 %), and at least twice the largest merchant's |
+The deployment uses fixed limits for each activity. Merchant counts are independent, and the deployment limit covers all merchants in the billing schema.
 
-Removing the vault a declined card left is counted apart, so a card-testing flood cannot spend the quotas above: per merchant 100 an hour or 1 per 25 active, 500 a day or 1 per 5; per deployment 500 or 1 per 50, 2,500 or 1 per 10.
+| Activity | Merchant hour | Merchant day | Deployment hour | Deployment day |
+| --- | ---: | ---: | ---: | ---: |
+| Refunds, provider cancellations and deletes | 20 | 50 | 100 | 250 |
+| Charges | 100 | 1,000 | 500 | 5,000 |
+| Outbound notifications | 250 | 2,500 | 1,000 | 10,000 |
 
-Past a quota the action answers `429 rate_limit_exceeded` with `Retry-After`, and its scope trips: staff get a critical `life.destructive.hold` finding and an alert, every new destructive action in the scope is refused, and queued irreversible provider writes are held (they stay pending, never dropped). A deployment trip does so for every merchant. A trip ends by itself once its windows roll back under quota, or when a person resets it, which restarts the windows:
+Declined-card vault cleanup has its own budget. Contact erasure has a separate queue and clearance policy.
+
+An external write that would cross a quota opens a hold and raises a critical `life.destructive.hold` finding. A request that dispatches synchronously can answer `429 rate_limit_exceeded` with `Retry-After`. Queued work waits at the send boundary. A deployment hold affects all merchants in the activity. The next check closes a normal hold when there is capacity again. An authorized operator can reset the scope's windows.
 
 - `GET /v1/merchant/destructive-holds` lists the merchant's trips and the deployment's open trip, wherever it opened, each open one with `ends_at`, when its windows roll back under quota if nothing more is counted; `POST /v1/merchant/destructive-holds/{id}/clear` with `{"reason": "…"}` resets one. A merchant trip takes `merchant:config:manage`; a deployment trip only `root:admin-rate-limits:unlock` (`billing.RootAdminRateLimitsUnlock`), which resets any, the open deployment trip from any merchant. It takes a person acting for themselves other than the one whose action tripped it: application keys, personal API keys and delegated identities are refused.
 - `openrails destructive-holds list [--limit N --after ID]` and `openrails destructive-holds clear <merchant> <hold-id> --operator-issuer ISSUER --operator SUBJECT --reason TEXT`.

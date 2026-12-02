@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
@@ -201,100 +202,82 @@ func configManager(t *testing.T, a *authorityWorld) (authtest.User, string) {
 	return user, signIn(t, a.auth, user).AccessToken
 }
 
+var fixtureDispatchActor = destructive.Actor{Issuer: "https://operator.critical.invalid", ID: "external-dispatch-trigger"}
+
+// externalDispatch exercises the shared dispatch admission against real PostgreSQL.
+func externalDispatch(ctx context.Context, w *world, client *openrails.Client, actor destructive.Actor, class destructive.Class, key string) error {
+	admissions := embedded.Graph(w.engine).Runtime.DestructiveAdmissions
+	return admissions.AdmitExternalWrite(ctx, destructive.Spend{
+		MerchantID: client.MerchantID().UUID(), Class: class, Units: 1, Actor: actor,
+		Kind: "fixture_external_write", Target: key,
+	}, key, nil)
+}
+
+func providerDispatch(ctx context.Context, w *world, client *openrails.Client, key string) error {
+	return externalDispatch(ctx, w, client, fixtureDispatchActor, destructive.Actions, key)
+}
+
+func dispatches(t *testing.T, w *world, client *openrails.Client, count int, key string) {
+	t.Helper()
+	for i := range count {
+		require.NoError(t, providerDispatch(t.Context(), w, client, fmt.Sprintf("%s-%d", key, i)))
+	}
+}
+
+func heldDispatch(t *testing.T, err error) {
+	t.Helper()
+	require.ErrorAs(t, err, new(*destructive.HeldError))
+}
+
 func TestDestructiveBreaker(t *testing.T) {
-	t.Run("OR-J34-S45/customer-cancels-past-the-merchant-quota-trip-its-breaker", func(t *testing.T) {
+	t.Run("OR-J34-S45/local-cancels-remain-available-past-the-external-limit", func(t *testing.T) {
 		a, journal := newNMIWorld(t, merchantHourly(3))
 		members := engineMembers(t, a, journal, 4)
-		for _, m := range members[:3] {
-			status, _, raw, err := cancelOwn(t.Context(), a, m)
+		for _, member := range members {
+			status, _, raw, err := cancelOwn(t.Context(), a, member)
 			require.NoError(t, err)
 			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Equal(t, billing.SubscriptionCanceled, statusOf(t, a.alpha, member.sub))
 		}
-		require.Empty(t, trips(t, a.alpha), "three cancels fit the hour's three")
-
-		// The fourth is refused and trips the merchant's breaker; its retry
-		// is refused by the same trip.
-		for range 2 {
-			status, retry, raw, err := cancelOwn(t.Context(), a, members[3])
-			require.NoError(t, err)
-			requireTripped(t, status, retry, raw)
-		}
-		require.Equal(t, billing.SubscriptionActive, statusOf(t, a.alpha, members[3].sub), "a refused cancel changes nothing")
-		hold := onlyTrip(t, a.alpha)
-		require.Equal(t, "merchant", hold.Scope)
-		require.Equal(t, "cancel_subscription", hold.Action)
-		require.Equal(t, "hour", hold.Window)
-		require.EqualValues(t, 3, hold.Observed)
-		require.EqualValues(t, 1, hold.Requested)
-		require.EqualValues(t, 3, hold.Ceiling)
-		require.Nil(t, hold.ClearedAt)
-		trigger, target, clearedBy := holdEvidence(t, a, hold)
-		require.Equal(t, members[3].user.ID, trigger.ID, "the trip names the customer whose cancel opened it")
-		require.Equal(t, members[3].sub.UUID().String(), target)
-		require.Nil(t, clearedBy)
-		found := trips(t, a.alpha)
-		require.Len(t, found, 1, "one finding per trip, however many refusals")
-		require.Equal(t, "critical", found[0].Severity)
-		require.Equal(t, billing.FindingStatus("requires_review"), found[0].Status)
-		require.Equal(t, 1, holdEvents(t, a.alpha, billing.HostEventDestructiveHoldOpened))
-		require.Equal(t, 1, holdAlerts(t, a.world, hold.ID), "staff hear of the trip once")
-		holds, err := a.beta.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Empty(t, holds.Items, "another merchant's breaker is its own")
+		require.Empty(t, trips(t, a.alpha))
 	})
 
 	t.Run("OR-J34-S46/a-burst-spread-over-merchants-trips-the-deployment-and-refuses-every-merchant", func(t *testing.T) {
-		// Three an hour per merchant; the deployment's own floor of one is
-		// lifted to twice that.
+		// Three writes an hour per merchant and six across the deployment.
 		w := newWorld(t, withGamma, func(w *world) {
-			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(3), flat(1) }
+			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = 3, 6 }
 		})
 		gamma, err := declaredMerchant(w.engine, "gamma")
 		require.NoError(t, err)
-		alphas, betas, gammas := accessGrants(t, w.alpha, 3, "alpha-access"), accessGrants(t, w.beta, 3, "beta-access"), accessGrants(t, gamma, 2, "gamma-access")
-		// The host's own revocations count: three, two and one, each merchant
-		// under its quota.
-		for _, g := range alphas {
-			require.NoError(t, revokeAccess(t.Context(), w.alpha, g))
-		}
-		for _, g := range betas[:2] {
-			require.NoError(t, revokeAccess(t.Context(), w.beta, g))
-		}
-		require.NoError(t, revokeAccess(t.Context(), gamma, gammas[0]))
-
-		// Gamma's second is the deployment's seventh: refused, and the
-		// deployment trips where it opened.
-		requireCode(t, revokeAccess(t.Context(), gamma, gammas[1]), billing.CodeRateLimitExceeded)
+		dispatches(t, w, w.alpha, 3, "alpha-provider")
+		dispatches(t, w, w.beta, 2, "beta-provider")
+		dispatches(t, w, gamma, 1, "gamma-provider")
+		heldDispatch(t, providerDispatch(t.Context(), w, gamma, "gamma-provider-1"))
 		hold := onlyTrip(t, gamma)
 		require.Equal(t, "deployment", hold.Scope)
 		require.Equal(t, gamma.MerchantID(), hold.MerchantID)
 		require.Equal(t, "hour", hold.Window)
 		require.EqualValues(t, 6, hold.Observed)
-		require.EqualValues(t, 6, hold.Ceiling, "twice the largest merchant's quota")
+		require.EqualValues(t, 6, hold.Ceiling)
 		require.Len(t, trips(t, gamma), 1)
 
 		// Beta, under its own quota, is refused too, and opens no trip of
 		// its own: it lists the deployment's.
-		requireCode(t, revokeAccess(t.Context(), w.beta, betas[2]), billing.CodeRateLimitExceeded)
-		require.Nil(t, accessOf(t, w.beta, betas[2].ID).RevokedAt)
+		heldDispatch(t, providerDispatch(t.Context(), w, w.beta, "beta-provider-2"))
+		grant := accessGrants(t, w.beta, 1, "beta-local-access")[0]
+		require.NoError(t, revokeAccess(t.Context(), w.beta, grant))
+		require.NotNil(t, accessOf(t, w.beta, grant.ID).RevokedAt)
 		require.Equal(t, hold.ID, onlyTrip(t, w.beta).ID)
 		require.Empty(t, trips(t, w.beta))
 	})
 
-	t.Run("OR-J34-S47/while-tripped-new-actions-are-refused-and-queued-provider-writes-wait", func(t *testing.T) {
+	t.Run("OR-J34-S47/a-held-provider-write-waits-while-local-access-changes-continue", func(t *testing.T) {
 		a, p := newNMIWorld(t)
 		bob := customerOf(a.bob)
 		sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, func(book *billing.DeclaredBilling) {
 			nmiMember(t, p, book, book.Subscriptions[0].Price, bob, "bob-nmi-membership")
 		})
 		schedule := *sub.RailSubscriptionID
-		bobs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: bob})
-		require.NoError(t, err)
-		require.Len(t, bobs.Items, 1)
-		// A one-off purchase of hers is staff's to refund.
-		sale := payNMICheckout(t, a, nmiCheckoutInvoice(t, a, "tripped-sale", false), p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false)
-		require.Equal(t, billing.InvoicePaid, sale.Status)
-		require.NotNil(t, sale.Payment.PaymentID)
 		// Alice's own cancel queues NMI's delete for the safety margin before
 		// her period ends.
 		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop renewing"})
@@ -303,24 +286,15 @@ func TestDestructiveBreaker(t *testing.T) {
 
 		// Days on, staff trip the merchant's breaker minutes before it is due.
 		advanceTo(a.world, deleteAt.Add(-10*time.Minute))
-		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(2) })
-		grants := destructiveAccesses(t, a, 3, "tripping-access")
-		for _, g := range grants[:2] {
-			require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, g))
-		}
-		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
+		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = 2 })
+		dispatches(t, a.world, a.alpha, 2, "provider-fill")
+		heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, "provider-held"))
 		hold := onlyTrip(t, a.alpha)
 		require.Equal(t, "merchant", hold.Scope)
 
-		// While tripped a customer's own cancel is refused, and so is a staff
-		// refund, before anything reaches NMI.
-		code, retry, raw, err := breakerCall(t.Context(), a, http.MethodPost, "/v1/me/subscriptions/"+bobs.Items[0].ID.String()+"/cancel", a.bobToken, map[string]any{"reason": "Stop renewing"})
-		require.NoError(t, err)
-		requireTripped(t, code, retry, raw)
-		require.Equal(t, billing.SubscriptionActive, statusOf(t, a.alpha, bobs.Items[0].ID))
-		_, err = a.alphaRemote.RefundPayment(t.Context(), "tripped-refund", *sale.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"})
-		require.Equal(t, http.StatusTooManyRequests, requireCode(t, err, billing.CodeRateLimitExceeded).Status)
-		p.money(t, 3, 2500)
+		grant := destructiveAccesses(t, a, 1, "held-local-access")[0]
+		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grant))
+		require.NotNil(t, destructiveAccess(t, a, grant.ID).RevokedAt)
 
 		// Alice's delete comes due while tripped: it waits, pending.
 		fleet := quietFleet(t, a.world)
@@ -342,28 +316,23 @@ func TestDestructiveBreaker(t *testing.T) {
 		}, 20*time.Second, 100*time.Millisecond, "the held delete runs once the trip ends")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 		require.NotNil(t, listHold(t, a.alpha, hold.ID).ClearedAt)
-		p.money(t, 3, 2500)
 	})
 
 	t.Run("OR-J34-S48/a-trip-ends-by-itself-once-its-window-rolls-back", func(t *testing.T) {
 		a := newAuthorityWorld(t, merchantHourly(2))
-		grants := destructiveAccesses(t, a, 4, "recovering-access")
-		for _, g := range grants[:2] {
-			require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, g))
-		}
-		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
+		dispatches(t, a.world, a.alpha, 2, "recovering-provider")
+		heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, "third-provider"))
 		hold := onlyTrip(t, a.alpha)
 		finding := tripFinding(t, a.alpha, hold)
 
-		// Within the hour of the revocations that filled it, it holds.
+		// Within the hour of the external writes that filled it, it holds.
 		a.clock.Advance(59 * time.Minute)
-		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
+		heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, "third-provider"))
 
 		// Past it the next action is admitted, and the trip ends with no
 		// person.
 		a.clock.Advance(2 * time.Minute)
-		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]))
-		require.NotNil(t, destructiveAccess(t, a, grants[2].ID).RevokedAt)
+		require.NoError(t, providerDispatch(t.Context(), a.world, a.alpha, "third-provider"))
 		ended := listHold(t, a.alpha, hold.ID)
 		require.NotNil(t, ended.ClearedAt)
 		require.WithinDuration(t, a.clock.Now(), *ended.ClearedAt, time.Second, "it ended at the admission that found the window under quota")
@@ -380,25 +349,21 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"resource_conflict"`)
 		// The hour now holds the one admitted: one more fits, and no trip opens.
-		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grants[3]))
+		require.NoError(t, providerDispatch(t.Context(), a.world, a.alpha, "fourth-provider"))
 		require.Equal(t, hold.ID, onlyTrip(t, a.alpha).ID)
 	})
 
 	t.Run("OR-J34-S49/only-the-right-person-resets-a-trip-and-a-reset-restarts-its-windows", func(t *testing.T) {
-		reason := billing.ClearDestructiveHoldParams{Reason: "reviewed the revocations"}
+		reason := billing.ClearDestructiveHoldParams{Reason: "reviewed the provider writes"}
 		t.Run("merchant", func(t *testing.T) {
 			a := newAuthorityWorld(t, merchantHourly(2))
-			grants := destructiveAccesses(t, a, 5, "reset-access")
-			// Alice, who holds the merchant's configuration authority, trips it.
-			revoke := func(g billing.ProductAccessGrant) (int, []byte) {
-				return a.request(t, "POST", "/v1/admin/product-access/"+g.ID.String()+"/revoke", a.aliceToken, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			actor := destructive.Actor{Issuer: authtest.Issuer, ID: a.alice.ID}
+			send := func(key string) error {
+				return externalDispatch(t.Context(), a.world, a.alpha, actor, destructive.Actions, key)
 			}
-			for _, g := range grants[:2] {
-				status, raw := revoke(g)
-				require.Equal(t, http.StatusNoContent, status, string(raw))
-			}
-			status, raw := revoke(grants[2])
-			require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+			require.NoError(t, send("first"))
+			require.NoError(t, send("second"))
+			heldDispatch(t, send("third"))
 			hold := onlyTrip(t, a.alpha)
 			require.Equal(t, "merchant", hold.Scope)
 			trigger, _, _ := holdEvidence(t, a, hold)
@@ -429,7 +394,7 @@ func TestDestructiveBreaker(t *testing.T) {
 
 			// The merchant's configuration manager resets it.
 			finding := tripFinding(t, a.alpha, hold)
-			status, raw = a.request(t, "POST", clear, managerToken, reason)
+			status, raw := a.request(t, "POST", clear, managerToken, reason)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			_, _, clearedBy := holdEvidence(t, a, hold)
 			require.NotNil(t, clearedBy)
@@ -442,12 +407,9 @@ func TestDestructiveBreaker(t *testing.T) {
 			// The reset restarts the merchant's windows: two more fit the same
 			// hour, and the next trips it again.
 			a.clock.Advance(time.Minute)
-			for _, g := range grants[2:4] {
-				status, raw := revoke(g)
-				require.Equal(t, http.StatusNoContent, status, string(raw))
-			}
-			status, raw = revoke(grants[4])
-			require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+			require.NoError(t, send("third"))
+			require.NoError(t, send("fourth"))
+			heldDispatch(t, send("fifth"))
 			holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 			require.NoError(t, err)
 			require.Len(t, holds.Items, 2)
@@ -457,19 +419,13 @@ func TestDestructiveBreaker(t *testing.T) {
 			a := newAuthorityWorldWithAuth(t, func(c *authkit.Config) {
 				operator = c.Roles.Root.Role("breaker-operator", mustPermission(t, string(billing.RootConfigManage)), mustPermission(t, string(billing.RootAdminRateLimitsUnlock)))
 			}, withGamma, func(w *world) {
-				w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(2), flat(4) }
+				w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = 2, 4 }
 			})
 			gamma, err := declaredMerchant(a.engine, "gamma")
 			require.NoError(t, err)
-			alphas := accessGrants(t, a.alpha, 2, "alpha-access")
-			for _, client := range []*openrails.Client{a.beta, gamma} {
-				for _, g := range accessGrants(t, client, 2, "filling-access") {
-					require.NoError(t, revokeAccess(t.Context(), client, g))
-				}
-			}
-			// Alpha's first is the deployment's fifth: refused, and the
-			// deployment trips.
-			requireCode(t, revokeAccess(t.Context(), a.alpha, alphas[0]), billing.CodeRateLimitExceeded)
+			dispatches(t, a.world, a.beta, 2, "beta-provider")
+			dispatches(t, a.world, gamma, 2, "gamma-provider")
+			heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, "alpha-provider-0"))
 			hold := onlyTrip(t, a.alpha)
 			require.Equal(t, "deployment", hold.Scope)
 			clear := "/v1/merchant/destructive-holds/" + hold.ID.String() + "/clear"
@@ -494,107 +450,72 @@ func TestDestructiveBreaker(t *testing.T) {
 
 			// The reset restarts the deployment's windows: alpha's two fit
 			// beside beta's and gamma's four of the same hour.
-			for _, g := range alphas {
-				require.NoError(t, revokeAccess(t.Context(), a.alpha, g))
-			}
+			dispatches(t, a.world, a.alpha, 2, "alpha-provider")
 		})
 	})
 
-	t.Run("OR-J34-S50/a-days-ordinary-churn-under-its-customers-quota-trips-nothing", func(t *testing.T) {
-		// Ten active customers allow four cancels an hour (one per three)
-		// and five a day (one per two).
+	t.Run("OR-J34-S50/external-write-quotas-use-fixed-rolling-windows", func(t *testing.T) {
+		// The hour and day limits remain fixed with ten active customers.
 		a, journal := newNMIWorld(t, func(w *world) {
 			w.limits = func(l *destructive.Limits) {
-				l.Merchant = destructive.Windows{Hour: destructive.Quota{Floor: 1, Per: 3}, Day: destructive.Quota{Floor: 1, Per: 2}}
+				l.Merchant = destructive.Windows{Hour: 4, Day: 5}
 			}
 		})
-		members := engineMembers(t, a, journal, 10)
-		cancel := func(m breakerMember) {
-			t.Helper()
-			status, _, raw, err := cancelOwn(t.Context(), a, m)
-			require.NoError(t, err)
-			require.Equal(t, http.StatusOK, status, string(raw))
-		}
-		// A price change's wave fills the hour, and the day's churn goes on.
-		for _, m := range members[:4] {
-			cancel(m)
-		}
+		engineMembers(t, a, journal, 10)
+		dispatches(t, a.world, a.alpha, 4, "first-hour")
 		a.clock.Advance(time.Hour + time.Minute)
-		cancel(members[4])
-		require.Empty(t, trips(t, a.alpha), "a day under its customers' quota trips nothing")
+		require.NoError(t, providerDispatch(t.Context(), a.world, a.alpha, "fifth-provider"))
+		require.Empty(t, trips(t, a.alpha), "external writes inside the quota leave the breaker open")
 		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Empty(t, holds.Items)
 
-		// The day's quota is exactly what its customers allow.
-		status, retry, raw, err := cancelOwn(t.Context(), a, members[5])
-		require.NoError(t, err)
-		requireTripped(t, status, retry, raw)
+		// The sixth write exceeds the rolling day limit.
+		heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, "sixth-provider"))
 		hold := onlyTrip(t, a.alpha)
 		require.Equal(t, "day", hold.Window)
 		require.EqualValues(t, 5, hold.Observed)
 		require.EqualValues(t, 5, hold.Ceiling)
 	})
 
-	t.Run("OR-J34-S51/concurrent-cancels-at-the-edge-admit-exactly-what-fits", func(t *testing.T) {
-		a, journal := newNMIWorld(t, merchantHourly(3))
-		members := engineMembers(t, a, journal, 6)
-		type outcome struct {
-			status int
-			raw    []byte
-			err    error
-		}
+	t.Run("OR-J34-S51/concurrent-external-writes-admit-exactly-what-fits", func(t *testing.T) {
+		w := newWorld(t, merchantHourly(3))
 		start := make(chan struct{})
-		outcomes := make(chan outcome, len(members))
-		for _, m := range members {
+		outcomes := make(chan error, 6)
+		for index := range 6 {
 			go func() {
 				<-start
-				status, _, raw, err := cancelOwn(t.Context(), a, m)
-				outcomes <- outcome{status, raw, err}
+				outcomes <- providerDispatch(t.Context(), w, w.alpha, fmt.Sprintf("competing-provider-%d", index))
 			}()
 		}
 		close(start)
-		statuses := map[int]int{}
-		for range members {
-			o := <-outcomes
-			require.NoError(t, o.err)
-			statuses[o.status]++
-			if o.status == http.StatusTooManyRequests {
-				require.Contains(t, string(o.raw), `"code":"rate_limit_exceeded"`)
+		admitted := 0
+		for range 6 {
+			err := <-outcomes
+			if err == nil {
+				admitted++
+			} else {
+				heldDispatch(t, err)
 			}
 		}
-		require.Equal(t, map[int]int{http.StatusOK: 3, http.StatusTooManyRequests: 3}, statuses)
-		canceled := 0
-		for _, m := range members {
-			if statusOf(t, a.alpha, m.sub) == billing.SubscriptionCanceled {
-				canceled++
-			}
-		}
-		require.Equal(t, 3, canceled, "exactly the admitted cancels took effect")
-		hold := onlyTrip(t, a.alpha)
+		require.Equal(t, 3, admitted)
+		hold := onlyTrip(t, w.alpha)
 		require.EqualValues(t, 3, hold.Observed)
 		require.EqualValues(t, 3, hold.Ceiling)
-		require.Len(t, trips(t, a.alpha), 1)
+		require.Len(t, trips(t, w.alpha), 1)
 	})
 
 	t.Run("OR-J34-S52/every-merchant-lists-the-deployments-open-trip-and-when-it-ends", func(t *testing.T) {
 		// Two an hour per merchant, four for the deployment.
 		w := newWorld(t, withGamma, func(w *world) {
-			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(2), flat(4) }
+			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = 2, 4 }
 		})
 		gamma, err := declaredMerchant(w.engine, "gamma")
 		require.NoError(t, err)
-		alphas := accessGrants(t, w.alpha, 1, "alpha-access")
-		for _, g := range accessGrants(t, w.beta, 2, "beta-access") {
-			require.NoError(t, revokeAccess(t.Context(), w.beta, g))
-		}
-		for _, g := range accessGrants(t, gamma, 2, "gamma-access") {
-			require.NoError(t, revokeAccess(t.Context(), gamma, g))
-		}
+		dispatches(t, w, w.beta, 2, "beta-provider")
+		dispatches(t, w, gamma, 2, "gamma-provider")
 		filled := w.clock.Now()
-		// Alpha's first is the deployment's fifth: the deployment trips at
-		// alpha.
-		requireCode(t, revokeAccess(t.Context(), w.alpha, alphas[0]), billing.CodeRateLimitExceeded)
+		heldDispatch(t, providerDispatch(t.Context(), w, w.alpha, "alpha-provider"))
 		hold := onlyTrip(t, w.alpha)
 		require.Equal(t, "deployment", hold.Scope)
 
@@ -616,10 +537,10 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Empty(t, trips(t, w.beta), "the finding stays where it opened")
 
 		// A reviewer at beta resets it while it holds; alpha keeps it, cleared,
-		// and the deployment's windows restarted, alpha's refused revoke fits.
+		// and the deployment's windows restarted, the waiting provider write fits.
 		reviewer, err := w.beta.ActingFor(holdReviewer)
 		require.NoError(t, err)
-		cleared, err := reviewer.ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the deployment's revocations"})
+		cleared, err := reviewer.ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the deployment's provider writes"})
 		require.NoError(t, err)
 		require.Equal(t, hold.ID, cleared.ID)
 		require.NotNil(t, cleared.ClearedAt)
@@ -628,6 +549,62 @@ func TestDestructiveBreaker(t *testing.T) {
 		holds, err := w.beta.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Empty(t, holds.Items, "an ended deployment trip is listed where it opened")
-		require.NoError(t, revokeAccess(t.Context(), w.alpha, alphas[0]))
+		require.NoError(t, providerDispatch(t.Context(), w, w.alpha, "alpha-provider"))
+	})
+
+	t.Run("OR-J34-S53/charges-and-notifications-have-independent-dispatch-limits", func(t *testing.T) {
+		w := newWorld(t, func(w *world) {
+			w.limits = func(l *destructive.Limits) {
+				l.ChargeMerchant.Hour = 1
+				l.EmailMerchant.Hour = 1
+				l.Merchant.Hour = 1
+			}
+		})
+		send := func(class destructive.Class, key string) error {
+			return externalDispatch(t.Context(), w, w.alpha, fixtureDispatchActor, class, key)
+		}
+		require.NoError(t, send(destructive.Charge, "charge-one"))
+		require.NoError(t, send(destructive.Charge, "charge-one"))
+		heldDispatch(t, send(destructive.Charge, "charge-two"))
+		heldDispatch(t, send(destructive.Charge, "charge-one"))
+		require.NoError(t, send(destructive.Email, "email-one"))
+		heldDispatch(t, send(destructive.Email, "email-two"))
+		require.NoError(t, send(destructive.Actions, "delete-one"))
+		holds, err := w.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		require.NoError(t, err)
+		require.Len(t, holds.Items, 2)
+		for _, hold := range holds.Items {
+			require.EqualValues(t, 1, hold.Observed)
+			require.Nil(t, hold.ClearedAt)
+		}
+	})
+
+	t.Run("OR-J34-S54/an-admin-refund-burst-stops-before-the-provider", func(t *testing.T) {
+		a, gateway := newPaymentWorld(t)
+		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = 2 })
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, saleInput(t, a, gateway), map[string]string{"Idempotency-Key": "refund-burst-sale"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var invoice billing.Invoice
+		require.NoError(t, json.Unmarshal(raw, &invoice))
+		require.NotNil(t, invoice.Payment.PaymentID)
+		path := "/v1/admin/payments/" + invoice.Payment.PaymentID.String() + "/refunds"
+		for i, want := range []int{http.StatusCreated, http.StatusCreated, http.StatusAccepted} {
+			status, raw := a.request(t, http.MethodPost, path, a.aliceToken, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "refund request"}, map[string]string{"Idempotency-Key": fmt.Sprintf("refund-burst-%d", i)})
+			require.Equal(t, want, status, string(raw))
+		}
+		var refunds int
+		for _, effect := range gateway.effects(t) {
+			if effect.Kind == "refund" {
+				refunds++
+			}
+		}
+		require.Equal(t, 2, refunds)
+		hold := onlyTrip(t, a.alpha)
+		require.Equal(t, "stripe_refund", hold.Action)
+		actor, _, _ := holdEvidence(t, a, hold)
+		require.Equal(t, a.alice.ID, actor.ID)
+		clear := "/v1/merchant/destructive-holds/" + hold.ID.String() + "/clear"
+		status, raw = a.request(t, http.MethodPost, clear, a.aliceToken, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
+		require.Equal(t, http.StatusForbidden, status, string(raw))
 	})
 }
