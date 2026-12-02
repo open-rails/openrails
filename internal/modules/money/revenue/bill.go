@@ -299,6 +299,13 @@ func (b Bill) Apply() Applied {
 		if c := x.r.Recorded.Compare(y.r.Recorded); c != 0 {
 			return c
 		}
+		// At one instant a recovery follows the chargebacks it may restore.
+		if xw, yw := x.r.Kind == DisputeWon, y.r.Kind == DisputeWon; xw != yw {
+			if xw {
+				return 1
+			}
+			return -1
+		}
 		return strings.Compare(x.r.ID, y.r.ID)
 	})
 	completed := b.Completed.UTC().Truncate(time.Microsecond)
