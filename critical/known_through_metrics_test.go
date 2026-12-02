@@ -33,7 +33,6 @@ func readThrough(t *testing.T, a *authorityWorld, key string, at time.Time) {
 // as an operator removing them does, and serves it: the PSP cannot be read.
 func disconnectPSP(t *testing.T, a *authorityWorld, key string) {
 	t.Helper()
-	require.NoError(t, a.engine.Close(t.Context()))
 	m := cfgMerchant(a.cfg, "alpha")
 	psps := billing.PSPs{}
 	for k, c := range m.PSPs {
@@ -43,6 +42,17 @@ func disconnectPSP(t *testing.T, a *authorityWorld, key string) {
 		psps[k] = c
 	}
 	m.PSPs = psps
+	restartAlpha(t, a, m)
+	require.False(t, pspReadable(t, a.alpha, key))
+	// Its catch-up finds it cannot be read: stale from now.
+	require.NoError(t, worldVerifier(a.world).CatchUp(t.Context(), a.alpha.MerchantID(), pspIDOf(t, a.alpha, key).UUID()))
+}
+
+// restartAlpha restarts alpha's engine on declaration m, as an operator
+// changing it does, and serves it. No fleet runs on it.
+func restartAlpha(t *testing.T, a *authorityWorld, m billing.MerchantDeclaration) {
+	t.Helper()
+	require.NoError(t, a.engine.Close(t.Context()))
 	setCfgMerchant(&a.cfg, "alpha", m)
 	var err error
 	a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
@@ -57,9 +67,6 @@ func disconnectPSP(t *testing.T, a *authorityWorld, key string) {
 	a.serve(t)
 	a.alphaRemote = a.remote(t, a.alpha.MerchantID(), a.alphaKey.Secret)
 	a.betaRemote = a.remote(t, a.beta.MerchantID(), a.betaKey.Secret)
-	require.False(t, pspReadable(t, a.alpha, key))
-	// Its catch-up finds it cannot be read: stale from now.
-	require.NoError(t, worldVerifier(a.world).CatchUp(t.Context(), a.alpha.MerchantID(), pspIDOf(t, a.alpha, key).UUID()))
 }
 
 // readThenStale is alpha's NMI book imported and read at its as_of, its
@@ -236,8 +243,8 @@ func renewalRead(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], l
 	}
 	require.NoError(t, rows.Err())
 	var verification string
-	err = a.pool.QueryRow(t.Context(), "SELECT format('unverified at %s, %s reads, last at %s: %s', unverified_at, reads, last_read_at, last_error) FROM "+
-		pgx.Identifier{a.schema, "subscription_verifications"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2", a.alpha.MerchantID().UUID(), live.subs[0].UUID()).Scan(&verification)
+	err = a.pool.QueryRow(t.Context(), "SELECT format('unverified at %s, %s reads, last at %s: %s', created_at, attempts, last_read_at, last_error) FROM "+
+		pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2 AND reason = 'unverified'", a.alpha.MerchantID().UUID(), live.subs[0].UUID()).Scan(&verification)
 	if err != nil {
 		verification = err.Error()
 	}

@@ -244,7 +244,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		{Kind: riverjobs.KindUsagePosting, Run: posting.Pass, DueBy: posting.DueBy},
 		{Kind: riverjobs.KindUsageDeliverySweep, Run: usageDelivery.Pass, DueBy: usageDelivery.DueBy},
 		{Kind: riverjobs.KindDunning, Run: dunning.Pass, DueBy: dunning.DueBy},
-		{Kind: riverjobs.KindSubscriptionVerificationRetry, Run: r.Verifier.RetryDue},
+		{Kind: riverjobs.KindPSPReadRetry, Run: r.Verifier.RetryDue},
 		{Kind: riverjobs.KindCreditExpiry, Run: creditExpiry.Pass, DueBy: creditExpiry.DueBy},
 		{Kind: riverjobs.KindEarnedTierRefresh, Run: func(ctx context.Context) error {
 			return merchantconfig.RefreshDueTiers(ctx, r.DB, clock.Now().UTC())

@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/parking"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // nmiPSPReader reads NMI schedules for the queue. NMI batches two reads used
@@ -587,4 +589,80 @@ func (r *vaultRosters) nmi(ctx context.Context, client *nmi.NMIClient, merchantI
 // last four and expiry.
 func nmiCardRef(vault string, c *vaultCard) string {
 	return fmt.Sprintf("nmi_vault:%s:%s:%s:%02d%04d", vault, c.BillingID, c.Card.Last4, c.Card.ExpMonth, c.Card.ExpYear)
+}
+
+// NMIReader is the merchant's armed NMI client and the PSP it reads.
+func NMIReader(armed MerchantPullClients) (*nmi.NMIClient, uuid.UUID) {
+	p, ok := armed.Probers[ProviderNMI].(*NMISubscriptionProber)
+	if !ok || p.Client == nil {
+		return nil, uuid.Nil
+	}
+	return p.Client, armed.Coverage[ProviderNMI].Binding.ID
+}
+
+func nmiRosterEntry(id string, next time.Time, now time.Time) RemoteSubscription {
+	entry := RemoteSubscription{RailSubscriptionID: id, Status: SubscriptionStatusUnknown}
+	if !next.IsZero() {
+		n := next
+		entry.NextBillingAt = &n
+		entry.Status = SubscriptionStatusActive
+		if next.Before(now.Truncate(24 * time.Hour)) {
+			entry.Status = SubscriptionStatusPastDue
+		}
+	}
+	return entry
+}
+
+// vaultsOf maps each row to the NMI vault its stored card lives in.
+func vaultsOf(ctx context.Context, database *db.DB, subs []*models.Subscription) (map[uuid.UUID]string, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(subs))
+	for _, s := range subs {
+		ids = append(ids, s.ID)
+	}
+	rows, err := database.Gen(ctx).ListSubscriptionVaultRefs(ctx, gen.ListSubscriptionVaultRefsParams{MerchantID: mid.UUID(), Ids: ids})
+	if err != nil {
+		return nil, fmt.Errorf("verify: load vaults: %w", err)
+	}
+	out := map[uuid.UUID]string{}
+	for _, row := range rows {
+		out[row.ID] = strings.TrimSpace(models.DerefStr(row.RailCustomerRef))
+	}
+	return out, nil
+}
+
+func remoteSale(sale nmi.SaleAction, railSubID string) (RemoteTransaction, error) {
+	if err := moneyutil.RequireFiatCurrency(sale.Currency); err != nil {
+		return RemoteTransaction{}, err
+	}
+	if sale.At.IsZero() {
+		return RemoteTransaction{}, errors.New("NMI sale has no readable action time")
+	}
+	amount, err := moneyutil.DecimalToRailMinor(sale.Currency, sale.Amount)
+	if err != nil {
+		return RemoteTransaction{}, err
+	}
+	t := RemoteTransaction{TransactionID: sale.TransactionID, SubscriptionID: railSubID, Type: TransactionTypeSale, Success: sale.Success,
+		AmountCents: int64(amount), Currency: sale.Currency, OccurredAt: sale.At, Answer: sale.Evidence, CustomerRef: sale.Vault}
+	if !sale.Success {
+		t.Type, t.DeclineReason, t.DeclineCode = TransactionTypeDecline, sale.Evidence.Text, sale.Evidence.Code
+	}
+	return t, nil
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }

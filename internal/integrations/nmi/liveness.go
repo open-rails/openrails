@@ -199,7 +199,7 @@ type CycleTransaction struct {
 // authorizations, approved or not. One with an unreadable date counts. Card
 // validations move no money and are left out. Each read is unpaged, so it is
 // NMI's whole answer.
-func (c *NMIClient) ReadCycleTransactions(ctx context.Context, scope CycleScope, since time.Time) ([]CycleTransaction, error) {
+func (c *NMIClient) ReadCycleTransactions(ctx context.Context, scope CycleScope, since time.Time) ([]QueryTransaction, error) {
 	var filters []QueryFilter
 	if id := strings.TrimSpace(scope.ScheduleID); id != "" {
 		filters = append(filters, QueryFilter{SubscriptionID: id})
@@ -216,7 +216,7 @@ func (c *NMIClient) ReadCycleTransactions(ctx context.Context, scope CycleScope,
 		return nil, errors.New("a schedule, order or vault is required")
 	}
 	seen := map[string]bool{}
-	var out []CycleTransaction
+	var out []QueryTransaction
 	since = since.Truncate(time.Second) // NMI dates whole seconds
 	for _, filter := range filters {
 		if !since.IsZero() {
@@ -229,7 +229,7 @@ func (c *NMIClient) ReadCycleTransactions(ctx context.Context, scope CycleScope,
 		for _, txn := range report.Transactions {
 			if t, ok := CycleTransactionOf(txn, since); ok && (t.TransactionID == "" || !seen[t.TransactionID]) {
 				seen[t.TransactionID] = true
-				out = append(out, t)
+				out = append(out, txn)
 			}
 		}
 	}

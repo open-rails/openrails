@@ -448,6 +448,26 @@
       "name": "Unverified subscription is read with its own PSP and a sibling account's absence cancels nothing"
     },
     {
+      "id": "OR-J15-S123",
+      "journey": "J15",
+      "name": "An off-schedule NMI sale is attributed by either reader first"
+    },
+    {
+      "id": "OR-J15-S124",
+      "journey": "J15",
+      "name": "NMI's decision reads go fifty schedules to a recurring report and a transaction search: after NMI renews 120 members, the due pass's verifications read no schedule alone, and a month's catch-up of the stale PSP reads its 120 in three recurring reports and at most six searches, no schedule or vault alone, recording every renewal the gap hid"
+    },
+    {
+      "id": "OR-J15-S125",
+      "journey": "J15",
+      "name": "A row whose read fails alone (its renewal in a currency no card rail takes) is recorded on its verification and keeps the PSP current; the stale PSP's catch-up reads it again, records the failure on it, renews the rest of the gap and ends the episode without error: the row stays unverified with its access and is told unconfirmed"
+    },
+    {
+      "id": "OR-J15-S126",
+      "journey": "J15",
+      "name": "A verification queued while its PSP's reads job sleeps on a failed row's backoff, its notification missed (the listener down), is read by the job the same billing pass's retry scan wakes, not when the sleep ends"
+    },
+    {
       "id": "OR-J15-S07",
       "journey": "J15",
       "name": "A burst of automatic verification reads only flagged NMI subscriptions with their own PSP's credentials"

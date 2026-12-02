@@ -169,9 +169,15 @@ SELECT count(*) FILTER (WHERE s.status = 'active')::bigint AS active,
        count(*) FILTER (WHERE s.status = 'past_due')::bigint AS past_due,
        count(*) FILTER (WHERE s.status = 'awaiting_method')::bigint AS awaiting_method,
        count(*) FILTER (WHERE s.status = 'unverified')::bigint AS unverified,
-       COALESCE(EXTRACT(EPOCH FROM ($1::timestamptz - min(v.unverified_at) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
+       COALESCE(EXTRACT(EPOCH FROM ($1::timestamptz - min(COALESCE(v.created_at, entered.occurred_at)) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
 FROM billing.subscriptions s
-LEFT JOIN billing.subscription_verifications v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id
+LEFT JOIN billing.psp_reads v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id AND v.reason = 'unverified'
+LEFT JOIN LATERAL (
+    SELECT c.occurred_at FROM billing.subscription_changes c
+    WHERE v.created_at IS NULL AND c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'status'
+      AND c.to_status = 'unverified' AND c.from_status IS DISTINCT FROM 'unverified'
+    ORDER BY c.occurred_at DESC, c.id DESC LIMIT 1
+) entered ON s.status = 'unverified'
 WHERE s.merchant_id = $2::uuid
   AND s.deleted_at IS NULL
   AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
@@ -230,91 +236,6 @@ func (q *Queries) CountUnknownOperations(ctx context.Context, arg CountUnknownOp
 	var i CountUnknownOperationsRow
 	err := row.Scan(&i.OpenCount, &i.OldestAgeSeconds)
 	return i, err
-}
-
-const countUnverifiedNMISubscriptionsByPSP = `-- name: CountUnverifiedNMISubscriptionsByPSP :many
-SELECT psp_id, count(*)::bigint AS rows FROM billing.subscriptions
-WHERE merchant_id = $1::uuid AND rail = 'nmi' AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
-GROUP BY psp_id
-ORDER BY psp_id
-`
-
-type CountUnverifiedNMISubscriptionsByPSPRow struct {
-	PspID uuid.UUID
-	Rows  int64
-}
-
-// How many unverified NMI rows each of the merchant's NMI PSPs holds: each PSP
-// is read in bulk or row by row on its own count.
-func (q *Queries) CountUnverifiedNMISubscriptionsByPSP(ctx context.Context, merchantID uuid.UUID) ([]CountUnverifiedNMISubscriptionsByPSPRow, error) {
-	rows, err := q.db.Query(ctx, countUnverifiedNMISubscriptionsByPSP, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CountUnverifiedNMISubscriptionsByPSPRow
-	for rows.Next() {
-		var i CountUnverifiedNMISubscriptionsByPSPRow
-		if err := rows.Scan(&i.PspID, &i.Rows); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const countUnverifiedSubscriptionsByPSP = `-- name: CountUnverifiedSubscriptionsByPSP :many
-SELECT psp_id, rail, count(*)::bigint AS rows FROM billing.subscriptions
-WHERE merchant_id = $1::uuid AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
-GROUP BY psp_id, rail
-ORDER BY psp_id
-`
-
-type CountUnverifiedSubscriptionsByPSPRow struct {
-	PspID uuid.UUID
-	Rail  string
-	Rows  int64
-}
-
-// Every rail's unverified rows a provider read verifies, per PSP.
-func (q *Queries) CountUnverifiedSubscriptionsByPSP(ctx context.Context, merchantID uuid.UUID) ([]CountUnverifiedSubscriptionsByPSPRow, error) {
-	rows, err := q.db.Query(ctx, countUnverifiedSubscriptionsByPSP, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CountUnverifiedSubscriptionsByPSPRow
-	for rows.Next() {
-		var i CountUnverifiedSubscriptionsByPSPRow
-		if err := rows.Scan(&i.PspID, &i.Rail, &i.Rows); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const deleteNMIBulkCheckpoint = `-- name: DeleteNMIBulkCheckpoint :exec
-DELETE FROM billing.psp_refresh_watermarks
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = 'bulk_verify'
-`
-
-type DeleteNMIBulkCheckpointParams struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-}
-
-func (q *Queries) DeleteNMIBulkCheckpoint(ctx context.Context, arg DeleteNMIBulkCheckpointParams) error {
-	_, err := q.db.Exec(ctx, deleteNMIBulkCheckpoint, arg.MerchantID, arg.PspID)
-	return err
 }
 
 const getPSPFindingByIdentity = `-- name: GetPSPFindingByIdentity :one
@@ -896,54 +817,6 @@ func (q *Queries) ListDeadSubsWithLiveAccess(ctx context.Context, arg ListDeadSu
 			&i.CurrentPeriodEndsAt,
 			&i.EndedAt,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listDueSubscriptionVerifications = `-- name: ListDueSubscriptionVerifications :many
-SELECT v.merchant_id, v.subscription_id
-FROM billing.subscription_verifications v
-JOIN billing.subscriptions s ON s.merchant_id = v.merchant_id AND s.id = v.subscription_id
-JOIN billing.merchants m ON m.id = v.merchant_id
-WHERE COALESCE(v.last_read_at, v.unverified_at) <= $1::timestamptz
-  AND m.status = 'active' AND m.deleted_at IS NULL
-  AND s.status = 'unverified' AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
-  AND s.rail IN ('nmi', 'stripe', 'ccbill')
-  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
-                  AND r.reason IN ('import', 'resolve_schedule', 'roster') AND r.attempts = 0)
-ORDER BY COALESCE(v.last_read_at, v.unverified_at), v.merchant_id, v.subscription_id
-LIMIT $2::int
-`
-
-type ListDueSubscriptionVerificationsParams struct {
-	ReadBefore time.Time
-	RowLimit   int32
-}
-
-type ListDueSubscriptionVerificationsRow struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-// CROSS-MERCHANT: route due verification ids. The workers read the owning PSP
-// and apply decisions inside each merchant's scope.
-func (q *Queries) ListDueSubscriptionVerifications(ctx context.Context, arg ListDueSubscriptionVerificationsParams) ([]ListDueSubscriptionVerificationsRow, error) {
-	rows, err := q.db.Query(ctx, listDueSubscriptionVerifications, arg.ReadBefore, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListDueSubscriptionVerificationsRow
-	for rows.Next() {
-		var i ListDueSubscriptionVerificationsRow
-		if err := rows.Scan(&i.MerchantID, &i.SubscriptionID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1536,7 +1409,6 @@ type ListRecordedSubscriptionChargesRow struct {
 	ResponseCode   string
 }
 
-// Recorded charges (payments) and declines (attempts) a bulk pass decides from.
 func (q *Queries) ListRecordedSubscriptionCharges(ctx context.Context, arg ListRecordedSubscriptionChargesParams) ([]ListRecordedSubscriptionChargesRow, error) {
 	rows, err := q.db.Query(ctx, listRecordedSubscriptionCharges, arg.MerchantID, arg.SubscriptionIds, arg.Since)
 	if err != nil {
@@ -1712,49 +1584,6 @@ func (q *Queries) ListSubscriptionVaultRefs(ctx context.Context, arg ListSubscri
 	return items, nil
 }
 
-const listUnreadSubscriptionVerifications = `-- name: ListUnreadSubscriptionVerifications :many
-SELECT v.merchant_id, v.subscription_id
-FROM billing.subscription_verifications v
-JOIN billing.subscriptions s ON s.merchant_id = v.merchant_id AND s.id = v.subscription_id
-JOIN billing.merchants m ON m.id = v.merchant_id
-WHERE v.last_read_at IS NULL
-  AND m.status = 'active' AND m.deleted_at IS NULL
-  AND s.status = 'unverified' AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
-  AND s.rail IN ('nmi', 'stripe', 'ccbill')
-  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
-                  AND r.reason IN ('import', 'resolve_schedule', 'roster') AND r.attempts = 0)
-ORDER BY v.unverified_at, v.merchant_id, v.subscription_id
-LIMIT $1::int
-`
-
-type ListUnreadSubscriptionVerificationsRow struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-// CROSS-MERCHANT: route unverified rows no read has reached yet, what a
-// verifier missed while it was not listening.
-func (q *Queries) ListUnreadSubscriptionVerifications(ctx context.Context, rowLimit int32) ([]ListUnreadSubscriptionVerificationsRow, error) {
-	rows, err := q.db.Query(ctx, listUnreadSubscriptionVerifications, rowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListUnreadSubscriptionVerificationsRow
-	for rows.Next() {
-		var i ListUnreadSubscriptionVerificationsRow
-		if err := rows.Scan(&i.MerchantID, &i.SubscriptionID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listUnresolvedReceiptFindings = `-- name: ListUnresolvedReceiptFindings :many
 SELECT id, substr(cause_key, 9)::text AS transaction_id, (evidence->>'subscription_id')::text AS subscription_id
 FROM billing.operator_findings
@@ -1860,82 +1689,18 @@ func (q *Queries) ListUnresolvedScheduleSubscriptions(ctx context.Context, arg L
 	return items, nil
 }
 
-const listUnverifiedSubscriptionIDsForPSP = `-- name: ListUnverifiedSubscriptionIDsForPSP :many
-SELECT id FROM billing.subscriptions
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-  AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
-ORDER BY current_period_ends_at NULLS FIRST
-`
-
-type ListUnverifiedSubscriptionIDsForPSPParams struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-}
-
-func (q *Queries) ListUnverifiedSubscriptionIDsForPSP(ctx context.Context, arg ListUnverifiedSubscriptionIDsForPSPParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listUnverifiedSubscriptionIDsForPSP, arg.MerchantID, arg.PspID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUnverifiedSubscriptionIDsIn = `-- name: ListUnverifiedSubscriptionIDsIn :many
-SELECT s.id FROM billing.subscriptions s
-WHERE s.merchant_id = $1::uuid AND s.id = ANY($2::uuid[])
-  AND s.status = 'unverified' AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
-                  AND r.reason IN ('import', 'resolve_schedule', 'roster') AND r.attempts = 0)
-`
-
-type ListUnverifiedSubscriptionIDsInParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-// The named rows the Verifier reads one by one: unverified, read from a
-// provider, and with no queued read of an import or roster walk, which owns
-// the row until it is done or fails (a failed one waits out its backoff).
-func (q *Queries) ListUnverifiedSubscriptionIDsIn(ctx context.Context, arg ListUnverifiedSubscriptionIDsInParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listUnverifiedSubscriptionIDsIn, arg.MerchantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listUnverifiedSubscriptions = `-- name: ListUnverifiedSubscriptions :many
 SELECT s.id, s.psp_id, s.rail, s.unverified_reason::text AS unverified_reason,
-       v.unverified_at,
-       COALESCE(v.reads, 0)::int AS reads, v.last_read_at
+       COALESCE(v.created_at, entered.occurred_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS unverified_at,
+       COALESCE(v.attempts, 0)::int AS reads, v.last_read_at
 FROM billing.subscriptions s
-LEFT JOIN billing.subscription_verifications v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id
+LEFT JOIN billing.psp_reads v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id AND v.reason = 'unverified'
+LEFT JOIN LATERAL (
+    SELECT c.occurred_at FROM billing.subscription_changes c
+    WHERE v.created_at IS NULL AND c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'status'
+      AND c.to_status = 'unverified' AND c.from_status IS DISTINCT FROM 'unverified'
+    ORDER BY c.occurred_at DESC, c.id DESC LIMIT 1
+) entered ON s.status = 'unverified'
 WHERE s.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
   AND s.deleted_at IS NULL
@@ -1955,7 +1720,7 @@ type ListUnverifiedSubscriptionsRow struct {
 	PspID            uuid.UUID
 	Rail             string
 	UnverifiedReason string
-	UnverifiedAt     *time.Time
+	UnverifiedAt     time.Time
 	Reads            int32
 	LastReadAt       *time.Time
 }
@@ -2989,29 +2754,6 @@ func (q *Queries) RecordProviderListedRebills(ctx context.Context, arg RecordPro
 	return err
 }
 
-const recordSubscriptionVerificationReads = `-- name: RecordSubscriptionVerificationReads :exec
-UPDATE billing.subscription_verifications
-SET reads = reads + 1, last_read_at = $1::timestamptz, last_error = $2::text
-WHERE merchant_id = $3::uuid AND subscription_id = ANY($4::uuid[])
-`
-
-type RecordSubscriptionVerificationReadsParams struct {
-	ReadAt          time.Time
-	LastError       *string
-	MerchantID      uuid.UUID
-	SubscriptionIds []uuid.UUID
-}
-
-func (q *Queries) RecordSubscriptionVerificationReads(ctx context.Context, arg RecordSubscriptionVerificationReadsParams) error {
-	_, err := q.db.Exec(ctx, recordSubscriptionVerificationReads,
-		arg.ReadAt,
-		arg.LastError,
-		arg.MerchantID,
-		arg.SubscriptionIds,
-	)
-	return err
-}
-
 const resolveProposal = `-- name: ResolveProposal :many
 UPDATE billing.operator_findings
 SET status = CASE WHEN $1::text IN ('dismissed', 'foreign') THEN 'ignored' ELSE 'fixed' END,
@@ -3077,49 +2819,6 @@ func (q *Queries) ResolveProposal(ctx context.Context, arg ResolveProposalParams
 		return nil, err
 	}
 	return items, nil
-}
-
-const setNMIBulkCheckpointPage = `-- name: SetNMIBulkCheckpointPage :exec
-UPDATE billing.psp_refresh_watermarks SET page = $1::int, updated_at = now()
-WHERE merchant_id = $2::uuid AND psp_id = $3::uuid AND event_domain = 'bulk_verify'
-`
-
-type SetNMIBulkCheckpointPageParams struct {
-	NextPage   int32
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-}
-
-func (q *Queries) SetNMIBulkCheckpointPage(ctx context.Context, arg SetNMIBulkCheckpointPageParams) error {
-	_, err := q.db.Exec(ctx, setNMIBulkCheckpointPage, arg.NextPage, arg.MerchantID, arg.PspID)
-	return err
-}
-
-const startNMIBulkCheckpoint = `-- name: StartNMIBulkCheckpoint :one
-INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at, page)
-VALUES ($1::uuid, $2::uuid, 'bulk_verify', $3::timestamptz, 1)
-ON CONFLICT (merchant_id, psp_id, event_domain) DO UPDATE SET merchant_id = EXCLUDED.merchant_id
-RETURNING watermark_at AS window_starts_at, page::int AS next_page
-`
-
-type StartNMIBulkCheckpointParams struct {
-	MerchantID     uuid.UUID
-	PspID          uuid.UUID
-	WindowStartsAt time.Time
-}
-
-type StartNMIBulkCheckpointRow struct {
-	WindowStartsAt time.Time
-	NextPage       int32
-}
-
-// Resumes an interrupted bulk read, or starts one.
-// Resumes an interrupted bulk verification read, or starts one at since.
-func (q *Queries) StartNMIBulkCheckpoint(ctx context.Context, arg StartNMIBulkCheckpointParams) (StartNMIBulkCheckpointRow, error) {
-	row := q.db.QueryRow(ctx, startNMIBulkCheckpoint, arg.MerchantID, arg.PspID, arg.WindowStartsAt)
-	var i StartNMIBulkCheckpointRow
-	err := row.Scan(&i.WindowStartsAt, &i.NextPage)
-	return i, err
 }
 
 const summarizeHeldEngineRenewals = `-- name: SummarizeHeldEngineRenewals :one

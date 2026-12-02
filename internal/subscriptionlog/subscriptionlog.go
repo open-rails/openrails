@@ -43,7 +43,7 @@ func By(ctx context.Context, decision string) Attribution {
 }
 
 // UnverifiedChannel prefixes the per-schema channel a subscription becoming
-// unverified is announced on, "<merchant>:<subscription>".
+// unverified is announced on, "<merchant>:<psp>".
 const UnverifiedChannel = "openrails_unverified:"
 
 // Write locks the rows ids name, runs write (a statement returning the rows
@@ -254,7 +254,7 @@ func verification(ctx context.Context, q *gen.Queries, s *gen.BillingSubscriptio
 	if err != nil || n == 0 {
 		return err
 	}
-	return db.Notify(ctx, q, UnverifiedChannel, s.MerchantID.String()+":"+s.ID.String())
+	return db.Notify(ctx, q, UnverifiedChannel, s.MerchantID.String()+":"+s.PspID.String())
 }
 
 // storedCardCheck makes the card a live subscription renews on due for a

@@ -279,6 +279,20 @@
     "OR-J15-S06": [
       "TestVerificationBinding/OR-J15-S06/draining-account-is-read-with-its-own-credentials"
     ],
+    "OR-J15-S123": [
+      "TestNMIRecovery/OR-J15-S123/an-off-schedule-sale-is-attributed-by-either-reader-first",
+      "TestNMIRecovery/OR-J15-S123/an-off-schedule-sale-is-attributed-by-either-reader-first/verification-first",
+      "TestNMIRecovery/OR-J15-S123/an-off-schedule-sale-is-attributed-by-either-reader-first/transactions-first"
+    ],
+    "OR-J15-S124": [
+      "TestPSPReadQueue/OR-J15-S124/verifications-and-a-catch-up-read-fifty-nmi-schedules-to-two-requests"
+    ],
+    "OR-J15-S125": [
+      "TestPSPReadQueue/OR-J15-S125/a-catch-up-records-a-rows-failed-read-on-it-reads-the-rest-and-ends"
+    ],
+    "OR-J15-S126": [
+      "TestPSPReadQueue/OR-J15-S126/a-verification-whose-notice-was-missed-is-read-at-the-next-retry-while-its-psps-job-sleeps"
+    ],
     "OR-J15-S07": [
       "TestVerificationBinding/OR-J15-S07/verification-burst-reads-only-flagged-subscriptions"
     ],
