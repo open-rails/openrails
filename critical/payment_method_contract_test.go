@@ -130,6 +130,8 @@ func TestPaymentMethodContracts(t *testing.T) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.PSPs["second"] = openrails.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-second-nmi-key",
 				WebhookSigningSecret: "critical-second-nmi-webhook", TokenizationKey: "critical-second-collect-key"}.PSPConfig()
+			// Both accounts sell: the rail kind alone names only the account keyed "nmi".
+			m.PSPRouting = &[]billing.PSPRoutingRule{{Prefer: []string{"nmi", "second"}}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		listed, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
