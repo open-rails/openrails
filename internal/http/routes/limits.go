@@ -51,7 +51,7 @@ var limitsRoutes = []Route{
 		Args: []any{billing.ConsumptionID{}},
 		Doc: "ReleaseConsumption gives a consumption's units back when the action it admitted failed: they count " +
 			"no more. Releasing it again answers it released. The release commits whatever happens next: its Limits " +
-			"are null when the lines cannot be read.",
+			"are empty when the lines cannot be read.",
 		Responses: []Reply{{200, billing.Consumption{}}}, Errors: codes("invalid_param", billing.CodeConsumptionNotFound), Handler: h(handlers.ReleaseConsumption)},
 	{Method: POST, Path: "/v1/app/leases/sync", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "SyncLeases",
 		Doc: "SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate). A sync carries the " +

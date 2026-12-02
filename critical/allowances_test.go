@@ -259,7 +259,7 @@ func TestAllowances(t *testing.T) {
 		down, err := a.alphaRemote.ReleaseConsumption(t.Context(), third.ID)
 		require.NoError(t, err)
 		require.NotNil(t, down.ReleasedAt)
-		require.Nil(t, down.Limits, "the lines could not be read")
+		require.Empty(t, down.Limits, "the lines could not be read")
 		conn.down.Store(false)
 		require.Zero(t, voteLine(t, a.alphaRemote, customer).Used, "the release committed")
 

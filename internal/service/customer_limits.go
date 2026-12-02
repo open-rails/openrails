@@ -301,7 +301,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, params bil
 
 // ReleaseConsumption gives a consumption's units back: they count no
 // more. Releasing it again answers it as released. The release commits on
-// its own; the customer's lines are then read best effort, nil when they
+// its own; the customer's lines are then read best effort, empty when they
 // cannot be (an event store out of reach must not undo a release).
 func (s *Service) ReleaseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
 	if id.IsZero() {
