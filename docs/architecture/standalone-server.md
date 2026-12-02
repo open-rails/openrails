@@ -52,8 +52,9 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 
 `serverboot.ReconcileBootMerchantManifest` runs on `run-server` and `run-worker`. It
 loads the manifest (`bootstrap.LoadMerchantConfigManifest`),
-creates each missing merchant with its AuthKit group and `remote_application` (a
-trusted issuer), and puts file declarations in place
+creates each missing merchant with its AuthKit group, declares each bound
+merchant's `remote_application` (a trusted issuer; one the manifest no longer
+names is disabled), and puts file declarations in place
 (`merchantbootstrap.ProvisionMerchant`). Only PostgreSQL or an unreadable manifest
 fails boot. A merchant it cannot provision is refused alone, and `retry.Forever`
 re-runs the whole manifest in the background until every one is provisioned.

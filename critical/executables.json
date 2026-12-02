@@ -882,6 +882,9 @@
     "OR-J32-S13": [
       "TestMerchantHost/OR-J32-S13/the-manifest-never-configures-a-merchant-a-user-claimed-under-a-declared-name"
     ],
+    "OR-J32-S16": [
+      "TestMerchantHost/OR-J32-S16/a-manifest-apply-converges-an-existing-merchants-trusted-application-added-changed-and-removed"
+    ],
     "OR-J34-S01": [
       "TestDestructiveControls/OR-J34-S01/ceiling-persists-original-actor-target-and-denied-effect"
     ],

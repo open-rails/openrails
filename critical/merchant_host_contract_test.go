@@ -5,6 +5,9 @@ package critical_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -262,6 +266,61 @@ func TestMerchantHost(t *testing.T) {
 		require.False(t, bound["claimed-shop"], "the merchant a user claimed never receives the manifest's configuration")
 		require.True(t, bound["operator-shop"], "an operator's merchant without a user owner is bound")
 		require.True(t, bound["fresh-shop"], "a merchant the manifest creates is bound")
+	})
+	t.Run("OR-J32-S16/a-manifest-apply-converges-an-existing-merchants-trusted-application-added-changed-and-removed", func(t *testing.T) {
+		w := newWorld(t)
+		t.Cleanup(func() {
+			_, _ = w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
+		})
+		keys := staffKeys(t)
+		manifest := filepath.Join(t.TempDir(), "merchant.yaml")
+		const merchant = "version: 1\nmerchants:\n  trusted-shop:\n    display_name: Trusted Shop\n"
+		apply := func(application string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(manifest, []byte(merchant+application), 0o600))
+			cmd := staffCLI(t, w, keys, nil, "run-worker", "--merchant-manifest", manifest)
+			log := &lockedBuffer{}
+			cmd.Stdout, cmd.Stderr = log, log
+			require.NoError(t, cmd.Start())
+			defer func() {
+				if cmd.ProcessState == nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+				}
+			}()
+			require.Eventually(t, func() bool {
+				return strings.Contains(log.String(), "merchant startup: manifest applied") && strings.Contains(log.String(), "OpenRails background work running")
+			}, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest and starts its worker: %s", log)
+			require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+			require.NoError(t, cmd.Wait(), "the worker stops cleanly: %s", log)
+		}
+		applications := pgx.Identifier{w.schema + "_auth", "remote_applications"}.Sanitize()
+		apply("")
+		var group string
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT permission_group_id::text FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE slug = 'trusted-shop'").Scan(&group))
+		var count int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+applications+" WHERE permission_group_id = $1::uuid", group).Scan(&count))
+		require.Zero(t, count, "the first boot declares no trusted application")
+
+		const issuer = "https://trusted-shop.critical.invalid"
+		for _, kid := range []string{"first", "rotated"} {
+			public, _, err := ed25519.GenerateKey(rand.Reader)
+			require.NoError(t, err)
+			x := base64.RawURLEncoding.EncodeToString(public)
+			apply(fmt.Sprintf("    remote_application:\n      issuer: %s\n      jwks:\n        keys:\n          - {kty: OKP, crv: Ed25519, kid: %s, x: %s}\n", issuer, kid, x))
+			var app iam.RemoteApplication
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT permission_group_id::text, enabled, public_keys FROM "+applications+" WHERE issuer = $1", issuer).Scan(&app.GroupID, &app.Enabled, &app.PublicKeys), "the later boot registers the declared application")
+			require.Equal(t, group, app.GroupID, "the issuer belongs to the existing merchant's group")
+			require.True(t, app.Enabled, "the declared issuer is enabled")
+			require.Len(t, app.PublicKeys, 1)
+			require.NotNil(t, app.PublicKeys[0].JWK)
+			require.Equal(t, kid, app.PublicKeys[0].JWK.Kid)
+			require.Equal(t, x, app.PublicKeys[0].JWK.X, "a later declaration replaces its verification key")
+		}
+		apply("")
+		var enabled bool
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT enabled FROM "+applications+" WHERE issuer = $1 AND permission_group_id = $2::uuid", issuer, group).Scan(&enabled))
+		require.False(t, enabled, "removing remote_application disables the previously declared issuer")
 	})
 	t.Run("OR-J32-S10/a-renamed-merchant-answers-only-at-its-new-name", func(t *testing.T) {
 		w := newStandaloneWorld(t)

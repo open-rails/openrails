@@ -1338,6 +1338,11 @@
       "name": "A merchant a user claimed under a name the manifest declares never receives the manifest's configuration: the boot reports it without retrying, and binds the operator's merchant no one holds a role in and the one it creates"
     },
     {
+      "id": "OR-J32-S16",
+      "journey": "J32",
+      "name": "A manifest apply converges an existing merchant's trusted application: added, changed and removed"
+    },
+    {
       "id": "OR-J34-S01",
       "journey": "J34",
       "name": "A merchant's breaker trip records the original actor, target and refused action, and refuses it again while tripped"

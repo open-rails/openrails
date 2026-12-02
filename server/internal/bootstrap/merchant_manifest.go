@@ -199,8 +199,9 @@ func ReconcileMerchantManifestData(ctx context.Context, logger *slog.Logger, cfg
 	return nil
 }
 
-// ProvisionMerchant registers a manifest merchant when missing, then puts its
-// declaration in place (merchantbootstrap.ProvisionMerchant).
+// ProvisionMerchant registers a manifest merchant when missing, converges its
+// trusted application, then puts its declaration in place
+// (merchantbootstrap.ProvisionMerchant).
 func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merchants.Merchant, error) {
 	slug := billing.NormalizeMerchantSlug(req.Slug)
 	mt := req.Merchant
@@ -219,6 +220,11 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merch
 		case err == nil:
 			if err := bindDeclared(ctx, req.Database, req.ControlPlane, tn); err != nil {
 				return nil, err
+			}
+			if req.ControlPlane != nil {
+				if err := configureMerchantRemoteApplication(ctx, req.ControlPlane, iam.GroupByID(tn.PermissionGroupID), mt.RemoteApplication); err != nil {
+					return nil, err
+				}
 			}
 			id = tn.ID
 		case !errors.Is(err, billing.ErrMerchantNotFound):
@@ -319,18 +325,20 @@ func remoteApplicationStaticPublicKeys(app *RemoteApplicationConfig) []iam.Remot
 // configureMerchantRemoteApplication declares the merchant's manifest
 // remote_application in its group, holding the merchant owner role: full
 // `merchant:*` authority over this merchant alone. The operator declares it,
-// so its keys may be on a private network. opts places it in the merchant's
-// creation transaction.
+// so its keys may be on a private network. An absent application disables the
+// previously declared issuer. opts places it in the merchant's creation
+// transaction.
 func configureMerchantRemoteApplication(ctx context.Context, cp *controlplane.ControlPlane, group iam.GroupRef, app *RemoteApplicationConfig, opts ...authkit.Option) error {
-	if app == nil {
-		return nil
+	var apps []iam.RemoteApplication
+	if app != nil {
+		ra, err := manifestRemoteApplication(app)
+		if err != nil {
+			return fmt.Errorf("merchant bootstrap: remote_application for group %s: %w", group.ID(), err)
+		}
+		ra.Role = controlplane.MerchantOwner
+		apps = []iam.RemoteApplication{ra}
 	}
-	ra, err := manifestRemoteApplication(app)
-	if err != nil {
-		return fmt.Errorf("merchant bootstrap: remote_application for group %s: %w", group.ID(), err)
-	}
-	ra.Role = controlplane.MerchantOwner
-	if err := cp.Core().DeclareRemoteApplications(ctx, group, []iam.RemoteApplication{ra}, opts...); err != nil {
+	if err := cp.Core().DeclareRemoteApplications(ctx, group, apps, opts...); err != nil {
 		return fmt.Errorf("merchant bootstrap: declare remote_application for group %s: %w", group.ID(), err)
 	}
 	return nil
