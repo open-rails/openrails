@@ -1572,7 +1572,7 @@ test("console-invoices-name-their-origin-and-find-a-customer", async ({
   // What each bills, in words.
   const row = page.locator("tbody tr", { hasText: fx.buyer })
   await expect(row).toContainText("Purchase")
-  await expect(row).toContainText("Complete")
+  await expect(row).toContainText("Paid")
   // A customer is found by name, never typed in as an id.
   await expect(page.getByLabel("Customer ID")).toHaveCount(0)
   await page.getByPlaceholder("Customer email, ref, or id").fill(fx.buyer)
