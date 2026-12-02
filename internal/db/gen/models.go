@@ -87,6 +87,33 @@ type BillingCatalogMeter struct {
 	Revision int64
 }
 
+// One try at paying an invoice through one PSP (a card charge, a hosted payment, a Solana Pay transfer) and its status; an invoice has at most one live attempt. Retention: attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.
+type BillingCollectionAttempt struct {
+	ID             uuid.UUID
+	Rail           string
+	Status         string
+	Amount         *int64
+	Currency       *string
+	ExpiresAt      *time.Time
+	Reference      *string
+	TransactionID  *string
+	PaymentID      *uuid.UUID
+	SubscriptionID *uuid.UUID
+	RailFields     []byte
+	RailState      []byte
+	Metadata       []byte
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	MerchantID     uuid.UUID
+	CustomerID     uuid.UUID
+	PspID          uuid.UUID
+	// Set by openrails prune.
+	DeletedAt           *time.Time
+	DestructiveRunID    *uuid.UUID
+	DestructiveRunClass *string
+	InvoiceID           *uuid.UUID
+}
+
 // Credit lots: prepaid money or units added to a customer's balance (bought, given or imported), each with its own expiry; spending takes the soonest-expiring first. Retention: permanent, never pruned.
 type BillingCreditLot struct {
 	MerchantID uuid.UUID
@@ -464,7 +491,7 @@ type BillingInvoice struct {
 	// The card the latest attempt charged; a card the attempt saved from the customer's token stays as evidence after it is removed.
 	PaymentMethodID *uuid.UUID
 	PspID           *uuid.UUID
-	// The invoice attempt last started for the invoice.
+	// The collection attempt last started for the invoice.
 	AttemptID        *uuid.UUID
 	PaymentID        *uuid.UUID
 	LastPaymentError []byte
@@ -539,33 +566,6 @@ type BillingInvoice struct {
 	AttributionAffiliate *string
 	// On a subscription's bill: the checkout that bought the subscription, whose facts its money is reported under.
 	CheckoutInvoiceID *uuid.UUID
-}
-
-// One try at paying an invoice through one PSP (a card charge, a hosted payment, a Solana Pay transfer) and its status; an invoice has at most one live attempt. Retention: attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.
-type BillingInvoiceAttempt struct {
-	ID             uuid.UUID
-	Rail           string
-	Status         string
-	Amount         *int64
-	Currency       *string
-	ExpiresAt      *time.Time
-	Reference      *string
-	TransactionID  *string
-	PaymentID      *uuid.UUID
-	SubscriptionID *uuid.UUID
-	RailFields     []byte
-	RailState      []byte
-	Metadata       []byte
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	MerchantID     uuid.UUID
-	CustomerID     uuid.UUID
-	PspID          uuid.UUID
-	// Set by openrails prune.
-	DeletedAt           *time.Time
-	DestructiveRunID    *uuid.UUID
-	DestructiveRunClass *string
-	InvoiceID           *uuid.UUID
 }
 
 // The lines of an invoice (price, quantity, amount, what it grants), frozen with the invoice, and what paying each produced (access, subscription, credit). Retention: deleted with their invoice.
@@ -1879,42 +1879,42 @@ type BillingSolanaCranker struct {
 
 // Every Solana transaction seen carrying a Solana Pay reference and what OpenRails did with it: credited as a payment, held for review, a duplicate, or ignored. Retention: permanent for credited and review receipts; an ignored receipt goes with its settled reference.
 type BillingSolanaPayReceipt struct {
-	MerchantID       uuid.UUID
-	Reference        string
-	Signature        string
-	InvoiceAttemptID uuid.UUID
-	Disposition      string
-	ReviewReason     *string
-	Recipient        string
-	TokenMint        string
-	ExpectedAmount   int64
-	ReceivedAmount   int64
-	Payer            *string
-	LandedAt         *time.Time
-	PaymentID        *uuid.UUID
-	ResolvedAt       *time.Time
-	Resolution       *string
-	CreatedAt        time.Time
+	MerchantID          uuid.UUID
+	Reference           string
+	Signature           string
+	CollectionAttemptID uuid.UUID
+	Disposition         string
+	ReviewReason        *string
+	Recipient           string
+	TokenMint           string
+	ExpectedAmount      int64
+	ReceivedAmount      int64
+	Payer               *string
+	LandedAt            *time.Time
+	PaymentID           *uuid.UUID
+	ResolvedAt          *time.Time
+	Resolution          *string
+	CreatedAt           time.Time
 }
 
-// One Solana Pay payment request per invoice attempt: the reference a buyer's on-chain transfer must carry, and OpenRails' watch of the chain for it. Retention: settled references are deleted after their 7-day watch window.
+// One Solana Pay payment request per collection attempt: the reference a buyer's on-chain transfer must carry, and OpenRails' watch of the chain for it. Retention: settled references are deleted after their 7-day watch window.
 type BillingSolanaPayReference struct {
-	MerchantID       uuid.UUID
-	Reference        string
-	InvoiceAttemptID uuid.UUID
-	Kind             string
-	Status           string
-	ExpiresAt        time.Time
-	WatchEndsAt      time.Time
-	NextPollAt       time.Time
-	Signature        *string
-	SeenUntil        *string
-	ScanStack        []string
-	ScanBelow        *string
-	BuiltTransaction *string
-	BuiltValidHeight *int64
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	MerchantID          uuid.UUID
+	Reference           string
+	CollectionAttemptID uuid.UUID
+	Kind                string
+	Status              string
+	ExpiresAt           time.Time
+	WatchEndsAt         time.Time
+	NextPollAt          time.Time
+	Signature           *string
+	SeenUntil           *string
+	ScanStack           []string
+	ScanBelow           *string
+	BuiltTransaction    *string
+	BuiltValidHeight    *int64
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 // On-chain state of each Solana subscription: its program accounts, subscriber wallet, token mint, treasury and when its next renewal pull is due.

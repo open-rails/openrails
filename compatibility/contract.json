@@ -54,7 +54,7 @@
       "func (c *Client) GetFindingSummary(ctx context.Context) (*billing.FindingSummary, error)",
       "func (c *Client) GetForecast(ctx context.Context, params billing.ForecastParams) (*billing.Forecast, error)",
       "func (c *Client) GetInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error)",
-      "func (c *Client) GetInvoicePaymentAttempt(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.InvoicePaymentAttempt, error)",
+      "func (c *Client) GetInvoiceCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.CollectionAttempt, error)",
       "func (c *Client) GetLimit(ctx context.Context, key string) (*billing.Limit, error)",
       "func (c *Client) GetMerchantConfiguration(ctx context.Context) (*billing.MerchantConfigurationState, error)",
       "func (c *Client) GetMerchantControls(ctx context.Context) (*billing.MerchantControls, error)",
@@ -285,7 +285,7 @@
       "const (\n\tCodeFindingRequiresMerchantConfig ErrorCode = \"finding_requires_merchant_config\"\n\n\tCodeDestructiveActionsHeld ErrorCode = \"destructive_actions_held\"\n\n\tCodeProviderWritesHeld ErrorCode = \"provider_writes_held\"\n\n\tCodePersonRequired ErrorCode = \"person_required\"\n)",
       "const (\n\tCodeInvalidParam           ErrorCode = \"invalid_param\"\n\tCodeAuthenticationRequired ErrorCode = \"authentication_required\"\n\tCodeResourceAccessDenied   ErrorCode = \"resource_access_denied\"\n\tCodeResourceNotFound       ErrorCode = \"resource_not_found\"\n\tCodeResourceConflict       ErrorCode = \"resource_conflict\"\n\tCodePaymentFailed          ErrorCode = \"payment_failed\"\n\tCodeRateLimitExceeded      ErrorCode = \"rate_limit_exceeded\"\n\tCodeInternalError          ErrorCode = \"internal_error\"\n\tCodeServiceUnavailable     ErrorCode = \"service_unavailable\"\n\n\tCodeProviderWritesDisabled ErrorCode = \"provider_writes_disabled\"\n\tCodeIdempotencyKeyReused   ErrorCode = \"idempotency_key_reused\"\n\tCodeIdempotencyKeyInUse    ErrorCode = \"idempotency_key_in_use\"\n\tCodeInsufficientCredits    ErrorCode = \"insufficient_credits\"\n\tCodeInsufficientFunds      ErrorCode = \"insufficient_funds\"\n\n\tCodeUsageNotPriced ErrorCode = \"usage_not_priced\"\n\n\tCodeEventStoreRequired ErrorCode = \"event_store_required\"\n\n\tCodeAlreadyOwned             ErrorCode = \"already_owned\"\n\tCodeEntitlementRequired      ErrorCode = \"entitlement_required\"\n\tCodeInvoiceLineUnavailable   ErrorCode = \"invoice_line_unavailable\"\n\tCodeQuantityNotAllowed       ErrorCode = \"quantity_not_allowed\"\n\tCodeInvoiceTotalChanged      ErrorCode = \"invoice_total_changed\"\n\tCodeInvoicePaymentInProgress ErrorCode = \"invoice_payment_in_progress\"\n\tCodeInvoiceNotPayable        ErrorCode = \"invoice_not_payable\"\n\tCodeInvoiceNotCancelable     ErrorCode = \"invoice_not_cancelable\"\n\tCodeInvoiceNotVoidable       ErrorCode = \"invoice_not_voidable\"\n\tCodeInvoiceActionNotAllowed  ErrorCode = \"invoice_action_not_allowed\"\n\tCodePaymentOptionUnavailable ErrorCode = \"payment_option_unavailable\"\n\n\tCodePaymentExceedsDue       ErrorCode = \"payment_exceeds_due\"\n\tCodeInvoiceHasRecurringLine ErrorCode = \"invoice_has_recurring_line\"\n)",
       "const (\n\tCodeLeaseNotFound ErrorCode = \"lease_not_found\"\n\n\tCodeUsageOutOfOrder ErrorCode = \"usage_out_of_order\"\n)",
-      "const (\n\tCodePayURLNotFound          ErrorCode = \"pay_url_not_found\"\n\tCodePayURLExpired           ErrorCode = \"pay_url_expired\"\n\tCodePayURLUnavailable       ErrorCode = \"pay_url_unavailable\"\n\tCodePayURLAttemptsExhausted ErrorCode = \"pay_url_attempts_exhausted\"\n\tCodeEmbedOriginsRequired    ErrorCode = \"embed_origins_required\"\n\tCodeInvoiceAttemptClosed    ErrorCode = \"invoice_attempt_closed\"\n\tCodeInvoiceAttemptExpired   ErrorCode = \"invoice_attempt_expired\"\n)",
+      "const (\n\tCodePayURLNotFound           ErrorCode = \"pay_url_not_found\"\n\tCodePayURLExpired            ErrorCode = \"pay_url_expired\"\n\tCodePayURLUnavailable        ErrorCode = \"pay_url_unavailable\"\n\tCodePayURLAttemptsExhausted  ErrorCode = \"pay_url_attempts_exhausted\"\n\tCodeEmbedOriginsRequired     ErrorCode = \"embed_origins_required\"\n\tCodeCollectionAttemptClosed  ErrorCode = \"collection_attempt_closed\"\n\tCodeCollectionAttemptExpired ErrorCode = \"collection_attempt_expired\"\n)",
       "const (\n\tCodePaymentMethodNotPSPVaulted     ErrorCode = \"payment_method_not_psp_vaulted\"\n\tCodePaymentMethodNotUsable         ErrorCode = \"payment_method_not_usable\"\n\tCodePaymentMethodDeleteUnsupported ErrorCode = \"payment_method_delete_unsupported\"\n\tCodePaymentMethodDeleteFailed      ErrorCode = \"payment_method_delete_failed\"\n\tCodePaymentMethodUpdateUnsupported ErrorCode = \"payment_method_update_unsupported\"\n\tCodePaymentMethodUpdateFailed      ErrorCode = \"payment_method_update_failed\"\n\tCodeProviderOutcomeUnknown         ErrorCode = \"provider_outcome_unknown\"\n\tCodeCardNotSaved                   ErrorCode = \"card_not_saved\"\n\tCodeCardAttemptsBlocked            ErrorCode = \"card_attempts_blocked\"\n\tCodeCustodianCaptureUnavailable    ErrorCode = \"custodian_capture_unavailable\"\n\tCodeCustomerPaymentUnsupported     ErrorCode = \"customer_payment_unsupported\"\n\tCodeInvalidPaymentMethod           ErrorCode = \"invalid_payment_method\"\n\tCodePaymentIdempotencyConflict     ErrorCode = \"payment_idempotency_conflict\"\n\tCodePaymentInProgress              ErrorCode = \"payment_in_progress\"\n\tCodePaymentNotRetryable            ErrorCode = \"payment_not_retryable\"\n\tCodePaymentNotFound                ErrorCode = \"payment_not_found\"\n\tCodeRefundRailUnavailable          ErrorCode = \"refund_rail_unavailable\"\n\tCodeRefundUnsupported              ErrorCode = \"refund_unsupported\"\n\tCodePaymentNotRefundable           ErrorCode = \"payment_not_refundable\"\n\tCodeRefundFailed                   ErrorCode = \"refund_failed\"\n)",
       "const (\n\tCodeProductNotFound          ErrorCode = \"product_not_found\"\n\tCodePriceNotFound            ErrorCode = \"price_not_found\"\n\tCodePriceKeyNotFound         ErrorCode = \"price_key_not_found\"\n\tCodePriceKeyCadenceConflict  ErrorCode = \"price_key_cadence_conflict\"\n\tCodePriceNotSellable         ErrorCode = \"price_not_sellable\"\n\tCodeProviderPriceUnreadable  ErrorCode = \"provider_price_unreadable\"\n\tCodeTrialUnsupportedOnRail   ErrorCode = \"trial_unsupported_on_rail\"\n\tCodeProductTierGroupConflict ErrorCode = \"product_tier_group_conflict\"\n\tCodeProductTierGroupInUse    ErrorCode = \"product_tier_group_in_use\"\n\tCodeCatalogRevisionConflict  ErrorCode = \"catalog_revision_conflict\"\n\tCodeUsageMeterNotFound       ErrorCode = \"usage_meter_not_found\"\n\tCodeUsageMeterInvalid        ErrorCode = \"usage_meter_invalid\"\n\tCodeMeterInUse               ErrorCode = \"meter_in_use\"\n\tCodeMeterPriceConflict       ErrorCode = \"meter_price_conflict\"\n\tCodePurchaseReviewResolved   ErrorCode = \"purchase_review_resolved\"\n)",
       "const (\n\tCodeProviderCancelHeld ErrorCode = \"provider_cancel_held\"\n\n\tCodePaymentMethodSameVault ErrorCode = \"payment_method_same_vault\"\n\n\tCodePaymentDuplicateRefused ErrorCode = \"payment_duplicate_refused\"\n)",
@@ -443,6 +443,7 @@
       "func (e *StatusError) Is(target error) bool",
       "func (id *AlertWebhookID) UnmarshalText(b []byte) error",
       "func (id *BalanceTransactionID) UnmarshalText(text []byte) error",
+      "func (id *CollectionAttemptID) UnmarshalText(text []byte) error",
       "func (id *CreditGrantID) UnmarshalText(text []byte) error",
       "func (id *CustomerID) UnmarshalText(text []byte) error",
       "func (id *CustomerMessageID) UnmarshalText(text []byte) error",
@@ -450,7 +451,6 @@
       "func (id *DisputeID) UnmarshalText(b []byte) error",
       "func (id *FindingID) UnmarshalText(b []byte) error",
       "func (id *HostEventID) UnmarshalText(b []byte) error",
-      "func (id *InvoiceAttemptID) UnmarshalText(text []byte) error",
       "func (id *InvoiceID) UnmarshalText(text []byte) error",
       "func (id *InvoiceLineID) UnmarshalText(text []byte) error",
       "func (id *LeaseID) UnmarshalText(text []byte) error",
@@ -483,6 +483,10 @@
       "func (id BalanceTransactionID) MarshalText() ([]byte, error)",
       "func (id BalanceTransactionID) String() string",
       "func (id BalanceTransactionID) UUID() uuid.UUID",
+      "func (id CollectionAttemptID) IsZero() bool",
+      "func (id CollectionAttemptID) MarshalText() ([]byte, error)",
+      "func (id CollectionAttemptID) String() string",
+      "func (id CollectionAttemptID) UUID() uuid.UUID",
       "func (id CreditGrantID) IsZero() bool",
       "func (id CreditGrantID) MarshalText() ([]byte, error)",
       "func (id CreditGrantID) String() string",
@@ -511,10 +515,6 @@
       "func (id HostEventID) MarshalText() ([]byte, error)",
       "func (id HostEventID) String() string",
       "func (id HostEventID) UUID() uuid.UUID",
-      "func (id InvoiceAttemptID) IsZero() bool",
-      "func (id InvoiceAttemptID) MarshalText() ([]byte, error)",
-      "func (id InvoiceAttemptID) String() string",
-      "func (id InvoiceAttemptID) UUID() uuid.UUID",
       "func (id InvoiceID) IsZero() bool",
       "func (id InvoiceID) MarshalText() ([]byte, error)",
       "func (id InvoiceID) String() string",
@@ -648,6 +648,7 @@
       "func NormalizeMerchantSlug(s string) string",
       "func ParseAlertWebhookID(s string) (AlertWebhookID, error)",
       "func ParseBalanceTransactionID(s string) (BalanceTransactionID, error)",
+      "func ParseCollectionAttemptID(s string) (CollectionAttemptID, error)",
       "func ParseCreditGrantID(s string) (CreditGrantID, error)",
       "func ParseCustomerID(s string) (CustomerID, error)",
       "func ParseCustomerMessageID(s string) (CustomerMessageID, error)",
@@ -655,7 +656,6 @@
       "func ParseDisputeID(s string) (DisputeID, error)",
       "func ParseFindingID(s string) (FindingID, error)",
       "func ParseHostEventID(s string) (HostEventID, error)",
-      "func ParseInvoiceAttemptID(s string) (InvoiceAttemptID, error)",
       "func ParseInvoiceID(s string) (InvoiceID, error)",
       "func ParseInvoiceLineID(s string) (InvoiceLineID, error)",
       "func ParseLeaseID(s string) (LeaseID, error)",
@@ -756,6 +756,8 @@
       "type CheckEntitlementsParams struct {\n\tCustomerID   CustomerID `json:\"customer_id\"`\n\tEntitlements []string   `json:\"entitlements\"`\n\tPrefixes     []string   `json:\"prefixes,omitempty\"`\n\tPrefixLimit  int        `json:\"prefix_limit,omitempty\"`\n\tAt           time.Time  `json:\"at,omitzero\"`\n\n\tIncludeValidity bool `json:\"include_validity,omitempty\"`\n}",
       "type ClearDestructiveHoldParams struct {\n\tReason string `json:\"reason\"`\n}",
       "type ClickHouseConfig struct {\n\tDatabase string `yaml:\"-\"`\n}",
+      "type CollectionAttempt struct {\n\tInvoiceID  InvoiceID           `json:\"invoice_id\"`\n\tCustomerID CustomerID          `json:\"customer_id\"`\n\tAttemptID  CollectionAttemptID `json:\"attempt_id\"`\n\n\tState     string     `json:\"state\"`\n\tPaymentID *PaymentID `json:\"payment_id,omitempty\"`\n\n\tPaymentMethodID *PaymentMethodID `json:\"payment_method_id,omitempty\"`\n\tPSPID           PSPID            `json:\"psp_id\"`\n\tAmount          int64            `json:\"amount,string\"`\n\tCurrency        catalog.Currency `json:\"currency\"`\n}",
+      "type CollectionAttemptID uuid.UUID",
       "type Config struct {\n\tDatabase DatabaseConfig `yaml:\"database\"`\n\n\tClickHouse ClickHouseConfig `yaml:\"-\"`\n\n\tMerchants []MerchantDeclaration `yaml:\"-\"`\n\n\tPublicURL string `yaml:\"public_url\"`\n\n\tTrustedProxies []string `yaml:\"trusted_proxies\"`\n\n\tCheckoutOrigin string `yaml:\"checkout_origin\"`\n\n\tRateLimits RateLimitsConfig `yaml:\"rate_limits\"`\n\n\tCaptcha CaptchaAccount `yaml:\"captcha\"`\n\n\tVault VaultConfig `yaml:\"vault\"`\n\n\tCardVault CardVaultConfig `yaml:\"card_vault\"`\n\n\tHyperSwitch HyperSwitchConfig `yaml:\"hyperswitch\"`\n\n\tSolana SolanaConfig `yaml:\"solana\"`\n\n\tReadCache ReadCache `yaml:\"-\"`\n}",
       "type ConfirmInvoiceParams struct {\n\tSignature *string `json:\"signature,omitempty\"`\n}",
       "type ConfirmPaymentMethodParams struct {\n\tCapture *CustodianCaptureReference `json:\"capture,omitempty\"`\n}",
@@ -917,7 +919,6 @@
       "type ImportReason string",
       "type InFlight struct {\n\tCustomerID CustomerID `json:\"customer_id\"`\n\n\tLimit  string `json:\"limit\"`\n\tUnit   string `json:\"unit\"`\n\tAmount int64  `json:\"amount,string\"`\n}",
       "type Invoice struct {\n\tID         InvoiceID  `json:\"id\"`\n\tCustomerID CustomerID `json:\"customer_id\"`\n\n\tCustomerContact *CustomerContact `json:\"customer_contact,omitempty\"`\n\tOrigin          InvoiceOrigin    `json:\"origin\"`\n\tStatus          InvoiceStatus    `json:\"status\"`\n\n\tCollectionOwner InvoiceCollectionOwner `json:\"collection_owner\"`\n\n\tCollectionPSPID *PSPID `json:\"collection_psp_id\"`\n\n\tProviderBills []InvoiceProviderBill `json:\"provider_bills\"`\n\n\tNumber   *int64           `json:\"number\"`\n\tCurrency catalog.Currency `json:\"currency\"`\n\tTotal    int64            `json:\"total,string\"`\n\tLines    []InvoiceLine    `json:\"lines\"`\n\tPayment  InvoicePayment   `json:\"payment\"`\n\n\tPaymentOptions []InvoicePaymentOption `json:\"payment_options\"`\n\n\tPayURL *string `json:\"pay_url\"`\n\n\tPayURLExpiresAt *time.Time `json:\"pay_url_expires_at\"`\n\n\tEmbedded bool `json:\"embedded\"`\n\n\tSuccessURL          *string `json:\"success_url\"`\n\tCancelURL           *string `json:\"cancel_url\"`\n\tSavedPaymentMethods bool    `json:\"saved_payment_methods\"`\n\n\tRenewal *InvoiceRenewal `json:\"renewal\"`\n\n\tUsage *InvoiceUsage `json:\"usage\"`\n\n\tExpiresAt   *time.Time `json:\"expires_at\"`\n\tCompletedAt *time.Time `json:\"completed_at\"`\n\tCanceledAt  *time.Time `json:\"canceled_at\"`\n\tExpiredAt   *time.Time `json:\"expired_at\"`\n\tVoidedAt    *time.Time `json:\"voided_at\"`\n\n\tUncollectibleAt *time.Time `json:\"uncollectible_at\"`\n\tCreatedAt       time.Time  `json:\"created_at\"`\n\n\tCheckout *InvoiceCheckout `json:\"checkout\"`\n}",
-      "type InvoiceAttemptID uuid.UUID",
       "type InvoiceAttribution struct {\n\tSource    *string `json:\"source\"`\n\tMedium    *string `json:\"medium\"`\n\tCampaign  *string `json:\"campaign\"`\n\tTerm      *string `json:\"term\"`\n\tContent   *string `json:\"content\"`\n\tReferrer  *string `json:\"referrer\"`\n\tAffiliate *string `json:\"affiliate\"`\n}",
       "type InvoiceCheckout struct {\n\tCustomerType CustomerType `json:\"customer_type\"`\n\n\tPurchaseNumber int `json:\"purchase_number\"`\n\n\tOpenedAt       *time.Time     `json:\"opened_at\"`\n\tSubmittedAt    *time.Time     `json:\"submitted_at\"`\n\tCountry        *string        `json:\"country\"`\n\tCountrySource  *CountrySource `json:\"country_source\"`\n\tBillingCountry *string        `json:\"billing_country\"`\n\tCardCountry    *string        `json:\"card_country\"`\n\tIPCountry      *string        `json:\"ip_country\"`\n\n\tLanguage    *string            `json:\"language\"`\n\tAttribution InvoiceAttribution `json:\"attribution\"`\n}",
       "type InvoiceCollectionMethod string",
@@ -933,7 +934,6 @@
       "type InvoiceOrigin string",
       "type InvoicePayURLParams struct {\n\tEmbedded   bool   `json:\"embedded,omitempty\"`\n\tSuccessURL string `json:\"success_url\"`\n\n\tCancelURL *string `json:\"cancel_url,omitempty\"`\n\n\tExpiresAt *time.Time `json:\"expires_at,omitempty\"`\n\n\tSavedPaymentMethods bool `json:\"saved_payment_methods,omitempty\"`\n}",
       "type InvoicePayment struct {\n\tStatus InvoicePaymentStatus `json:\"status\"`\n\n\tNextAction *NextAction `json:\"next_action\"`\n\n\tLastPaymentError *PaymentFailure `json:\"last_payment_error\"`\n\n\tPaymentMethodID *PaymentMethodID `json:\"payment_method_id\"`\n\n\tPaymentID *PaymentID `json:\"payment_id\"`\n}",
-      "type InvoicePaymentAttempt struct {\n\tInvoiceID  InvoiceID        `json:\"invoice_id\"`\n\tCustomerID CustomerID       `json:\"customer_id\"`\n\tAttemptID  InvoiceAttemptID `json:\"attempt_id\"`\n\n\tState     string     `json:\"state\"`\n\tPaymentID *PaymentID `json:\"payment_id,omitempty\"`\n\n\tPaymentMethodID *PaymentMethodID `json:\"payment_method_id,omitempty\"`\n\tPSPID           PSPID            `json:\"psp_id\"`\n\tAmount          int64            `json:\"amount,string\"`\n\tCurrency        catalog.Currency `json:\"currency\"`\n}",
       "type InvoicePaymentOption struct {\n\tSavedPaymentMethodIDs []PaymentMethodID `json:\"saved_payment_method_ids,omitempty\"`\n\tPSPID                 PSPID             `json:\"psp_id\"`\n\tRail                  Rail              `json:\"rail\"`\n\tAccepts               []string          `json:\"accepts\"`\n\tFailedAttempts        int               `json:\"failed_attempts\"`\n\n\tRequires []string `json:\"requires,omitempty\"`\n}",
       "type InvoicePaymentParams struct {\n\tPaymentMethodID *PaymentMethodID `json:\"payment_method_id,omitempty\"`\n\n\tToken string `json:\"token,omitempty\"`\n\n\tPSPID          *PSPID          `json:\"psp_id,omitempty\"`\n\tBillingDetails *BillingDetails `json:\"billing_details,omitempty\"`\n\n\tTokenSymbol string `json:\"token_symbol,omitempty\"`\n\n\tReturnURL string `json:\"return_url,omitempty\"`\n}",
       "type InvoicePaymentStatus string",
@@ -1561,6 +1561,7 @@
       "func (c *Card) UnmarshalJSON(data []byte) error { return (*cardguard.Card)(c).UnmarshalJSON(data) }",
       "func (id *AlertWebhookID) UnmarshalText(b []byte) error {\n\tv, err := ParseAlertWebhookID(string(b))\n\t*id = v\n\treturn err\n}",
       "func (id *BalanceTransactionID) UnmarshalText(text []byte) error {\n\tparsed, err := ParseBalanceTransactionID(string(text))\n\t*id = parsed\n\treturn err\n}",
+      "func (id *CollectionAttemptID) UnmarshalText(text []byte) error {\n\tparsed, err := ParseCollectionAttemptID(string(text))\n\t*id = parsed\n\treturn err\n}",
       "func (id *CreditGrantID) UnmarshalText(text []byte) error {\n\tparsed, err := ParseCreditGrantID(string(text))\n\t*id = parsed\n\treturn err\n}",
       "func (id *CustomerID) UnmarshalText(text []byte) error {\n\tparsed, err := ParseCustomerID(string(text))\n\t*id = parsed\n\treturn err\n}",
       "func (id *CustomerMessageID) UnmarshalText(text []byte) error {\n\tparsed, err := ParseCustomerMessageID(string(text))\n\t*id = parsed\n\treturn err\n}",
@@ -1568,7 +1569,6 @@
       "func (id *DisputeID) UnmarshalText(b []byte) error {\n\tv, err := ParseDisputeID(string(b))\n\t*id = v\n\treturn err\n}",
       "func (id *FindingID) UnmarshalText(b []byte) error {\n\tv, err := ParseFindingID(string(b))\n\t*id = v\n\treturn err\n}",
       "func (id *HostEventID) UnmarshalText(b []byte) error {\n\tv, err := ParseHostEventID(string(b))\n\t*id = v\n\treturn err\n}",
-      "func (id *InvoiceAttemptID) UnmarshalText(text []byte) error {\n\tparsed, err := ParseInvoiceAttemptID(string(text))\n\t*id = parsed\n\treturn err\n}",
       "func (id *InvoiceID) UnmarshalText(text []byte) error {\n\tparsed, err := ParseInvoiceID(string(text))\n\t*id = parsed\n\treturn err\n}",
       "func (id *InvoiceLineID) UnmarshalText(text []byte) error {\n\tparsed, err := ParseInvoiceLineID(string(text))\n\t*id = parsed\n\treturn err\n}",
       "func (id *LeaseID) UnmarshalText(text []byte) error {\n\tparsed, err := ParseLeaseID(string(text))\n\t*id = parsed\n\treturn err\n}",
@@ -1595,6 +1595,7 @@
       "func (id *SubscriptionID) UnmarshalText(text []byte) error {\n\tparsed, err := ParseSubscriptionID(string(text))\n\t*id = parsed\n\treturn err\n}",
       "func (id AlertWebhookID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id BalanceTransactionID) MarshalText() ([]byte, error) {\n\treturn []byte(id.String()), nil\n}",
+      "func (id CollectionAttemptID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id CreditGrantID) MarshalText() ([]byte, error) {\n\treturn []byte(id.String()), nil\n}",
       "func (id CustomerID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id CustomerMessageID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
@@ -1602,7 +1603,6 @@
       "func (id DisputeID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id FindingID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id HostEventID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
-      "func (id InvoiceAttemptID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id InvoiceID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id InvoiceLineID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id LeaseID) MarshalText() ([]byte, error) {\n\treturn []byte(id.String()), nil\n}",
@@ -1686,8 +1686,8 @@
       "type BudgetWindowPolicy struct {\n\tKey           string `json:\"key\"`\n\tWindowSeconds int64  `json:\"window_seconds\"`\n\tLimit         int64  `json:\"limit\"`\n\tCurrency      string `json:\"currency,omitempty\"`\n}",
       "type Card struct {\n\tBrand string `json:\"brand\"`\n\tLast4 string `json:\"last4\"`\n\n\tExpMonth int `json:\"exp_month\"`\n\tExpYear  int `json:\"exp_year\"`\n}",
       "type CardCapture struct {\n\tRequestFingerprint string    `json:\"request_fingerprint,omitempty\"`\n\tMerchantID         uuid.UUID `json:\"merchant_id\"`\n\tCustomerID         uuid.UUID `json:\"customer_id\"`\n\tPSPID              uuid.UUID `json:\"psp_id\"`\n\tCustodianID        uuid.UUID `json:\"custodian_id\"`\n\tEnvironment        string    `json:\"environment\"`\n\tAccountID          string    `json:\"account_id\"`\n\tProfileID          string    `json:\"profile_id\"`\n\tPublicAPIKey       string    `json:\"public_api_key\"`\n\tAPIBaseURL         string    `json:\"api_base_url\"`\n\tSDKURL             string    `json:\"sdk_url\"`\n\tVendorCustomerID   string    `json:\"vendor_customer_id,omitempty\"`\n\tVendorSessionID    string    `json:\"vendor_session_id,omitempty\"`\n\tExpiresAt          time.Time `json:\"expires_at\"`\n\tSecretCiphertext   string    `json:\"secret_ciphertext,omitempty\"`\n\tPaymentMethodID    uuid.UUID `json:\"payment_method_id,omitzero\"`\n\tVendorMethodID     string    `json:\"vendor_method_id,omitempty\"`\n\tAcceptedTokenHash  string    `json:\"accepted_token_hash,omitempty\"`\n}",
+      "type CollectionAttempt struct {\n\tID uuid.UUID `json:\"id\"`\n\n\tCustomerID uuid.UUID `json:\"customer_id,omitempty\"`\n\n\tInvoiceID *uuid.UUID `json:\"invoice_id,omitempty\"`\n\n\tRail   Rail                    `json:\"rail\"`\n\tStatus CollectionAttemptStatus `json:\"status\"`\n\n\tAmount   *int64  `json:\"amount\"`\n\tCurrency *string `json:\"currency\"`\n\n\tExpiresAt *time.Time `json:\"expires_at,omitempty\"`\n\tReference *string    `json:\"reference,omitempty\"`\n\n\tTransactionID  *string    `json:\"transaction_id,omitempty\"`\n\tPaymentID      *uuid.UUID `json:\"payment_id,omitempty\"`\n\tSubscriptionID *uuid.UUID `json:\"subscription_id,omitempty\"`\n\n\tMetadata map[string]string `json:\"metadata,omitempty\"`\n\n\tRailFields map[string]any `json:\"rail_fields,omitempty\"`\n\tRailState  map[string]any `json:\"rail_state,omitempty\"`\n\n\tIdempotencyKey *string `json:\"idempotency_key,omitempty\"`\n\n\tPspID     uuid.UUID `json:\"psp_id\"`\n\tCreatedAt time.Time `json:\"created_at\"`\n\tUpdatedAt time.Time `json:\"updated_at\"`\n\n\tPrice      *Price  `json:\"price,omitempty\"`\n\tLastFour   *string `json:\"last_four,omitempty\"`\n\tCardType   *string `json:\"card_type,omitempty\"`\n\tExpiryDate *string `json:\"expiry_date,omitempty\"`\n}",
       "type CreditGrantSnapshot struct {\n\tAmount           int64      `json:\"amount,string\"`\n\tCurrency         string     `json:\"currency\"`\n\tExpiresAfterDays int        `json:\"expires_after_days\"`\n\tStartsAt         time.Time  `json:\"starts_at,omitzero\"`\n\tExpiresAt        *time.Time `json:\"expires_at,omitempty\"`\n}",
-      "type InvoiceAttempt struct {\n\tID uuid.UUID `json:\"id\"`\n\n\tCustomerID uuid.UUID `json:\"customer_id,omitempty\"`\n\n\tInvoiceID *uuid.UUID `json:\"invoice_id,omitempty\"`\n\n\tRail   Rail                 `json:\"rail\"`\n\tStatus InvoiceAttemptStatus `json:\"status\"`\n\n\tAmount   *int64  `json:\"amount\"`\n\tCurrency *string `json:\"currency\"`\n\n\tExpiresAt *time.Time `json:\"expires_at,omitempty\"`\n\tReference *string    `json:\"reference,omitempty\"`\n\n\tTransactionID  *string    `json:\"transaction_id,omitempty\"`\n\tPaymentID      *uuid.UUID `json:\"payment_id,omitempty\"`\n\tSubscriptionID *uuid.UUID `json:\"subscription_id,omitempty\"`\n\n\tMetadata map[string]string `json:\"metadata,omitempty\"`\n\n\tRailFields map[string]any `json:\"rail_fields,omitempty\"`\n\tRailState  map[string]any `json:\"rail_state,omitempty\"`\n\n\tIdempotencyKey *string `json:\"idempotency_key,omitempty\"`\n\n\tPspID     uuid.UUID `json:\"psp_id\"`\n\tCreatedAt time.Time `json:\"created_at\"`\n\tUpdatedAt time.Time `json:\"updated_at\"`\n\n\tPrice      *Price  `json:\"price,omitempty\"`\n\tLastFour   *string `json:\"last_four,omitempty\"`\n\tCardType   *string `json:\"card_type,omitempty\"`\n\tExpiryDate *string `json:\"expiry_date,omitempty\"`\n}",
       "type InvoiceContact struct {\n\tName  string `json:\"name,omitempty\"`\n\tEmail string `json:\"email\"`\n}",
       "type MerchantConfiguration struct {\n\tUsageBilling *billing.UsageBillingSettings `json:\"usage_billing,omitempty\"`\n\tProfile      MerchantProfileConfiguration  `json:\"profile,omitempty\"`\n\n\tBillingPeriodBoundary string `json:\"billing_period_boundary,omitempty\"`\n\n\tArrearsGraceDays *int `json:\"arrears_grace_days,omitempty\"`\n\n\tDelegatedInvokerWastedSpendWindows []BudgetWindowPolicy `json:\"delegated_invoker_wasted_spend_windows,omitempty\"`\n\n\tAlertEmail string `json:\"alert_email,omitempty\"`\n\n\tRepriceNoticeWindowDays *int `json:\"reprice_notice_window_days,omitempty\"`\n\n\tProviderRefundAccess billing.ProviderRefundAccess `json:\"provider_refund_access,omitempty\"`\n\n\tFraudWarningRefund billing.FraudWarningRefund `json:\"fraud_warning_refund,omitempty\"`\n\n\tDunningPolicy *billing.DunningPolicy `json:\"dunning_policy,omitempty\"`\n\n\tResumedAttemptsPerDay *int `json:\"resumed_attempts_per_day,omitempty\"`\n\n\tPSPRouting []PSPRoutingRule `json:\"psp_routing,omitempty\"`\n\n\tBalanceNotices BalanceNoticeConfiguration `json:\"balance_notices,omitempty\"`\n\n\tAccountingTimezone string `json:\"accounting_timezone,omitempty\"`\n\n\tAccountingBasis billing.AccountingBasis `json:\"accounting_basis,omitempty\"`\n\n\tBillingFields billing.BillingFieldSettings `json:\"billing_fields\"`\n}",
       "type MerchantProfileConfiguration struct {\n\tDisplayName string `json:\"display_name,omitempty\"`\n\tLogoURL     string `json:\"logo_url,omitempty\"`\n\tFromEmail   string `json:\"from_email,omitempty\"`\n\tSupportURL  string `json:\"support_url,omitempty\"`\n\n\tSubscribeURL string `json:\"subscribe_url,omitempty\"`\n\n\tBillingURL          string `json:\"billing_url,omitempty\"`\n\tTermsURL            string `json:\"terms_url,omitempty\"`\n\tPrivacyURL          string `json:\"privacy_url,omitempty\"`\n\tStatementDescriptor string `json:\"statement_descriptor,omitempty\"`\n}",
@@ -1957,7 +1957,7 @@
       "type StoredCardRefreshArgs struct {\n\tMerchantID      uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPaymentMethodID uuid.UUID `json:\"payment_method_id\" river:\"unique\"`\n\n\tDeclined bool `json:\"declined\" river:\"unique\"`\n\n\tCard      string     `json:\"card,omitempty\"`\n\tCheckedAt *time.Time `json:\"checked_at,omitempty\"`\n}"
     ],
     "internal/modules/payments": [
-      "type NMISalePayload struct {\n\tInvoiceCaptchaSubjects []string `json:\"order_captcha_subjects,omitempty\"`\n\n\tInvoiceAttemptID   uuid.UUID               `json:\"order_attempt_id,omitempty\"`\n\tRequestFingerprint string                  `json:\"request_fingerprint\"`\n\tProvider           string                  `json:\"provider\"`\n\tPSP                string                  `json:\"psp\"`\n\tAmount             int64                   `json:\"amount,string\"`\n\tCurrency           string                  `json:\"currency\"`\n\tDescription        string                  `json:\"description\"`\n\tUserID             string                  `json:\"user_id\"`\n\tE2ERunID           string                  `json:\"e2e_run_id,omitempty\"`\n\tPaymentMethodID    uuid.UUID               `json:\"payment_method_id\"`\n\tInstrument         charge.FrozenInstrument `json:\"instrument\"`\n\tPaymentID          uuid.UUID               `json:\"payment_id\"`\n\tListAmount         int64                   `json:\"list_amount,string\"`\n\tAcceptedAt         time.Time               `json:\"accepted_at\"`\n\n\tInvoiceID uuid.UUID `json:\"order_id,omitzero\"`\n\n\tRecurring bool `json:\"recurring,omitempty\"`\n\n\tReuseConsent *charge.Mandate `json:\"reuse_consent,omitempty\"`\n\n\tNewCard bool `json:\"new_card,omitempty\"`\n\n\tToken   string          `json:\"token,omitempty\"`\n\tBilling *NewCardBilling `json:\"billing,omitempty\"`\n\n\tCard        *models.Card `json:\"card,omitempty\"`\n\tFingerprint string       `json:\"fingerprint,omitempty\"`\n\n\tClientNetwork string `json:\"client_network,omitempty\"`\n\n\tReuse          bool `json:\"reuse,omitempty\"`\n\tPurchaseScoped bool `json:\"purchase_scoped,omitempty\"`\n\n\tHyperSwitch *charge.HyperSwitchBinding `json:\"hyperswitch,omitempty\"`\n}",
+      "type NMISalePayload struct {\n\tInvoiceCaptchaSubjects []string `json:\"order_captcha_subjects,omitempty\"`\n\n\tCollectionAttemptID uuid.UUID               `json:\"order_attempt_id,omitempty\"`\n\tRequestFingerprint  string                  `json:\"request_fingerprint\"`\n\tProvider            string                  `json:\"provider\"`\n\tPSP                 string                  `json:\"psp\"`\n\tAmount              int64                   `json:\"amount,string\"`\n\tCurrency            string                  `json:\"currency\"`\n\tDescription         string                  `json:\"description\"`\n\tUserID              string                  `json:\"user_id\"`\n\tE2ERunID            string                  `json:\"e2e_run_id,omitempty\"`\n\tPaymentMethodID     uuid.UUID               `json:\"payment_method_id\"`\n\tInstrument          charge.FrozenInstrument `json:\"instrument\"`\n\tPaymentID           uuid.UUID               `json:\"payment_id\"`\n\tListAmount          int64                   `json:\"list_amount,string\"`\n\tAcceptedAt          time.Time               `json:\"accepted_at\"`\n\n\tInvoiceID uuid.UUID `json:\"order_id,omitzero\"`\n\n\tRecurring bool `json:\"recurring,omitempty\"`\n\n\tReuseConsent *charge.Mandate `json:\"reuse_consent,omitempty\"`\n\n\tNewCard bool `json:\"new_card,omitempty\"`\n\n\tToken   string          `json:\"token,omitempty\"`\n\tBilling *NewCardBilling `json:\"billing,omitempty\"`\n\n\tCard        *models.Card `json:\"card,omitempty\"`\n\tFingerprint string       `json:\"fingerprint,omitempty\"`\n\n\tClientNetwork string `json:\"client_network,omitempty\"`\n\n\tReuse          bool `json:\"reuse,omitempty\"`\n\tPurchaseScoped bool `json:\"purchase_scoped,omitempty\"`\n\n\tHyperSwitch *charge.HyperSwitchBinding `json:\"hyperswitch,omitempty\"`\n}",
       "type NewCardBilling struct {\n\tFirstName string `json:\"first_name,omitempty\"`\n\tLastName  string `json:\"last_name,omitempty\"`\n\tAddress1  string `json:\"address1,omitempty\"`\n\tAddress2  string `json:\"address2,omitempty\"`\n\tCity      string `json:\"city,omitempty\"`\n\tState     string `json:\"state,omitempty\"`\n\tZip       string `json:\"zip,omitempty\"`\n\tCountry   string `json:\"country,omitempty\"`\n\tPhone     string `json:\"phone,omitempty\"`\n\tEmail     string `json:\"email,omitempty\"`\n}",
       "type StripeCardDetails struct {\n\tBrand       string `json:\"brand\"`\n\tLast4       string `json:\"last4\"`\n\tExpMonth    int    `json:\"exp_month\"`\n\tExpYear     int    `json:\"exp_year\"`\n\tFingerprint string `json:\"fingerprint\"`\n\n\tCountry string `json:\"country\"`\n}",
       "type stripeSubscriptionPaymentJSON struct {\n\tID                      string          `json:\"id\"`\n\tDefaultPaymentMethodRaw json.RawMessage `json:\"default_payment_method\"`\n}"
@@ -1978,7 +1978,7 @@
     "internal/modules/subscriptions": [
       "type AddedSeats struct {\n\tFromQuantity int `json:\"from_quantity\"`\n}",
       "type AdminSubscriptionResponse struct {\n\t*models.Subscription\n\n\tPrice   *models.Price `json:\"price,omitempty\"`\n\tDunning *billing.SubscriptionDunning\n}",
-      "type InitialMembershipPayload struct {\n\tInvoiceAttemptID       *uuid.UUID                 `json:\"order_attempt_id,omitempty\"`\n\tTerms                  InitialMembershipTerms     `json:\"terms\"`\n\tInstrument             charge.FrozenInstrument    `json:\"instrument\"`\n\tRequestFingerprint     string                     `json:\"request_fingerprint\"`\n\tPurchaseIdempotencyKey string                     `json:\"purchase_idempotency_key\"`\n\tNativeSchedule         *NMIInitialScheduleTerms   `json:\"native_schedule,omitempty\"`\n\tHyperSwitch            *charge.HyperSwitchBinding `json:\"hyperswitch,omitempty\"`\n\tPSP                    string                     `json:\"psp\"`\n\tEmail                  string                     `json:\"email,omitempty\"`\n\tE2ERunID               string                     `json:\"e2e_run_id,omitempty\"`\n\n\tRequestedPrice string `json:\"requested_price,omitempty\"`\n\n\tStaff *StaffChange `json:\"staff,omitempty\"`\n}",
+      "type InitialMembershipPayload struct {\n\tCollectionAttemptID    *uuid.UUID                 `json:\"order_attempt_id,omitempty\"`\n\tTerms                  InitialMembershipTerms     `json:\"terms\"`\n\tInstrument             charge.FrozenInstrument    `json:\"instrument\"`\n\tRequestFingerprint     string                     `json:\"request_fingerprint\"`\n\tPurchaseIdempotencyKey string                     `json:\"purchase_idempotency_key\"`\n\tNativeSchedule         *NMIInitialScheduleTerms   `json:\"native_schedule,omitempty\"`\n\tHyperSwitch            *charge.HyperSwitchBinding `json:\"hyperswitch,omitempty\"`\n\tPSP                    string                     `json:\"psp\"`\n\tEmail                  string                     `json:\"email,omitempty\"`\n\tE2ERunID               string                     `json:\"e2e_run_id,omitempty\"`\n\n\tRequestedPrice string `json:\"requested_price,omitempty\"`\n\n\tStaff *StaffChange `json:\"staff,omitempty\"`\n}",
       "type InitialMembershipTerms struct {\n\tRail models.Rail `json:\"rail,omitempty\"`\n\n\tRecurringIntervalHours  *int       `json:\"recurring_interval_hours,omitempty\"`\n\tRecurringIntervalMonths *int       `json:\"recurring_interval_months,omitempty\"`\n\tCalendarAnchor          *time.Time `json:\"calendar_anchor,omitempty\"`\n\tCalendarAccessDefault   bool       `json:\"calendar_access_default,omitempty\"`\n\n\tCancelAfterInitial    bool                    `json:\"cancel_after_initial,omitempty\"`\n\tProviderAccessDefault bool                    `json:\"provider_access_default,omitempty\"`\n\tAccessDurationHours   *int                    `json:\"access_duration_hours\"`\n\tCollectionPolicy      models.CollectionPolicy `json:\"collection_policy\"`\n\tSubscriptionID        uuid.UUID               `json:\"subscription_id\"`\n\tPaymentID             uuid.UUID               `json:\"payment_id\"`\n\tCustomerID            uuid.UUID               `json:\"customer_id\"`\n\tPSPID                 uuid.UUID               `json:\"psp_id\"`\n\tProductID             uuid.UUID               `json:\"product_id\"`\n\tPriceID               uuid.UUID               `json:\"price_id\"`\n\tPaymentMethodID       uuid.UUID               `json:\"payment_method_id\"`\n\n\tAwaitingMethod bool   `json:\"awaiting_method,omitempty\"`\n\tProductName    string `json:\"product_name\"`\n\n\tQuantity        *int      `json:\"quantity,omitempty\"`\n\tAmount          int64     `json:\"amount,string\"`\n\tRecurringAmount int64     `json:\"recurring_amount,string\"`\n\tCurrency        string    `json:\"currency\"`\n\tAcceptedAt      time.Time `json:\"accepted_at\"`\n\tPeriodStart     time.Time `json:\"period_start\"`\n\tPeriodEnd       time.Time `json:\"period_end\"`\n\n\tReplaces *ReplacedMembership `json:\"replaces,omitempty\"`\n\n\tAdds *AddedSeats `json:\"adds,omitempty\"`\n}",
       "type ManualRebillPayload struct {\n\tInvoiceCaptchaSubjects   []string                `json:\"order_captcha_subjects,omitempty\"`\n\tInitiator                charge.Initiator        `json:\"initiator\"`\n\tRequestedPaymentMethodID *uuid.UUID              `json:\"requested_payment_method_id,omitempty\"`\n\tRenewal                  RenewalTerms            `json:\"renewal\"`\n\tPaymentMethodID          uuid.UUID               `json:\"payment_method_id\"`\n\tInstrument               charge.FrozenInstrument `json:\"instrument\"`\n\tRail                     string                  `json:\"rail\"`\n\tRailSubscriptionID       string                  `json:\"rail_subscription_id\"`\n\tOrderReference           string                  `json:\"order_reference\"`\n\tAttempt                  int                     `json:\"attempt\"`\n\tFailureCount             int                     `json:\"failure_count\"`\n\tAmountMinor              moneyutil.Cents         `json:\"amount_minor,string\"`\n}",
       "type NMIInitialScheduleTerms struct {\n\tPlanID       string               `json:\"plan_id\"`\n\tStartDate    string               `json:\"start_date\"`\n\tDayFrequency int                  `json:\"day_frequency\"`\n\tPlanPayments int                  `json:\"plan_payments\"`\n\tCard         NMIInitialCardholder `json:\"card\"`\n}",
@@ -2274,6 +2274,9 @@
       "fmt": "fmt",
       "json": "encoding/json"
     },
+    "billing/collection_attempt.go": {
+      "catalog": "github.com/open-rails/openrails/catalog"
+    },
     "billing/config.go": {
       "cmp": "cmp",
       "reflect": "reflect",
@@ -2359,9 +2362,6 @@
     },
     "billing/invoice_pay_url.go": {
       "time": "time"
-    },
-    "billing/invoice_payment_attempt.go": {
-      "catalog": "github.com/open-rails/openrails/catalog"
     },
     "billing/invoices.go": {
       "catalog": "github.com/open-rails/openrails/catalog",
@@ -2859,18 +2859,18 @@
       "time": "time",
       "uuid": "github.com/google/uuid"
     },
+    "internal/db/models/collection_attempt.go": {
+      "fmt": "fmt",
+      "strings": "strings",
+      "time": "time",
+      "uuid": "github.com/google/uuid"
+    },
     "internal/db/models/credit_benefit.go": {
       "catalog": "github.com/open-rails/openrails/catalog",
       "currency": "github.com/open-rails/openrails/internal/currency",
       "errors": "errors",
       "strings": "strings",
       "time": "time"
-    },
-    "internal/db/models/invoice_attempt.go": {
-      "fmt": "fmt",
-      "strings": "strings",
-      "time": "time",
-      "uuid": "github.com/google/uuid"
     },
     "internal/db/models/merchant_configuration.go": {
       "billing": "github.com/open-rails/openrails/billing"
