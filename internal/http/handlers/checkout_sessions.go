@@ -261,7 +261,11 @@ func ConfirmMyCheckoutSession(r *httprequest.Request) {
 	if !r.BindOptionalJSON(&p) {
 		return
 	}
-	session, err := svc.ConfirmCheckoutSession(r.Request.Context(), *actor, id, p)
+	session, failed, err := svc.ConfirmCheckoutSession(r.Request.Context(), *actor, id, p)
+	if failed && err == nil {
+		writeCheckoutPaymentFailure(r, session)
+		return
+	}
 	writeCheckout(r, session, err)
 }
 
