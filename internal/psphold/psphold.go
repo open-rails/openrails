@@ -1,8 +1,9 @@
 // Package psphold is a PSP OpenRails cannot use until its configuration
-// changes: its credentials are missing, or its posture disarms it. That is a
-// known state, not a failure. Work that needs such a PSP parks (Park) instead
-// of erroring, the process logs once per PSP and state (Note), and a change
-// of the PSP's configuration wakes what parked (Wake).
+// changes: its credentials are missing. That is a known state, not a
+// failure: its cause is blocks.PSPCredentials. Work that needs such a PSP
+// waits (a provider operation blocks on the cause; a job parks with Park),
+// the process logs once per PSP (Note), and a change of the PSP's
+// configuration wakes what waited (Wake, blocks.Release).
 package psphold
 
 import (
@@ -20,42 +21,31 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-)
-
-// State is why a PSP is held.
-type State string
-
-const (
-	// CredentialsMissing: a declared PSP has no credentials to use.
-	CredentialsMissing State = "credentials_missing"
-	// Disarmed: its provider did not prove its posture.
-	Disarmed State = "disarmed"
 )
 
 // Recheck is how long parked work sleeps before it looks again; a change of
 // the PSP's configuration wakes it first.
 const Recheck = 24 * time.Hour
 
-// Held is a PSP held in State.
+// Held is a declared PSP whose credentials are missing.
 type Held struct {
 	MerchantID uuid.UUID
 	PSPID      uuid.UUID
 	// Key is the merchant's name for the PSP.
-	Key   string
-	Rail  string
-	State State
-	// Detail names what is missing (a secret's name) or the verdict.
+	Key  string
+	Rail string
+	// Detail names what is missing (a secret's name).
 	Detail string
 }
 
+// Cause is what holds the work that needs the PSP.
+func (h *Held) Cause() blocks.Cause { return blocks.PSPCredentials(h.PSPID) }
+
 func (h *Held) Error() string {
-	what := "credentials missing"
-	if h.State == Disarmed {
-		what = "disarmed"
-	}
-	s := fmt.Sprintf("psp %s (%s) held: %s", h.Key, h.Rail, what)
+	s := fmt.Sprintf("psp %s (%s) held: credentials missing", h.Key, h.Rail)
 	if h.Detail != "" {
 		s += ": " + h.Detail
 	}
@@ -76,7 +66,7 @@ func As(err error) (*Held, bool) {
 
 // Missing is a declared PSP whose secret is missing.
 func Missing(merchantID, pspID uuid.UUID, key, rail, secret string) *Held {
-	return &Held{MerchantID: merchantID, PSPID: pspID, Key: key, Rail: rail, State: CredentialsMissing, Detail: secret}
+	return &Held{MerchantID: merchantID, PSPID: pspID, Key: key, Rail: rail, Detail: secret}
 }
 
 // held is each merchant's PSP this process last noted held: a PSP id is
@@ -85,21 +75,26 @@ var held sync.Map
 
 type heldKey struct{ merchant, psp uuid.UUID }
 
-// Note records h and logs it once per PSP and state, again when its state or
-// detail changes.
+// Note records h and logs it once per PSP, again when its detail changes.
 func Note(ctx context.Context, log *slog.Logger, h *Held) {
 	if h == nil {
 		return
 	}
 	prev, ok := held.Swap(heldKey{h.MerchantID, h.PSPID}, *h)
-	if ok && prev.(Held).State == h.State && prev.(Held).Detail == h.Detail {
+	if ok && prev.(Held).Detail == h.Detail {
 		return
 	}
-	msg := "PSP held: credentials missing; what needs it waits until they are added"
-	if h.State == Disarmed {
-		msg = "PSP held: disarmed; what needs it waits until its credentials change"
+	log.WarnContext(ctx, "PSP held: credentials missing; what needs it waits until they are added", "merchant_id", h.MerchantID, "psp_id", h.PSPID, "psp", h.Key, "rail", h.Rail, "detail", h.Detail)
+}
+
+// Holds reports the merchant's psp this process holds.
+func Holds(merchant, psp uuid.UUID) (*Held, bool) {
+	v, ok := held.Load(heldKey{merchant, psp})
+	if !ok {
+		return nil, false
 	}
-	log.WarnContext(ctx, msg, "merchant_id", h.MerchantID, "psp_id", h.PSPID, "psp", h.Key, "rail", h.Rail, "detail", h.Detail)
+	h := v.(Held)
+	return &h, true
 }
 
 // Clear records the merchant's psp usable again, logging once when it was

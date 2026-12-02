@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/billingauth"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -829,6 +830,60 @@ func (s *Store) park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time,
 			return rows, wake, err
 		}
 		return 0, time.Time{}, nil
+	}))
+}
+
+// Block returns the intent to pending waiting on cause, with no next attempt
+// of its own: the cause's release wakes it (blocks.Release). attempted keeps
+// the claim's attempt (a failure the cause outlasts); otherwise it is undone,
+// as a park's. An expiry keeps one wake, at the expiry. A submitted payment
+// never blocks: like a park, it is read back instead, from
+// now+ParkRetryInterval.
+func (s *Store) Block(ctx context.Context, id uuid.UUID, cause blocks.Cause, reason string, recovery []byte, attempted bool, now time.Time) error {
+	if historyHold(ctx) == "" {
+		ctx = withHistoryHold(ctx, string(cause))
+	}
+	scopeMerchantID, scopeErr := merchant.Require(ctx)
+	if scopeErr != nil {
+		return scopeErr
+	}
+	return one(s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
+		rows, err := txs.db.Gen(ctx).BlockProviderIntent(ctx, gen.BlockProviderIntentParams{
+			Cause: string(cause), RecoveryEvidence: recovery, Attempted: attempted, Reason: reason, MerchantID: scopeMerchantID.UUID(), ID: id,
+		})
+		if err != nil {
+			return 0, time.Time{}, err
+		}
+		if rows > 0 {
+			if err := txs.recordHistoryHold(ctx, id); err != nil {
+				return 0, time.Time{}, err
+			}
+			row, err := txs.Get(ctx, id)
+			if err != nil || row.ExpiresAt == nil {
+				return rows, time.Time{}, err
+			}
+			return rows, *row.ExpiresAt, nil
+		}
+		current, err := txs.Get(ctx, id)
+		if db.IsNotFound(err) {
+			return 0, time.Time{}, nil
+		}
+		if err != nil || current.Status != StatusInFlight {
+			return 0, time.Time{}, err
+		}
+		submitted, err := hasSubmissionEvidence(current)
+		if err != nil || !submitted {
+			return 0, time.Time{}, err
+		}
+		next := now.Add(ParkRetryInterval)
+		failure := reason
+		rows, err = txs.db.Gen(ctx).MarkProviderIntentUnknown(ctx, gen.MarkProviderIntentUnknownParams{
+			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: next.UTC(), Reason: &failure, ResultEvidence: recovery,
+		})
+		if err == nil && rows > 0 {
+			err = txs.recordHistoryHold(ctx, id)
+		}
+		return rows, next, err
 	}))
 }
 

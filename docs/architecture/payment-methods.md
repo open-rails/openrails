@@ -94,10 +94,9 @@ destructive-action breaker with its operation, which counts it; a staff or host 
 `park_reason` names the operation), then a request-only operation
 (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`)
 verifies, then executes. Only on the provider's confirmation is the row
-`removed`; the row stays, and an erased handle cannot be saved again. No job
-retries a removal the write posture held: it runs only on a request, so its
-`life.provider_intent.stuck` finding stays with a person (`requires_review`), names the card and
-the customer, and says to ask the customer again or remove it with the admin `DeletePaymentMethod`.
+`removed`; the row stays, and an erased handle cannot be saved again. A
+removal the merchant's readonly writes hold waits on `merchant.readonly`;
+raising the writes runs it once, as the request it was, with no new request.
 
 An NMI removal that NMI cannot confirm under the key that saw the card answers `needs_support`, and no retry finishes it. Its stuck finding names the command that does: `openrails intents resolve --merchant id:<merchant> --intent <pin_ reference> --receipt <vault id> --reason <evidence>`.
 

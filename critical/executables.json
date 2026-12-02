@@ -411,9 +411,6 @@
       "TestUnarmedCancels/OR-J17-S13/a-customers-own-cancel-stops-the-provider-on-an-unarmed-merchant/nmi",
       "TestUnarmedCancels/OR-J17-S13/a-customers-own-cancel-stops-the-provider-on-an-unarmed-merchant/ccbill"
     ],
-    "OR-J17-S14": [
-      "TestUnarmedCancels/OR-J17-S14/a-staff-cancel-on-an-unarmed-merchant-is-still-held"
-    ],
     "OR-J17-S15": [
       "TestUnarmedCancels/OR-J17-S15/six-customers-own-cancels-all-stop-the-provider-without-tripping-the-breaker",
       "TestUnarmedCancels/OR-J17-S15/six-customers-own-cancels-all-stop-the-provider-without-tripping-the-breaker/nmi",
@@ -1435,9 +1432,6 @@
     ],
     "OR-J29-S72": [
       "TestDueWork/OR-J29-S72/a-timed-window-that-lapses-is-told-by-the-health-pass"
-    ],
-    "OR-J29-S74": [
-      "TestDueWork/OR-J29-S74/a-card-deletion-held-by-write-posture-stays-with-a-person"
     ],
     "OR-J29-S73": [
       "TestDueWork/OR-J29-S73/only-an-explicit-decline-excuses-an-abandoned-operation"
@@ -3322,7 +3316,7 @@
       "TestMerchantControls/OR-J06-S98/arming-a-copy-of-the-book-runs-what-the-copy-held"
     ],
     "OR-J06-S99": [
-      "TestMerchantControls/OR-J06-S99/a-system-delete-a-disarmed-merchant-holds-waits-a-day-and-arming-runs-it"
+      "TestMerchantControls/OR-J06-S99/a-system-delete-a-disarmed-merchant-holds-waits-on-the-arming-and-arming-runs-it"
     ],
     "OR-J08-S72": [
       "TestMerchantInvoicesStayOpen/OR-J08-S72/a-merchant-invoice-is-open-and-payable-well-past-30-days"
@@ -3959,6 +3953,30 @@
     ],
     "OR-J08-S98": [
       "TestSingleOwnership/OR-J08-S98/an-open-bill-blocks-nothing-and-its-late-payment-is-refunded-as-owned"
+    ],
+    "OR-J62-S01": [
+      "TestBlocks/OR-J62-S01/a-psp-without-credentials-holds-its-operations-on-them-with-no-provider-call-and-one-finding"
+    ],
+    "OR-J62-S02": [
+      "TestBlocks/OR-J62-S02/adding-the-credentials-runs-what-waited-on-them-at-once-in-order"
+    ],
+    "OR-J62-S03": [
+      "TestBlocks/OR-J62-S03/a-trips-lapse-releases-what-it-held-and-closes-its-finding-with-no-destructive-action"
+    ],
+    "OR-J62-S04": [
+      "TestBlocks/OR-J62-S04/a-staff-cancel-while-disarmed-cancels-at-once-and-its-provider-stop-runs-on-arming"
+    ],
+    "OR-J62-S05": [
+      "TestBlocks/OR-J62-S05/a-card-removal-the-writes-hold-runs-when-they-are-raised"
+    ],
+    "OR-J62-S06": [
+      "TestBlocks/OR-J62-S06/a-customer-cancel-held-by-readonly-writes-runs-once-they-are-limited"
+    ],
+    "OR-J62-S07": [
+      "TestBlocks/OR-J62-S07/a-trip-nothing-waits-on-ends-at-its-lapse-and-closes-its-finding"
+    ],
+    "OR-J62-S08": [
+      "TestBlocks/OR-J62-S08/a-causes-finding-closes-once-nothing-waits-on-it"
     ]
   }
 }

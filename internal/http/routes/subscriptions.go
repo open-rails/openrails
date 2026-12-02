@@ -38,7 +38,7 @@ var subscriptionsRoutes = []Route{
 		Doc: "CancelSubscription cancels at the end of the paid period or, with RevokeAccess, immediately, and " +
 			"returns the subscription. Both stop provider billing. StopDunning ends a subscription in dunning now as a " +
 			"payment that failed.",
-		Request: handlers.AdminCancelSubscriptionRequest{}, Responses: []Reply{{200, billing.Subscription{}}}, Errors: codes("cancel_unsupported_on_rail", "invalid_param", "payment_in_progress", "provider_cancel_held", "resource_conflict", "subscription_not_active", "subscription_not_found"), Handler: h(handlers.AdminCancelSubscription)},
+		Request: handlers.AdminCancelSubscriptionRequest{}, Responses: []Reply{{200, billing.Subscription{}}}, Errors: codes("cancel_unsupported_on_rail", "invalid_param", "payment_in_progress", "resource_conflict", "subscription_not_active", "subscription_not_found"), Handler: h(handlers.AdminCancelSubscription)},
 	{Method: POST, Path: "/v1/admin/subscriptions/{id}/resume", Group: Admin, Auth: AuthMerchant, Name: "ResumeSubscription", Level: LevelUpdate,
 		Args: []any{billing.SubscriptionID{}},
 		Doc: "ResumeSubscription undoes a scheduled cancel before the paid period ends and returns the " +

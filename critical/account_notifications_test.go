@@ -226,7 +226,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
-			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.terminal_outcome.held"})
+			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.destructive"})
 			return err == nil && len(findings.Items) == 1
 		}, 20*time.Second, 20*time.Millisecond, "the new provider outcome must commit before the export")
 		subscriptionState(t, a, sub.ID, "past_due")

@@ -485,13 +485,15 @@ func TestFindingAlerts(t *testing.T) {
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
 		a.clock.Advance(waiting.Dunning.FinalRetryAt.Add(2 * time.Hour).Sub(a.clock.Now()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return mail.count("life.terminal_outcome.held") == 1 }, 20*time.Second, 20*time.Millisecond,
+		// It waits on the merchant's destructive arming, under that cause's
+		// finding.
+		require.Eventually(t, func() bool { return mail.count("life.block.destructive") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the held outcome alerts its operator")
 		subscriptionState(t, a, sub.ID, "awaiting_method")
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		alertsSettled(t, fleet)
-		require.Equal(t, 1, mail.count("life.terminal_outcome.held"), "once per case")
+		require.Equal(t, 1, mail.count("life.block.destructive"), "once per case")
 	})
 }
 

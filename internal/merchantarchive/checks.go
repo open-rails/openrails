@@ -118,8 +118,8 @@ var omittedColumns = map[string]string{
 	"subscriptions": "lifecycle_rev row_version rail_subscription_key unverified_reason",
 	// The breaker's sent attempt and admission: the destination's breaker
 	// counts its own. An approval is the source operator's: the destination's
-	// approves anew.
-	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by admitted_at",
+	// approves anew. A cause is the source's: the destination's gates decide.
+	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by admitted_at blocked_by",
 	// The earned tier is evaluated from the payments restored
 	// (paymentlog.Rebuild).
 	"money_accounts": "earned_tier tier_next_at tier_rules_generation",

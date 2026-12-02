@@ -7,7 +7,9 @@ import (
 )
 
 // PendingActionBlocker is one of the merchant's controls that holds a
-// waiting provider operation.
+// waiting provider operation: the cause it waits on (merchant.readonly as
+// writes_readonly, merchant.limited as writes_limited, merchant.rebills,
+// merchant.destructive), as its controls stand now.
 type PendingActionBlocker string
 
 const (

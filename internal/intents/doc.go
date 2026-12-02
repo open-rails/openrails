@@ -7,9 +7,12 @@
 // (openrails.provider_operation). The job claims it under a lease, rechecks
 // relevance, gates on mode and origin (user and admin run under limited,
 // system only under full, nothing under readonly), executes and classifies the
-// outcome; each attempt's phases are written ahead to operation_log. A blocked
-// intent stays pending with its reason and drains when the blocker lifts; one
-// past its window is superseded or expires instead of firing stale.
+// outcome; each attempt's phases are written ahead to operation_log. An intent
+// a cause holds (the merchant's controls, a breaker trip, a PSP's credentials
+// or silence: blocks.Cause) stays pending naming it in blocked_by, with no
+// wake of its own, until the cause's release wakes it; one time fixes is tried
+// again after ParkRetryInterval; one past its window is superseded or expires
+// instead of firing stale.
 //
 // Uncertainty: once the write-ahead fence is crossed, every adapter error is a
 // possible submission. The operation stays unknown_needs_verify until an exact

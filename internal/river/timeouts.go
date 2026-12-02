@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/balancedeadline"
 
 	"github.com/open-rails/openrails/internal/billingfact"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/intents/wake"
@@ -62,6 +63,8 @@ var kinds = map[string]time.Duration{
 	KindPacedProviderRefresh:             time.Hour,
 	KindMerchantHealth:                   time.Hour,
 	KindFindingAlerts:                    DefaultTimeout,
+	KindBlockRecheck:                     DefaultTimeout,
+	blocks.DueKind:                       DefaultTimeout,
 	reconcile.KindCCBillHistory:          time.Hour,
 	reconcile.KindPSPCatchUp:             time.Hour,
 	reconcile.KindPSPReads:               time.Hour,

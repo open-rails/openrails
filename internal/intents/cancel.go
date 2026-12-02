@@ -227,7 +227,7 @@ func finishCanceledAction(ctx context.Context, tx pgx.Tx, mid, action uuid.UUID)
 func View(in gen.BillingProviderIntent) billing.ProviderIntent {
 	v := billing.ProviderIntent{ID: billing.ProviderIntentID(in.ID), Type: in.IntentType, Rail: billing.Rail(in.Rail),
 		Status: billing.ProviderIntentStatus(in.Status), Origin: billing.ProviderIntentOrigin(in.Origin),
-		OriginReason: in.OriginReason, LastFailureReason: in.LastFailureReason, CreatedAt: in.CreatedAt.UTC()}
+		OriginReason: in.OriginReason, LastFailureReason: in.LastFailureReason, BlockedBy: in.BlockedBy, CreatedAt: in.CreatedAt.UTC()}
 	if in.PspID != nil {
 		psp := billing.PSPID(*in.PspID)
 		v.PSPID = &psp

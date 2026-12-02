@@ -181,7 +181,9 @@ type PaymentMethodRemoval struct {
 type PaymentMethodRemovalStatus string
 
 const (
-	// PaymentMethodRemovalPending: retrying the removal may confirm it.
+	// PaymentMethodRemovalPending: it runs by itself once what holds it (the
+	// merchant's writes, its PSP's credentials) is fixed; retrying the
+	// removal may also confirm it.
 	PaymentMethodRemovalPending PaymentMethodRemovalStatus = "pending"
 	// PaymentMethodRemovalNeedsSupport: a retry cannot; support finishes it.
 	PaymentMethodRemovalNeedsSupport PaymentMethodRemovalStatus = "needs_support"

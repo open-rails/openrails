@@ -150,8 +150,8 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		// Resumed after a possible submission. Stripe replays its idempotent
 		// sequence; NMI-family rails may only read.
 		if p.Rail == string(models.RailStripe) {
-			if reason := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); reason != "" {
-				return intents.Parked(reason)
+			if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); held {
+				return out
 			}
 			return h.replayStripe(ctx, intent, p)
 		}
@@ -160,8 +160,8 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 	if outcome, done := h.recoverBeforeDispatch(ctx, intent, p); done {
 		return outcome
 	}
-	if reason := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); reason != "" {
-		return intents.Parked(reason)
+	if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); held {
+		return out
 	}
 	if h.Charger == nil {
 		return intents.Parked("invoice collection charger not wired")
@@ -314,8 +314,8 @@ func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.Billin
 		if blocked, reason := intents.GateExecution(ctx, h.Config, intent.MerchantID, intents.ActingOrigin(intent)); blocked {
 			return intents.Ambiguous("stripe replay deferred: " + reason)
 		}
-		if reason := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); reason != "" {
-			return intents.Ambiguous("stripe replay deferred: " + reason)
+		if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); held {
+			return intents.Ambiguous("stripe replay deferred: " + out.Reason)
 		}
 		// The executor replays through the provider-enforced idempotency key.
 		return intents.Retryable("stripe collection replay through provider idempotency key")

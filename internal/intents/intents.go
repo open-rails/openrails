@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/psphold"
 )
 
 // Intent statuses (billing.provider_intents.status).
@@ -78,8 +80,14 @@ type Outcome struct {
 	Class    OutcomeClass
 	Reason   string
 	Evidence map[string]any
-	// Until is when a parked intent is tried again; zero is ParkRetryInterval.
+	// Until is when a deferred intent is due; zero for a park.
 	Until time.Time
+	// Cause is what holds a parked intent until someone fixes it: it waits,
+	// with no next attempt of its own, until the cause's release. Empty is
+	// a park time fixes: tried again after ParkRetryInterval.
+	Cause blocks.Cause
+	// pspHeld is the held PSP a PSP credentials cause came from.
+	pspHeld *psphold.Held
 }
 
 func Succeeded(evidence map[string]any) Outcome {
@@ -104,6 +112,24 @@ func TerminalWithEvidence(reason string, evidence map[string]any) Outcome {
 	return Outcome{Class: OutcomeTerminal, Reason: reason, Evidence: evidence}
 }
 func Parked(reason string) Outcome { return Outcome{Class: OutcomeParked, Reason: reason} }
+
+// Blocked is an attempt not made because cause holds it: it waits for the
+// cause's release, polling nothing.
+func Blocked(cause blocks.Cause, reason string) Outcome {
+	return Outcome{Class: OutcomeParked, Reason: reason, Cause: cause}
+}
+
+// ParkedOn is the park of an attempt err stopped before any effect: a PSP
+// held for its credentials (psphold) blocks on them; anything else is tried
+// again soon.
+func ParkedOn(reason string, err error) Outcome {
+	if h, ok := psphold.As(err); ok {
+		out := Blocked(h.Cause(), reason)
+		out.pspHeld = h
+		return out
+	}
+	return Parked(reason)
+}
 
 // Deferred is an attempt not made yet because it is not due: the intent stays
 // pending until until, and the wait is neither an attempt nor a failure.

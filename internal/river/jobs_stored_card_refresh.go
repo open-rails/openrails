@@ -112,7 +112,7 @@ func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args paymentmetho
 		return fmt.Errorf("stored card refresh: resolve holder: %w", err)
 	}
 	if armed {
-		if blocked, reason := intents.GateExecution(ctx, w.Intents.Config, args.MerchantID, intents.OriginSystem); blocked {
+		if blocked, reason := intents.GateExecution(ctx, w.Intents.Controls, args.MerchantID, intents.OriginSystem); blocked {
 			w.Log.DebugContext(ctx, "stored card refresh: provider writes are held", "payment_method_id", method.ID, "reason", reason)
 			armed = false
 		}

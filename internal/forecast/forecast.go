@@ -26,6 +26,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -326,7 +327,7 @@ func (r *run) end(ctx context.Context, d *db.DB, sub *models.Subscription, e sub
 			continue
 		}
 		stop := r.item(billing.ForecastProviderWrite, intentType, "terminal lifecycle outcome; the provider schedule must stop billing", due, &preview.After)
-		stop.Blockers = r.systemWriteBlockers(intentType)
+		stop.Blockers = r.systemWriteBlockers(ctx, intentType)
 		r.items = append(r.items, stop)
 	}
 	return r.messages(ctx, &preview.After, preview.Notices, blockers)
@@ -484,13 +485,13 @@ func (r *run) queuedOne(ctx context.Context, row gen.BillingProviderIntent, view
 		// A held one is due at its next look; one never tried, at its time.
 		item.Held = ptr("not due until " + row.NextAttemptAt.UTC().Format(time.RFC3339))
 	case r.f.Runner != nil:
-		switch hold := r.f.Runner.Preview(ctx, row, controls.Fixed(controls.Full), true); hold.Kind {
-		case intents.HoldNone:
-		case intents.HoldSuperseded:
+		// As it would run with every control released.
+		switch hold := r.f.Runner.Preview(ctx, row, controls.Controls{Writes: controls.Full, DestructiveArmed: true, BookArmed: true}); {
+		case hold.Superseded:
 			item.Held = ptr("no longer applies: " + hold.Reason)
-		case intents.HoldDeferred:
+		case !hold.Until.IsZero():
 			item.Held = ptr("not due until " + hold.Until.UTC().Format(time.RFC3339) + ": " + hold.Reason)
-		default:
+		case hold.Reason != "":
 			item.Held = ptr(hold.Reason)
 		}
 	}
@@ -557,27 +558,26 @@ func (r *run) method(ctx context.Context, d *db.DB, id uuid.UUID) *billing.Forec
 // category now: readonly observes only; limited queues charges parked and
 // holds ends; held rebills select no charge; disarmed actions hold ends.
 func (r *run) passBlockers(category billing.ForecastCategory) []billing.PendingActionBlocker {
-	out := []billing.PendingActionBlocker{}
-	p := r.current.Posture()
-	switch {
+	var causes []blocks.Cause
+	switch p := r.current.Posture(); {
 	case p.ReadOnly():
-		out = append(out, billing.BlockerReadonly)
+		causes = append(causes, blocks.MerchantReadonly)
 	case p.Limited() && category != billing.ForecastChange:
-		out = append(out, billing.BlockerLimited)
+		causes = append(causes, blocks.MerchantLimited)
 	}
 	if category == billing.ForecastCharge && r.current.RebillsHeld {
-		out = append(out, billing.BlockerRebillsHeld)
+		causes = append(causes, blocks.MerchantRebills)
 	}
 	if category == billing.ForecastEnd && !r.current.DestructiveArmed {
-		out = append(out, billing.BlockerDestructiveDisarmed)
+		causes = append(causes, blocks.MerchantDestructive)
 	}
-	return out
+	return blockersOf(causes)
 }
 
 // systemWriteBlockers are the controls that hold a system operation of
 // intentType now.
-func (r *run) systemWriteBlockers(intentType string) []billing.PendingActionBlocker {
-	return Blockers(gen.BillingProviderIntent{IntentType: intentType, Origin: string(intents.OriginSystem)}, r.current)
+func (r *run) systemWriteBlockers(ctx context.Context, intentType string) []billing.PendingActionBlocker {
+	return Blockers(ctx, gen.BillingProviderIntent{IntentType: intentType, Origin: string(intents.OriginSystem)}, r.current)
 }
 
 // usageBlockers: the usage pass queues no collection below full writes, nor

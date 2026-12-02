@@ -79,8 +79,8 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 		}
 		return h.Verify(ctx, in)
 	}
-	if reason := h.submissionHeld(ctx, in); reason != "" {
-		return intents.Parked(reason)
+	if out, held := h.submissionHeld(ctx, in); held {
+		return out
 	}
 	if outcome, done := h.obligationOutcome(ctx, in, p); done {
 		return outcome
@@ -166,20 +166,22 @@ func (h *SubscriptionCollectionHandler) hit(ctx context.Context, in gen.BillingP
 	return failpoint.Hit(ctx, site)
 }
 
-func (h *SubscriptionCollectionHandler) submissionHeld(ctx context.Context, in gen.BillingProviderIntent) string {
+// submissionHeld is the park of a collection its gates hold before any
+// submission; held is false when it may submit.
+func (h *SubscriptionCollectionHandler) submissionHeld(ctx context.Context, in gen.BillingProviderIntent) (intents.Outcome, bool) {
 	if h.Config == nil {
-		return "engine execution mode is not configured"
+		return intents.Parked("engine execution mode is not configured"), true
 	}
 	if blocked, reason := intents.GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, intents.ActingOrigin(in)); blocked {
-		return reason
+		return intents.Parked(reason), true
 	}
-	if reason := intents.RebillHold(ctx, controls.View{DB: h.DB}, in); reason != "" {
-		return reason
+	if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, in); held {
+		return out, true
 	}
 	if h.Resolver == nil {
-		return "engine collection resolver is unavailable"
+		return intents.Parked("engine collection resolver is unavailable"), true
 	}
-	return ""
+	return intents.Outcome{}, false
 }
 
 // dispatchNMI sends the accepted charge under its order reference. Only the
@@ -727,8 +729,8 @@ func recordEngineAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIn
 // obligation is already paid. Verify may recover an exact positive receipt
 // without inventing a local submission fence; absence never authorizes a POST.
 func (h *SubscriptionCollectionHandler) awaitRecoveredSubmission(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
-	if reason := h.submissionHeld(ctx, in); reason != "" {
-		return intents.Parked(reason)
+	if out, held := h.submissionHeld(ctx, in); held {
+		return out
 	}
 	return intents.Retryable("unsubmitted payment awaits gated execution")
 }

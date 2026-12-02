@@ -6,18 +6,27 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// RebillHold is why a charge waits under its merchant's rebill brake: one
-// OpenRails initiates (system origin) waits while the merchant's rebills are
-// held; one its customer started, or a person approved, never does.
-func RebillHold(ctx context.Context, view controls.View, in gen.BillingProviderIntent) string {
+// RebillHold is the park of a charge its merchant's rebill brake holds: one
+// OpenRails initiates (system origin) waits on the held rebills; one its
+// customer started, or a person approved, never does. held is false when it
+// may run.
+func RebillHold(ctx context.Context, view controls.View, in gen.BillingProviderIntent) (out Outcome, held bool) {
 	if ActingOrigin(in) != OriginSystem {
-		return ""
+		return Outcome{}, false
 	}
-	return view.RebillHold(ctx, in.MerchantID)
+	c, err := view.Get(ctx, in.MerchantID)
+	switch {
+	case err != nil:
+		return Parked("rebills wait: " + err.Error()), true
+	case c.RebillsHeld:
+		return Blocked(blocks.MerchantRebills, controls.RebillsHeldReason(c)), true
+	}
+	return Outcome{}, false
 }
 
 // ActingOrigin is the origin an intent's gates read: a person's approval of a

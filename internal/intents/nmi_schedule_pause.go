@@ -113,7 +113,7 @@ func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.Billin
 	}
 	client, ok, err := resolveIntentNMIClient(ctx, h.Resolver, intent)
 	if err != nil {
-		return parkedBeforeEffect("nmi rail not armable (fail closed): " + err.Error())
+		return beforeEffect(ParkedOn("nmi rail not armable (fail closed): "+err.Error(), err))
 	}
 	if !ok || client == nil {
 		return parkedBeforeEffect(fmt.Sprintf("nmi rail is not armed for provider %q", intent.Rail))

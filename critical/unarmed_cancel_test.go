@@ -37,9 +37,10 @@ func TestUnarmedCancels(t *testing.T) {
 		require.NoError(t, err)
 		return access.Entitlements[entitlement]
 	}
+	// A customer's own cancel never waits on the arming.
 	noHeldCancel := func(t *testing.T, a *authorityWorld) {
 		t.Helper()
-		held, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: subscriptions.ProviderCancelHeldFindingType})
+		held, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.destructive"})
 		require.NoError(t, err)
 		require.Empty(t, held.Items)
 	}
@@ -125,7 +126,7 @@ func TestUnarmedCancels(t *testing.T) {
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND origin = 'user'", a.alpha.MerchantID().UUID(), sub.UUID()).Scan(&operations))
 		require.Equal(t, 1, operations, "the sixth cancel queues its provider stop")
 		// Six cancels an hour are well under the merchant's quota.
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.destructive.hold"})
+		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.breaker"})
 		require.NoError(t, err)
 		require.Empty(t, findings.Items)
 		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
@@ -209,30 +210,6 @@ func TestUnarmedCancels(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionCanceled, kept.Status)
 		})
-	})
-
-	t.Run("OR-J17-S14/a-staff-cancel-on-an-unarmed-merchant-is-still-held", func(t *testing.T) {
-		a, p, sub := nmiMembership(t)
-		schedule := *sub.RailSubscriptionID
-		_, err := a.alphaRemote.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
-		var refused *billing.StatusError
-		require.ErrorAs(t, err, &refused)
-		require.Equal(t, http.StatusConflict, refused.Status)
-		require.Equal(t, billing.CodeProviderCancelHeld, refused.Code)
-		kept, err := a.alpha.GetSubscription(t.Context(), sub.ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionActive, kept.Status, "a held staff cancel changes nothing")
-		require.Nil(t, kept.DeletionScheduledAt)
-		require.True(t, p.core.ScheduleLive(schedule))
-		require.Zero(t, p.core.ScheduleDeletes(schedule))
-		held, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: subscriptions.ProviderCancelHeldFindingType})
-		require.NoError(t, err)
-		require.Len(t, held.Items, 1)
-		require.Equal(t, sub.ID.String(), held.Items[0].Evidence["subscription_id"])
-		require.Equal(t, false, held.Items[0].Evidence["account_deletion"])
-		// The customer's own cancel of it is not held, and settles the finding.
-		customerCancel(t, a, sub.ID)
-		noHeldCancel(t, a)
 	})
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -2051,7 +2052,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		terminalRefusal := func(leg string) (TerminalHold, error) {
 			switch {
 			case params.TerminalBlocked != "":
-				return TerminalHold{Reason: params.TerminalBlocked, Remedy: SwitchRemedy}, nil
+				return TerminalHold{Reason: params.TerminalBlocked, Remedy: SwitchRemedy, Cause: heldByArming(ctx, db, subscription.MerchantID)}, nil
 			case leg == "":
 				return TerminalHold{Reason: "no certainty leg named (collection.Certainty*): terminal cancellation requires provider truth, a non-retryable decline, or exhausted dunning attempts",
 					Remedy: "Verify it at its provider, or end it by hand."}, nil
@@ -2309,7 +2310,12 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// A terminal outcome the operator's switch (or a missing certainty
 		// leg) refused is a standing finding: the member is neither charged
 		// nor canceled until someone decides.
-		if held.Reason != "" && !held.Stale {
+		if held.Cause != "" {
+			if err := blocks.Raise(ctx, db.Gen(ctx), subscription.MerchantID, held.Cause, heldSubject(subscription.ID),
+				map[string]any{"subscription_id": subscription.ID, "status": subscription.Status, "refusal": held.Reason, "failure_code": normalize.FromPtr(params.FailureCode)}); err != nil {
+				return err
+			}
+		} else if held.Reason != "" && !held.Stale {
 			action := fmt.Sprintf("subscription %s reached a terminal decline but ending it was refused (%s); it waits %s with no further charges. %s", subscription.ID, held.Reason, subscription.Status, held.Remedy)
 			if err := s.raiseTerminalHeld(ctx, db, subscription, held, action, map[string]any{"failure_code": normalize.FromPtr(params.FailureCode)}, now); err != nil {
 				return err

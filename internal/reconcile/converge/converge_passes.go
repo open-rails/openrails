@@ -12,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/catalogrules"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
@@ -295,11 +297,9 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	// life.provider_intent.stuck — a rail intent sitting non-terminal beyond
 	// the stuck thresholds; a pending one counts from its next attempt until it
 	// is parked, so one scheduled ahead or deferred is not stuck, and from its
-	// creation once parked. Mode/kill-switch parks are informational (the
-	// intent's job runs it once the blocker lifts), except a customer's card
-	// deletion, which no job runs; anything else means
-	// provider failures, bad credentials or a lost job. Never repaired here:
-	// the intent's job owns it.
+	// creation once parked. One blocked on a cause is that cause's finding;
+	// anything else means provider failures or a lost job. Never repaired
+	// here: the intent's job owns it.
 	actionCutoff, verifyCutoff := now.Add(-stuckActionableAge), now.Add(-stuckVerifyAge)
 	stuck, err := q.ListStuckProviderIntents(ctx, gen.ListStuckProviderIntentsParams{
 		MerchantID: mid, ActionCutoff: actionCutoff, VerifyCutoff: verifyCutoff, RowLimit: convergeScanCap,
@@ -331,13 +331,6 @@ const (
 	stuckActionableAge = 24 * time.Hour // pending / failed_retryable
 	stuckVerifyAge     = 2 * time.Hour  // in_flight / unknown_needs_verify
 )
-
-// isPostureParkedReason reports whether last_failure_reason records a
-// deliberate park by the merchant's write posture (intents.GateExecution and
-// the wire chokes name it). Parked is not broken — each intent's job runs it
-// when the posture lifts — so the finding is informational, not the admin
-// queue; a card removal has no job and stays in it.
-func isPostureParkedReason(reason string) bool { return strings.Contains(reason, "write posture") }
 
 // cardDeletionTarget names the card and customer a card removal acts on,
 // from its payload: customer_id, or user_id on a native vault removal; and
@@ -418,18 +411,6 @@ func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFi
 		ref := billing.ProviderIntentID(si.ID)
 		f.RecommendedAction = fmt.Sprintf("NMI cannot confirm card removal %s (payment method %s, customer %s) under the key that saw the card, and no retry will. Once NMI shows, under the PSP's current key, that vault %s no longer holds the card, finish it: openrails intents resolve --merchant id:%s --intent %s --receipt %s --reason <evidence>", ref, card, customer, vault, si.MerchantID, ref, vault)
 		return f
-	}
-	if si.LastFailureReason != nil && isPostureParkedReason(*si.LastFailureReason) {
-		// A card removal runs only when a customer or staff asks for it: no
-		// job runs it when the posture lifts, so it stays with a person.
-		if intents.ManualPaymentMethodDelete(*si) {
-			card, customer, _ := target()
-			f.RecommendedAction = fmt.Sprintf("Card removal %s (payment method %s, customer %s) was held while provider writes were off, and nothing retries it: it runs only when a removal is asked for again. Once writes are on, ask the customer to remove the card again, or remove it with DELETE /v1/admin/customers/%s/payment-methods/%s.", si.ID, card, customer, customer, card)
-			f.Severity = "low" // stays in review, sends no email per held card
-			return f
-		}
-		f.Class = ClassAuto // no Repair → reconcile_required (informational)
-		f.Severity = "low"
 	}
 	return f
 }
@@ -873,17 +854,49 @@ func (*conPass) Standing() []string {
 	return []string{"consistency.reference.source_reference", findingDuplicateCharge, "consistency.duplicate.ownership", FindingDuplicateSubscription}
 }
 
+// heldRenewals is held renewals' record under the finding of the control
+// that holds them.
+const heldRenewals = "renewals"
+
 // heldRenewalsFinding reports engine renewals with no outcome past their
-// allowance: collection is stopped (fleet halted, rebills held, breaker,
-// readonly). Members keep access by default, so the backlog is the operator's
-// signal. It resolves once collection resumes and the renewals are attempted.
+// allowance: collection is stopped. Members keep access by default, so the
+// backlog is the operator's signal. Renewals the merchant's held rebills or
+// writes hold are that cause's (its finding, its release); any other stop
+// (a halted fleet, a breaker) raises this, which resolves once collection
+// resumes and the renewals are attempted.
 func (p *healthPass) heldRenewalsFinding(ctx context.Context, scope Scope, now time.Time) (*ConvergeFinding, error) {
-	h, err := p.e.DB.Gen(ctx).SummarizeHeldEngineRenewals(ctx, gen.SummarizeHeldEngineRenewalsParams{MerchantID: scope.Merchant.UUID(), Now: now})
+	q := p.e.DB.Gen(ctx)
+	h, err := q.SummarizeHeldEngineRenewals(ctx, gen.SummarizeHeldEngineRenewalsParams{MerchantID: scope.Merchant.UUID(), Now: now})
 	if err != nil {
 		return nil, fmt.Errorf("life: summarize held renewals: %w", err)
 	}
+	mid := scope.Merchant.UUID()
+	var cause blocks.Cause
+	if c, err := controls.Load(ctx, q, mid); err == nil && h.Held > 0 {
+		switch p := c.Posture(); {
+		case p.ReadOnly():
+			cause = blocks.MerchantReadonly
+		case c.RebillsHeld:
+			cause = blocks.MerchantRebills
+		case p.Limited():
+			cause = blocks.MerchantLimited
+		}
+	}
+	// Renewals a control no longer holds leave its finding.
+	for _, t := range []string{blocks.MerchantReadonly.FindingType(), blocks.MerchantRebills.FindingType()} {
+		if cause != "" && cause.FindingType() == t {
+			continue
+		}
+		if _, err := findings.Clear(ctx, q, mid, t, heldRenewals); err != nil {
+			return nil, fmt.Errorf("life: clear held renewals: %w", err)
+		}
+	}
 	if h.Held == 0 {
 		return nil, nil
+	}
+	if cause != "" {
+		return nil, blocks.Raise(ctx, q, mid, cause, heldRenewals,
+			map[string]any{"renewals": h.Held, "oldest_paid_through": h.OldestDueAt.UTC()})
 	}
 	age := max(now.Sub(h.OldestDueAt), 0)
 	return &ConvergeFinding{
