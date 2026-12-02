@@ -1,9 +1,9 @@
 // Package subscriptionlog writes what a subscription write changed, in the
-// writer's transaction: its change log (status, card and retry changes), its
-// cancellations and the pending import end a decided cancel supersedes, its
-// verification, the ownership claims it releases, the stored-card check it
-// needs, the park it closes, its MRR (mrrhistory), its revenue schedules' end
-// (books) and its ended renewals (renewals). Every writer of
+// writer's transaction: its change log (status, card and retry changes), the
+// pending import end a decided cancel supersedes, its verification, the
+// ownership claims it releases, the stored-card check it needs, the park it
+// closes, its MRR facts and cancel decisions (mrrhistory), its revenue
+// schedules' end (books) and its ended renewals (renewals). Every writer of
 // billing.subscriptions goes through Write; a merchant archive restore writes
 // rows as archived and calls none of it.
 package subscriptionlog
@@ -35,6 +35,9 @@ type Attribution struct {
 	// ProviderEnd is a cancel its provider decided: a read's or notice's end
 	// (subscriptions.WithProviderRead), not OpenRails' dunning or a person's.
 	ProviderEnd bool
+	// CancelReason is a staff member's or the system's reason for a cancel
+	// the write decides, kept on its cancel decision.
+	CancelReason string
 }
 
 // By is the context's attribution with decision.
@@ -101,9 +104,6 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if err := billingChanges(ctx, q, old, s, by); err != nil {
 		return err
 	}
-	if err := cancellation(ctx, q, old, s); err != nil {
-		return err
-	}
 	if err := dropPendingImportEnd(ctx, q, old, s, by); err != nil {
 		return err
 	}
@@ -125,7 +125,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 			return err
 		}
 	}
-	if err := mrrhistory.Track(ctx, q, old, s); err != nil {
+	if err := mrrhistory.Record(ctx, q, old, s, mrrhistory.Who{Origin: by.Origin, Actor: by.Actor, Reason: by.CancelReason}); err != nil {
 		return err
 	}
 	if old == nil {
@@ -194,36 +194,6 @@ func billingChanges(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubs
 func change(s *gen.BillingSubscription, kind string, by Attribution) gen.InsertSubscriptionChangeParams {
 	return gen.InsertSubscriptionChangeParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, Kind: kind, OccurredAt: s.UpdatedAt,
 		Decision: text(by.Decision), Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor), OperationID: by.OperationID}
-}
-
-// cancellation opens a cancel decision when a subscription becomes
-// canceled, and reverses the open one when it leaves canceled. An inserted
-// row canceled is a decision when it says when it was decided or ends later.
-func cancellation(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription) error {
-	open := func(at time.Time) error {
-		if err := q.OpenSubscriptionCancellation(ctx, gen.OpenSubscriptionCancellationParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, CancelType: s.CancelType, DecidedAt: at}); err != nil {
-			return fmt.Errorf("record cancellation of %s: %w", s.ID, err)
-		}
-		return nil
-	}
-	switch {
-	case old == nil:
-		if s.Status == "canceled" && s.DeletedAt == nil && (s.CanceledAt != nil || s.EndedAt != nil && s.EndedAt.After(s.UpdatedAt)) {
-			at := s.UpdatedAt
-			if s.CanceledAt != nil {
-				at = *s.CanceledAt
-			}
-			return open(at)
-		}
-	case old.Status == s.Status:
-	case s.Status == "canceled":
-		return open(s.UpdatedAt)
-	case old.Status == "canceled":
-		if err := q.ReverseSubscriptionCancellation(ctx, gen.ReverseSubscriptionCancellationParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, ReversedAt: s.UpdatedAt}); err != nil {
-			return fmt.Errorf("reverse cancellation of %s: %w", s.ID, err)
-		}
-	}
-	return nil
 }
 
 // dropPendingImportEnd drops the end a book left pending on a subscription

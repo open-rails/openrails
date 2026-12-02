@@ -41,8 +41,7 @@ func (e DueEnd) decision(now time.Time) (lifecycle.Event, EffectOptions, Premise
 			if !locked.AdviceDeferred() || locked.GraceEndsAt.After(now) {
 				return false, nil
 			}
-			reason := CancelIssuerDeferred
-			locked.CancelFeedback = &reason
+			locked.SetCancelReason(CancelIssuerDeferred)
 			return true, nil
 		}
 	case EndHeldOutcome:

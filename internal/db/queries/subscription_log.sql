@@ -26,14 +26,6 @@ VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(k
         sqlc.narg(from_grace_ends_at)::timestamptz, sqlc.narg(to_grace_ends_at)::timestamptz,
         sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid);
 
--- name: OpenSubscriptionCancellation :exec
-INSERT INTO billing.subscription_cancellations (merchant_id, subscription_id, cancel_type, decided_at)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.narg(cancel_type)::text, sqlc.arg(decided_at)::timestamptz);
-
--- name: ReverseSubscriptionCancellation :exec
-UPDATE billing.subscription_cancellations SET reversed_at = sqlc.arg(reversed_at)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND reversed_at IS NULL;
-
 -- name: ListPendingImportEnds :many
 -- The end a book left pending on a subscription its provider is now ending.
 -- The end's write applies it; ApplyPendingImportEnd spends it after.

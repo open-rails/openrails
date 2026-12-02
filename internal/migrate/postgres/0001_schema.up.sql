@@ -3733,231 +3733,78 @@ CREATE INDEX operator_finding_records_dismissed_idx ON billing.operator_finding_
 -- MRR
 -- ---------------------------------------------------------------------------
 
-CREATE TABLE billing.subscription_mrr (
+CREATE TABLE billing.mrr_log (
     merchant_id uuid NOT NULL,
+    id uuid NOT NULL DEFAULT uuidv7(),
     subscription_id uuid NOT NULL,
     customer_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    product_id uuid NOT NULL,
-    price_id uuid NOT NULL,
-    mrr bigint NOT NULL CHECK (mrr >= 0),
-    ends_at timestamptz,
-    changed_at timestamptz NOT NULL,
-    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'unknown')),
-    recorded_currency text NOT NULL CHECK (recorded_currency ~ '^[A-Z0-9]{3,12}$'),
-    recorded_product_id uuid NOT NULL,
-    recorded_price_id uuid NOT NULL,
-    recorded_mrr bigint NOT NULL CHECK (recorded_mrr >= 0),
-    risk text[] NOT NULL,
-    recorded_risk text[] NOT NULL,
-    risk_changed_at timestamptz,
-    recorded_ends_at timestamptz,
-    PRIMARY KEY (merchant_id, subscription_id),
-    CONSTRAINT subscription_mrr_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id) ON DELETE RESTRICT,
-    CONSTRAINT subscription_mrr_risk_check CHECK (risk <@ ARRAY['past_due', 'needs_payment_method', 'unverified']::text[] AND (risk = '{}' OR mrr > 0)),
-    CONSTRAINT subscription_mrr_recorded_risk_check CHECK (recorded_risk <@ ARRAY['past_due', 'needs_payment_method', 'unverified']::text[] AND (recorded_risk = '{}' OR recorded_mrr > 0)),
-    CONSTRAINT subscription_mrr_risk_changed_at_check CHECK ((risk = '{}' AND recorded_risk = '{}') OR risk_changed_at IS NOT NULL)
-);
-COMMENT ON TABLE billing.subscription_mrr IS 'What each subscription adds to monthly recurring revenue (MRR) now, in its currency, and whether that MRR is at risk; MRR movements are settled from it.';
-COMMENT ON COLUMN billing.subscription_mrr.ends_at IS 'When a cancellation at period end takes the subscription out of MRR; NULL when none is scheduled. Nothing runs then: the scheduled movement written at the cancel counts from that instant.';
-COMMENT ON COLUMN billing.subscription_mrr.changed_at IS 'The business instant of the change not yet recorded, or of the last one recorded: the writer''s updated_at.';
-COMMENT ON COLUMN billing.subscription_mrr.cause IS 'Why the row last changed; the movement it settles into takes the cause of its largest change.';
-COMMENT ON COLUMN billing.subscription_mrr.risk IS 'Why the subscription''s MRR is at risk now from its status: past_due, needs_payment_method and unverified (unconfirmed: awaiting its provider is none), in that order; empty when it is not at risk or adds no MRR. Canceled at its period end, it keeps them until its MRR ends. card_expiring and delinquent are read from state when MRR at risk is read.';
-COMMENT ON COLUMN billing.subscription_mrr.recorded_risk IS 'The reasons its open risk episodes record.';
-COMMENT ON COLUMN billing.subscription_mrr.risk_changed_at IS 'The business instant of the latest change of its reasons.';
-COMMENT ON COLUMN billing.subscription_mrr.recorded_ends_at IS 'The end the movements last counted.';
-
-CREATE INDEX subscription_mrr_customer_id_idx ON billing.subscription_mrr (merchant_id, customer_id);
-CREATE INDEX subscription_mrr_ends_at_idx ON billing.subscription_mrr (merchant_id, ends_at)
-    WHERE ends_at IS NOT NULL;
-
-CREATE TABLE billing.mrr_movements (
-    merchant_id uuid NOT NULL,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    customer_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    kind text NOT NULL CHECK (kind IN ('new', 'expansion', 'contraction', 'churn', 'reactivation', 'correction')),
-    delta bigint NOT NULL CHECK (delta <> 0),
-    mrr_before bigint NOT NULL CHECK (mrr_before >= 0),
-    mrr_after bigint NOT NULL CHECK (mrr_after >= 0),
-    logo_delta integer NOT NULL CHECK (abs(logo_delta) <= 1),
-    cohort_at timestamptz NOT NULL,
-    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'unknown')),
-    voluntary boolean,
+    kind text NOT NULL CHECK (kind IN ('level', 'cancel', 'risk')),
     occurred_at timestamptz NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    scheduled boolean NOT NULL,
-    customer_logo_delta integer NOT NULL CHECK (abs(customer_logo_delta) <= 1),
-    imported boolean NOT NULL,
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT mrr_movements_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT mrr_movements_amount_check CHECK (mrr_after = mrr_before + delta),
-    CONSTRAINT mrr_movements_voluntary_check CHECK ((voluntary IS NOT NULL) = (kind = 'churn')),
-    CONSTRAINT mrr_movements_scheduled_check CHECK (NOT scheduled OR kind IN ('churn', 'contraction'))
-);
-COMMENT ON TABLE billing.mrr_movements IS 'Each change in a customer''s MRR in one currency (new, expansion, contraction, churn, reactivation, correction): the history MRR reports sum. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.mrr_movements.logo_delta IS '1 when the customer gains MRR from none, -1 when it loses all, 0 otherwise.';
-COMMENT ON COLUMN billing.mrr_movements.cohort_at IS 'When the customer first had MRR in the currency in the record: its cohort.';
-COMMENT ON COLUMN billing.mrr_movements.occurred_at IS 'The business instant of the change: its writer''s, or the end a cancellation at period end runs to.';
-COMMENT ON COLUMN billing.mrr_movements.scheduled IS 'Dated at a period end decided earlier: a later settlement of the customer deletes and writes it again while its date is ahead.';
-COMMENT ON COLUMN billing.mrr_movements.customer_logo_delta IS '1 when the customer gains MRR in a first currency, -1 when it loses it in its last, 0 otherwise: distinct customers.';
-COMMENT ON COLUMN billing.mrr_movements.imported IS 'Written from its subscriptions'' history by a read of their provider: the next history of the customer writes its imported movements again with its own.';
-
-CREATE INDEX mrr_movements_customer_id_idx ON billing.mrr_movements (merchant_id, customer_id, currency, occurred_at);
--- Reads by instant: index-only range scans of a merchant's facts.
-CREATE INDEX mrr_movements_occurred_at_idx ON billing.mrr_movements (merchant_id, occurred_at)
-    INCLUDE (currency, kind, delta, logo_delta, customer_logo_delta, customer_id, voluntary, cause, scheduled, id, mrr_before);
-CREATE INDEX mrr_movements_cohort_at_idx ON billing.mrr_movements (merchant_id, cohort_at)
-    INCLUDE (currency, occurred_at, delta, logo_delta, customer_id);
-
--- A movement is never rewritten. A scheduled or imported one is provisional:
--- deleted when its writer writes the customer's ends or history again. An
--- unknown cause is no fact: a provider read may fill it in, once, and change
--- nothing else.
-CREATE FUNCTION billing.guard_mrr_movement() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF TG_OP = 'DELETE' AND (OLD.scheduled OR OLD.imported) THEN
-        RETURN OLD;
-    END IF;
-    IF TG_OP = 'UPDATE' AND OLD.cause = 'unknown' AND NEW.cause <> 'unknown'
-        AND to_jsonb(NEW) - 'cause' - 'voluntary' = to_jsonb(OLD) - 'cause' - 'voluntary' THEN
-        RETURN NEW;
-    END IF;
-    RAISE EXCEPTION '% is not permitted on immutable billing facts in %', TG_OP, TG_TABLE_NAME USING ERRCODE='23514';
-END;
-$$;
-
-CREATE TRIGGER immutable_mrr_movements BEFORE UPDATE OR DELETE ON billing.mrr_movements
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_mrr_movement();
-CREATE TRIGGER immutable_mrr_movements_truncate BEFORE TRUNCATE ON billing.mrr_movements
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
-CREATE TABLE billing.mrr_movement_lines (
-    merchant_id uuid NOT NULL,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    movement_id uuid,
-    subscription_id uuid NOT NULL,
-    product_id uuid NOT NULL,
-    price_id uuid NOT NULL,
-    delta bigint NOT NULL CHECK (delta <> 0),
-    mrr_before bigint NOT NULL CHECK (mrr_before >= 0),
-    mrr_after bigint NOT NULL CHECK (mrr_after >= 0),
-    subscriber_delta integer NOT NULL CHECK (abs(subscriber_delta) <= 1),
-    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'unknown')),
-    occurred_at timestamptz NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    imported boolean NOT NULL,
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT mrr_movement_lines_movement_id_fkey FOREIGN KEY (merchant_id, movement_id) REFERENCES billing.mrr_movements (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT mrr_movement_lines_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT mrr_movement_lines_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT mrr_movement_lines_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT mrr_movement_lines_amount_check CHECK (mrr_after = mrr_before + delta)
-);
-COMMENT ON TABLE billing.mrr_movement_lines IS 'Each subscription''s part of an MRR movement: its product, price and change of MRR. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.mrr_movement_lines.imported IS 'A subscription''s change its history wrote: the next history of the customer writes it again.';
-
-CREATE INDEX mrr_movement_lines_movement_id_idx ON billing.mrr_movement_lines (merchant_id, movement_id);
-CREATE INDEX mrr_movement_lines_subscription_id_idx ON billing.mrr_movement_lines (merchant_id, subscription_id);
-CREATE INDEX mrr_movement_lines_occurred_at_idx ON billing.mrr_movement_lines (merchant_id, occurred_at)
-    INCLUDE (currency, product_id, delta, subscriber_delta, subscription_id, movement_id, cause, id, mrr_before, price_id);
-
--- A line is as immutable as its movement.
-CREATE FUNCTION billing.guard_mrr_movement_line() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF TG_OP = 'DELETE' AND OLD.imported THEN
-        RETURN OLD;
-    END IF;
-    IF TG_OP = 'DELETE' AND EXISTS (SELECT 1 FROM billing.mrr_movements v WHERE v.merchant_id = OLD.merchant_id AND v.id = OLD.movement_id AND v.scheduled) THEN
-        RETURN OLD;
-    END IF;
-    IF TG_OP = 'UPDATE' AND OLD.cause = 'unknown' AND NEW.cause <> 'unknown' AND to_jsonb(NEW) - 'cause' = to_jsonb(OLD) - 'cause' THEN
-        RETURN NEW;
-    END IF;
-    RAISE EXCEPTION '% is not permitted on immutable billing facts in %', TG_OP, TG_TABLE_NAME USING ERRCODE='23514';
-END;
-$$;
-
-CREATE TRIGGER immutable_mrr_movement_lines BEFORE UPDATE OR DELETE ON billing.mrr_movement_lines
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_mrr_movement_line();
-CREATE TRIGGER immutable_mrr_movement_lines_truncate BEFORE TRUNCATE ON billing.mrr_movement_lines
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
-CREATE TABLE billing.subscription_cancellations (
-    merchant_id uuid NOT NULL,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    subscription_id uuid NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now(),
+    change_id uuid NOT NULL,
+    currency text CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    product_id uuid,
+    price_id uuid,
+    mrr_before bigint CHECK (mrr_before BETWEEN 0 AND 1000000000000000),
+    mrr bigint CHECK (mrr BETWEEN 0 AND 1000000000000000),
+    cause text CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'prune')),
+    imported boolean,
+    returned boolean,
+    action text CHECK (action IN ('decided', 'reversed', 'amended')),
     cancel_type text CHECK (cancel_type IN ('user', 'merchant', 'expired', 'chargeback', 'upgrade', 'provider', 'abandoned', 'unknown')),
-    decided_at timestamptz NOT NULL,
-    reversed_at timestamptz,
+    decided_at timestamptz,
+    ends_at timestamptz,
+    reason text CHECK (reason <> ''),
+    actor text CHECK (actor <> ''),
+    origin text CHECK (origin <> ''),
+    risk_reason text CHECK (risk_reason IN ('past_due', 'needs_payment_method', 'unverified')),
     PRIMARY KEY (merchant_id, id),
-    CONSTRAINT subscription_cancellations_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE RESTRICT
+    CONSTRAINT mrr_log_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id) ON DELETE RESTRICT,
+    CONSTRAINT mrr_log_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT mrr_log_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT mrr_log_level_check CHECK (CASE WHEN kind = 'level'
+        THEN num_nonnulls(currency, product_id, price_id, mrr_before, mrr, cause, imported, returned) = 8 AND mrr <> mrr_before AND (NOT returned OR mrr_before = 0)
+        ELSE num_nonnulls(currency, product_id, price_id, mrr_before, mrr, cause, imported, returned) = 0 END),
+    CONSTRAINT mrr_log_cancel_check CHECK (CASE WHEN kind = 'cancel'
+        THEN action IS NOT NULL AND (action = 'reversed') = (cancel_type IS NULL) AND (action = 'reversed') = (decided_at IS NULL)
+            AND (action <> 'reversed' OR num_nonnulls(ends_at, reason) = 0) AND (ends_at IS NULL OR ends_at >= decided_at)
+        ELSE num_nonnulls(action, cancel_type, decided_at, ends_at, reason, actor, origin) = 0 END),
+    CONSTRAINT mrr_log_risk_check CHECK (kind = 'risk' OR risk_reason IS NULL)
 );
-COMMENT ON TABLE billing.subscription_cancellations IS 'Each decision to cancel a subscription, with when it was decided and, if it was resumed, when that was undone; cancellation reports count these. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.subscription_cancellations.decided_at IS 'When the cancel was decided: as its source dates it, else the earliest evidence (its subscription''s end, or when it was recorded).';
+COMMENT ON TABLE billing.mrr_log IS 'Each subscription''s monthly recurring revenue (MRR) facts as they change: its level, its cancel decisions and the reason its MRR is at risk. Movements, churn, cancellations and at-risk MRR are computed from it when read. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.mrr_log.kind IS 'level: what the subscription adds while live changed; cancel: a cancel decided, reversed (a resume) or amended; risk: the reason its MRR is at risk changed.';
+COMMENT ON COLUMN billing.mrr_log.occurred_at IS 'The business instant of the change: its writer''s, a subscription''s start, or a bill''s period start in history a read of its provider wrote. Never ahead of the write.';
+COMMENT ON COLUMN billing.mrr_log.change_id IS 'One per writing transaction: a customer''s rows of one transaction at one instant are one movement.';
+COMMENT ON COLUMN billing.mrr_log.mrr IS 'What the subscription adds to MRR while live, in currency for product_id, after the change; mrr_before before it. A move to another product or currency leaves one (mrr 0) and enters the other.';
+COMMENT ON COLUMN billing.mrr_log.imported IS 'History a read of its provider wrote: its next restate replaces it.';
+COMMENT ON COLUMN billing.mrr_log.returned IS 'Entering from none, the customer had paid for an earlier subscription: a first MRR then is a reactivation. Kept because the payments that show it are pruned.';
+COMMENT ON COLUMN billing.mrr_log.decided_at IS 'When the cancel was decided: as its source dates it, else the earliest evidence (its end, or when it was recorded).';
+COMMENT ON COLUMN billing.mrr_log.ends_at IS 'When the canceled subscription''s MRR ends; NULL when no source dated it, which ends it at decided_at. An upgrade ends it at decided_at. Nothing is written then.';
+COMMENT ON COLUMN billing.mrr_log.reason IS 'A staff member''s or the system''s reason for the cancel.';
+COMMENT ON COLUMN billing.mrr_log.risk_reason IS 'Why its MRR is at risk from its status from now on: past_due, needs_payment_method or unverified (unconfirmed by a read); NULL when healthy. Canceled at its period end it keeps the reason until its MRR ends.';
 
-CREATE INDEX subscription_cancellations_decided_at_idx ON billing.subscription_cancellations (merchant_id, decided_at);
-CREATE UNIQUE INDEX subscription_cancellations_open_idx ON billing.subscription_cancellations (merchant_id, subscription_id) WHERE reversed_at IS NULL;
+-- Every read: one index-only scan of a merchant's facts by subscription and time.
+CREATE INDEX mrr_log_subscription_id_idx ON billing.mrr_log (merchant_id, subscription_id, occurred_at, id)
+    INCLUDE (customer_id, kind, change_id, currency, product_id, price_id, mrr_before, mrr, cause, imported, returned, action, cancel_type, decided_at, ends_at, risk_reason);
+CREATE INDEX mrr_log_customer_id_idx ON billing.mrr_log (merchant_id, customer_id, occurred_at)
+    INCLUDE (subscription_id, mrr) WHERE kind = 'level';
 
-CREATE TRIGGER immutable_subscription_cancellations_delete BEFORE DELETE ON billing.subscription_cancellations
-    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
+-- Append-only. A restate replaces its subscription's imported level rows: the
+-- transaction names the subscription in openrails.restated_subscription_id.
+CREATE FUNCTION billing.guard_mrr_log() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
+BEGIN
+    IF TG_OP = 'DELETE' AND OLD.kind = 'level' AND OLD.imported
+        AND current_setting('openrails.restated_subscription_id', true) = OLD.subscription_id::text THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION '% is not permitted on immutable billing facts in %', TG_OP, TG_TABLE_NAME USING ERRCODE='23514';
+END;
+$$;
+COMMENT ON FUNCTION billing.guard_mrr_log() IS 'Refuses every UPDATE and DELETE on mrr_log except a restate''s delete of the imported level rows of the subscription openrails.restated_subscription_id names.';
+REVOKE ALL ON FUNCTION billing.guard_mrr_log() FROM PUBLIC;
 
-CREATE TABLE billing.mrr_risk_cases (
-    merchant_id uuid NOT NULL,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    subscription_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    entry_reason text NOT NULL CHECK (entry_reason IN ('past_due', 'needs_payment_method', 'unverified')),
-    opened_at timestamptz NOT NULL,
-    mrr_at_entry bigint NOT NULL CHECK (mrr_at_entry > 0),
-    closed_at timestamptz,
-    outcome text CHECK (outcome IN ('recovered', 'churned', 'superseded')),
-    mrr_at_exit bigint CHECK (mrr_at_exit >= 0),
-    voluntary boolean,
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT mrr_risk_cases_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id) ON DELETE RESTRICT,
-    CONSTRAINT mrr_risk_cases_closed_check CHECK ((closed_at IS NULL) = (outcome IS NULL) AND (closed_at IS NULL) = (mrr_at_exit IS NULL) AND (closed_at IS NULL OR closed_at >= opened_at)),
-    CONSTRAINT mrr_risk_cases_voluntary_check CHECK ((voluntary IS NOT NULL) = COALESCE(outcome = 'churned', false))
-);
-COMMENT ON TABLE billing.mrr_risk_cases IS 'Stretches when a subscription''s MRR was at risk (past due, needs a card, unverified...), from first reason to recovery or churn; recovery rates come from these. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.mrr_risk_cases.mrr_at_exit IS 'The MRR recovered, or the MRR at risk when it churned.';
-
-CREATE UNIQUE INDEX mrr_risk_cases_subscription_id_key ON billing.mrr_risk_cases (merchant_id, subscription_id)
-    WHERE closed_at IS NULL;
-CREATE INDEX mrr_risk_cases_closed_at_idx ON billing.mrr_risk_cases (merchant_id, closed_at)
-    INCLUDE (currency, entry_reason, outcome, mrr_at_exit, subscription_id) WHERE closed_at IS NOT NULL;
-
-CREATE TRIGGER immutable_mrr_risk_cases_delete BEFORE DELETE ON billing.mrr_risk_cases
-    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
-CREATE TABLE billing.mrr_risk_episodes (
-    merchant_id uuid NOT NULL,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    case_id uuid NOT NULL,
-    subscription_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    reason text NOT NULL CHECK (reason IN ('past_due', 'needs_payment_method', 'unverified', 'any')),
-    entered_at timestamptz NOT NULL,
-    mrr_at_entry bigint NOT NULL CHECK (mrr_at_entry > 0),
-    left_at timestamptz,
-    mrr_at_exit bigint CHECK (mrr_at_exit >= 0),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT mrr_risk_episodes_case_id_fkey FOREIGN KEY (merchant_id, case_id) REFERENCES billing.mrr_risk_cases (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT mrr_risk_episodes_left_check CHECK ((left_at IS NULL) = (mrr_at_exit IS NULL) AND (left_at IS NULL OR left_at >= entered_at))
-);
-COMMENT ON TABLE billing.mrr_risk_episodes IS 'Each reason within an MRR risk case, from when it began to when it ended, at the MRR then at risk. Retention: permanent, never pruned.';
-
-CREATE UNIQUE INDEX mrr_risk_episodes_subscription_id_reason_key ON billing.mrr_risk_episodes (merchant_id, subscription_id, reason)
-    WHERE left_at IS NULL;
-CREATE INDEX mrr_risk_episodes_case_id_idx ON billing.mrr_risk_episodes (merchant_id, case_id);
-CREATE INDEX mrr_risk_episodes_entered_at_idx ON billing.mrr_risk_episodes (merchant_id, entered_at)
-    INCLUDE (currency, reason, mrr_at_entry, subscription_id);
-CREATE INDEX mrr_risk_episodes_left_at_idx ON billing.mrr_risk_episodes (merchant_id, left_at)
-    INCLUDE (currency, reason, mrr_at_entry, subscription_id) WHERE left_at IS NOT NULL;
-
-CREATE TRIGGER immutable_mrr_risk_episodes_delete BEFORE DELETE ON billing.mrr_risk_episodes
-    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
+CREATE TRIGGER immutable_mrr_log BEFORE UPDATE OR DELETE ON billing.mrr_log
+    FOR EACH ROW EXECUTE FUNCTION billing.guard_mrr_log();
+CREATE TRIGGER immutable_mrr_log_truncate BEFORE TRUNCATE ON billing.mrr_log
+    FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();

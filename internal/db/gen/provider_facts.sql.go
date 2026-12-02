@@ -176,28 +176,6 @@ func (q *Queries) ReadSubscriptionImportRecords(ctx context.Context, arg ReadSub
 	return items, nil
 }
 
-const recoverCancellationReason = `-- name: RecoverCancellationReason :exec
-UPDATE billing.subscription_cancellations c
-SET cancel_type = $1::text,
-    decided_at = CASE WHEN c.reversed_at IS NULL THEN LEAST(c.decided_at, s.canceled_at) ELSE c.decided_at END
-FROM billing.subscriptions s
-WHERE c.merchant_id = $2::uuid AND c.subscription_id = $3::uuid AND c.cancel_type = 'unknown'
-  AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id
-`
-
-type RecoverCancellationReasonParams struct {
-	CancelType     string
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-// The decision takes the recovered reason, and the decision date the
-// subscription now records where it is earlier than the evidence.
-func (q *Queries) RecoverCancellationReason(ctx context.Context, arg RecoverCancellationReasonParams) error {
-	_, err := q.db.Exec(ctx, recoverCancellationReason, arg.CancelType, arg.MerchantID, arg.SubscriptionID)
-	return err
-}
-
 const recoverSubscriptionStart = `-- name: RecoverSubscriptionStart :many
 UPDATE billing.subscriptions s
 SET started_at = $1::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = $2::timestamptz

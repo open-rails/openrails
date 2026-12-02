@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -230,7 +233,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		ResumedAt:             s.ResumedAt,
 	}
 	by := subscriptionlog.By(ctx, s.HistoryDecision())
-	by.ProviderEnd = providerEnded
+	by.ProviderEnd, by.CancelReason = providerEnded, s.CancelReason()
 	if s.LifecycleChanged() {
 		// Status, paid period and cancellation change only in a named
 		// lifecycle decision, against the revision it was decided on.
@@ -281,6 +284,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 	}
 	s.RowVersion++
 	s.RecordHistoryDecision("")
+	s.SetCancelReason("")
 	return nil
 }
 
@@ -734,65 +738,48 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 		return nil, err
 	}
 	q := r.db.Gen(ctx)
-	var rows []gen.BillingSubscription
-	if f.AtRisk {
-		var statuses map[delinquency.Key]delinquency.Status
-		if statuses, err = delinquency.Read(ctx, r.db, nil, f.At); err != nil {
+	// At risk or with a scheduled change: those subscriptions, from their MRR
+	// facts.
+	var only []uuid.UUID
+	if f.AtRisk || f.ScheduledChangeBefore != nil {
+		if only, err = r.narrowed(ctx, mid.UUID(), f); err != nil || len(only) == 0 {
 			return nil, err
 		}
-		delinquent, currencies, _ := delinquency.Delinquent(statuses)
-		rows, err = r.listAtRiskPage(ctx, q, f, gen.ListAtRiskSubscriptionsPageParams{
-			DelinquentCustomerIds: delinquent, DelinquentCurrencies: currencies,
-			MerchantID: mid.UUID(), At: f.At, RiskReason: optional(f.RiskReason), ScheduledChangeBefore: f.ScheduledChangeBefore,
-			CustomerID: customer, Status: status, PriceID: price, Rail: rail,
+	}
+	var rows []gen.BillingSubscription
+	switch f.Sort {
+	case billing.SubscriptionSortCurrentPeriodEndsAt:
+		rows, err = q.ListSubscriptionsPageByPeriodEnd(ctx, gen.ListSubscriptionsPageByPeriodEndParams{
+			MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
 			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
-			AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
+			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
 		})
-	} else if f.ScheduledChangeBefore != nil {
-		rows, err = r.listScheduledPage(ctx, q, f, gen.ListScheduledSubscriptionsPageParams{
-			MerchantID: mid.UUID(), At: f.At, ScheduledChangeBefore: *f.ScheduledChangeBefore, CustomerID: customer, Status: status, PriceID: price, Rail: rail,
+	case billing.SubscriptionSortStartedAt:
+		rows, err = q.ListSubscriptionsPageByStart(ctx, gen.ListSubscriptionsPageByStartParams{
+			MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
 			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
-			AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
+			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
 		})
-	} else {
-		switch f.Sort {
-		case billing.SubscriptionSortCurrentPeriodEndsAt:
-			rows, err = q.ListSubscriptionsPageByPeriodEnd(ctx, gen.ListSubscriptionsPageByPeriodEndParams{
-				MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
-				CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
-				CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-				ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
-				AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
-			})
-		case billing.SubscriptionSortStartedAt:
-			rows, err = q.ListSubscriptionsPageByStart(ctx, gen.ListSubscriptionsPageByStartParams{
-				MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
-				CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
-				CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-				ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
-				AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
-			})
-		case billing.SubscriptionSortCanceledAt:
-			rows, err = q.ListSubscriptionsPageByCanceledAt(ctx, gen.ListSubscriptionsPageByCanceledAtParams{
-				MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
-				CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
-				CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-				ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
-				AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
-			})
-		default:
-			rows, err = q.ListSubscriptionsPage(ctx, gen.ListSubscriptionsPageParams{
-				MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
-				CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
-				CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-				ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
-				AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
-			})
-		}
+	case billing.SubscriptionSortCanceledAt:
+		rows, err = q.ListSubscriptionsPageByCanceledAt(ctx, gen.ListSubscriptionsPageByCanceledAtParams{
+			MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
+			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
+			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
+			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
+			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
+		})
+	default:
+		rows, err = q.ListSubscriptionsPage(ctx, gen.ListSubscriptionsPageParams{
+			MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
+			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
+			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
+			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
+			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
+		})
 	}
 	if err != nil {
 		return nil, err
@@ -800,34 +787,64 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 	return r.manyWithDetails(ctx, rows)
 }
 
-// listScheduledPage is ListPage for a scheduled-change filter: ends from
-// subscription_mrr's index of them, and scheduled changes.
-func (r *SubscriptionRepo) listScheduledPage(ctx context.Context, q *gen.Queries, f SubscriptionFilters, p gen.ListScheduledSubscriptionsPageParams) ([]gen.BillingSubscription, error) {
-	switch f.Sort {
-	case billing.SubscriptionSortCurrentPeriodEndsAt:
-		return q.ListScheduledSubscriptionsPageByPeriodEnd(ctx, gen.ListScheduledSubscriptionsPageByPeriodEndParams(p))
-	case billing.SubscriptionSortCanceledAt:
-		return q.ListScheduledSubscriptionsPageByCanceledAt(ctx, gen.ListScheduledSubscriptionsPageByCanceledAtParams(p))
-	case billing.SubscriptionSortStartedAt:
-		return q.ListScheduledSubscriptionsPageByStart(ctx, gen.ListScheduledSubscriptionsPageByStartParams(p))
-	default:
-		return q.ListScheduledSubscriptionsPage(ctx, p)
-	}
-}
+// atRiskSQL is the merchant's ($1) subscriptions at risk at $2, for reason $6
+// when set ($3-$5 the delinquent customers, currencies and onsets).
+var atRiskSQL = `SELECT r.subscription_id FROM ` + mrrhistory.RiskNowSQL(mrrhistory.NowSQL("billing.mrr_log", "r.merchant_id = $1", "$2::timestamptz"),
+	"$3", "$4", "$5") + ` r
+WHERE $6::text IS NULL OR $6::text = ANY(r.reasons)`
 
-// listAtRiskPage is ListPage for subscriptions at risk at f.At, as state
-// says.
-func (r *SubscriptionRepo) listAtRiskPage(ctx context.Context, q *gen.Queries, f SubscriptionFilters, p gen.ListAtRiskSubscriptionsPageParams) ([]gen.BillingSubscription, error) {
-	switch f.Sort {
-	case billing.SubscriptionSortCurrentPeriodEndsAt:
-		return q.ListAtRiskSubscriptionsPageByPeriodEnd(ctx, gen.ListAtRiskSubscriptionsPageByPeriodEndParams(p))
-	case billing.SubscriptionSortCanceledAt:
-		return q.ListAtRiskSubscriptionsPageByCanceledAt(ctx, gen.ListAtRiskSubscriptionsPageByCanceledAtParams(p))
-	case billing.SubscriptionSortStartedAt:
-		return q.ListAtRiskSubscriptionsPageByStart(ctx, gen.ListAtRiskSubscriptionsPageByStartParams(p))
-	default:
-		return q.ListAtRiskSubscriptionsPage(ctx, p)
+// scheduledSQL is the merchant's ($1) subscriptions whose MRR is scheduled
+// to change after $2 and by $3: a cancellation at period end ending then, or
+// a scheduled change a renewal bills by then.
+var scheduledSQL = `WITH n AS MATERIALIZED ` + mrrhistory.NowSQL("billing.mrr_log", "r.merchant_id = $1", "$2::timestamptz") + `
+SELECT n.subscription_id FROM n WHERE n.mrr > 0 AND n.ends_at > $2::timestamptz AND n.ends_at <= $3::timestamptz
+UNION
+SELECT x.subscription_id FROM ` + mrrhistory.ScheduledChangesSQL("n", "$1") + ` x WHERE x.effective_at <= $3::timestamptz`
+
+// narrowed is the subscriptions a list's at-risk and scheduled-change
+// filters admit at f.At.
+func (r *SubscriptionRepo) narrowed(ctx context.Context, merchantID uuid.UUID, f SubscriptionFilters) ([]uuid.UUID, error) {
+	q := r.db.Gen(ctx).DBTX()
+	ids := func(sql string, args ...any) (map[uuid.UUID]bool, error) {
+		rows, err := q.Query(ctx, sql, args...)
+		if err != nil {
+			return nil, err
+		}
+		out := map[uuid.UUID]bool{}
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = true
+		}
+		rows.Close()
+		return out, rows.Err()
 	}
+	var set map[uuid.UUID]bool
+	if f.AtRisk {
+		statuses, err := delinquency.Read(ctx, r.db, nil, f.At)
+		if err != nil {
+			return nil, err
+		}
+		delinquent, currencies, since := delinquency.Delinquent(statuses)
+		if set, err = ids(atRiskSQL, merchantID, f.At, delinquent, currencies, since, optional(f.RiskReason)); err != nil {
+			return nil, err
+		}
+	}
+	if f.ScheduledChangeBefore != nil {
+		scheduled, err := ids(scheduledSQL, merchantID, f.At, *f.ScheduledChangeBefore)
+		if err != nil {
+			return nil, err
+		}
+		if set == nil {
+			set = scheduled
+		} else {
+			maps.DeleteFunc(set, func(id uuid.UUID, _ bool) bool { return !scheduled[id] })
+		}
+	}
+	return slices.Collect(maps.Keys(set)), nil
 }
 
 func optional(s string) *string {

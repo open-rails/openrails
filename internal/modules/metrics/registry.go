@@ -82,11 +82,11 @@ const (
 	FamFraudWarnings  Family = "fraud_warnings"  // flow over the fraud warnings in disputes (disputed_at)
 	FamNetwork        Family = "network"         // flow over card sales, chargebacks and fraud warnings, by UTC day
 	FamNetworkPrior   Family = "network_prior"   // the same, each fact counted a month later
-	FamRisk           Family = "risk"            // at-risk MRR at t: risk episodes before t, state at or after the as-of instant
-	FamRiskFlows      Family = "risk_flows"      // flow over closed mrr_risk_cases (closed_at)
-	FamRiskMoves      Family = "risk_moves"      // flow over at-risk episodes entering (entered_at) and leaving (left_at)
+	FamRisk           Family = "risk"            // at-risk MRR at t: its moves before t, state at or after the as-of instant
+	FamRiskFlows      Family = "risk_flows"      // flow over at-risk cases as they closed (closed_at)
+	FamRiskMoves      Family = "risk_moves"      // flow over at-risk MRR's moves (at)
 	FamMRR            Family = "mrr"             // the movements before t; by product their lines, without a currency the customer-level logos
-	FamMRRFlows       Family = "mrr_movements"   // flow over mrr_movements by kind (occurred_at)
+	FamMRRFlows       Family = "mrr_movements"   // flow over the movements by kind (occurred_at)
 	FamMRRBase        Family = "mrr_base"        // flow over the movements of the customers with MRR at each period's start: its opening base
 	FamMRRTrailing    Family = "mrr_trailing"    // the opening base and its churn over the three months ending at each bucket's end
 	FamExpansion      Family = "expansion"       // the opening base's expansion and contraction movements; by product their lines
@@ -99,7 +99,7 @@ const (
 	FamMembers        Family = "members"         // customers holding access at t, each in one state
 	FamMemberMoves    Family = "member_moves"    // flow over customers' joins and leaves of holding access
 	FamCohort         Family = "mrr_cohort"      // movements by cohort month and months since it
-	FamCancellations  Family = "cancellations"   // flow over subscription_cancellations (decided_at)
+	FamCancellations  Family = "cancellations"   // flow over cancel decisions (decided_at)
 	FamRenewalsDue    Family = "renewals_due"    // flow over live subscriptions' renewals still ahead (each cycle from current_period_ends_at)
 	FamForecast       Family = "forecast"        // the same renewals at the rates of the months before the range, read after them (runForecast)
 	FamFirstPayments  Family = "first_payments"  // first-purchase attempts, card testing left out (compileFirstPayments)
@@ -473,26 +473,17 @@ func networkFacts(alias string) string {
 	FROM billing.disputes d WHERE d.kind = 'fraud_warning') ` + alias
 }
 
-// riskProductJoins join an at-risk row's subscription for its product.
-func riskProductJoins(alias string) map[string]string {
-	join := `JOIN billing.subscription_mrr sm ON sm.merchant_id = ` + alias + `.merchant_id AND sm.subscription_id = ` + alias + `.subscription_id`
-	return map[string]string{"product_id": join, "product_group": join}
-}
-
 // families declares each family's SQL skeleton inputs.
 var families = map[Family]familySpec{
-	// At-risk MRR's moves: each risk episode's MRR as it entered, less it as it
-	// left. Without risk_reason, each case's episodes of reason any, so a
-	// subscription counts once; by it, each status reason's (compileRiskMoves).
+	// At-risk MRR's moves: what enters at risk less what leaves it. Without
+	// risk_reason, those of reason any, so a subscription counts once; by it,
+	// each status reason's.
 	FamRiskMoves: {
-		Kind: "risk_moves",
-		From: `(SELECT e.merchant_id, e.subscription_id, e.currency, e.reason, e.entered_at AS at, e.mrr_at_entry AS amount FROM billing.mrr_risk_episodes e
-		UNION ALL
-		SELECT e.merchant_id, e.subscription_id, e.currency, e.reason, e.left_at, -e.mrr_at_entry FROM billing.mrr_risk_episodes e WHERE e.left_at IS NOT NULL) x`,
+		Kind:     "risk_moves",
+		From:     `mrr_rk x`,
 		TimeExpr: `x.at`,
 		AsOf:     true,
-		DimJoins: riskProductJoins("x"),
-		DimExprs: map[string]string{"currency": `x.currency`, "risk_reason": `x.reason`, "product_id": `'prod_' || sm.product_id::text`, "product_group": productGroupKey("sm")},
+		DimExprs: map[string]string{"currency": `x.currency`, "risk_reason": `x.reason`, "product_id": `'prod_' || x.product_id::text`, "product_group": productGroupKey("x")},
 	},
 	// MRR at t is the movements dated before it: a scheduled movement (a
 	// cancellation at period end) counts once its date passes. By product it
@@ -500,12 +491,12 @@ var families = map[Family]familySpec{
 	// sees every subscriber, so a rate by it divides by all.
 	FamMRR: {
 		Kind:     "mrr",
-		From:     `billing.mrr_movements m`,
+		From:     `mrr_mv m`,
 		DimExprs: map[string]string{"currency": `m.currency`, "churn_type": `ct.churn_type`, "product_id": `'prod_' || l.product_id::text`, "psp": `'psp_' || s.psp_id::text`},
 	},
 	FamMRRFlows: {
 		Kind:     "flow",
-		From:     `billing.mrr_movements m`,
+		From:     `mrr_mv m`,
 		TimeExpr: `m.occurred_at`,
 		DimExprs: map[string]string{"currency": `m.currency`, "movement": `m.kind`, "churn_type": movementChurnType, "product_id": `m.product`, "product_group": `m.product`},
 		AsOf:     true,
@@ -516,7 +507,7 @@ var families = map[Family]familySpec{
 	// movement lines.
 	FamMRRBase: {
 		Kind:     "mrr_base",
-		From:     `billing.mrr_movements m`,
+		From:     `mrr_mv m`,
 		TimeExpr: `m.occurred_at`,
 		DimExprs: map[string]string{"currency": `mv.currency`, "churn_type": `ct.churn_type`, "psp": `mv.psp`, "product_id": `mv.product`, "product_group": `mv.product`},
 	},
@@ -548,12 +539,12 @@ var families = map[Family]familySpec{
 	// the bucket.
 	FamMRRTrailing: {
 		Kind:     "trailing",
-		From:     `billing.mrr_movements m`,
+		From:     `mrr_mv m`,
 		DimExprs: map[string]string{"currency": `s.currency`, "product_id": `s.product`, "product_group": `s.product`},
 	},
 	FamScheduled: {
 		Kind:      "scheduled",
-		From:      `billing.mrr_movements m`,
+		From:      `mrr_mv m`,
 		DimExprs:  map[string]string{"currency": `x.currency`, "movement": `x.kind`, "product_id": `x.product`, "product_group": `x.product`},
 		DimValues: map[string][]string{"movement": {"churn", "contraction", "expansion"}},
 	},
@@ -610,15 +601,14 @@ var families = map[Family]familySpec{
 	},
 	FamCohort: {
 		Kind:     "cohort",
-		From:     `billing.mrr_movements m`,
+		From:     `mrr_mv m`,
 		DimExprs: map[string]string{"currency": `m.currency`},
 	},
 	// A cancel decision is a subscription's move into canceled, dated by its
-	// writer's clock or its source (an undated one is in no range); a resume
-	// reverses it.
+	// source, else the earliest evidence; a resume reverses it.
 	FamCancellations: {
 		Kind: "flow",
-		From: `billing.subscription_cancellations sc
+		From: `mrr_ep sc
 		JOIN billing.subscriptions s ON s.merchant_id = sc.merchant_id AND s.id = sc.subscription_id`,
 		TimeExpr: `sc.decided_at`,
 		DimJoins: map[string]string{
@@ -635,12 +625,12 @@ var families = map[Family]familySpec{
 			"reversed":    `CASE WHEN sc.reversed_at IS NULL THEN 'false' ELSE 'true' END`,
 		},
 	},
-	// At-risk MRR at a past t is its episodes open at t (reason any counts a
+	// At-risk MRR at a past t is its moves before t (reason any counts a
 	// subscription once); at t from the as-of instant on, state says
-	// (riskNowSQL), card_expiring and delinquent included.
+	// (mrrhistory.RiskNowSQL), card_expiring and delinquent included.
 	FamRisk: {
 		Kind: "risk",
-		From: `billing.mrr_risk_episodes e`,
+		From: `mrr_rk e`,
 		DimExprs: map[string]string{
 			"currency":    `x.currency`,
 			"risk_reason": `x.reason`,
@@ -648,15 +638,14 @@ var families = map[Family]familySpec{
 	},
 	FamRiskFlows: {
 		Kind:      "flow",
-		From:      `billing.mrr_risk_cases c`,
+		From:      `mrr_rc c`,
 		TimeExpr:  `c.closed_at`,
 		BaseWhere: `c.outcome IN ('recovered', 'churned')`,
-		DimJoins:  riskProductJoins("c"),
 		DimExprs: map[string]string{
 			"currency":      `c.currency`,
 			"risk_reason":   `c.entry_reason`,
-			"product_id":    `'prod_' || sm.product_id::text`,
-			"product_group": productGroupKey("sm"),
+			"product_id":    `'prod_' || c.product_id::text`,
+			"product_group": productGroupKey("c"),
 		},
 		AsOf: true,
 	},
@@ -1145,7 +1134,7 @@ const decidedBefore = `COALESCE(ev.decided_at < w.starts_at, false)`
 // price's cycle as mrrhistory.PriceCycle reads it, d.k counting them from 0,
 // each with the scheduled change in force at it.
 const renewalsFrom = `billing.subscriptions s
-		JOIN billing.subscription_mrr sm ON sm.merchant_id = s.merchant_id AND sm.subscription_id = s.id
+		JOIN mrr_now sm ON sm.subscription_id = s.id
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 		CROSS JOIN LATERAL (
 			SELECT COALESCE(NULLIF(mo.n, 0), CASE ho.n WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END) AS months, ho.n AS hours

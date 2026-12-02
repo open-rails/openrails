@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -270,24 +269,20 @@ func (w *PGLocalWriter) acceptCCBillRebillSchedule(ctx context.Context, sub *mod
 }
 
 // recoverCCBillEndReason gives an end of unknown reason the one CCBill's
-// record states: the subscription, its cancellation and the MRR its end
-// wrote; canceledOn dates the decision when the record does.
+// record states: the subscription, and so its cancel decision (amended, note
+// naming the record); canceledOn dates the decision when the record does.
 func recoverCCBillEndReason(ctx context.Context, q *gen.Queries, id uuid.UUID, kind models.CancelType, canceledOn *time.Time, note string) error {
 	m, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
 	mid := m.UUID()
-	n, err := subscriptionlog.Write(ctx, q, mid, []uuid.UUID{id}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, Note: note, MerchantID: mid, ID: id})
+	by := subscriptionlog.By(ctx, "")
+	by.CancelReason = note
+	_, err = subscriptionlog.Write(ctx, q, mid, []uuid.UUID{id}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, MerchantID: mid, ID: id})
 	})
-	if err != nil || len(n) == 0 {
-		return err
-	}
-	if err := q.RecoverCancellationReason(ctx, gen.RecoverCancellationReasonParams{CancelType: string(kind), MerchantID: mid, SubscriptionID: id}); err != nil {
-		return err
-	}
-	return mrrhistory.RecoverCause(ctx, q, mid, id, kind.MRRCause())
+	return err
 }
 
 // CCBillHistoryTypes are the DataLink rows the history backfill reads: one

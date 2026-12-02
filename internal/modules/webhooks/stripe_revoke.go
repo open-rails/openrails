@@ -43,7 +43,7 @@ func revokeStripeMembership(ctx context.Context, database *db.DB, lc *subscripti
 		reason := feedback(sub)
 		rail := models.RailStripe
 		_, err = lc.CancelMembershipTx(ctx, d, &subscriptions.CancelMembershipParams{
-			SubscriptionID: &subID, Rail: &rail, CancelType: cancelType, CancelFeedback: &reason, RevokeAccess: true,
+			SubscriptionID: &subID, Rail: &rail, CancelType: cancelType, Reason: &reason, RevokeAccess: true,
 		})
 		if err != nil {
 			return err

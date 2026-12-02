@@ -777,81 +777,42 @@ type BillingMoneySetting struct {
 	UsageDueAt *time.Time
 }
 
-// Each change in a customer's MRR in one currency (new, expansion, contraction, churn, reactivation, correction): the history MRR reports sum. Retention: permanent, never pruned.
-type BillingMrrMovement struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	Kind       string
-	Delta      int64
-	MrrBefore  int64
-	MrrAfter   int64
-	// 1 when the customer gains MRR from none, -1 when it loses all, 0 otherwise.
-	LogoDelta int32
-	// When the customer first had MRR in the currency in the record: its cohort.
-	CohortAt  time.Time
-	Cause     string
-	Voluntary *bool
-	// The business instant of the change: its writer's, or the end a cancellation at period end runs to.
-	OccurredAt time.Time
-	CreatedAt  time.Time
-	// Dated at a period end decided earlier: a later settlement of the customer deletes and writes it again while its date is ahead.
-	Scheduled bool
-	// 1 when the customer gains MRR in a first currency, -1 when it loses it in its last, 0 otherwise: distinct customers.
-	CustomerLogoDelta int32
-	// Written from its subscriptions' history by a read of their provider: the next history of the customer writes its imported movements again with its own.
-	Imported bool
-}
-
-// Each subscription's part of an MRR movement: its product, price and change of MRR. Retention: permanent, never pruned.
-type BillingMrrMovementLine struct {
-	MerchantID      uuid.UUID
-	ID              uuid.UUID
-	MovementID      *uuid.UUID
-	SubscriptionID  uuid.UUID
-	ProductID       uuid.UUID
-	PriceID         uuid.UUID
-	Delta           int64
-	MrrBefore       int64
-	MrrAfter        int64
-	SubscriberDelta int32
-	Cause           string
-	OccurredAt      time.Time
-	Currency        string
-	// A subscription's change its history wrote: the next history of the customer writes it again.
-	Imported bool
-}
-
-// Stretches when a subscription's MRR was at risk (past due, needs a card, unverified...), from first reason to recovery or churn; recovery rates come from these. Retention: permanent, never pruned.
-type BillingMrrRiskCase struct {
+// Each subscription's monthly recurring revenue (MRR) facts as they change: its level, its cancel decisions and the reason its MRR is at risk. Movements, churn, cancellations and at-risk MRR are computed from it when read. Retention: permanent, never pruned.
+type BillingMrrLog struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
 	SubscriptionID uuid.UUID
 	CustomerID     uuid.UUID
-	Currency       string
-	EntryReason    string
-	OpenedAt       time.Time
-	MrrAtEntry     int64
-	ClosedAt       *time.Time
-	Outcome        *string
-	// The MRR recovered, or the MRR at risk when it churned.
-	MrrAtExit *int64
-	Voluntary *bool
-}
-
-// Each reason within an MRR risk case, from when it began to when it ended, at the MRR then at risk. Retention: permanent, never pruned.
-type BillingMrrRiskEpisode struct {
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	CaseID         uuid.UUID
-	SubscriptionID uuid.UUID
-	Currency       string
-	Reason         string
-	EnteredAt      time.Time
-	MrrAtEntry     int64
-	LeftAt         *time.Time
-	MrrAtExit      *int64
+	// level: what the subscription adds while live changed; cancel: a cancel decided, reversed (a resume) or amended; risk: the reason its MRR is at risk changed.
+	Kind string
+	// The business instant of the change: its writer's, a subscription's start, or a bill's period start in history a read of its provider wrote. Never ahead of the write.
+	OccurredAt time.Time
+	RecordedAt time.Time
+	// One per writing transaction: a customer's rows of one transaction at one instant are one movement.
+	ChangeID  uuid.UUID
+	Currency  *string
+	ProductID *uuid.UUID
+	PriceID   *uuid.UUID
+	MrrBefore *int64
+	// What the subscription adds to MRR while live, in currency for product_id, after the change; mrr_before before it. A move to another product or currency leaves one (mrr 0) and enters the other.
+	Mrr   *int64
+	Cause *string
+	// History a read of its provider wrote: its next restate replaces it.
+	Imported *bool
+	// Entering from none, the customer had paid for an earlier subscription: a first MRR then is a reactivation. Kept because the payments that show it are pruned.
+	Returned   *bool
+	Action     *string
+	CancelType *string
+	// When the cancel was decided: as its source dates it, else the earliest evidence (its end, or when it was recorded).
+	DecidedAt *time.Time
+	// When the canceled subscription's MRR ends; NULL when no source dated it, which ends it at decided_at. An upgrade ends it at decided_at. Nothing is written then.
+	EndsAt *time.Time
+	// A staff member's or the system's reason for the cancel.
+	Reason *string
+	Actor  *string
+	Origin *string
+	// Why its MRR is at risk from its status from now on: past_due, needs_payment_method or unverified (unconfirmed by a read); NULL when healthy. Canceled at its period end it keeps the reason until its MRR ends.
+	RiskReason *string
 }
 
 // A revision counter per customer inbox notice (e.g. a failed payment on one subscription), so its publishes and withdrawals reach the account inbox in order.
@@ -1853,17 +1814,6 @@ type BillingSubscription struct {
 	ProviderReadAt *time.Time
 }
 
-// Each decision to cancel a subscription, with when it was decided and, if it was resumed, when that was undone; cancellation reports count these. Retention: permanent, never pruned.
-type BillingSubscriptionCancellation struct {
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	SubscriptionID uuid.UUID
-	CancelType     *string
-	// When the cancel was decided: as its source dates it, else the earliest evidence (its subscription's end, or when it was recorded).
-	DecidedAt  time.Time
-	ReversedAt *time.Time
-}
-
 // Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
 type BillingSubscriptionChange struct {
 	MerchantID     uuid.UUID
@@ -1896,35 +1846,6 @@ type BillingSubscriptionChange struct {
 	Actor                   *string
 	Executor                *string
 	OperationID             *uuid.UUID
-}
-
-// What each subscription adds to monthly recurring revenue (MRR) now, in its currency, and whether that MRR is at risk; MRR movements are settled from it.
-type BillingSubscriptionMrr struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	CustomerID     uuid.UUID
-	Currency       string
-	ProductID      uuid.UUID
-	PriceID        uuid.UUID
-	Mrr            int64
-	// When a cancellation at period end takes the subscription out of MRR; NULL when none is scheduled. Nothing runs then: the scheduled movement written at the cancel counts from that instant.
-	EndsAt *time.Time
-	// The business instant of the change not yet recorded, or of the last one recorded: the writer's updated_at.
-	ChangedAt time.Time
-	// Why the row last changed; the movement it settles into takes the cause of its largest change.
-	Cause             string
-	RecordedCurrency  string
-	RecordedProductID uuid.UUID
-	RecordedPriceID   uuid.UUID
-	RecordedMrr       int64
-	// Why the subscription's MRR is at risk now from its status: past_due, needs_payment_method and unverified (unconfirmed: awaiting its provider is none), in that order; empty when it is not at risk or adds no MRR. Canceled at its period end, it keeps them until its MRR ends. card_expiring and delinquent are read from state when MRR at risk is read.
-	Risk []string
-	// The reasons its open risk episodes record.
-	RecordedRisk []string
-	// The business instant of the latest change of its reasons.
-	RiskChangedAt *time.Time
-	// The end the movements last counted.
-	RecordedEndsAt *time.Time
 }
 
 // Subscriptions now unverified (waiting for their PSP to confirm their state), with when that began and the PSP reads made since; a row goes once verified.

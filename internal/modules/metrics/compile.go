@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
@@ -118,6 +119,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 			}
 			for i := range mrr {
 				mrr[i].atEnd = plan.HasTime && !k.periodStart
+				mrr[i] = onLog(mrr[i], merchantID, plan.AsOf)
 			}
 			stmts = append(stmts, mrr...)
 			continue
@@ -160,9 +162,28 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 			return nil, err
 		}
 		st.atEnd = plan.HasTime && !k.periodStart && edgeKinds[spec.Kind]
+		if logFamilies[fam] {
+			st = onLog(st, merchantID, plan.AsOf)
+		}
 		stmts = append(stmts, st)
 	}
 	return append(stmts, newRevenueRead(plan, merchantID).statements()...), nil
+}
+
+// logFamilies read what the MRR log derives (mrrhistory.Derived).
+var logFamilies = map[Family]bool{
+	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true, FamFirstUpgrade: true,
+	FamMRRTrailing: true, FamScheduled: true, FamCommitted: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
+	FamRisk: true, FamRiskFlows: true, FamRiskMoves: true, FamRenewalsDue: true, FamForecast: true,
+}
+
+// onLog is st after the CTEs reading the merchant's MRR log by asOf: one
+// index-only scan of it, whatever the statement derives from it.
+func onLog(st stmt, merchantID uuid.UUID, asOf time.Time) stmt {
+	n := len(st.args)
+	st.args = append(st.args, merchantID, asOf)
+	st.sql = mrrhistory.With(st.sql, fmt.Sprintf("$%d::uuid", n+1), fmt.Sprintf("$%d::timestamptz", n+2))
+	return st
 }
 
 // edgeKinds are the family kinds read at snapshotEdges, their rows dated by

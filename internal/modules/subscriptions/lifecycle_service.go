@@ -1490,6 +1490,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 		EndedAt:       endAt,
 		CancelType:    params.CancelType,
 		Feedback:      params.CancelFeedback,
+		Reason:        params.Reason,
 		RevokeReason:  revokeReason,
 		RevokeAsOf:    now,
 		RevokeSources: revokeSources,
@@ -1563,7 +1564,8 @@ type CancelMembershipTxResult struct {
 type LocalCancellation struct {
 	EndedAt       time.Time                 // subscriptions.ended_at
 	CancelType    models.CancelType         // subscriptions.cancel_type
-	Feedback      *string                   // subscriptions.cancel_feedback
+	Feedback      *string                   // subscriptions.cancel_feedback: the customer's words
+	Reason        *string                   // a staff or system reason, on the cancel decision
 	RevokeReason  models.AccessRevokeReason // entitlement revoke_reason (used only when RevokeSources non-empty)
 	RevokeAsOf    time.Time                 // instant entitlements are revoked as-of (converge-not-replay)
 	RevokeSources []models.AccessSourceType // entitlement sources to revoke; empty = revoke nothing
@@ -1610,7 +1612,10 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 	cancelType := c.CancelType
 	sub.EndedAt = &endedAt
 	sub.CancelType = &cancelType
-	sub.CancelFeedback = c.Feedback
+	if c.Feedback != nil {
+		sub.CancelFeedback = c.Feedback
+	}
+	sub.SetCancelReason(normalize.FromPtr(c.Reason))
 	if !wasCanceled {
 		sub.CanceledAt = &canceledAt
 	}
@@ -2295,7 +2300,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			if deferred {
 				reason = CancelIssuerDeferred
 			}
-			subscription.CancelFeedback = &reason
+			subscription.SetCancelReason(reason)
 		}
 
 		// A terminal cancel of an NMI-backed subscription must also stop the

@@ -137,8 +137,8 @@ func withoutProducts(plan *Plan) *Plan {
 	return &scoped
 }
 
-// lineMovements is the MRR movements of units, read from the movement lines
-// in mrr_movements' columns (and product_id by product). A unit is a customer
+// lineMovements is the MRR movements of units, read from the lines (mrr_ln)
+// in mrr_mv's columns (and product by product). A unit is a customer
 // in a currency, its MRR the lines of the scope's products, or by product a
 // customer's holding of one product. Its lines at one instant are one
 // movement of the kind a customer's would be: new the first time it gains
@@ -175,24 +175,23 @@ func lineMovements(sc productScope, merchant, hi, asOf string) string {
         SELECT x.*, COALESCE(sum(x.delta) OVER w, 0) AS mrr_before, row_number() OVER w AS n,
                min(x.occurred_at) OVER (PARTITION BY ` + unit + `, x.currency) AS cohort_at
         FROM (
-          SELECT l.merchant_id, s.customer_id` + sc.unit("l") + `, l.currency, l.occurred_at, sum(l.delta) AS delta,
+          SELECT l.merchant_id, l.customer_id` + sc.unit("l") + `, l.currency, l.occurred_at, sum(l.delta) AS delta,
                  (array_agg(l.cause ORDER BY l.cause = 'upgrade' DESC, abs(l.delta) DESC, l.subscription_id))[1] AS cause,
                  COALESCE((array_agg(l.movement_id) FILTER (WHERE l.movement_id IS NOT NULL))[1], (array_agg(l.id ORDER BY l.id))[1]) AS id,
                  bool_or(rb.id IS NOT NULL) AS returned
           FROM (
-            SELECT l.merchant_id, l.id, l.subscription_id, l.movement_id, l.currency, l.occurred_at, l.delta, l.cause` + key + `
-            FROM billing.mrr_movement_lines l` + products + `
+            SELECT l.merchant_id, l.id, l.subscription_id, l.customer_id, l.movement_id, l.currency, l.occurred_at, l.delta, l.cause` + key + `
+            FROM mrr_ln l` + products + `
             WHERE l.merchant_id = ` + merchant + ` AND l.occurred_at < ` + hi + ` AND l.occurred_at <= ` + asOf + in + `
           ) l
-          JOIN billing.subscriptions s ON s.merchant_id = l.merchant_id AND s.id = l.subscription_id
           LEFT JOIN (
             SELECT v.id FROM (
               SELECT v.id, v.kind, row_number() OVER (PARTITION BY v.customer_id, v.currency ORDER BY v.occurred_at, v.id) AS n
-              FROM billing.mrr_movements v
+              FROM mrr_mv v
               WHERE v.merchant_id = ` + merchant + ` AND v.occurred_at < ` + hi + ` AND v.occurred_at <= ` + asOf + `
             ) v WHERE v.kind = 'reactivation' AND v.n = 1
           ) rb ON rb.id = l.movement_id
-          GROUP BY l.merchant_id, s.customer_id` + sc.unit("l") + `, l.currency, l.occurred_at
+          GROUP BY l.merchant_id, l.customer_id` + sc.unit("l") + `, l.currency, l.occurred_at
           HAVING sum(l.delta) <> 0
         ) x
         WINDOW w AS (PARTITION BY ` + unit + `, x.currency ORDER BY x.occurred_at ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
