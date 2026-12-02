@@ -703,11 +703,12 @@ return err
 
 ## Entitlements and access
 
-An entitlement is a plain string a product grants. A customer holds a key at an
-instant when a product they hold then grants it; nothing stores a customer's
-keys. Editing a product's keys changes every holder at once. Staff grant
-products, never keys: a key with no product for sale gets a product with no live
-price.
+An entitlement is a plain string a product grants. A customer holds a key during
+each window of a product that grants it now; nothing stores a customer's keys.
+Editing a product's keys changes every holder at once, past and present: a key
+added later counts from the start of each holder's window, and a removed key is
+gone from every read. Staff grant products, never keys: a key with no
+product for sale gets a product with no live price.
 
 | Method | Use it to |
 |---|---|

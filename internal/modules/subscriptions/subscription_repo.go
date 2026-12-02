@@ -373,7 +373,7 @@ func (r *SubscriptionRepo) attachSubscriptionRelations(ctx context.Context, subs
 				if err != nil {
 					return err
 				}
-				product, err := r.db.ProductFromGen(ctx, row.BillingProduct)
+				product, err := models.ProductFromGen(row.BillingProduct)
 				if err != nil {
 					return err
 				}

@@ -11,9 +11,9 @@ import (
 var entitlementsRoutes = []Route{
 	{Method: GET, Path: "/v1/admin/customers/{customer_id}/access-tenure", Group: Admin, Auth: AuthMerchant, Name: "GetAccessTenure", Level: LevelRead,
 		Args: []any{billing.CustomerID{}},
-		Doc: "GetAccessTenure returns the customer's elapsed access to the requested entitlement keys, including " +
-			"past product access and retired keys. params.At must not be in the future; zero uses OpenRails' " +
-			"clock.",
+		Doc: "GetAccessTenure returns the customer's elapsed access to the requested entitlement keys: the union " +
+			"of their windows, past ones included, of the products granting each key now. params.At must not be " +
+			"in the future; zero uses OpenRails' clock.",
 		Query: billing.GetAccessTenureParams{}, Responses: []Reply{{200, billing.AccessTenure{}}}, Errors: codes("invalid_param"), Handler: h(handlers.GetAccessTenure)},
 	{Method: GET, Path: "/v1/me/access-tenure", Group: Customer, Auth: AuthCustomer,
 		Query: billing.GetAccessTenureParams{}, Responses: []Reply{{200, billing.AccessTenure{}}}, Errors: codes("authentication_required", "invalid_param"), Handler: h(handlers.SelfAccessTenure)},

@@ -1256,7 +1256,7 @@ type BillingProduct struct {
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 	MerchantID uuid.UUID
-	// Advances when the product or its entitlement keys change.
+	// Advances when the product changes, its entitlement keys included.
 	Revision int64
 	// The credit a purchase grants; accepted purchases freeze its amount and expiry.
 	CreditGrant []byte
@@ -1266,6 +1266,8 @@ type BillingProduct struct {
 	DeletedAt *time.Time
 	// Keys a customer must hold to order the product, in byte order.
 	RequiredEntitlements []string
+	// Keys the product grants, in byte order: a holder holds them for each of its windows of the product, whenever each key was added; a removed key is held in none.
+	Entitlements []string
 }
 
 // Each access grant and its window: a customer holds the product for [starts_at, ends_at) unless revoked or removed. Ending access updates the row; who revoked is in destructive_actions.
@@ -1300,18 +1302,6 @@ type BillingProductAccess struct {
 	Note *string
 	// Grace a book supplied a provider-owned subscription, until a read settles it: one that dates the subscription's paid-through ends it there, or for a live subscription where its renewal grace would end (open-ended grace ends nothing); granted_ends_at keeps the book's end.
 	Provisional bool
-}
-
-// History of the entitlement keys each product grants, one row per key and the period it was granted [added_at, removed_at). Retention: permanent, never pruned.
-type BillingProductEntitlement struct {
-	ID          uuid.UUID
-	MerchantID  uuid.UUID
-	ProductID   uuid.UUID
-	Entitlement string
-	AddedAt     time.Time
-	RemovedAt   *time.Time
-	// A catalog application id (sha256:...), an operator, or migration.
-	AddedBy string
 }
 
 // Bills a PSP ran itself (e.g. a provider-run renewal) that OpenRails recorded as invoices: one row per provider bill, with the terms accepted for it. Retention: permanent with the financial invoice.

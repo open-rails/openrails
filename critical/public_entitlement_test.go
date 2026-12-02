@@ -299,6 +299,82 @@ func TestPublicEntitlements(t *testing.T) {
 		_, err := a.alphaRemote.GetAccessTenure(t.Context(), grant.CustomerID, billing.GetAccessTenureParams{Entitlements: []string{"library:read"}, At: a.clock.Now().Add(time.Hour)})
 		require.ErrorIs(t, err, billing.ErrInvalid)
 	})
+	t.Run("OR-J27-S22/a-products-keys-follow-it-through-every-window", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, func(w *world) { publicPastClock(w, 48*time.Hour) })
+		grant := publicGrant(t, a, "keyed-pass", 6)
+		customer, start, end := grant.CustomerID, grant.StartsAt, *grant.EndsAt
+		keys := []string{"library:read", "library:extra", "library:moved"}
+		held := func(at time.Time) map[string]bool {
+			t.Helper()
+			check, err := a.alphaRemote.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: keys, At: at})
+			require.NoError(t, err)
+			return check.Entitlements
+		}
+		tenure := func() map[string]int64 {
+			t.Helper()
+			out, err := a.alphaRemote.GetAccessTenure(t.Context(), customer, billing.GetAccessTenureParams{Entitlements: keys})
+			require.NoError(t, err)
+			return out.Seconds
+		}
+		listed := func(params billing.EntitlementListParams) []string {
+			t.Helper()
+			page, err := a.alphaRemote.ListEntitlements(t.Context(), params)
+			require.NoError(t, err)
+			out := []string{}
+			for _, row := range page.Items {
+				require.Equal(t, customer, row.CustomerID)
+				out = append(out, row.Entitlement)
+			}
+			return out
+		}
+		holders := func(key string) int {
+			t.Helper()
+			return len(listed(billing.EntitlementListParams{Entitlements: []string{key}, At: start}))
+		}
+		now := start.Add(2 * time.Hour)
+		a.clock.Advance(now.Sub(a.clock.Now()))
+
+		// A key added two hours into the window counts from its start: in a
+		// past check, the reverse lookup, tenure, and the current validity.
+		added, err := a.alphaRemote.UpdateProduct(t.Context(), grant.ProductID, billing.UpdateProductParams{Entitlements: catalog.Value([]string{"library:read", "library:extra"})})
+		require.NoError(t, err)
+		require.Equal(t, map[string]bool{"library:read": true, "library:extra": true, "library:moved": false}, held(start))
+		require.Equal(t, map[string]bool{"library:read": false, "library:extra": false, "library:moved": false}, held(start.Add(-time.Microsecond)))
+		require.Equal(t, 1, holders("library:extra"))
+		require.Equal(t, map[string]int64{"library:read": 7200, "library:extra": 7200, "library:moved": 0}, tenure())
+		valid, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"library:extra"}, IncludeValidity: true})
+		require.NoError(t, err)
+		require.True(t, valid.Entitlements["library:extra"])
+		require.Equal(t, &now, valid.EvaluatedAt)
+		require.Equal(t, &end, valid.ValidUntil, "the window's end alone bounds the answer")
+
+		// A removed key is gone from past and present reads alike.
+		removed, err := a.alphaRemote.UpdateProduct(t.Context(), grant.ProductID, billing.UpdateProductParams{Entitlements: catalog.Value([]string{"library:extra"})})
+		require.NoError(t, err)
+		require.Greater(t, removed.Revision, added.Revision)
+		require.Equal(t, map[string]bool{"library:read": false, "library:extra": true, "library:moved": false}, held(start))
+		require.Equal(t, map[string]bool{"library:read": false, "library:extra": true, "library:moved": false}, held(now))
+		require.Zero(t, holders("library:read"))
+		require.Equal(t, []string{"library:extra"}, listed(billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}, Prefix: "library:", At: start}))
+		require.Equal(t, map[string]int64{"library:read": 0, "library:extra": 7200, "library:moved": 0}, tenure())
+
+		// A catalog application's replacement moves the key for the whole
+		// window too, and reports the product's one holder.
+		document, err := a.alphaRemote.GetCatalogDocument(t.Context())
+		require.NoError(t, err)
+		receipt, err := a.alphaRemote.ApplyCatalog(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+			ExpectedCatalogRevision: document.ExpectedCatalogRevision,
+			EntitlementReplacements: []catalog.EntitlementReplacement{{From: "library:extra", To: "library:moved"}}})
+		require.NoError(t, err)
+		require.Empty(t, receipt.Conflicts)
+		require.Equal(t, []billing.EntitlementChange{{ProductID: grant.ProductID, ProductKey: "keyed-pass", Added: []string{"library:moved"}, Removed: []string{"library:extra"}, Holders: 1}}, receipt.EntitlementChanges)
+		moved, err := a.alphaRemote.GetProduct(t.Context(), grant.ProductID)
+		require.NoError(t, err)
+		require.Equal(t, []string{"library:moved"}, moved.Entitlements)
+		require.Greater(t, moved.Revision, removed.Revision)
+		require.Equal(t, map[string]bool{"library:read": false, "library:extra": false, "library:moved": true}, held(start))
+		require.Equal(t, map[string]int64{"library:read": 0, "library:extra": 0, "library:moved": 7200}, tenure())
+	})
 	t.Run("OR-J27-S04/archive-and-refund-obey-explicit-access-policy", func(t *testing.T) {
 		for _, revoke := range []bool{false, true} {
 			t.Run(map[bool]string{false: "keep-access", true: "revoke-purchased-access"}[revoke], func(t *testing.T) {

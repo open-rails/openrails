@@ -165,7 +165,6 @@ func (s *Service) commitCatalogApplication(ctx context.Context, digest [32]byte,
 		scoped.catalogPreparedProviders = prepared.providers
 		receipt := &billing.CatalogApplicationReceipt{ApplicationID: fmt.Sprintf("sha256:%x", digest), BaseRevision: revision,
 			EntitlementChanges: []billing.EntitlementChange{}, Changes: []billing.CatalogChange{}, Conflicts: plan.conflicts, Warnings: prepared.warnings}
-		scoped.catalogKeyActor = receipt.ApplicationID
 		scoped.catalogApplicationID = receipt.ApplicationID
 		scoped.catalogKeyChanges = &receipt.EntitlementChanges
 		if err := scoped.replaceEntitlements(ctx, plan.document.EntitlementReplacements, receipt); err != nil {

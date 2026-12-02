@@ -7,7 +7,6 @@ import (
 	"math"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -55,20 +54,6 @@ func productTierRankInt32(v int) (int32, error) {
 	return int32(v), nil
 }
 
-// KeyEdit attributes a change of a product's keys: the valid time it takes
-// effect and who made it.
-type KeyEdit struct {
-	At    time.Time
-	Actor string
-}
-
-func (e KeyEdit) validate() error {
-	if e.At.IsZero() || strings.TrimSpace(e.Actor) == "" {
-		return fmt.Errorf("a key edit needs its instant and actor")
-	}
-	return nil
-}
-
 // KeyChange is how one edit changed a product's keys.
 type KeyChange struct {
 	Added   []string
@@ -78,7 +63,7 @@ type KeyChange struct {
 // Changed reports whether the edit added or removed a key.
 func (c KeyChange) Changed() bool { return len(c.Added) > 0 || len(c.Removed) > 0 }
 
-func (s *ProductService) Create(ctx context.Context, product *models.Product, edit KeyEdit) error {
+func (s *ProductService) Create(ctx context.Context, product *models.Product) error {
 	if err := product.Ownership.Validate(); err != nil {
 		return apperr.Invalidf("%v", err)
 	}
@@ -96,11 +81,6 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product, ed
 	}
 	if entitlements == nil {
 		entitlements = []string{}
-	}
-	if len(entitlements) > 0 {
-		if err := edit.validate(); err != nil {
-			return err
-		}
 	}
 	product.Entitlements = entitlements
 	required, err := syntax.NormalizeRequiredEntitlements(product.RequiredEntitlements)
@@ -135,6 +115,7 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product, ed
 		Ownership:            ownershipColumn(product.Ownership),
 		Archived:             product.Archived,
 		RequiredEntitlements: required,
+		Entitlements:         entitlements,
 	})
 	if err != nil {
 		return err
@@ -152,6 +133,7 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product, ed
 			Ownership:            ownershipColumn(product.Ownership),
 			Archived:             product.Archived,
 			RequiredEntitlements: required,
+			Entitlements:         entitlements,
 			CreatedAt:            product.CreatedAt,
 			UpdatedAt:            product.UpdatedAt,
 		})
@@ -161,18 +143,6 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product, ed
 	}
 	if rows < 1 {
 		return errors.New("no rows affected")
-	}
-	if err := catalogrev.Authored(ctx, s.db.Gen(ctx), product.MerchantID); err != nil {
-		return err
-	}
-	if len(entitlements) == 0 {
-		return nil
-	}
-	added, err := s.db.Gen(ctx).AddProductEntitlements(ctx, gen.AddProductEntitlementsParams{
-		MerchantID: product.MerchantID, ProductID: product.ID, Entitlements: entitlements, At: edit.At, Actor: edit.Actor,
-	})
-	if err != nil || len(added) == 0 {
-		return err
 	}
 	return catalogrev.Authored(ctx, s.db.Gen(ctx), product.MerchantID)
 }
@@ -187,7 +157,7 @@ func (s *ProductService) GetByID(ctx context.Context, id uuid.UUID) (*models.Pro
 	if err != nil {
 		return nil, err
 	}
-	return s.db.ProductFromGen(ctx, row)
+	return models.ProductFromGen(row)
 }
 
 func (s *ProductService) GetActive(ctx context.Context) ([]*models.Product, error) {
@@ -200,7 +170,7 @@ func (s *ProductService) GetActive(ctx context.Context) ([]*models.Product, erro
 	if err != nil {
 		return nil, err
 	}
-	return s.db.ProductsFromGen(ctx, rows)
+	return models.ProductsFromGen(rows)
 }
 
 // ProductFilter selects products. Archived nil lists every product; false
@@ -228,7 +198,7 @@ func (s *ProductService) List(ctx context.Context, filter ProductFilter, page bi
 		if err != nil {
 			return billing.ListPage[*models.Product]{}, err
 		}
-		products, err := s.db.ProductsFromGen(ctx, rows)
+		products, err := models.ProductsFromGen(rows)
 		return billing.ListPage[*models.Product]{Items: products}, err
 	}
 	limit, err := pagination.Limit(page)
@@ -245,7 +215,7 @@ func (s *ProductService) List(ctx context.Context, filter ProductFilter, page bi
 	if err != nil {
 		return billing.ListPage[*models.Product]{}, err
 	}
-	products, err := s.db.ProductsFromGen(ctx, rows)
+	products, err := models.ProductsFromGen(rows)
 	if err != nil {
 		return billing.ListPage[*models.Product]{}, err
 	}
@@ -262,7 +232,7 @@ func (s *ProductService) GetByKey(ctx context.Context, key string) (*models.Prod
 	if err != nil {
 		return nil, err
 	}
-	return s.db.ProductFromGen(ctx, row)
+	return models.ProductFromGen(row)
 }
 
 // Deactivate archives a product so it won't appear in product listings and
@@ -299,37 +269,27 @@ type ProductDefinitionUpdateParams struct {
 	RequiredEntitlements    []string
 	SetRequiredEntitlements bool
 	Archived                *bool
-	// KeyEdit attributes a change of Entitlements.
-	KeyEdit KeyEdit
 }
 
 // UpdateDefinition atomically applies only the supplied fields. Set flags
 // distinguish omission from clearing nullable definitions; nil scalar pointers
 // leave their columns unchanged. A description of "" clears it. Setting
-// Entitlements closes the keys it omits and opens the ones it adds; the
-// returned change says which.
+// Entitlements replaces the product's keys; the returned change says which it
+// added and removed.
 func (s *ProductService) UpdateDefinition(ctx context.Context, id uuid.UUID, params ProductDefinitionUpdateParams) (*models.Product, KeyChange, error) {
 	var change KeyChange
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return nil, change, queryScopeErr
 	}
+	var keys []string
 	if params.SetEntitlements {
 		if params.Entitlements == nil {
 			return nil, change, apperr.Invalidf("entitlements must be a string list, not null; use [] for none")
 		}
-		keys, err := syntax.NormalizeProductEntitlements(params.Entitlements)
-		if err != nil {
+		var err error
+		if keys, err = syntax.NormalizeProductEntitlements(params.Entitlements); err != nil {
 			return nil, change, apperr.Invalidf("%v", err)
-		}
-		if err := params.KeyEdit.validate(); err != nil {
-			return nil, change, err
-		}
-		if _, err := s.db.Gen(ctx).GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: queryMerchant.UUID(), ID: id}); err != nil {
-			return nil, change, err
-		}
-		if change, err = s.setEntitlements(ctx, queryMerchant.UUID(), id, keys, params.KeyEdit); err != nil {
-			return nil, change, err
 		}
 	}
 	var required []string
@@ -361,10 +321,13 @@ func (s *ProductService) UpdateDefinition(ctx context.Context, id uuid.UUID, par
 	var row gen.BillingProduct
 	err = db.Atomic(ctx, s.db.Gen(ctx), func(q *gen.Queries) error {
 		var before gen.BillingProduct
-		if params.SetTierGroup {
+		if params.SetTierGroup || params.SetEntitlements {
 			if before, err = q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: queryMerchant.UUID(), ID: id}); err != nil {
 				return err
 			}
+		}
+		if params.SetEntitlements {
+			change = keyChange(before.Entitlements, keys)
 		}
 		if row, err = q.PatchProduct(ctx, gen.PatchProductParams{MerchantID: queryMerchant.UUID(),
 			ID: id, DisplayName: params.DisplayName,
@@ -373,7 +336,8 @@ func (s *ProductService) UpdateDefinition(ctx context.Context, id uuid.UUID, par
 			TierGroup: params.TierGroup, SetTierGroup: params.SetTierGroup,
 			TierRank: rank, Ownership: ownershipColumn(params.Ownership), SetOwnership: params.SetOwnership,
 			RequiredEntitlements: required, SetRequiredEntitlements: params.SetRequiredEntitlements,
-			Archived: params.Archived, KeysChanged: change.Changed(),
+			Entitlements: keys, SetEntitlements: params.SetEntitlements,
+			Archived: params.Archived,
 		}); err != nil {
 			return err
 		}
@@ -403,56 +367,28 @@ func (s *ProductService) UpdateDefinition(ctx context.Context, id uuid.UUID, par
 		}
 		return nil, change, err
 	}
-	product, err := s.db.ProductFromGen(ctx, row)
+	product, err := models.ProductFromGen(row)
 	return product, change, err
 }
 
-// setEntitlements makes keys the product's live set: it closes the keys
-// keys omits and opens the ones it adds. Callers hold the catalog lock.
-func (s *ProductService) setEntitlements(ctx context.Context, merchantID, productID uuid.UUID, keys []string, edit KeyEdit) (KeyChange, error) {
+// keyChange lists the keys in is but not was (added) and in was but not is
+// (removed).
+func keyChange(was, is []string) KeyChange {
 	var change KeyChange
-	q := s.db.Gen(ctx)
-	current, err := q.ListLiveProductEntitlements(ctx, gen.ListLiveProductEntitlementsParams{MerchantID: merchantID, ProductIds: []uuid.UUID{productID}})
-	if err != nil {
-		return change, err
+	had := make(map[string]bool, len(was))
+	for _, key := range was {
+		had[key] = true
 	}
-	live := make(map[string]bool, len(current))
-	for _, row := range current {
-		live[row.Entitlement] = true
-	}
-	wanted := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		wanted[key] = true
-		if !live[key] {
+	for _, key := range is {
+		if !had[key] {
 			change.Added = append(change.Added, key)
 		}
+		delete(had, key)
 	}
-	for _, row := range current {
-		if !wanted[row.Entitlement] {
-			change.Removed = append(change.Removed, row.Entitlement)
+	for _, key := range was {
+		if had[key] {
+			change.Removed = append(change.Removed, key)
 		}
 	}
-	written := 0
-	if len(change.Removed) > 0 {
-		removed, err := q.RemoveProductEntitlements(ctx, gen.RemoveProductEntitlementsParams{
-			MerchantID: merchantID, ProductID: productID, Entitlements: change.Removed, At: edit.At,
-		})
-		if err != nil {
-			return change, err
-		}
-		written += len(removed)
-	}
-	if len(change.Added) > 0 {
-		added, err := q.AddProductEntitlements(ctx, gen.AddProductEntitlementsParams{
-			MerchantID: merchantID, ProductID: productID, Entitlements: change.Added, At: edit.At, Actor: edit.Actor,
-		})
-		if err != nil {
-			return change, err
-		}
-		written += len(added)
-	}
-	if written > 0 {
-		return change, catalogrev.Authored(ctx, q, merchantID)
-	}
-	return change, nil
+	return change
 }

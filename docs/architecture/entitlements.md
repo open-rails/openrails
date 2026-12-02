@@ -4,9 +4,8 @@ Entitlements and limits answer what a customer may use and how much. A customer 
 
 ## Concepts
 
-- **Entitlement key**: a plain string of at most 256 bytes (`syntax.MaxEntitlementKeyBytes`, in `internal/catalogrules/syntax`), granted by products, at most 10,000 live per product (`syntax.MaxProductEntitlements`).
-- **Key history**: `product_entitlements` keeps each key of a product for
-  `[added_at, removed_at)`; a removal closes the row.
+- **Entitlement key**: a plain string of at most 256 bytes (`syntax.MaxEntitlementKeyBytes`, in `internal/catalogrules/syntax`), granted by products, at most 10,000 per product (`syntax.MaxProductEntitlements`).
+- **Product keys**: a product's current keys, `products.entitlements`, in byte order. They keep no history: a key added to a product counts for each holder from the start of its window, and a removed key is gone from past and present reads alike. Who changed them and when is the catalog's history (`merchant_config_changes`).
 - **Access window**: a customer's `[starts_at, ends_at)` of one product
   (`product_access`) from a `purchase`, `subscription`, `grace` or free `grant`;
   each row is one access grant. It is live when `starts_at <= T < ends_at` (or
@@ -14,7 +13,7 @@ Entitlements and limits answer what a customer may use and how much. A customer 
   union. A window no source dates starts when it is recorded. `granted_ends_at`
   keeps the end the grant gave; a cancellation, reversal or correction narrows
   `ends_at`, and replay matches the granted end. A **held key** is one some live
-  window's product grants at T.
+  window's product grants now.
 - **Seats**: a per-seat window's `quantity`; a check answers the most seats held.
 - **`valid_until`**: the next scheduled change that could alter a requested
   answer, null when none.
@@ -59,18 +58,21 @@ missing.
 
 **Product keys.** `UpdateProduct` and catalog applications set a product's keys;
 an application's `entitlement_replacements` moves a key across every product in
-one edit. Each edit reports the keys added and removed and how many customers
-held the product, and queues `product.entitlements_changed`.
+one edit (`ReplaceEntitlement`). A key change advances the product's revision
+and is recorded in the catalog's history. Each edit reports the keys added and
+removed and how many customers held the product, and queues
+`product.entitlements_changed`.
 
 **Reading.** Each `EntitlementService.List` call, and the `include_validity`
 check, reads one snapshot (`ReadSnapshot`); a `Check` with prefixes makes one
 `List` call per page. Exact keys use `CheckDerivedEntitlements`, prefixes
 `ListDerivedEntitlementsPage`, the reverse lookup `ListDerivedEntitlementHolders`;
-each requires the window and the product's key both live at the instant, so a
-past `at` reads the keys a product had then. A current exact-key check with
-`include_validity` runs `CheckDerivedEntitlementsWithBoundary`, which adds
-`evaluated_at` and `valid_until`, the earliest start or end among the spans that
-grant a requested key.
+each requires a window live at the instant whose product grants the key now, so a
+past `at` reads the windows held then with today's keys. A current exact-key
+check with `include_validity` runs `CheckDerivedEntitlementsWithBoundary`, which
+adds `evaluated_at` and `valid_until`, the earliest start or end among the
+windows of the products granting a requested key. `GetAccessTenure` unions the
+same windows up to `at`.
 
 **SDK cache.** A remote handle with a static `APIKey` caches `CheckEntitlements` by default (`entitlementCheckCache`): a bounded 8 MiB in-process LRU, or Redis when `EntitlementCheckCacheOptions.Redis` is set. Only current exact-key checks use it. It stores each allowed key's answer, never a denial, and answers from the cache only when every requested key is allowed there; otherwise it asks OpenRails for the whole set, with `include_validity`. An entry lives `min(MaxAge, valid_until − evaluated_at)`, timed from before the request was sent; a response naming no merchant (`OpenRails-Bound-Merchant`) is refused, never stored. A check through an `Uncached` handle always asks; its answer replaces allowed entries, drops denied ones and, when it denies a key, advances the scope's generation, so a fill begun before it cannot restore a dropped entry.
 
@@ -154,7 +156,7 @@ Checks:
   `evaluated_at` is not cached, and one naming no merchant is refused.
 
 ### 5. Contracts match the code
-Their types are in `api/go.txt`, the routes in the route catalog and `api/openapi.json`, the tables in `api/schema.txt`. `include_validity` was added to the request; a server older than the SDK refuses it with `unknown_field`, so the server is deployed first. The in-process `Client` has no entitlement cache and always answers live; a remote client answers alike except that a revocation or seat change can show up to `MaxAge` late, unless the check goes through an `Uncached` handle. `NewGate` takes a remote or in-process `*Client`, never one made with `ActingFor`: the in-process client reaches the same handlers through an in-process transport, and the gate prices named units with the server's own `limits` code. Before v1.0.0 a release may still break them: `0003_usage_limits` dropped `admission_operations`, and `0044_drop_request_holds` the request-hold API with `limit_holds` and `limit_hold_parts`.
+Their types are in `api/go.txt`, the routes in the route catalog and `api/openapi.json`, the tables in `api/schema.txt`. `include_validity` was added to the request; a server older than the SDK refuses it with `unknown_field`, so the server is deployed first. The in-process `Client` has no entitlement cache and always answers live; a remote client answers alike except that a revocation, a removed key or a seat change can show up to `MaxAge` late, unless the check goes through an `Uncached` handle. `NewGate` takes a remote or in-process `*Client`, never one made with `ActingFor`: the in-process client reaches the same handlers through an in-process transport, and the gate prices named units with the server's own `limits` code. Before v1.0.0 a release may still break them: `0003_usage_limits` dropped `admission_operations`, and `0044_drop_request_holds` the request-hold API with `limit_holds` and `limit_hold_parts`.
 Checks:
 - `go run ./scripts/contracts` leaves the snapshots unchanged.
 - `cacheableEntitlementKeys` sends checks with `at`, prefixes or invalid keys to
@@ -164,7 +166,7 @@ Checks:
 - `LocalClient` has no admission method in `api/go.txt`.
 
 ### 6. Data lifecycle
-`product_entitlements` is permanent; `product_access` is state and keeps revoked and removed windows. A first-use window's start is kept a day past its end (usage settled after a window ended counts toward none, OR-J24-S83), a staff reset's 61 days, `leases` 61 days; the limit catalog is state. An archive carries open first-use windows and resets, and refuses live leases.
+A product's keys live on its permanent row; `product_access` is state and keeps revoked and removed windows. A first-use window's start is kept a day past its end (usage settled after a window ended counts toward none, OR-J24-S83), a staff reset's 61 days, `leases` 61 days; the limit catalog is state. An archive carries open first-use windows and resets, and refuses live leases.
 Checks:
 - The table comments and `internal/retention/tables.go` agree on each class.
 - Outside the gated merchant purge (`PurgeMerchantRowsProductAccess`), no query
@@ -174,12 +176,12 @@ Checks:
 - OR-J24-S91: only first-use and reset starts are stored.
 
 ### 7. Work scales with activity
-No job projects or expires keys or usage holds, and no table caches keys: they are derived on every read from indexes (`product_entitlements_entitlement_idx`, `product_access_customer_idx`, `product_access_product_idx`), a window ends by its own `ends_at`, and usage holds expire by time (`LeaseLiveSince`). An exact check probes the products granting each key, then the customer's windows of each; a prefix read walks the customer's live windows once, seats included (`product_access_customer_idx`), then each held product's keys (`product_entitlements_product_idx`). Derived reads use custom plans (`plan_cache_mode`), so a customer with three products and one with thousands are each planned for their size. A staff grant or revocation queues one customer's convergence; a view carries each window's next, so a window that closes for every customer sends no request to the server.
+No job projects or expires keys or usage holds, and no table caches keys: they are derived on every read from indexes (`products_entitlements_idx`, a GIN index on `products.entitlements`; `product_access_customer_idx`, `product_access_product_idx`), a window ends by its own `ends_at`, and usage holds expire by time (`LeaseLiveSince`). An exact check probes the products granting each key, then the customer's windows of each; a prefix read walks the customer's live windows once, seats included (`product_access_customer_idx`), then each held product's row (`products_pkey`) and its keys. Derived reads use custom plans (`plan_cache_mode`), so a customer with three products and one with thousands are each planned for their size. A staff grant or revocation queues one customer's convergence; a view carries each window's next, so a window that closes for every customer sends no request to the server.
 Checks:
 - `internal/river` has no job that reads `product_access` or
-  `product_entitlements` for expiry, and none but retention scans `limit_windows`
+  `products.entitlements` for expiry, and none but retention scans `limit_windows`
   or `leases` across customers; a balance check uses committed pending usage and the current deduction.
-- OR-J27-S16: for a customer holding 10,000 of 40,000 products, exact checks start from `product_entitlements_entitlement_idx`, a prefix page touches at most 4 blocks per held product, and no read scans a table.
+- OR-J27-S16: for a customer holding 10,000 of 40,000 products, exact checks start from `products_entitlements_idx`, a prefix page touches at most 5 blocks per held product, and no read scans a table.
 - OR-J24-S34, OR-J24-S70: a sync settles what its time allows, at least a chunk, so a backlog of a thousand customers' usage settles across syncs, every item once.
 
 ### 8. Abuse protection
@@ -198,7 +200,7 @@ under the customer's lock; the window keeps its row and reason. A free grant
 records its actor and reason (`product_access_grant_attribution_check`). Changing or
 replacing a product's keys, or changing an existing limit (`limitEditPlan` for
 `SetLimit`, `applicationAdmissionPlan` for a document), is a `catalog_change`
-command; key history is closed, never deleted, and a new limit is additive.
+command, recorded in the catalog's history, and a new limit is additive.
 `ResetCustomerLimit` restarts the calendar week or month now, and names its reason. The customer keeps its product allowance and live usage holds. The reset's stored start makes a repeated `source_id` replay the same operation.
 Checks:
 - `RevokeProductAccessAsOf` builds its command with `destructive.RevokeAccess`.
@@ -211,7 +213,7 @@ Checks:
 ## Tests
 
 Critical journeys, over real PostgreSQL, Redis and Vault:
-- **J27**, entitlements: OR-J27-S01 to S04 (window union, revocation, boundaries, archive and refund), S05, S06 and S08 (subscription closure and repair), S10 to S12 (imported grants), S13 and S14 (the SDK cache: scoped allowed keys, cutoff, Redis sharing, live denial, a purchase seen at once), S16 (read plans at 10,000 held products), S19 and S21 (a paid pass starts at once and moves the comp time it overlaps after it).
+- **J27**, entitlements: OR-J27-S01 to S04 (window union, revocation, boundaries, archive and refund), S05, S06 and S08 (subscription closure and repair), S10 to S12 (imported grants), S13 and S14 (the SDK cache: scoped allowed keys, cutoff, Redis sharing, live denial, a purchase seen at once), S16 (read plans at 10,000 held products), S22 (a product's keys follow it through every window: a key added later, a removed key, a replaced key), S19 and S21 (a paid pass starts at once and moves the comp time it overlaps after it).
 - **J60**, imported access: OR-J60-S25 (a window no source dates starts when it is recorded, and its grant states that start).
 - **J23**, limits and the gate: OR-J23-S04, S05 (a host transaction), S07 to S18 (declarations, capacity, windows, overruns, spend caps), S51 (calendar resets), S19 to S22, S24, S27, S37, S38, S40, S41 (the gate: lost replies, outbox, closing, usage holds, the bound, offline shares and resends, idle stop, window resets), S33 (a window in the policy's `policy_currency`), S35 (a limit counting two meters by weight), S36 (a field a limit does not take refused), S42 (one policy's cap on what is owed and its spend window, and a customer's own credit limit over the cap).
 - **J24**, leases and views: OR-J24-S03, S14, S16, S18 to S20, S23 to S27, S29, S31 to S34, S37, S38, S42, S43, S45 (lease lifetime, views, limit sets, admission windows, bounded syncs, view refusals, lock order), S51 and S91 (every reset kind's window, and what is stored), S33 and S92 (lapsed grants).
@@ -223,9 +225,8 @@ after a live denial, relative lifetime, Redis budgets); `gate_test.go` drives th
 gate against a scripted server.
 
 Gaps:
-- No scenario covers a product key edit or `entitlement_replacements` reaching current holders.
-- No scenario reads keys through `ListEntitlements` or `GET /v1/me/entitlements`;
-  OR-J01-S02 only checks that they refuse a missing credential.
+- No scenario reads keys through `GET /v1/me/entitlements`; OR-J01-S02 only
+  checks that it refuses a missing credential.
 - An `Uncached` check with `at` or prefixes leaves cached entries as they were.
 - OR-J23-S33 exercises one rated-spend quota across currencies.
 - `TestTablesMatchSchema` holds `retention.Tables` to the schema.

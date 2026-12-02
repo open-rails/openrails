@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -19,30 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 )
-
-// keyEdit attributes a key change to now on the engine clock and to the
-// catalog application, the authenticated operator, or the API.
-func (s *Service) keyEdit(ctx context.Context) catalog.KeyEdit {
-	actor := s.catalogKeyActor
-	if actor == "" {
-		actor = editActor(ctx)
-	}
-	if len(actor) > 255 {
-		actor = actor[:255]
-	}
-	return catalog.KeyEdit{At: s.now().UTC(), Actor: actor}
-}
-
-// editActor is who made an edit: the person the route gate admitted, or who
-// acted for an application; an application acting for itself is the API.
-func editActor(ctx context.Context) string {
-	staff, ok := billingauth.StaffFromContext(ctx)
-	person := ok && (staff.SubjectKind == billingauth.SubjectUser || !staff.SelfInvoked())
-	if id := strings.TrimSpace(staff.Invoker.ID); person && id != "" && len(id) <= 255 {
-		return id
-	}
-	return "api"
-}
 
 func entitlementChange(p *models.Product, change catalog.KeyChange) billing.EntitlementChange {
 	return billing.EntitlementChange{
@@ -70,7 +45,6 @@ func (s *Service) replaceEntitlements(ctx context.Context, pairs []catalogwire.E
 		return err
 	}
 	q := s.catalogDatabase().Gen(ctx)
-	edit := s.keyEdit(ctx)
 	changes := map[uuid.UUID]*billing.EntitlementChange{}
 	var order []uuid.UUID
 	for _, pair := range pairs {
@@ -78,7 +52,7 @@ func (s *Service) replaceEntitlements(ctx context.Context, pairs []catalogwire.E
 		if pair.To != "" {
 			to = &pair.To
 		}
-		rows, err := q.ReplaceEntitlement(ctx, gen.ReplaceEntitlementParams{MerchantID: mid.UUID(), FromKey: pair.From, ToKey: to, At: edit.At, Actor: edit.Actor})
+		rows, err := q.ReplaceEntitlement(ctx, gen.ReplaceEntitlementParams{MerchantID: mid.UUID(), FromKey: pair.From, ToKey: to})
 		if err != nil {
 			return err
 		}
@@ -112,7 +86,7 @@ func (s *Service) replaceEntitlements(ctx context.Context, pairs []catalogwire.E
 		slices.Sort(changes[id].Removed)
 		announced[i] = changes[id]
 	}
-	if err := announceKeyChanges(ctx, q, mid.UUID(), edit.At, announced); err != nil {
+	if err := announceKeyChanges(ctx, q, mid.UUID(), s.now().UTC(), announced); err != nil {
 		return err
 	}
 	slices.SortFunc(announced, func(a, b *billing.EntitlementChange) int { return strings.Compare(a.ProductKey, b.ProductKey) })

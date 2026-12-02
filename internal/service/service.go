@@ -27,8 +27,6 @@ type Service struct {
 	// catalogPreparedProviders are an application's provider prices, read
 	// from their providers.
 	catalogPreparedProviders map[[2]string]*providerPrice
-	// catalogKeyActor attributes key edits made inside a catalog application.
-	catalogKeyActor string
 	// catalogKeyChanges collects the key changes of existing products made
 	// inside a catalog application, for its receipt.
 	catalogKeyChanges *[]billing.EntitlementChange

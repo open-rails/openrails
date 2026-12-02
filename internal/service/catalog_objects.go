@@ -144,11 +144,7 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 	productKeys := make(map[uuid.UUID]string, len(products))
 	for _, p := range products {
 		productKeys[p.ID] = p.Key
-		var entitlements []string
-		if err := json.Unmarshal(p.Entitlements, &entitlements); err != nil {
-			return nil, fmt.Errorf("product %q entitlements: %w", p.Key, err)
-		}
-		slices.Sort(entitlements)
+		entitlements := slices.Sorted(slices.Values(p.Entitlements))
 		credit := json.RawMessage("null")
 		if len(p.CreditGrant) > 0 && string(p.CreditGrant) != "null" {
 			var spec catalogwire.CreditGrantSpec

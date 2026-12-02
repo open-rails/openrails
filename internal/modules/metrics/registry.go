@@ -827,10 +827,10 @@ var families = map[Family]familySpec{
 	FamEntitlSnapshot: {
 		Kind: "snapshot",
 		From: `billing.product_access e
-		JOIN billing.product_entitlements pe ON pe.merchant_id = e.merchant_id AND pe.product_id = e.product_id`,
+		JOIN billing.products p ON p.merchant_id = e.merchant_id AND p.id = e.product_id
+		CROSS JOIN LATERAL unnest(p.entitlements) AS pe(entitlement)`,
 		BaseWhere: `e.starts_at <= edge.bucket AND (e.ends_at IS NULL OR e.ends_at > edge.bucket)
-		  AND (e.revoked_at IS NULL OR e.revoked_at > edge.bucket) AND e.deleted_at IS NULL
-		  AND pe.added_at <= edge.bucket AND (pe.removed_at IS NULL OR pe.removed_at > edge.bucket)`,
+		  AND (e.revoked_at IS NULL OR e.revoked_at > edge.bucket) AND e.deleted_at IS NULL`,
 		DimExprs: map[string]string{
 			"entitlement": `pe.entitlement`,
 			"product_id":  `'prod_' || e.product_id::text`,

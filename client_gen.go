@@ -494,8 +494,9 @@ func (c *Client) CancelPriceMigration(ctx context.Context, id billing.PriceMigra
 }
 
 // GetAccessTenure returns the customer's elapsed access to the requested
-// entitlement keys, including past product access and retired keys.
-// params.At must not be in the future; zero uses OpenRails' clock.
+// entitlement keys: the union of their windows, past ones included, of the
+// products granting each key now. params.At must not be in the future; zero
+// uses OpenRails' clock.
 func (c *Client) GetAccessTenure(ctx context.Context, customerID billing.CustomerID, params billing.GetAccessTenureParams) (*billing.AccessTenure, error) {
 	var out billing.AccessTenure
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/customers/{customer_id}/access-tenure", args: []string{customerID.String()}, query: params}, &out); err != nil {

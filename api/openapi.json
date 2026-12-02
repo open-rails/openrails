@@ -5959,7 +5959,7 @@
           "admin"
         ],
         "operationId": "GetAccessTenure",
-        "description": "GetAccessTenure returns the customer's elapsed access to the requested entitlement keys, including past product access and retired keys. params.At must not be in the future; zero uses OpenRails' clock.",
+        "description": "GetAccessTenure returns the customer's elapsed access to the requested entitlement keys: the union of their windows, past ones included, of the products granting each key now. params.At must not be in the future; zero uses OpenRails' clock.",
         "parameters": [
           {
             "name": "customer_id",

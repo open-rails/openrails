@@ -203,7 +203,7 @@ func (r *PaymentMethodRepo) attachPaymentMethodSubscriptions(ctx context.Context
 		if err != nil {
 			return err
 		}
-		loaded, err := r.db.ProductsFromGen(ctx, rows)
+		loaded, err := models.ProductsFromGen(rows)
 		if err != nil {
 			return err
 		}

@@ -217,8 +217,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [price_psp_bindings.sql](../internal/db/queries/price_psp_bindings.sql) | 3 | `price_psp_bindings`, `prices` |
 | [prices.sql](../internal/db/queries/prices.sql) | 6 | `prices` |
 | [product_access.sql](../internal/db/queries/product_access.sql) | 11 | `product_access` |
-| [product_entitlements.sql](../internal/db/queries/product_entitlements.sql) | 4 | `product_entitlements`, `products` |
-| [products.sql](../internal/db/queries/products.sql) | 4 | `products` |
+| [products.sql](../internal/db/queries/products.sql) | 6 | `products` |
 | [profiles.sql](../internal/db/queries/profiles.sql) | 1 | `merchants` |
 | [provider_bills.sql](../internal/db/queries/provider_bills.sql) | 6 | `invoice_lines`, `invoices`, `payments`, `provider_bills` |
 | [provider_catalog_objects.sql](../internal/db/queries/provider_catalog_objects.sql) | 3 | `provider_catalog_objects` |
@@ -267,7 +266,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `merchants`, `money_accounts`, `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`
 - `mrr_risk_episodes`, `notification_issue_revisions`, `operation_log`
 - `parked_provider_subscriptions`, `payment_attempts`, `payment_methods`, `payments`
-- `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `product_entitlements`, `products`
+- `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `products`
 - `provider_bills`, `provider_catalog_objects`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`, `provider_schedules`, `provisioning_tokens`
 - `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`, `rebill_cycles`, `operator_findings`
 - `run_leases`, `running_charges`, `scheduled_changes`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`

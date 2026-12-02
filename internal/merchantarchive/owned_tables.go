@@ -50,7 +50,6 @@ var ownedTables = []string{
 	"price_psp_bindings",
 	"prices",
 	"product_access",
-	"product_entitlements",
 	"products",
 	"provider_bills",
 	"provider_cycle_receipts",
