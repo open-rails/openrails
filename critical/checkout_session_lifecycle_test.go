@@ -143,6 +143,11 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Len(t, provider.effects(t), 1)
 		require.Equal(t, declined, receipt("checkout-declined"))
+		status, raw = a.request(t, http.MethodPost, base+"/pay", a.aliceToken, billing.PayInvoiceParams{
+			ExpectedTotal: session.Total, Payment: billing.InvoicePaymentParams{Token: success}, Reusable: ptr(true),
+		}, map[string]string{"Idempotency-Key": "checkout-succeeded"})
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), string(billing.CodeIdempotencyKeyReused))
 		paid := receipt("checkout-succeeded")
 		require.Equal(t, "succeeded", paid.State)
 		require.Equal(t, session.Payment.PaymentID, paid.PaymentID)
