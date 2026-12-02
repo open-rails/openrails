@@ -235,7 +235,7 @@ function CatalogConflicts({ conflicts }: { conflicts: CatalogConflict[] }) {
               ? `Price ${conflict.key} of product ${conflict.product_key}`
               : conflict.object === "entitlement_replacements"
                 ? adminText("Entitlement replacements")
-                : `${{ meter: "Meter", limit: "Limit", product: "Product", price: "Price" }[conflict.object]} ${conflict.key}`}
+                : `${{ meter: "Meter", limit: "Limit", product: "Product", price: "Price", grant: "Grant" }[conflict.object]} ${conflict.key}`}
           </p>
           <p className="mt-1 text-xs text-muted-foreground">
             <AdminMessage id={"Expected revision"} />{" "}

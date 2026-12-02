@@ -707,6 +707,7 @@ export type CustomerEntitlement = wire.CustomerEntitlement
 export const customerLimitSchema: z.ZodType<wire.CustomerLimit> = z.object({
   customer_id: z.string(),
   limit: z.string(),
+  meter: z.string(),
   unit: z.string(),
   capacity: amount,
   used: amount,
