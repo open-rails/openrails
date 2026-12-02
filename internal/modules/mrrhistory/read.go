@@ -16,7 +16,10 @@ import "strings"
 //	         mrr_before, mrr_after, delta, subscriber_delta, cause, imported)
 //	mrr_mv   each movement: a customer's changes in one currency of one
 //	         transaction at one instant, or its ends falling due at one
-//	         instant, of the kind its MRR then makes it (merchant_id, id,
+//	         instant; history a read wrote has no transaction and joins its
+//	         customer's other changes at its instant. Of the kind its MRR
+//	         then makes it, its customer logo counted in the order the
+//	         movements were made across currencies (merchant_id, id,
 //	         customer_id, currency, occurred_at, delta, mrr_before,
 //	         mrr_after, logo_delta, customer_logo_delta, cohort_at, cause,
 //	         kind, voluntary, scheduled: ends dated after their decision)
@@ -24,7 +27,8 @@ import "strings"
 //	         risk (positive) and what leaves (negative), a change of what is
 //	         at risk both (merchant_id, subscription_id, customer_id,
 //	         currency, product_id, reason, at, amount)
-//	mrr_cs   at-risk cases: a subscription's stretch at risk in one currency
+//	mrr_cs   at-risk cases: a subscription's stretch at risk in one currency,
+//	         entered with the first reason recorded as it opened
 //	         (merchant_id, subscription_id, currency, opened_at,
 //	         entry_reason, closed_at, outcome, mrr_at_exit, voluntary,
 //	         product_id); mrr_rc those closed: recovered (healthy again while
@@ -121,14 +125,20 @@ mrr_lx AS (
          s.r AS risk_after, CASE WHEN s.ty = 'risk' THEN s.risk_before ELSE s.r END AS risk_before
   FROM mrr_st s
 ),
+mrr_lk AS (
+  SELECT x.*, CASE WHEN NOT x.imported THEN x.change_key
+                   WHEN NOT bool_and(x.imported) OVER i THEN first_value(x.change_key) OVER (i ORDER BY x.imported, x.ord, x.id) END AS movement_key
+  FROM mrr_lx x
+  WHERE x.ty <> 'risk' AND x.mrr_before <> x.mrr_after
+  WINDOW i AS (PARTITION BY x.customer_id, x.currency, x.occurred_at)
+),
 mrr_ln AS (
   SELECT x.merchant_id, x.id, x.subscription_id, x.customer_id, x.currency, x.product_id, x.price_id, x.occurred_at, x.mrr_before, x.mrr_after,
          x.mrr_after - x.mrr_before AS delta, (x.mrr_after > 0)::int - (x.mrr_before > 0)::int AS subscriber_delta, x.cause, x.imported,
          x.returned AND x.mrr_before = 0 AS returned, x.change_key,
          CASE WHEN sum(x.mrr_after - x.mrr_before) OVER g <> 0 THEN first_value(x.id) OVER (g ORDER BY x.ord, x.id) END AS movement_id
-  FROM mrr_lx x
-  WHERE x.ty <> 'risk' AND x.mrr_before <> x.mrr_after
-  WINDOW g AS (PARTITION BY x.customer_id, x.currency, x.change_key, x.occurred_at)
+  FROM mrr_lk x
+  WINDOW g AS (PARTITION BY x.customer_id, x.currency, x.movement_key, x.occurred_at)
 ),
 mrr_m0 AS (
   SELECT l.merchant_id, l.movement_id AS id, l.customer_id, l.currency, l.occurred_at, sum(l.delta)::bigint AS delta,
@@ -147,7 +157,7 @@ mrr_m2 AS (
   SELECT m.*, (m.mrr_before + m.delta > 0)::int - (m.mrr_before > 0)::int AS logo_delta FROM mrr_m1 m
 ),
 mrr_m3 AS (
-  SELECT m.*, sum(m.logo_delta) OVER (PARTITION BY m.customer_id ORDER BY m.occurred_at, m.currency, m.id ROWS UNBOUNDED PRECEDING) AS active
+  SELECT m.*, sum(m.logo_delta) OVER (PARTITION BY m.customer_id ORDER BY m.occurred_at, m.id ROWS UNBOUNDED PRECEDING) AS active
   FROM mrr_m2 m
 ),
 mrr_mv AS (
@@ -180,7 +190,7 @@ mrr_ri AS (
   FROM (SELECT x.merchant_id, x.subscription_id, x.currency, x.occurred_at AS at,
                sum(CASE WHEN x.risk_after IS NOT NULL THEN x.mrr_after ELSE 0 END - CASE WHEN x.risk_before IS NOT NULL THEN x.mrr_before ELSE 0 END) AS risk_delta,
                sum(x.mrr_after - x.mrr_before) AS mrr_delta,
-               (array_agg(x.risk_after ORDER BY x.ord DESC, x.id DESC))[1] AS reason,
+               (array_agg(x.risk_after ORDER BY x.ord, x.id) FILTER (WHERE x.risk_after IS NOT NULL))[1] AS reason,
                (array_agg(x.product_id ORDER BY x.ord DESC, x.id DESC))[1] AS product_id,
                bool_or(x.cause IN ('prune', 'upgrade')) AS superseded, bool_or(x.cause IN ('canceled', 'merchant_canceled')) AS voluntary
         FROM mrr_lx x WHERE x.currency IS NOT NULL

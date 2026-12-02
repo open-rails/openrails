@@ -3670,7 +3670,7 @@ CREATE TABLE billing.mrr_log (
 COMMENT ON TABLE billing.mrr_log IS 'Each subscription''s monthly recurring revenue (MRR) facts as they change: its level, its cancel decisions and the reason its MRR is at risk. Movements, churn, cancellations and at-risk MRR are computed from it when read. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.mrr_log.kind IS 'level: what the subscription adds while live changed; cancel: a cancel decided, reversed (a resume) or amended; risk: the reason its MRR is at risk changed.';
 COMMENT ON COLUMN billing.mrr_log.occurred_at IS 'The business instant of the change: its writer''s, a subscription''s start, or a bill''s period start in history a read of its provider wrote. Never ahead of the write.';
-COMMENT ON COLUMN billing.mrr_log.change_id IS 'One per writing transaction: a customer''s rows of one transaction at one instant are one movement.';
+COMMENT ON COLUMN billing.mrr_log.change_id IS 'One per writing transaction: a customer''s rows of one transaction at one instant are one movement; imported history joins its other changes at its instant.';
 COMMENT ON COLUMN billing.mrr_log.mrr IS 'What the subscription adds to MRR while live, in currency for product_id, after the change; mrr_before before it. A move to another product or currency leaves one (mrr 0) and enters the other.';
 COMMENT ON COLUMN billing.mrr_log.imported IS 'History a read of its provider wrote: its next restate replaces it.';
 COMMENT ON COLUMN billing.mrr_log.returned IS 'Entering from none, the customer had paid for an earlier subscription: a first MRR then is a reactivation. Kept because the payments that show it are pruned.';

@@ -840,7 +840,7 @@ type BillingMrrLog struct {
 	// The business instant of the change: its writer's, a subscription's start, or a bill's period start in history a read of its provider wrote. Never ahead of the write.
 	OccurredAt time.Time
 	RecordedAt time.Time
-	// One per writing transaction: a customer's rows of one transaction at one instant are one movement.
+	// One per writing transaction: a customer's rows of one transaction at one instant are one movement; imported history joins its other changes at its instant.
 	ChangeID  uuid.UUID
 	Currency  *string
 	ProductID *uuid.UUID
