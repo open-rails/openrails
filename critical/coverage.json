@@ -6133,6 +6133,11 @@
       "name": "A console refund whose answer is lost keeps its dialog open, and trying again sends the same Idempotency-Key, so the payment is refunded once; another refund of the same payment gets a key of its own"
     },
     {
+      "id": "OR-J38-S126",
+      "journey": "J38",
+      "name": "The console's subscriptions Started from and Started to are days in the viewer's time zone, the one the list shows its dates in, and both are inclusive: a subscription is found from and to the day the list shows it started, and not the day before or after"
+    },
+    {
       "id": "OR-J38-S122",
       "journey": "J38",
       "name": "The console's Customers › Shared cards lists each card two subscribed customers hold, newest first, linking to each customer; a customer's page notes the card's other account with a link to it, and a customer whose card is its own shows no note"

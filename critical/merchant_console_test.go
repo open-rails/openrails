@@ -666,6 +666,23 @@ products:
 		require.Len(t, payment.Refunds, 2)
 	})
 
+	t.Run("OR-J38-S126/console-subscription-dates-filter-the-days-the-list-shows", func(t *testing.T) {
+		a, _, _ := purchasedMembershipWith(t, 24)
+		status, raw := a.request(t, http.MethodGet, "/v1/admin/subscriptions", a.alphaKey.Secret, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var page struct {
+			Data []struct {
+				StartedAt time.Time `json:"started_at"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &page))
+		require.Len(t, page.Data, 1)
+		staff := consoleStaff(t, a, "console-support", billing.MerchantCustomerRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "started": page.Data[0].StartedAt.Format(time.RFC3339Nano)}, nil,
+			"console-subscription-dates-filter-the-days-the-list-shows")
+		require.Empty(t, writes(counts), "filtering writes nothing")
+	})
+
 	t.Run("OR-J38-S122/console-shared-cards-name-each-account-on-a-card", func(t *testing.T) {
 		w := newSharedCardWorld(t)
 		staff := consoleStaff(t, w.a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)

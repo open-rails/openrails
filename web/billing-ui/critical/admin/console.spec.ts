@@ -1845,6 +1845,41 @@ test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
   expect(keys[2]).not.toBe(keys[0])
 })
 
+test.describe(() => {
+  // Fourteen hours ahead of UTC, the subscription's day here is not UTC's.
+  const timeZone = "Pacific/Kiritimati"
+  test.use({ timezoneId: timeZone })
+
+  test("console-subscription-dates-filter-the-days-the-list-shows", async ({
+    page,
+  }) => {
+    const fx = await fixture<{ started: string }>(page)
+    const started = new Date(fx.started)
+    const day = (offset: number) =>
+      new Intl.DateTimeFormat("en-CA", { timeZone }).format(
+        new Date(started.getTime() + offset * 86_400_000)
+      )
+    const rows = page.locator("tbody tr")
+    // The day it started, from and to, finds it, on the day the list shows.
+    await open(
+      page,
+      `/subscriptions?started_after=${day(0)}&started_before=${day(0)}`
+    )
+    await expect(rows).toHaveCount(1)
+    await expect(rows.first()).toContainText(
+      started.toLocaleDateString("en-US", { dateStyle: "medium", timeZone })
+    )
+    // The day before and the day after do not.
+    for (const offset of [-1, 1]) {
+      await open(
+        page,
+        `/subscriptions?started_after=${day(offset)}&started_before=${day(offset)}`
+      )
+      await expect(page.getByText("No subscriptions match.")).toBeVisible()
+    }
+  })
+})
+
 test("console-shared-cards-name-each-account-on-a-card", async ({ page }) => {
   type Person = { id: string; email: string }
   const fx = await fixture<{

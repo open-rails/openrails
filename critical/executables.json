@@ -3888,6 +3888,9 @@
     "OR-J38-S125": [
       "TestMerchantConsole/OR-J38-S125/console-refund-retried-after-a-lost-answer-refunds-once"
     ],
+    "OR-J38-S126": [
+      "TestMerchantConsole/OR-J38-S126/console-subscription-dates-filter-the-days-the-list-shows"
+    ],
     "OR-J38-S122": [
       "TestMerchantConsole/OR-J38-S122/console-shared-cards-name-each-account-on-a-card"
     ],
