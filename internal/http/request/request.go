@@ -88,20 +88,27 @@ func (r *Request) BodyWithIdleTimeout() io.Reader {
 	if !ok || server.ReadTimeout <= 0 {
 		return r.Request.Body
 	}
-	return bodyIdleReader{request: r, timeout: server.ReadTimeout}
+	b := bodyIdleReader{body: r.Request.Body, conn: http.NewResponseController(r.w), timeout: server.ReadTimeout}
+	if err := b.extend(); err != nil {
+		r.Log.DebugContext(r.Request.Context(), "body read: connection read deadline could not be extended", logx.Err(err), "request_id", r.RequestID())
+		return r.Request.Body
+	}
+	return b
 }
 
 type bodyIdleReader struct {
-	request *Request
+	body    io.Reader
+	conn    *http.ResponseController
 	timeout time.Duration
 }
 
+func (b bodyIdleReader) extend() error {
+	return b.conn.SetReadDeadline(time.Now().Add(b.timeout))
+}
+
 func (b bodyIdleReader) Read(p []byte) (int, error) {
-	r := b.request
-	if err := http.NewResponseController(r.w).SetReadDeadline(time.Now().Add(b.timeout)); err != nil {
-		r.Log.DebugContext(r.Request.Context(), "body read: connection read deadline could not be extended", logx.Err(err), "request_id", r.RequestID())
-	}
-	return r.Request.Body.Read(p)
+	_ = b.extend() // it succeeded on this connection before
+	return b.body.Read(p)
 }
 
 // logRefusal records a response the handler itself chose. A 4xx is the
