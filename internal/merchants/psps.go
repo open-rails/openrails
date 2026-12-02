@@ -557,6 +557,15 @@ func (s *Service) pspScopeByKeyAny(ctx context.Context, id billing.MerchantID, k
 	return PSPScope{}, ErrPSPNotFound
 }
 
+// MerchantDocumentRefused refuses an edit of the merchant document while its
+// newest revision is refused: only a configuration update naming that
+// revision replaces it, never an edit that merges into the served one.
+// metadata.refused_revision is it.
+func MerchantDocumentRefused(revision int64) error {
+	return apperr.New(http.StatusConflict, billing.CodeRevisionMismatch, fmt.Sprintf("the merchant document's revision %d failed its checks and is not served; a configuration update naming expected_revision %d replaces it", revision, revision)).
+		WithMetadata(map[string]any{"refused_revision": revision})
+}
+
 // RevisionMismatch refuses an edit naming a revision obj moved past;
 // metadata.revision is the current one.
 func RevisionMismatch(obj string, expected, current int64) error {

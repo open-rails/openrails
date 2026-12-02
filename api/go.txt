@@ -2853,6 +2853,7 @@ pkg openrails/billing, type MerchantCheckoutSettings struct, BillingFields *Bill
 pkg openrails/billing, type MerchantCheckoutSettings struct, EmbedOrigins []string `json:"embed_origins,omitempty"`
 pkg openrails/billing, type MerchantConfigurationState struct
 pkg openrails/billing, type MerchantConfigurationState struct, DisplayName string `json:"display_name"`
+pkg openrails/billing, type MerchantConfigurationState struct, RefusedRevision *int64 `json:"refused_revision"`
 pkg openrails/billing, type MerchantConfigurationState struct, Revision int64 `json:"revision"`
 pkg openrails/billing, type MerchantConfigurationState struct, embedded MerchantSettings
 pkg openrails/billing, type MerchantControls struct

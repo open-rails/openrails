@@ -28,7 +28,7 @@ func (c *Charger) VerifyRecurring(ctx context.Context, order string) (string, er
 		return "", errors.New("recurring verification requires a saved platform card")
 	}
 	req := charge.Request{Currency: "USD", OrderRef: order, Context: charge.Customer(charge.AgreementRecurring, nil)}
-	form, err := paymentForm(req, c.Source, c.Gateway, nil, "validate")
+	form, err := paymentForm(ctx, req, c.Source, c.Gateway, nil, "validate")
 	if err != nil {
 		return "", err
 	}

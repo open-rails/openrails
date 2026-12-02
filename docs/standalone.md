@@ -399,7 +399,7 @@ id=$(openrails merchants get shop | jq -r .id)
 vault kv put -mount=kv openrails/merchants/$id/psps/nmi-main @nmi-main.json
 ```
 
-**Revisions.** A document's KV version is its revision. Edits through OpenRails write with check-and-set, and `expected_revision` refuses an object changed since (`409 revision_mismatch`). An edit through OpenRails reaches every replica at once (PostgreSQL `NOTIFY`); one made in Vault directly is reloaded in the background by the merchant's first use 30 seconds or more after a replica last loaded it, and served from then on. A document that fails validation is not served: the version before it keeps serving, the `openrails_configuration` probe names it and a `consistency.merchant_config.not_served` finding stays open. Credentials are written, never read back over the API.
+**Revisions.** A document's KV version is its revision. Edits through OpenRails write with check-and-set, and `expected_revision` refuses an object changed since (`409 revision_mismatch`). An edit through OpenRails reaches every replica at once (PostgreSQL `NOTIFY`); one made in Vault directly is reloaded in the background by the merchant's first use 30 seconds or more after a replica last loaded it, and served from then on. A document that fails validation is not served: the version before it keeps serving, the `openrails_configuration` probe names it and a `consistency.merchant_config.not_served` finding stays open. OpenRails never writes over it: while the merchant document's newest revision is refused, `GET /v1/merchant/configuration` names it as `refused_revision`, and edits answer `409 revision_mismatch` until an update names it as `expected_revision`, which replaces it with the served configuration plus that update, or until it is corrected in Vault. Credentials are written, never read back over the API.
 
 **Availability.** The server logs in to Vault in the background; startup waits
 up to 5 seconds for Vault to answer, then serves either way. Until it answers,
@@ -414,7 +414,7 @@ refused as `subject=vault.login` and Vault stays unused until it is fixed.
 
 Once loaded, an outage is ridden out from each replica's cache: purchase,
 renewals and webhooks keep working for every merchant already loaded; a merchant
-first used during the outage fails until Vault returns.
+first used during the outage fails until Vault returns. Configuration reads answer from the cache; an edit, which reads and writes Vault, answers `503 service_unavailable` with `Retry-After` within 10 seconds.
 
 **Authenticating.** OpenRails authenticates once, as itself; merchant isolation
 is the path. A supervisor logs in, renews and re-authenticates when renewal is
@@ -612,7 +612,7 @@ TLS ends at your proxy or ingress. Every path goes to the server: the API, the
 console at `/admin`, `/v1/webhooks/{rail}/{account_id}` for provider webhooks and
 the checkout origin. Give one public origin to `public_url`, which is also the server's issuer and resource, and another to `checkout_origin`.
 
-- **Client IP.** The client is the socket peer unless `trusted_proxies` lists the proxy's CIDRs; then `X-Forwarded-For` is walked right to left past trusted hops. Without it rate limits, abuse tracking, request logs and webhook source addresses all see the proxy. `trusted_proxies` also decides which sender address a CCBill webhook is checked against: any peer it lists can name any address in `X-Forwarded-For`, CCBill's included. List only the proxy itself, never a pod or node network other workloads share. AuthKit takes the same proxies. Cloudflare's published ranges are built in and trusted like `trusted_proxies`, and their peers alone are believed for `CF-Connecting-IP` (AuthKit's client IP) and `CF-IPCountry` (the checkout's country); Cloudflare overwrites both, so this holds also where it does not front the origin.
+- **Client IP.** The client is the socket peer unless `trusted_proxies` lists the proxy's CIDRs; then `X-Forwarded-For` is walked right to left past trusted hops. Without it rate limits, abuse tracking, request logs, webhook source addresses and the customer address sent to NMI all see the proxy (a private address is never sent to NMI). `trusted_proxies` also decides which sender address a CCBill webhook is checked against: any peer it lists can name any address in `X-Forwarded-For`, CCBill's included. List only the proxy itself, never a pod or node network other workloads share. AuthKit takes the same proxies. Cloudflare's published ranges are built in and trusted like `trusted_proxies`, and their peers alone are believed for `CF-Connecting-IP` (AuthKit's client IP) and `CF-IPCountry` (the checkout's country); Cloudflare overwrites both, so this holds also where it does not front the origin.
 - **Body size.** Requests are capped at 1 MiB (`413 request_body_too_large`),
   but a billing archive import (`POST /v1/merchant/billing-archive`) streams up
   to 1 GiB: raise the proxy's limit if you import over HTTP.

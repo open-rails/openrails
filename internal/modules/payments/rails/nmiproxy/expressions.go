@@ -1,6 +1,7 @@
 package nmiproxy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -81,14 +82,15 @@ func networkTokenExpExpr(ntID string) string {
 }
 
 // SaleForm composes the classic NMI Direct Post sale form with BT
-// detokenization expressions. Pure: a missing amount, currency or source is an
+// detokenization expressions. A missing amount, currency or source is an
 // error, never a default. cryptogram is required for network-token CITs (nil
-// otherwise).
-func SaleForm(req charge.Request, src Source, gw GatewayConfig, cryptogram *basistheory.Cryptogram) (url.Values, error) {
-	return paymentForm(req, src, gw, cryptogram, "sale")
+// otherwise). A customer-initiated form carries the address of the customer
+// present in ctx's request.
+func SaleForm(ctx context.Context, req charge.Request, src Source, gw GatewayConfig, cryptogram *basistheory.Cryptogram) (url.Values, error) {
+	return paymentForm(ctx, req, src, gw, cryptogram, "sale")
 }
 
-func paymentForm(req charge.Request, src Source, gw GatewayConfig, cryptogram *basistheory.Cryptogram, kind string) (url.Values, error) {
+func paymentForm(ctx context.Context, req charge.Request, src Source, gw GatewayConfig, cryptogram *basistheory.Cryptogram, kind string) (url.Values, error) {
 	if strings.TrimSpace(gw.SecurityKey) == "" {
 		return nil, errors.New("nmiproxy: gateway security_key is required")
 	}
@@ -167,6 +169,7 @@ func paymentForm(req charge.Request, src Source, gw GatewayConfig, cryptogram *b
 	}
 
 	sc.ApplyToForm(values)
+	nmi.ApplyCustomerAddress(ctx, values, sc)
 	if kind == "sale" {
 		nmi.SettleOnlyInFull(values)
 	}

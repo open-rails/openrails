@@ -38,6 +38,7 @@ func (c *NMIClient) VerifyStoredCredential(ctx context.Context, vaultID, billing
 		values.Set("orderid", orderID)
 	}
 	sc.ApplyToForm(values)
+	ApplyCustomerAddress(ctx, values, sc)
 	response, err := c.sendDirectRequest(ctx, values)
 	if err != nil {
 		return "", err
