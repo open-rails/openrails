@@ -13,7 +13,7 @@ process instead, see [the embedded guide](embedded.md).
 
 | Service | Needed | Holds | Losing it |
 |---|---|---|---|
-| PostgreSQL 18+ | yes | everything: the ledger, grants, subscriptions, access, catalog, provider intents and River's queue. OpenRails owns one schema (`billing`), its River schema (`billing_river`) and the server's AuthKit schema (`billing_auth`); the instance may be shared. | data loss. Provider-owned facts can be re-read with a PSP import; the ledger, credits, access and catalog exist nowhere else. |
+| PostgreSQL 18+ | yes | everything: payments, balances, grants, subscriptions, access, catalog, provider intents and River's queue. OpenRails owns one schema (`billing`), its River schema (`billing_river`) and the server's AuthKit schema (`billing_auth`); the instance may be shared. | data loss. Provider-owned facts can be re-read with a PSP import; the ledger, credits, access and catalog exist nowhere else. |
 | ClickHouse 26.8 LTS | for usage | the event store usage needs: usage reporting, the gate, meters, limits and usage history ([event store](#event-store)) | a ClickHouse without the store's identity is refused at boot: restore its backup |
 | Redis 6.2+ (or a Redis-compatible server) | for more than one instance | rate limits, admin lockouts, captcha challenges, card-testing declines, NMI request pacing, AuthKit's rate limits and spent DPoP proofs | each instance keeps them in memory: right for one instance only. No money path needs Redis, and nothing in it needs a backup. |
 | Vault | optional | with `vault.kv_mount`, every merchant's configuration, credentials included; a Transit mount signs for Solana crankers | without a KV mount the merchant manifest is the configuration, read-only |
@@ -650,7 +650,7 @@ Besides the hosts you configure (database, Redis, Vault, SMTP, trusted issuers' 
 
 Usage needs an event store on ClickHouse; money stays in PostgreSQL. Every usage item is a raw event there (kept 90 days: what was reported, its identity and its priced meter cells), with the rollups limits and history read (limit windows, and history by UTC quarter hour, kept with no TTL and grouped into the merchant's `accounting.timezone` days as it is read). PostgreSQL keeps what usage settled, per pricing period and meter (`usage_totals`: its provisional price, which the balance deducts at once, until a posting takes it), each posting's receipt (`usage_receipts`) and the immutable terms accepted with the usage (`usage_card_prints`). Usage and running charges post once a day, after the day ends in the merchant's `accounting.timezone` (UTC by default), in the billing pass (`openrails.usage_posting`), before a usage invoice and before a credit lot's expiry, revocation or refund. A posting prices each period's total from PostgreSQL alone; ClickHouse holds the usage history and limit counts: back it up nightly ([backup and restore](#backup-and-restore)).
 
-Without an event store (`clickhouse.url` empty, or the default one unreachable at boot) the server runs subscriptions, purchases, checkout, entitlements, credit packs and balances, running charges, usage invoices, customer messages and the books; the usage routes stay mounted and answer 409 `event_store_required`, catalog documents and edits declaring meters, limits, a product's `limits` or metered prices are refused, and so are the settings only usage reads (rated-spend limits, failed-usage grace and cutoffs). Meters and limits already stored stay dormant: they are named in one log line at boot and in a `consistency.dormant_usage` finding. Their configuration is preserved. A database with usage the ledger has not taken starts without ClickHouse: that usage is PostgreSQL's, so it reads, posts and bills as before. Replicas starting together take turns migrating ClickHouse under a PostgreSQL advisory lock.
+Without an event store (`clickhouse.url` empty, or the default one unreachable at boot) the server runs subscriptions, purchases, checkout, entitlements, credit packs and balances, running charges, usage invoices, customer messages and revenue; the usage routes stay mounted and answer 409 `event_store_required`, catalog documents and edits declaring meters, limits, a product's `limits` or metered prices are refused, and so are the settings only usage reads (rated-spend limits, failed-usage grace and cutoffs). Meters and limits already stored stay dormant: they are named in one log line at boot and in a `consistency.dormant_usage` finding. Their configuration is preserved. A database with usage the balances have not taken starts without ClickHouse: that usage is PostgreSQL's, so it reads, posts and bills as before. Replicas starting together take turns migrating ClickHouse under a PostgreSQL advisory lock.
 
 The first boot with ClickHouse records the store's identity in PostgreSQL. A later boot against a ClickHouse with another identity, an empty or different one, is refused: restore the event store's backup instead. Where none exists, `openrails usage attach` records the configured ClickHouse as the store: usage not yet posted stays and posts, and the new store starts without the old one's history and limit counts. While ClickHouse is out of reach, syncs answer 503 `service_unavailable` (gates spend their offline share); balances read and move and pending usage posts as before.
 
@@ -974,7 +974,7 @@ openrails prune list --merchant <name>
 
 ## Retention
 
-Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (the ledger, credit lots, payments, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
+Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (balance transactions, credit lots, processor fees, payments, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
 
 | Table | Deleted |
 |---|---|
@@ -1001,7 +1001,7 @@ The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merch
 
 Back up PostgreSQL and the merchant configuration (Vault with its `credential_fingerprint_key`, or the manifest), plus `keys.json` and `totp.key` in your secret manager. PostgreSQL holds no credential, so a database alone cannot charge anyone.
 
-Turn on point-in-time recovery (`wal_level = replica`, `archive_mode = on`, an off-host `archive_command`, periodic base backups). PITR is whole-cluster: right for disaster and for a wrong bulk command (a prune, approved proposals, a burst of cancels), which nothing undoes in place. For one damaged merchant, recover to just before the command into a scratch instance and repair the merchant from what it holds. A restore never undoes what happened at a provider; it creates divergence that convergence repairs. Money is reversed by compensating entries, never deletion; the append-only tables (the ledger, grants, status transitions, the operations and configuration histories, `webhook_events`, findings) are restored whole or not at all.
+Turn on point-in-time recovery (`wal_level = replica`, `archive_mode = on`, an off-host `archive_command`, periodic base backups). PITR is whole-cluster: right for disaster and for a wrong bulk command (a prune, approved proposals, a burst of cancels), which nothing undoes in place. For one damaged merchant, recover to just before the command into a scratch instance and repair the merchant from what it holds. A restore never undoes what happened at a provider; it creates divergence that convergence repairs. Money is reversed by compensating entries, never deletion; the append-only tables (balance transactions, grants, status transitions, the operations and configuration histories, `webhook_events`, findings) are restored whole or not at all.
 
 1. Stop and drain the source writers and disable their restart.
 2. Restore PostgreSQL; make the configuration available.
@@ -1032,7 +1032,7 @@ An archive carries each PSP's import date but none of the source's reads of it: 
 
 **Not backups:** the purge inventory (counts and document names only; after a
 purge, PITR is the only way back), a provider read (providers hold no access,
-grants or ledger).
+grants or balances).
 
 **Deleting a merchant.** `openrails merchants delete` is soft: off the lists,
 credentials resolve nothing, records kept, and its AuthKit group's deletion is
@@ -1081,7 +1081,7 @@ the merchant the token is bound to.
 | `openrails destructive-holds list`, `openrails destructive-holds clear` | destructive-action breaker trips and erasure holds |
 | `openrails admin-lockouts unlock <user-id>` | end an administrator's lockout |
 | `openrails workers [--json]` | job health from River's tables |
-| `openrails ledger-audit [--merchant NAME] [--format json]` | check ledger conservation, account counters, credit lot counters, rollups and sign rules, and warn of a general-ledger total opposite its normal side; non-zero on a finding, not a warning. Nothing schedules it |
+| `openrails balance-audit [--merchant NAME] [--format json]` | check that each credit lot's remaining units and each customer's balance and owed equal their balance transactions; non-zero on any drift. Nothing schedules it |
 | `openrails solana-pay resolve --merchant NAME --signature SIG --resolution TEXT` | close a reviewed Solana Pay receipt |
 
 ## Kubernetes and Helm

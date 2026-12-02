@@ -308,3 +308,61 @@ type DashboardGrid struct {
 type SetDashboardParams struct {
 	Widgets []DashboardWidget `json:"widgets"`
 }
+
+// GetRevenueReportParams names the accounting month a revenue report covers.
+type GetRevenueReportParams struct {
+	// Month is YYYY-MM, a month in the merchant's accounting timezone.
+	Month string `form:"month"`
+}
+
+// RevenueFigure is what one line of a revenue report counts.
+type RevenueFigure string
+
+const (
+	// The month's recognised revenue by account. Refunds, chargebacks and
+	// revenue adjustments are contra revenue: negative, a won dispute's
+	// return positive.
+	RevenueFigureSubscriptionRevenue RevenueFigure = "subscription_revenue"
+	RevenueFigureOneTimeRevenue      RevenueFigure = "one_time_revenue"
+	RevenueFigureUsageRevenue        RevenueFigure = "usage_revenue"
+	RevenueFigureBreakageRevenue     RevenueFigure = "breakage_revenue"
+	RevenueFigureRefunds             RevenueFigure = "refunds"
+	RevenueFigureChargebacks         RevenueFigure = "chargebacks"
+	RevenueFigureRevenueAdjustments  RevenueFigure = "revenue_adjustments"
+	// Paid service not yet delivered, as the month opens and closes.
+	RevenueFigureDeferredRevenueOpening RevenueFigure = "deferred_revenue_opening"
+	RevenueFigureDeferredRevenueClosing RevenueFigure = "deferred_revenue_closing"
+	// Unspent prepaid credit, in money at each lot's rate, as the month
+	// opens and closes.
+	RevenueFigureCreditOpening RevenueFigure = "credit_opening"
+	RevenueFigureCreditClosing RevenueFigure = "credit_closing"
+	// What paid credit lots cost in the month.
+	RevenueFigureCreditsSold RevenueFigure = "credits_sold"
+	// Usage owed as the month opens and closes.
+	RevenueFigureUsageOwedOpening RevenueFigure = "usage_owed_opening"
+	RevenueFigureUsageOwedClosing RevenueFigure = "usage_owed_closing"
+	// Fees processors reported in the month; negative when given back.
+	RevenueFigureProcessorFees RevenueFigure = "processor_fees"
+)
+
+// RevenueReport is an accounting month's revenue figures for an accountant's
+// books: [From, To) in Timezone, one line per currency, product and figure
+// that is not zero. A line with no product is money no product names (usage
+// owed, fees, a credit lot's consumed share a reversal took). The figures are
+// computed from append-only facts, so a past month reads the same every
+// time; closing it is the accounting system's.
+type RevenueReport struct {
+	Month    string              `json:"month"`
+	Timezone string              `json:"timezone"`
+	From     time.Time           `json:"from"`
+	To       time.Time           `json:"to"`
+	Lines    []RevenueReportLine `json:"lines"`
+}
+
+// RevenueReportLine is one figure of a revenue report.
+type RevenueReportLine struct {
+	Currency  catalog.Currency `json:"currency"`
+	ProductID *ProductID       `json:"product_id"`
+	Figure    RevenueFigure    `json:"figure"`
+	Amount    int64            `json:"amount,string"`
+}

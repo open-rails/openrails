@@ -7297,7 +7297,7 @@
           "app"
         ],
         "operationId": "StopRunningCharge",
-        "description": "StopRunningCharge stops the charge reference names and posts the rest of it to the ledger: ChargedAmount is final. Stopping it again at the same instant answers it; at another it is billing.ErrIdempotencyKeyReused.",
+        "description": "StopRunningCharge stops the charge reference names and posts the rest of it to the balance: ChargedAmount is final. Stopping it again at the same instant answers it; at another it is billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "reference",
@@ -7776,7 +7776,7 @@
           "app"
         ],
         "operationId": "SyncLeases",
-        "description": "SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate). A sync carries the lease's usage, numbered within the lease, what its gate has had in flight across a sync and the customers whose views it asks for; it settles all the usage it carries and answers how far the usage settled (a resend is matched by lease and number), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's leases are live. The first sync under a new LeaseID creates the lease; a lease answers resends for 61 days after its last sync. Settled usage posts to the ledger daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
+        "description": "SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate). A sync carries the lease's usage, numbered within the lease, what its gate has had in flight across a sync and the customers whose views it asks for; it settles all the usage it carries and answers how far the usage settled (a resend is matched by lease and number), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's leases are live. The first sync under a new LeaseID creates the lease; a lease answers resends for 61 days after its last sync. Settled usage posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -13467,6 +13467,66 @@
         ]
       }
     },
+    "/v1/metrics/revenue-report": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "operationId": "GetRevenueReport",
+        "description": "GetRevenueReport is the figures of the accounting month params.Month names (YYYY-MM in the merchant's accounting timezone), per currency and product: recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees. A past month reads the same every time; the console downloads it as CSV.",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevenueReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:metrics:read",
+          "root": "root:metrics:read"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/metrics/dashboard": {
       "get": {
         "tags": [
@@ -17987,7 +18047,6 @@
             "enum": [
               "active",
               "expired",
-              "pending",
               "refunded",
               "scheduled",
               "spent"
@@ -28820,6 +28879,86 @@
             "type": "string"
           }
         }
+      },
+      "RevenueReport": {
+        "type": "object",
+        "properties": {
+          "month": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RevenueReportLine"
+            }
+          }
+        },
+        "required": [
+          "month",
+          "timezone",
+          "from",
+          "to",
+          "lines"
+        ]
+      },
+      "RevenueReportLine": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "product_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "figure": {
+            "type": "string",
+            "enum": [
+              "breakage_revenue",
+              "chargebacks",
+              "credit_closing",
+              "credit_opening",
+              "credits_sold",
+              "deferred_revenue_closing",
+              "deferred_revenue_opening",
+              "one_time_revenue",
+              "processor_fees",
+              "refunds",
+              "revenue_adjustments",
+              "subscription_revenue",
+              "usage_owed_closing",
+              "usage_owed_opening",
+              "usage_revenue"
+            ]
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          }
+        },
+        "required": [
+          "currency",
+          "product_id",
+          "figure",
+          "amount"
+        ]
       },
       "RevokeProductAccessParams": {
         "type": "object",

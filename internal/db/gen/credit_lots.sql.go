@@ -16,7 +16,7 @@ const creditExpiryDueBy = `-- name: CreditExpiryDueBy :one
 SELECT EXISTS (
     SELECT 1 FROM billing.credit_lots
     WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz
-      AND units_credited > units_debited
+      AND units_remaining > 0
 )
 `
 
@@ -31,18 +31,16 @@ func (q *Queries) CreditExpiryDueBy(ctx context.Context, now time.Time) (bool, e
 const getCreditGrant = `-- name: GetCreditGrant :one
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
-       g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
+       g.units_remaining AS remaining,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
 FROM billing.credit_lots g
 LEFT JOIN LATERAL (
-  SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire') AS expired,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_adjustment') AS refunded
-  FROM billing.ledger_transfers lt
-  WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND g.account_id IN (lt.debit_account_id, lt.credit_account_id)
+  SELECT -sum(x.amount) FILTER (WHERE x.type IN ('spend', 'owed_repayment') AND x.amount < 0) AS spent,
+         -sum(x.amount) FILTER (WHERE x.type = 'expire') AS expired,
+         -sum(x.amount) FILTER (WHERE x.type = 'refund') AS refunded
+  FROM billing.balance_transactions x
+  WHERE x.merchant_id = g.merchant_id AND x.lot_id = g.id
 ) t ON true
 WHERE g.merchant_id = $1::uuid AND g.id = $2::uuid
 `
@@ -65,7 +63,6 @@ type GetCreditGrantRow struct {
 	StartsAt      time.Time
 	ExpiresAt     *time.Time
 	CreatedAt     time.Time
-	Credited      int64
 	Remaining     int64
 	Spent         int64
 	Expired       int64
@@ -88,7 +85,6 @@ func (q *Queries) GetCreditGrant(ctx context.Context, arg GetCreditGrantParams) 
 		&i.StartsAt,
 		&i.ExpiresAt,
 		&i.CreatedAt,
-		&i.Credited,
 		&i.Remaining,
 		&i.Spent,
 		&i.Expired,
@@ -98,7 +94,7 @@ func (q *Queries) GetCreditGrant(ctx context.Context, arg GetCreditGrantParams) 
 }
 
 const getCreditGrantBySourceID = `-- name: GetCreditGrantBySourceID :one
-SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, units_credited, units_debited, created_at, deferred_credited, deferred_debited FROM billing.credit_lots
+SELECT merchant_id, id, customer_id, unit, unit_scale, units, units_remaining, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, emptied_at, created_at FROM billing.credit_lots
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND source_id = $3::text
 `
@@ -117,9 +113,10 @@ func (q *Queries) GetCreditGrantBySourceID(ctx context.Context, arg GetCreditGra
 		&i.MerchantID,
 		&i.ID,
 		&i.CustomerID,
-		&i.AccountID,
 		&i.Unit,
+		&i.UnitScale,
 		&i.Units,
+		&i.UnitsRemaining,
 		&i.FundingSource,
 		&i.PaidAmount,
 		&i.PaidCurrency,
@@ -132,17 +129,14 @@ func (q *Queries) GetCreditGrantBySourceID(ctx context.Context, arg GetCreditGra
 		&i.Description,
 		&i.StartsAt,
 		&i.ExpiresAt,
-		&i.UnitsCredited,
-		&i.UnitsDebited,
+		&i.EmptiedAt,
 		&i.CreatedAt,
-		&i.DeferredCredited,
-		&i.DeferredDebited,
 	)
 	return i, err
 }
 
 const getCreditLot = `-- name: GetCreditLot :one
-SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, units_credited, units_debited, created_at, deferred_credited, deferred_debited FROM billing.credit_lots
+SELECT merchant_id, id, customer_id, unit, unit_scale, units, units_remaining, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, emptied_at, created_at FROM billing.credit_lots
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -158,9 +152,10 @@ func (q *Queries) GetCreditLot(ctx context.Context, arg GetCreditLotParams) (Bil
 		&i.MerchantID,
 		&i.ID,
 		&i.CustomerID,
-		&i.AccountID,
 		&i.Unit,
+		&i.UnitScale,
 		&i.Units,
+		&i.UnitsRemaining,
 		&i.FundingSource,
 		&i.PaidAmount,
 		&i.PaidCurrency,
@@ -173,48 +168,14 @@ func (q *Queries) GetCreditLot(ctx context.Context, arg GetCreditLotParams) (Bil
 		&i.Description,
 		&i.StartsAt,
 		&i.ExpiresAt,
-		&i.UnitsCredited,
-		&i.UnitsDebited,
+		&i.EmptiedAt,
 		&i.CreatedAt,
-		&i.DeferredCredited,
-		&i.DeferredDebited,
 	)
 	return i, err
 }
 
-const getPaymentCashApplication = `-- name: GetPaymentCashApplication :one
-SELECT COALESCE(sum(amount) FILTER (WHERE transfer_type = 'cash_received' OR transfer_type = 'dispute_won' AND operation = 'dispute_won' AND revenue_schedule_id IS NULL), 0)::bigint AS received,
-       COALESCE(sum(amount) FILTER (WHERE transfer_type IN ('cash_applied', 'usage_collected')), 0)::bigint AS applied
-FROM billing.ledger_transfers
-WHERE merchant_id = $1::uuid AND book = 'general' AND source = 'payment'
-  AND source_id = $2::text AND transfer_type IN ('cash_received', 'cash_applied', 'usage_collected', 'dispute_won')
-`
-
-type GetPaymentCashApplicationParams struct {
-	MerchantID uuid.UUID
-	PaymentID  string
-}
-
-type GetPaymentCashApplicationRow struct {
-	Received int64
-	Applied  int64
-}
-
-// What a payment's receipt brought and what the general ledger applied of
-// it: to its bill's lines at (application, payment, id), to the credit lot
-// it bought at (credit_issue, payment, id) and to the owed a usage invoice's
-// payment settles at (usage_collection*, payment, id). A won dispute's
-// recovery receives what it returns to unapplied cash (dispute_won at
-// (dispute_won, payment, id)).
-func (q *Queries) GetPaymentCashApplication(ctx context.Context, arg GetPaymentCashApplicationParams) (GetPaymentCashApplicationRow, error) {
-	row := q.db.QueryRow(ctx, getPaymentCashApplication, arg.MerchantID, arg.PaymentID)
-	var i GetPaymentCashApplicationRow
-	err := row.Scan(&i.Received, &i.Applied)
-	return i, err
-}
-
 const getPurchasedCreditGrant = `-- name: GetPurchasedCreditGrant :one
-SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, units_credited, units_debited, created_at, deferred_credited, deferred_debited FROM billing.credit_lots
+SELECT merchant_id, id, customer_id, unit, unit_scale, units, units_remaining, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, emptied_at, created_at FROM billing.credit_lots
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
   AND paid_amount IS NOT NULL
 `
@@ -231,9 +192,10 @@ func (q *Queries) GetPurchasedCreditGrant(ctx context.Context, arg GetPurchasedC
 		&i.MerchantID,
 		&i.ID,
 		&i.CustomerID,
-		&i.AccountID,
 		&i.Unit,
+		&i.UnitScale,
 		&i.Units,
+		&i.UnitsRemaining,
 		&i.FundingSource,
 		&i.PaidAmount,
 		&i.PaidCurrency,
@@ -246,11 +208,8 @@ func (q *Queries) GetPurchasedCreditGrant(ctx context.Context, arg GetPurchasedC
 		&i.Description,
 		&i.StartsAt,
 		&i.ExpiresAt,
-		&i.UnitsCredited,
-		&i.UnitsDebited,
+		&i.EmptiedAt,
 		&i.CreatedAt,
-		&i.DeferredCredited,
-		&i.DeferredDebited,
 	)
 	return i, err
 }
@@ -258,23 +217,23 @@ func (q *Queries) GetPurchasedCreditGrant(ctx context.Context, arg GetPurchasedC
 const insertCreditGrant = `-- name: InsertCreditGrant :one
 
 INSERT INTO billing.credit_lots (
-    merchant_id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency,
+    merchant_id, customer_id, unit, unit_scale, units, units_remaining, funding_source, paid_amount, paid_currency,
     source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at
 ) VALUES (
-    $1::uuid, $2::uuid, $3::uuid, $4::text,
-    $5::bigint, $6::text, $7::bigint, $8::text,
+    $1::uuid, $2::uuid, $3::text, $4::smallint,
+    $5::bigint, $5::bigint, $6::text, $7::bigint, $8::text,
     $9::text, $10::text, $11::text, $12::uuid,
     $13::uuid, $14::uuid, $15::text,
     $16::timestamptz, $17::timestamptz
 )
-RETURNING merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, units_credited, units_debited, created_at, deferred_credited, deferred_debited
+RETURNING merchant_id, id, customer_id, unit, unit_scale, units, units_remaining, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, emptied_at, created_at
 `
 
 type InsertCreditGrantParams struct {
 	MerchantID    uuid.UUID
 	CustomerID    uuid.UUID
-	AccountID     uuid.UUID
 	Unit          string
+	UnitScale     int16
 	Units         int64
 	FundingSource string
 	PaidAmount    *int64
@@ -290,14 +249,15 @@ type InsertCreditGrantParams struct {
 	ExpiresAt     *time.Time
 }
 
-// Credit lots (billing.credit_lots). A lot's
-// remaining units are units_credited - units_debited, kept by the ledger.
+// Credit lots (billing.credit_lots). A lot's remaining units are units plus
+// the balance transactions naming it, kept on the row by balance.Post.
+// A lot, inserted with its deposit: units_remaining starts at units.
 func (q *Queries) InsertCreditGrant(ctx context.Context, arg InsertCreditGrantParams) (BillingCreditLot, error) {
 	row := q.db.QueryRow(ctx, insertCreditGrant,
 		arg.MerchantID,
 		arg.CustomerID,
-		arg.AccountID,
 		arg.Unit,
+		arg.UnitScale,
 		arg.Units,
 		arg.FundingSource,
 		arg.PaidAmount,
@@ -317,9 +277,10 @@ func (q *Queries) InsertCreditGrant(ctx context.Context, arg InsertCreditGrantPa
 		&i.MerchantID,
 		&i.ID,
 		&i.CustomerID,
-		&i.AccountID,
 		&i.Unit,
+		&i.UnitScale,
 		&i.Units,
+		&i.UnitsRemaining,
 		&i.FundingSource,
 		&i.PaidAmount,
 		&i.PaidCurrency,
@@ -332,11 +293,8 @@ func (q *Queries) InsertCreditGrant(ctx context.Context, arg InsertCreditGrantPa
 		&i.Description,
 		&i.StartsAt,
 		&i.ExpiresAt,
-		&i.UnitsCredited,
-		&i.UnitsDebited,
+		&i.EmptiedAt,
 		&i.CreatedAt,
-		&i.DeferredCredited,
-		&i.DeferredDebited,
 	)
 	return i, err
 }
@@ -344,18 +302,16 @@ func (q *Queries) InsertCreditGrant(ctx context.Context, arg InsertCreditGrantPa
 const listCreditGrantsByIDs = `-- name: ListCreditGrantsByIDs :many
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
-       g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
+       g.units_remaining AS remaining,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
 FROM billing.credit_lots g
 LEFT JOIN LATERAL (
-  SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire') AS expired,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_adjustment') AS refunded
-  FROM billing.ledger_transfers lt
-  WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND g.account_id IN (lt.debit_account_id, lt.credit_account_id)
+  SELECT -sum(x.amount) FILTER (WHERE x.type IN ('spend', 'owed_repayment') AND x.amount < 0) AS spent,
+         -sum(x.amount) FILTER (WHERE x.type = 'expire') AS expired,
+         -sum(x.amount) FILTER (WHERE x.type = 'refund') AS refunded
+  FROM billing.balance_transactions x
+  WHERE x.merchant_id = g.merchant_id AND x.lot_id = g.id
 ) t ON true
 WHERE g.merchant_id = $1::uuid AND g.id = ANY($2::uuid[])
 ORDER BY g.created_at DESC, g.id DESC
@@ -379,7 +335,6 @@ type ListCreditGrantsByIDsRow struct {
 	StartsAt      time.Time
 	ExpiresAt     *time.Time
 	CreatedAt     time.Time
-	Credited      int64
 	Remaining     int64
 	Spent         int64
 	Expired       int64
@@ -409,7 +364,6 @@ func (q *Queries) ListCreditGrantsByIDs(ctx context.Context, arg ListCreditGrant
 			&i.StartsAt,
 			&i.ExpiresAt,
 			&i.CreatedAt,
-			&i.Credited,
 			&i.Remaining,
 			&i.Spent,
 			&i.Expired,
@@ -425,155 +379,10 @@ func (q *Queries) ListCreditGrantsByIDs(ctx context.Context, arg ListCreditGrant
 	return items, nil
 }
 
-const listCreditLotDrifts = `-- name: ListCreditLotDrifts :many
-WITH logged AS (
-    SELECT t.credit_grant_id AS id,
-           COALESCE(sum(t.amount) FILTER (WHERE t.credit_account_id = g.account_id), 0)::bigint AS credited,
-           COALESCE(sum(t.amount) FILTER (WHERE t.debit_account_id = g.account_id), 0)::bigint AS debited
-    FROM billing.ledger_transfers t
-    JOIN billing.credit_lots g ON g.merchant_id = t.merchant_id AND g.id = t.credit_grant_id
-    WHERE t.merchant_id = $1::uuid AND t.credit_grant_id IS NOT NULL AND t.book = 'units'
-    GROUP BY t.credit_grant_id
-), deferred AS (
-    SELECT t.credit_grant_id AS id,
-           COALESCE(sum(t.amount) FILTER (WHERE t.credit_account_id = a.id), 0)::bigint AS credited,
-           COALESCE(sum(t.amount) FILTER (WHERE t.debit_account_id = a.id), 0)::bigint AS debited
-    FROM billing.ledger_transfers t
-    JOIN billing.credit_lots g ON g.merchant_id = t.merchant_id AND g.id = t.credit_grant_id
-    JOIN billing.ledger_accounts a ON a.merchant_id = t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
-        AND a.account_type = 'deferred_revenue_credit' AND a.customer_id = g.customer_id AND a.currency = COALESCE(g.paid_currency, g.unit)
-    WHERE t.merchant_id = $1::uuid AND t.credit_grant_id IS NOT NULL AND t.book = 'general'
-    GROUP BY t.credit_grant_id
-)
-SELECT g.id AS credit_grant_id, g.merchant_id, g.customer_id, g.unit,
-       g.units_credited AS stored_credited, COALESCE(l.credited, 0)::bigint AS logged_credited,
-       g.units_debited AS stored_debited, COALESCE(l.debited, 0)::bigint AS logged_debited,
-       g.deferred_credited AS stored_deferred_credited, COALESCE(d.credited, 0)::bigint AS logged_deferred_credited,
-       g.deferred_debited AS stored_deferred_debited, COALESCE(d.debited, 0)::bigint AS logged_deferred_debited
-FROM billing.credit_lots g
-LEFT JOIN logged l ON l.id = g.id
-LEFT JOIN deferred d ON d.id = g.id
-WHERE g.merchant_id = $1::uuid
-  AND (g.units_credited <> COALESCE(l.credited, 0) OR g.units_debited <> COALESCE(l.debited, 0)
-       OR g.deferred_credited <> COALESCE(d.credited, 0) OR g.deferred_debited <> COALESCE(d.debited, 0))
-ORDER BY g.unit, g.id
-`
-
-type ListCreditLotDriftsRow struct {
-	CreditGrantID          uuid.UUID
-	MerchantID             uuid.UUID
-	CustomerID             uuid.UUID
-	Unit                   string
-	StoredCredited         int64
-	LoggedCredited         int64
-	StoredDebited          int64
-	LoggedDebited          int64
-	StoredDeferredCredited int64
-	LoggedDeferredCredited int64
-	StoredDeferredDebited  int64
-	LoggedDeferredDebited  int64
-}
-
-// Lots whose counters disagree with the legs on their balance account or, for
-// their money, on their customer's deferred account in the paid currency.
-func (q *Queries) ListCreditLotDrifts(ctx context.Context, merchantID uuid.UUID) ([]ListCreditLotDriftsRow, error) {
-	rows, err := q.db.Query(ctx, listCreditLotDrifts, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCreditLotDriftsRow
-	for rows.Next() {
-		var i ListCreditLotDriftsRow
-		if err := rows.Scan(
-			&i.CreditGrantID,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.Unit,
-			&i.StoredCredited,
-			&i.LoggedCredited,
-			&i.StoredDebited,
-			&i.LoggedDebited,
-			&i.StoredDeferredCredited,
-			&i.LoggedDeferredCredited,
-			&i.StoredDeferredDebited,
-			&i.LoggedDeferredDebited,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listCreditLotsMissingDeposit = `-- name: ListCreditLotsMissingDeposit :many
-SELECT merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, units_credited, units_debited, created_at, deferred_credited, deferred_debited FROM billing.credit_lots
-WHERE merchant_id = $1::uuid
-  AND ($2::uuid IS NULL OR customer_id = $2::uuid)
-  AND units_credited = 0
-ORDER BY created_at, id
-LIMIT $3::int
-`
-
-type ListCreditLotsMissingDepositParams struct {
-	MerchantID uuid.UUID
-	CustomerID *uuid.UUID
-	RowLimit   int32
-}
-
-// derive.grant_effect.missing for lots: no unit of the lot ever posted.
-// NULL customer_id = merchant-wide. Repair = credits.Lots.Materialize.
-func (q *Queries) ListCreditLotsMissingDeposit(ctx context.Context, arg ListCreditLotsMissingDepositParams) ([]BillingCreditLot, error) {
-	rows, err := q.db.Query(ctx, listCreditLotsMissingDeposit, arg.MerchantID, arg.CustomerID, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingCreditLot
-	for rows.Next() {
-		var i BillingCreditLot
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.CustomerID,
-			&i.AccountID,
-			&i.Unit,
-			&i.Units,
-			&i.FundingSource,
-			&i.PaidAmount,
-			&i.PaidCurrency,
-			&i.Source,
-			&i.SourceID,
-			&i.Invoker,
-			&i.ProductID,
-			&i.InvoiceLineID,
-			&i.PaymentID,
-			&i.Description,
-			&i.StartsAt,
-			&i.ExpiresAt,
-			&i.UnitsCredited,
-			&i.UnitsDebited,
-			&i.CreatedAt,
-			&i.DeferredCredited,
-			&i.DeferredDebited,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listCustomerCreditGrants = `-- name: ListCustomerCreditGrants :many
 
 WITH page AS (
-  SELECT g.merchant_id, g.id, g.customer_id, g.account_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.starts_at, g.expires_at, g.units_credited, g.units_debited, g.created_at, g.deferred_credited, g.deferred_debited FROM billing.credit_lots g
+  SELECT g.merchant_id, g.id, g.customer_id, g.unit, g.unit_scale, g.units, g.units_remaining, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.starts_at, g.expires_at, g.emptied_at, g.created_at FROM billing.credit_lots g
   WHERE g.merchant_id = $1::uuid
     AND g.customer_id = $2::uuid
     AND ($3::text IS NULL OR g.unit = $3::text)
@@ -585,18 +394,16 @@ WITH page AS (
 )
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
-       g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
+       g.units_remaining AS remaining,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
 FROM page g
 LEFT JOIN LATERAL (
-  SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire') AS expired,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_adjustment') AS refunded
-  FROM billing.ledger_transfers lt
-  WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND g.account_id IN (lt.debit_account_id, lt.credit_account_id)
+  SELECT -sum(x.amount) FILTER (WHERE x.type IN ('spend', 'owed_repayment') AND x.amount < 0) AS spent,
+         -sum(x.amount) FILTER (WHERE x.type = 'expire') AS expired,
+         -sum(x.amount) FILTER (WHERE x.type = 'refund') AS refunded
+  FROM billing.balance_transactions x
+  WHERE x.merchant_id = g.merchant_id AND x.lot_id = g.id
 ) t ON true
 ORDER BY g.created_at DESC, g.id DESC
 `
@@ -624,14 +431,13 @@ type ListCustomerCreditGrantsRow struct {
 	StartsAt      time.Time
 	ExpiresAt     *time.Time
 	CreatedAt     time.Time
-	Credited      int64
 	Remaining     int64
 	Spent         int64
 	Expired       int64
 	Refunded      int64
 }
 
-// Customer support reads: the lot and the effects of its ledger legs.
+// Customer support reads: the lot and what its transactions did.
 func (q *Queries) ListCustomerCreditGrants(ctx context.Context, arg ListCustomerCreditGrantsParams) ([]ListCustomerCreditGrantsRow, error) {
 	rows, err := q.db.Query(ctx, listCustomerCreditGrants,
 		arg.MerchantID,
@@ -662,7 +468,6 @@ func (q *Queries) ListCustomerCreditGrants(ctx context.Context, arg ListCustomer
 			&i.StartsAt,
 			&i.ExpiresAt,
 			&i.CreatedAt,
-			&i.Credited,
 			&i.Remaining,
 			&i.Spent,
 			&i.Expired,
@@ -682,7 +487,7 @@ const listDueCreditExpiries = `-- name: ListDueCreditExpiries :many
 SELECT merchant_id, id, customer_id, unit, expires_at::timestamptz AS expires_at
 FROM billing.credit_lots
 WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz
-  AND units_credited > units_debited
+  AND units_remaining > 0
   AND ($2::timestamptz IS NULL OR
        (expires_at, merchant_id, id) > ($2::timestamptz, $3::uuid, $4::uuid))
 ORDER BY expires_at, merchant_id, id
@@ -739,10 +544,10 @@ func (q *Queries) ListDueCreditExpiries(ctx context.Context, arg ListDueCreditEx
 }
 
 const listLapsedCreditLots = `-- name: ListLapsedCreditLots :many
-SELECT id, expires_at::timestamptz AS expires_at, (units_credited - units_debited)::bigint AS remaining
+SELECT id, expires_at::timestamptz AS expires_at, units_remaining AS remaining
 FROM billing.credit_lots
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND unit = $3::text AND units_credited > units_debited
+  AND unit = $3::text AND units_remaining > 0
   AND expires_at IS NOT NULL AND expires_at <= $4::timestamptz
 ORDER BY expires_at ASC, id ASC
 `
@@ -791,7 +596,7 @@ SELECT customer_id, expires_at::timestamptz AS expires_at
 FROM billing.credit_lots
 WHERE merchant_id = $1::uuid AND unit = $2::text
   AND customer_id = ANY($3::uuid[])
-  AND units_credited > units_debited
+  AND units_remaining > 0
   AND expires_at IS NOT NULL AND expires_at <= $4::timestamptz
 ORDER BY customer_id, expires_at
 `
@@ -837,13 +642,14 @@ func (q *Queries) ListLotLapses(ctx context.Context, arg ListLotLapsesParams) ([
 }
 
 const listSpendableCreditLots = `-- name: ListSpendableCreditLots :many
-SELECT id, units, expires_at, (units_credited - units_debited)::bigint AS available
+SELECT id, units, expires_at, units_remaining AS available
 FROM billing.credit_lots
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND unit = $3::text AND units_credited > units_debited
+  AND unit = $3::text AND units_remaining > 0
   AND starts_at <= $4::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE($5::timestamptz, $4::timestamptz))
 ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
+FOR UPDATE
 `
 
 type ListSpendableCreditLotsParams struct {
@@ -861,9 +667,9 @@ type ListSpendableCreditLotsRow struct {
 	Available int64
 }
 
-// Live lots (started and unexpired) with units left, soonest
-// expiry first. A posting through an instant draws the lots that had not
-// lapsed just before it (live_at).
+// Live lots (started and unexpired) with units left, locked in spend order:
+// soonest expiry first. A posting through an instant draws the lots that had
+// not lapsed just before it (live_at).
 func (q *Queries) ListSpendableCreditLots(ctx context.Context, arg ListSpendableCreditLotsParams) ([]ListSpendableCreditLotsRow, error) {
 	rows, err := q.db.Query(ctx, listSpendableCreditLots,
 		arg.MerchantID,

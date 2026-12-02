@@ -614,7 +614,7 @@ export type CreditGrant = {
   remaining_amount: string
   expired_amount: string
   refunded_amount: string
-  state: "active" | "expired" | "pending" | "refunded" | "scheduled" | "spent"
+  state: "active" | "expired" | "refunded" | "scheduled" | "spent"
   funding_source: "grant" | "import" | "promotion" | "purchase" | "recurring"
   paid_amount: string | null
   paid_currency: string | null
@@ -2549,6 +2549,21 @@ export type ResolveFindingParams = {
 
 export type RetrySubscriptionNowParams = {
   payment_method_id?: string
+}
+
+export type RevenueReport = {
+  month: string
+  timezone: string
+  from: string
+  to: string
+  lines: RevenueReportLine[]
+}
+
+export type RevenueReportLine = {
+  currency: string
+  product_id: string | null
+  figure: "breakage_revenue" | "chargebacks" | "credit_closing" | "credit_opening" | "credits_sold" | "deferred_revenue_closing" | "deferred_revenue_opening" | "one_time_revenue" | "processor_fees" | "refunds" | "revenue_adjustments" | "subscription_revenue" | "usage_owed_closing" | "usage_owed_opening" | "usage_revenue"
+  amount: string
 }
 
 export type RevokeProductAccessParams = {

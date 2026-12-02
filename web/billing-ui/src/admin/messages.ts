@@ -1607,4 +1607,12 @@ export const billingAdminMessages = {
   "This customer's card": "This customer's card",
   "is also on another account:": "is also on another account:",
   "and others": "and others",
+  "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees, per currency and product, for your accountant. A past month reads the same every time.":
+    "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees, per currency and product, for your accountant. A past month reads the same every time.",
+  "Monthly revenue report": "Monthly revenue report",
+  "Net revenue": "Net revenue",
+  "Deferred revenue": "Deferred revenue",
+  "Unspent credit": "Unspent credit",
+  "Credits sold": "Credits sold",
+  "Processor fees": "Processor fees",
 } as const

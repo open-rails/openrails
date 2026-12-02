@@ -2460,7 +2460,9 @@ func (q *Queries) ReconcileListPaymentMethodsByRails(ctx context.Context, arg Re
 
 const reconcileListPaymentsByTransactionIDs = `-- name: ReconcileListPaymentsByTransactionIDs :many
 SELECT id, customer_id, rail, transaction_id, amount, currency, status,
-       subscription_id, refunded_payment_id, purchased_at, invoice_id, ledger_transfer_id, reversal_kind
+       subscription_id, refunded_payment_id, purchased_at, invoice_id, reversal_kind,
+       EXISTS (SELECT 1 FROM billing.balance_transactions x
+           WHERE x.merchant_id = payments.merchant_id AND x.payment_id = payments.id AND x.type = 'owed_payment')::boolean AS settled_owed
 FROM billing.payments
 WHERE payments.merchant_id = $1::uuid AND rail::text = ANY ($2::text[])
   AND deleted_at IS NULL
@@ -2487,8 +2489,8 @@ type ReconcileListPaymentsByTransactionIDsRow struct {
 	RefundedPaymentID *uuid.UUID
 	PurchasedAt       time.Time
 	InvoiceID         *uuid.UUID
-	LedgerTransferID  *uuid.UUID
 	ReversalKind      *string
+	SettledOwed       bool
 }
 
 func (q *Queries) ReconcileListPaymentsByTransactionIDs(ctx context.Context, arg ReconcileListPaymentsByTransactionIDsParams) ([]ReconcileListPaymentsByTransactionIDsRow, error) {
@@ -2517,8 +2519,8 @@ func (q *Queries) ReconcileListPaymentsByTransactionIDs(ctx context.Context, arg
 			&i.RefundedPaymentID,
 			&i.PurchasedAt,
 			&i.InvoiceID,
-			&i.LedgerTransferID,
 			&i.ReversalKind,
+			&i.SettledOwed,
 		); err != nil {
 			return nil, err
 		}

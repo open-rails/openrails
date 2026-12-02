@@ -400,14 +400,9 @@ func newPriceID(productID uuid.UUID, key string, req billing.CreatePriceParams) 
 	return id
 }
 
-// CreatePrice is the public entry point: once the price commits, the
-// merchant's general ledger opens in its currency.
+// CreatePrice is the public entry point.
 func (s *Service) CreatePrice(ctx context.Context, req billing.CreatePriceParams) (*billing.Price, error) {
-	price, err := s.commandCreatePrice(ctx, req)
-	if err == nil {
-		s.prepareBooks(ctx)
-	}
-	return price, err
+	return s.commandCreatePrice(ctx, req)
 }
 
 // commandCreatePrice is CreatePrice without opening the general ledger: the

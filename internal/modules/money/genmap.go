@@ -7,7 +7,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 
-	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 )
@@ -32,48 +31,32 @@ func toJSONBC[M ~map[string]V, V any](m M) ([]byte, error) {
 	return json.Marshal(m)
 }
 
-// moneyTransactionFromTransfer derives the public MoneyTransaction DTO from an
-// immutable ledger transfer. Money out of the customer is negative; UpdatedAt
-// == CreatedAt.
-func moneyTransactionFromTransfer(r gen.BillingLedgerTransfer) *models.MoneyTransaction {
-	amount := r.Amount
-	txType := r.TransferType
-	switch r.TransferType {
-	case "credit_spend", "spend", "capture":
-		amount = -amount
-		txType = "withdrawal"
-	case "owed_accrual":
-		txType = "owed_accrual"
-	case "owed_payment", "owed_repayment":
-		amount = -amount
-	case "credit_expire", "expire":
-		amount = -amount
-		txType = "expiry"
-	case "credit_adjustment":
-		amount = -amount
-		txType = "credit_refund"
-	case "usage_reversed":
-		// Back to a lot's balance, or (no lot) less owed.
-		if r.CreditGrantID == nil {
-			amount = -amount
+// moneyTransactionFrom is the MoneyTransaction view of a balance movement:
+// money out of the customer is negative; UpdatedAt == CreatedAt.
+func moneyTransactionFrom(r gen.BillingBalanceTransaction) *models.MoneyTransaction {
+	amount, txType := r.Amount, r.Type
+	switch r.Type {
+	case "spend":
+		if r.Amount < 0 {
+			txType = "withdrawal"
 		}
-	}
-	// Every ledger transfer is posted.
-	status := "posted"
-	var customerID uuid.UUID
-	if r.CustomerID != nil {
-		customerID = *r.CustomerID
+	case "expire":
+		txType = "expiry"
+	case "refund":
+		txType = "credit_refund"
+	case "owed_accrual", "owed_payment", "owed_writeoff", "owed_reopened":
+		amount = r.Owed
 	}
 	return &models.MoneyTransaction{
 		ID:              r.ID,
 		MerchantID:      r.MerchantID,
-		CustomerID:      customerID,
+		CustomerID:      r.CustomerID,
 		Currency:        r.Currency,
-		Invoker:         derefStr(r.InvokerID),
+		Invoker:         derefStr(r.Invoker),
 		Resource:        r.Resource,
 		Amount:          amount,
 		TransactionType: txType,
-		Status:          status,
+		Status:          "posted",
 		Source:          r.Source,
 		SourceID:        &r.SourceID,
 		InvoiceID:       r.InvoiceID,
@@ -82,36 +65,22 @@ func moneyTransactionFromTransfer(r gen.BillingLedgerTransfer) *models.MoneyTran
 	}
 }
 
-// balanceTransactionFromTransfer is a customer's view of one ledger transfer:
-// its type, and its amount signed as the change to the balance (to what is
-// owed, for owed_ types).
-func balanceTransactionFromTransfer(r gen.BillingLedgerTransfer) billing.BalanceTransaction {
-	txType, amount := billing.BalanceTransactionType(r.TransferType), r.Amount
-	switch r.TransferType {
-	case "credit_adjustment":
-		txType, amount = billing.BalanceTransactionRefund, -amount
-	case "credit_spend":
-		txType, amount = billing.BalanceTransactionSpend, -amount
-	case "credit_expire":
-		txType, amount = billing.BalanceTransactionExpire, -amount
-	case "owed_payment", "owed_writeoff", "owed_repayment":
-		amount = -amount
-	case "usage_reversed":
-		// A spend given back to its lot, or (no lot) usage owed taken back.
-		txType = billing.BalanceTransactionSpend
-		if r.CreditGrantID == nil {
-			txType, amount = billing.BalanceTransactionOwedAccrual, -amount
-		}
+// balanceTransactionFrom is a customer's view of one balance movement: its
+// type, and its amount signed as the change to the balance (to what is owed,
+// for owed_ types; both for owed_repayment).
+func balanceTransactionFrom(r gen.BillingBalanceTransaction) billing.BalanceTransaction {
+	amount := r.Amount
+	switch r.Type {
+	case "owed_accrual", "owed_payment", "owed_writeoff", "owed_reopened":
+		amount = r.Owed
 	}
 	out := billing.BalanceTransaction{
-		ID: billing.BalanceTransactionID(r.ID), Currency: catalog.Currency(r.Currency), Type: txType, Amount: amount,
-		Invoker: r.InvokerID, Resource: r.Resource, Source: r.Source, SourceID: r.SourceID, CreatedAt: r.CreatedAt,
+		ID: billing.BalanceTransactionID(r.ID), CustomerID: billing.CustomerID(r.CustomerID), Currency: catalog.Currency(r.Currency),
+		Type: billing.BalanceTransactionType(r.Type), Amount: amount,
+		Invoker: r.Invoker, Resource: r.Resource, Source: r.Source, SourceID: r.SourceID, CreatedAt: r.CreatedAt,
 	}
-	if r.CustomerID != nil {
-		out.CustomerID = billing.CustomerID(*r.CustomerID)
-	}
-	if r.CreditGrantID != nil {
-		grant := billing.CreditGrantID(*r.CreditGrantID)
+	if r.LotID != nil {
+		grant := billing.CreditGrantID(*r.LotID)
 		out.CreditGrantID = &grant
 	}
 	return out

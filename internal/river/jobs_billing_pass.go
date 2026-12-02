@@ -167,7 +167,6 @@ var billingScanBudgets = map[string]time.Duration{
 	KindCreditExpiry:                  DefaultTimeout,
 	KindDelinquency:                   DefaultTimeout,
 	KindInvoiceExpiry:                 DefaultTimeout,
-	KindRevenueRecognition:            DefaultTimeout,
 	money.KindUsageInvoices:           DefaultTimeout,
 	KindStoredCardRefreshDue:          time.Hour,
 	KindOperationWakes:                DefaultTimeout,

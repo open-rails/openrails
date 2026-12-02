@@ -92,7 +92,7 @@ export const MEASURE_NAMES: Record<string, string> = {
   usage_units: "Usage units",
   active_customers: "Active customers",
   customers_at_depletion_risk: "Customers running out of credit",
-  // Books
+  // Revenue and balances
   recognized_revenue: "Recognised revenue",
   scheduled_revenue: "Revenue still to recognise",
   balance: "Account balance",
@@ -114,8 +114,7 @@ export const DIM_NAMES: Record<string, string> = {
   currency: "Currency",
   rail: "Payment rail",
   psp: "PSP",
-  account: "Ledger account",
-  transfer_type: "Ledger entry",
+  account: "Account",
   product_id: "Product",
   product_group: "Product or tier group",
   price_id: "Price",

@@ -78,6 +78,7 @@ pkg openrails, method (*Client) GetPriceMigration(context.Context, billing.Price
 pkg openrails, method (*Client) GetProduct(context.Context, billing.ProductID) (*billing.Product, error)
 pkg openrails, method (*Client) GetPublicConfig(context.Context) (*billing.PublicConfig, error)
 pkg openrails, method (*Client) GetRenewal(context.Context, billing.RenewalID) (*billing.Renewal, error)
+pkg openrails, method (*Client) GetRevenueReport(context.Context, billing.GetRevenueReportParams) (*billing.RevenueReport, error)
 pkg openrails, method (*Client) GetRunningCharge(context.Context, string) (*billing.RunningCharge, error)
 pkg openrails, method (*Client) GetSubscription(context.Context, billing.SubscriptionID) (*billing.Subscription, error)
 pkg openrails, method (*Client) GetSubscriptionHistory(context.Context, billing.SubscriptionID, billing.PageRequest) (*billing.SubscriptionHistory, error)
@@ -645,7 +646,6 @@ pkg openrails/billing, const CreditGrantExpired CreditGrantState = "expired"
 pkg openrails/billing, const CreditGrantFundingGrant CreditGrantFunding = "grant"
 pkg openrails/billing, const CreditGrantFundingImport CreditGrantFunding = "import"
 pkg openrails/billing, const CreditGrantFundingPromotion CreditGrantFunding = "promotion"
-pkg openrails/billing, const CreditGrantPending CreditGrantState = "pending"
 pkg openrails/billing, const CreditGrantRefunded CreditGrantState = "refunded"
 pkg openrails/billing, const CreditGrantScheduled CreditGrantState = "scheduled"
 pkg openrails/billing, const CreditGrantSpent CreditGrantState = "spent"
@@ -1068,6 +1068,21 @@ pkg openrails/billing, const RefundFraudulent RefundReason = "fraudulent"
 pkg openrails/billing, const RefundOther RefundReason = "other"
 pkg openrails/billing, const RefundRequestedByCustomer RefundReason = "requested_by_customer"
 pkg openrails/billing, const RefundUnknown RefundReason = "unknown"
+pkg openrails/billing, const RevenueFigureBreakageRevenue RevenueFigure = "breakage_revenue"
+pkg openrails/billing, const RevenueFigureChargebacks RevenueFigure = "chargebacks"
+pkg openrails/billing, const RevenueFigureCreditClosing RevenueFigure = "credit_closing"
+pkg openrails/billing, const RevenueFigureCreditOpening RevenueFigure = "credit_opening"
+pkg openrails/billing, const RevenueFigureCreditsSold RevenueFigure = "credits_sold"
+pkg openrails/billing, const RevenueFigureDeferredRevenueClosing RevenueFigure = "deferred_revenue_closing"
+pkg openrails/billing, const RevenueFigureDeferredRevenueOpening RevenueFigure = "deferred_revenue_opening"
+pkg openrails/billing, const RevenueFigureOneTimeRevenue RevenueFigure = "one_time_revenue"
+pkg openrails/billing, const RevenueFigureProcessorFees RevenueFigure = "processor_fees"
+pkg openrails/billing, const RevenueFigureRefunds RevenueFigure = "refunds"
+pkg openrails/billing, const RevenueFigureRevenueAdjustments RevenueFigure = "revenue_adjustments"
+pkg openrails/billing, const RevenueFigureSubscriptionRevenue RevenueFigure = "subscription_revenue"
+pkg openrails/billing, const RevenueFigureUsageOwedClosing RevenueFigure = "usage_owed_closing"
+pkg openrails/billing, const RevenueFigureUsageOwedOpening RevenueFigure = "usage_owed_opening"
+pkg openrails/billing, const RevenueFigureUsageRevenue RevenueFigure = "usage_revenue"
 pkg openrails/billing, const RootAdminRateLimitsUnlock Permission = "root:admin-rate-limits:unlock"
 pkg openrails/billing, const RootCatalogManage Permission = "root:catalog:manage"
 pkg openrails/billing, const RootCatalogRead Permission = "root:catalog:read"
@@ -2458,6 +2473,8 @@ pkg openrails/billing, type GetAccessTenureParams struct, At time.Time `form:"at
 pkg openrails/billing, type GetAccessTenureParams struct, Entitlements []string `form:"entitlement"`
 pkg openrails/billing, type GetBalanceParams struct
 pkg openrails/billing, type GetBalanceParams struct, Currency catalog.Currency `form:"currency"`
+pkg openrails/billing, type GetRevenueReportParams struct
+pkg openrails/billing, type GetRevenueReportParams struct, Month string `form:"month"`
 pkg openrails/billing, type GetUsageParams struct
 pkg openrails/billing, type GetUsageParams struct, Currency catalog.Currency `form:"currency"`
 pkg openrails/billing, type GetUsageParams struct, From time.Time `form:"from"`
@@ -4011,6 +4028,18 @@ pkg openrails/billing, type ResolveFindingParams struct, OverrideParams json.Raw
 pkg openrails/billing, type ResolveFindingParams struct, SubjectKey string `json:"subject_key,omitzero"`
 pkg openrails/billing, type RetrySubscriptionNowParams struct
 pkg openrails/billing, type RetrySubscriptionNowParams struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
+pkg openrails/billing, type RevenueFigure string
+pkg openrails/billing, type RevenueReport struct
+pkg openrails/billing, type RevenueReport struct, From time.Time `json:"from"`
+pkg openrails/billing, type RevenueReport struct, Lines []RevenueReportLine `json:"lines"`
+pkg openrails/billing, type RevenueReport struct, Month string `json:"month"`
+pkg openrails/billing, type RevenueReport struct, Timezone string `json:"timezone"`
+pkg openrails/billing, type RevenueReport struct, To time.Time `json:"to"`
+pkg openrails/billing, type RevenueReportLine struct
+pkg openrails/billing, type RevenueReportLine struct, Amount int64 `json:"amount,string"`
+pkg openrails/billing, type RevenueReportLine struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type RevenueReportLine struct, Figure RevenueFigure `json:"figure"`
+pkg openrails/billing, type RevenueReportLine struct, ProductID *ProductID `json:"product_id"`
 pkg openrails/billing, type RevokeProductAccessParams struct
 pkg openrails/billing, type RevokeProductAccessParams struct, Reason string `json:"reason"`
 pkg openrails/billing, type RunID [16]byte

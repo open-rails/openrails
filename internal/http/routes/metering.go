@@ -34,7 +34,7 @@ var meteringRoutes = []Route{
 		Errors: codes("currency_unsupported", "idempotency_key_reused", "insufficient_credits", "invalid_param"), Handler: h(handlers.StartRunningCharge)},
 	{Method: POST, Path: "/v1/app/running-charges/{reference}/stop", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StopRunningCharge",
 		Args: []any{""},
-		Doc: "StopRunningCharge stops the charge reference names and posts the rest of it to the ledger: " +
+		Doc: "StopRunningCharge stops the charge reference names and posts the rest of it to the balance: " +
 			"ChargedAmount is final. Stopping it again at the same instant answers it; at another it is " +
 			"billing.ErrIdempotencyKeyReused.",
 		Request: billing.StopRunningChargeParams{}, Responses: []Reply{{200, billing.RunningCharge{}}},

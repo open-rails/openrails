@@ -11,7 +11,7 @@ import (
 )
 
 // typeLiteral is a finding type as source names it.
-var typeLiteral = regexp.MustCompile(`["'](pull|derive|life|consistency|notify|catalog|books|mrr|card|import)\.[a-z0-9_]+(\.[a-z0-9_]+)?["']`)
+var typeLiteral = regexp.MustCompile(`["'](pull|derive|life|consistency|notify|catalog|credits|fees|mrr|card|import)\.[a-z0-9_]+(\.[a-z0-9_]+)?["']`)
 
 // raisedTypes are the finding types the module's Go and its queries name;
 // with migrations, those its SQL functions raise.

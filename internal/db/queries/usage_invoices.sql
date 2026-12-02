@@ -255,12 +255,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoic
 
 -- name: InsertInvoicePayment :exec
 -- A payment that paid a usage invoice: a settled collection charge or a
--- recorded remittance, with the owed-payment transfer that settled it.
+-- recorded remittance. Its owed_payment transaction names it.
 INSERT INTO billing.payments (
-    id, merchant_id, customer_id, invoice_id, ledger_transfer_id, channel, rail, psp_id, transaction_id,
+    id, merchant_id, customer_id, invoice_id, channel, rail, psp_id, transaction_id,
     amount, list_amount, currency, status, purchased_at, created_at, money_movement, token_type
 ) VALUES (
-    sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(ledger_transfer_id)::uuid,
+    sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(invoice_id)::uuid,
     sqlc.arg(channel)::text, sqlc.narg(rail)::text, sqlc.narg(psp_id)::uuid, sqlc.arg(transaction_id)::text,
     sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, 'succeeded', sqlc.arg(paid_at)::timestamptz, sqlc.arg(now)::timestamptz,
     CASE WHEN sqlc.arg(channel)::text = 'rail' THEN 'rail' ELSE 'none' END, sqlc.narg(token_type)::text
@@ -273,18 +273,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 
 -- name: ListInvoiceCollectionsForArchive :many
 -- Every terminal invoice collection with the payment its payload names, if
--- any, and that payment's ledger transfer: the archive checks each pair
--- before exporting or restoring it.
+-- any, and that payment's owed_payment transaction (its owed, negative): the
+-- archive checks each pair before exporting or restoring it.
 SELECT sqlc.embed(i), a.id AS payment_id, a.customer_id AS payment_customer_id, a.invoice_id AS payment_invoice_id,
     a.psp_id AS payment_psp_id, a.rail AS payment_rail, a.transaction_id AS payment_transaction_id, a.amount AS payment_amount,
-    a.currency AS payment_currency, a.status AS payment_status, l.amount AS ledger_amount,
+    a.currency AS payment_currency, a.status AS payment_status, l.owed AS owed_paid,
     COALESCE(l.merchant_id = a.merchant_id AND l.customer_id = a.customer_id
         AND l.invoice_id = a.invoice_id AND l.currency = a.currency
         AND l.source = 'invoice_charge' AND l.source_id = i.idempotency_key
-        AND l.operation = 'invoice_payment' AND l.transfer_type = 'owed_payment', false)::boolean AS ledger_matches
+        AND l.operation = 'invoice_payment' AND l.type = 'owed_payment', false)::boolean AS owed_matches
 FROM billing.provider_intents i
 LEFT JOIN billing.payments a ON a.merchant_id = i.merchant_id AND a.id = (i.payload->>'payment_id')::uuid
-LEFT JOIN billing.ledger_transfers l ON l.merchant_id = a.merchant_id AND l.id = a.ledger_transfer_id
+LEFT JOIN billing.balance_transactions l ON l.merchant_id = a.merchant_id AND l.payment_id = a.id AND l.type = 'owed_payment'
 WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.intent_type = 'order_collection'
   AND (sqlc.narg(after_id)::uuid IS NULL OR i.id > sqlc.narg(after_id)::uuid)
 ORDER BY i.id
@@ -313,18 +313,21 @@ LIMIT 2;
 -- name: UsageRecoveryAllocationTotal :one
 -- The invoice's retained paid amount must be explained by its allocations,
 -- including native rounding (provider amount can exceed the allocated debt).
-SELECT COALESCE(sum(l.amount), 0)::bigint AS amount,
+SELECT COALESCE(sum(-l.owed), 0)::bigint AS amount,
   COALESCE(bool_and(l.id IS NOT NULL AND l.invoice_id IS NOT DISTINCT FROM p.invoice_id AND l.customer_id IS NOT DISTINCT FROM p.customer_id
     AND l.currency = p.currency AND l.currency = sqlc.arg(currency)::text
-    AND l.transfer_type = 'owed_payment' AND l.operation IN ('invoice_payment', 'manual_invoice_payment')
-    AND l.amount > 0 AND p.amount >= l.amount), true)::boolean AS consistent
-FROM billing.payments p LEFT JOIN billing.ledger_transfers l
-  ON l.merchant_id = p.merchant_id AND l.id = p.ledger_transfer_id
+    AND l.operation IN ('invoice_payment', 'manual_invoice_payment')
+    AND l.owed < 0 AND p.amount >= -l.owed), true)::boolean AS consistent
+FROM billing.payments p LEFT JOIN LATERAL (SELECT * FROM billing.balance_transactions x
+    WHERE x.merchant_id = p.merchant_id AND x.payment_id = p.id AND x.type = 'owed_payment' ORDER BY x.created_at, x.id LIMIT 1) l ON true
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.invoice_id = sqlc.arg(invoice_id)::uuid AND p.status = 'succeeded' AND p.deleted_at IS NULL;
 
--- name: GetUsageRecoveryLedgerTransfer :one
-SELECT * FROM billing.ledger_transfers
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(transfer_id)::uuid;
+-- name: GetPaymentOwedPayment :one
+-- The owed_payment transaction a usage invoice payment settled.
+SELECT * FROM billing.balance_transactions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid AND type = 'owed_payment'
+ORDER BY created_at, id
+LIMIT 1;
 
 -- name: UsageRecoveryAccounts :many
 -- A different chosen card does not hide a prior account's paid invoice, even
@@ -334,3 +337,19 @@ SELECT p.id, p.rail FROM billing.psps p
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.rail IN ('nmi', 'stripe')
   AND p.live = (SELECT live FROM billing.psps WHERE merchant_id = p.merchant_id AND id = sqlc.arg(routed_psp)::uuid)
 ORDER BY p.id;
+
+-- name: HasPendingReopenedOwed :one
+-- Whether owed a chargeback reopened waits for a usage invoice.
+SELECT EXISTS (
+    SELECT 1 FROM billing.owed_items
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
+      AND invoice_id IS NULL AND source_type = 'owed_reopened'
+)::boolean AS reopened;
+
+-- name: ListUsagePaymentReversals :many
+-- A usage invoice payment's settled reversals (refunds, chargebacks and won
+-- disputes), in the order they were stored.
+SELECT * FROM billing.payments
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND refunded_payment_id = sqlc.arg(payment_id)::uuid
+  AND reversal_kind IN ('refund', 'chargeback', 'dispute_reversal') AND status = 'succeeded' AND deleted_at IS NULL
+ORDER BY created_at, id;
