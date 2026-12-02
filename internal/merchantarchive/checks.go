@@ -344,6 +344,15 @@ var referenceChecks = []rowCheck{
        OR prices.currency <> ALL(` + registryCurrencies + `)
        OR (prices.customer_amount IS NULL AND prices.amount<=0)))))`},
 
+	{"checkout_sessions", `status = 'complete' AND NOT EXISTS (
+  SELECT 1 FROM billing.invoices i WHERE i.merchant_id=$1 AND i.id=checkout_sessions.invoice_id
+    AND i.customer_id=checkout_sessions.customer_id AND i.checkout_session_id=checkout_sessions.id
+    AND i.origin='checkout' AND i.status='paid' AND i.total=checkout_sessions.total
+    AND i.currency=checkout_sessions.currency AND i.payment_id IS NOT DISTINCT FROM checkout_sessions.payment_id)`},
+	{"invoices", `origin = 'checkout' AND NOT EXISTS (
+  SELECT 1 FROM billing.checkout_sessions cs WHERE cs.merchant_id=$1 AND cs.id=invoices.checkout_session_id
+    AND cs.customer_id=invoices.customer_id AND cs.invoice_id=invoices.id AND cs.status='complete')`},
+
 	// A paid lot keeps its invoice line's promise: the frozen benefit per
 	// unit, and the line's amount as what was paid for it.
 	{"credit_lots", `payment_id IS NOT NULL AND NOT EXISTS (

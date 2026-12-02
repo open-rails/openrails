@@ -251,13 +251,14 @@ func ValidateValues(p Profile, values []*string) error {
 			}
 		}
 	}
-	if p.Name == "collection_attempts" {
-		if id := value(p, values, "invoice_id"); id == nil || !uuidPattern.MatchString(*id) {
-			return fmt.Errorf("collection attempt requires its invoice")
+	if p.Name == "collection_attempts" || p.Name == "payments" {
+		invoice, session := value(p, values, "invoice_id"), value(p, values, "checkout_session_id")
+		if (invoice == nil) == (session == nil) {
+			return fmt.Errorf("%s requires exactly one payable", p.Name)
 		}
-		if value(p, values, "amount") == nil || value(p, values, "currency") == nil {
-			return fmt.Errorf("collection attempt requires its monetary terms")
-		}
+	}
+	if p.Name == "collection_attempts" && (value(p, values, "amount") == nil || value(p, values, "currency") == nil) {
+		return fmt.Errorf("collection attempt requires its monetary terms")
 	}
 
 	if p.Name == "webhook_events" && value(p, values, "completed_at") == nil {

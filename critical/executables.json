@@ -3283,6 +3283,9 @@
     "OR-J08-S82": [
       "TestCheckoutSessionLifecycle/OR-J08-S82/shoppers-use-checkout-and-can-still-pay-an-issued-bill"
     ],
+    "OR-J08-S83": [
+      "TestSolanaContracts/OR-J08-S83/the-solana-poller-enrolls-the-membership-from-a-finalized-checkout-payment"
+    ],
     "OR-J08-S75": [
       "TestMerchantInvoicesStayOpen/OR-J08-S75/money-on-a-void-bill-is-refunded"
     ],

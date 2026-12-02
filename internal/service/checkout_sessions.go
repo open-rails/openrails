@@ -421,34 +421,38 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	return view, outcome.Failed, err
 }
 
-func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID, p billing.ConfirmInvoiceParams) (*billing.CheckoutSession, error) {
+func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID, p billing.ConfirmInvoiceParams) (*billing.CheckoutSession, bool, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer release()
 	session, err := s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	session, err = s.rt.Checkouts.ExpireIfDue(ctx, session)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	var failed bool
 	if session.Status == string(billing.CheckoutSessionOpen) {
 		var signature string
 		if p.Signature != nil {
 			signature = strings.TrimSpace(*p.Signature)
 		}
-		if _, err := s.rt.CollectionAttemptService.ConfirmCheckout(ctx, session, actor.Principal, signature); err != nil {
-			return nil, err
+		outcome, err := s.rt.CollectionAttemptService.ConfirmCheckout(ctx, session, actor.Principal, signature)
+		if err != nil {
+			return nil, false, err
 		}
+		failed = outcome.Failed
 		session, err = s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	return s.checkoutView(ctx, session, &actor)
+	view, err := s.checkoutView(ctx, session, &actor)
+	return view, failed && view != nil && view.Payment.LastPaymentError != nil, err
 }
 
 func (s *Service) checkoutFrozenQuote(ctx context.Context, session *checkout.Session) (frozenLines, error) {
