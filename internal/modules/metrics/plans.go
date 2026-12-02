@@ -26,7 +26,7 @@ func compileExpansion(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 	m := b.arg(merchantID)
 	spec := families[FamExpansion]
 	to, asOf := b.arg(plan.To), b.arg(plan.AsOf)
-	source, unit, product := "billing.mrr_movements m", "m.customer_id", ""
+	source, unit, product := "mrr_mv m", "m.customer_id", ""
 	if byProducts(plan) {
 		sc := bindProducts(plan, b)
 		source = "(" + lineMovements(sc, m, to, asOf) + ") m"
@@ -116,8 +116,8 @@ func planPrices(m string) string {
 // lines; key selects a line's product as product.
 func planLines(m, e, to, asOf, scope, key string) string {
 	return `WITH ln AS MATERIALIZED (
-  SELECT l.id, l.subscription_id, l.movement_id, l.price_id, l.currency, l.occurred_at, l.mrr_before, l.mrr_before + l.delta AS mrr_after, l.cause` + key + `
-  FROM billing.mrr_movement_lines l
+  SELECT l.id, l.subscription_id, l.movement_id, l.price_id, l.currency, l.occurred_at, l.mrr_before, l.mrr_after, l.cause` + key + `
+  FROM mrr_ln l
   WHERE l.merchant_id = ` + m + ` AND l.occurred_at < ` + to + ` AND l.occurred_at <= ` + asOf + scope + `
 ), pl AS MATERIALIZED (
   ` + planPrices(m) + `
@@ -242,7 +242,7 @@ func compileEntries(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	m := b.arg(merchantID)
 	spec := families[FamEntries]
 	from, to, asOf := b.arg(plan.From), b.arg(plan.To), b.arg(plan.AsOf)
-	source, product, sc := "billing.mrr_movements m", "", productScope{}
+	source, product, sc := "mrr_mv m", "", productScope{}
 	if byProducts(plan) {
 		sc = bindProducts(plan, b)
 		source = "(" + lineMovements(sc, m, to, asOf) + ") m"
@@ -272,7 +272,7 @@ func compileEntries(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 			key, same = sc.keyCol("l"), " AND ln.product = mv.product"
 		}
 		sql += `, ln AS MATERIALIZED (
-  SELECT COALESCE(l.movement_id, l.id) AS attach, l.price_id, l.mrr_before + l.delta AS mrr` + key + ` FROM billing.mrr_movement_lines l
+  SELECT COALESCE(l.movement_id, l.id) AS attach, l.price_id, l.mrr_after AS mrr` + key + ` FROM mrr_ln l
   WHERE ` + bounds("l") + ` AND l.mrr_before = 0` + sc.in("l") + `
 ), pl AS MATERIALIZED (
   ` + planPrices(m) + `

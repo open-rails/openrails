@@ -42,6 +42,7 @@ func (s *Service) runForecast(ctx context.Context, plan *Plan, groups map[string
 	st.args = append(st.args, currencies, cancel, paid)
 	st.sql = fmt.Sprintf("WITH forecast_rates AS (SELECT * FROM unnest($%d::text[], $%d::float8[], $%d::float8[]) AS r(currency, cancel, paid))\n", n+1, n+2, n+3) + st.sql
 	st.unknownNull = true
+	st = onLog(st, mid.UUID(), plan.AsOf)
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := scanStmt(ctx, tx, plan, st, groups); err != nil {
 			return fmt.Errorf("metrics %s: %w", st.family, err)

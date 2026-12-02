@@ -18,10 +18,8 @@ import (
 type Stage int
 
 const (
-	// StageMRR keeps MRR history.
-	StageMRR Stage = iota + 1
 	// StageBalanceActions evaluates the balances the transaction changed.
-	StageBalanceActions
+	StageBalanceActions Stage = iota + 1
 	// StageEventLog numbers the transaction's events into their streams.
 	// Work queued for any stage once it has run is refused.
 	StageEventLog

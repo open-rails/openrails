@@ -3195,7 +3195,7 @@
     {
       "id": "OR-J42-S30",
       "journey": "J42",
-      "name": "Every MRR measure, by itself, by each dimension it declares, by two, and filtered by currency and by product, over time and not, ending now and in the past, in UTC and in a non-UTC zone, reads with sequential scans off: no relation is scanned whole, every scan's index condition names the merchant, and each movement, line, case and episode read is an index-only range scan bounded by its instant that runs once, never per edge; the checkout and card-testing measures read payment attempts bounded by their instant"
+      "name": "Every MRR measure, by itself, by each dimension it declares, by two, and filtered by currency and by product, over time and not, ending now and in the past, in UTC and in a non-UTC zone, reads with sequential scans off: no relation is scanned whole, every scan's index condition names the merchant, and each statement reading the MRR log reads it exactly once, by an index-only scan of the merchant's facts that runs once, never per edge; the checkout and card-testing measures read payment attempts bounded by their instant"
     },
     {
       "id": "OR-J42-S32",
@@ -3226,6 +3226,36 @@
       "id": "OR-J42-S57",
       "journey": "J42",
       "name": "A subscription history a read of its provider writes from its stated start is the history its live changes wrote: the same movements, kinds, causes, levels, logos and instants, a cancel's end ahead scheduled"
+    },
+    {
+      "id": "OR-J42-S58",
+      "journey": "J42",
+      "name": "An OpenRails renewal whose charge is unknown is at risk as unverified from state with no case, only for its current period, and healthy once verification settles it charged"
+    },
+    {
+      "id": "OR-J42-S60",
+      "journey": "J42",
+      "name": "A cancel, a resume and a cancel keep both decisions in the MRR log, each with its own type, reason and who made it; a staff reason stays off the customer's feedback and cancellations count both"
+    },
+    {
+      "id": "OR-J42-S61",
+      "journey": "J42",
+      "name": "Nothing is written at a cancel's period end, the billing pass run past it included, and no MRR fact is dated after the clock: the end is the cancel row's"
+    },
+    {
+      "id": "OR-J42-S62",
+      "journey": "J42",
+      "name": "A restate writes the same history twice, and the MRR log refuses an update, a truncate and any delete but of the imported levels of the subscription the transaction names"
+    },
+    {
+      "id": "OR-J42-S63",
+      "journey": "J42",
+      "name": "Two subscriptions of one customer change in two open transactions at once without either waiting on the other"
+    },
+    {
+      "id": "OR-J42-S64",
+      "journey": "J42",
+      "name": "A write stamped by an earlier clock than the subscription's latest MRR fact lands after it: the level chain counts every change in order and an amended end after its decision moves the end and the churn"
     },
     {
       "id": "OR-J42-S44",

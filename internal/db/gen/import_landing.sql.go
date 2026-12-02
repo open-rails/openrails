@@ -194,36 +194,6 @@ func (q *Queries) DateCustomers(ctx context.Context, arg DateCustomersParams) er
 	return err
 }
 
-const dateImportedCancellations = `-- name: DateImportedCancellations :exec
-WITH dated AS (
-    UPDATE billing.subscription_cancellations c
-    SET decided_at = COALESCE(s.canceled_at, LEAST(s.ended_at, c.decided_at))
-    FROM billing.subscriptions s
-    WHERE c.merchant_id = $1::uuid AND c.subscription_id = ANY($2::uuid[]) AND c.reversed_at IS NULL
-      AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id
-    RETURNING c.subscription_id
-)
-INSERT INTO billing.subscription_cancellations (merchant_id, subscription_id, cancel_type, decided_at)
-SELECT s.merchant_id, s.id, s.cancel_type, COALESCE(s.canceled_at, LEAST(s.ended_at, s.updated_at))
-FROM billing.subscriptions s
-WHERE s.merchant_id = $1::uuid AND s.id = ANY($2::uuid[])
-  AND s.status = 'canceled' AND s.deleted_at IS NULL
-  AND NOT EXISTS (SELECT 1 FROM dated d WHERE d.subscription_id = s.id)
-`
-
-type DateImportedCancellationsParams struct {
-	MerchantID      uuid.UUID
-	SubscriptionIds []uuid.UUID
-}
-
-// The cancel decisions those ends recorded are dated as their source dated
-// them, else by the earliest evidence: the end, or when it was recorded. A
-// row that landed already ended records its decision here.
-func (q *Queries) DateImportedCancellations(ctx context.Context, arg DateImportedCancellationsParams) error {
-	_, err := q.db.Exec(ctx, dateImportedCancellations, arg.MerchantID, arg.SubscriptionIds)
-	return err
-}
-
 const endUnreadSubscriptions = `-- name: EndUnreadSubscriptions :many
 UPDATE billing.subscriptions s
 SET status = 'canceled', ended_at = e.ended_at, canceled_at = e.canceled_at, cancel_type = e.cancel_type,
@@ -746,24 +716,6 @@ func (q *Queries) ResolveImportedSchedule(ctx context.Context, arg ResolveImport
 		return nil, err
 	}
 	return items, nil
-}
-
-const setCancellationTypes = `-- name: SetCancellationTypes :exec
-UPDATE billing.subscription_cancellations c SET cancel_type = s.cancel_type
-FROM billing.subscriptions s
-WHERE c.merchant_id = $1::uuid AND c.subscription_id = ANY($2::uuid[]) AND c.reversed_at IS NULL
-  AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id AND c.cancel_type IS DISTINCT FROM s.cancel_type
-`
-
-type SetCancellationTypesParams struct {
-	MerchantID      uuid.UUID
-	SubscriptionIds []uuid.UUID
-}
-
-// The open cancel decisions of these subscriptions take their reason.
-func (q *Queries) SetCancellationTypes(ctx context.Context, arg SetCancellationTypesParams) error {
-	_, err := q.db.Exec(ctx, setCancellationTypes, arg.MerchantID, arg.SubscriptionIds)
-	return err
 }
 
 const setImportScheduleResolved = `-- name: SetImportScheduleResolved :exec

@@ -301,7 +301,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uu
 				return false, apperr.Conflictf("subscription changed before cancellation; retry")
 			}
 			lifecycle := NewSubscriptionLifecycleService(txDB, nil, nil, nil, nil, nil, s.Clock())
-			_, err = lifecycle.CancelMembershipTx(ctx, txDB, &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: cancelType, CancelFeedback: &reason, RevokeAccess: revokeAccess, EndedReason: endedReason, RefuseOwnedRenewal: true, Requested: true})
+			_, err = lifecycle.CancelMembershipTx(ctx, txDB, &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: cancelType, Reason: &reason, RevokeAccess: revokeAccess, EndedReason: endedReason, RefuseOwnedRenewal: true, Requested: true})
 			if err != nil {
 				return false, err
 			}
@@ -367,9 +367,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uu
 			if _, err := Transition(subscription, lifecycle.Cancel{Kind: kind, Immediate: revokeAccess, At: now}, now); err != nil {
 				return fmt.Errorf("cancel subscription %s: %w", subscription.ID, err)
 			}
-			if reason != "" {
-				subscription.CancelFeedback = &reason
-			}
+			subscription.SetCancelReason(reason)
 
 			changed = true
 			if remote {

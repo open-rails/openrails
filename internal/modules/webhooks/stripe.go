@@ -32,6 +32,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -1260,8 +1261,13 @@ func (s *StripeWebhookService) reactivateStripeSubscriptionAfterWonDispute(ctx c
 	}
 	// Only the cancellation this dispute caused is undone; a user, merchant or
 	// other chargeback cancellation stays terminal.
-	if sub.CancelType == nil || *sub.CancelType != models.CancelTypeChargeback || sub.CancelFeedback == nil ||
-		!strings.HasPrefix(*sub.CancelFeedback, "STRIPE DISPUTE "+disputeID+":") {
+	var reason *string
+	if s.DB != nil && sub.CancelType != nil && *sub.CancelType == models.CancelTypeChargeback {
+		if reason, err = mrrhistory.CancelReason(ctx, s.DB.Gen(ctx), sub.MerchantID, sub.ID); err != nil {
+			return fmt.Errorf("read the cancel decision of %s: %w", sub.ID, err)
+		}
+	}
+	if reason == nil || !strings.HasPrefix(*reason, "STRIPE DISPUTE "+disputeID+":") {
 		s.Log.InfoContext(ctx, "Stripe dispute won; subscription was not canceled by this dispute and stays canceled", "subscription_id", sub.ID, "dispute_id", disputeID)
 		return nil
 	}

@@ -949,7 +949,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 					Rail:           &proc,
 					SubscriptionID: &subscriptionID,
 					CancelType:     models.CancelTypeChargeback,
-					CancelFeedback: &feedback,
+					Reason:         &feedback,
 				}
 				if subProcID != "" {
 					params.RailSubscriptionID = &subProcID

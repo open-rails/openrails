@@ -60,16 +60,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
   AND status IN ('active', 'past_due', 'awaiting_method', 'unverified', 'canceled')
 RETURNING *;
 
--- name: RecoverCancellationReason :exec
--- The decision takes the recovered reason, and the decision date the
--- subscription now records where it is earlier than the evidence.
-UPDATE billing.subscription_cancellations c
-SET cancel_type = sqlc.arg(cancel_type)::text,
-    decided_at = CASE WHEN c.reversed_at IS NULL THEN LEAST(c.decided_at, s.canceled_at) ELSE c.decided_at END
-FROM billing.subscriptions s
-WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = sqlc.arg(subscription_id)::uuid AND c.cancel_type = 'unknown'
-  AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id;
-
 -- name: SettleBookEnd :many
 -- A read dated a canceled subscription's paid-through before the end its book
 -- gave: it ends there, never before its cancel decision.

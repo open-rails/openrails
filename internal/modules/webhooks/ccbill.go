@@ -1242,8 +1242,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 					}
 				}
 				if voided.Status != models.StatusCanceled {
-					reason := "CCBill void processed"
-					voided.CancelFeedback = &reason
+					voided.SetCancelReason("CCBill void processed")
 				}
 				_, err := s.ccbillMirrorTransition(ctx, txdb, voided, lifecycle.Cancel{Kind: lifecycle.CancelMerchant, Immediate: true, At: s.now().UTC()},
 					ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.PremiumEndReasonRail})
@@ -1351,8 +1350,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 
 		// A chargeback ends access now, even inside a paid period.
 		if sub.Status != models.StatusCanceled {
-			feedback := fmt.Sprintf("CHARGEBACK: %s", chargebackReason)
-			sub.CancelFeedback = &feedback
+			sub.SetCancelReason(fmt.Sprintf("CHARGEBACK: %s", chargebackReason))
 		}
 		_, err = s.ccbillMirrorTransition(ctx, txdb, sub, lifecycle.Cancel{Kind: lifecycle.CancelChargeback, Immediate: true, At: s.now().UTC()},
 			ccbillNotice{revoke: models.AccessRevokeChargeback, ended: subscriptions.PremiumEndReasonChargeback})
@@ -1763,9 +1761,8 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 		notice.ended = subscriptions.PremiumEndReasonExpired
 	}
 	return s.ccbillMirrorEvent(ctx, data.SubscriptionID, func(sub *models.Subscription) lifecycle.Event {
-		if sub.Status != models.StatusCanceled && data.Reason != "" {
-			reason := data.Reason
-			sub.CancelFeedback = &reason
+		if sub.Status != models.StatusCanceled {
+			sub.SetCancelReason(data.Reason)
 		}
 		switch {
 		case failed:

@@ -163,7 +163,7 @@ func endSubscription(ctx context.Context, d *db.DB, lc *subscriptions.Subscripti
 	}
 	rail := sub.Rail
 	_, err = lc.CancelMembershipTx(ctx, d, &subscriptions.CancelMembershipParams{
-		SubscriptionID: &id, Rail: &rail, CancelType: cancelType, CancelFeedback: &cause, RevokeAccess: revoke,
+		SubscriptionID: &id, Rail: &rail, CancelType: cancelType, Reason: &cause, RevokeAccess: revoke,
 	})
 	if errors.Is(err, subscriptions.ErrSubscriptionNotActive) {
 		return nil

@@ -14,19 +14,27 @@ INSERT INTO billing.invoices (
 -- Who a new checkout's customer is: their paid purchases (paid invoices in
 -- money, never a merchant's unit, and observed initial enrollments), whether
 -- they ever had MRR with the merchant, and whether they have any at at: a
--- currency whose movements by then add up to more than none.
+-- subscription adding MRR then, its end not come.
 SELECT
     (SELECT count(*) FROM billing.invoices
      WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
        AND status = 'paid' AND (origin IN ('checkout', 'merchant') OR subscription_bill_kind = 'initial')
        AND currency = ANY(sqlc.arg(money)::text[]))::int AS purchases,
-    EXISTS (SELECT 1 FROM billing.mrr_movements
-            WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-              AND occurred_at <= sqlc.arg(at)::timestamptz)::boolean AS had_mrr,
-    EXISTS (SELECT 1 FROM billing.mrr_movements v
-            WHERE v.merchant_id = sqlc.arg(merchant_id)::uuid AND v.customer_id = sqlc.arg(customer_id)::uuid
-              AND v.occurred_at <= sqlc.arg(at)::timestamptz
-            GROUP BY v.currency HAVING sum(v.delta) > 0)::boolean AS has_mrr;
+    EXISTS (SELECT 1 FROM billing.mrr_log l
+            WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.customer_id = sqlc.arg(customer_id)::uuid AND l.kind = 'level'
+              AND l.occurred_at <= sqlc.arg(at)::timestamptz AND l.mrr > 0)::boolean AS had_mrr,
+    EXISTS (SELECT 1 FROM (
+              SELECT max(y.mrr) FILTER (WHERE y.kind = 'level') AS level,
+                     max(CASE WHEN y.cancel_type = 'upgrade' THEN y.decided_at ELSE COALESCE(y.ends_at, y.decided_at) END)
+                       FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') AS ends_at
+              FROM (SELECT DISTINCT ON (l.subscription_id, l.kind) l.subscription_id, l.kind, l.mrr, l.action, l.cancel_type, l.decided_at, l.ends_at
+                    FROM billing.mrr_log l
+                    WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.kind IN ('level', 'cancel') AND l.occurred_at <= sqlc.arg(at)::timestamptz
+                      AND l.subscription_id IN (SELECT s.id FROM billing.subscriptions s
+                                                WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid)
+                    ORDER BY l.subscription_id, l.kind, l.occurred_at DESC, l.id DESC) y
+              GROUP BY y.subscription_id) n
+            WHERE n.level > 0 AND (n.ends_at IS NULL OR n.ends_at > sqlc.arg(at)::timestamptz))::boolean AS has_mrr;
 
 -- name: SetSubscriptionCheckout :many
 -- The checkout session whose payment created the subscription, kept from the

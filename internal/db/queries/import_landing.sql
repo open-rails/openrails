@@ -35,25 +35,6 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = e.id AND s.status =
   AND s.provider_read_at IS NULL AND s.deleted_at IS NULL
 RETURNING s.*;
 
--- name: DateImportedCancellations :exec
--- The cancel decisions those ends recorded are dated as their source dated
--- them, else by the earliest evidence: the end, or when it was recorded. A
--- row that landed already ended records its decision here.
-WITH dated AS (
-    UPDATE billing.subscription_cancellations c
-    SET decided_at = COALESCE(s.canceled_at, LEAST(s.ended_at, c.decided_at))
-    FROM billing.subscriptions s
-    WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[]) AND c.reversed_at IS NULL
-      AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id
-    RETURNING c.subscription_id
-)
-INSERT INTO billing.subscription_cancellations (merchant_id, subscription_id, cancel_type, decided_at)
-SELECT s.merchant_id, s.id, s.cancel_type, COALESCE(s.canceled_at, LEAST(s.ended_at, s.updated_at))
-FROM billing.subscriptions s
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(subscription_ids)::uuid[])
-  AND s.status = 'canceled' AND s.deleted_at IS NULL
-  AND NOT EXISTS (SELECT 1 FROM dated d WHERE d.subscription_id = s.id);
-
 -- name: FillImportedCancels :many
 -- What a book owns of ended subscriptions: why they ended, the customer's
 -- feedback and when the cancel was decided, as the book records them; and,
@@ -139,13 +120,6 @@ FROM book b
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
   AND s.cancel_type IS DISTINCT FROM 'chargeback'
 RETURNING s.*;
-
--- name: SetCancellationTypes :exec
--- The open cancel decisions of these subscriptions take their reason.
-UPDATE billing.subscription_cancellations c SET cancel_type = s.cancel_type
-FROM billing.subscriptions s
-WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[]) AND c.reversed_at IS NULL
-  AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id AND c.cancel_type IS DISTINCT FROM s.cancel_type;
 
 -- name: LockImportSubscriptions :many
 -- The subscriptions a book changes, locked in id order: a read of their

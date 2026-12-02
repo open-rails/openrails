@@ -50,7 +50,7 @@ func EndRefundedMembership(ctx context.Context, d *db.DB, clock clockwork.Clock,
 		reason = "refunded"
 	}
 	_, err = NewSubscriptionLifecycleService(d, nil, nil, nil, nil, nil, clock).CancelMembershipTx(ctx, d, &CancelMembershipParams{
-		SubscriptionID: &sub.ID, CancelType: models.CancelTypeMerchant, CancelFeedback: &reason, RevokeAccess: endNow,
+		SubscriptionID: &sub.ID, CancelType: models.CancelTypeMerchant, Reason: &reason, RevokeAccess: endNow,
 		EndedReason: PremiumEndReasonRefund, Requested: true,
 	})
 	return err

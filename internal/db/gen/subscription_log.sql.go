@@ -331,28 +331,6 @@ func (q *Queries) MarkStoredCardCheck(ctx context.Context, arg MarkStoredCardChe
 	return err
 }
 
-const openSubscriptionCancellation = `-- name: OpenSubscriptionCancellation :exec
-INSERT INTO billing.subscription_cancellations (merchant_id, subscription_id, cancel_type, decided_at)
-VALUES ($1::uuid, $2::uuid, $3::text, $4::timestamptz)
-`
-
-type OpenSubscriptionCancellationParams struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	CancelType     *string
-	DecidedAt      time.Time
-}
-
-func (q *Queries) OpenSubscriptionCancellation(ctx context.Context, arg OpenSubscriptionCancellationParams) error {
-	_, err := q.db.Exec(ctx, openSubscriptionCancellation,
-		arg.MerchantID,
-		arg.SubscriptionID,
-		arg.CancelType,
-		arg.DecidedAt,
-	)
-	return err
-}
-
 const recordCardVersionChanges = `-- name: RecordCardVersionChanges :exec
 INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, decision, from_payment_method_id, to_payment_method_id, origin, actor, executor, operation_id)
@@ -497,22 +475,6 @@ func (q *Queries) ReleaseLandedParks(ctx context.Context, arg ReleaseLandedParks
 		return nil, err
 	}
 	return items, nil
-}
-
-const reverseSubscriptionCancellation = `-- name: ReverseSubscriptionCancellation :exec
-UPDATE billing.subscription_cancellations SET reversed_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND subscription_id = $3::uuid AND reversed_at IS NULL
-`
-
-type ReverseSubscriptionCancellationParams struct {
-	ReversedAt     time.Time
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-func (q *Queries) ReverseSubscriptionCancellation(ctx context.Context, arg ReverseSubscriptionCancellationParams) error {
-	_, err := q.db.Exec(ctx, reverseSubscriptionCancellation, arg.ReversedAt, arg.MerchantID, arg.SubscriptionID)
-	return err
 }
 
 const trackSubscriptionUnverified = `-- name: TrackSubscriptionUnverified :execrows

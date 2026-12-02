@@ -135,9 +135,11 @@ func (q *Queries) ListCatchUpSubscriptions(ctx context.Context, arg ListCatchUpS
 }
 
 const listPSPAwaiting = `-- name: ListPSPAwaiting :many
-SELECT s.psp_id, m.currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS mrr
+SELECT s.psp_id, m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS mrr
 FROM billing.subscriptions s
-JOIN billing.subscription_mrr m ON m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+JOIN (SELECT DISTINCT ON (l.subscription_id) l.subscription_id, l.currency, l.mrr
+      FROM billing.mrr_log l WHERE l.merchant_id = $1::uuid AND l.kind = 'level'
+      ORDER BY l.subscription_id, l.occurred_at DESC, l.id DESC) m ON m.subscription_id = s.id
 WHERE s.merchant_id = $1::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND m.mrr > 0
   AND ((s.status = 'unverified' AND s.unverified_reason = 'awaiting_provider')
        OR (s.status = 'active' AND s.current_period_ends_at <= $2::timestamptz
@@ -159,7 +161,8 @@ type ListPSPAwaitingRow struct {
 }
 
 // What awaits each PSP at now, per currency: its subscriptions unverified
-// awaiting it, and, while it is stale, its active ones whose renewal came due.
+// awaiting it, and, while it is stale, its active ones whose renewal came due,
+// at their level (neither has a cancel open).
 func (q *Queries) ListPSPAwaiting(ctx context.Context, arg ListPSPAwaitingParams) ([]ListPSPAwaitingRow, error) {
 	rows, err := q.db.Query(ctx, listPSPAwaiting, arg.MerchantID, arg.Now)
 	if err != nil {

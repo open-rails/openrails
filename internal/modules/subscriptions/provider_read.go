@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
-	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -81,31 +80,8 @@ func dateCustomer(ctx context.Context, q *gen.Queries, merchantID, subscriptionI
 // decision date it lacks. A chargeback keeps its own. The end's own write
 // applies it first (applyBookPendingEnd); this spends it, and settles an end written another way.
 func applyPendingImportEnd(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID) error {
-	ended, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+	_, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.ApplyPendingImportEnd(ctx, gen.ApplyPendingImportEndParams{MerchantID: merchantID, ID: subscriptionID, Note: models.ProviderConfirmedNote})
 	})
-	if err != nil || len(ended) == 0 {
-		return err
-	}
-	applied := ended[0].CancelType
-	if err := q.SetCancellationTypes(ctx, gen.SetCancellationTypesParams{MerchantID: merchantID, SubscriptionIds: []uuid.UUID{subscriptionID}}); err != nil {
-		return err
-	}
-	if applied == nil {
-		return nil
-	}
-	cause := ""
-	switch *applied {
-	case "user":
-		cause = "canceled"
-	case "merchant":
-		cause = "merchant_canceled"
-	case "expired":
-		cause = "expired"
-	case "chargeback":
-		cause = "chargeback"
-	default:
-		return nil
-	}
-	return mrrhistory.RecoverCause(ctx, q, merchantID, subscriptionID, cause)
+	return err
 }

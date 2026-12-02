@@ -227,7 +227,7 @@ func (h *Handler) crankOne(ctx context.Context, repo *solanasubs.SolanaSubscript
 				Rail:           &proc,
 				SubscriptionID: &subID,
 				CancelType:     models.CancelTypeUser,
-				CancelFeedback: &reason,
+				Reason:         &reason,
 				RevokeAccess:   true,
 			}); err != nil {
 				return crankOutcome{}, fmt.Errorf("solana crank: cancel membership: %w", err)

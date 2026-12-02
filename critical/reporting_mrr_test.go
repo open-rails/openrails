@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,10 +177,12 @@ func metricsWithoutJIT(t *testing.T) {
 func distinctCustomers(t *testing.T, w *world) int64 {
 	t.Helper()
 	var n, low int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), `SELECT COALESCE(sum(d), 0)::bigint, COALESCE(min(running), 0)::bigint FROM (
+	rows := mrrDerived(t, w, w.alpha.MerchantID().UUID(), settledBy(t, w), `SELECT COALESCE(sum(d), 0)::bigint, COALESCE(min(running), 0)::bigint FROM (
 		SELECT customer_logo_delta AS d, sum(customer_logo_delta) OVER (ORDER BY occurred_at, id) AS running
-		FROM `+booksTable(w, "mrr_movements")+` WHERE merchant_id = $1 AND occurred_at <= $2) x`,
-		w.alpha.MerchantID().UUID(), w.clock.Now()).Scan(&n, &low))
+		FROM mrr_mv WHERE occurred_at <= $2) x`, w.clock.Now())
+	defer rows.Close()
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Scan(&n, &low))
 	require.GreaterOrEqual(t, low, int64(0), "never fewer than no customers")
 	return n
 }
@@ -230,10 +233,9 @@ func mrrLeaves(t *testing.T) {
 	customers := func() int64 { return distinctCustomers(t, a.world) }
 	products := func() map[string]int64 {
 		t.Helper()
-		rows, err := a.pool.Query(t.Context(), "SELECT currency || ' ' || sum(delta)::text || ' ' || sum(subscriber_delta)::text FROM "+booksTable(a.world, "mrr_movement_lines")+
-			" WHERE merchant_id = $1 AND occurred_at <= $2 GROUP BY currency, product_id", mid, a.clock.Now())
-		require.NoError(t, err)
-		listed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		listed, err := pgx.CollectRows(mrrDerived(t, a.world, mid, settledBy(t, a.world),
+			"SELECT currency || ' ' || sum(delta)::text || ' ' || sum(subscriber_delta)::text FROM mrr_ln WHERE occurred_at <= $2 GROUP BY currency, product_id",
+			a.clock.Now()), pgx.RowTo[string])
 		require.NoError(t, err)
 		out := map[string]int64{}
 		for _, row := range listed {
@@ -503,7 +505,7 @@ func recurringMeasures(t *testing.T) {
 	require.Equal(t, map[string]int64{"churn": -10_000_000}, scheduled())
 	_, err = a.alpha.ResumeSubscription(t.Context(), back.ID)
 	require.NoError(t, err)
-	require.Equal(t, map[string]int64{"churn": -10_000_000}, scheduled(), "the same read is served from the cache for a minute")
+	require.Equal(t, map[string]int64{"churn": -10_000_000}, scheduled(), "the same read is served from the cache until it expires")
 	a.clock.Advance(metrics.CacheTTL)
 	require.Empty(t, scheduled(), "a resume takes the scheduled churn back")
 
@@ -596,28 +598,24 @@ func programLevels(t *testing.T) {
 
 // Every MRR measure, by itself, by each dimension it declares, by two, and
 // filtered by currency and by product, over time and not, in UTC and in New
-// York, reads its facts as the indexes allow: with sequential scans off no
-// relation is scanned whole and every scan's index condition names the
-// merchant; a movement, line, case or episode is read by an index-only scan
-// bounded by its instant, run once: no read repeats per edge.
+// York, reads as the indexes allow: with sequential scans off no relation is
+// scanned whole and every scan's index condition names the merchant; each
+// statement reading the MRR log reads it once, by an index-only scan of the
+// merchant's facts run once: no read repeats per edge.
 func mrrOnFacts(t *testing.T) {
 	a, _, sub := purchasedMembership(t)
 	york, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
-	// The facts' visibility is known, as it is on any table vacuumed once.
-	facts := map[string]string{"mrr_movements": "occurred_at", "mrr_movement_lines": "occurred_at", "mrr_risk_cases": "closed_at", "mrr_risk_episodes": "_at"}
-	for table := range facts {
-		_, err := a.pool.Exec(t.Context(), "VACUUM (ANALYZE) "+booksTable(a.world, table))
-		require.NoError(t, err)
-	}
-	byTime := map[string]string{"subscription_cancellations": "decided_at", "payment_attempts": "attempted_at"}
-	// What MRR is read from: the facts, and the state at-risk MRR, scheduled
+	// The log's visibility is known, as it is on any table vacuumed once.
+	_, err = a.pool.Exec(t.Context(), "VACUUM (ANALYZE) "+booksTable(a.world, "mrr_log"))
+	require.NoError(t, err)
+	byTime := map[string]string{"payment_attempts": "attempted_at"}
+	// What MRR is read from: the log, and the state at-risk MRR, scheduled
 	// changes and price migrations' moves (their rules, and the pushes a
 	// provider refused) are read from now; checkouts and card testing read
 	// the attempts in their window.
-	readable := []string{"mrr_movements", "mrr_movement_lines", "mrr_risk_cases", "mrr_risk_episodes", "subscription_mrr", "subscriptions",
-		"money_accounts", "payment_methods", "scheduled_changes", "price_migrations", "provider_intents", "prices", "subscription_cancellations", "products",
-		"payment_attempts", "invoice_lines"}
+	readable := []string{"mrr_log", "subscriptions", "customers", "money_accounts", "payment_methods", "scheduled_changes", "price_migrations",
+		"prices", "products", "provider_intents", "payment_attempts", "invoice_lines"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",
 		"net_new_mrr", "net_new_mrr_at_risk",
@@ -690,6 +688,7 @@ func mrrOnFacts(t *testing.T) {
 							}
 							require.NoError(t, json.Unmarshal([]byte(explained), &plans))
 							nodes := plans[0].Plan.all()
+							logReads := 0
 							for k, node := range nodes {
 								if node.Relation == "" {
 									continue
@@ -705,14 +704,17 @@ func mrrOnFacts(t *testing.T) {
 								if column, ok := byTime[node.Relation]; ok {
 									require.Contains(t, cond, column, "%s: %s", where, explained)
 								}
-								if column, ok := facts[node.Relation]; ok {
+								if node.Relation == "mrr_log" {
+									logReads++
 									require.Equal(t, "Index Only Scan", node.Type, "%s reads the heap: %s", where, explained)
-									// A covering index of another order may serve a read whose
-									// bound selects every row: the bound is then its filter.
-									require.Contains(t, cond+node.Filter, column, "%s is not bounded by its instant: %s", where, explained)
 									require.LessOrEqual(t, node.Loops, 1.0, "%s runs once per edge: %s", where, explained)
 								}
 							}
+							want := 0
+							if strings.Contains(st.SQL, "mrr_rows AS MATERIALIZED") {
+								want = 1
+							}
+							require.Equal(t, want, logReads, "%s by %v in %s reads the MRR log once: %s", name, q.By, zone, explained)
 							planned++
 						}
 					}

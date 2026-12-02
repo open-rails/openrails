@@ -1,4 +1,4 @@
-package metrics
+package mrrhistory
 
 // A live price migration's pending moves, as subscriptions.MigrationMoves
 // decides them short of a provider refusal still to come: subscription s on
@@ -23,17 +23,17 @@ const migrationMoveColumns = `g.to_price_id AS price_id,
     CASE WHEN tp.quantity IS NULL THEN 1 ELSE greatest(COALESCE(s.quantity, (tp.quantity->>'min')::integer), 1) END AS quantity,
     g.unit_mrr, greatest(g.effective_at, g.notice_ends_at) AS effective_at, g.created_at`
 
-// migrationMoveOfS is the pending move of the subscription aliased s in the
+// MigrationMoveOfS is the pending move of the subscription aliased s in the
 // enclosing query, for a LATERAL join.
-const migrationMoveOfS = `(SELECT ` + migrationMoveColumns + `
+const MigrationMoveOfS = `(SELECT ` + migrationMoveColumns + `
   FROM billing.prices sp
   JOIN billing.price_migrations g ON g.merchant_id = sp.merchant_id
   JOIN billing.prices tp ON tp.merchant_id = g.merchant_id AND tp.id = g.to_price_id
   WHERE sp.merchant_id = s.merchant_id AND sp.id = s.price_id AND ` + migrationMovePending + `)`
 
-// migrationMovesSQL is the merchant's pending moves, from its live rules:
+// MigrationMovesSQL is the merchant's pending moves, from its live rules:
 // subscription_id and migrationMoveColumns.
-func migrationMovesSQL(m string) string {
+func MigrationMovesSQL(m string) string {
 	return `(SELECT s.id AS subscription_id, ` + migrationMoveColumns + `
   FROM billing.price_migrations g
   JOIN billing.prices sp ON sp.merchant_id = g.merchant_id

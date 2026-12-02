@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -558,7 +557,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 	for _, s := range inserted {
 		landed[s.ID] = true
 	}
-	var dated, ccbill, pending []uuid.UUID
+	var ccbill, pending []uuid.UUID
 	var kept []member
 	for _, r := range rows {
 		f := facts[r.ID]
@@ -567,7 +566,6 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 			continue
 		}
 		if r.Status == string(models.StatusCanceled) {
-			dated = append(dated, r.ID)
 			if f.d.End.At.After(l.now) {
 				kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, &f.d.End.At})
 			}
@@ -600,10 +598,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 	if err := reconcile.QueuePSPReads(ctx, l.db, l.merchant, reconcile.PSPReadResolveSchedule, pending, l.now); err != nil {
 		return err
 	}
-	if len(dated) == 0 {
-		return nil
-	}
-	return l.q.DateImportedCancellations(ctx, gen.DateImportedCancellationsParams{MerchantID: l.merchant, SubscriptionIds: dated})
+	return nil
 }
 
 // member is a subscription's customer and the product it grants.
@@ -665,10 +660,8 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 		return fmt.Errorf("land the book's ends: %w", err)
 	}
 	ended := make(map[uuid.UUID]bool, len(endedRows))
-	ids := make([]uuid.UUID, 0, len(endedRows))
 	for _, s := range endedRows {
 		ended[s.ID] = true
-		ids = append(ids, s.ID)
 	}
 	for _, r := range rows {
 		f := facts[r.ID]
@@ -684,10 +677,7 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 			l.skipped(o)
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	return l.q.DateImportedCancellations(ctx, gen.DateImportedCancellationsParams{MerchantID: l.merchant, SubscriptionIds: ids})
+	return nil
 }
 
 // fillCancels fills in what the book owns of ended rows: why they ended and
@@ -712,9 +702,7 @@ func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid
 		return fmt.Errorf("fill in the book's cancels: %w", err)
 	}
 	types := map[uuid.UUID]string{}
-	var ids []uuid.UUID
 	for _, c := range changed {
-		ids = append(ids, c.ID)
 		types[c.ID] = models.DerefStr(c.CancelType)
 		sub := held[c.ID]
 		if sub.ProviderReadAt == nil && c.EndedAt != nil && (sub.EndedAt == nil || !sub.EndedAt.Equal(*c.EndedAt)) {
@@ -743,36 +731,7 @@ func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid
 		}
 		l.skipped(l.heldOutcome(f, sub, ""))
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	if err := l.q.SetCancellationTypes(ctx, gen.SetCancellationTypesParams{MerchantID: l.merchant, SubscriptionIds: ids}); err != nil {
-		return err
-	}
-	// Churn an unknown end wrote takes the reason now recorded.
-	for _, id := range ids {
-		if cause := mrrCancelCause(types[id]); cause != "unknown" {
-			if err := mrrhistory.RecoverCause(ctx, l.q, l.merchant, id, cause); err != nil {
-				return err
-			}
-		}
-	}
 	return nil
-}
-
-// mrrCancelCause is the MRR cause an import recovers from a cancel type.
-func mrrCancelCause(cancelType string) string {
-	switch models.CancelType(cancelType) {
-	case models.CancelTypeUser:
-		return "canceled"
-	case models.CancelTypeMerchant:
-		return "merchant_canceled"
-	case models.CancelTypeExpired:
-		return "expired"
-	case models.CancelTypeChargeback:
-		return "chargeback"
-	}
-	return "unknown"
 }
 
 func subscriptionKey(psp uuid.UUID, rail, ref string) string {

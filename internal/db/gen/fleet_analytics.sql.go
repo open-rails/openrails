@@ -13,8 +13,10 @@ import (
 )
 
 const fleetMRRByCurrency = `-- name: FleetMRRByCurrency :many
-SELECT m.currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS monthly_amount
-FROM billing.subscription_mrr m
+SELECT m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS monthly_amount
+FROM (SELECT DISTINCT ON (l.merchant_id, l.subscription_id) l.merchant_id, l.subscription_id, l.currency, l.mrr
+      FROM billing.mrr_log l WHERE l.kind = 'level'
+      ORDER BY l.merchant_id, l.subscription_id, l.occurred_at DESC, l.id DESC) m
 JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
 JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 WHERE s.status = 'active' AND s.deleted_at IS NULL AND (pr.billing_interval_hours > 0 OR pr.billing_interval_months > 0)
@@ -29,7 +31,8 @@ type FleetMRRByCurrencyRow struct {
 	MonthlyAmount int64
 }
 
-// Fleet MRR per currency, as the MRR facts count it.
+// Fleet MRR per currency: each active subscription's level, its latest MRR
+// fact.
 func (q *Queries) FleetMRRByCurrency(ctx context.Context, excludeMerchantID *uuid.UUID) ([]FleetMRRByCurrencyRow, error) {
 	rows, err := q.db.Query(ctx, fleetMRRByCurrency, excludeMerchantID)
 	if err != nil {

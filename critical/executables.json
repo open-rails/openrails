@@ -1827,6 +1827,24 @@
     "OR-J42-S57": [
       "TestMRRFacts/OR-J42-S57/a-history-a-provider-read-writes-is-the-history-the-live-changes-wrote"
     ],
+    "OR-J42-S58": [
+      "TestMRRRisk/OR-J42-S58/a-renewal-whose-charge-is-unknown-is-at-risk-as-unverified-and-healthy-once-it-settles-charged"
+    ],
+    "OR-J42-S60": [
+      "TestMRRFacts/OR-J42-S60/cancel-resume-cancel-keeps-both-decisions-each-with-its-own-type-reason-and-actor"
+    ],
+    "OR-J42-S61": [
+      "TestMRRFacts/OR-J42-S61/nothing-is-written-at-a-period-end-and-no-fact-is-dated-ahead"
+    ],
+    "OR-J42-S62": [
+      "TestMRRFacts/OR-J42-S62/a-restate-writes-the-same-history-twice-and-the-log-refuses-any-other-change"
+    ],
+    "OR-J42-S63": [
+      "TestMRRFacts/OR-J42-S63/two-subscriptions-of-one-customer-change-at-once-without-waiting-on-each-other"
+    ],
+    "OR-J42-S64": [
+      "TestMRRFacts/OR-J42-S64/a-write-stamped-before-the-latest-fact-lands-after-it"
+    ],
     "OR-J42-S35": [
       "TestMRRFacts/OR-J42-S35/an-add-on-bought-before-the-end-turns-the-churn-into-contraction"
     ],
