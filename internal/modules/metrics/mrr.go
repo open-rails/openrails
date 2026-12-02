@@ -704,6 +704,14 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure, del delinq
 		parts = append(parts, "SELECT "+strings.Join(sel, ", ")+"\nFROM unnest("+b.arg(now)+"::timestamptz[]) AS e(edge)\n"+
 			join+" ("+rows+") x ON "+on+"\nGROUP BY "+strings.Join(group, ", "))
 	}
-	sql := "(" + strings.Join(parts, ")\nUNION ALL\n(") + ")"
+	if len(parts) == 0 {
+		return stmt{}, fmt.Errorf("metrics: risk has no edge")
+	}
+	// One part stays bare: onLog folds its WITH into the log's, where a
+	// parenthesized one would be a second WITH.
+	sql := parts[0]
+	if len(parts) > 1 {
+		sql = "(" + strings.Join(parts, ")\nUNION ALL\n(") + ")"
+	}
 	return stmt{family: FamRisk, sql: sql, args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }

@@ -126,12 +126,12 @@ const createPriceMigration = `-- name: CreatePriceMigration :one
 
 INSERT INTO billing.price_migrations (
     merchant_id, from_price_id, from_product_id, from_price_key, to_price_id, unit_mrr,
-    effective_at, notice_ends_at, acknowledged_short_notice, created_at
+    effective_at, notice_ends_at, acknowledged_short_notice
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
     $4::text, $5::uuid, $6::bigint,
     $7::timestamptz, $8::timestamptz,
-    $9::bool, $10::timestamptz
+    $9::bool
 )
 RETURNING merchant_id, id, from_price_id, from_product_id, from_price_key, to_price_id, unit_mrr, effective_at, notice_ends_at, acknowledged_short_notice, created_at, canceled_at
 `
@@ -146,7 +146,6 @@ type CreatePriceMigrationParams struct {
 	EffectiveAt             time.Time
 	NoticeEndsAt            *time.Time
 	AcknowledgedShortNotice bool
-	CreatedAt               time.Time
 }
 
 // billing.price_migrations: a rule moving the subscribers of one price, or
@@ -155,6 +154,8 @@ type CreatePriceMigrationParams struct {
 // on a source created by the rule's creation; its moves are computed here,
 // never stored. A move's push is the provider intent keyed
 // price_migration_push:<migration>:<subscription>.
+// created_at is the database's, as its cohort's subscriptions' and prices'
+// are: the cohort compares them.
 func (q *Queries) CreatePriceMigration(ctx context.Context, arg CreatePriceMigrationParams) (BillingPriceMigration, error) {
 	row := q.db.QueryRow(ctx, createPriceMigration,
 		arg.MerchantID,
@@ -166,7 +167,6 @@ func (q *Queries) CreatePriceMigration(ctx context.Context, arg CreatePriceMigra
 		arg.EffectiveAt,
 		arg.NoticeEndsAt,
 		arg.AcknowledgedShortNotice,
-		arg.CreatedAt,
 	)
 	var i BillingPriceMigration
 	err := row.Scan(

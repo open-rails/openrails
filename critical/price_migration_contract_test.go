@@ -300,9 +300,11 @@ func TestPriceMigrationContracts(t *testing.T) {
 			acknowledged bool
 		}{{"unacknowledged-moves-a-renewal-later", false}, {"acknowledged-moves-at-the-next-renewal", true}} {
 			t.Run(c.name, func(t *testing.T) {
-				a, p, sub := purchasedMembership(t)
-				_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{RepriceNoticeWindowDays: ptr(1)}})
-				require.NoError(t, err)
+				a, p, sub := purchasedMembershipWith(t, 24, func(w *world) {
+					m := cfgMerchant(w.cfg, "alpha")
+					m.RepriceNoticeWindowDays = ptr(1)
+					setCfgMerchant(&w.cfg, "alpha", m)
+				})
 				target := migrationPrice(t, a, sub, "thirty-day", 30_000_000)
 				// An hour into the period: the window ends an hour past its renewal.
 				a.clock.Advance(time.Hour)

@@ -594,9 +594,8 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 		if err != nil {
 			return err
 		}
-		now := s.now().UTC()
 		params := gen.CreatePriceMigrationParams{MerchantID: mid.UUID(), ToPriceID: plan.target.ID, UnitMrr: unit, EffectiveAt: plan.effectiveAt,
-			NoticeEndsAt: plan.noticeEnds(now, days), AcknowledgedShortNotice: plan.acknowledge, CreatedAt: now}
+			NoticeEndsAt: plan.noticeEnds(s.now().UTC(), days), AcknowledgedShortNotice: plan.acknowledge}
 		if plan.fromPrice != nil {
 			params.FromPriceID = &plan.fromPrice.ID
 		} else {
