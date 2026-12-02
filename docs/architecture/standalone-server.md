@@ -76,7 +76,7 @@ Without the default manifest the server boots control-plane only.
   enabled, and `trustedIssuerRouteGroups` (token endpoint, SCIM directory) for a
   resource server. Browser OIDC and AuthKit's admin surface are never mounted.
 - `FleetAnalytics` and `FleetTimeseries` aggregate across merchants for the operator.
-- Lifecycle methods (`DeleteMerchant`, `RetireUnusedMerchant`, `PurgeMerchant`, …) call
+- Lifecycle methods (`DeleteMerchant`, `DeleteUnusedMerchant`, `PurgeMerchant`, …) call
   the engine's [merchant configuration](merchant-configuration.md) services.
 
 ### HTTP
@@ -171,13 +171,13 @@ retention classes and the billing archive.
 
 ### 7. Work scales with activity
 The server schedules nothing of its own: the boot manifest is reconciled once, and
-while a merchant is unprovisioned `retry.Forever` re-runs it with backoff. Retirement
-recovery and fleet analytics run when the operator calls them.
+while a merchant is unprovisioned `retry.Forever` re-runs it with backoff. Pending
+group deletions and fleet analytics run when the operator calls them.
 
 Checks:
 - `server/` registers no periodic job; `RiverJobs` is the engine's contribution.
 - `ReconcileBootMerchantManifest` starts a background retry only while a merchant is unprovisioned, and it stops once all are.
-- `CompletePendingMerchantRetirements` takes a bounded limit.
+- `CompletePendingGroupDeletions` takes a bounded limit.
 
 ### 8. Abuse protection
 Every native route passes the engine's rate limiter and the 1 MiB body cap, and AuthKit applies its own default buckets. Listener timeouts bound slow peers. Native registration is invite-only; open registration needs `MerchantCreation`, whose admission asks for a verified email and, past the free allowance, a vaulted payment method.
@@ -190,7 +190,7 @@ Checks:
 - `validate` refuses `RegistrationModeOpen` without `MerchantCreation`.
 
 ### 9. Destructive-action safeguards
-`PurgeMerchant` uses the engine's gated purge, `RetireUnusedMerchant` refuses any
+`PurgeMerchant` uses the engine's gated purge, `DeleteUnusedMerchant` refuses any
 activity, and the merchant handle's `ClearDestructiveHold` (`ActingFor` the
 operator in process) needs a reason and a person other than the hold's opener. Gap:
 `DeleteMerchant`, `RestoreMerchant` and an operator's `RenameMerchant` record no

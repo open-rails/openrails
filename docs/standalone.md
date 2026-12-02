@@ -254,7 +254,7 @@ OpenRails derives its AuthKit's configuration ([the server's AuthKit](#the-serve
 |---|---|---|
 | `auth.keys.path` | unset: AuthKit reads `/vault/auth`, or for a loopback `public_url` generates development keys beneath `XDG_STATE_HOME` (the image sets it to `/vault/auth`) | the directory holding `keys.json` and `totp.key` (`AUTH_KEYS_PATH`), neither group- nor world-writable; file-watched |
 
-A merchant renames at most every 72 hours, and a former name forwards and stays reserved for 90 days.
+A renamed merchant answers only at its new name: its former name resolves nothing and another merchant may claim it.
 
 **The admin console**
 
@@ -701,7 +701,7 @@ instances NTP-synchronized. Two fences stop a copy from billing:
   `openrails book status` says so; `openrails book arm --by NAME` arms it once
   every other copy is stopped. A promoted physical replica or a physical clone
   keeps the identity: rotate the PSP credentials before running a clone.
-- **Merchant controls.** `billing.merchant_controls` holds one merchant's writes ([merchant controls](#merchant-controls)). A billing export leaves its source readonly and an import lands readonly, rebills held and disarmed until `openrails merchant writes full --merchant NAME --by NAME --reason TEXT` and `openrails merchant rebills release`.
+- **Merchant controls.** The merchant's `billing.merchants` row holds its writes ([merchant controls](#merchant-controls)). A billing export leaves its source readonly and an import lands readonly, rebills held and disarmed until `openrails merchant writes full --merchant NAME --by NAME --reason TEXT` and `openrails merchant rebills release`.
 
 Move a merchant only by a billing archive ([backup and restore](#backup-and-restore)),
 and never restart a stale source as a rollback.
@@ -745,7 +745,7 @@ lists each provider call and local change behind them.
 
 ## Merchant controls
 
-Each merchant has three operator controls, one row of `billing.merchant_controls`. A merchant without one, as every new merchant is (created by the manifest, `openrails merchants create`, the console or a host's declaration), is `readonly`, its rebills held and its destructive actions disarmed: OpenRails sends nothing to its providers, armed credentials or not, until an operator turns writes on. The upgrade that made this the default wrote each existing merchant what it had (writes `full`, rebills released), so none changed. One merchant's controls never hold another's.
+Each merchant has three operator controls, columns of its `billing.merchants` row. Every new merchant (created by the manifest, `openrails merchants create`, the console or a host's declaration) is `readonly`, its rebills held and its destructive actions disarmed: OpenRails sends nothing to its providers, armed credentials or not, until an operator turns writes on. One merchant's controls never hold another's.
 
 Change them with the CLI, the console (Settings, PSPs: root or the merchant's owner, with a warning before `full`) or `PATCH /v1/merchant/controls` (`merchant:config:manage`, a person signed in or the in-process host, never an API key: `403 person_required`); `GET /v1/merchant/controls` reads them. Every command names one merchant (`--merchant NAME`) or every merchant in the directory (`--all-merchants`), and requires `--by NAME` and `--reason TEXT`; each change is a `controls` entry of the merchant's configuration history (`GET /v1/merchant/changes`), and a control already at its value records nothing.
 
@@ -1035,7 +1035,9 @@ purge, PITR is the only way back), a provider read (providers hold no access,
 grants or ledger).
 
 **Deleting a merchant.** `openrails merchants delete` is soft: off the lists,
-credentials resolve nothing, records kept; `merchants restore` brings it back.
+credentials resolve nothing, records kept, and its AuthKit group's deletion is
+queued; `merchants restore` brings it back until a hosted product's
+`CompletePendingGroupDeletions` deletes the group.
 `openrails merchant purge --merchant NAME --by NAME` records an inventory;
 typing back its id, row count and confirmation phrase (`--inventory`,
 `--expect-rows`, `--confirm`) with its destructive actions armed deletes the merchant's rows
@@ -1065,7 +1067,7 @@ the merchant the token is bound to.
 | `openrails apply-merchant-config --merchant NAME --file PATH` | apply configuration metadata by revision (Vault only) |
 | `openrails catalog apply FILE --merchant NAME` | apply a catalog document; startup never does |
 | `openrails billing export`, `openrails billing import`, `openrails billing prepare-target` | move one merchant's billing ([backup and restore](#backup-and-restore)) |
-| `openrails merchants list`, `merchants get`, `merchants create`, `merchants rename`, `merchants delete`, `merchants restore` | the merchant directory; delete is soft, a rename forwards the former name for 90 days |
+| `openrails merchants list`, `merchants get`, `merchants create`, `merchants rename`, `merchants delete`, `merchants restore` | the merchant directory; delete is soft, a renamed merchant answers only at its new name |
 | `openrails merchant controls`, `merchant writes`, `merchant rebills`, `merchant destructive` | a merchant's controls ([merchant controls](#merchant-controls)) |
 | `openrails merchant forecast` | what a merchant's controls hold ([forecast and pending actions](#forecast-and-pending-actions)) |
 | `openrails merchant purge` | record a purge inventory, or with it typed back delete the merchant permanently |

@@ -177,7 +177,7 @@ Money-moving types include `nmi_sale`, `subscription_collection`,
 
 ### Posture
 
-- **Write posture** (`controls.View`): the merchant's `merchant_controls.writes` (`full` without a row); `readonly` in a database whose book was never armed (`openrails book arm`), and when the controls cannot be read. Each wire choke (the Stripe transport, the NMI, CCBill, Basis Theory, HyperSwitch and Solana clients), provider operations, Solana plan publishing, Stripe webhook registration and usage collection read the posture of the merchant they write for through it; nothing else reads the table.
+- **Write posture** (`controls.View`): the merchant's `merchants.writes` (`readonly` for a new merchant); `readonly` in a database whose book was never armed (`openrails book arm`), and when the controls cannot be read. Each wire choke (the Stripe transport, the NMI, CCBill, Basis Theory, HyperSwitch and Solana clients), provider operations, Solana plan publishing, Stripe webhook registration and usage collection read the posture of the merchant they write for through it; nothing else reads the table.
 - **Rebill brake** (`controls.View.RebillHold`, `intents.RebillHold`): while `rebills_held`, a system-origin charge (engine renewal or retry, NMI recurring recovery, scheduled usage collection, Solana renewal pull) is not selected by the due pass, is refused at admission (`controls.ErrRebillsHeld`) and parks unsent at execution. A user-origin charge, the customer's own, never waits. `GateExecution` runs user, admin and provider
   origins under `limited`, system origin only under `full`, nothing under
   `readonly`. The transports refuse writes again in `readonly`
@@ -308,7 +308,7 @@ Checks:
 
 Deletes (NMI subscription deletes, CCBill cancels, card deletes:
 `ArmedIntentTypes`) pass the merchant's destructive arming (`destructive.Gate`
-on `merchant_controls.destructive_armed`; it starts disarmed, so nothing
+on `merchants.destructive_armed`; it starts disarmed, so nothing
 destructive runs and pulls stay advisory until an operator arms it; a card
 delete the customer or an operator explicitly asked for, a customer's
 accepted cancel, and the NMI delete of a schedule whose charge a provider's

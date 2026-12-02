@@ -1210,17 +1210,17 @@
     {
       "id": "OR-J32-S02",
       "journey": "J32",
-      "name": "Concurrent or too-early rename respects ownership and cooldown"
+      "name": "Concurrent renames claim a name once, and a merchant renames again at once"
     },
     {
       "id": "OR-J32-S03",
       "journey": "J32",
-      "name": "Delete or retire refuses active obligations and closes authority"
+      "name": "Unused merchant deletion refuses a used merchant or another group, and a staff deletion closes authority until restored"
     },
     {
       "id": "OR-J32-S04",
       "journey": "J32",
-      "name": "Unused merchant retirement releases exact group and retries preserve a reclaimed name owner"
+      "name": "Unused merchant deletion deletes its exact group and retries preserve a reclaimed name owner"
     },
     {
       "id": "OR-J32-S05",
@@ -1246,6 +1246,16 @@
       "id": "OR-J32-S09",
       "journey": "J32",
       "name": "A merchant whose billing still runs (a live or pending subscription, subscription access still paid for, an open invoice, an unfinished provider operation) is not soft-deleted, so its customers keep reaching it to cancel, pay and use what they paid for; wound down, it deletes and its routes refuse"
+    },
+    {
+      "id": "OR-J32-S10",
+      "journey": "J32",
+      "name": "A renamed merchant answers only at its new name: its former name resolves nothing and is free to claim"
+    },
+    {
+      "id": "OR-J32-S11",
+      "journey": "J32",
+      "name": "Deleting an unused merchant deletes its AuthKit group and records permission_group_deleted_at; a staff-deleted merchant's group is deleted by the pending group deletions, after which it cannot be restored, and one restored first keeps its group"
     },
     {
       "id": "OR-J34-S01",
@@ -1831,6 +1841,16 @@
       "id": "OR-J06-S147",
       "journey": "J06",
       "name": "A merchant document refused in Vault, whether it fails its checks or does not decode, keeps its served revision and names refused_revision; an edit merged into the served revision, one naming it and an alert-webhook create answer 409 revision_mismatch and leave it newest, and only an update naming refused_revision replaces it with the served document and the edit"
+    },
+    {
+      "id": "OR-J06-S148",
+      "journey": "J06",
+      "name": "A new merchant's row is readonly, rebills held and disarmed, with no change recorded, and its posture, rebill hold and destructive gate read it so"
+    },
+    {
+      "id": "OR-J06-S149",
+      "journey": "J06",
+      "name": "Each switch change (writes, rebills held, destructive armed) lands on the merchant's row, takes effect at its gate and is recorded in the history with its actor, source, reason and before and after"
     },
     {
       "id": "OR-J06-S14",

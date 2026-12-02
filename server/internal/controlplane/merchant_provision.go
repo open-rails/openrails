@@ -57,9 +57,9 @@ func (c *ControlPlane) CreateMerchant(ctx context.Context, name, ownerUserID str
 	})
 }
 
-// ProvisionMerchant returns the live merchant a current or former name
-// resolves to, or creates one bound to a new AuthKit group owned by
-// ownerUserID. created reports whether this call claimed the name.
+// ProvisionMerchant returns the live merchant a name resolves to, or creates
+// one bound to a new AuthKit group owned by ownerUserID. created reports
+// whether this call claimed the name.
 func (c *ControlPlane) ProvisionMerchant(ctx context.Context, name, ownerUserID string) (*merchants.Merchant, bool, error) {
 	directory, err := c.directory()
 	if err != nil {

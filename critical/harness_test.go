@@ -126,6 +126,11 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	w.local, err = w.engine.LocalMerchant(w.alpha.MerchantID())
 	require.NoError(t, err)
 	if w.posture != "" {
+		// The fixture's merchants bill at once: rebills released, writes at
+		// the world's posture.
+		for _, id := range declaredMerchants(w) {
+			setControl(t, w, "rebills_held", false, id)
+		}
 		setWritePosture(t, w, w.posture, declaredMerchants(w)...)
 	}
 	// A mailbox reading what was sent first sends the alerts due, as the
@@ -168,18 +173,24 @@ func setWritePosture(t *testing.T, w *world, mode string, merchants ...billing.M
 
 // setControl stores one of the merchants' controls (writes, rebills_held or
 // destructive_armed) as fixture setup, outside the history an operator's
-// change records. A merchant without controls starts from writes full,
-// rebills released and destructive actions disarmed.
+// change records.
 func setControl(t *testing.T, w *world, column string, value any, merchants ...billing.MerchantID) {
 	t.Helper()
 	require.Contains(t, []string{"writes", "rebills_held", "destructive_armed"}, column)
-	table := pgx.Identifier{w.schema, "merchant_controls"}.Sanitize()
+	table := pgx.Identifier{w.schema, "merchants"}.Sanitize()
 	for _, id := range merchants {
-		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+table+" (merchant_id, writes, rebills_held, destructive_armed) VALUES ($1, 'full', false, false) ON CONFLICT (merchant_id) DO NOTHING", id.UUID())
+		tag, err := w.pool.Exec(t.Context(), "UPDATE "+table+" SET "+column+" = $2 WHERE id = $1", id.UUID(), value)
 		require.NoError(t, err)
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+table+" SET "+column+" = $2 WHERE merchant_id = $1", id.UUID(), value)
-		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
 	}
+}
+
+// destructiveArmed is the merchant's stored destructive arming.
+func destructiveArmed(t *testing.T, w *world, id billing.MerchantID) bool {
+	t.Helper()
+	var armed bool
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT destructive_armed FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE id = $1", id.UUID()).Scan(&armed))
+	return armed
 }
 
 // criticalClickHouse is a connection to the owned ClickHouse; the world's

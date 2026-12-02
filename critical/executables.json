@@ -802,13 +802,13 @@
       "TestMerchantHost/OR-J32-S01/provision-find-list-rename-retains-identity"
     ],
     "OR-J32-S02": [
-      "TestMerchantHost/OR-J32-S02/concurrent-name-claim-and-cooldown"
+      "TestMerchantHost/OR-J32-S02/concurrent-name-claim-has-one-winner-and-renames-again-at-once"
     ],
     "OR-J32-S03": [
-      "TestMerchantHost/OR-J32-S03/used-retirement-refused-and-deletion-closes-authority"
+      "TestMerchantHost/OR-J32-S03/used-merchant-deletion-refused-and-deletion-closes-authority"
     ],
     "OR-J32-S04": [
-      "TestMerchantHost/OR-J32-S04/retirement-retry-preserves-reclaimed-name-owner"
+      "TestMerchantHost/OR-J32-S04/unused-deletion-retry-preserves-reclaimed-name-owner"
     ],
     "OR-J32-S05": [
       "TestMerchantHost/OR-J32-S05/cli-purge-queues-its-vault-cleanup"
@@ -824,6 +824,12 @@
     ],
     "OR-J32-S09": [
       "TestMerchantHost/OR-J32-S09/a-merchant-still-billing-its-customers-is-not-deleted"
+    ],
+    "OR-J32-S10": [
+      "TestMerchantHost/OR-J32-S10/a-renamed-merchant-answers-only-at-its-new-name"
+    ],
+    "OR-J32-S11": [
+      "TestMerchantHost/OR-J32-S11/deleting-a-merchant-deletes-its-permission-group"
     ],
     "OR-J34-S01": [
       "TestDestructiveControls/OR-J34-S01/ceiling-persists-original-actor-target-and-denied-effect"
@@ -1020,6 +1026,12 @@
     ],
     "OR-J06-S147": [
       "TestMerchantConfigEdits/OR-J06-S147/a-refused-merchant-document-is-replaced-only-by-an-edit-naming-its-revision"
+    ],
+    "OR-J06-S148": [
+      "TestMerchantControls/OR-J06-S148/a-new-merchant-is-readonly-rebills-held-and-disarmed-on-its-row"
+    ],
+    "OR-J06-S149": [
+      "TestMerchantControls/OR-J06-S149/each-switch-change-is-recorded-with-its-actor-and-reason-and-takes-effect"
     ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"

@@ -26,9 +26,8 @@
 // billing.RootMerchantsCreate, who owns the merchant.
 //
 // A merchant's UUID is its identity; its name is a lookup key, unique among
-// live merchants. Naming governs renames: the former name stays an alias no
-// one else may claim until it expires, and deleting or retiring releases
-// names. MerchantCreation gates ProvisionMerchant for an owner: a verified
+// live merchants. Naming governs renames: a renamed merchant answers only at
+// its new name, and deleting it releases its name. MerchantCreation gates ProvisionMerchant for an owner: a verified
 // email, FreeAllowance owned merchants, then a vaulted payment method
 // (Deps.HasVaultedPaymentMethod); refusals are billing.ErrInvalidMerchantSlug,
 // ErrMerchantSlugReserved, ErrMerchantCreationEmailUnverified,
@@ -37,11 +36,12 @@
 // before treating it as a repair. Ownerless provisioning is an ungated
 // operator act.
 //
-// DeleteMerchant is soft and RestoreMerchant undoes it. PurgeMerchant is
-// permanent: it needs MerchantPurgeInventory's id, row count and confirmation
-// phrase typed back with the kill switch on, and a job then deletes the
-// merchant's Vault configuration. RetireUnusedMerchant tombstones a merchant
-// with no activity at all and releases its name and AuthKit group;
-// CompletePendingMerchantRetirements retries failed group releases. Nothing
+// DeleteMerchant is soft: it queues the deletion of the merchant's AuthKit
+// group, which CompletePendingGroupDeletions carries out, and RestoreMerchant
+// undoes it until then. PurgeMerchant is permanent: it needs
+// MerchantPurgeInventory's id, row count and confirmation phrase typed back
+// with the kill switch on, and a job then deletes the merchant's Vault
+// configuration. ListUnusedMerchants lists merchants that never used OpenRails
+// and DeleteUnusedMerchant deletes one with its AuthKit group at once. Nothing
 // here revokes cards at a PSP or removes the ledger.
 package server

@@ -88,8 +88,6 @@ var Tables = map[string]Table{
 	"usage_totals":                  {Rows, "rows are deleted a day after their period's late usage window closes (36 days after period_ends_at), once none of the period's rows is unposted."},
 
 	"merchants":                  {Class: State},
-	"merchant_slug_aliases":      {Class: State},
-	"merchant_controls":          {Class: State},
 	"book_identity":              {Class: State},
 	"usage_pending":              {Class: State},
 	"run_leases":                 {Class: State},
