@@ -26,9 +26,10 @@ npm with provenance. Guides: [frontend](../client.md#invoices-and-checkout),
 
 `AccountBilling` shows subscriptions, payment methods, history and usage, and runs cancel, resume, plan and card changes. Payment forms send the total the customer saw and tokenize card data in the PSP's fields. Amounts use BigInt and the currency registry, and a Stripe wallet is offered when the total converts exactly into minor units. `BillingNotification` and `isBillingNotification` render billing notices in AuthKit UI's inbox.
 
-**Staff console.** `BillingAdmin` takes `baseUrl`, `auth` (`authFetch`, or
-`resourceFetch` with `exchange`), `basePath`, `navigation`, `merchant`,
-`appearance` and an optional `queryClient`; each instance owns its
+**Staff console.** `BillingAdmin` takes `baseUrl`, `auth` (`authFetch`, and
+`resourceFetch` for `exchange`), `exchange` (the standalone server's resource),
+`basePath`, `navigation`, `merchant`, `appearance` and an optional
+`queryClient`; each instance owns its
 transport and TanStack Query cache. It reads `GET /v1/admin/access`
 (`src/admin/lib/capabilities.ts`), or takes the host's read as `access`, and shows only the areas the caller may use:
 customer support (customers, subscriptions, payments, invoices), catalog, merchant
@@ -139,15 +140,25 @@ Checks:
 
 ## Tests
 
-- `TestPublicSDK` (OR-J04-S01, OR-J04-S03, OR-J04-S04) runs
+- `TestPublicSDK` (OR-J04-S01, OR-J04-S03, OR-J04-S04, OR-J04-S75) runs
   `critical/client.spec.ts` in Chromium against an OpenRails engine over real HTTP
   and PostgreSQL.
-- `TestMerchantConsole` (OR-J38-S30 to OR-J38-S34, OR-J38-S41, OR-J38-S53 to OR-J38-S56) runs
-  `critical/admin/console.spec.ts` against the built admin.
-- `TestHostedBrowser` (OR-J03-S04) runs `critical/hosted/checkout.spec.ts`;
-  `TestHostedCheckout` (OR-J03-S01, OR-J03-S02, OR-J03-S03, OR-J03-S05) serves the
+- `TestMerchantConsole` (OR-J38-S30, OR-J38-S33, OR-J38-S34, OR-J38-S41, OR-J38-S53 to
+  OR-J38-S58, OR-J38-S85, OR-J38-S99 to OR-J38-S101, OR-J38-S120 to OR-J38-S126) runs
+  `critical/admin/console.spec.ts` against the built admin. `TestConsoleRefresh`
+  (OR-J38-S49, OR-J38-S50, OR-J42-S49, OR-J42-S50, OR-J42-S53, OR-J42-S55, OR-J42-S56),
+  `TestDashboardReports` (OR-J38-S62 to OR-J38-S64), `TestKnownThroughMetrics`
+  (OR-J42-S44 to OR-J42-S48, OR-J42-S54), `TestPlans` (OR-J38-S61), `TestCheckoutConsole`
+  (OR-J08-S88), `TestConnections` (OR-J06-S120) and `TestImportPreviewBrowser`
+  (OR-J61-S37) run cases of the same spec.
+- `TestInvoicePaymentBrowser` (OR-J04-S78, OR-J04-S79, OR-J04-S97 to OR-J04-S100) runs
+  `critical/invoice/payment.spec.ts`.
+- `TestHostedBrowser` (OR-J03-S04, OR-J03-S07, OR-J03-S09) runs `critical/hosted/checkout.spec.ts`;
+  `TestHostedCheckout` (OR-J03-S01 to OR-J03-S03, OR-J03-S05, OR-J03-S06, OR-J03-S08) serves the
   built `web/pay/dist`. OR-J01-S09 calls the built client from the
   repository's `critical/customer_binding_sdk.mjs`.
+- `TestConsoleFirstRun` (OR-J01-S41 to OR-J01-S43, OR-J01-S61) runs `web/console`'s own
+  browser suite against the built console.
 - Static: `pnpm critical:static` (typecheck, lint, `check-package.mjs`), the
   admin-entry check in `pnpm build`, and `pnpm contract:check`.
-- Gaps: billing-ui has no unit tests. `web/pay` has no Playwright suite of its own, and nothing in the repository runs `server/ci/paymentpage`. No browser scenario opens the catalog beyond a price's Verify, or the payments, reports or alert settings pages, edits a dashboard, or checks the locale bundles.
+- Gaps: billing-ui has no unit tests. `web/pay` has no Playwright suite of its own, and nothing in the repository runs `server/ci/paymentpage`. No browser scenario opens the catalog beyond a price's Verify, or the alert settings page, edits a dashboard, or checks the locale bundles.
