@@ -57,5 +57,9 @@ func PagePath(invoice billing.InvoiceID) string { return PagePrefix + invoice.St
 // URL is the pay URL: the page for the invoice on the checkout origin,
 // with the secret in the fragment, which browsers never send to a server.
 func URL(origin string, invoice billing.InvoiceID, secret string) string {
-	return strings.TrimRight(origin, "/") + PagePath(invoice) + "#" + secret
+	return documentURL(origin, invoice.String(), secret)
+}
+
+func documentURL(origin, id, secret string) string {
+	return strings.TrimRight(origin, "/") + PagePrefix + id + "#" + secret
 }

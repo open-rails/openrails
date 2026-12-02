@@ -52,6 +52,7 @@ type CreateInput struct {
 	Key           string
 	Digest        []byte
 	LinesDigest   []byte
+	Attach        func(context.Context, *gen.Queries, gen.BillingCheckoutSession, bool, time.Time) error
 }
 
 // Session holds frozen checkout lines with their stored parent.
@@ -83,6 +84,13 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
 			return err
 		}
+		now := s.now()
+		attach := func(row gen.BillingCheckoutSession, replay bool) error {
+			if in.Attach != nil {
+				return in.Attach(ctx, q, row, replay, now)
+			}
+			return nil
+		}
 		if in.Key != "" {
 			row, err := q.GetCheckoutSessionByKey(ctx, gen.GetCheckoutSessionByKeyParams{MerchantID: merchantID, IdempotencyKey: in.Key})
 			switch {
@@ -90,12 +98,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 				return billing.ErrIdempotencyKeyReused
 			case err == nil:
 				id, found = row.ID, true
-				return nil
+				return attach(row, true)
 			case !db.IsNotFound(err):
 				return err
 			}
 		}
-		now := s.now()
 		if len(in.LinesDigest) > 0 {
 			prior, err := q.GetOpenCheckoutSessionByLines(ctx, gen.GetOpenCheckoutSessionByLinesParams{
 				MerchantID: merchantID, CustomerID: in.CustomerID, LinesDigest: in.LinesDigest,
@@ -103,7 +110,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 			switch {
 			case err == nil && prior.ExpiresAt.After(now):
 				id, found = prior.ID, true
-				return nil
+				return attach(prior, true)
 			case err == nil:
 				expiredAttempt, err = expire(ctx, q, prior, now)
 				if err != nil {
@@ -152,7 +159,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 			_, err := s.complete(ctx, s.database.NewWithPgxTx(tx), row, nil, now)
 			return err
 		}
-		return nil
+		return attach(row, false)
 	})
 	if err != nil {
 		return nil, false, err
@@ -327,6 +334,11 @@ func (s *Session) View() billing.CheckoutSession {
 		Payment:        billing.InvoicePayment{Status: billing.InvoicePaymentStatus(s.PaymentStatus)},
 		PaymentOptions: []billing.InvoicePaymentOption{}, Lines: make([]billing.CheckoutSessionLine, 0, len(s.Lines)),
 	}
+	if len(s.PayUrlSecretHash) > 0 {
+		out.SuccessURL, out.CancelURL = s.SuccessUrl, s.CancelUrl
+		out.SavedPaymentMethods = s.SavedPaymentMethods != nil && *s.SavedPaymentMethods
+		out.Embedded = s.Embedded != nil && *s.Embedded
+	}
 	if s.InvoiceID != nil {
 		id := billing.InvoiceID(*s.InvoiceID)
 		out.InvoiceID = &id
@@ -377,4 +389,21 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, session, attempt uuid.
 		MerchantID: mid.UUID(), ID: session, AttemptID: attempt, LastPaymentError: raw, Now: now,
 	})
 	return err
+}
+
+// MarkSubmitted records when the customer tried to pay and fills missing
+// request facts from that first submission.
+func (s *Service) MarkSubmitted(ctx context.Context, customer billing.CustomerID, id billing.CheckoutSessionID, facts invoices.CheckoutFacts, now time.Time) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	params := gen.MarkCheckoutSessionSubmittedParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), ID: id.UUID(), Now: now}
+	if facts.IPCountry != "" {
+		params.IpCountry = &facts.IPCountry
+	}
+	if facts.Language != "" {
+		params.Language = &facts.Language
+	}
+	return s.database.Gen(ctx).MarkCheckoutSessionSubmitted(ctx, params)
 }

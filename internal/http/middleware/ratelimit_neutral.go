@@ -517,17 +517,16 @@ func ClassifyBucket(path, method string) string {
 	}
 }
 
-// isPurchasePath is a buyer paying: creating an invoice, paying or confirming
-// one, or a wallet's Solana Pay request for one.
+// isPurchasePath recognizes the customer and wallet operations that can pay.
 func isPurchasePath(path string) bool {
-	if path == "/v1/me/invoices" {
+	switch path {
+	case "/v1/me/invoices", "/v1/me/checkout-sessions":
 		return true
 	}
-	rest, mine := strings.CutPrefix(path, "/v1/me/invoices/")
-	if mine {
-		return strings.HasSuffix(rest, "/pay") || strings.HasSuffix(rest, "/confirm")
+	if strings.HasPrefix(path, "/v1/me/invoices/") || strings.HasPrefix(path, "/v1/me/checkout-sessions/") {
+		return strings.HasSuffix(path, "/pay") || strings.HasSuffix(path, "/confirm")
 	}
-	return strings.HasPrefix(path, "/v1/invoices/") && strings.HasSuffix(path, "/solana-pay")
+	return (strings.HasPrefix(path, "/v1/invoices/") || strings.HasPrefix(path, "/v1/checkout-sessions/")) && strings.HasSuffix(path, "/solana-pay")
 }
 
 // CardAttackCaptcha is the captcha a merchant under a card-testing attack

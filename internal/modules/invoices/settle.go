@@ -157,7 +157,7 @@ func (s *Service) holdBeside(ctx context.Context, d *db.DB, invoice *Invoice, ch
 	if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, s.now()); err != nil {
 		return false, err
 	}
-	return true, intents.RefundLateInvoicePayment(ctx, d, payment, s.Clock)
+	return true, intents.RefundLatePayment(ctx, d, payment, s.Clock)
 }
 
 // settle is Paid for a locked invoice; charge is nil for a free invoice.
@@ -219,7 +219,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 			if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, now); err != nil {
 				return "", err
 			}
-			return OutcomeRefunded, intents.RefundLateInvoicePayment(ctx, d, payment, s.Clock)
+			return OutcomeRefunded, intents.RefundLatePayment(ctx, d, payment, s.Clock)
 		}
 	}
 	number, err := q.NextInvoiceNumber(ctx)

@@ -150,6 +150,63 @@ func TestHostedCheckout(t *testing.T) {
 		require.NotContains(t, csp, "evil.critical.invalid")
 		require.Empty(t, headers.Get("Access-Control-Allow-Origin"))
 	})
+	t.Run("OR-J03-S08/checkout-session-link-is-bound-to-its-purchase", func(t *testing.T) {
+		var page *httptest.Server
+		a, _ := newPaymentWorld(t, func(w *world) {
+			declaration := cfgMerchant(w.cfg, "alpha")
+			declaration.Checkout = &billing.MerchantCheckoutSettings{EmbedOrigins: []string{alphaSite}}
+			setCfgMerchant(&w.cfg, "alpha", declaration)
+			page = declareCheckoutPage(t, &w.cfg, &w.deps)
+		})
+		serveCheckoutPage(t, page, a.engine)
+		price := hostProduct(t, a.alpha, "checkout-pay-link")
+		create := billing.CreateCheckoutSessionParams{
+			CustomerID: customerOf(a.alice), Lines: []billing.InvoiceLineParams{{PriceID: price.ID}},
+			PayURL: &billing.CheckoutPayURLParams{Embedded: true, SuccessURL: alphaSite + "/done?session={CHECKOUT_SESSION_ID}"},
+		}
+		first, err := a.alphaRemote.CreateCheckoutSession(t.Context(), "merchant-checkout-link", create)
+		require.NoError(t, err)
+		require.NotNil(t, first.PayURL)
+		require.Equal(t, ptr(alphaSite+"/done?session="+first.ID.String()), first.SuccessURL)
+		retry, err := a.alphaRemote.CreateCheckoutSession(t.Context(), "merchant-checkout-link", create)
+		require.NoError(t, err)
+		require.Equal(t, first.PayURL, retry.PayURL)
+		address, err := url.Parse(*first.PayURL)
+		require.NoError(t, err)
+		require.Equal(t, "/pay/"+first.ID.String(), address.Path)
+		require.NotEmpty(t, address.Fragment)
+		status, headers, raw := hostPageRequest(t, page, http.MethodGet, address.Path, "", nil)
+		require.Equal(t, 200, status, string(raw))
+		require.Contains(t, headers.Get("Content-Security-Policy"), "frame-ancestors "+alphaSite)
+		path := "/v1/me/checkout-sessions/" + first.ID.String()
+		status, headers, raw = hostPageRequest(t, page, http.MethodGet, path, address.Fragment, nil)
+		require.Equal(t, 200, status, string(raw))
+		require.Equal(t, "no-store", headers.Get("Cache-Control"))
+		var found billing.CheckoutSession
+		require.NoError(t, json.Unmarshal(raw, &found))
+		require.Equal(t, first.ID, found.ID)
+		require.Nil(t, found.PayURL)
+		create.PayURL = nil
+		second, err := a.alphaRemote.CreateCheckoutSession(t.Context(), "another-checkout-link", create)
+		require.NoError(t, err)
+		invoice, invoiceSecret := hostPayInvoice(t, a, "separate-invoice-link", false)
+		for _, trial := range []struct{ path, secret string }{
+			{"/v1/me/checkout-sessions/" + second.ID.String(), address.Fragment},
+			{"/v1/me/invoices/" + invoice.ID.String(), address.Fragment},
+			{path, invoiceSecret},
+		} {
+			status, _, raw = hostPageRequest(t, page, http.MethodGet, trial.path, trial.secret, nil)
+			require.Equal(t, 404, status, string(raw))
+		}
+		status, raw = a.request(t, http.MethodPost, path+"/pay-url-failure", a.bobToken, nil)
+		require.Equal(t, 404, status, string(raw))
+		status, raw = a.request(t, http.MethodPost, path+"/pay-url-failure", a.aliceToken, nil)
+		require.Equal(t, 204, status, string(raw))
+		a.clock.Advance(first.ExpiresAt.Sub(a.clock.Now()))
+		status, _, raw = hostPageRequest(t, page, http.MethodGet, path, address.Fragment, nil)
+		require.Equal(t, 410, status, string(raw))
+	})
+
 	t.Run("OR-J03-S06/return-urls-name-only-the-merchants-own-sites", func(t *testing.T) {
 		const alphaShop, betaShop = "https://shop.alpha.critical.invalid", "https://shop.beta.critical.invalid"
 		a, p := newPaymentWorld(t, func(w *world) {

@@ -88,6 +88,11 @@
       "name": "The payment page reads its invoice once: the payment form shows the invoice the page read, never reading it a second time before it can be paid"
     },
     {
+      "id": "OR-J03-S08",
+      "journey": "J03",
+      "name": "A hosted checkout link opens only its session, returns to the selected site, and expires with the session"
+    },
+    {
       "id": "OR-J04-S01",
       "journey": "J04",
       "name": "Embedded HTTP and TS critical calls return equal known outcomes"

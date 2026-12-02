@@ -31,6 +31,8 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `card_requires_https` | 400 | `invalid_request_error` | Card data is accepted only over HTTPS. |
 | `catalog_benefit_overlap` | 409 | `invalid_request_error` | Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group. |
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
+| `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or its payment is processing. |
+| `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired. |
 | `collection_attempt_closed` | 409 | `invalid_request_error` | The collection attempt already completed or was canceled. |
 | `collection_attempt_expired` | 410 | `invalid_request_error` | The collection attempt expired before it was paid. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |

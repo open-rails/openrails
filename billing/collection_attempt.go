@@ -9,9 +9,10 @@ import "github.com/open-rails/openrails/catalog"
 // does not. Reading it neither executes nor retries a charge. A missing key
 // returns not found even when a different request paid the invoice.
 type CollectionAttempt struct {
-	InvoiceID  InvoiceID           `json:"invoice_id"`
-	CustomerID CustomerID          `json:"customer_id"`
-	AttemptID  CollectionAttemptID `json:"attempt_id"`
+	InvoiceID         *InvoiceID          `json:"invoice_id,omitempty"`
+	CheckoutSessionID *CheckoutSessionID  `json:"checkout_session_id,omitempty"`
+	CustomerID        CustomerID          `json:"customer_id"`
+	AttemptID         CollectionAttemptID `json:"attempt_id"`
 	// State is the attempt's own state: created, processing, requires_action,
 	// succeeded, failed, expired or canceled. Nonterminal states are not proof
 	// that a provider did or did not debit money.
