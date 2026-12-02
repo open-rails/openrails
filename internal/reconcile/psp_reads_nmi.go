@@ -32,7 +32,9 @@ import (
 //   - a schedule's own record (v5 GET /subscriptions/{id}): its start date,
 //     plan, amount, vault, and whether NMI deleted it. The recurring report
 //     omits a deleted schedule and states no start or vault, and no NMI read
-//     lists deleted ones.
+//     lists deleted ones. A bootstrap's run takes a live schedule's record
+//     from the roster (v5 GET /subscriptions, paged whole once a run) and
+//     reads alone only a schedule the roster omits.
 //   - a vault's sales (transaction search by customer_vault_id), read only
 //     for a schedule whose start is unknown: the search takes one vault.
 //   - a vault's cards (v5 GET /customers/{id}), for a vault OpenRails stores
@@ -54,6 +56,10 @@ type nmiPSPReader struct {
 	vaults func(context.Context) (map[string][]vaultCard, error)
 	// roster is NMI's live schedules, read once a run (rosterOnce).
 	roster []nmi.V5Subscription
+	// listed is the roster's live records by schedule id (listedRecords);
+	// listedRead says this run asked NMI for them.
+	listed     map[string]nmi.V5Subscription
+	listedRead bool
 	// onVault is the roster's schedules by the vault each charges.
 	onVault map[string][]string
 }
@@ -103,6 +109,29 @@ func (n *nmiPSPReader) rosterOnce(ctx context.Context) ([]nmi.V5Subscription, er
 	}
 	n.roster = append([]nmi.V5Subscription{}, roster...)
 	return n.roster, nil
+}
+
+// listedRecords is a bootstrap's live schedule records from NMI's roster,
+// read whole once a run, by schedule id. A schedule the roster omits (NMI
+// deleted it, or never held it) is read alone, as is every schedule outside
+// a bootstrap or when NMI cannot answer its roster whole.
+func (n *nmiPSPReader) listedRecords(ctx context.Context) map[string]nmi.V5Subscription {
+	if n.vaults == nil || n.listedRead {
+		return n.listed
+	}
+	n.listedRead = true
+	roster, err := n.rosterOnce(ctx)
+	if err != nil {
+		n.db.Log.WarnContext(ctx, "psp reads: NMI's schedule roster was not read whole; each schedule is read alone", logx.Err(err))
+		return nil
+	}
+	n.listed = make(map[string]nmi.V5Subscription, len(roster))
+	for _, s := range roster {
+		if id := strings.TrimSpace(s.ID); id != "" && !s.Deleted() {
+			n.listed[id] = s
+		}
+	}
+	return n.listed
 }
 
 // liveSchedules is NMI's live schedules by the vault each charges. Only its
@@ -222,9 +251,14 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 	}
 	var counts nmiReadCounts
 	var held []*nmiRead
+	listed := n.listedRecords(ctx)
 	for _, r := range reads {
-		counts.records++
-		rec, found, err := n.client.GetSubscription(ctx, r.schedule())
+		rec, found := listed[r.schedule()]
+		var err error
+		if !found {
+			counts.records++
+			rec, found, err = n.client.GetSubscription(ctx, r.schedule())
+		}
 		switch {
 		case err != nil:
 			r.out.Err = fmt.Errorf("nmi schedule read: %w", err)
