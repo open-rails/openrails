@@ -354,9 +354,9 @@ func AccessShortened(ctx context.Context, q *gen.Queries, merchantID, subscripti
 	return nil
 }
 
-// CardVersion records a new version of a card as a change of every live
+// CardVersion records a change to a card as a change of every live
 // subscription renewing on it, attributed to by (else to source).
-func CardVersion(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, versionID uuid.UUID, kind, source string, by Attribution) error {
+func CardVersion(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID uuid.UUID, kind, source string, by Attribution) error {
 	origin, executor := by.Origin, by.Executor
 	if origin == "" {
 		origin = source
@@ -365,7 +365,7 @@ func CardVersion(ctx context.Context, q *gen.Queries, merchantID, customerID, me
 		executor = source
 	}
 	return q.RecordCardVersionChanges(ctx, gen.RecordCardVersionChangesParams{MerchantID: merchantID, CustomerID: customerID, PaymentMethodID: methodID,
-		VersionID: versionID, Kind: kind, Origin: text(origin), Actor: text(by.Actor), Executor: text(executor), OperationID: by.OperationID})
+		Kind: kind, Origin: text(origin), Actor: text(by.Actor), Executor: text(executor), OperationID: by.OperationID})
 }
 
 // DefaultCardChanged records a customer's default card moving from one card

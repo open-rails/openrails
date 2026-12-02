@@ -99,14 +99,12 @@ type SubscriptionHistoryAttribution struct {
 // it dated (GraceEndsAt from the book's end, absent when open-ended, to the
 // read's). A null card selection means following the default; default_card
 // describes that default's change, not confirmation that an external schedule
-// has applied it. CardVersionID names the instrument observation without
-// exposing card or credential data.
+// has applied it.
 type SubscriptionHistoryChange struct {
-	Kind          string                          `json:"kind"`
-	Decision      string                          `json:"decision,omitempty"`
-	From          SubscriptionHistoryBillingState `json:"from"`
-	To            SubscriptionHistoryBillingState `json:"to"`
-	CardVersionID string                          `json:"card_version_id,omitempty"`
+	Kind     string                          `json:"kind"`
+	Decision string                          `json:"decision,omitempty"`
+	From     SubscriptionHistoryBillingState `json:"from"`
+	To       SubscriptionHistoryBillingState `json:"to"`
 }
 
 // SubscriptionHistoryBillingState is an observed selection or retry schedule.

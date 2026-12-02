@@ -89,7 +89,7 @@ func (s *Service) EditPaymentMethod(ctx context.Context, customerID, methodID uu
 		}
 		if expMonth > 0 {
 			_, _, err := rt.SubscriptionLifecycleService.ApplyCardLifecycle(ctx, d, paymentmethods.CardEvent{MerchantID: mid.UUID(), PaymentMethodID: methodID,
-				Source: paymentmethods.SourceCustomerEdit, EventRef: "edit:" + uuidutil.NewV7().String(), Card: paymentmethods.Card{Card: models.Card{ExpMonth: expMonth, ExpYear: expYear}}, At: now})
+				Source: paymentmethods.SourceCustomerEdit, Card: paymentmethods.Card{Card: models.Card{ExpMonth: expMonth, ExpYear: expYear}}, At: now})
 			if err != nil {
 				return err
 			}

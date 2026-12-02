@@ -62,12 +62,6 @@ SELECT count(*) FROM billing.rebill_cycles WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsRebillCycles :exec
 DELETE FROM billing.rebill_cycles WHERE merchant_id = $1;
 
--- name: CountMerchantRowsPaymentMethodVersions :one
-SELECT count(*) FROM billing.payment_method_versions WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsPaymentMethodVersions :exec
-DELETE FROM billing.payment_method_versions WHERE merchant_id = $1;
-
 -- name: CountMerchantRowsSolanaPayReceipts :one
 SELECT count(*) FROM billing.solana_pay_receipts WHERE merchant_id = $1;
 

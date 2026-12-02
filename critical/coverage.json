@@ -2935,7 +2935,7 @@
     {
       "id": "OR-J12-S72",
       "journey": "J12",
-      "name": "A card with permanent versions is never hard-deleted"
+      "name": "A removed card stays a removed row and its agreements end"
     },
     {
       "id": "OR-J12-S73",
@@ -6036,6 +6036,21 @@
       "id": "OR-J12-S85",
       "journey": "J12",
       "name": "A default change is refused when a subscription following the default, in any currency, sits on another PSP account than the card, and nothing changes"
+    },
+    {
+      "id": "OR-J12-S86",
+      "journey": "J12",
+      "name": "A card updater's change sets the stored card, when it changed, who reported it and its version, and records the change on the subscriptions it pays; the same notice again, or the same card reported again, changes nothing"
+    },
+    {
+      "id": "OR-J12-S87",
+      "journey": "J12",
+      "name": "An update-card proposal computed against a card's version is superseded once the card changes, even by an advice that leaves its number and expiry"
+    },
+    {
+      "id": "OR-J12-S88",
+      "journey": "J12",
+      "name": "A renewal declined and then collected after its card was updated is recovered by the updated card, in renewals and in the rebill metrics"
     },
     {
       "id": "OR-J07-S18",

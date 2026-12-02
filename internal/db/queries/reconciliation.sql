@@ -214,12 +214,6 @@ ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium'
          f.created_at, f.id
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: LatestCardVersionID :one
--- An update_card proposal's basis: the card version it was computed against.
-SELECT COALESCE((SELECT v.id FROM billing.payment_method_versions v
-    WHERE v.merchant_id = sqlc.arg(merchant_id)::uuid AND v.payment_method_id = sqlc.arg(payment_method_id)::uuid
-    ORDER BY v.effective_at DESC, v.id DESC LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS id;
-
 -- name: ProposalRailIDRecorded :one
 -- A create or record proposal's basis is its rail id still unrecorded on the
 -- finding's PSP: a subscription's, or a payment's transaction.
@@ -336,10 +330,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
 -- rail_customer_ref is the rail's handle on the stored instrument (on NMI the
 -- customer_vault_id).
 SELECT id, customer_id, rail, rail_customer_ref, rail_method_ref, card_brand, card_last4,
-       card_exp_month, card_exp_year,
-       COALESCE((SELECT v.id FROM billing.payment_method_versions v
-        WHERE v.merchant_id = payment_methods.merchant_id AND v.payment_method_id = payment_methods.id
-        ORDER BY v.effective_at DESC, v.id DESC LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS card_version_id
+       card_exp_month, card_exp_year, version
 FROM billing.payment_methods
 WHERE payment_methods.merchant_id = sqlc.arg(merchant_id)::uuid AND rail = ANY (sqlc.arg(rails)::text[])
   AND psp_id = sqlc.arg(psp_id)::uuid

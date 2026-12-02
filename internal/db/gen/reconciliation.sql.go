@@ -289,25 +289,6 @@ func (q *Queries) GetReconciliationFinding(ctx context.Context, id uuid.UUID) (B
 	return i, err
 }
 
-const latestCardVersionID = `-- name: LatestCardVersionID :one
-SELECT COALESCE((SELECT v.id FROM billing.payment_method_versions v
-    WHERE v.merchant_id = $1::uuid AND v.payment_method_id = $2::uuid
-    ORDER BY v.effective_at DESC, v.id DESC LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS id
-`
-
-type LatestCardVersionIDParams struct {
-	MerchantID      uuid.UUID
-	PaymentMethodID uuid.UUID
-}
-
-// An update_card proposal's basis: the card version it was computed against.
-func (q *Queries) LatestCardVersionID(ctx context.Context, arg LatestCardVersionIDParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, latestCardVersionID, arg.MerchantID, arg.PaymentMethodID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const listAbandonedProviderIntents = `-- name: ListAbandonedProviderIntents :many
 SELECT id, intent_type, status, rail FROM billing.provider_intents
 WHERE merchant_id = $1::uuid
@@ -2037,10 +2018,7 @@ func (q *Queries) ReconcileListConfirmedUnconfirmedCharges(ctx context.Context, 
 
 const reconcileListPaymentMethodsByRails = `-- name: ReconcileListPaymentMethodsByRails :many
 SELECT id, customer_id, rail, rail_customer_ref, rail_method_ref, card_brand, card_last4,
-       card_exp_month, card_exp_year,
-       COALESCE((SELECT v.id FROM billing.payment_method_versions v
-        WHERE v.merchant_id = payment_methods.merchant_id AND v.payment_method_id = payment_methods.id
-        ORDER BY v.effective_at DESC, v.id DESC LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS card_version_id
+       card_exp_month, card_exp_year, version
 FROM billing.payment_methods
 WHERE payment_methods.merchant_id = $1::uuid AND rail = ANY ($2::text[])
   AND psp_id = $3::uuid
@@ -2064,7 +2042,7 @@ type ReconcileListPaymentMethodsByRailsRow struct {
 	CardLast4       *string
 	CardExpMonth    *int16
 	CardExpYear     *int16
-	CardVersionID   uuid.UUID
+	Version         int64
 }
 
 // rail_customer_ref is the rail's handle on the stored instrument (on NMI the
@@ -2093,7 +2071,7 @@ func (q *Queries) ReconcileListPaymentMethodsByRails(ctx context.Context, arg Re
 			&i.CardLast4,
 			&i.CardExpMonth,
 			&i.CardExpYear,
-			&i.CardVersionID,
+			&i.Version,
 		); err != nil {
 			return nil, err
 		}

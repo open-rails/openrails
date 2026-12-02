@@ -581,7 +581,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	findings = confirmPaymentMethodFindings(ctx, e.Log, provider, fetcher, local, findings)
 	findings = confirmRosterAbsences(ctx, e.Log, provider, fetcher, findings)
 	newChangeBuilder(buildLocalIndex(local), local, now).attach(findings)
-	bindApplyActions(findings, binding.ID, runID)
+	bindApplyActions(findings, binding.ID)
 	findings = e.classifyProvenance(ctx, binding.ID, snap, findings)
 
 	// CCBill callbacks are unsigned: each read confirms the rebills it lists.
@@ -846,9 +846,9 @@ func (e *Engine) openDestructiveRun(ctx context.Context, provider Provider, bind
 }
 
 // bindApplyActions stamps the pull's PSP onto every local write the pass will
-// perform, and its run onto a card it adopts. runProvider refuses a section
-// without a PSP, so no mirror row the pull path creates is unattributed.
-func bindApplyActions(findings []Finding, psp, runID uuid.UUID) {
+// perform. runProvider refuses a section without a PSP, so no mirror row the
+// pull path creates is unattributed.
+func bindApplyActions(findings []Finding, psp uuid.UUID) {
 	pspID := &psp
 	for i := range findings {
 		if c := findings[i].Change; c != nil {
@@ -869,9 +869,6 @@ func bindApplyActions(findings []Finding, psp, runID uuid.UUID) {
 			if a.Materialize.Backfill != nil {
 				a.Materialize.Backfill.PspID = pspID
 			}
-		}
-		if a.AdoptPaymentMethod != nil {
-			a.AdoptPaymentMethod.EventRef = "pull:" + runID.String()
 		}
 	}
 }

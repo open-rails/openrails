@@ -1615,7 +1615,7 @@
       "TestMerchantCardRemoval/OR-J12-S71/nmi-erasure-requires-confirmed-absence"
     ],
     "OR-J12-S72": [
-      "TestMerchantCardRemoval/OR-J12-S72/a-card-with-history-is-never-hard-deleted"
+      "TestMerchantCardRemoval/OR-J12-S72/a-removed-card-stays-a-removed-row-with-its-agreements-ended"
     ],
     "OR-J12-S73": [
       "TestMerchantCardRemoval/OR-J12-S73/a-card-an-unverified-membership-bills-is-kept"
@@ -3859,6 +3859,15 @@
     ],
     "OR-J12-S85": [
       "TestPaymentMethodContracts/OR-J12-S85/a-default-change-is-refused-when-a-following-subscription-is-on-another-psp-account"
+    ],
+    "OR-J12-S86": [
+      "TestCardChanges/OR-J12-S86/an-updater-change-sets-the-card-its-time-source-and-version-and-a-replay-changes-nothing"
+    ],
+    "OR-J12-S87": [
+      "TestCardChanges/OR-J12-S87/a-proposal-computed-before-a-card-change-is-superseded-after-it"
+    ],
+    "OR-J12-S88": [
+      "TestCardChanges/OR-J12-S88/a-renewal-an-updated-card-recovers-is-attributed-to-the-updated-card"
     ],
     "OR-J07-S18": [
       "TestDirectoryAuthority/OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log"

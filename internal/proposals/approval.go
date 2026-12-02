@@ -371,17 +371,13 @@ func (x *execution) basis(ctx context.Context) error {
 			return superseded{"already_recorded: " + *b.AbsentRailID + " is recorded"}
 		}
 	}
-	if b.CardVersionID != nil && c.Apply.AdoptPaymentMethod != nil {
-		latest, err := x.q.LatestCardVersionID(ctx, gen.LatestCardVersionIDParams{MerchantID: x.mid, PaymentMethodID: c.Apply.AdoptPaymentMethod.PaymentMethodID})
+	if b.CardVersion != nil && c.Apply.AdoptPaymentMethod != nil {
+		pm, err := x.q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: x.mid, ID: c.Apply.AdoptPaymentMethod.PaymentMethodID})
 		if err != nil {
 			return err
 		}
-		current := ""
-		if latest != uuid.Nil {
-			current = latest.String()
-		}
-		if current != *b.CardVersionID {
-			return superseded{"card_moved: the card has a newer version than the proposal was computed against"}
+		if pm.Version != *b.CardVersion {
+			return superseded{fmt.Sprintf("card_moved: card version %d, the proposal was computed at %d", pm.Version, *b.CardVersion)}
 		}
 	}
 	return nil

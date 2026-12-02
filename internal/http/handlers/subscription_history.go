@@ -168,9 +168,6 @@ func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.Subscr
 			n := int(*row.ToTransientRetries)
 			out.Change.To.TransientRetries = &n
 		}
-		if row.MethodVersionID != nil {
-			out.Change.CardVersionID = row.MethodVersionID.String()
-		}
 	}
 	out.ID = out.Kind + ":" + row.ID.String()
 	return out

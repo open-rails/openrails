@@ -1683,7 +1683,7 @@ pkg openrails/billing, type CatalogWarning struct, ProductKey string `json:"prod
 pkg openrails/billing, type CatalogWarning struct, Refused bool `json:"refused"`
 pkg openrails/billing, type ChangeBasis struct
 pkg openrails/billing, type ChangeBasis struct, AbsentRailID *string `json:"absent_rail_id"`
-pkg openrails/billing, type ChangeBasis struct, CardVersionID *string `json:"card_version_id"`
+pkg openrails/billing, type ChangeBasis struct, CardVersion *int64 `json:"card_version"`
 pkg openrails/billing, type ChangeBasis struct, RowVersion *int64 `json:"row_version"`
 pkg openrails/billing, type ChangeEffects struct
 pkg openrails/billing, type ChangeEffects struct, EndsAccess bool `json:"ends_access"`
@@ -4300,7 +4300,6 @@ pkg openrails/billing, type SubscriptionHistoryBillingState struct, PaymentMetho
 pkg openrails/billing, type SubscriptionHistoryBillingState struct, RetryAttempts *int `json:"retry_attempts,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryBillingState struct, TransientRetries *int `json:"transient_retries,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryChange struct
-pkg openrails/billing, type SubscriptionHistoryChange struct, CardVersionID string `json:"card_version_id,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryChange struct, Decision string `json:"decision,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryChange struct, From SubscriptionHistoryBillingState `json:"from"`
 pkg openrails/billing, type SubscriptionHistoryChange struct, Kind string `json:"kind"`

@@ -375,7 +375,7 @@ export type CatalogWarning = {
 export type ChangeBasis = {
   row_version: number | null
   absent_rail_id: string | null
-  card_version_id: string | null
+  card_version: number | null
 }
 
 export type ChangeEffects = {
@@ -2934,7 +2934,6 @@ export type SubscriptionHistoryChange = {
   decision?: string
   from: SubscriptionHistoryBillingState
   to: SubscriptionHistoryBillingState
-  card_version_id?: string
 }
 
 export type SubscriptionHistoryCoverage = {

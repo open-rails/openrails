@@ -78,7 +78,6 @@ func (x *execution) apply(ctx context.Context) (map[string]any, error) {
 			break
 		}
 		adopt := *a.AdoptPaymentMethod
-		adopt.EventRef = "proposal:" + x.finding.ID.String()
 		changed, err := writer.AdoptPaymentMethod(ctx, adopt)
 		if err != nil {
 			return nil, err
@@ -86,7 +85,7 @@ func (x *execution) apply(ctx context.Context) (map[string]any, error) {
 		if !changed {
 			return nil, superseded{"card_moved: the card already holds the provider's details"}
 		}
-		return map[string]any{"payment_method_id": billing.PaymentMethodID(adopt.PaymentMethodID).String(), "card_version": adopt.EventRef}, nil
+		return map[string]any{"payment_method_id": billing.PaymentMethodID(adopt.PaymentMethodID).String()}, nil
 
 	case billing.ChangeRevokeAccess:
 		if a.RevokeAccess == nil {

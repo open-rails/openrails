@@ -1165,6 +1165,9 @@ CREATE TABLE billing.payment_methods (
     contact_cardholder_at timestamptz,
     setup_ref text,
     capture jsonb,
+    card_changed_at timestamptz,
+    card_change_source text CHECK (card_change_source IN ('customer_edit', 'stripe_updater', 'nmi_acu', 'basis_theory_updater', 'hyperswitch_updater', 'network_token', 'provider_read')),
+    version bigint NOT NULL DEFAULT 0,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT payment_methods_customer_id_id_key UNIQUE (merchant_id, customer_id, id),
     CONSTRAINT payment_methods_custodian_id_custodian_fkey FOREIGN KEY (merchant_id, custodian_id, custodian) REFERENCES billing.custodians (merchant_id, id, kind) ON DELETE RESTRICT,
@@ -1179,7 +1182,8 @@ CREATE TABLE billing.payment_methods (
     ),
     CONSTRAINT payment_methods_custodian_identity_check CHECK ((custodian = 'psp') = (custodian_id IS NULL)),
     CONSTRAINT payment_methods_card_expiry_pair_check CHECK ((card_exp_month IS NULL) = (card_exp_year IS NULL)),
-    CONSTRAINT payment_methods_setup_ref_check CHECK ((status = 'requires_action') = (setup_ref IS NOT NULL) AND setup_ref <> '')
+    CONSTRAINT payment_methods_setup_ref_check CHECK ((status = 'requires_action') = (setup_ref IS NOT NULL) AND setup_ref <> ''),
+    CONSTRAINT payment_methods_card_change_check CHECK ((card_changed_at IS NULL) = (card_change_source IS NULL))
 );
 COMMENT ON TABLE billing.payment_methods IS 'Customers'' saved cards, one row per card, held by the PSP that charges it or by a card vault (custodian), with brand, last four, expiry and status.';
 COMMENT ON COLUMN billing.payment_methods.rail IS 'nmi or stripe.';
@@ -1197,6 +1201,9 @@ COMMENT ON COLUMN billing.payment_methods.status IS 'requires_action awaits the 
 COMMENT ON COLUMN billing.payment_methods.contact_cardholder_at IS 'When the issuer last asked for the cardholder to be contacted; cleared by the next change to the card.';
 COMMENT ON COLUMN billing.payment_methods.setup_ref IS 'The provider setup awaiting the customer (a Stripe SetupIntent).';
 COMMENT ON COLUMN billing.payment_methods.capture IS 'Custodian card-save binding: the encrypted SDK authorization until completion, then the token hash and method identity; never payment authority.';
+COMMENT ON COLUMN billing.payment_methods.card_changed_at IS 'When the card last changed after its save: a new number, expiry, brand, holder handle or network token. NULL until then.';
+COMMENT ON COLUMN billing.payment_methods.card_change_source IS 'Who reported that change; provider_read is OpenRails reading the holder.';
+COMMENT ON COLUMN billing.payment_methods.version IS 'Counts the card''s changes and advices (closed, contact cardholder): what a decision computed on the card compares.';
 
 CREATE INDEX payment_methods_custodian_id_network_token_id_idx ON billing.payment_methods (merchant_id, custodian_id, network_token_id)
     WHERE custodian <> 'psp' AND network_token_id IS NOT NULL;
@@ -1236,62 +1243,6 @@ CREATE TRIGGER guard_payment_method_status BEFORE UPDATE OF status, replaced_by_
 
 ALTER TABLE billing.customers ADD CONSTRAINT customers_id_default_payment_method_id_fkey
     FOREIGN KEY (merchant_id, id, default_payment_method_id) REFERENCES billing.payment_methods (merchant_id, customer_id, id) ON DELETE SET NULL (default_payment_method_id) DEFERRABLE INITIALLY DEFERRED;
-
-CREATE TABLE billing.payment_method_versions (
-    id uuid NOT NULL DEFAULT uuidv7(),
-    merchant_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    payment_method_id uuid NOT NULL,
-    source text NOT NULL CHECK (source IN ('customer_save', 'customer_edit', 'stripe_updater', 'nmi_acu', 'basis_theory_updater', 'hyperswitch_updater', 'network_token', 'provider_read')),
-    kind text NOT NULL CHECK (kind IN ('saved', 'updated', 'brand_changed', 'closed', 'contact_cardholder')),
-    event_ref text NOT NULL CHECK (event_ref <> ''),
-    psp_id uuid,
-    custodian_id uuid,
-    rail_customer_ref text CHECK (rail_customer_ref <> ''),
-    rail_method_ref text CHECK (rail_method_ref <> ''),
-    card_brand text CHECK (card_brand <> ''),
-    card_last4 text CHECK (card_last4 ~ '^[0-9]{4}$'),
-    card_exp_month smallint CHECK (card_exp_month BETWEEN 1 AND 12),
-    card_exp_year smallint CHECK (card_exp_year BETWEEN 2000 AND 2199),
-    fingerprint text CHECK (fingerprint <> ''),
-    network_token_id text CHECK (network_token_id <> ''),
-    network_token_status text CHECK (network_token_status IN ('active', 'inactive', 'suspended', 'deleted')),
-    network_token_par text CHECK (network_token_par <> ''),
-    effective_at timestamptz NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT payment_method_versions_event_key UNIQUE (merchant_id, payment_method_id, source, event_ref),
-    CONSTRAINT payment_method_versions_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.custodians (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT payment_method_versions_payment_method_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_method_id) REFERENCES billing.payment_methods (merchant_id, customer_id, id) ON DELETE RESTRICT,
-    CONSTRAINT payment_method_versions_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT payment_method_versions_holder_check CHECK ((psp_id IS NULL) <> (custodian_id IS NULL)),
-    CONSTRAINT payment_method_versions_card_expiry_pair_check CHECK ((card_exp_month IS NULL) = (card_exp_year IS NULL))
-);
-COMMENT ON TABLE billing.payment_method_versions IS 'History of the card behind each saved card: one row per change learned (new number, expiry, network token or holder handle) and who reported it. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.payment_method_versions.source IS 'Who reported the change; provider_read is OpenRails reading the holder.';
-COMMENT ON COLUMN billing.payment_method_versions.kind IS 'updated: a new number, expiry, holder handle or network token under the same brand.';
-COMMENT ON COLUMN billing.payment_method_versions.event_ref IS 'The source''s event, notice or operation.';
-COMMENT ON COLUMN billing.payment_method_versions.psp_id IS 'With custodian_id, the holder at this version and the scope of its fingerprint.';
-COMMENT ON COLUMN billing.payment_method_versions.fingerprint IS 'The holder''s fingerprint of the number at this version.';
-COMMENT ON COLUMN billing.payment_method_versions.effective_at IS 'When the change was learned.';
-
-CREATE INDEX payment_method_versions_custodian_id_idx ON billing.payment_method_versions (merchant_id, custodian_id)
-    WHERE custodian_id IS NOT NULL;
-CREATE INDEX payment_method_versions_customer_id_fingerprint_idx ON billing.payment_method_versions (merchant_id, customer_id, fingerprint)
-    WHERE fingerprint IS NOT NULL;
-CREATE INDEX payment_method_versions_payment_method_id_effective_at_idx ON billing.payment_method_versions (merchant_id, payment_method_id, effective_at, id);
-CREATE INDEX payment_method_versions_psp_id_idx ON billing.payment_method_versions (merchant_id, psp_id)
-    WHERE psp_id IS NOT NULL;
-
-CREATE FUNCTION billing.guard_payment_method_version_update() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    RAISE EXCEPTION 'card version % is append-only', OLD.id USING ERRCODE = '23514';
-END;
-$$;
-
-CREATE TRIGGER guard_payment_method_version_update BEFORE UPDATE ON billing.payment_method_versions
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_payment_method_version_update();
 
 CREATE TABLE billing.stored_card_checks (
     merchant_id uuid NOT NULL,
@@ -1572,7 +1523,6 @@ CREATE TABLE billing.subscription_changes (
     to_current_period_ends_at timestamptz,
     from_payment_method_id uuid,
     to_payment_method_id uuid,
-    method_version_id uuid,
     from_next_retry_at timestamptz,
     to_next_retry_at timestamptz,
     from_last_retry_at timestamptz,

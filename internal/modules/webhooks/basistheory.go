@@ -225,7 +225,7 @@ func (s *basisTheoryWebhookService) refreshInstrumentFromToken(ctx context.Conte
 	card := paymentmethods.Card{Card: btCard(token.Card), Fingerprint: token.Fingerprint}
 	for _, id := range methods {
 		if _, err := applyCardEvent(ctx, s.d.DB, s.d.SubscriptionLifecycleService, paymentmethods.CardEvent{MerchantID: mid, PaymentMethodID: id,
-			Source: paymentmethods.SourceProviderRead, EventRef: evt.ID, Card: card, At: s.now()}); err != nil {
+			Source: paymentmethods.SourceProviderRead, Card: card, At: s.now()}); err != nil {
 			return fmt.Errorf("basistheory token.updated: %w", err)
 		}
 	}
@@ -294,7 +294,7 @@ func (s *basisTheoryWebhookService) foldNetworkTokenStatus(ctx context.Context, 
 	}
 	for _, id := range methods {
 		if _, err := applyCardEvent(ctx, s.d.DB, s.d.SubscriptionLifecycleService, paymentmethods.CardEvent{MerchantID: mid, PaymentMethodID: id,
-			Source: paymentmethods.SourceNetworkToken, EventRef: evt.ID, Card: paymentmethods.Card{NetworkTokenStatus: status}, At: s.now()}); err != nil {
+			Source: paymentmethods.SourceNetworkToken, Card: paymentmethods.Card{NetworkTokenStatus: status}, At: s.now()}); err != nil {
 			return fmt.Errorf("basistheory %s: fold network token status: %w", evt.Type, err)
 		}
 	}

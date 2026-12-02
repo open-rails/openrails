@@ -27,7 +27,7 @@ type confirmationTerms struct {
 	CustomerID      uuid.UUID               `json:"customer_id"`
 	PaymentMethodID uuid.UUID               `json:"payment_method_id"`
 	FollowsDefault  bool                    `json:"follows_default"`
-	VersionID       uuid.UUID               `json:"version_id"`
+	CardVersion     int64                   `json:"card_version"`
 	MandateID       uuid.UUID               `json:"mandate_id"`
 	Instrument      charge.FrozenInstrument `json:"instrument"`
 	Rail            string                  `json:"rail"`
@@ -131,11 +131,7 @@ func confirmationSnapshot(ctx context.Context, d *db.DB, sub *models.Subscriptio
 		}
 		p.MandateID = agreement.ID
 	}
-	version, err := d.Gen(ctx).LatestPaymentMethodVersionID(ctx, gen.LatestPaymentMethodVersionIDParams{MerchantID: sub.MerchantID, PaymentMethodID: method.ID})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return p, false, err
-	}
-	p.SubscriptionID, p.CustomerID, p.PaymentMethodID, p.VersionID = sub.ID, sub.CustomerID, method.ID, version
+	p.SubscriptionID, p.CustomerID, p.PaymentMethodID, p.CardVersion = sub.ID, sub.CustomerID, method.ID, method.Version
 	p.FollowsDefault = subscriptions.FollowsDefault(sub)
 	p.Instrument, p.Rail, p.Schedule, p.PeriodEnd = instrument, string(sub.Rail), sub.RailSubscriptionID, sub.CurrentPeriodEndsAt.UTC()
 	return p, true, nil

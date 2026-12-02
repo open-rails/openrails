@@ -46,7 +46,7 @@
 // account_updater arms Basis Theory's real-time Account Updater (a priced
 // add-on; the key needs account-updater:real-time:invoke). A card is checked
 // ahead of a renewal inside account_updater_lookahead_days (default 14) and
-// after an expired or reissued decline; results become card versions, nothing
+// after an expired or reissued decline; results change the card, nothing
 // is deleted or canceled. A refused key raises card.account_updater.unauthorized
 // and holds the vault's checks; an unappliable answer raises
 // card.account_updater.unapplied.

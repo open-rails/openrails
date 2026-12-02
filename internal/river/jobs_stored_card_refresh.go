@@ -179,7 +179,7 @@ func (w *StoredCardRefreshWorker) askUnlessReissued(ctx context.Context, args pa
 		if db.IsNotFound(err) {
 			return nil
 		}
-		if err != nil || current.Status != paymentmethods.StatusActive || args.Card != "" && paymentmethods.CardVersion(current) != args.Card {
+		if err != nil || current.Status != paymentmethods.StatusActive || args.Card != "" && paymentmethods.ReissueKey(current) != args.Card {
 			return err
 		}
 		_, err = w.Lifecycle.AskForCard(ctx, d, args.MerchantID, args.PaymentMethodID, now)
@@ -314,7 +314,7 @@ func (h *AccountUpdaterHandler) apply(ctx context.Context, in gen.BillingProvide
 		if !update.Empty() {
 			var err error
 			life, _, err = h.Lifecycle.ApplyCardLifecycle(ctx, d, paymentmethods.CardEvent{MerchantID: m.MerchantID, PaymentMethodID: m.ID,
-				Source: paymentmethods.SourceBasisTheoryUpdater, EventRef: TypeAccountUpdater + ":" + in.ID.String(), Card: update.Card, Advice: update.Advice, At: now})
+				Source: paymentmethods.SourceBasisTheoryUpdater, Card: update.Card, Advice: update.Advice, At: now})
 			if err != nil {
 				return err
 			}

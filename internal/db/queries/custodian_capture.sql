@@ -15,10 +15,9 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND custodian_id=sqlc.arg(custodia
 AND rail_customer_ref=sqlc.arg(vendor_customer_id)::text AND rail_method_ref=sqlc.arg(vendor_method_id)::text
 AND custodian='hyperswitch' AND psp_id IS NULL;
 
--- name: CompleteCapturedPaymentMethod :one
+-- name: CompleteCapturedPaymentMethod :execrows
 -- The pending resource becomes the instrument, or points at the same customer's
 -- already stored instrument. Replaying never reactivates a removed card.
-WITH saved AS (
 UPDATE billing.payment_methods SET
     status=CASE WHEN sqlc.narg(replacement)::uuid IS NULL THEN 'active' ELSE 'replaced' END,
     replaced_by_id=sqlc.narg(replacement)::uuid, setup_ref=NULL, capture=sqlc.arg(capture)::jsonb,
@@ -27,17 +26,7 @@ UPDATE billing.payment_methods SET
     card_brand=sqlc.narg(card_brand)::text,card_last4=sqlc.narg(card_last4)::text,
     card_exp_month=sqlc.narg(card_exp_month)::smallint,card_exp_year=sqlc.narg(card_exp_year)::smallint,
     updated_at=sqlc.arg(now)::timestamptz
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND status='requires_action'
-RETURNING *
-), history AS (
-INSERT INTO billing.payment_method_versions (merchant_id,customer_id,payment_method_id,source,kind,event_ref,custodian_id,
-    rail_customer_ref,rail_method_ref,card_brand,card_last4,card_exp_month,card_exp_year,effective_at)
-SELECT merchant_id,customer_id,id,'customer_save','saved','created',custodian_id,
-    rail_customer_ref,rail_method_ref,NULLIF(card_brand,''),card_last4,card_exp_month,card_exp_year,updated_at
-FROM saved WHERE status='active'
-ON CONFLICT (merchant_id,payment_method_id,source,event_ref) DO NOTHING
-)
-SELECT count(*) FROM saved;
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND status='requires_action';
 
 -- name: ExpireCapturedPaymentMethod :execrows
 UPDATE billing.payment_methods SET status='removed',setup_ref=NULL,
