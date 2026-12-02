@@ -154,11 +154,9 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
                   <TableRow key={code} data-currency={code}>
                     <TableCell className="font-medium">{code}</TableCell>
                     <TableCell className="tabular-nums">
-                      {!limit
-                        ? text("Default")
-                        : BigInt(limit.amount) > 0n
-                          ? formatSummaryAmount(limit.amount, code)
-                          : text("None")}
+                      {limit && BigInt(limit.amount) > 0n
+                        ? formatSummaryAmount(limit.amount, code)
+                        : text("None")}
                     </TableCell>
                     <TableCell>
                       <span className="flex flex-col">
