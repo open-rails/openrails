@@ -104,6 +104,8 @@ export function SubscriptionsPage() {
     data,
     isPending: loading,
     isFetching,
+    error,
+    refetch,
   } = useQuery(adminQueries.subscriptions(filters, pages.size, pages.cursor))
 
   // A filter change starts at the first page.
@@ -410,6 +412,8 @@ export function SubscriptionsPage() {
         loading={loading}
         onRowClick={(row) => navigate(`/subscriptions/${row.id}`)}
         emptyMessage="No subscriptions match."
+        error={error}
+        onRetry={() => void refetch()}
       />
       <CursorPager
         pages={pages}

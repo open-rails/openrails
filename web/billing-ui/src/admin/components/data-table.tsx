@@ -12,6 +12,7 @@ import {
 import { Button } from "#orck/admin/components/ui/button"
 import { Skeleton } from "#orck/admin/components/ui/skeleton"
 import { isInteractiveTarget } from "#orck/admin/lib/dom"
+import { errorText } from "#orck/admin/lib/error-text"
 import {
   Table,
   TableBody,
@@ -31,6 +32,10 @@ interface DataTableProps<TData> {
   onPageChange?: (offset: number) => void
   onRowClick?: (row: TData) => void
   emptyMessage?: string
+  // error is the page's failed read: with no rows to show, the table says
+  // so, with onRetry, instead of reading as an empty list.
+  error?: unknown
+  onRetry?: () => void
 }
 
 // CARD_ROWS turns the table into stacked cards when the page container is
@@ -53,6 +58,8 @@ export function DataTable<TData>({
   onPageChange,
   onRowClick,
   emptyMessage = "No results.",
+  error,
+  onRetry,
 }: DataTableProps<TData>) {
   const { text: adminText } = useAdminUI()
 
@@ -158,6 +165,26 @@ export function DataTable<TData>({
                   ))}
                 </TableRow>
               ))
+            ) : error ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell
+                  colSpan={columns.length}
+                  className="h-40 text-center"
+                >
+                  <p role="alert">
+                    {errorText(error).text}{" "}
+                    {onRetry && (
+                      <button
+                        type="button"
+                        className="underline underline-offset-4"
+                        onClick={onRetry}
+                      >
+                        <AdminMessage id={"Try again"} />
+                      </button>
+                    )}
+                  </p>
+                </TableCell>
+              </TableRow>
             ) : (
               <TableRow className="hover:bg-transparent">
                 <TableCell

@@ -482,6 +482,8 @@ export function PaymentsPage() {
             )
           }
           emptyMessage="No payments match."
+          error={attempts.error}
+          onRetry={() => void attempts.refetch()}
         />
       ) : (
         <DataTable
@@ -496,6 +498,8 @@ export function PaymentsPage() {
           emptyMessage={
             tab === "refunded" ? "No refunded payments." : "No disputes."
           }
+          error={returned.error}
+          onRetry={() => void returned.refetch()}
         />
       )}
       <CursorPager
