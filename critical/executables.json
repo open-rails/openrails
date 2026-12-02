@@ -68,7 +68,7 @@
       "TestPublicSDK/OR-J04-S03/browser-network-retry-and-cancellation-stay-bounded"
     ],
     "OR-J04-S04": [
-      "TestPublicSDK/OR-J04-S04/expired-token-retry-commits-only-one-invoice"
+      "TestPublicSDK/OR-J04-S04/expired-token-retry-commits-only-one-checkout"
     ],
     "OR-J04-S05": [
       "TestPublicLifecycle/OR-J04-S05/close-preserves-borrowed-pool-and-worker-fleet"
