@@ -365,9 +365,10 @@ func TestDeclineCauses(t *testing.T) {
 		// as the issuer deferred.
 		a.clock.Advance(dunned.Dunning.NextRetryAt.Sub(a.clock.Now()) + time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		ended := subscriptionState(t, a, sub.ID, "canceled")
-		require.NotNil(t, ended.CancelFeedback)
-		require.NotEqual(t, "issuer_deferred", *ended.CancelFeedback)
+		subscriptionState(t, a, sub.ID, "canceled")
+		reason := cancelReason(t, a.world, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+		require.NotEmpty(t, reason, "the system's reason is on the cancel decision")
+		require.NotEqual(t, "issuer_deferred", reason)
 		require.True(t, a.clock.Now().Before(renewal))
 	})
 	t.Run("OR-J45-S06/new-card-data-and-cards-that-wont-recur-wait-for-a-new-card", func(t *testing.T) {
@@ -811,9 +812,8 @@ func awaitDeferredToRenewal(t *testing.T, a *authorityWorld, fleet *river.Client
 	require.Len(t, page.Items, retries, "nothing is charged while the issuer defers")
 	a.clock.Advance(renewal.Add(time.Minute).Sub(a.clock.Now()))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	ended := subscriptionState(t, a, id, "canceled")
-	require.NotNil(t, ended.CancelFeedback)
-	require.Equal(t, "issuer_deferred", *ended.CancelFeedback, "the issuer deferred: not a card that failed")
+	subscriptionState(t, a, id, "canceled")
+	require.Equal(t, "issuer_deferred", cancelReason(t, a.world, a.alpha.MerchantID().UUID(), id.UUID()), "the issuer deferred: not a card that failed")
 }
 
 // nmiEngineMembership buys a weekly OpenRails membership on NMI with a new

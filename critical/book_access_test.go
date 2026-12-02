@@ -54,9 +54,9 @@ func endedAt(t *testing.T, w *world, subscription uuid.UUID) time.Time {
 // churnAt is when the customer's MRR churns, of its one churn movement.
 func churnAt(t *testing.T, w *world, customer billing.CustomerID) time.Time {
 	t.Helper()
-	var at []time.Time
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(array_agg(occurred_at), '{}') FROM "+pgx.Identifier{w.schema, "mrr_movements"}.Sanitize()+
-		" WHERE merchant_id = $1 AND customer_id = $2 AND kind = 'churn'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&at))
+	at, err := pgx.CollectRows(mrrDerived(t, w, w.alpha.MerchantID().UUID(), settledBy(t, w),
+		"SELECT occurred_at FROM mrr_mv WHERE customer_id = $2 AND kind = 'churn'", customer.UUID()), pgx.RowTo[time.Time])
+	require.NoError(t, err)
 	require.Len(t, at, 1, "one churn")
 	return at[0]
 }

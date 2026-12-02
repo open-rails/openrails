@@ -589,7 +589,7 @@ products:
 
 		dup := w.stored(t, claimed{schedule: w.second})
 		require.Equal(t, string(billing.SubscriptionCanceled), dup.Status, "canceled in OpenRails")
-		require.Contains(t, *dup.Feedback, "duplicate of "+w.keptSub.String())
+		require.Contains(t, cancelReason(t, w.a.world, w.a.alpha.MerchantID().UUID(), w.dupSub.UUID()), "duplicate of "+w.keptSub.String())
 		require.True(t, w.p.core.ScheduleLive(w.second), "read-only: the delete is held")
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "read-only: the refunds are held")
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, claimed{schedule: third}).Status, "a dismissal changes no subscription")

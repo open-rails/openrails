@@ -236,7 +236,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		dup := w.stored(t, claimed{schedule: w.second})
 		require.Equal(t, string(billing.SubscriptionCanceled), dup.Status)
 		require.Equal(t, "merchant", dup.CancelType)
-		require.Contains(t, *dup.Feedback, "duplicate of "+w.keptSub.String())
+		require.Contains(t, cancelReason(t, w.a.world, w.a.alpha.MerchantID().UUID(), w.dupSub.UUID()), "duplicate of "+w.keptSub.String())
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status)
 		require.True(t, w.entitled(t), "access continues through the kept subscription")
 		settle(t, w.fleet, "openrails.customer_converge")

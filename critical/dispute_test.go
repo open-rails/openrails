@@ -274,8 +274,8 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	require.True(t, before.Entitlements["nmi:extra"], "to the end of its paid period")
 	require.NotNil(t, stopped.CancelType)
 	require.Equal(t, billing.CancelTypeMerchant, *stopped.CancelType, "churn counts no chargeback of it")
-	require.NotNil(t, stopped.CancelFeedback)
-	require.Equal(t, "CHARGEBACK "+cases.Items[0].ID.String()+" on the card", *stopped.CancelFeedback, "staff see why")
+	require.Equal(t, "CHARGEBACK "+cases.Items[0].ID.String()+" on the card", cancelReason(t, c.a.world, c.a.alpha.MerchantID().UUID(), other.ID.UUID()),
+		"staff see why, on the cancel decision")
 	require.NotNil(t, stopped.EndedAt)
 	require.True(t, stopped.EndedAt.Equal(paidThrough), "it ends with its paid period: %s, not %s", paidThrough, *stopped.EndedAt)
 	require.False(t, stopped.Resumable)

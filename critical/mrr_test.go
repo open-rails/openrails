@@ -29,7 +29,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Movements have no route yet: the scenarios read the tables reports read.
+// Movements have no route: the scenarios read them as the reports derive
+// them from the MRR log (mrrDerived).
 
 type mrrMove struct {
 	Currency, Kind, Cause string
@@ -45,12 +46,9 @@ type mrrMove struct {
 // ones still ahead included.
 func mrrMoves(t *testing.T, w *world, client *openrails.Client, customer billing.CustomerID) []mrrMove {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), `SELECT m.currency, m.kind, m.cause, m.delta, m.mrr_before, m.mrr_after, m.logo_delta, m.customer_logo_delta,
-		m.voluntary, m.occurred_at, m.scheduled,
-		(SELECT count(*) FROM `+pgx.Identifier{w.schema, "mrr_movement_lines"}.Sanitize()+` l WHERE l.merchant_id = m.merchant_id AND l.movement_id = m.id)
-		FROM `+pgx.Identifier{w.schema, "mrr_movements"}.Sanitize()+` m WHERE m.merchant_id = $1 AND m.customer_id = $2 ORDER BY m.occurred_at, m.id`,
-		client.MerchantID().UUID(), customer.UUID())
-	require.NoError(t, err)
+	rows := mrrDerived(t, w, client.MerchantID().UUID(), settledBy(t, w), `SELECT m.currency, m.kind, m.cause, m.delta, m.mrr_before, m.mrr_after, m.logo_delta,
+		m.customer_logo_delta, m.voluntary, m.occurred_at, m.scheduled, (SELECT count(*) FROM mrr_ln l WHERE l.movement_id = m.id)
+		FROM mrr_mv m WHERE m.customer_id = $2 ORDER BY m.occurred_at, m.id`, customer.UUID())
 	defer rows.Close()
 	var out []mrrMove
 	for rows.Next() {
@@ -106,11 +104,10 @@ func settledBy(t *testing.T, w *world) time.Time {
 // kind, and the voluntary and chargeback churn apart: each movement once.
 func mrrKindCounts(t *testing.T, w *world, client *openrails.Client, currency string, at time.Time) map[string]int64 {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), `SELECT x.k, count(*) FROM `+pgx.Identifier{w.schema, "mrr_movements"}.Sanitize()+` m
+	rows := mrrDerived(t, w, client.MerchantID().UUID(), settledBy(t, w), `SELECT x.k, count(*) FROM mrr_mv m
 		CROSS JOIN LATERAL (SELECT m.kind UNION ALL SELECT 'churn_voluntary' WHERE m.voluntary
 		                    UNION ALL SELECT 'churn_chargeback' WHERE m.kind = 'churn' AND m.cause = 'chargeback') x(k)
-		WHERE m.merchant_id = $1 AND m.currency = $2 AND m.occurred_at <= $3 GROUP BY x.k`, client.MerchantID().UUID(), currency, at)
-	require.NoError(t, err)
+		WHERE m.currency = $2 AND m.occurred_at <= $3 GROUP BY x.k`, currency, at)
 	defer rows.Close()
 	out := map[string]int64{}
 	for rows.Next() {
@@ -128,11 +125,12 @@ func mrrKindCounts(t *testing.T, w *world, client *openrails.Client, currency st
 func mrrTotals(t *testing.T, w *world, client *openrails.Client, currency string, at time.Time) [3]int64 {
 	t.Helper()
 	var out [3]int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), `SELECT COALESCE(sum(m.delta), 0)::bigint, COALESCE(sum(m.logo_delta), 0)::bigint,
-		(SELECT COALESCE(sum(l.subscriber_delta), 0)::bigint FROM `+pgx.Identifier{w.schema, "mrr_movement_lines"}.Sanitize()+` l
-		  WHERE l.merchant_id = $1 AND l.currency = $2 AND l.occurred_at <= $3)
-		FROM `+pgx.Identifier{w.schema, "mrr_movements"}.Sanitize()+` m WHERE m.merchant_id = $1 AND m.currency = $2 AND m.occurred_at <= $3`,
-		client.MerchantID().UUID(), currency, at).Scan(&out[0], &out[1], &out[2]))
+	rows := mrrDerived(t, w, client.MerchantID().UUID(), settledBy(t, w), `SELECT COALESCE(sum(m.delta), 0)::bigint, COALESCE(sum(m.logo_delta), 0)::bigint,
+		(SELECT COALESCE(sum(l.subscriber_delta), 0)::bigint FROM mrr_ln l WHERE l.currency = $2 AND l.occurred_at <= $3)
+		FROM mrr_mv m WHERE m.currency = $2 AND m.occurred_at <= $3`, currency, at)
+	defer rows.Close()
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Scan(&out[0], &out[1], &out[2]))
 	return out
 }
 
@@ -219,11 +217,11 @@ func ghostCCBillMembership(t *testing.T, w *world, customer billing.CustomerID, 
 			return err
 		}
 		q := gen.New(tx)
-		written, err := q.ListMRRSubscriptions(ctx, gen.ListMRRSubscriptionsParams{MerchantID: w.alpha.MerchantID().UUID(), Ids: []uuid.UUID{id}})
+		written, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: w.alpha.MerchantID().UUID(), Ids: []uuid.UUID{id}})
 		if err != nil {
 			return err
 		}
-		if err := mrrhistory.Track(ctx, q, nil, &written[0]); err != nil {
+		if err := mrrhistory.Record(ctx, q, nil, &written[0], mrrhistory.Who{}); err != nil {
 			return err
 		}
 		return mrrhistory.Restate(ctx, q, w.alpha.MerchantID().UUID(), []uuid.UUID{id}, w.clock.Now())
@@ -465,9 +463,9 @@ func TestMRR(t *testing.T) {
 		require.NotNil(t, sub.StartedAt)
 		started := sub.StartedAt.UTC()
 		require.True(t, moves[0].OccurredAt.Equal(started), "dated at its start, %s", moves[0].OccurredAt)
-		var cohort time.Time
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT cohort_at FROM "+pgx.Identifier{a.schema, "mrr_movements"}.Sanitize()+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD' ORDER BY occurred_at LIMIT 1", a.alpha.MerchantID().UUID(), bob.UUID()).Scan(&cohort))
+		cohort, err := pgx.CollectExactlyOneRow(mrrDerived(t, a.world, a.alpha.MerchantID().UUID(), settledBy(t, a.world),
+			"SELECT cohort_at FROM mrr_mv WHERE customer_id = $2 AND currency = 'USD' ORDER BY occurred_at LIMIT 1", bob.UUID()), pgx.RowTo[time.Time])
+		require.NoError(t, err)
 		require.True(t, cohort.Equal(started), "its cohort is when it started, %s", cohort)
 
 		// A minute later CCBill replaces its subscription with the upgrade's;
@@ -536,7 +534,6 @@ func TestMRR(t *testing.T) {
 
 		// MRR as each local day ends (the read's instant, for the day in
 		// progress) is the movements before it, the day named by its start.
-		movements := pgx.Identifier{a.schema, "mrr_movements"}.Sanitize()
 		ends := map[string]int64{}
 		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day",
 			Range: &billing.MetricsRange{From: "2025-11-01", To: "2025-11-04"}}) {
@@ -551,9 +548,9 @@ func TestMRR(t *testing.T) {
 			if now := a.clock.Now(); end.After(now) {
 				end = now
 			}
-			var fromMovements int64
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(delta), 0)::bigint FROM "+movements+
-				" WHERE merchant_id = $1 AND currency = $2 AND occurred_at < $3", a.alpha.MerchantID().UUID(), "USD", end).Scan(&fromMovements))
+			fromMovements, err := pgx.CollectExactlyOneRow(mrrDerived(t, a.world, a.alpha.MerchantID().UUID(), settledBy(t, a.world),
+				"SELECT COALESCE(sum(delta), 0)::bigint FROM mrr_mv WHERE currency = $2 AND occurred_at < $3", "USD", end), pgx.RowTo[int64])
+			require.NoError(t, err)
 			require.Equal(t, sample.want, fromMovements, "MRR as New York's %d November ended", sample.day)
 			read, ok := ends[start.UTC().Format(time.RFC3339)]
 			require.True(t, ok, "New York's %d November is named by its start", sample.day)

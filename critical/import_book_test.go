@@ -236,9 +236,11 @@ func TestImportBook(t *testing.T) {
 		require.WithinDuration(t, decided, *s.Canceled, time.Second)
 		var cancelType string
 		var decidedAt *time.Time
-		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT c.cancel_type, c.decided_at FROM "+pgx.Identifier{c.a.schema, "subscription_cancellations"}.Sanitize()+
-			" c JOIN "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id WHERE c.merchant_id = $1 AND s.rail_subscription_id = $2",
-			c.a.alpha.MerchantID().UUID(), left.schedule).Scan(&cancelType, &decidedAt))
+		decisions := mrrDerived(t, c.a.world, c.a.alpha.MerchantID().UUID(), settledBy(t, c.a.world), "SELECT c.cancel_type, c.decided_at FROM mrr_ep c"+
+			" JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id WHERE s.rail_subscription_id = $2", left.schedule)
+		require.True(t, decisions.Next())
+		require.NoError(t, decisions.Scan(&cancelType, &decidedAt))
+		decisions.Close()
 		require.Equal(t, "user", cancelType)
 		require.WithinDuration(t, decided, *decidedAt, time.Second, "the decision is dated as the source dated it")
 		quiet := c.stored(t, silent)
@@ -390,8 +392,8 @@ func TestImportBook(t *testing.T) {
 		// provider's, from the schedule's start, never a movement on the day
 		// it was found.
 		require.True(t, entitled(t, c.a.alpha, live.customer, "nmi:member"), "it keeps its access")
-		require.Zero(t, c.count(t, "mrr_movements", "customer_id = $2 AND occurred_at >= $3", live.customer.UUID(), resolveStart), "no movement on the day it was found")
-		require.Zero(t, c.count(t, "mrr_movement_lines", "subscription_id = $2 AND NOT imported", l.ID), "no live line")
+		require.Zero(t, c.derivedCount(t, "mrr_mv", "customer_id = $2 AND occurred_at >= $3", live.customer.UUID(), resolveStart), "no movement on the day it was found")
+		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND NOT imported", l.ID), "no live line")
 		kinds := c.movementKinds(t, live.customer)
 		require.Equal(t, []string{"new"}, kindsOf(kinds))
 		require.WithinDuration(t, live.start, kinds["new"], time.Second, "new at the schedule's start")
@@ -720,10 +722,9 @@ func TestImportBook(t *testing.T) {
 
 		// Hal's cancel was decided by the end his book dates: that is its
 		// date, not when the book landed.
-		var decided *time.Time
-		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT c.decided_at FROM "+pgx.Identifier{c.a.schema, "subscription_cancellations"}.Sanitize()+
-			" c JOIN "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id WHERE c.merchant_id = $1 AND s.rail_subscription_id = $2",
-			c.a.alpha.MerchantID().UUID(), hal.schedule).Scan(&decided))
+		decided, err := pgx.CollectExactlyOneRow(mrrDerived(t, c.a.world, c.a.alpha.MerchantID().UUID(), settledBy(t, c.a.world), "SELECT c.decided_at FROM mrr_ep c"+
+			" JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id WHERE s.rail_subscription_id = $2", hal.schedule), pgx.RowTo[*time.Time])
+		require.NoError(t, err)
 		require.NotNil(t, decided, "every cancel decision is dated")
 		require.WithinDuration(t, halEnd, *decided, time.Second, "by its earliest evidence, the end")
 
@@ -1041,8 +1042,10 @@ func TestImportBook(t *testing.T) {
 		s := c.stored(t, ann)
 		require.Equal(t, "canceled", s.Status)
 		require.Equal(t, "chargeback", s.CancelType, "the read never replaces the chargeback's reason")
-		require.NotNil(t, s.Feedback)
-		require.NotEqual(t, "too expensive", *s.Feedback, "nor its feedback")
+		if s.Feedback != nil {
+			require.NotEqual(t, "too expensive", *s.Feedback, "nor its feedback")
+		}
+		require.NotEmpty(t, cancelReason(t, c.a.world, c.a.alpha.MerchantID().UUID(), sub.ID.UUID()), "the chargeback's reason stays on its decision")
 	})
 
 	t.Run("OR-J61-S22/a-ccbill-end-keeps-the-members-reason-and-feedback-from-the-book", func(t *testing.T) {
@@ -1197,9 +1200,8 @@ func graceWindows(t *testing.T, a *authorityWorld, subscription uuid.UUID) (int,
 // movementKinds is the customer's MRR movements as kind@instant.
 func (c *claimWorld) movementKinds(t *testing.T, customer billing.CustomerID) map[string]time.Time {
 	t.Helper()
-	rows, err := c.a.pool.Query(t.Context(), "SELECT kind, occurred_at FROM "+pgx.Identifier{c.a.schema, "mrr_movements"}.Sanitize()+
-		" WHERE merchant_id = $1 AND customer_id = $2 ORDER BY occurred_at", c.a.alpha.MerchantID().UUID(), customer.UUID())
-	require.NoError(t, err)
+	rows := mrrDerived(t, c.a.world, c.a.alpha.MerchantID().UUID(), settledBy(t, c.a.world),
+		"SELECT kind, occurred_at FROM mrr_mv WHERE customer_id = $2 ORDER BY occurred_at", customer.UUID())
 	defer rows.Close()
 	out := map[string]time.Time{}
 	for rows.Next() {
@@ -1280,7 +1282,7 @@ func TestReturningCustomer(t *testing.T) {
 		c.readAll(t, settled...)
 
 		movedAt := func(m claimed, kind string) int {
-			return c.count(t, "mrr_movements", "customer_id = $2 AND kind = $3 AND occurred_at BETWEEN $4::timestamptz - interval '1 second' AND $4::timestamptz + interval '1 second'",
+			return c.derivedCount(t, "mrr_mv", "customer_id = $2 AND kind = $3 AND occurred_at BETWEEN $4::timestamptz - interval '1 second' AND $4::timestamptz + interval '1 second'",
 				m.customer.UUID(), kind, m.start)
 		}
 		require.Eventually(t, func() bool { return movedAt(ann, "reactivation") == 1 }, time.Minute, 100*time.Millisecond,

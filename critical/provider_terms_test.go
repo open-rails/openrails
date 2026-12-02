@@ -66,11 +66,11 @@ func TestProviderTermVersions(t *testing.T) {
 
 		// Its history: $10.00 a week from its start, $12.00 a week from the
 		// change, never the new amount before it.
-		require.Equal(t, 1, c.count(t, "mrr_movement_lines", "subscription_id = $2 AND mrr_before = 0 AND mrr_after = $3 AND abs(extract(epoch FROM occurred_at - $4::timestamptz)) < 1",
+		require.Equal(t, 1, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND mrr_before = 0 AND mrr_after = $3 AND abs(extract(epoch FROM occurred_at - $4::timestamptz)) < 1",
 			id, weeklyTenMRR, start), "it enters at $10.00 a week at its start")
-		require.Equal(t, 1, c.count(t, "mrr_movement_lines", "subscription_id = $2 AND mrr_before = $3 AND mrr_after = $4 AND occurred_at = $5 AND cause = 'price_change'",
+		require.Equal(t, 1, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND mrr_before = $3 AND mrr_after = $4 AND occurred_at = $5 AND cause = 'price_change'",
 			id, weeklyTenMRR, weeklyTwelveMRR, changed), "it moves to $12.00 a week at the change")
-		require.Zero(t, c.count(t, "mrr_movement_lines", "subscription_id = $2 AND mrr_after = $3 AND occurred_at < $4", id, weeklyTwelveMRR, changed),
+		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND mrr_after = $3 AND occurred_at < $4", id, weeklyTwelveMRR, changed),
 			"no stretch before the change counts the new amount")
 		require.EqualValues(t, weeklyTwelveMRR, mrrOf(t, c.a.alpha, sub.ID).Amount, "its MRR now is its current terms")
 

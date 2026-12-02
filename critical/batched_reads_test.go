@@ -151,9 +151,9 @@ func TestBatchedProviderReads(t *testing.T) {
 			id  uuid.UUID
 			mrr int64
 		}{{annID, annMRR}, {beaID, beaMRR}} {
-			require.Equal(t, 1, c.count(t, "mrr_movement_lines", "subscription_id = $2 AND mrr_before = 0 AND mrr_after = $3 AND occurred_at = $4", m.id, m.mrr, start),
+			require.Equal(t, 1, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND mrr_before = 0 AND mrr_after = $3 AND occurred_at = $4", m.id, m.mrr, start),
 				"%s enters at what it was charged, at its start", m.id)
-			require.Equal(t, 1, c.count(t, "mrr_movement_lines", "subscription_id = $2 AND mrr_before = $3 AND mrr_after = 0 AND occurred_at = $4", m.id, m.mrr, end),
+			require.Equal(t, 1, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND mrr_before = $3 AND mrr_after = 0 AND occurred_at = $4", m.id, m.mrr, end),
 				"%s leaves at its end", m.id)
 		}
 		// An operator is told once that the price's live subscriptions are
@@ -225,8 +225,8 @@ func TestBatchedProviderReads(t *testing.T) {
 		sub := onlySubscription(t, c.a.alpha, m.customer)
 		require.Nil(t, sub.StartedAt)
 		require.Zero(t, mrrOf(t, c.a.alpha, sub.ID).Amount, "no start, no MRR")
-		require.Zero(t, c.count(t, "mrr_movements", "customer_id = $2", m.customer.UUID()), "no movement")
-		require.Zero(t, c.count(t, "mrr_movement_lines", "subscription_id = $2", sub.ID.UUID()), "no line")
+		require.Zero(t, c.derivedCount(t, "mrr_mv", "customer_id = $2", m.customer.UUID()), "no movement")
+		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2", sub.ID.UUID()), "no line")
 
 		// NMI's read states its start: it enters there, new, at what NMI
 		// charges, its history written from the read.
@@ -239,9 +239,9 @@ func TestBatchedProviderReads(t *testing.T) {
 		kinds := c.movementKinds(t, m.customer)
 		require.Equal(t, []string{"new"}, kindsOf(kinds))
 		require.WithinDuration(t, start, kinds["new"], time.Second, "new at the schedule's start")
-		require.Equal(t, 1, c.count(t, "mrr_movement_lines", "subscription_id = $2 AND cause = 'subscribed' AND mrr_before = 0 AND mrr_after = $3",
+		require.Equal(t, 1, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND cause = 'subscribed' AND mrr_before = 0 AND mrr_after = $3",
 			sub.ID.UUID(), weeklyTenMRR))
-		require.Zero(t, c.count(t, "mrr_movement_lines", "subscription_id = $2 AND NOT imported", sub.ID.UUID()), "nothing dated at the read")
+		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND NOT imported", sub.ID.UUID()), "nothing dated at the read")
 		require.EqualValues(t, weeklyTenMRR, mrrOf(t, c.a.alpha, sub.ID).Amount)
 	})
 }

@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,7 +18,10 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -34,17 +38,16 @@ func mrrRiskOf(t *testing.T, client *openrails.Client, id billing.SubscriptionID
 	return sub.MRRRisk
 }
 
-// riskCases are the subscription's risk cases, oldest first: each entry
-// reason, outcome and the reasons of its episodes in order (any, each case's
-// own, aside).
+// riskCases are the subscription's risk cases as its MRR log derives them,
+// oldest first: each entry reason, outcome and the reasons that entered in
+// order (any, each case's own, aside), a change of what is at risk entering
+// again.
 func riskCases(t *testing.T, w *world, client *openrails.Client, id billing.SubscriptionID) []string {
 	t.Helper()
-	episodes := pgx.Identifier{w.schema, "mrr_risk_episodes"}.Sanitize()
-	rows, err := w.pool.Query(t.Context(), `SELECT c.entry_reason || ' ' || COALESCE(c.outcome, 'open') || ' ['
-		|| (SELECT string_agg(e.reason, ' ' ORDER BY e.entered_at, e.id) FROM `+episodes+` e WHERE e.merchant_id = c.merchant_id AND e.case_id = c.id AND e.reason <> 'any') || ']'
-		FROM `+pgx.Identifier{w.schema, "mrr_risk_cases"}.Sanitize()+` c WHERE c.merchant_id = $1 AND c.subscription_id = $2 ORDER BY c.opened_at, c.id`,
-		client.MerchantID().UUID(), id.UUID())
-	require.NoError(t, err)
+	rows := mrrDerived(t, w, client.MerchantID().UUID(), settledBy(t, w), `SELECT c.entry_reason || ' ' || COALESCE(c.outcome, 'open') || ' ['
+		|| COALESCE((SELECT string_agg(e.reason, ' ' ORDER BY e.at, e.reason) FROM mrr_rk e WHERE e.subscription_id = c.subscription_id AND e.currency = c.currency
+		             AND e.reason <> 'any' AND e.amount > 0 AND e.at >= c.opened_at AND (c.closed_at IS NULL OR e.at < c.closed_at)), '') || ']'
+		FROM mrr_cs c WHERE c.subscription_id = $2 ORDER BY c.opened_at`, id.UUID())
 	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	require.NoError(t, err)
 	return out
@@ -127,8 +130,12 @@ func closedCase(t *testing.T, w *world, client *openrails.Client, id billing.Sub
 	var at time.Time
 	var outcome string
 	var voluntary *bool
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT closed_at, outcome, voluntary FROM "+pgx.Identifier{w.schema, "mrr_risk_cases"}.Sanitize()+
-		" WHERE merchant_id = $1 AND subscription_id = $2 AND closed_at IS NOT NULL", client.MerchantID().UUID(), id.UUID()).Scan(&at, &outcome, &voluntary))
+	rows := mrrDerived(t, w, client.MerchantID().UUID(), settledBy(t, w),
+		"SELECT closed_at, outcome, voluntary FROM mrr_cs WHERE subscription_id = $2 AND closed_at IS NOT NULL", id.UUID())
+	defer rows.Close()
+	require.True(t, rows.Next(), "a closed case")
+	require.NoError(t, rows.Scan(&at, &outcome, &voluntary))
+	require.False(t, rows.Next(), "one closed case")
 	return at, outcome, voluntary
 }
 
@@ -250,9 +257,9 @@ func TestMRRRisk(t *testing.T) {
 		}
 		subscriptionState(t, a, sub.ID, "canceled")
 		require.Equal(t, []string{"past_due recovered [past_due]", "past_due churned [past_due]"}, riskCases(t, a.world, a.alpha, sub.ID))
-		var voluntary bool
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT voluntary FROM "+pgx.Identifier{a.schema, "mrr_risk_cases"}.Sanitize()+
-			" WHERE merchant_id = $1 AND subscription_id = $2 AND outcome = 'churned'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&voluntary))
+		voluntary, err := pgx.CollectExactlyOneRow(mrrDerived(t, a.world, a.alpha.MerchantID().UUID(), settledBy(t, a.world),
+			"SELECT voluntary FROM mrr_cs WHERE subscription_id = $2 AND outcome = 'churned'", sub.ID.UUID()), pgx.RowTo[bool])
+		require.NoError(t, err)
 		require.False(t, voluntary, "exhausted dunning is involuntary churn")
 		window := riskWindow(began, a.clock.Now().Add(time.Second))
 		require.Empty(t, atRiskMRR(t, a.alpha, window))
@@ -584,6 +591,75 @@ func TestMRRRisk(t *testing.T) {
 		expire(12, 2035)
 		require.Nil(t, risk(), "card_expiring is read anew while canceled")
 		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID), "card_expiring keeps no case")
+	})
+
+	t.Run("OR-J42-S58/a-renewal-whose-charge-is-unknown-is-at-risk-as-unverified-and-healthy-once-it-settles-charged", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		began := a.clock.Now()
+		due := *sub.CurrentPeriodEndsAt
+		// NMI charges the renewal, but its answer is lost and its Query API
+		// is down: the charge's outcome is unknown.
+		p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			response := serve()
+			response.StatusCode = http.StatusBadGateway
+			p.core.QueryUnavailable(true)
+			return response, nil
+		})
+		row := executeEngineRenewal(t, a, sub)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+		a.clock.Advance(time.Hour)
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, current.Status)
+		require.Equal(t, due, *current.CurrentPeriodEndsAt)
+		require.True(t, current.CurrentPeriodEndsAt.Before(a.clock.Now()))
+		risk := mrrRiskOf(t, a.alpha, sub.ID)
+		require.NotNil(t, risk)
+		require.Equal(t, []billing.MRRRiskReason{billing.MRRRiskUnverified}, risk.Reasons)
+		require.Equal(t, due, risk.Since, "at risk since the renewal was due")
+		listed, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{AtRisk: true})
+		require.NoError(t, err)
+		require.Len(t, listed.Items, 1)
+		require.Equal(t, sub.ID, listed.Items[0].ID)
+		window := riskWindow(began, a.clock.Now())
+		require.Equal(t, map[string]int64{"USD unverified": weeklyTenMRR}, atRiskMRR(t, a.alpha, window, "risk_reason"))
+		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID), "read from state, it keeps no case")
+
+		// Only the renewal of its current period counts.
+		intentsTable := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		var original []byte
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+intentsTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), row.ID).Scan(&original))
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+intentsTable+" SET payload = jsonb_set(payload, '{previous_period_end}', to_jsonb($3::timestamptz)) WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), row.ID, due.Add(-7*24*time.Hour))
+		require.NoError(t, err)
+		require.Nil(t, mrrRiskOf(t, a.alpha, sub.ID), "a stale renewal does not put the current period at risk")
+		listed, err = a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{AtRisk: true})
+		require.NoError(t, err)
+		require.Empty(t, listed.Items)
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+intentsTable+" SET payload = $3 WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), row.ID, original)
+		require.NoError(t, err)
+		require.Equal(t, risk, mrrRiskOf(t, a.alpha, sub.ID))
+
+		// Verification settles it charged: healthy.
+		p.core.QueryUnavailable(false)
+		rt := embedded.Graph(a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			var err error
+			row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
+			return err
+		}))
+		require.Equal(t, intents.StatusSucceeded, row.Status)
+		current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, current.Status)
+		require.Equal(t, due, *current.CurrentPeriodStartsAt)
+		require.Nil(t, mrrRiskOf(t, a.alpha, sub.ID))
+		listed, err = a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{AtRisk: true})
+		require.NoError(t, err)
+		require.Empty(t, listed.Items)
+		a.clock.Advance(time.Second)
+		require.Empty(t, atRiskMRR(t, a.alpha, riskWindow(began, a.clock.Now()), "risk_reason"))
+		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID))
 	})
 }
 
