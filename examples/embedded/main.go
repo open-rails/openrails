@@ -66,9 +66,12 @@ func newBilling(ctx context.Context, db *pgxpool.Pool, ak *authkit.Client) (*ope
 	if err != nil {
 		return nil, nil, err
 	}
-	merchant, err := openrails.ParseMerchantDocument(raw)
+	merchant, ignored, err := openrails.ParseMerchantDocument(raw)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, err // a field that looks like a typo refuses the file
+	}
+	for _, field := range ignored {
+		log.Printf("merchant.yaml: ignoring a field OpenRails does not read: %s", field)
 	}
 
 	cfg := openrails.Config{

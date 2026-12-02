@@ -6506,6 +6506,11 @@
       "id": "OR-J06-S159",
       "journey": "J06",
       "name": "A server config key that nearly spells one under auth, admin_console or captcha (admin_console.disabel), or a policy variable set in the environment, refuses boot with what it meant; a near miss elsewhere warns and the binary runs"
+    },
+    {
+      "id": "OR-J04-S101",
+      "journey": "J04",
+      "name": "An embedded host's merchant document with retired keys (card_vault, charge_psps) and a stale key parses, naming each for the host to log, and serves; one with a near miss of a key is refused with what it meant"
     }
   ]
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,6 +176,29 @@ func TestHostDeps(t *testing.T) {
 			require.NotContains(t, state.Error(), "credential access denied")
 			require.True(t, time.Now().Before(served), "not served once the login completed: %v", state)
 		}
+	})
+	t.Run("OR-J04-S101/an-embedded-merchant-document-ignores-stale-keys-and-refuses-a-near-miss", func(t *testing.T) {
+		document := func(extra string) []byte { return []byte("slug: alpha\ndisplay_name: Alpha Embedded\n" + extra) }
+		// A host's file from before the keys were retired, and a stale one.
+		merchant, ignored, err := openrails.ParseMerchantDocument(document("card_vault: platform\ncharge_psps: [stripe]\nmonthly_floor: \"5000000\"\n"))
+		require.NoError(t, err, "stale and retired keys never stop the host")
+		require.Len(t, ignored, 3)
+		all := strings.Join(ignored, "\n")
+		require.Contains(t, all, "card_vault: retired:", "a retired key names what replaced it")
+		require.Contains(t, all, "charge_psps: retired:")
+		require.Contains(t, all, "monthly_floor: unknown field, ignored")
+		// The engine serves what the document declares.
+		a := newAuthorityWorld(t, func(w *world) {
+			declared := cfgMerchant(w.cfg, "alpha")
+			declared.DisplayName = merchant.DisplayName
+			setCfgMerchant(&w.cfg, "alpha", declared)
+		})
+		state, err := a.alpha.GetMerchantConfiguration(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, "Alpha Embedded", state.DisplayName)
+		// A typo of a PSP key refuses the document.
+		_, _, err = openrails.ParseMerchantDocument(document("psps:\n  main:\n    rail: stripe\n    environment: test\n    acount_id: acct_typo\n"))
+		require.ErrorContains(t, err, `did you mean "account_id"`)
 	})
 	t.Run("OR-J04-S77/a-vault-merchant-document-with-an-unknown-key-loads-without-it", func(t *testing.T) {
 		t.Setenv(vaulttest.AddrEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"))

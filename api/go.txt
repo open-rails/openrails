@@ -8,7 +8,7 @@ pkg openrails, func New(context.Context, Config, Deps) (*Engine, error)
 pkg openrails, func NewGate(*Client, GateDeps) (*Gate, error)
 pkg openrails, func NewRemote(string, RemoteOptions) (*Remote, error)
 pkg openrails, func Notifications(notify.Publisher, billing.MerchantID, ...string) *NotificationChannel
-pkg openrails, func ParseMerchantDocument([]byte) (billing.MerchantDocument, error)
+pkg openrails, func ParseMerchantDocument([]byte) (billing.MerchantDocument, []string, error)
 pkg openrails, func WithRiverClient(*river.Client[pgx.Tx]) StartOption
 pkg openrails, method (*BoundMerchantError) Error() string
 pkg openrails, method (*Client) AcknowledgeFindings(context.Context, billing.AcknowledgeFindingsParams) (*billing.FindingResults, error)

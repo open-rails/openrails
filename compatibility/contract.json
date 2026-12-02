@@ -206,7 +206,7 @@
       "func NewGate(c *Client, deps GateDeps) (*Gate, error)",
       "func NewRemote(baseURL string, opts RemoteOptions) (*Remote, error)",
       "func Notifications(publisher notify.Publisher, merchant billing.MerchantID, issuers ...string) *NotificationChannel",
-      "func ParseMerchantDocument(raw []byte) (billing.MerchantDocument, error)",
+      "func ParseMerchantDocument(raw []byte) (merchant billing.MerchantDocument, ignored []string, err error)",
       "func WithRiverClient(fleet *river.Client[pgx.Tx]) StartOption",
       "type AssertionKey struct {\n\tIssuer string\n\n\tKeyID string\n\n\tSigner crypto.Signer\n\n\tTokenURL string\n}",
       "type BoundMerchantError struct {\n\tMerchant billing.MerchantID\n\n\tBound billing.MerchantID\n}",

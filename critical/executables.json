@@ -4178,6 +4178,9 @@
     ],
     "OR-J06-S159": [
       "TestStandaloneAuthSurface/OR-J06-S159/a-typo-in-a-guarded-section-or-a-policy-variable-refuses-boot"
+    ],
+    "OR-J04-S101": [
+      "TestHostDeps/OR-J04-S101/an-embedded-merchant-document-ignores-stale-keys-and-refuses-a-near-miss"
     ]
   }
 }

@@ -198,7 +198,11 @@ func realIndex(ctx context.Context, root string) (*Index, error) {
 			if json.Unmarshal(doc, &top) == nil && top["merchants"] != nil {
 				return nil
 			}
-			_, err = openrails.ParseMerchantDocument(raw)
+			// A documented merchant file names no field OpenRails ignores.
+			_, ignored, err := openrails.ParseMerchantDocument(raw)
+			if err == nil && len(ignored) > 0 {
+				err = fmt.Errorf("%s", ignored[0])
+			}
 			return err
 		}
 		return nil

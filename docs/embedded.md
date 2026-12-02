@@ -17,9 +17,12 @@ raw, err := os.ReadFile("merchant.yaml")
 if err != nil {
 	return nil, nil, err
 }
-merchant, err := openrails.ParseMerchantDocument(raw)
+merchant, ignored, err := openrails.ParseMerchantDocument(raw)
 if err != nil {
-	return nil, nil, err
+	return nil, nil, err // a field that looks like a typo refuses the file
+}
+for _, field := range ignored {
+	log.Printf("merchant.yaml: ignoring a field OpenRails does not read: %s", field)
 }
 
 cfg := openrails.Config{
@@ -169,7 +172,7 @@ A customer's balance holds its usage as pending, in PostgreSQL, at once; usage p
 `billing.MerchantDeclaration`: the merchant's document, the `Issuer` whose
 sign-ins are its customers and staff, and an optional tenant `Binding`.
 
-- **The document** holds the slug, display name, settings, PSPs, custodians, alert webhooks and secrets, in the format [client: merchant configuration](client.md#merchant-configuration-and-psps) describes. `ParseMerchantDocument` reads one from YAML or JSON, refusing unknown or duplicate fields. Keep secret values out of the committed file.
+- **The document** holds the slug, display name, settings, PSPs, custodians, alert webhooks and secrets, in the format [client: merchant configuration](client.md#merchant-configuration-and-psps) describes. `ParseMerchantDocument` reads one from YAML or JSON: a stale or retired field (`card_vault`, `charge_psps`) is dropped and returned for you to log, while a field that nearly spells a key ("did you mean") or a duplicate field refuses the document. Keep secret values out of the committed file.
 - **Slugs** are unique per engine; a duplicate is refused and reported. Each
   declared merchant is created on first boot and keeps its UUID;
   `Engine.DeclaredMerchant(slug)` returns it.
