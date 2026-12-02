@@ -492,10 +492,18 @@ func (h *StripeRefundHandler) CheckRelevance(ctx context.Context, intent gen.Bil
 	return h.checkRelevance(ctx, intent)
 }
 
+// refundSentKey fences a Stripe refund's first send, dated by the handler's
+// clock before the request leaves: the replay window is measured on that one
+// clock, as a collection's submitted_at is.
+const refundSentKey = "refund_sent_at"
+
 func (h *StripeRefundHandler) replaySafe(intent gen.BillingProviderIntent) bool {
-	// Creation precedes the first possible send, so it provides a conservative
-	// bound for both old refunds and those without a provider receipt.
-	return (SubmissionHistory{First: intent.CreatedAt}).StripeReplaySafe(h.Clock.Now())
+	raw := EvidenceString(intent, refundSentKey)
+	if raw == "" {
+		return true // never sent: Stripe holds no key to outlive
+	}
+	first, err := time.Parse(time.RFC3339Nano, raw)
+	return err == nil && (SubmissionHistory{First: first}).StripeReplaySafe(h.Clock.Now())
 }
 
 func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
@@ -508,6 +516,9 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 	}
 	if _, _, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails); err != nil {
 		return parkedBeforeEffect("stripe not configured: " + err.Error())
+	}
+	if _, err := NewStore(h.DB).RecordProgressIfAbsent(ctx, intent.ID, refundSentKey, h.Clock.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return parkedBeforeEffect("record the refund's send fence: " + err.Error())
 	}
 
 	ctx, err = startProtectedEffect(ctx, h.DB, intent, h.Clock)
