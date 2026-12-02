@@ -206,7 +206,7 @@ SET started_at = $1::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, row_versi
 WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid AND s.deleted_at IS NULL
   AND (s.started_at IS NULL OR s.started_at > $1::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
-                    AND b.origin = 'subscription' AND b.status = 'complete' AND b.period_starts_at < $1::timestamptz)
+                    AND b.origin = 'subscription' AND b.status = 'paid' AND b.period_starts_at < $1::timestamptz)
 RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
 `
 

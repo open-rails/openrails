@@ -353,10 +353,9 @@
               "type": "string",
               "enum": [
                 "canceled",
-                "complete",
                 "expired",
                 "open",
-                "processing",
+                "paid",
                 "uncollectible",
                 "void"
               ]
@@ -1065,13 +1064,13 @@
         ]
       }
     },
-    "/v1/app/invoices/{id}/cancel": {
+    "/v1/app/invoices/{id}/void": {
       "post": {
         "tags": [
           "app"
         ],
-        "operationId": "CancelInvoice",
-        "description": "CancelInvoice withdraws an open invoice you created.",
+        "operationId": "VoidInvoice",
+        "description": "VoidInvoice voids an open invoice you issued.",
         "parameters": [
           {
             "name": "id",
@@ -1117,7 +1116,7 @@
           "root": "root:invoices:manage"
         },
         "x-openrails-errors": [
-          "invoice_not_cancelable",
+          "invoice_not_voidable",
           "resource_not_found",
           "service_unavailable"
         ],
@@ -1132,7 +1131,7 @@
           "admin"
         ],
         "operationId": "ListInvoices",
-        "description": "ListInvoices is one page of the merchant's invoices, newest first. Status complete with PriceID answers whether a customer bought a price.",
+        "description": "ListInvoices is one page of the merchant's invoices, newest first. Status paid with PriceID answers whether a customer bought a price.",
         "parameters": [
           {
             "name": "cursor",
@@ -1203,10 +1202,9 @@
               "type": "string",
               "enum": [
                 "canceled",
-                "complete",
                 "expired",
                 "open",
-                "processing",
+                "paid",
                 "uncollectible",
                 "void"
               ]
@@ -20187,6 +20185,7 @@
               "invoice_line_unavailable",
               "invoice_not_cancelable",
               "invoice_not_payable",
+              "invoice_not_voidable",
               "invoice_payment_in_progress",
               "invoice_total_changed",
               "invoker_scoped_principal",
@@ -21390,10 +21389,9 @@
             "type": "string",
             "enum": [
               "canceled",
-              "complete",
               "expired",
               "open",
-              "processing",
+              "paid",
               "uncollectible",
               "void"
             ]
@@ -27675,6 +27673,7 @@
               "invoice_line_unavailable",
               "invoice_not_cancelable",
               "invoice_not_payable",
+              "invoice_not_voidable",
               "invoice_payment_in_progress",
               "invoice_total_changed",
               "invoker_scoped_principal",
@@ -32790,12 +32789,17 @@
     "invoice_not_cancelable": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "Only an open invoice, or one awaiting the customer's action, can be canceled."
+      "meaning": "Only an open checkout, or one awaiting the customer's action, can be canceled."
     },
     "invoice_not_payable": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The invoice takes no payment: it is paid, canceled or expired."
+      "meaning": "The invoice takes no payment: it is paid, void, canceled or expired."
+    },
+    "invoice_not_voidable": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "An open merchant invoice can be voided while its payment is idle or awaiting the customer."
     },
     "invoice_payment_in_progress": {
       "status": 409,

@@ -202,7 +202,7 @@ SET pay_url_secret_hash = $1::bytea,
     embedded = $6::boolean,
     updated_at = $7::timestamptz
 WHERE merchant_id = $8::uuid AND id = $9::uuid
-  AND origin = 'merchant' AND status = 'open' AND pay_url_secret_hash IS NULL
+  AND origin = 'merchant' AND status = 'open' AND payment_status <> 'processing' AND pay_url_secret_hash IS NULL
 `
 
 type SetInvoicePayURLParams struct {
@@ -246,7 +246,7 @@ SET pay_url_secret_hash = $1::bytea,
     embedded = true,
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND customer_id = $5::uuid
-  AND origin = 'customer' AND status = 'open' AND collection_owner = 'engine'
+  AND origin = 'customer' AND status = 'open' AND payment_status <> 'processing' AND collection_owner = 'engine'
   AND expires_at > $2::timestamptz
 `
 

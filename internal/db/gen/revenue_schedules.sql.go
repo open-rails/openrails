@@ -745,7 +745,7 @@ SELECT l.invoice_id, l.id AS invoice_line_id, o.currency, l.amount,
 FROM billing.invoice_lines l
 JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
 LEFT JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
-WHERE l.merchant_id = $1::uuid AND o.status = 'complete' AND o.origin <> 'usage' AND o.total > 0 AND l.amount > 0
+WHERE l.merchant_id = $1::uuid AND o.status = 'paid' AND o.origin <> 'usage' AND o.total > 0 AND l.amount > 0
   AND (l.credit_grant IS NULL OR l.credit_grant = 'null'::jsonb)
   AND (p.credit_grant IS NULL OR p.credit_grant = 'null'::jsonb)
   AND NOT EXISTS (SELECT 1 FROM billing.revenue_schedules r WHERE r.merchant_id = l.merchant_id AND r.invoice_line_id = l.id)

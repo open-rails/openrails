@@ -59,17 +59,17 @@ func (c *Client) CreateInvoice(ctx context.Context, idempotencyKey string, param
 	return &out, nil
 }
 
-// CancelInvoice withdraws an open invoice you created.
-func (c *Client) CancelInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
+// VoidInvoice voids an open invoice you issued.
+func (c *Client) VoidInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
 	var out billing.Invoice
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/invoices/{id}/cancel", args: []string{id.String()}}, &out); err != nil {
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/invoices/{id}/void", args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
 // ListInvoices is one page of the merchant's invoices, newest first. Status
-// complete with PriceID answers whether a customer bought a price.
+// paid with PriceID answers whether a customer bought a price.
 func (c *Client) ListInvoices(ctx context.Context, params billing.InvoiceListParams) (*billing.ListPage[billing.Invoice], error) {
 	var out billing.ListPage[billing.Invoice]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/invoices", query: params}, &out); err != nil {

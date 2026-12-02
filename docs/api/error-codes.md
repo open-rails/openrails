@@ -78,8 +78,9 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `invoice_action_not_allowed` | 409 | `invalid_request_error` | The invoice's origin or status does not allow this action. |
 | `invoice_has_recurring_line` | 409 | `invalid_request_error` | An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid. |
 | `invoice_line_unavailable` | 422 | `invalid_request_error` | A line cannot be bought; param names it and metadata.code says why. |
-| `invoice_not_cancelable` | 409 | `invalid_request_error` | Only an open invoice, or one awaiting the customer's action, can be canceled. |
-| `invoice_not_payable` | 409 | `invalid_request_error` | The invoice takes no payment: it is paid, canceled or expired. |
+| `invoice_not_cancelable` | 409 | `invalid_request_error` | Only an open checkout, or one awaiting the customer's action, can be canceled. |
+| `invoice_not_payable` | 409 | `invalid_request_error` | The invoice takes no payment: it is paid, void, canceled or expired. |
+| `invoice_not_voidable` | 409 | `invalid_request_error` | An open merchant invoice can be voided while its payment is idle or awaiting the customer. |
 | `invoice_payment_in_progress` | 409 | `invalid_request_error` | A payment on this invoice is unresolved; read the invoice. |
 | `invoice_total_changed` | 409 | `invalid_request_error` | The invoice's total is not expected_total; preview it again. |
 | `invoker_scoped_principal` | 403 | `authorization_error` | An invoker-scoped credential spends a customer's balance but may not manage the account. |

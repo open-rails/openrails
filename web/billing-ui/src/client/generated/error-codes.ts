@@ -75,6 +75,7 @@ export type OpenRailsErrorCode =
   | "invoice_line_unavailable"
   | "invoice_not_cancelable"
   | "invoice_not_payable"
+  | "invoice_not_voidable"
   | "invoice_payment_in_progress"
   | "invoice_total_changed"
   | "invoker_scoped_principal"
@@ -276,8 +277,9 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   invoice_action_not_allowed: { status: 409, type: "invalid_request_error", meaning: "The invoice's origin or status does not allow this action." },
   invoice_has_recurring_line: { status: 409, type: "invalid_request_error", meaning: "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid." },
   invoice_line_unavailable: { status: 422, type: "invalid_request_error", meaning: "A line cannot be bought; param names it and metadata.code says why." },
-  invoice_not_cancelable: { status: 409, type: "invalid_request_error", meaning: "Only an open invoice, or one awaiting the customer's action, can be canceled." },
-  invoice_not_payable: { status: 409, type: "invalid_request_error", meaning: "The invoice takes no payment: it is paid, canceled or expired." },
+  invoice_not_cancelable: { status: 409, type: "invalid_request_error", meaning: "Only an open checkout, or one awaiting the customer's action, can be canceled." },
+  invoice_not_payable: { status: 409, type: "invalid_request_error", meaning: "The invoice takes no payment: it is paid, void, canceled or expired." },
+  invoice_not_voidable: { status: 409, type: "invalid_request_error", meaning: "An open merchant invoice can be voided while its payment is idle or awaiting the customer." },
   invoice_payment_in_progress: { status: 409, type: "invalid_request_error", meaning: "A payment on this invoice is unresolved; read the invoice." },
   invoice_total_changed: { status: 409, type: "invalid_request_error", meaning: "The invoice's total is not expected_total; preview it again." },
   invoker_scoped_principal: { status: 403, type: "authorization_error", meaning: "An invoker-scoped credential spends a customer's balance but may not manage the account." },

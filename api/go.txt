@@ -17,7 +17,6 @@ pkg openrails, method (*Client) ApplyCatalog(context.Context, *catalog.Applicati
 pkg openrails, method (*Client) ApplyPSPImport(context.Context, billing.PSPImportID) (*billing.PSPImport, error)
 pkg openrails, method (*Client) ApprovePendingActions(context.Context, billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error)
 pkg openrails, method (*Client) ApproveProposals(context.Context, string, billing.ApproveProposalsParams) (*billing.ProposalResults, error)
-pkg openrails, method (*Client) CancelInvoice(context.Context, billing.InvoiceID) (*billing.Invoice, error)
 pkg openrails, method (*Client) CancelPriceMigration(context.Context, billing.PriceMigrationID) (*billing.PriceMigrationCancel, error)
 pkg openrails, method (*Client) CancelProviderIntents(context.Context, billing.CancelProviderIntentsParams) (*billing.ProviderIntentCancelResult, error)
 pkg openrails, method (*Client) CancelSubscription(context.Context, billing.SubscriptionID, billing.CancelSubscriptionParams) (*billing.Subscription, error)
@@ -161,6 +160,7 @@ pkg openrails, method (*Client) UpdatePSPImport(context.Context, billing.PSPImpo
 pkg openrails, method (*Client) UpdatePrice(context.Context, billing.PriceID, billing.UpdatePriceParams) (*billing.Price, error)
 pkg openrails, method (*Client) UpdateProduct(context.Context, billing.ProductID, billing.UpdateProductParams) (*billing.Product, error)
 pkg openrails, method (*Client) VerifyPrice(context.Context, billing.PriceID) (*billing.Price, error)
+pkg openrails, method (*Client) VoidInvoice(context.Context, billing.InvoiceID) (*billing.Invoice, error)
 pkg openrails, method (*Client) WaiveInvoiceBalance(context.Context, billing.InvoiceID) (*billing.Invoice, error)
 pkg openrails, method (*Engine) CheckoutPage() (string, http.Handler)
 pkg openrails, method (*Engine) Close(context.Context) error
@@ -513,6 +513,7 @@ pkg openrails/billing, const CodeInvoiceHasRecurringLine ErrorCode = "invoice_ha
 pkg openrails/billing, const CodeInvoiceLineUnavailable ErrorCode = "invoice_line_unavailable"
 pkg openrails/billing, const CodeInvoiceNotCancelable ErrorCode = "invoice_not_cancelable"
 pkg openrails/billing, const CodeInvoiceNotPayable ErrorCode = "invoice_not_payable"
+pkg openrails/billing, const CodeInvoiceNotVoidable ErrorCode = "invoice_not_voidable"
 pkg openrails/billing, const CodeInvoicePaymentInProgress ErrorCode = "invoice_payment_in_progress"
 pkg openrails/billing, const CodeInvoiceTotalChanged ErrorCode = "invoice_total_changed"
 pkg openrails/billing, const CodeInvokerScopedPrincipal ErrorCode = "invoker_scoped_principal"
@@ -782,8 +783,8 @@ pkg openrails/billing, const HostEventDelinquencyGrace HostEventType = "delinque
 pkg openrails/billing, const HostEventDestructiveHoldCleared HostEventType = "destructive.hold_cleared"
 pkg openrails/billing, const HostEventDestructiveHoldOpened HostEventType = "destructive.hold_opened"
 pkg openrails/billing, const HostEventInvoiceCanceled HostEventType = "invoice.canceled"
-pkg openrails/billing, const HostEventInvoiceCompleted HostEventType = "invoice.completed"
 pkg openrails/billing, const HostEventInvoiceExpired HostEventType = "invoice.expired"
+pkg openrails/billing, const HostEventInvoicePaid HostEventType = "invoice.paid"
 pkg openrails/billing, const HostEventInvoicePaymentFailed HostEventType = "invoice.payment_failed"
 pkg openrails/billing, const HostEventInvoiceRequiresAction HostEventType = "invoice.requires_action"
 pkg openrails/billing, const HostEventInvoiceVoided HostEventType = "invoice.voided"
@@ -809,18 +810,17 @@ pkg openrails/billing, const InvoiceCanceled InvoiceStatus = "canceled"
 pkg openrails/billing, const InvoiceCollectionEngine InvoiceCollectionOwner = "engine"
 pkg openrails/billing, const InvoiceCollectionNMISchedule InvoiceCollectionOwner = "nmi_schedule"
 pkg openrails/billing, const InvoiceCollectionProvider InvoiceCollectionOwner = "provider"
-pkg openrails/billing, const InvoiceComplete InvoiceStatus = "complete"
 pkg openrails/billing, const InvoiceExpired InvoiceStatus = "expired"
 pkg openrails/billing, const InvoiceOpen InvoiceStatus = "open"
 pkg openrails/billing, const InvoiceOriginCustomer InvoiceOrigin = "customer"
 pkg openrails/billing, const InvoiceOriginMerchant InvoiceOrigin = "merchant"
 pkg openrails/billing, const InvoiceOriginSubscription InvoiceOrigin = "subscription"
 pkg openrails/billing, const InvoiceOriginUsage InvoiceOrigin = "usage"
+pkg openrails/billing, const InvoicePaid InvoiceStatus = "paid"
 pkg openrails/billing, const InvoicePaymentProcessing InvoicePaymentStatus = "processing"
 pkg openrails/billing, const InvoicePaymentRequiresAction InvoicePaymentStatus = "requires_action"
 pkg openrails/billing, const InvoicePaymentRequiresPaymentMethod InvoicePaymentStatus = "requires_payment_method"
 pkg openrails/billing, const InvoicePaymentSucceeded InvoicePaymentStatus = "succeeded"
-pkg openrails/billing, const InvoiceProcessing InvoiceStatus = "processing"
 pkg openrails/billing, const InvoiceUncollectible InvoiceStatus = "uncollectible"
 pkg openrails/billing, const InvoiceVoid InvoiceStatus = "void"
 pkg openrails/billing, const InvokerTypeCustomer InvokerType = "customer"
