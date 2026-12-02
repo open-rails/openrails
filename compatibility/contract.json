@@ -378,7 +378,7 @@
       "const (\n\tRailNMI    Rail = \"nmi\"\n\tRailCCBill Rail = \"ccbill\"\n\tRailStripe Rail = \"stripe\"\n\tRailSolana Rail = \"solana\"\n)",
       "const (\n\tReadCatalog Read = \"catalog\"\n\n\tReadMeters Read = \"meters\"\n\n\tReadPublicConfig Read = \"public_config\"\n\n\tReadMerchantConfiguration Read = \"merchant_configuration\"\n)",
       "const (\n\tRefundRequestedByCustomer RefundReason = \"requested_by_customer\"\n\tRefundDuplicate           RefundReason = \"duplicate\"\n\tRefundFraudulent          RefundReason = \"fraudulent\"\n\n\tRefundFraudWarning RefundReason = \"fraud_warning\"\n\n\tRefundDisputePrevention RefundReason = \"dispute_prevention\"\n\n\tRefundChargedAfterCancel RefundReason = \"charged_after_cancel\"\n\tRefundOther              RefundReason = \"other\"\n\n\tRefundUnknown RefundReason = \"unknown\"\n)",
-      "const (\n\tRevenueFigureSubscriptionRevenue RevenueFigure = \"subscription_revenue\"\n\tRevenueFigureOneTimeRevenue      RevenueFigure = \"one_time_revenue\"\n\tRevenueFigureUsageRevenue        RevenueFigure = \"usage_revenue\"\n\tRevenueFigureBreakageRevenue     RevenueFigure = \"breakage_revenue\"\n\tRevenueFigureRefunds             RevenueFigure = \"refunds\"\n\tRevenueFigureChargebacks         RevenueFigure = \"chargebacks\"\n\tRevenueFigureRevenueAdjustments  RevenueFigure = \"revenue_adjustments\"\n\n\tRevenueFigureDeferredRevenueOpening RevenueFigure = \"deferred_revenue_opening\"\n\tRevenueFigureDeferredRevenueClosing RevenueFigure = \"deferred_revenue_closing\"\n\n\tRevenueFigureCreditOpening RevenueFigure = \"credit_opening\"\n\tRevenueFigureCreditClosing RevenueFigure = \"credit_closing\"\n\n\tRevenueFigureCreditsSold RevenueFigure = \"credits_sold\"\n\n\tRevenueFigureUsageOwedOpening RevenueFigure = \"usage_owed_opening\"\n\tRevenueFigureUsageOwedClosing RevenueFigure = \"usage_owed_closing\"\n\n\tRevenueFigureProcessorFees RevenueFigure = \"processor_fees\"\n)",
+      "const (\n\tRevenueFigureSubscriptionRevenue RevenueFigure = \"subscription_revenue\"\n\tRevenueFigureOneTimeRevenue      RevenueFigure = \"one_time_revenue\"\n\tRevenueFigureUsageRevenue        RevenueFigure = \"usage_revenue\"\n\tRevenueFigureBreakageRevenue     RevenueFigure = \"breakage_revenue\"\n\tRevenueFigureRefunds             RevenueFigure = \"refunds\"\n\tRevenueFigureChargebacks         RevenueFigure = \"chargebacks\"\n\tRevenueFigureRevenueAdjustments  RevenueFigure = \"revenue_adjustments\"\n\n\tRevenueFigureDeferredRevenueOpening RevenueFigure = \"deferred_revenue_opening\"\n\tRevenueFigureDeferredRevenueClosing RevenueFigure = \"deferred_revenue_closing\"\n\n\tRevenueFigureCreditOpening RevenueFigure = \"credit_opening\"\n\tRevenueFigureCreditClosing RevenueFigure = \"credit_closing\"\n\n\tRevenueFigureCreditsSold RevenueFigure = \"credits_sold\"\n\n\tRevenueFigureUsageOwedOpening RevenueFigure = \"usage_owed_opening\"\n\tRevenueFigureUsageOwedClosing RevenueFigure = \"usage_owed_closing\"\n)",
       "const (\n\tRootMerchantsRead    Permission = \"root:merchants:read\"\n\tRootMerchantsCreate  Permission = \"root:merchants:create\"\n\tRootMerchantsDelete  Permission = \"root:merchants:delete\"\n\tRootMerchantsRestore Permission = \"root:merchants:restore\"\n\n\tRootWorkerHealthRead      Permission = \"root:worker-health:read\"\n\tRootAdminRateLimitsUnlock Permission = \"root:admin-rate-limits:unlock\"\n)",
       "const (\n\tRunningChargeRunning RunningChargeState = \"running\"\n\tRunningChargeStopped RunningChargeState = \"stopped\"\n)",
       "const (\n\tScheduledChangeChange ScheduledChangeSource = \"change\"\n\n\tScheduledChangeMigration ScheduledChangeSource = \"migration\"\n)",
@@ -1923,9 +1923,6 @@
     "internal/modules/money/balance": [
       "type LotDrift struct {\n\tLot      uuid.UUID `json:\"lot_id\"`\n\tCustomer uuid.UUID `json:\"customer_id\"`\n\tUnit     string    `json:\"unit\"`\n\tStored   int64     `json:\"units_remaining\"`\n\tLogged   int64     `json:\"transactions\"`\n}",
       "type Report struct {\n\tLots     []LotDrift     `json:\"lots\"`\n\tBalances []BalanceDrift `json:\"balances\"`\n}"
-    ],
-    "internal/modules/money/fees": [
-      "type balanceTransaction struct {\n\tID       string `json:\"id\"`\n\tFee      int64  `json:\"fee\"`\n\tCurrency string `json:\"currency\"`\n\tCreated  int64  `json:\"created\"`\n}"
     ],
     "internal/modules/mrrhistory": [
       "type line struct {\n\tID             uuid.UUID  `json:\"id\"`\n\tMovementID     *uuid.UUID `json:\"movement_id\"`\n\tSubscriptionID uuid.UUID  `json:\"subscription_id\"`\n\tProductID      uuid.UUID  `json:\"product_id\"`\n\tPriceID        uuid.UUID  `json:\"price_id\"`\n\tMRRBefore      int64      `json:\"mrr_before\"`\n\tMRRAfter       int64      `json:\"mrr_after\"`\n\tCause          string     `json:\"cause\"`\n\tOccurredAt     time.Time  `json:\"occurred_at\"`\n\tCurrency       string     `json:\"currency\"`\n\tImported       bool       `json:\"imported\"`\n}",
@@ -4052,31 +4049,6 @@
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "uuid": "github.com/google/uuid"
-    },
-    "internal/modules/money/fees/stripe.go": {
-      "billing": "github.com/open-rails/openrails/billing",
-      "context": "context",
-      "db": "github.com/open-rails/openrails/internal/db",
-      "errors": "errors",
-      "failures": "github.com/open-rails/openrails/internal/failures",
-      "findings": "github.com/open-rails/openrails/internal/findings",
-      "fmt": "fmt",
-      "gen": "github.com/open-rails/openrails/internal/db/gen",
-      "http": "net/http",
-      "json": "encoding/json",
-      "logx": "github.com/open-rails/openrails/internal/logx",
-      "math": "math",
-      "merchant": "github.com/open-rails/openrails/internal/merchant",
-      "moneyutil": "github.com/open-rails/openrails/internal/shared/moneyutil",
-      "railresolve": "github.com/open-rails/openrails/internal/railresolve",
-      "recommend": "github.com/open-rails/openrails/internal/reconcile/recommend",
-      "slog": "log/slog",
-      "strings": "strings",
-      "stripeapi": "github.com/open-rails/openrails/internal/integrations/stripeapi",
-      "time": "time",
-      "url": "net/url",
-      "uuid": "github.com/google/uuid",
-      "v5": "github.com/jackc/pgx/v5"
     },
     "internal/modules/money/invoice_profile.go": {
       "context": "context",

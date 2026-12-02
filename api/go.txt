@@ -1077,7 +1077,6 @@ pkg openrails/billing, const RevenueFigureCreditsSold RevenueFigure = "credits_s
 pkg openrails/billing, const RevenueFigureDeferredRevenueClosing RevenueFigure = "deferred_revenue_closing"
 pkg openrails/billing, const RevenueFigureDeferredRevenueOpening RevenueFigure = "deferred_revenue_opening"
 pkg openrails/billing, const RevenueFigureOneTimeRevenue RevenueFigure = "one_time_revenue"
-pkg openrails/billing, const RevenueFigureProcessorFees RevenueFigure = "processor_fees"
 pkg openrails/billing, const RevenueFigureRefunds RevenueFigure = "refunds"
 pkg openrails/billing, const RevenueFigureRevenueAdjustments RevenueFigure = "revenue_adjustments"
 pkg openrails/billing, const RevenueFigureSubscriptionRevenue RevenueFigure = "subscription_revenue"
