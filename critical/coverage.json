@@ -5848,6 +5848,11 @@
       "name": "A book preview reports the apply result, including blocked rows, and leaves billing data and background jobs untouched"
     },
     {
+      "id": "OR-J61-S37",
+      "journey": "J61",
+      "name": "The merchant console previews an uploaded billing book without creating subscriptions and applies the exact reviewed file on confirmation"
+    },
+    {
       "id": "OR-J38-S102",
       "journey": "J38",
       "name": "The same canonical CCBill subscription ID on two subaccounts lands separately and replay preserves each account's subscription, provider spelling and import record"

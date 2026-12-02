@@ -3759,6 +3759,9 @@
     "OR-J61-S36": [
       "TestImportBook/OR-J61-S36/preview-reports-the-apply-and-rolls-back-every-row"
     ],
+    "OR-J61-S37": [
+      "TestImportPreviewBrowser/OR-J61-S37/console-previews-a-book-and-applies-the-reviewed-file"
+    ],
     "OR-J38-S102": [
       "TestPSPImport/OR-J38-S102/exact-ccbill-identities-stay-in-their-provider-accounts"
     ]
