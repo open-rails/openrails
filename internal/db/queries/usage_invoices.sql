@@ -322,8 +322,9 @@ ORDER BY p.id;
 
 -- name: ListUsagePaymentReversals :many
 -- A usage invoice payment's settled reversals (refunds, chargebacks and won
--- disputes), in the order they were stored.
+-- disputes), in the order they were stored; at one instant a won dispute
+-- follows the chargebacks it may recover.
 SELECT * FROM billing.payments
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND refunded_payment_id = sqlc.arg(payment_id)::uuid
   AND reversal_kind IN ('refund', 'chargeback', 'dispute_reversal') AND status = 'succeeded' AND deleted_at IS NULL
-ORDER BY created_at, id;
+ORDER BY created_at, reversal_kind = 'dispute_reversal', id;

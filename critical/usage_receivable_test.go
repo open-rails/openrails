@@ -204,16 +204,7 @@ func TestUsageReceivable(t *testing.T) {
 		// first (the change lot is still the customer's), and the customer,
 		// having paid twice, is credited the other $14.321 at face, with a
 		// finding for the merchant.
-		original, err := service.GetByID(ctx, payment.UUID())
-		require.NoError(t, err)
-		kind := payments.ReversalDisputeReversal
-		recovery := uuid.New()
-		require.NoError(t, service.Create(ctx, &models.Payment{
-			ID: recovery, CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Rail: original.Rail, PspID: original.PspID,
-			TransactionID: "surplus-won", Metadata: map[string]any{"reverses_payment_id": chargeback.ID.String()}, Amount: 14_330_000,
-			Currency: original.Currency, ReversalKind: &kind, Status: payments.PaymentStatusSucceededValue,
-			OccurredAt: w.clock.Now(), CreatedAt: w.clock.Now(),
-		}))
+		recovery := win(t, w, service, payment, chargeback.ID, 14_330_000, "surplus-won")
 		owedIsReceivable(t, a, customer, 0)
 		require.Equal(t, []int64{14_321_000}, owedTransactions(t, w, "owed_reopened"), "nothing is owed again")
 		balance(t, a.alpha, customer, 14_339_000, 0, 14_339_000)
@@ -492,19 +483,27 @@ func owedTransactions(t *testing.T, w *world, typ string) []int64 {
 }
 
 // win records a won dispute's recovery of amount of a chargeback, as the
-// Stripe webhook records one.
-func win(t *testing.T, w *world, service *payments.PaymentService, payment billing.PaymentID, chargeback uuid.UUID, amount int64, key string) {
+// Stripe webhook records one, and returns its id. It is stored at its
+// chargeback's instant with an id sorting before the chargeback's, as an
+// imported one's may.
+func win(t *testing.T, w *world, service *payments.PaymentService, payment billing.PaymentID, chargeback uuid.UUID, amount int64, key string) uuid.UUID {
 	t.Helper()
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	original, err := service.GetByID(ctx, payment.UUID())
 	require.NoError(t, err)
+	reversal, err := service.GetByID(ctx, chargeback)
+	require.NoError(t, err)
+	id := uuid.New()
+	id[0], id[1] = 0, 0
+	require.Less(t, id.String(), chargeback.String())
 	kind := payments.ReversalDisputeReversal
 	require.NoError(t, service.Create(ctx, &models.Payment{
-		ID: uuid.New(), CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Rail: original.Rail, PspID: original.PspID,
+		ID: id, CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Rail: original.Rail, PspID: original.PspID,
 		TransactionID: key, Metadata: map[string]any{"reverses_payment_id": chargeback.String()}, Amount: amount,
 		Currency: original.Currency, ReversalKind: &kind, Status: payments.PaymentStatusSucceededValue,
-		OccurredAt: w.clock.Now(), CreatedAt: w.clock.Now(),
+		OccurredAt: reversal.OccurredAt, CreatedAt: reversal.CreatedAt,
 	}))
+	return id
 }
 
 // paymentService is the payments service a provider's notices record

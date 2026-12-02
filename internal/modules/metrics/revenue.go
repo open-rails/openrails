@@ -148,7 +148,8 @@ LEFT JOIN billing.invoices ri ON ri.merchant_id = r.merchant_id AND ri.id = r.in
 WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 
 	// revenueUsageReversalsSQL: the reversals of the usage invoice payments
-	// a reversal dated in [$2, $3) reversed, in the order they were stored,
+	// a reversal dated in [$2, $3) reversed, in the order they were stored
+	// (at one instant a won dispute follows the chargebacks it may recover),
 	// with the owed each reopened or settled.
 	revenueUsageReversalsSQL = `WITH hit AS (
     SELECT DISTINCT r.refunded_payment_id AS id FROM billing.payments r
@@ -161,7 +162,7 @@ SELECT r.refunded_payment_id, r.currency, r.reversal_kind, r.amount, r.occurred_
           AND x.source = 'usage_payment:' || r.refunded_payment_id::text AND split_part(x.source_id, ':', 1) = r.id::text), 0)::bigint
 FROM hit JOIN billing.payments r ON r.merchant_id = $1 AND r.refunded_payment_id = hit.id
 WHERE r.reversal_kind IS NOT NULL AND r.status = 'succeeded' AND r.deleted_at IS NULL AND r.amount <> 0
-ORDER BY r.refunded_payment_id, r.created_at, r.id`
+ORDER BY r.refunded_payment_id, r.created_at, r.reversal_kind = 'dispute_reversal', r.id`
 
 	// revenueLotsSQL: the lots with money (bought, or usage given back in a
 	// currency) open at $2, with their movements before $3.
