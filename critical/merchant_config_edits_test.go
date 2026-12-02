@@ -281,6 +281,18 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.NotEqual(t, billing.LogActorVault, written[0].Actor)
 	})
 
+	t.Run("OR-J06-S156/a-cli-configuration-file-with-an-unknown-field-applies-the-rest-and-warns", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		merchantConfigState(t, a)
+		patch := filepath.Join(t.TempDir(), "patch.yaml")
+		require.NoError(t, os.WriteFile(patch, []byte("display_name: Warned shop\nmonthly_floor: \"5000000\"\n"), 0o600))
+		output, err := hostCLICommand(t, a.world, vaultCLISettings(a), "apply-merchant-config", "--merchant", "alpha", "-f", patch).CombinedOutput()
+		require.NoError(t, err, "an unknown field never refuses the file: %s", output)
+		require.Contains(t, string(output), "ignoring a field OpenRails does not read")
+		require.Contains(t, string(output), "monthly_floor", "the warning names the field")
+		eventuallyServed(t, a, func(state map[string]any) bool { return state["display_name"] == "Warned shop" }, "the rest of the file applies")
+	})
+
 	t.Run("OR-J06-S145/with-vault-out-of-reach-reads-answer-from-memory-and-edits-answer-503-with-retry-after-within-the-bound", func(t *testing.T) {
 		var gate *vaultGate
 		a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })

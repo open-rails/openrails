@@ -683,7 +683,7 @@
       "func ParseLeaseID(s string) (LeaseID, error)",
       "func ParseLogEntryID(s string) (LogEntryID, error)",
       "func ParseMandateID(s string) (MandateID, error)",
-      "func ParseMerchantConfigurationYAML(raw []byte) (*UpdateMerchantConfigurationParams, error)",
+      "func ParseMerchantConfigurationYAML(raw []byte) (params *UpdateMerchantConfigurationParams, ignored []string, err error)",
       "func ParseMerchantID(s string) (MerchantID, error)",
       "func ParseNotificationID(s string) (NotificationID, error)",
       "func ParsePSPID(s string) (PSPID, error)",
@@ -2409,7 +2409,8 @@
       "bytes": "bytes",
       "configdocument": "github.com/open-rails/openrails/internal/configdocument",
       "fmt": "fmt",
-      "json": "encoding/json"
+      "json": "encoding/json",
+      "reflect": "reflect"
     },
     "billing/merchant_controls.go": {
       "catalog": "github.com/open-rails/openrails/catalog",

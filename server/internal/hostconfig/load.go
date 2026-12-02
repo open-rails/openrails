@@ -98,8 +98,8 @@ var envNames = map[string]string{
 }
 
 // FileOnlySections are policy, set in config.yaml alone: the environment
-// holds secrets and per-environment facts. A variable naming one refuses
-// boot.
+// holds secrets and per-environment facts. A variable naming one is ignored
+// with a warning.
 var FileOnlySections = []string{"rate_limits"}
 
 // fileOnlySection is the file-only section key is in, "" for none.
@@ -117,7 +117,7 @@ func fileOnlySection(key string) string {
 // database.url. A name that routes to no section is "" and never loaded (the
 // process environment is full of names that are not ours: PATH, HOME,
 // Compose's interpolation); a name inside a section that hits no key
-// (DATABASE_TYPO) refuses boot like any unknown key.
+// (DATABASE_TYPO) is ignored with a warning like any unknown key.
 func envKeyToConfigKey(s string) string {
 	s = strings.ToLower(s)
 
@@ -139,7 +139,7 @@ func envKeyToConfigKey(s string) string {
 // Load reads the binary's configuration: the file at configPath
 // (OPENRAILS_CONFIG, else config.yaml), mounted secret files, then the
 // environment, each over the last, onto the defaults. A key that neither
-// the server nor the binary reads refuses the load.
+// the server nor the binary reads is ignored and named in Config.Ignored.
 func Load(configPath string) (*Config, error) {
 	k := koanf.New(".")
 	cfg := defaults()
@@ -163,7 +163,7 @@ func Load(configPath string) (*Config, error) {
 		return nil, err
 	}
 
-	var fileOnly []string
+	var fileOnly []IgnoredKey
 	envCallbackWithValue := func(key string, value string) (string, interface{}) {
 		upperKey := strings.ToUpper(key)
 		if serviceLink(upperKey, strings.TrimSpace(value)) {
@@ -181,7 +181,7 @@ func Load(configPath string) (*Config, error) {
 			return "", nil
 		}
 		if section := fileOnlySection(mapped); section != "" {
-			fileOnly = append(fileOnly, fmt.Sprintf("%s is set in config.yaml, not the environment: unset %s", section, upperKey))
+			fileOnly = append(fileOnly, IgnoredKey{Key: upperKey, Why: section + " is set in config.yaml, not the environment: unset " + upperKey})
 			return "", nil
 		}
 
@@ -231,15 +231,12 @@ func Load(configPath string) (*Config, error) {
 	if err := k.Load(env.ProviderWithValue("", ".", envCallbackWithValue), nil); err != nil {
 		return nil, fmt.Errorf("loading environment variables: %w", err)
 	}
-	if len(fileOnly) > 0 {
-		slices.Sort(fileOnly)
-		return nil, errors.New(strings.Join(fileOnly, "; "))
-	}
+	slices.SortFunc(fileOnly, func(a, b IgnoredKey) int { return strings.Compare(a.Key, b.Key) })
 
 	// One tree, two targets: a key either reads is known, and one neither
-	// reads refuses boot ("config I set is silently ignored" is the failure
-	// this kills). envKeyToConfigKey already drops names outside our
-	// sections, so the ambient environment cannot trip it.
+	// reads is ignored and named, never silently ("config I set is silently
+	// ignored" is the failure this kills). envKeyToConfigKey already drops
+	// names outside our sections, so the ambient environment cannot trip it.
 	var unused [][]string
 	for _, target := range []any{&cfg.Server, cfg} {
 		var meta mapstructure.Metadata
@@ -259,8 +256,9 @@ func Load(configPath string) (*Config, error) {
 		}
 		unused = append(unused, meta.Unused)
 	}
-	if unknown := unknownKeys(unused...); len(unknown) > 0 {
-		return nil, fmt.Errorf("unknown configuration keys refuse boot: %s", strings.Join(unknown, ", "))
+	cfg.Ignored = fileOnly
+	for _, key := range unknownKeys(unused...) {
+		cfg.Ignored = append(cfg.Ignored, IgnoredKey{Key: key, Why: "unknown key"})
 	}
 	// A clickhouse.url any source names, empty included, is the operator's.
 	if cfg.ClickHouse != nil && k.Exists("clickhouse.url") {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/open-rails/openrails/internal/configdocument"
 )
@@ -12,20 +13,30 @@ import (
 const MaxMerchantConfigurationBytes = 1 << 20
 
 // ParseMerchantConfigurationYAML reads one UpdateMerchantConfiguration
-// document, YAML or JSON, bounded and without aliases, anchors, tags,
-// duplicate fields or unknown fields.
-func ParseMerchantConfigurationYAML(raw []byte) (*UpdateMerchantConfigurationParams, error) {
+// document, YAML or JSON, bounded and without aliases, anchors, tags or
+// duplicate fields. A field it does not take is dropped and named in
+// ignored, each "path: why", for the caller to warn of; the HTTP API refuses
+// one instead.
+func ParseMerchantConfigurationYAML(raw []byte) (params *UpdateMerchantConfigurationParams, ignored []string, err error) {
 	body, err := configdocument.YAMLToJSON(raw, MaxMerchantConfigurationBytes)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return parseMerchantConfigurationJSON(body)
+	if err := configdocument.GuardJSON(body, MaxMerchantConfigurationBytes); err != nil {
+		return nil, nil, err
+	}
+	body, dropped, err := configdocument.Walker{Tag: "json"}.StripJSON(body, reflect.TypeFor[UpdateMerchantConfigurationParams]())
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, field := range dropped {
+		ignored = append(ignored, field.Path+": "+field.Reason())
+	}
+	params, err = parseMerchantConfigurationJSON(body)
+	return params, ignored, err
 }
 
 func parseMerchantConfigurationJSON(raw []byte) (*UpdateMerchantConfigurationParams, error) {
-	if err := configdocument.GuardJSON(raw, MaxMerchantConfigurationBytes); err != nil {
-		return nil, err
-	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var params UpdateMerchantConfigurationParams

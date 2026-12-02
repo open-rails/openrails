@@ -4490,7 +4490,7 @@
     {
       "id": "OR-J06-S84",
       "journey": "J06",
-      "name": "Every auth setting but auth.keys.path, and local_sign_in and admin_console.issuers, refuse boot as unknown keys from the file or the environment; the key path alone loads"
+      "name": "Auth settings beyond the key path, from the file or the environment, are ignored: the binary runs and warns naming each key"
     },
     {
       "id": "OR-J06-S85",
@@ -6476,6 +6476,16 @@
       "id": "OR-J27-S24",
       "journey": "J27",
       "name": "A tier change into a product with required entitlements, and a staff-recorded payment of an invoice for one, are refused entitlement_required when the customer does not hold them, as a purchase is"
+    },
+    {
+      "id": "OR-J06-S156",
+      "journey": "J06",
+      "name": "A CLI configuration file naming a field OpenRails does not take applies the rest; the command warns naming the field"
+    },
+    {
+      "id": "OR-J06-S157",
+      "journey": "J06",
+      "name": "A standalone boot's manifest with keys that belong elsewhere (top-level users and catalogs, an entry's own slug) boots, applies the rest and warns naming where each belongs"
     }
   ]
 }

@@ -53,6 +53,7 @@ func newMerchantConfigurationCmd(apply bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			cfg.WarnIgnored(slog.Default())
 			cmd.SetContext(hostconfig.NewContext(cmd.Context(), cfg))
 			return nil
 		},
@@ -71,9 +72,12 @@ func newMerchantConfigurationCmd(apply bool) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				parsed, err := billing.ParseMerchantConfigurationYAML(raw)
+				parsed, ignored, err := billing.ParseMerchantConfigurationYAML(raw)
 				if err != nil {
 					return err
+				}
+				for _, field := range ignored {
+					slog.Warn("merchant configuration: ignoring a field OpenRails does not read", "file", file, "field", field)
 				}
 				params = *parsed
 			}

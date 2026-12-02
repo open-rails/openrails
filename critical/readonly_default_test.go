@@ -196,6 +196,25 @@ func TestReadonlyDefault(t *testing.T) {
 		require.Equal(t, true, heldBefore)
 		require.Equal(t, false, heldAfter)
 	})
+	t.Run("OR-J06-S157/a-manifest-with-misplaced-keys-boots-and-names-where-each-belongs", func(t *testing.T) {
+		w := bareWorld(t)
+		t.Cleanup(func() {
+			_, _ = w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
+		})
+		manifest := filepath.Join(t.TempDir(), "merchant.yaml")
+		require.NoError(t, os.WriteFile(manifest, []byte("version: 1\nusers:\n  - email: ops@misplaced.example\ncatalogs: {}\nmerchants:\n  misplaced-shop:\n    slug: other-shop\n    display_name: Misplaced Shop\n"), 0o600))
+		settings := map[string]any{"public_url": criticalPublicURL, "auth": map[string]any{"keys": map[string]any{"path": staffKeys(t)}}}
+		cmd := hostCLICommand(t, w, settings, "run-worker", "--merchant-manifest", manifest)
+		log := &lockedBuffer{}
+		cmd.Stdout, cmd.Stderr = log, log
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		require.Eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "misplaced keys never stop the boot: %s", log)
+		for _, want := range []string{"ignoring a field OpenRails does not read", "push-auth-bootstrap", "openrails catalog apply", "is its slug"} {
+			require.Contains(t, log.String(), want, "the warning names where each key belongs")
+		}
+		require.Regexp(t, `misplaced-shop\s+readonly`, hostCLI(t, w, "merchant", "controls", "--merchant", "misplaced-shop"), "the merchant is its key's, never the slug field's")
+	})
 	t.Run("OR-J06-S91/a-merchant-a-standalone-boot-creates-from-its-manifest-is-readonly", func(t *testing.T) {
 		w := bareWorld(t)
 		t.Cleanup(func() {

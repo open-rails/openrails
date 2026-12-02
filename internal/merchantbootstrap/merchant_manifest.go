@@ -55,34 +55,17 @@ func LoadManifestFile[M any](path string, check func(slug string, entry M) error
 	return LoadManifest(raw, check)
 }
 
-// LoadManifest strict-parses a merchant config manifest; check vets each
-// entry under its normalized slug. The engine reads no env or files.
+// LoadManifest parses a merchant config manifest; check vets each entry
+// under its normalized slug. A field it does not take, a misplaced one
+// included, is dropped and named in Ignored. The engine reads no env or files.
 func LoadManifest[M any](raw []byte, check func(slug string, entry M) error) (*Manifest[M], error) {
-	var root map[string]any
-	if err := yaml.Unmarshal(raw, &root); err != nil {
-		return nil, fmt.Errorf("load merchant config manifest: %w", err)
-	}
-	for _, key := range []string{"auth", "users", "groups", "roles", "permissions", "catalogs", "products"} {
-		if _, ok := root[key]; ok {
-			return nil, fmt.Errorf("merchant config manifest does not accept %q; use the matching push command", key)
-		}
-	}
-	return parseManifest(raw, check)
-}
-
-// parseManifest parses a merchant config manifest. Bootstrap authority and
-// catalog state are intentionally rejected by the strict YAML decoder.
-func parseManifest[M any](raw []byte, check func(slug string, entry M) error) (*Manifest[M], error) {
-	if err := RejectMisplacedMerchantConfigKeys(raw); err != nil {
-		return nil, fmt.Errorf("parse merchant config manifest: %w", err)
-	}
 	raw, ignored, err := stripManifest[M](raw)
 	if err != nil {
-		return nil, fmt.Errorf("parse merchant config manifest: %w", err)
+		return nil, err
 	}
 	var manifest Manifest[M]
 	if err := yaml.UnmarshalWithOptions(raw, &manifest, yaml.DisallowUnknownField()); err != nil {
-		return nil, fmt.Errorf("parse merchant config manifest: %w", err)
+		return nil, fmt.Errorf("load merchant config manifest: %w", err)
 	}
 	manifest.Ignored = ignored
 	if len(manifest.Merchants) == 0 {
@@ -103,25 +86,47 @@ func parseManifest[M any](raw []byte, check func(slug string, entry M) error) (*
 	return &manifest, nil
 }
 
+// misplacedManifestKeys are manifest keys that belong elsewhere, with where.
+var misplacedManifestKeys = map[string]string{
+	"auth":        "belongs in the AuthKit bootstrap file (openrails push-auth-bootstrap)",
+	"users":       "belongs in the AuthKit bootstrap file (openrails push-auth-bootstrap)",
+	"groups":      "belongs in the AuthKit bootstrap file (openrails push-auth-bootstrap)",
+	"roles":       "belongs in the AuthKit bootstrap file (openrails push-auth-bootstrap)",
+	"permissions": "belongs in the AuthKit bootstrap file (openrails push-auth-bootstrap)",
+	"catalogs":    "belongs in a catalog document (openrails catalog apply)",
+	"products":    "belongs in a catalog document (openrails catalog apply)",
+}
+
 // stripManifest is raw without the fields OpenRails does not read, and those
 // fields by merchant key ("" for the manifest's own); raw itself when there
-// are none. A merchant's retired keys name what replaced them.
+// are none. A misplaced key names where it belongs, a retired one what
+// replaced it; an entry's slug is its key, never a field.
 func stripManifest[M any](raw []byte) ([]byte, map[string][]configdocument.Ignored, error) {
 	var tree map[string]any
-	if err := yaml.Unmarshal(raw, &tree); err != nil || tree == nil {
-		return raw, nil, nil // the strict parse reports it
+	if err := yaml.Unmarshal(raw, &tree); err != nil {
+		return nil, nil, fmt.Errorf("load merchant config manifest: %w", err)
+	}
+	if tree == nil {
+		return raw, nil, nil
 	}
 	out := map[string][]configdocument.Ignored{}
 	for _, key := range slices.Sorted(maps.Keys(tree)) {
 		if key != "version" && key != "merchants" {
 			delete(tree, key)
-			out[""] = append(out[""], configdocument.Ignored{Path: key})
+			out[""] = append(out[""], configdocument.Ignored{Path: key, Hint: misplacedManifestKeys[key]})
 		}
 	}
 	merchants, _ := tree["merchants"].(map[string]any)
 	w := configdocument.Walker{Tag: "yaml", Retired: config.RetiredMerchantKeys, Flat: config.DocumentKeys}
 	for _, key := range slices.Sorted(maps.Keys(merchants)) {
-		if ignored := w.Strip(merchants[key], reflect.TypeFor[M]()); len(ignored) > 0 {
+		var ignored []configdocument.Ignored
+		if entry, ok := merchants[key].(map[string]any); ok {
+			if _, named := entry["slug"]; named {
+				delete(entry, "slug")
+				ignored = append(ignored, configdocument.Ignored{Path: "slug", Hint: "the entry's key is its slug"})
+			}
+		}
+		if ignored = append(ignored, w.Strip(merchants[key], reflect.TypeFor[M]())...); len(ignored) > 0 {
 			out[key] = ignored
 		}
 	}
@@ -143,30 +148,6 @@ func IgnoredFields(key string, ignored []configdocument.Ignored) map[string]stri
 		out["merchants."+key+"."+field.Path] = field.Reason()
 	}
 	return out
-}
-
-// RejectMisplacedMerchantConfigKeys fails a manifest entry that names its own
-// slug: the entry's key is the slug, so the two can never disagree. The
-// strict parser would reject it as an unknown field anyway, but "unknown
-// field" reads like a typo.
-func RejectMisplacedMerchantConfigKeys(raw []byte) error {
-	var probe struct {
-		Merchants map[string]map[string]any `yaml:"merchants"`
-	}
-	if yaml.Unmarshal(raw, &probe) != nil {
-		return nil // malformed YAML: let the strict parser report it
-	}
-	slugs := make([]string, 0, len(probe.Merchants))
-	for slug := range probe.Merchants {
-		slugs = append(slugs, slug)
-	}
-	sort.Strings(slugs)
-	for _, slug := range slugs {
-		if _, ok := probe.Merchants[slug]["slug"]; ok {
-			return fmt.Errorf("merchants.%s.slug is not accepted: the entry's key is its slug", slug)
-		}
-	}
-	return nil
 }
 
 // ProvisionMerchantParams provisions one declared merchant (#527). Standalone

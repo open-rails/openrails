@@ -71,8 +71,10 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   named in `Set.Ignored`, a retired key with what replaced it
   (`config.RetiredMerchantKeys`); `recordRefusedDocuments` logs each and keeps a
   `consistency.merchant_config.ignored_field` finding open while the document names
-  it. The manifest is read the same way (`stripManifest`); the HTTP API still
-  refuses unknown fields. A declaration naming configuration beside
+  it. The manifest is read the same way (`stripManifest`), a misplaced key
+  naming where it belongs (`misplacedManifestKeys`, an entry's own `slug`), and
+  so is `apply-merchant-config`'s file (`billing.ParseMerchantConfigurationYAML`);
+  the HTTP API still refuses unknown fields. A declaration naming configuration beside
   Vault is refused (`config.RefuseDeclarationBesideVault`).
 - **Cache.** A merchant loads on first use (`Cache.Get`); a Vault set reloads when an
   access finds it older than `merchantdocs.Recheck` (30 s) or a replica announces an

@@ -146,7 +146,7 @@ openrails push-merchant-config --file /etc/openrails/merchants.yaml --insert
 openrails catalog apply /etc/openrails/catalog.yaml --merchant your-merchant
 ```
 
-In production set an https `public_url`, mount a real signing key and `totp.key` ([secrets](#secrets)) and set `trusted_proxies` behind a proxy. Boot refuses an unknown key.
+In production set an https `public_url`, mount a real signing key and `totp.key` ([secrets](#secrets)) and set `trusted_proxies` behind a proxy. Boot ignores an unknown key and logs a warning naming it.
 
 ## Configuration sources
 
@@ -165,9 +165,9 @@ Each key of `config.yaml` but a policy section ([below](#configuration-reference
 
 Exceptions to the mechanical name: `VAULT_ADDR` is `vault.address` and `VAULT_CACERT` is `vault.ca_cert`; `AUTH_KEYS_PATH` is `auth.keys.path`. A key is spelled exactly as here. With `database.url` unset, libpq's own variables (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` or `PGPASSFILE`, `PGSSLMODE`, `PGSSLROOTCERT`) name the database.
 
-The file is two Go types: `server.Config`, whose `Engine` is `openrails.Config` with its keys at the top level, and the keys only the binary reads (the connections it opens, `logger`). A key neither reads refuses boot. Embedded, decode the same keys into `openrails.Config` (its `yaml` tags).
+The file is two Go types: `server.Config`, whose `Engine` is `openrails.Config` with its keys at the top level, and the keys only the binary reads (the connections it opens, `logger`). A key neither reads is ignored, with a warning naming it at boot. Embedded, decode the same keys into `openrails.Config` (its `yaml` tags).
 
-The environment holds secrets and per-environment facts (URLs, hosts, ports, credentials); `config.yaml` holds policy. `rate_limits` is set in `config.yaml` alone: a variable or secret file naming one refuses boot.
+The environment holds secrets and per-environment facts (URLs, hosts, ports, credentials); `config.yaml` holds policy. `rate_limits` is set in `config.yaml` alone: a variable or secret file naming one is ignored, with a warning to unset it.
 
 Three inputs configure a deployment, each on its own lifecycle:
 
@@ -248,7 +248,7 @@ costs sharing, not service ([scaling](#scaling-and-redis)).
 
 **The server's AuthKit**
 
-OpenRails derives its AuthKit's configuration ([the server's AuthKit](#the-servers-authkit)); a deployment sets only where its keys live. Any other `auth` key or `AUTH_*` variable refuses boot as an unknown key.
+OpenRails derives its AuthKit's configuration ([the server's AuthKit](#the-servers-authkit)); a deployment sets only where its keys live. Any other `auth` key or `AUTH_*` variable is ignored, with a warning, as an unknown key.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -322,7 +322,7 @@ group holding its owner role ([trusted issuers](#trusted-issuers)).
 (an explicit path must exist), else `/etc/openrails/merchants.yaml` when present;
 none boots control-plane-only. At boot:
 
-1. The manifest parses: a field it does not take is ignored, with a warning and a `consistency.merchant_config.ignored_field` finding (a retired key names what replaced it); settings and PSP declarations the configuration API would refuse, and secrets for an undeclared PSP, refuse boot.
+1. The manifest parses: a field it does not take is ignored, with a warning and a `consistency.merchant_config.ignored_field` finding (a retired key names what replaced it; a misplaced one, such as top-level `users` or `catalogs` or an entry's own `slug`, where it belongs); settings and PSP declarations the configuration API would refuse, and secrets for an undeclared PSP, refuse boot.
 2. Missing merchants are created and each PSP's and custodian's identity is
    recorded; PostgreSQL keeps only those identities, never configuration. A
    name that already belongs to a merchant is bound only when the manifest
@@ -341,7 +341,8 @@ Without Vault the file is the configuration, held in memory with its
 credentials: the configuration routes read it (never credentials) and the edit
 routes are not mounted. Change it by editing the file and restarting.
 `openrails get-merchant-config` and `apply-merchant-config` read and apply
-metadata by revision where Vault holds it; `push-merchant-config --insert`
+metadata by revision where Vault holds it (a field the applied file does not
+take is dropped with a warning; the HTTP route refuses it); `push-merchant-config --insert`
 creates the merchants a manifest names; `dump-merchant-config --slug` prints a
 merchant's configuration in the manifest's shape, without credentials.
 

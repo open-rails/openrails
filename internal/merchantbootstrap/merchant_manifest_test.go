@@ -11,8 +11,11 @@ import (
 func TestAManifestLoadsWithoutTheFieldsItDoesNotTake(t *testing.T) {
 	manifest, err := LoadManifest([]byte(`version: 1
 notes: kept by hand
+users: [{email: ops@acme.example}]
+catalogs: {}
 merchants:
   acme:
+    slug: other
     display_name: Acme
     card_vault: platform
     monthly_floor: "5000000"
@@ -31,8 +34,13 @@ merchants:
 	require.Equal(t, "123456", acme.PSPs["mobius"].AccountID)
 	require.Equal(t, "tk_test", acme.PSPs["mobius"].Settings["tokenization_key"])
 	require.Equal(t, "sk_test", acme.PSPs["mobius"].Secrets["security_key"])
-	require.Equal(t, []configdocument.Ignored{{Path: "notes"}}, manifest.Ignored[""])
+	require.Equal(t, []configdocument.Ignored{
+		{Path: "catalogs", Hint: "belongs in a catalog document (openrails catalog apply)"},
+		{Path: "notes"},
+		{Path: "users", Hint: "belongs in the AuthKit bootstrap file (openrails push-auth-bootstrap)"},
+	}, manifest.Ignored[""])
 	require.Equal(t, map[string]string{
+		"merchants.acme.slug":                  "the entry's key is its slug; ignored",
 		"merchants.acme.card_vault":            "retired: each card PSP names where its new cards go (psps.<key>.custodian); ignored",
 		"merchants.acme.monthly_floor":         "unknown field, ignored",
 		"merchants.acme.psps.mobius.gatewayid": "unknown field, ignored",

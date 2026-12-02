@@ -222,9 +222,9 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		require.Equal(t, "http://127.0.0.1:9/jwks.json", stored.JWKSURI)
 	})
 
-	t.Run("OR-J06-S84/auth-settings-beyond-the-key-path-refuse-boot", func(t *testing.T) {
+	t.Run("OR-J06-S84/auth-settings-beyond-the-key-path-are-ignored-with-a-warning", func(t *testing.T) {
 		w := newWorld(t)
-		const unknown = "unknown configuration keys refuse boot: "
+		const warning = "config: ignoring a key OpenRails does not read"
 		for _, c := range []struct {
 			name  string
 			extra map[string]any
@@ -242,8 +242,9 @@ func TestStandaloneAuthSurface(t *testing.T) {
 				cmd.Env = append(cmd.Env, c.env)
 			}
 			out, err := cmd.CombinedOutput()
-			require.Error(t, err, c.name)
-			require.Contains(t, string(out), unknown+c.key, c.name)
+			require.NoError(t, err, "%s: an unknown key never stops the binary: %s", c.name, out)
+			require.Contains(t, string(out), warning, c.name)
+			require.Contains(t, string(out), c.key, "%s: the warning names the key", c.name)
 		}
 		cmd := hostCLICommand(t, w, map[string]any{"auth": map[string]any{"keys": map[string]any{"path": t.TempDir()}}}, "book", "status")
 		out, err := cmd.CombinedOutput()

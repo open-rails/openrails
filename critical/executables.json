@@ -2882,7 +2882,7 @@
       "TestFindingAlerts/OR-J06-S83/customer-cancels-and-card-removals-share-the-merchant-quota-and-a-trip-alerts-staff-once"
     ],
     "OR-J06-S84": [
-      "TestStandaloneAuthSurface/OR-J06-S84/auth-settings-beyond-the-key-path-refuse-boot"
+      "TestStandaloneAuthSurface/OR-J06-S84/auth-settings-beyond-the-key-path-are-ignored-with-a-warning"
     ],
     "OR-J06-S85": [
       "TestStandaloneAuthSurface/OR-J06-S85/a-server-whose-staff-cannot-enroll-a-second-factor-is-not-ready"
@@ -4159,6 +4159,12 @@
       "TestPublicEntitlements/OR-J27-S24/a-tier-change-and-a-staff-recorded-payment-need-the-products-required-entitlements",
       "TestPublicEntitlements/OR-J27-S24/a-tier-change-and-a-staff-recorded-payment-need-the-products-required-entitlements/tier-change",
       "TestPublicEntitlements/OR-J27-S24/a-tier-change-and-a-staff-recorded-payment-need-the-products-required-entitlements/staff-recorded-payment"
+    ],
+    "OR-J06-S156": [
+      "TestMerchantConfigEdits/OR-J06-S156/a-cli-configuration-file-with-an-unknown-field-applies-the-rest-and-warns"
+    ],
+    "OR-J06-S157": [
+      "TestReadonlyDefault/OR-J06-S157/a-manifest-with-misplaced-keys-boots-and-names-where-each-belongs"
     ]
   }
 }

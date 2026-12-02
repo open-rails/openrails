@@ -59,6 +59,7 @@ func newRootCmd() *cobra.Command {
 			if cfg.EnvFile != "" {
 				slog.Info("config: loaded environment overrides", "path", cfg.EnvFile)
 			}
+			cfg.WarnIgnored(slog.Default())
 
 			cmd.SetContext(hostconfig.NewContext(cmd.Context(), cfg))
 			return nil
