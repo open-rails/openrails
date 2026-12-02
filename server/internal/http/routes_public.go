@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/buildinfo"
 	"github.com/open-rails/openrails/internal/http/embedhttp"
@@ -86,12 +87,12 @@ func (s *Server) readyHandler(w http.ResponseWriter, r *http.Request) {
 	req := httprequest.New(s.Log, w, r, nil)
 	switch err := s.ready(r.Context()); {
 	case errors.Is(err, errDraining):
-		req.ErrorCode(billing.CodeServiceUnavailable, "draining")
+		req.JSON(http.StatusServiceUnavailable, api.Coded(billing.CodeServiceUnavailable, "draining").WithRequestID(req.RequestID()).ToResponse())
 	case err != nil:
 		if s.noted.Changed(noteReady, err.Error()) {
 			s.Log.WarnContext(r.Context(), "not ready", logx.Err(err))
 		}
-		req.ErrorCode(billing.CodeServiceUnavailable, "not ready")
+		req.JSON(http.StatusServiceUnavailable, api.Coded(billing.CodeServiceUnavailable, "not ready").WithRequestID(req.RequestID()).ToResponse())
 	default:
 		if s.noted.Clear(noteReady) {
 			s.Log.InfoContext(r.Context(), "ready")

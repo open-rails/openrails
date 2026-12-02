@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/open-rails/authkit"
+	"github.com/redis/go-redis/v9"
 	"github.com/spf13/cobra"
 
 	"github.com/open-rails/openrails/internal/buildinfo"
@@ -32,6 +33,12 @@ func main() {
 	if err != nil {
 		os.Exit(1)
 	}
+}
+
+type redisLogger struct{ log *slog.Logger }
+
+func (l redisLogger) Printf(ctx context.Context, format string, v ...interface{}) {
+	l.log.WarnContext(ctx, fmt.Sprintf(format, v...))
 }
 
 func newRootCmd() *cobra.Command {
@@ -56,6 +63,7 @@ func newRootCmd() *cobra.Command {
 				return err
 			}
 			slog.SetDefault(slog.New(handler))
+			redis.SetLogger(redisLogger{slog.Default()})
 			if cfg.EnvFile != "" {
 				slog.Info("config: loaded environment overrides", "path", cfg.EnvFile)
 			}

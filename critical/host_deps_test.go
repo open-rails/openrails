@@ -15,10 +15,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	vaultapi "github.com/hashicorp/vault/api"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
@@ -48,6 +50,100 @@ func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe 
 }
 
 func TestHostDeps(t *testing.T) {
+	t.Run("OR-J04-S106/a-readiness-probe-that-is-refused-and-an-unreachable-Redis-log-nothing-but-structured-lines-and-no-error-per-probe", func(t *testing.T) {
+		w := newWorld(t)
+		t.Cleanup(func() {
+			_, err := w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
+			require.NoError(t, err)
+		})
+		keys := t.TempDir()
+		writeSigningKeys(t, keys)
+		writeTOTPKey(t, keys)
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		port := listener.Addr().(*net.TCPAddr).Port
+		redisListener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		redisAddr := redisListener.Addr().String()
+		require.NoError(t, redisListener.Close())
+		require.NoError(t, listener.Close())
+		cmd := hostCLICommand(t, w, map[string]any{
+			"port":       port,
+			"public_url": criticalPublicURL,
+			"auth":       map[string]any{"keys": map[string]any{"path": keys}},
+			"redis":      map[string]string{"url": "redis://" + redisAddr + "/0"},
+			"clickhouse": map[string]string{"url": "clickhouse://" + os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR") + "/" + w.schema},
+		}, "run-server", "--no-workers")
+		log := &lockedBuffer{}
+		cmd.Stderr = log
+		require.NoError(t, cmd.Start())
+		done := make(chan struct{})
+		var waitErr error
+		go func() {
+			waitErr = cmd.Wait()
+			close(done)
+		}()
+		t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+		serverURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+		client := &http.Client{Timeout: 5 * time.Second}
+		require.Eventually(t, func() bool {
+			response, err := client.Get(serverURL + "/health/live")
+			if err != nil {
+				return false
+			}
+			defer response.Body.Close()
+			return response.StatusCode == http.StatusOK
+		}, 90*time.Second, 200*time.Millisecond, "the server listens without workers: %s", log)
+		for i := range 5 {
+			requestID := fmt.Sprintf("critical-readiness-%d", i)
+			request, err := http.NewRequest(http.MethodGet, serverURL+"/health/ready", nil)
+			require.NoError(t, err)
+			request.Header.Set("X-Request-ID", requestID)
+			response, err := client.Do(request)
+			require.NoError(t, err)
+			body, err := io.ReadAll(response.Body)
+			require.NoError(t, response.Body.Close())
+			require.NoError(t, err)
+			require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, "%s", body)
+			require.Equal(t, requestID, response.Header.Get("X-Request-ID"))
+			var envelope struct {
+				Error billing.ErrorDetails `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(body, &envelope))
+			require.Equal(t, billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeServiceUnavailable, Message: "not ready", RequestID: requestID}, envelope.Error)
+		}
+		require.Eventually(t, func() bool {
+			return strings.Contains(log.String(), "redis: connection pool: failed to dial after")
+		}, 15*time.Second, 100*time.Millisecond, "unreachable Redis emits an internal pool log: %s", log)
+		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+		select {
+		case <-done:
+			require.NoError(t, waitErr, "%s", log)
+		case <-time.After(15 * time.Second):
+			t.Fatalf("server did not stop: %s", log)
+		}
+		redisWarnings, readinessWarnings := 0, 0
+		for _, line := range strings.Split(strings.TrimSpace(log.String()), "\n") {
+			var entry map[string]any
+			if !assert.NoError(t, json.Unmarshal([]byte(line), &entry), "stderr must contain only JSON objects: %s", line) {
+				continue
+			}
+			require.NotNil(t, entry, "stderr must contain only JSON objects: %s", line)
+			message, _ := entry["msg"].(string)
+			if message == "not ready" || message == "draining" {
+				assert.NotEqual(t, "ERROR", entry["level"], "no error per readiness probe: %s", line)
+			}
+			if strings.Contains(message, "redis: connection pool: failed to dial after") {
+				assert.Equal(t, "WARN", entry["level"], line)
+				redisWarnings++
+			}
+			if message == "not ready" && entry["level"] == "WARN" {
+				readinessWarnings++
+			}
+		}
+		require.Positive(t, redisWarnings, "the Redis internal log is preserved as a structured warning")
+		require.Equal(t, 1, readinessWarnings, "readiness warns once when its state changes")
+	})
 	t.Run("OR-J04-S105/a-prune-whose-log-directory-cannot-be-written-refuses-before-it-reads-or-changes-anything", func(t *testing.T) {
 		w := newWorld(t)
 		file := filepath.Join(t.TempDir(), "file")

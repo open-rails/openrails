@@ -6008,6 +6008,11 @@
       "name": "OPENRAILS_CONFIG names the configuration file when --config is unset"
     },
     {
+      "id": "OR-J04-S106",
+      "journey": "J04",
+      "name": "a readiness probe that is refused and an unreachable Redis log nothing but structured lines, and no error per probe"
+    },
+    {
       "id": "OR-J04-S105",
       "journey": "J04",
       "name": "a prune whose log directory cannot be written refuses before it reads or changes anything"
