@@ -202,13 +202,14 @@ ORDER BY created_at DESC, id DESC;
 -- name: MatchChargebackPayments :many
 -- NMI chargeback reconciliation (webhooks/nmi.go): candidate charges
 -- (subscription or one-time) matched by amount + card last4 within ±7d of the
--- chargeback date, preferring unreversed charges nearest its calendar day.
--- Match only one customer's unique best unreversed charge, or a sole reversed charge.
+-- chargeback date, unreversed charges nearest its calendar day first.
+-- same_day counts the candidates inside that day; one_subscription is whether
+-- every candidate is one subscription's charge.
 -- The batch names no currency: (currencies, amounts) is every registered
 -- reading of its amount, and a charge matches in its own currency.
 SELECT payment_id, payment_transaction_id, subscription_id, rail_subscription_id,
        user_id, amount, currency, occurred_at, card_last4,
-       day_distance, unreversed, candidates, customer_candidates
+       day_distance, unreversed, candidates, customer_candidates, same_day, one_subscription
 FROM (
   SELECT p.id AS payment_id,
          p.transaction_id AS payment_transaction_id,
@@ -229,7 +230,11 @@ FROM (
                       WHERE r.merchant_id = p.merchant_id AND r.refunded_payment_id = p.id
                         AND r.deleted_at IS NULL AND r.status <> 'failed') > 0)::boolean AS unreversed,
          count(*) OVER () AS candidates,
-         count(*) OVER (PARTITION BY p.customer_id) AS customer_candidates
+         count(*) OVER (PARTITION BY p.customer_id) AS customer_candidates,
+         count(*) FILTER (WHERE p.occurred_at >= sqlc.arg(day_start)::timestamptz
+                            AND p.occurred_at < sqlc.arg(day_end)::timestamptz) OVER () AS same_day,
+         (count(p.subscription_id) OVER () = count(*) OVER ()
+          AND min(p.subscription_id::text) OVER () = max(p.subscription_id::text) OVER ())::boolean AS one_subscription
   FROM billing.payments p
   -- The charge's card snapshot takes precedence over the customer's current cards.
   CROSS JOIN LATERAL (

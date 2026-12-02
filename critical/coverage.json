@@ -4020,7 +4020,7 @@
     {
       "id": "OR-J46-S22",
       "journey": "J46",
-      "name": "One customer's NMI charges book the chargeback against the closest"
+      "name": "One customer's NMI charges book the chargeback against the one inside its calendar day"
     },
     {
       "id": "OR-J46-S23",
@@ -4030,7 +4030,7 @@
     {
       "id": "OR-J46-S24",
       "journey": "J46",
-      "name": "An NMI chargeback matches its calendar day and a charge it can still reverse"
+      "name": "An NMI chargeback matches the one charge inside its calendar day; two inside it, one already refunded, are left for disputes attach"
     },
     {
       "id": "OR-J46-S25",
@@ -6426,6 +6426,11 @@
       "id": "OR-J62-S08",
       "journey": "J62",
       "name": "A cause's finding closes once nothing waits on it (its operation canceled), though the cause still holds"
+    },
+    {
+      "id": "OR-J46-S32",
+      "journey": "J46",
+      "name": "An NMI chargeback dated outside each of a customer's identical charges matches none by nearness and waits for disputes attach, unless every charge is one subscription's"
     }
   ]
 }

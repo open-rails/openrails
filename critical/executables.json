@@ -2271,7 +2271,7 @@
       "TestDisputes/OR-J46-S13/a-restored-book-has-the-sources-program-standings"
     ],
     "OR-J46-S22": [
-      "TestDisputes/OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-closest"
+      "TestDisputes/OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-one-inside-its-day"
     ],
     "OR-J46-S23": [
       "TestDisputes/OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits",
@@ -2279,10 +2279,10 @@
       "TestDisputes/OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits/exceeds"
     ],
     "OR-J46-S24": [
-      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse",
-      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/afternoon",
-      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/refunded-duplicate",
-      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/two-kept"
+      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-the-one-charge-inside-its-calendar-day",
+      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-the-one-charge-inside-its-calendar-day/afternoon",
+      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-the-one-charge-inside-its-calendar-day/refunded-duplicate",
+      "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-the-one-charge-inside-its-calendar-day/two-kept"
     ],
     "OR-J46-S25": [
       "TestNMIChargebackCard/OR-J46-S25/a-nmi-chargeback-matches-the-card-on-the-original-payment",
@@ -4123,6 +4123,11 @@
     ],
     "OR-J62-S08": [
       "TestBlocks/OR-J62-S08/a-causes-finding-closes-once-nothing-waits-on-it"
+    ],
+    "OR-J46-S32": [
+      "TestDisputes/OR-J46-S32/an-nmi-chargeback-near-several-identical-charges-matches-none-by-nearness",
+      "TestDisputes/OR-J46-S32/an-nmi-chargeback-near-several-identical-charges-matches-none-by-nearness/one-offs-around-its-day",
+      "TestDisputes/OR-J46-S32/an-nmi-chargeback-near-several-identical-charges-matches-none-by-nearness/one-membership-around-its-day"
     ]
   }
 }

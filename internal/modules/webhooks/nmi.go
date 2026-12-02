@@ -609,12 +609,14 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 		return nil, meta, nil
 	}
 	r := rows[0]
-	// One customer's charge only: their unreversed charge nearest the day
-	// unless another ties with it, or their one candidate when none is left
-	// to reverse.
-	otherCustomer := r.CustomerCandidates != r.Candidates
-	tied := r.Unreversed && len(rows) > 1 && rows[1].Unreversed && rows[1].DayDistance == r.DayDistance
-	if otherCustomer || tied || (!r.Unreversed && r.Candidates != 1) {
+	// A sole candidate matches. Among one customer's several identical
+	// charges, nearness is no evidence of which one the cardholder disputed:
+	// the unreversed charge matches only when it is the one candidate inside
+	// the chargeback's own day, or when every candidate is one subscription's
+	// charge, whose chargeback ends that subscription whichever it is.
+	matched := r.Candidates == 1 ||
+		(r.CustomerCandidates == r.Candidates && r.Unreversed && (r.OneSubscription || (r.SameDay == 1 && r.DayDistance == 0)))
+	if !matched {
 		meta["reconciliation_status"] = "ambiguous"
 		meta["candidate_count"] = r.Candidates
 		return nil, meta, nil
