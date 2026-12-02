@@ -28,7 +28,7 @@ WITH charges AS (
 ), excess AS (
     SELECT subscription_id, invoice_id, MIN(customer_id::text)::text AS user_id, MAX(total)::bigint AS total,
            MIN(currency)::text AS currency,
-           jsonb_agg(jsonb_build_object('id', id, 'amount', amount, 'net', net_amount, 'occurred_at', occurred_at,
+           jsonb_agg(jsonb_build_object('id', id, 'amount', amount, 'net', net_amount, 'purchased_at', occurred_at,
                'transaction_id', transaction_id, 'rail', rail) ORDER BY occurred_at, id) AS charges
     FROM charges GROUP BY subscription_id, invoice_id HAVING SUM(net_amount)>MAX(total)
 )
@@ -125,7 +125,7 @@ SELECT lo.customer_id, lo.product_id, prod.key AS product_key,
            'payment_id', lo.payment_id,
            'amount', lo.payment_amount,
            'currency', lo.payment_currency,
-           'occurred_at', COALESCE(lo.occurred_at, lo.starts_at)
+           'purchased_at', COALESCE(lo.occurred_at, lo.starts_at)
        ) ORDER BY COALESCE(lo.occurred_at, lo.starts_at), lo.created_at) AS purchases
 FROM live_ownership lo
 JOIN billing.products prod ON prod.id = lo.product_id
@@ -466,7 +466,7 @@ WITH charges AS (
     WHERE (occurred_at AT TIME ZONE 'UTC')::date < (prior_ends_at AT TIME ZONE 'UTC')::date
 )
 SELECT c.subscription_id, MIN(c.customer_id::text)::text AS user_id, s.psp_id, s.product_id, prod.key::text AS product_key,
-       jsonb_agg(jsonb_build_object('id', c.id, 'amount', c.amount, 'net', c.net_amount, 'occurred_at', c.occurred_at,
+       jsonb_agg(jsonb_build_object('id', c.id, 'amount', c.amount, 'net', c.net_amount, 'purchased_at', c.occurred_at,
            'transaction_id', c.transaction_id, 'rail', c.rail, 'invoice_id', c.invoice_id, 'total', c.total, 'currency', c.currency,
            'period_ends_at', c.period_ends_at) ORDER BY c.occurred_at, c.id) AS charges
 FROM charges c

@@ -151,8 +151,8 @@ func TestCheckoutBoundaries(t *testing.T) {
 		_, again := buy(cheap.ID, 500_000, declined, "nmi-decline-zip-unmatched")
 		require.Equal(t, first.ID, again.ID, "the same price pays the same session")
 		require.Equal(t, billing.DeclineIncorrectZip, again.Payment.LastPaymentError.Reason, "an unmatched ZIP is named")
-		// The buyer can preview another price while their checkout holds the product.
-		// The merchant's own invoice preview honors that claim.
+		// An open checkout holds nothing: the buyer and the merchant can preview
+		// another price of the product.
 		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", nmi.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: dear.ID}}})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var preview billing.Preview
@@ -163,9 +163,8 @@ func TestCheckoutBoundaries(t *testing.T) {
 		aliceID := billing.CustomerID(uuid.MustParse(nmi.alice.ID))
 		merchantPreview, err := nmi.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: aliceID, Lines: []billing.LineParams{{PriceID: dear.ID}}})
 		require.NoError(t, err)
-		require.NotNil(t, merchantPreview.Lines[0].Refusal)
-		require.Equal(t, "already_owned", merchantPreview.Lines[0].Refusal.Code)
-		// An invoice the merchant made is not the customer's to replace.
+		require.Nil(t, merchantPreview.Lines[0].Refusal, "an open checkout holds nothing")
+		// Nor does an open bill the merchant made.
 		extra, err := nmi.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-extra", DisplayName: "NMI extra", Entitlements: []string{"extra:owned"}})
 		require.NoError(t, err)
 		extraA, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: extra.ID, Key: "nmi-extra-a", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 500_000}})
@@ -177,16 +176,15 @@ func TestCheckoutBoundaries(t *testing.T) {
 		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", nmi.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: extraB.ID}}})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NoError(t, json.Unmarshal(raw, &preview))
-		require.NotNil(t, preview.Lines[0].Refusal, "the merchant's invoice still holds it")
-		require.Equal(t, "already_owned", preview.Lines[0].Refusal.Code)
+		require.Nil(t, preview.Lines[0].Refusal, "an open bill holds nothing until its payment starts")
 		// Another price, by BuyButton's two calls, then by one: each pays the
-		// price chosen and releases the checkout for the other.
+		// price chosen; the other price's checkout stays open beside it.
 		_, other := buy(dear.ID, 23_000_000, declined, "nmi-other-price")
 		require.NotEqual(t, first.ID, other.ID)
 		require.EqualValues(t, 23_000_000, other.Total)
 		replaced, err := nmi.alpha.GetCheckoutSession(t.Context(), first.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.CheckoutSessionExpired, replaced.Status, "the unpaid session of the other price is released")
+		require.Equal(t, billing.CheckoutSessionOpen, replaced.Status, "the unpaid session of the other price stays open")
 		in := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: cheap.ID}}, ExpectedTotal: ptr(int64(500_000)), Reusable: ptr(false),
 			Payment: &billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "mastercard", Last4: "5454", AVS: "Z", CVV: "M"}), BillingDetails: billedTo("US", "10001")}}
 		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, in, map[string]string{"Idempotency-Key": "nmi-one-call"})
@@ -198,7 +196,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		require.Equal(t, "0.50", journal.core.LastSale().Amount)
 		replaced, err = nmi.alpha.GetCheckoutSession(t.Context(), other.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.CheckoutSessionExpired, replaced.Status)
+		require.Equal(t, billing.CheckoutSessionOpen, replaced.Status)
 		fleet := hostFleet(t, nmi.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, nmi.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))

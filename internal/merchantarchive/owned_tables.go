@@ -45,7 +45,6 @@ var ownedTables = []string{
 	"invoice_lines",
 	"invoices",
 	"owed_items",
-	"ownership_claims",
 	"parked_provider_subscriptions",
 	"payment_attempts",
 	"payment_method_versions",

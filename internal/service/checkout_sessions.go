@@ -53,14 +53,7 @@ func (s *Service) previewCheckout(ctx context.Context, customer billing.Customer
 	if err != nil {
 		return nil, err
 	}
-	var digest []byte
-	if actor != nil && !p.Cart {
-		digest, err = s.invoiceLinesDigest(ctx, lines)
-		if err != nil {
-			return nil, err
-		}
-	}
-	quote, err := s.rt.Checkouts.Preview(ctx, customer.UUID(), lines, digest)
+	quote, err := s.rt.Checkouts.Preview(ctx, customer.UUID(), lines)
 	if err != nil {
 		return nil, err
 	}

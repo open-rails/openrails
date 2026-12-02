@@ -617,7 +617,7 @@ type BillingInvoiceLine struct {
 	UnitAmount  int64
 	Amount      int64
 	Ownership   *string
-	// The ownership a unique line claims while its invoice is live.
+	// The product or tier group a unique line buys; a customer holds one live copy of it.
 	ClaimKey             *string
 	BillingIntervalHours *int32
 	AccessDurationHours  *int32
@@ -1026,19 +1026,6 @@ type BillingOwedItem struct {
 	Metadata   []byte
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
-}
-
-// Keeps a customer to at most one live copy of a product or tier group within a merchant. Each row names its checkout session, invoice, subscription or access window.
-type BillingOwnershipClaim struct {
-	MerchantID        uuid.UUID
-	CustomerID        uuid.UUID
-	ClaimKey          string
-	InvoiceID         *uuid.UUID
-	CheckoutSessionID *uuid.UUID
-	HolderType        string
-	HolderID          uuid.UUID
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
 }
 
 // Live subscriptions at a PSP that OpenRails cannot take in yet (unmapped price or unlinked customer), kept with why until they land or disappear. Retention: released parks are deleted 90 days after released_at.

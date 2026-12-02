@@ -471,10 +471,8 @@ func (s *CollectionAttemptService) creditSolanaPayable(ctx context.Context, d *d
 		outcome, err := s.checkouts.Settle(ctx, d, *attempt.CheckoutSessionID, &charge)
 		return payment, outcome, err
 	}
+	// A bill whose every line the customer owns by then closes holding it.
 	outcome, err := s.invoices.Paid(ctx, d, *attempt.InvoiceID, charge)
-	if err == nil && outcome != invoices.OutcomePaid {
-		err = fmt.Errorf("invoice %s did not complete from its Solana transfer: %s", *attempt.InvoiceID, outcome)
-	}
 	return payment, outcome, err
 }
 

@@ -59,11 +59,6 @@ ON CONFLICT (merchant_id, subscription_id) DO NOTHING;
 DELETE FROM billing.subscription_verifications
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid;
 
--- name: ReleaseOwnershipClaims :exec
--- Holders that ended no longer hold their product or tier group.
-DELETE FROM billing.ownership_claims
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND holder_type = sqlc.arg(holder_type)::text AND holder_id = ANY(sqlc.arg(holder_ids)::uuid[]);
-
 -- name: GetSubscriptionDefaultCard :one
 -- The customer's default card for the price's currency, the card an
 -- engine-collected NMI or Stripe subscription without its own uses.
@@ -136,11 +131,3 @@ FROM released r
 WHERE ms.merchant_id = sqlc.arg(merchant_id)::uuid AND ms.customer_id = r.customer_id AND ms.currency = r.currency
 RETURNING ms.customer_id, ms.currency;
 
--- name: ReleaseEndedAccessClaims :exec
--- Access windows revoked or deleted no longer hold their product or tier
--- group.
-DELETE FROM billing.ownership_claims c
-USING billing.product_access a
-WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.holder_type = 'product_access' AND c.holder_id = a.id
-  AND a.merchant_id = c.merchant_id AND a.id = ANY(sqlc.arg(ids)::uuid[])
-  AND (a.revoked_at IS NOT NULL OR a.deleted_at IS NOT NULL);

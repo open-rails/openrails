@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/billing"
 
 	"github.com/jonboulle/clockwork"
@@ -31,6 +33,29 @@ const invoiceLatePaymentRefundKey = "order_late_payment"
 // payment that arrived for an invoice that no longer takes it, and records the
 // finding. It acts once per payment.
 func RefundLatePayment(ctx context.Context, d *db.DB, payment *models.Payment, clock clockwork.Clock) error {
+	return refundLate(ctx, d, payment, nil, clock)
+}
+
+// OwnedLine is a paid line its customer already owned as the payment settled:
+// it is not delivered and its amount is refunded.
+type OwnedLine struct {
+	Position    int32
+	ProductID   uuid.UUID
+	Description string
+	Amount      int64
+}
+
+// RefundOwnedLines queues, in d's transaction, one refund of the owned lines'
+// amounts on the payment that paid them, and records the late-payment finding
+// naming them. It acts once per payment.
+func RefundOwnedLines(ctx context.Context, d *db.DB, payment *models.Payment, lines []OwnedLine, clock clockwork.Clock) error {
+	if len(lines) == 0 {
+		return errors.New("an owned-lines refund names its lines")
+	}
+	return refundLate(ctx, d, payment, lines, clock)
+}
+
+func refundLate(ctx context.Context, d *db.DB, payment *models.Payment, lines []OwnedLine, clock clockwork.Clock) error {
 	if d == nil || d.Pool() != nil || payment == nil || (payment.InvoiceID == nil) == (payment.CheckoutSessionID == nil) {
 		return errors.New("late payment refund requires its payable and the recording transaction")
 	}
@@ -46,12 +71,25 @@ func RefundLatePayment(ctx context.Context, d *db.DB, payment *models.Payment, c
 		payable = payment.CheckoutSessionID
 		action = "A payment arrived after the checkout could no longer accept it."
 	}
+	amount := payment.Amount
+	if lines != nil {
+		amount = 0
+		for _, l := range lines {
+			amount += l.Amount
+		}
+		reason = "paid for lines the customer already owned"
+		action = "A payment settled lines the customer already owned; the other lines were delivered."
+	}
 	if recorded, err := d.Gen(ctx).FindingSubjectRecorded(ctx, gen.FindingSubjectRecordedParams{MerchantID: mid.UUID(), FindingType: finding, SubjectKey: payment.ID.String()}); err != nil || recorded {
 		return err
 	}
 	clock = timeutil.FirstClock(clock)
 	key := RefundIdempotencyKey(payment.ID, invoiceLatePaymentRefundKey)
-	refund, _, err := queueFullRefund(ctx, d, mid.UUID(), payment, key, invoiceLatePaymentRefundKey, reason, billing.RefundDuplicate,
+	part := amount
+	if lines == nil {
+		part = 0
+	}
+	refund, _, err := queueRefund(ctx, d, mid.UUID(), payment, part, key, invoiceLatePaymentRefundKey, reason, billing.RefundDuplicate,
 		map[string]any{"order_late_payment": true, "refund_reason": reason}, clock)
 	if err != nil {
 		return err
@@ -59,12 +97,24 @@ func RefundLatePayment(ctx context.Context, d *db.DB, payment *models.Payment, c
 	evidence := map[string]any{
 		"payment_id": payment.ID.String(), payableType + "_id": payable.String(), "customer_id": payment.CustomerID.String(),
 		"rail": string(payment.Rail), "transaction_id": payment.TransactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
+		"refund_amount": strconv.FormatInt(amount, 10),
+	}
+	if lines != nil {
+		owned := make([]map[string]any, 0, len(lines))
+		for _, l := range lines {
+			owned = append(owned, map[string]any{"position": l.Position, "product_id": l.ProductID.String(), "description": l.Description, "amount": strconv.FormatInt(l.Amount, 10)})
+		}
+		evidence["refunded_lines"] = owned
 	}
 	if refund == "" {
+		part := ""
+		if lines != nil {
+			part = "refund_amount of "
+		}
 		if payment.Rail == models.RailSolana {
-			action += " Refund the transfer from the merchant wallet."
+			action += " Refund " + part + "the transfer from the merchant wallet."
 		} else {
-			action += " Refund it at the provider."
+			action += " Refund " + part + "it at the provider."
 		}
 	} else {
 		action += " Confirm the queued refund completes."

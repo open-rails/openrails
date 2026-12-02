@@ -2875,7 +2875,7 @@
     {
       "id": "OR-J08-S70",
       "journey": "J08",
-      "name": "An open invoice past its expiry claims nothing: preview, merchant and cart invoices buy its lines before any pass"
+      "name": "An open checkout holds nothing: before and after its expiry a merchant bill, a preview and a cart checkout buy its lines, and an open bill holds nothing either"
     },
     {
       "id": "OR-J08-S71",
@@ -5165,12 +5165,12 @@
     {
       "id": "OR-J08-S79",
       "journey": "J08",
-      "name": "The expiry pass closes an overdue unpaid checkout, releases its ownership claims, and records its expiry without an invoice"
+      "name": "The expiry pass closes an overdue unpaid checkout and records its expiry without an invoice"
     },
     {
       "id": "OR-J08-S80",
       "journey": "J08",
-      "name": "A verified Solana transfer completes an expired checkout within its quote window or is held for refund when an open bill holds the product"
+      "name": "A verified Solana transfer completes an expired checkout within its quote window, an open bill of its product notwithstanding, or is held for refund when the customer owns the product by then"
     },
     {
       "id": "OR-J08-S81",
@@ -5196,6 +5196,51 @@
       "id": "OR-J08-S74",
       "journey": "J08",
       "name": "A purchase that expired unpaid leaves the customer's own invoice list, before and after the pass writes it; read by its id it answers, and the merchant's list keeps it"
+    },
+    {
+      "id": "OR-J08-S90",
+      "journey": "J08",
+      "name": "Two devices start paying one unique product at once: one payment proceeds and the other is refused already_owned naming it"
+    },
+    {
+      "id": "OR-J08-S91",
+      "journey": "J08",
+      "name": "A payment in progress refuses another checkout's and a bill's payment start of the product, naming it, while opening that checkout and that bill succeeds"
+    },
+    {
+      "id": "OR-J08-S92",
+      "journey": "J08",
+      "name": "Past the in-progress window a stalled attempt no longer refuses another device; its late money, when the customer owns every line by then, is held and refunded in full on Stripe, once across a replayed webhook"
+    },
+    {
+      "id": "OR-J08-S93",
+      "journey": "J08",
+      "name": "An owned unique product is refused at checkout, in a preview and at the payment start of a checkout opened before it was bought, naming the access"
+    },
+    {
+      "id": "OR-J08-S94",
+      "journey": "J08",
+      "name": "A tier-group sibling of an owned product is refused at payment start and at checkout"
+    },
+    {
+      "id": "OR-J08-S95",
+      "journey": "J08",
+      "name": "A unique product is bought again once its access ends, and once it is revoked"
+    },
+    {
+      "id": "OR-J08-S96",
+      "journey": "J08",
+      "name": "A stalled NMI sale of a two-line cart that settles after one line was bought on another device delivers the other line and refunds exactly the owned line's amount at NMI, with the late-payment finding naming it"
+    },
+    {
+      "id": "OR-J08-S97",
+      "journey": "J08",
+      "name": "A cart paid after a tier-group sibling of one line was bought delivers the rest and refunds that line once on Stripe, across a replayed webhook"
+    },
+    {
+      "id": "OR-J08-S98",
+      "journey": "J08",
+      "name": "An open bill blocks no checkout of its product; its payment that lands after the product was bought closes it void, holding the payment, refunded in full"
     },
     {
       "id": "OR-J15-S85",

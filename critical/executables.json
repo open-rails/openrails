@@ -1580,7 +1580,7 @@
       "TestInvoiceExpiryClock/OR-J09-S70/challenge-and-hosted-confirm-after-expiry-close-the-invoice-before-the-pass"
     ],
     "OR-J08-S70": [
-      "TestInvoiceExpiryClock/OR-J08-S70/expired-open-invoice-claims-nothing-before-the-pass"
+      "TestInvoiceExpiryClock/OR-J08-S70/an-open-checkout-holds-nothing-before-or-after-its-expiry"
     ],
     "OR-J08-S71": [
       "TestInvoiceExpiryClock/OR-J08-S71/expired-open-invoice-reads-expired-everywhere-before-the-pass"
@@ -3291,12 +3291,12 @@
       "TestCheckoutSessionLifecycle/OR-J08-S78/a-late-ccbill-sale-settles-only-a-buyable-checkout/already-bought-by-card"
     ],
     "OR-J08-S79": [
-      "TestCheckoutSessionLifecycle/OR-J08-S79/the-expiry-pass-releases-claims-on-an-unpaid-checkout"
+      "TestCheckoutSessionLifecycle/OR-J08-S79/the-expiry-pass-closes-an-unpaid-checkout"
     ],
     "OR-J08-S80": [
       "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout",
       "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout/still-buyable",
-      "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout/claimed-by-a-bill"
+      "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout/owned-by-then"
     ],
     "OR-J08-S81": [
       "TestCheckoutSessionLifecycle/OR-J08-S81/a-single-call-purchase-replays-its-session-and-invoice"
@@ -3800,6 +3800,33 @@
     ],
     "OR-J61-S34": [
       "TestBookAccess/OR-J61-S34/an-imported-ccbill-cancel-ends-at-ccbills-expiry"
+    ],
+    "OR-J08-S90": [
+      "TestSingleOwnership/OR-J08-S90/two-devices-start-paying-one-product-at-once-and-one-proceeds"
+    ],
+    "OR-J08-S91": [
+      "TestSingleOwnership/OR-J08-S91/a-payment-in-progress-refuses-another-payment-start-but-not-a-checkout"
+    ],
+    "OR-J08-S92": [
+      "TestSingleOwnership/OR-J08-S92/a-stale-attempt-stops-refusing-and-its-late-money-is-refunded-when-everything-is-owned"
+    ],
+    "OR-J08-S93": [
+      "TestSingleOwnership/OR-J08-S93/an-owned-product-is-refused-at-checkout-and-at-payment-start"
+    ],
+    "OR-J08-S94": [
+      "TestSingleOwnership/OR-J08-S94/a-tier-group-sibling-is-refused-at-payment-start"
+    ],
+    "OR-J08-S95": [
+      "TestSingleOwnership/OR-J08-S95/a-product-is-bought-again-once-its-access-ends-or-is-revoked"
+    ],
+    "OR-J08-S96": [
+      "TestSingleOwnership/OR-J08-S96/a-stale-card-sale-on-nmi-delivers-the-free-line-and-refunds-the-owned-one"
+    ],
+    "OR-J08-S97": [
+      "TestSingleOwnership/OR-J08-S97/a-cart-paid-after-a-tier-group-sibling-was-bought-refunds-that-line-once"
+    ],
+    "OR-J08-S98": [
+      "TestSingleOwnership/OR-J08-S98/an-open-bill-blocks-nothing-and-its-late-payment-is-refunded-as-owned"
     ]
   }
 }

@@ -2133,6 +2133,10 @@ CREATE INDEX collection_attempts_checkout_session_id_idx ON billing.collection_a
     WHERE checkout_session_id IS NOT NULL;
 CREATE UNIQUE INDEX collection_attempts_checkout_session_live_key ON billing.collection_attempts (merchant_id, checkout_session_id)
     WHERE checkout_session_id IS NOT NULL AND status IN ('created', 'requires_action', 'processing') AND deleted_at IS NULL;
+-- A customer's unsettled attempts by start: a recent one is a payment in
+-- progress, which refuses another payment of what it buys.
+CREATE INDEX collection_attempts_unsettled_idx ON billing.collection_attempts (merchant_id, customer_id, created_at)
+    WHERE status IN ('created', 'requires_action', 'processing') AND deleted_at IS NULL;
 CREATE INDEX collection_attempts_payment_id_idx ON billing.collection_attempts (merchant_id, payment_id)
     WHERE payment_id IS NOT NULL;
 CREATE INDEX collection_attempts_psp_id_idx ON billing.collection_attempts (merchant_id, psp_id);
@@ -2272,7 +2276,7 @@ CREATE TABLE billing.invoice_lines (
         AND (service_ended_at IS NULL OR service_starts_at IS NOT NULL))
 );
 COMMENT ON TABLE billing.invoice_lines IS 'The lines of an invoice (price, quantity, amount, what it grants), frozen with the invoice, and what paying each produced (access, subscription, credit). Retention: deleted with their invoice.';
-COMMENT ON COLUMN billing.invoice_lines.claim_key IS 'The ownership a unique line claims while its invoice is live.';
+COMMENT ON COLUMN billing.invoice_lines.claim_key IS 'The product or tier group a unique line buys; a customer holds one live copy of it.';
 COMMENT ON COLUMN billing.invoice_lines.source IS 'A usage line''s accrual source (e.g. metered:<meter>); NULL on a priced line.';
 COMMENT ON COLUMN billing.invoice_lines.provider_amount IS 'The provider''s amount is authoritative (seat rounding, signed adjustments); quantity and unit_amount stay the accepted snapshot.';
 COMMENT ON COLUMN billing.invoice_lines.provider_access_default IS 'Access ends at the provider''s verified service-period end, not after access_duration_hours.';
@@ -2558,34 +2562,6 @@ CREATE INDEX owed_items_pending_idx ON billing.owed_items (merchant_id, customer
     WHERE invoice_id IS NULL;
 CREATE UNIQUE INDEX owed_items_source_key ON billing.owed_items (merchant_id, customer_id, currency, source_type, source_id);
 CREATE INDEX owed_items_accrued_at_idx ON billing.owed_items (merchant_id, accrued_at);
-
-CREATE TABLE billing.ownership_claims (
-    merchant_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    claim_key text NOT NULL CHECK (claim_key ~ '^(product|tier_group):.+$'),
-    invoice_id uuid,
-    checkout_session_id uuid,
-    holder_type text NOT NULL CHECK (holder_type IN ('checkout_session', 'invoice', 'subscription', 'product_access')),
-    holder_id uuid NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id, claim_key),
-    CONSTRAINT ownership_claims_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT ownership_claims_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id) ON DELETE CASCADE,
-    CONSTRAINT ownership_claims_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions (merchant_id, customer_id, id) ON DELETE CASCADE,
-    CONSTRAINT ownership_claims_holder_check CHECK (
-        num_nonnulls(invoice_id, checkout_session_id) = 1
-        AND CASE holder_type
-            WHEN 'checkout_session' THEN checkout_session_id IS NOT NULL AND holder_id = checkout_session_id
-            WHEN 'invoice' THEN invoice_id IS NOT NULL AND holder_id = invoice_id
-            ELSE invoice_id IS NOT NULL
-        END
-    )
-);
-COMMENT ON TABLE billing.ownership_claims IS 'Keeps a customer to at most one live copy of a product or tier group within a merchant. Each row names its checkout session, invoice, subscription or access window.';
-
-CREATE INDEX ownership_claims_holder_idx ON billing.ownership_claims (merchant_id, holder_type, holder_id);
-CREATE INDEX ownership_claims_invoice_id_idx ON billing.ownership_claims (merchant_id, customer_id, invoice_id);
 
 CREATE TABLE billing.solana_pay_references (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

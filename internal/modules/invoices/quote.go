@@ -15,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -117,9 +117,9 @@ func CheckLines(lines []billing.LineParams) error {
 	return nil
 }
 
-// Quote prices lines for customer through q (the caller's transaction when
-// creating). exceptInvoice's own claims do not refuse it.
-func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, lines []billing.LineParams, exceptInvoice uuid.UUID, at time.Time) (*Quote, error) {
+// Quote prices lines for customer through q and refuses the unique lines the
+// customer already owns. It takes no lock: a payment's start checks again.
+func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, lines []billing.LineParams, at time.Time) (*Quote, error) {
 	if err := CheckLines(lines); err != nil {
 		return nil, err
 	}
@@ -228,14 +228,14 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 			line.Credit = credit
 		}
 		if line.Ownership == catalog.OwnershipUnique {
-			line.ClaimKey = claimKey(product)
+			line.ClaimKey = ownership.Key(product.ID, product.TierGroup)
 			if j, dup := claims[line.ClaimKey]; dup {
 				return nil, apperr.Invalidf("lines[%d] buys what lines[%d] buys", i, j).WithParam(fmt.Sprintf("lines[%d].price_id", i))
 			}
 			claims[line.ClaimKey] = i
 		}
 	}
-	if err := s.refuseOwned(ctx, q, merchantID, customerID, out, exceptInvoice, at); err != nil {
+	if err := refuseHeld(ctx, q, merchantID, customerID, out.Lines, uuid.Nil, false, at); err != nil {
 		return nil, err
 	}
 	if err := refuseUnentitled(ctx, q, merchantID, customerID, out.Lines, at); err != nil {
@@ -315,142 +315,6 @@ func SeatBounds(price *models.Price) (low, high int, ok bool) {
 		return 0, 0, false
 	}
 	return price.Quantity.Min, price.Quantity.Max, true
-}
-
-// claimKey is the ownership a unique product claims: its tier group, else
-// the product itself.
-func claimKey(product *models.Product) string {
-	return claimKeyOf(product.ID, product.TierGroup)
-}
-
-func claimKeyOf(product uuid.UUID, tierGroup *string) string {
-	if tierGroup != nil && strings.TrimSpace(*tierGroup) != "" {
-		return "tier_group:" + *tierGroup
-	}
-	return "product:" + product.String()
-}
-
-// refuseOwned refuses the unique lines the customer already holds: a live
-// subscription or never-ending access, a claim another open invoice holds
-// before its expiry, or another purchase whose payment is unresolved.
-func (s *Service) refuseOwned(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, quote *Quote, exceptInvoice uuid.UUID, at time.Time) error {
-	var productIDs []uuid.UUID
-	var groups, keys []string
-	for _, l := range quote.Lines {
-		if l.Refusal != nil || l.ClaimKey == "" {
-			continue
-		}
-		productIDs, keys = append(productIDs, l.Product.ID), append(keys, l.ClaimKey)
-		if l.Product.TierGroup != nil {
-			groups = append(groups, *l.Product.TierGroup)
-		}
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	held, err := q.ListLiveOwnership(ctx, gen.ListLiveOwnershipParams{MerchantID: merchantID, CustomerID: customerID, ProductIds: productIDs, TierGroups: groups, Now: at})
-	if err != nil {
-		return err
-	}
-	claims, err := q.ListOwnershipClaims(ctx, gen.ListOwnershipClaimsParams{MerchantID: merchantID, CustomerID: customerID, ClaimKeys: keys})
-	if err != nil {
-		return err
-	}
-	lapsed, err := lapsedHolders(ctx, q, merchantID, claims, at)
-	if err != nil {
-		return err
-	}
-	for i := range quote.Lines {
-		l := &quote.Lines[i]
-		if l.Refusal != nil || l.ClaimKey == "" {
-			continue
-		}
-		for _, h := range held {
-			sameGroup := l.Product.TierGroup != nil && h.TierGroup != nil && *h.TierGroup == *l.Product.TierGroup
-			if h.ProductID != l.Product.ID && !sameGroup {
-				continue
-			}
-			if h.HolderType == "subscription" {
-				hint := "change"
-				if h.Status == string(models.StatusCanceled) {
-					hint = "resume"
-				}
-				l.Refusal = owned(billing.SubscriptionID(h.HolderID).String(), &hint, "The customer already has this subscription.")
-			} else {
-				l.Refusal = owned(billing.ProductAccessID(h.HolderID).String(), nil, "The customer already owns this product.")
-			}
-			break
-		}
-		if l.Refusal != nil {
-			continue
-		}
-		for _, c := range claims {
-			if c.ClaimKey != l.ClaimKey || (c.HolderType == "invoice" || c.HolderType == "checkout_session") && (c.HolderID == exceptInvoice || lapsed[c.HolderID]) {
-				continue
-			}
-			l.Refusal = claimRefusal(c)
-		}
-		if l.Refusal != nil {
-			continue
-		}
-		pending, err := pendingPurchase(ctx, q, merchantID, customerID, l.Product.ID, at)
-		if err != nil {
-			return err
-		}
-		if pending {
-			l.Refusal = refusal(RefusalAlreadyOwned, "Another purchase of this by the customer awaits its payment.")
-		}
-	}
-	return nil
-}
-
-// lapsedHolders identifies expired checkout sessions that can release a claim;
-// an invoice never expires.
-func lapsedHolders(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, claims []gen.BillingOwnershipClaim, at time.Time) (map[uuid.UUID]bool, error) {
-	var sessionIDs []uuid.UUID
-	for _, c := range claims {
-		if c.HolderType == "checkout_session" {
-			sessionIDs = append(sessionIDs, c.HolderID)
-		}
-	}
-	out := map[uuid.UUID]bool{}
-	if len(sessionIDs) != 0 {
-		rows, err := q.ListLapsedCheckoutHolders(ctx, gen.ListLapsedCheckoutHoldersParams{MerchantID: merchantID, Ids: sessionIDs, Now: at})
-		if err != nil {
-			return nil, err
-		}
-		for _, id := range rows {
-			out[id] = true
-		}
-	}
-	return out, nil
-}
-
-// pendingPurchase reports another purchase of the product or its tier group
-// whose payment is unresolved: a membership enrollment or Solana subscribe.
-func pendingPurchase(ctx context.Context, q *gen.Queries, merchantID, customerID, productID uuid.UUID, at time.Time) (bool, error) {
-	reason, err := intents.MembershipSlot{MerchantID: merchantID, CustomerID: customerID, ProductID: productID, At: at}.Pending(ctx, q)
-	return reason != "", err
-}
-
-func owned(by string, hint *string, message string) *billing.LineRefusal {
-	return &billing.LineRefusal{Code: RefusalAlreadyOwned, Message: message, OwnedBy: &by, Hint: hint}
-}
-
-// claimRefusal names the holder of a claim.
-func claimRefusal(c gen.BillingOwnershipClaim) *billing.LineRefusal {
-	switch c.HolderType {
-	case "subscription":
-		hint := "change"
-		return owned(billing.SubscriptionID(c.HolderID).String(), &hint, "The customer already has this subscription.")
-	case "product_access":
-		return owned(billing.ProductAccessID(c.HolderID).String(), nil, "The customer already owns this product.")
-	case "checkout_session":
-		hint := "resume"
-		return owned(billing.CheckoutSessionID(c.HolderID).String(), &hint, "Another checkout of the customer buys this.")
-	}
-	hint := "resume"
-	return owned(billing.InvoiceID(c.HolderID).String(), &hint, "Another unpaid invoice of the customer buys this.")
 }
 
 // creditSnapshot is a credit product's frozen benefit for one unit.
