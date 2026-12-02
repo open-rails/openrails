@@ -3,11 +3,11 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/mail"
+	"slices"
 	"strings"
 	"time"
-
-	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
-	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -89,9 +88,6 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer identity.Customer
 		if err := apply(); err != nil {
 			return err
 		}
-		if err := setLimitOverrides(ctx, q, mid.UUID(), change.customer, change.limits); err != nil {
-			return err
-		}
 		if len(change.creditLimits) > 0 || len(change.usageBilling) > 0 || len(change.trustLevels) > 0 || change.setPolicy {
 			accounts, err := q.ListMoneyAccountSettingsByCustomer(ctx, gen.ListMoneyAccountSettingsByCustomerParams{MerchantID: mid.UUID(), CustomerID: change.customer})
 			if err != nil {
@@ -151,7 +147,7 @@ func (s *Service) SetLowBalanceLine(ctx context.Context, customer identity.Custo
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{ID: customer.UUID(), MerchantID: mid.UUID()}); err != nil {
 			return err
 		}
-		return money.SetLowBalanceLineTx(ctx, q, mid.UUID(), customer.UUID(), line, s.rt.Clock.Now().UTC())
+		return money.SetLowBalanceLinesTx(ctx, q, mid.UUID(), customer.UUID(), []billing.LowBalanceLine{line})
 	})
 	if err != nil {
 		return nil, err
@@ -174,7 +170,6 @@ type customerSettingsChange struct {
 	setProfile      bool
 	invoiceProfile  *money.CustomerInvoiceProfile
 	usageBilling    []billing.UsageBillingAccountUpdate
-	limits          []billing.LimitOverride
 }
 
 func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerParams) (customerSettingsChange, error) {
@@ -238,24 +233,6 @@ func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerP
 			return c, err
 		}
 		c.lowBalanceLines = append(c.lowBalanceLines, line)
-	}
-	seen := map[string]bool{}
-	for j, o := range params.Limits {
-		field := fmt.Sprintf("limits[%d]", j)
-		if err := syntax.ValidateLimitKey(o.Limit); err != nil {
-			return c, apperr.Invalidf("%s", err).WithParam(field + ".limit")
-		}
-		if seen[o.Limit] {
-			return c, apperr.Invalidf("limit %s is named twice", o.Limit).WithParam(field + ".limit")
-		}
-		seen[o.Limit] = true
-		if o.Inherit && o.Capacity != 0 {
-			return c, apperr.Invalidf("inherit requires capacity zero").WithParam(field + ".capacity")
-		}
-		if o.Capacity < 0 {
-			return c, apperr.Invalidf("capacity must be nonnegative").WithParam(field + ".capacity")
-		}
-		c.limits = append(c.limits, o)
 	}
 	if params.BillingPolicy.Set {
 		c.setPolicy = true
@@ -364,10 +341,8 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 			return err
 		}
 	}
-	for _, line := range c.lowBalanceLines {
-		if err := money.SetLowBalanceLineTx(ctx, q, mid, c.customer, line, now); err != nil {
-			return err
-		}
+	if err := money.SetLowBalanceLinesTx(ctx, q, mid, c.customer, c.lowBalanceLines); err != nil {
+		return err
 	}
 	for _, level := range c.trustLevels {
 		if level.TrustLevel != "" {
@@ -400,7 +375,7 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 func customerSettings(ctx context.Context, q *gen.Queries, mid uuid.UUID, customers []uuid.UUID) (map[uuid.UUID]billing.CustomerSettings, error) {
 	out := make(map[uuid.UUID]billing.CustomerSettings, len(customers))
 	for _, id := range customers {
-		out[id] = billing.CustomerSettings{CreditLimits: []billing.CreditLimit{}, TrustLevels: []billing.TrustLevel{}, LowBalanceLines: []billing.LowBalanceLine{}, Limits: []billing.LimitOverride{}}
+		out[id] = billing.CustomerSettings{CreditLimits: []billing.CreditLimit{}, TrustLevels: []billing.TrustLevel{}, LowBalanceLines: []billing.LowBalanceLine{}}
 	}
 	if len(customers) == 0 {
 		return out, nil
@@ -436,14 +411,20 @@ func customerSettings(ctx context.Context, q *gen.Queries, mid uuid.UUID, custom
 		doc.UsageBilling = append(doc.UsageBilling, billing.UsageBillingAccount{Currency: catalog.Currency(account.Currency), BillingAnchor: account.UsageBillingAnchor, NextBillAt: account.UsageNextBillAt, MinimumInvoiceAmount: account.UsageMinimumInvoiceAmount})
 		out[account.CustomerID] = doc
 	}
-	lines, err := q.ListCustomerLowBalanceLines(ctx, gen.ListCustomerLowBalanceLinesParams{MerchantID: mid, CustomerIds: customers, RowLimit: int32(len(customers) * len(catalog.Currencies()))}) // #nosec G115 -- customers is at most 100 ids or one page (MaxPageLimit), times the currency registry
+	lines, err := q.ListCustomerLowBalanceAmounts(ctx, gen.ListCustomerLowBalanceAmountsParams{MerchantID: mid, CustomerIds: customers})
 	if err != nil {
 		return nil, err
 	}
 	for _, l := range lines {
 		doc := out[l.CustomerID]
-		amount := l.Amount
-		doc.LowBalanceLines = append(doc.LowBalanceLines, billing.LowBalanceLine{Currency: catalog.Currency(l.Currency), Amount: &amount})
+		var amounts map[string]int64
+		if err := models.FromJSONB(l.LowBalanceAmounts, &amounts, "low_balance_amounts"); err != nil {
+			return nil, err
+		}
+		for _, currency := range slices.Sorted(maps.Keys(amounts)) {
+			amount := amounts[currency]
+			doc.LowBalanceLines = append(doc.LowBalanceLines, billing.LowBalanceLine{Currency: catalog.Currency(currency), Amount: &amount})
+		}
 		out[l.CustomerID] = doc
 	}
 	policies, err := q.ListCustomerBillingPolicyAssignments(ctx, gen.ListCustomerBillingPolicyAssignmentsParams{MerchantID: mid, CustomerIds: customers, RowLimit: int32(len(customers))}) // #nosec G115 -- customers is at most 100 ids or one page (MaxPageLimit)
@@ -455,15 +436,6 @@ func customerSettings(ctx context.Context, q *gen.Queries, mid uuid.UUID, custom
 		name := p.PolicyName
 		doc.BillingPolicy = &name
 		out[p.CustomerID] = doc
-	}
-	overrides, err := limits.Overrides(ctx, q, mid, customers)
-	if err != nil {
-		return nil, err
-	}
-	for id, list := range overrides {
-		doc := out[id]
-		doc.Limits = list
-		out[id] = doc
 	}
 	profiles, err := money.InvoiceProfilesTx(ctx, q, mid, customers)
 	if err != nil {

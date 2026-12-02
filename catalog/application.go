@@ -330,6 +330,9 @@ func (a Application) Validate() error {
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(a.Meters)) {
+		if key == RatedSpendMeter {
+			return fmt.Errorf("meter %q is built in", key)
+		}
 		if err := syntax.ValidateApplicationKey(key, "meter"); err != nil {
 			return err
 		}

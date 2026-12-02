@@ -652,8 +652,8 @@ func TestImportBook(t *testing.T) {
 		type contact struct{ Email, UserName, Name *string }
 		kept := func(customer billing.CustomerID) contact {
 			var k contact
-			require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT email, user_name, display_name FROM "+pgx.Identifier{c.a.schema, "customer_contacts"}.Sanitize()+
-				" WHERE merchant_id = $1 AND customer_id = $2", c.a.alpha.MerchantID().UUID(), customer.UUID()).Scan(&k.Email, &k.UserName, &k.Name))
+			require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT contact_email, contact_user_name, contact_display_name FROM "+pgx.Identifier{c.a.schema, "customers"}.Sanitize()+
+				" WHERE merchant_id = $1 AND id = $2", c.a.alpha.MerchantID().UUID(), customer.UUID()).Scan(&k.Email, &k.UserName, &k.Name))
 			return k
 		}
 		post(c.now, billing.DeclaredCustomer{Customer: ann, Contact: &billing.DeclaredContact{Email: "ann@example.com", Username: "ann", Name: "Ann Lee"}})

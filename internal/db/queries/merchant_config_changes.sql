@@ -1,6 +1,6 @@
 -- name: InsertChangeLogEntry :exec
 -- Stamped by the database clock when the writer names no time.
-INSERT INTO billing.change_log (merchant_id, occurred_at, actor, source, object_type, object_id, action, changes, reason, request_id, operation_id)
+INSERT INTO billing.merchant_config_changes (merchant_id, occurred_at, actor, source, object_type, object_id, action, changes, reason, request_id, operation_id)
 VALUES (sqlc.arg(merchant_id)::uuid, COALESCE(sqlc.narg(occurred_at)::timestamptz, clock_timestamp()), sqlc.arg(actor)::text, sqlc.arg(source)::text,
     sqlc.arg(object_type)::text, sqlc.arg(object_id)::text, sqlc.arg(action)::text, sqlc.arg(changes)::jsonb,
     sqlc.narg(reason)::text, sqlc.narg(request_id)::text, sqlc.narg(operation_id)::uuid);
@@ -8,7 +8,7 @@ VALUES (sqlc.arg(merchant_id)::uuid, COALESCE(sqlc.narg(occurred_at)::timestampt
 -- name: ListChangeLog :many
 -- Newest first, by object and time.
 SELECT id, occurred_at, actor, source, object_type, object_id, action, changes, reason, request_id, operation_id
-FROM billing.change_log
+FROM billing.merchant_config_changes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(object_type)::text IS NULL OR object_type = sqlc.narg(object_type)::text)
   AND (sqlc.narg(object_id)::text IS NULL OR object_id = sqlc.narg(object_id)::text)
@@ -21,7 +21,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: ListConfigurationChangeLog :many
 -- Every configuration document entry of a merchant, oldest first: what the
 -- history last recorded of each document.
-SELECT object_type, object_id, action, changes FROM billing.change_log
+SELECT object_type, object_id, action, changes FROM billing.merchant_config_changes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_type IN ('merchant', 'messages', 'psp', 'custodian')
 ORDER BY occurred_at, id;
 
@@ -36,7 +36,7 @@ SELECT pg_advisory_xact_lock(hashtextextended('openrails.change_log:' || sqlc.ar
 -- A deleted price's moves are left out.
 SELECT c.id, c.occurred_at, p.id AS price_id, (COALESCE(c.changes->'move', c.changes)->>'archived')::boolean AS archived
 FROM billing.products product
-JOIN billing.change_log c ON c.merchant_id = product.merchant_id AND c.object_type = 'price'
+JOIN billing.merchant_config_changes c ON c.merchant_id = product.merchant_id AND c.object_type = 'price'
     AND c.object_id = product.key || ':' || sqlc.arg(key)::text AND (c.action = 'move' OR c.changes ? 'move')
 JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.product_id = product.id AND p.key = sqlc.arg(key)::text
     AND p.public_id = COALESCE(c.changes->'move', c.changes)->>'price_id'

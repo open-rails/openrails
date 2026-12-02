@@ -381,7 +381,7 @@ func TestUsageRecovery(t *testing.T) {
 		settleUsage(t, w.alpha, lease, first...)
 		// One settlement per sync until the lease no longer keeps the first's
 		// receipt.
-		table := pgx.Identifier{w.schema, "usage_streams"}.Sanitize()
+		table := pgx.Identifier{w.schema, "leases"}.Sanitize()
 		n := int64(1)
 		for kept := int64(1); kept == 1; {
 			n++

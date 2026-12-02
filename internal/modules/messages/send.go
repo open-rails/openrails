@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -25,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 )
 
 // Send settles args' message on the job's attempt. A message already settled
@@ -36,15 +38,25 @@ import (
 // fails it.
 func (s *Service) Send(ctx context.Context, args billingfact.SendArgs, last bool) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
-	m, err := s.DB.Gen(ctx).GetCustomerMessage(ctx, gen.GetCustomerMessageParams{MerchantID: args.MerchantID, ID: args.MessageID})
+	q := s.DB.Gen(ctx)
+	receipt, err := db.MessageReceipts(q).Get(ctx, q.DBTX(), delivery.Key{ScopeID: args.MerchantID, ID: args.MessageID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if m.Status != statusQueued && m.Status != statusSending {
+	if receipt.Status != statusQueued && receipt.Status != statusSending {
 		return nil
+	}
+	m := messageForDelivery{Receipt: receipt}
+	e, err := q.GetNotificationFactForDelivery(ctx, gen.GetNotificationFactForDeliveryParams{
+		MerchantID: args.MerchantID, ID: "ntf_" + receipt.SourceID.String(),
+	})
+	if err == nil {
+		m.Data, m.OccurredAt = e.Data, &e.OccurredAt
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
 	actor := destructive.Actor{Issuer: args.ActorIssuer, ID: args.ActorID, Credential: args.Credential}
 	if actor.Issuer == "" || actor.ID == "" {
@@ -60,6 +72,12 @@ func (s *Service) Send(ctx context.Context, args billingfact.SendArgs, last bool
 	return err
 }
 
+type messageForDelivery struct {
+	delivery.Receipt
+	Data       []byte
+	OccurredAt *time.Time
+}
+
 // maxRecipient is the longest address the log holds.
 const maxRecipient = 320
 
@@ -68,11 +86,11 @@ type sendError struct{ error }
 
 var errUnclaimedMessage = errors.New("customer message settled before its dispatch claim")
 
-func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, actor destructive.Actor, last bool) error {
-	end := func(status, code string) error {
+func (s *Service) send(ctx context.Context, m messageForDelivery, actor destructive.Actor, last bool) error {
+	end := func(status delivery.Status, code string) error {
 		return s.settle(ctx, m, settled{status: status, attempts: m.Attempts, code: code})
 	}
-	posture, err := (controls.View{DB: s.DB}).Read(ctx, m.MerchantID)
+	posture, err := (controls.View{DB: s.DB}).Read(ctx, m.ScopeID)
 	if err != nil {
 		return err
 	}
@@ -85,7 +103,7 @@ func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, actor d
 	}
 	var data billing.NotificationData
 	unreadable := m.Data != nil && json.Unmarshal(m.Data, &data) != nil
-	if !Enabled(settings, m.EventType, data) {
+	if !Enabled(settings, m.Category, data) {
 		return end(statusDisabled, "")
 	}
 	if m.Data == nil || m.OccurredAt == nil {
@@ -94,7 +112,7 @@ func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, actor d
 	if unreadable {
 		return end(statusFailed, errEventUnreadable)
 	}
-	r, err := s.recipient(ctx, m.MerchantID, m.CustomerID, data)
+	r, err := s.recipient(ctx, m.ScopeID, m.SubjectID, data)
 	if err != nil {
 		return err
 	}
@@ -114,12 +132,12 @@ func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, actor d
 	if greet == "" {
 		greet = contact.Username
 	}
-	product, err := s.productName(ctx, m.MerchantID, data)
+	product, err := s.productName(ctx, m.ScopeID, data)
 	if err != nil {
 		return err
 	}
 	content, err := s.render(ctx, settings, messageData(fact{
-		EventType: m.EventType, Data: data, OccurredAt: *m.OccurredAt, CustomerID: m.CustomerID,
+		EventType: m.Category, Data: data, OccurredAt: *m.OccurredAt, CustomerID: m.SubjectID,
 		Customer: greet, ProductName: product, Profile: profile, Units: units,
 	}))
 	var retry hostError
@@ -167,9 +185,10 @@ func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, actor d
 // recipient is whom a readable, enabled message goes to, or the status it
 // ends with instead (a test PSP's, no sender, no contact).
 type recipient struct {
-	status, code string
-	contact      identity.Contact
-	to           *mail.Address
+	status  delivery.Status
+	code    string
+	contact identity.Contact
+	to      *mail.Address
 }
 
 func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUID, data billing.NotificationData) (recipient, error) {
@@ -210,17 +229,21 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 		return "", "", err
 	}
 	if !Enabled(settings, eventType, data) {
-		return billing.MessageStatus(statusDisabled), "", nil
+		return APIStatus(statusDisabled), "", nil
 	}
 	r, err := s.recipient(ctx, merchantID, customerID, data)
 	if err != nil || r.status == "" {
 		return "", "", err
 	}
-	return billing.MessageStatus(r.status), r.code, nil
+	return APIStatus(r.status), r.code, nil
 }
 
-// A claim spends the dispatch budget and records the attempt together.
-func (s *Service) claim(ctx context.Context, m gen.GetCustomerMessageRow, actor destructive.Actor, recipient string) (bool, error) {
+// A claim spends the dispatch budget and records the attempt together. The
+// store first decides it in a savepoint: a message settled meanwhile spends
+// nothing, nor does one over the customer's RateCap in RateWindow, which is
+// rate_limited with the merchant's finding; a held breaker leaves the
+// message as it was.
+func (s *Service) claim(ctx context.Context, m messageForDelivery, actor destructive.Actor, recipient string) (bool, error) {
 	if s.Admissions == nil {
 		return false, errors.New("customer email breaker is not wired")
 	}
@@ -229,56 +252,55 @@ func (s *Service) claim(ctx context.Context, m gen.GetCustomerMessageRow, actor 
 	var held error
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if err := q.LockCustomerMessages(ctx, gen.LockCustomerMessagesParams{MerchantID: m.MerchantID, CustomerID: m.CustomerID}); err != nil {
-			return err
-		}
-		current, err := q.GetCustomerMessage(ctx, gen.GetCustomerMessageParams{MerchantID: m.MerchantID, ID: m.ID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
+		store := db.MessageReceipts(q)
+		attempt := delivery.Attempt{Address: recipient, Now: now, Since: now.Add(-RateWindow), Limit: RateCap}
+		probe, err := tx.Begin(ctx)
 		if err != nil {
 			return err
 		}
-		if current.Attempts != m.Attempts || current.Status != statusQueued && current.Status != statusSending {
-			return nil
-		}
-		sent, err := q.CountCustomerMessagesSince(ctx, gen.CountCustomerMessagesSinceParams{
-			MerchantID: m.MerchantID, CustomerID: m.CustomerID, ID: m.ID, Since: now.Add(-RateWindow),
-		})
+		result, err := store.Claim(ctx, probe, m.Receipt, attempt)
 		if err != nil {
 			return err
 		}
-		if sent >= RateCap {
-			n, err := q.SettleCustomerMessage(ctx, settled{status: statusRateLimited, attempts: m.Attempts}.params(m, now))
-			if err != nil || n == 0 {
+		if err := probe.Rollback(ctx); err != nil {
+			return err
+		}
+		switch result {
+		case delivery.Stale:
+			return nil
+		case delivery.Capped:
+			settled, err := store.Settle(ctx, tx, m.Receipt, delivery.Settlement{Status: statusRateLimited, Now: now})
+			if err != nil || !settled {
 				return err
 			}
 			return alerting.RecordMessageRateLimit(ctx, s.DB.NewWithPgxTx(tx), now, alerting.MessageRateLimit{
-				CustomerID: m.CustomerID, MessageID: m.ID, EventType: m.EventType, Cap: RateCap, Window: RateWindow,
+				CustomerID: m.SubjectID, MessageID: m.ID, EventType: m.Category, Cap: RateCap, Window: RateWindow,
 			})
 		}
-		attempt, err := uuid.NewV7()
+		key, err := uuid.NewV7()
 		if err != nil {
 			return err
 		}
 		spend := destructive.Spend{
-			MerchantID: m.MerchantID, Class: destructive.Email, Units: 1,
+			MerchantID: m.ScopeID, Class: destructive.Email, Units: 1,
 			Actor: actor,
 			Kind:  "send_customer_email", Target: fmt.Sprintf("customer_message:%s:%d", m.ID, m.Attempts+1),
 		}
-		if err := s.Admissions.AdmitExternalWriteTx(ctx, tx, spend, "customer_email:"+attempt.String()); err != nil {
+		if err := s.Admissions.AdmitExternalWriteTx(ctx, tx, spend, "customer_email:"+key.String()); err != nil {
 			if errors.Is(err, destructive.ErrHeld) {
 				held = err
 				return nil
 			}
 			return err
 		}
-		n, err := q.SettleCustomerMessage(ctx, settled{status: statusSending, attempts: m.Attempts + 1, recipient: recipient}.params(m, now))
-		if err == nil && n == 0 {
+		if result, err = store.Claim(ctx, tx, m.Receipt, attempt); err != nil {
+			return err
+		}
+		if result != delivery.Claimed {
 			return errUnclaimedMessage
 		}
-		claimed = n == 1
-		return err
+		claimed = true
+		return nil
 	})
 	if errors.Is(err, errUnclaimedMessage) {
 		return false, nil
@@ -291,22 +313,10 @@ func (s *Service) claim(ctx context.Context, m gen.GetCustomerMessageRow, actor 
 
 // settled is where a message moves.
 type settled struct {
-	status    string
-	attempts  int32
-	code      string
-	recipient string
-	sentAt    *time.Time
-}
-
-func (v settled) params(m gen.GetCustomerMessageRow, now time.Time) gen.SettleCustomerMessageParams {
-	p := gen.SettleCustomerMessageParams{Status: v.status, Attempts: v.attempts, SentAt: v.sentAt, Now: now, MerchantID: m.MerchantID, ID: m.ID}
-	if v.code != "" {
-		p.ErrorCode = &v.code
-	}
-	if v.recipient != "" {
-		p.Recipient = &v.recipient
-	}
-	return p
+	status   delivery.Status
+	attempts int32
+	code     string
+	sentAt   *time.Time
 }
 
 // settleTimeout bounds a settle. It runs whatever the job's context says, so
@@ -314,10 +324,13 @@ func (v settled) params(m gen.GetCustomerMessageRow, now time.Time) gen.SettleCu
 // after a timeout too.
 const settleTimeout = 10 * time.Second
 
-func (s *Service) settle(ctx context.Context, m gen.GetCustomerMessageRow, v settled) error {
+func (s *Service) settle(ctx context.Context, m messageForDelivery, v settled) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()
-	_, err := s.DB.Gen(ctx).SettleCustomerMessage(ctx, v.params(m, s.Clock.Now().UTC()))
+	q := s.DB.Gen(ctx)
+	m.Attempts = v.attempts
+	next := delivery.Settlement{Status: v.status, ErrorCode: v.code, SentAt: v.sentAt, Now: s.Clock.Now().UTC()}
+	_, err := db.MessageReceipts(q).Settle(ctx, q.DBTX(), m.Receipt, next)
 	return err
 }
 
@@ -333,7 +346,7 @@ func (s *Service) senderAccepted(ctx context.Context, from string) {
 
 // senderRefused raises the merchant's finding for a mail server that refused
 // its sender; the message is retried.
-func (s *Service) senderRefused(ctx context.Context, m gen.GetCustomerMessageRow, from string, err error, reply *textproto.Error, now time.Time) error {
+func (s *Service) senderRefused(ctx context.Context, m messageForDelivery, from string, err error, reply *textproto.Error, now time.Time) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()
 	step := "MAIL FROM"
@@ -341,7 +354,7 @@ func (s *Service) senderRefused(ctx context.Context, m gen.GetCustomerMessageRow
 		step = "AUTH"
 	}
 	return alerting.RecordMessageSenderRefused(ctx, s.DB, now, alerting.MessageSenderRefusal{
-		From: from, Step: step, Code: reply.Code, Reply: reply.Msg, MessageID: m.ID, EventType: m.EventType,
+		From: from, Step: step, Code: reply.Code, Reply: reply.Msg, MessageID: m.ID, EventType: m.Category,
 	})
 }
 

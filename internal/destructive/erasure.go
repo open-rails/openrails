@@ -175,7 +175,7 @@ func (a *Admissions) erasureBudget(ctx context.Context, q *gen.Queries, mid uuid
 	hourLimit, dayLimit := p.ErasurePerHour, p.ErasurePerDay
 	// Within its floors a scope reads no directory. Past one it counts only
 	// the provisioned contacts that would lift the exceeded window by one,
-	// an index-only read (customer_contacts_provisioned_idx) that stops there.
+	// an index-only read (customers_contact_provisioned_idx) that stops there.
 	var required int64
 	if n.Hourly >= hourLimit {
 		required = n.Hourly*erasureHourShare + 1

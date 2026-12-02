@@ -148,9 +148,6 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 	}
 	for i, p := range in.BillingPolicies {
 		add(fmt.Sprintf("billing_policies[%d].policy_currency", i), p.PolicyCurrency)
-		for j, w := range p.SpendWindows {
-			add(fmt.Sprintf("billing_policies[%d].spend_windows[%d].currency", i, j), w.Currency)
-		}
 		for j, w := range p.BadSpendWindows {
 			add(fmt.Sprintf("billing_policies[%d].bad_spend_windows[%d].currency", i, j), w.Currency)
 		}

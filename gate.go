@@ -22,9 +22,9 @@ import (
 // process. Each sync answers views: where each customer the gate serves
 // stands on its limits, which reserve nothing. Every decision takes the
 // request's cost from the view, less what the gate has in flight, with no
-// I/O. Other gates' work becomes visible once it settles, so concurrent
-// gates can exceed a shared limit before reporting. While OpenRails is
-// unreachable the gate keeps
+// I/O; nothing is decided or held on the server. Overshoot is bounded by
+// what other gates admit within about four syncs, plus one request per
+// gate. While OpenRails is unreachable the gate keeps
 // deciding on its views, spending at most its share of each. The gate syncs
 // while it is active, carrying the usage its tickets captured, which the
 // server prices exactly. It works over the remote Client and the embedded
@@ -193,8 +193,8 @@ func (g *Gate) Flush(ctx context.Context) error {
 }
 
 // Close sends pending usage and ends the gate's lease
-// (SyncLeasesParams.Close), then stops syncing within ctx (or a bound
-// when ctx has no deadline). A sync that cannot reach OpenRails is retried until then;
+// (SyncLeasesParams.Close), which clears its in-flight report, then stops syncing, within ctx (or a bound when ctx has
+// no deadline). A sync that cannot reach OpenRails is retried until then;
 // usage still unsent at the end is named in the error, and without an Outbox
 // it is lost when the process exits. Close after the gate's tickets are
 // captured or released: a ticket captured after Close is refused.
@@ -242,7 +242,11 @@ type Ticket struct {
 	// view and takes are what the decision took of the gate's view.
 	view       *custView
 	takes      []take
+	spendRates map[string]float64
 	admittedAt time.Time
+	// build is the gate's sync count when the ticket was admitted: it is
+	// reported in flight once a sync built after it has passed.
+	build int64
 }
 
 type ticketState uint8
@@ -357,9 +361,6 @@ func captureItem(t *Ticket, u billing.CaptureUsage, now time.Time) billing.Lease
 		Source: u.Source, SourceID: u.SourceID, Outcome: billing.UsageSucceeded, EventType: u.EventType,
 		Dimensions: nonNilDims(u.Dimensions), Metadata: nonNilMeta(u.Metadata), Amount: statedAmount(p), OccurredAt: now.UTC(),
 	}
-	if p.TrustLevel != "" {
-		item.TrustLevel = &p.TrustLevel
-	}
 	if p.Resource != "" {
 		item.Resource = &p.Resource
 	}
@@ -450,7 +451,7 @@ func normalizeGateAdmit(p *billing.AdmitParams) error {
 	if p.InvokerType == "" {
 		p.InvokerType = billing.InvokerTypeCustomer
 	}
-	p.TrustLevel, p.Resource = strings.TrimSpace(p.TrustLevel), strings.TrimSpace(p.Resource)
+	p.Resource = strings.TrimSpace(p.Resource)
 	return nil
 }
 
@@ -472,7 +473,7 @@ func attrsKey(p billing.AdmitParams) string {
 		roles[i] = r.String()
 	}
 	slices.Sort(roles)
-	return strings.Join([]string{p.CustomerID.String(), p.Invoker, string(p.InvokerType), p.TrustLevel, strings.Join(roles, ","), p.Resource, string(p.Currency), eventTypeOf(p)}, "\x00")
+	return strings.Join([]string{p.CustomerID.String(), p.Invoker, string(p.InvokerType), strings.Join(roles, ","), p.Resource, string(p.Currency), eventTypeOf(p)}, "\x00")
 }
 
 func eventTypeOf(p billing.AdmitParams) string {
@@ -487,9 +488,6 @@ func viewParams(p billing.AdmitParams) billing.ViewParams {
 	v := billing.ViewParams{CustomerID: p.CustomerID, Invoker: p.Invoker, InvokerType: p.InvokerType, Roles: p.Roles, Currency: p.Currency}
 	if v.Roles == nil {
 		v.Roles = []uuid.UUID{}
-	}
-	if p.TrustLevel != "" {
-		v.TrustLevel = &p.TrustLevel
 	}
 	if p.Resource != "" {
 		v.Resource = &p.Resource

@@ -98,29 +98,6 @@ func listCustomerLimits(r *httprequest.Request, customer identity.CustomerID) {
 	r.SuccessJSON(out)
 }
 
-// AdjustCustomerLimit adds to the capacity of the customer's current window
-// of one limit.
-func AdjustCustomerLimit(r *httprequest.Request) {
-	customer, ok := customerParam(r)
-	if !ok {
-		return
-	}
-	var params billing.AdjustCustomerLimitParams
-	if !r.BindJSON(&params) {
-		return
-	}
-	svc, ok := billingService(r)
-	if !ok {
-		return
-	}
-	out, err := svc.AdjustCustomerLimit(r.Request.Context(), identity.CustomerID(customer), params)
-	if err != nil {
-		writeRefusal(r, err, "limit adjustment failed")
-		return
-	}
-	r.SuccessJSON(out)
-}
-
 // ResetCustomerLimit starts a new boundary in a customer's calendar window.
 func ResetCustomerLimit(r *httprequest.Request) {
 	customer, ok := customerParam(r)
@@ -143,9 +120,9 @@ func ResetCustomerLimit(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// SyncLeases settles a gate's usage in order and answers the views it asks
-// for. A successful sync answers 200 and each refused item carries its own
-// error.
+// SyncLeases is a gate's lease sync: its usage settles in order, its
+// in-flight report is replaced and each view it names is answered. The sync answers 200; each refused item
+// carries its own error.
 func SyncLeases(r *httprequest.Request) {
 	var params billing.SyncLeasesParams
 	if !r.BindJSON(&params) {
