@@ -208,6 +208,9 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 		if err := failpoint.Hit(ctx, site); err != nil {
 			return err
 		}
+		if err := intents.AdmitCharge(ctx, h.DB, intent, h.now()); err != nil {
+			return err
+		}
 		// Cancellation and admission take the same subscription row lock. The
 		// winning cancellation prevents the send; a winning signed pull makes
 		// cancellation wait for its outcome rather than discard paid access.
@@ -257,6 +260,9 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 		h.Gas(ctx, billing.MerchantID(intent.MerchantID))
 	}
 	if crankErr != nil {
+		if errors.Is(crankErr, intents.ErrChargeAdmission) {
+			return intents.Parked(crankErr.Error())
+		}
 		if errors.Is(crankErr, errPullEpisodeOver) {
 			return intents.TerminalWithEvidence(errPullEpisodeOver.Error(), map[string]any{"not_executed": true})
 		}

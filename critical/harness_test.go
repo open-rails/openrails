@@ -74,11 +74,9 @@ func (w *world) setLimits(limits func(*destructive.Limits)) {
 }
 
 // flat is a quota of n whatever the scope's active customers.
-func flat(n int64) destructive.Quota { return destructive.Quota{Floor: n, Per: 1 << 30} }
-
 // merchantHourly limits each merchant to n destructive actions an hour.
 func merchantHourly(n int64) func(*world) {
-	return func(w *world) { w.limits = func(l *destructive.Limits) { l.Merchant.Hour = flat(n) } }
+	return func(w *world) { w.limits = func(l *destructive.Limits) { l.Merchant.Hour = n } }
 }
 
 func newWorld(t *testing.T, configure ...func(*world)) *world {

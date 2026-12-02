@@ -704,7 +704,7 @@ CREATE TABLE billing.destructive_actions (
     )
 );
 COMMENT ON TABLE billing.destructive_actions IS 'The record of each destructive command admitted (refund, cancellation, card removal, revocation, write-off, catalog change...): who asked, on what, and how it ended. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.destructive_actions.origin IS 'Who asked: staff, the in-process host, or named automation. Every origin spends the destructive-action quotas.';
+COMMENT ON COLUMN billing.destructive_actions.origin IS 'Who asked: staff, the in-process host, or named automation.';
 
 CREATE INDEX destructive_actions_completion_sequence_idx ON billing.destructive_actions (completion_sequence)
     WHERE completion_sequence IS NOT NULL;
@@ -776,7 +776,7 @@ CREATE TABLE billing.destructive_holds (
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT destructive_holds_clear_check CHECK (
         (clear_through_sequence IS NULL AND cleared_by_issuer IS NULL AND cleared_by_id IS NULL AND clear_reason IS NULL AND (cleared_at IS NULL OR scope <> 'erasure'))
-        OR (cleared_at IS NOT NULL AND clear_through_sequence IS NOT NULL AND clear_through_sequence >= 0 AND cleared_by_issuer IS NOT NULL AND btrim(cleared_by_issuer) <> '' AND cleared_by_id IS NOT NULL AND btrim(cleared_by_id) <> '' AND clear_reason IS NOT NULL AND btrim(clear_reason) <> '' AND (cleared_by_issuer IS DISTINCT FROM actor_issuer OR cleared_by_id IS DISTINCT FROM actor_id))
+        OR (cleared_at IS NOT NULL AND clear_through_sequence IS NOT NULL AND clear_through_sequence >= 0 AND cleared_by_issuer IS NOT NULL AND btrim(cleared_by_issuer) <> '' AND cleared_by_id IS NOT NULL AND btrim(cleared_by_id) <> '' AND clear_reason IS NOT NULL AND btrim(clear_reason) <> '' AND (cleared_by_id IS DISTINCT FROM actor_id OR (actor_issuer <> 'openrails:unqualified' AND cleared_by_issuer IS DISTINCT FROM actor_issuer)))
     )
 );
 COMMENT ON TABLE billing.destructive_holds IS 'Trips of the destructive-action breaker (merchant and deployment quotas) and erasure holds, with how each ended. Retention: permanent, never pruned.';
@@ -801,6 +801,25 @@ CREATE TRIGGER destructive_holds_clear BEFORE UPDATE ON billing.destructive_hold
 CREATE TRIGGER destructive_holds_immutable BEFORE UPDATE ON billing.destructive_holds
     FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('cleared_at', 'clear_through_sequence', 'cleared_by_issuer', 'cleared_by_id', 'clear_reason');
 CREATE TRIGGER destructive_holds_no_delete BEFORE DELETE ON billing.destructive_holds
+    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
+
+CREATE TABLE billing.external_write_admissions (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    class text NOT NULL CHECK (class IN ('actions', 'decline_cleanup', 'charge', 'email')),
+    operation_key text NOT NULL CHECK (operation_key ~ '^[0-9a-f]{64}$'),
+    kind text NOT NULL CHECK (btrim(kind) <> '' AND octet_length(kind) <= 128),
+    target text NOT NULL CHECK (btrim(target) <> '' AND octet_length(target) <= 2048),
+    admitted_at timestamptz NOT NULL,
+    admission_sequence bigint NOT NULL GENERATED ALWAYS AS IDENTITY UNIQUE,
+    PRIMARY KEY (merchant_id, class, operation_key)
+);
+COMMENT ON TABLE billing.external_write_admissions IS 'First breaker admission for each logical external write, shared across replicas. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.external_write_admissions.operation_key IS 'SHA-256 of the caller-generated identity of the external operation.';
+
+CREATE INDEX external_write_admissions_merchant_recent_idx ON billing.external_write_admissions (merchant_id, class, admitted_at);
+CREATE INDEX external_write_admissions_deployment_recent_idx ON billing.external_write_admissions (class, admitted_at);
+
+CREATE TRIGGER immutable_external_write_admissions BEFORE UPDATE OR DELETE ON billing.external_write_admissions
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
 -- The NOT NULL constraints keep the names of the table's first spelling.
@@ -1603,8 +1622,6 @@ CREATE UNIQUE INDEX subscriptions_customer_id_tier_group_key ON billing.subscrip
     WHERE collection_policy = 'engine' AND tier_group IS NOT NULL AND deleted_at IS NULL AND (status IN ('active', 'pending', 'past_due', 'awaiting_method', 'unverified') OR deletion_scheduled_at IS NOT NULL);
 CREATE INDEX subscriptions_destructive_run_id_idx ON billing.subscriptions (merchant_id, destructive_run_id)
     WHERE destructive_run_id IS NOT NULL;
-CREATE INDEX subscriptions_destructive_scale_idx ON billing.subscriptions (merchant_id, customer_id, price_id)
-    WHERE status IN ('active', 'past_due') AND deleted_at IS NULL;
 CREATE INDEX subscriptions_ended_at_idx ON billing.subscriptions (merchant_id, ended_at)
     WHERE ended_at IS NOT NULL;
 CREATE INDEX subscriptions_gateway_order_id_idx ON billing.subscriptions (merchant_id, rail, (gateway_response ->> 'order_id'::text))
@@ -2451,8 +2468,6 @@ CREATE INDEX payments_created_at_id_idx ON billing.payments (merchant_id, create
 CREATE INDEX payments_customer_id_created_at_id_idx ON billing.payments (merchant_id, customer_id, created_at DESC, id DESC);
 CREATE INDEX payments_destructive_run_id_idx ON billing.payments (merchant_id, destructive_run_id)
     WHERE destructive_run_id IS NOT NULL;
-CREATE INDEX payments_destructive_scale_idx ON billing.payments (merchant_id, customer_id, purchased_at)
-    WHERE status = 'succeeded' AND amount > 0 AND refunded_payment_id IS NULL AND deleted_at IS NULL;
 CREATE UNIQUE INDEX payments_ledger_transfer_id_key ON billing.payments (merchant_id, ledger_transfer_id)
     WHERE ledger_transfer_id IS NOT NULL AND deleted_at IS NULL;
 CREATE INDEX payments_metadata_nmi_order_idx ON billing.payments (merchant_id, (metadata ->> 'nmi_subscription_order_id'::text))
@@ -3020,6 +3035,8 @@ CREATE TABLE billing.provider_intents (
     origin text NOT NULL CHECK (origin IN ('user', 'admin', 'system', 'provider')),
     origin_reason text,
     actor text,
+    originator_issuer text CHECK (btrim(originator_issuer) <> '' AND octet_length(originator_issuer) <= 2048),
+    originator_id text CHECK (btrim(originator_id) <> '' AND octet_length(originator_id) <= 2048),
     last_failure_reason text,
     expires_at timestamptz,
     result_evidence jsonb,
@@ -3036,7 +3053,6 @@ CREATE TABLE billing.provider_intents (
     sent_attempt integer CHECK (sent_attempt >= 1),
     approved_at timestamptz,
     approved_by text CHECK (approved_by <> ''),
-    admitted_at timestamptz,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT provider_intents_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.custodians (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT provider_intents_destructive_action_fkey FOREIGN KEY (merchant_id, destructive_action_id) REFERENCES billing.destructive_actions (merchant_id, id) ON DELETE RESTRICT,
@@ -3047,6 +3063,7 @@ CREATE TABLE billing.provider_intents (
     CONSTRAINT provider_intents_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE SET NULL (subscription_id),
     CONSTRAINT provider_intents_executed_check CHECK (status <> 'succeeded' OR executed_at IS NOT NULL),
     CONSTRAINT provider_intents_addressed_check CHECK (psp_id IS NOT NULL OR custodian_id IS NOT NULL),
+    CONSTRAINT provider_intents_originator_check CHECK ((originator_issuer IS NULL) = (originator_id IS NULL)),
     -- A person's approval of a waiting system-initiated operation: it then
     -- runs as that person's request once writes allow it.
     CONSTRAINT provider_intents_approval_check CHECK ((approved_at IS NULL) = (approved_by IS NULL) AND (approved_at IS NULL OR origin = 'system'))
@@ -3056,7 +3073,9 @@ COMMENT ON COLUMN billing.provider_intents.intent_type IS 'Registry key of the t
 COMMENT ON COLUMN billing.provider_intents.idempotency_key IS 'The logical intent: a re-enqueue refreshes a pending one, revives a superseded or expired one, and leaves any other.';
 COMMENT ON COLUMN billing.provider_intents.lease_expires_at IS 'An in_flight intent past its lease becomes unknown_needs_verify; a provider read settles it before any retry.';
 COMMENT ON COLUMN billing.provider_intents.origin IS 'user and admin intents run under limited writes; system intents need full.';
-COMMENT ON COLUMN billing.provider_intents.actor IS 'The invoker of a user or admin intent; keys the per-invoker destructive rate ceiling.';
+COMMENT ON COLUMN billing.provider_intents.actor IS 'The invoker of a user or admin intent for business attribution.';
+COMMENT ON COLUMN billing.provider_intents.originator_issuer IS 'The verified issuer of the invoker who queued or approved the operation, preserved for the external-write breaker.';
+COMMENT ON COLUMN billing.provider_intents.originator_id IS 'The verified invoker ID paired with its issuer.';
 COMMENT ON COLUMN billing.provider_intents.last_failure_reason IS 'Why the latest attempt did not succeed.';
 COMMENT ON COLUMN billing.provider_intents.expires_at IS 'Past it the intent expires with a finding instead of firing stale; NULL leaves relevance to the type.';
 COMMENT ON COLUMN billing.provider_intents.result_evidence IS 'How the terminal status was established.';
@@ -3064,9 +3083,8 @@ COMMENT ON COLUMN billing.provider_intents.destructive_run_id IS 'The destructiv
 COMMENT ON COLUMN billing.provider_intents.custodian_id IS 'Set for a custodian-addressed intent (the batch account updater).';
 COMMENT ON COLUMN billing.provider_intents.subject IS 'Whose authority produced a user or admin intent.';
 COMMENT ON COLUMN billing.provider_intents.credential IS 'How the subject proved itself, as kind:id (session:…, api_key:…).';
-COMMENT ON COLUMN billing.provider_intents.destructive_action_id IS 'The admitted command; follow-ups reuse its authority without spending another unit.';
-COMMENT ON COLUMN billing.provider_intents.admitted_at IS 'When the destructive-action breaker admitted the customer''s own card removal this operation is, on the application''s clock: the breaker counts the removal by it.';
-COMMENT ON COLUMN billing.provider_intents.sent_attempt IS 'The attempt the destructive-volume breaker last admitted; an in_flight intent counts against it only while this is its current attempt.';
+COMMENT ON COLUMN billing.provider_intents.destructive_action_id IS 'The audited command that authorized the provider operation and its follow-ups.';
+COMMENT ON COLUMN billing.provider_intents.sent_attempt IS 'The attempt the external-write breaker last authorized to send.';
 COMMENT ON COLUMN billing.provider_intents.approved_at IS 'When a person approved this system operation; it then runs as that person''s request.';
 
 CREATE INDEX provider_intents_actor_created_at_intent_type_idx ON billing.provider_intents (actor, created_at, intent_type)
@@ -3098,12 +3116,6 @@ CREATE INDEX provider_intents_invoice_attempt_idx ON billing.provider_intents (m
 CREATE INDEX provider_intents_invoice_sale_idx ON billing.provider_intents (merchant_id, (payload ->> 'order_id'::text))
     WHERE intent_type = 'nmi_sale' AND status = 'succeeded' AND payload ? 'order_id';
 CREATE INDEX provider_intents_origin_created_at_intent_type_idx ON billing.provider_intents (merchant_id, origin, created_at, intent_type);
--- The destructive-action breaker counts irreversible provider writes no
--- admitted command owns (intents.IrreversibleIntentTypes).
-CREATE INDEX provider_intents_irreversible_idx ON billing.provider_intents (updated_at, merchant_id)
-    WHERE destructive_action_id IS NULL AND intent_type IN ('ccbill_cancel_subscription', 'hyperswitch_method_delete', 'nmi_delete_subscription', 'nmi_refund', 'nmi_vault_delete', 'nmi_vault_discard', 'platform_method_delete', 'stripe_cancel_subscription', 'stripe_refund');
-CREATE INDEX provider_intents_admitted_idx ON billing.provider_intents (admitted_at, merchant_id)
-    WHERE admitted_at IS NOT NULL;
 CREATE INDEX provider_intents_psp_id_idx ON billing.provider_intents (merchant_id, psp_id)
     WHERE psp_id IS NOT NULL;
 CREATE UNIQUE INDEX provider_intents_subscription_collection_slot_key ON billing.provider_intents (merchant_id, subscription_id, (payload ->> 'previous_period_end'::text), (payload ->> 'attempt'::text))

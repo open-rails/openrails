@@ -222,7 +222,7 @@ type BillingDestructiveAction struct {
 	Target            string
 	ActionKey         string
 	RequestDigest     string
-	// Who asked: staff, the in-process host, or named automation. Every origin spends the destructive-action quotas.
+	// Who asked: staff, the in-process host, or named automation.
 	Origin             string
 	ActorIssuer        string
 	ActorID            string
@@ -349,6 +349,18 @@ type BillingEventlogStream struct {
 	PrunedID      *string
 	// When its last fact was recorded; a later one is recorded no earlier.
 	RecordedAt *time.Time
+}
+
+// First breaker admission for each logical external write, shared across replicas. Retention: permanent, never pruned.
+type BillingExternalWriteAdmission struct {
+	MerchantID uuid.UUID
+	Class      string
+	// SHA-256 of the caller-generated identity of the external operation.
+	OperationKey      string
+	Kind              string
+	Target            string
+	AdmittedAt        time.Time
+	AdmissionSequence int64
 }
 
 // An issuer's fraud report on a charge (Visa TC40, Mastercard SAFE, a Stripe early fraud warning) and the response to it, such as a refund to head off a dispute. Retention: permanent, never pruned.
@@ -1600,8 +1612,12 @@ type BillingProviderIntent struct {
 	// user and admin intents run under limited writes; system intents need full.
 	Origin       string
 	OriginReason *string
-	// The invoker of a user or admin intent; keys the per-invoker destructive rate ceiling.
+	// The invoker of a user or admin intent for business attribution.
 	Actor *string
+	// The verified issuer of the invoker who queued or approved the operation, preserved for the external-write breaker.
+	OriginatorIssuer *string
+	// The verified invoker ID paired with its issuer.
+	OriginatorID *string
 	// Why the latest attempt did not succeed.
 	LastFailureReason *string
 	// Past it the intent expires with a finding instead of firing stale; NULL leaves relevance to the type.
@@ -1621,15 +1637,13 @@ type BillingProviderIntent struct {
 	Subject *string
 	// How the subject proved itself, as kind:id (session:…, api_key:…).
 	Credential *string
-	// The admitted command; follow-ups reuse its authority without spending another unit.
+	// The audited command that authorized the provider operation and its follow-ups.
 	DestructiveActionID *uuid.UUID
-	// The attempt the destructive-volume breaker last admitted; an in_flight intent counts against it only while this is its current attempt.
+	// The attempt the external-write breaker last authorized to send.
 	SentAttempt *int32
 	// When a person approved this system operation; it then runs as that person's request.
 	ApprovedAt *time.Time
 	ApprovedBy *string
-	// When the destructive-action breaker admitted the customer's own card removal this operation is, on the application's clock: the breaker counts the removal by it.
-	AdmittedAt *time.Time
 }
 
 // CCBill rebills listed by a CCBill DataLink read; a rebill a CCBill callback reported is confirmed once a read lists it under its subscription. Retention: rows are deleted 90 days after listed_at.

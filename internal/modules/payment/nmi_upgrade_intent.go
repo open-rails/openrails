@@ -192,6 +192,9 @@ func (h *NMIUpgradeIntentHandler) advance(ctx context.Context, in gen.BillingPro
 		if sub.Status != models.StatusActive || sub.PriceID != p.OldPriceID || sub.PspID != *in.PspID || sub.RailSubscriptionID != p.OldProviderSubscriptionID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PeriodEnd) {
 			return h.terminal(ctx, in, intents.Terminal("subscription changed before the tier change was charged"))
 		}
+		if err := intents.AdmitCharge(ctx, database, in, h.Purchases.now()); err != nil {
+			return intents.Parked(err.Error())
+		}
 		progress.Proration = &nmiUpgradeStep{SubmittedAt: h.Purchases.now().UTC()}
 		claimed, err := store.RecordProgressIfAbsent(ctx, in.ID, "proration", progress.Proration)
 		if err != nil {

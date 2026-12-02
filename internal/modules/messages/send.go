@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/mail"
 	"net/textproto"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -56,8 +58,12 @@ func (s *Service) Send(ctx context.Context, args billingfact.SendArgs, last bool
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	err = s.send(ctx, m, last)
-	if err != nil && last {
+	actor := destructive.Actor{Issuer: args.ActorIssuer, ID: args.ActorID, Credential: args.Credential}
+	if actor.Issuer == "" || actor.ID == "" {
+		actor = destructive.Actor{Issuer: "openrails:automation", ID: "customer_messages"}
+	}
+	err = s.send(ctx, m, actor, last)
+	if err != nil && last && !errors.Is(err, destructive.ErrHeld) {
 		var failed sendError
 		if !errors.As(err, &failed) {
 			_ = s.settle(ctx, m, settled{status: statusFailed, attempts: m.Attempts, code: errUnavailable})
@@ -78,7 +84,9 @@ const maxRecipient = 320
 // sendError is a send the sender refused, its message settled already.
 type sendError struct{ error }
 
-func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) error {
+var errUnclaimedMessage = errors.New("customer message settled before its dispatch claim")
+
+func (s *Service) send(ctx context.Context, m messageForDelivery, actor destructive.Actor, last bool) error {
 	end := func(status, code string) error {
 		return s.settle(ctx, m, settled{status: status, attempts: m.Attempts, code: code})
 	}
@@ -139,7 +147,7 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) err
 	case err != nil:
 		return end(statusFailed, errRenderFailed)
 	}
-	claimed, err := s.claim(ctx, m, to.Address)
+	claimed, err := s.claim(ctx, m, actor, to.Address)
 	if err != nil || !claimed {
 		return err
 	}
@@ -229,22 +237,37 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 	return billing.MessageStatus(r.status), r.code, nil
 }
 
-// claim marks the message sending to recipient unless the customer was sent
-// RateCap messages in the last RateWindow; then it is rate_limited, and the
-// merchant has a finding. False when it does not send.
-func (s *Service) claim(ctx context.Context, m messageForDelivery, recipient string) (bool, error) {
+// A claim spends the dispatch budget and records the attempt together. The
+// store first decides it in a savepoint: a message settled meanwhile spends
+// nothing, nor does one over the customer's RateCap in RateWindow, which is
+// rate_limited with the merchant's finding; a held breaker leaves the
+// message as it was.
+func (s *Service) claim(ctx context.Context, m messageForDelivery, actor destructive.Actor, recipient string) (bool, error) {
+	if s.Admissions == nil {
+		return false, errors.New("customer email breaker is not wired")
+	}
 	now := s.Clock.Now().UTC()
 	claimed := false
+	var held error
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		store := db.MessageReceipts(q)
-		result, err := store.Claim(ctx, tx, delivery.Attempt{
-			Receipt: m.Receipt, Address: recipient, Now: now, Since: now.Add(-RateWindow), Limit: RateCap,
-		})
+		attempt := delivery.Attempt{Receipt: m.Receipt, Address: recipient, Now: now, Since: now.Add(-RateWindow), Limit: RateCap}
+		probe, err := tx.Begin(ctx)
 		if err != nil {
 			return err
 		}
-		if result == delivery.Capped {
+		result, err := store.Claim(ctx, probe, attempt)
+		if err != nil {
+			return err
+		}
+		if err := probe.Rollback(ctx); err != nil {
+			return err
+		}
+		switch result {
+		case delivery.Stale:
+			return nil
+		case delivery.Capped:
 			settled, err := store.Settle(ctx, tx, delivery.Settlement{Receipt: m.Receipt, Status: statusRateLimited, Now: now})
 			if err != nil || !settled {
 				return err
@@ -253,10 +276,38 @@ func (s *Service) claim(ctx context.Context, m messageForDelivery, recipient str
 				CustomerID: m.SubjectID, MessageID: m.ID, EventType: m.Category, Cap: RateCap, Window: RateWindow,
 			})
 		}
-		claimed = result == delivery.Claimed
+		key, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		spend := destructive.Spend{
+			MerchantID: m.ScopeID, Class: destructive.Email, Units: 1,
+			Actor: actor,
+			Kind:  "send_customer_email", Target: fmt.Sprintf("customer_message:%s:%d", m.ID, m.Attempts+1),
+		}
+		if err := s.Admissions.AdmitExternalWriteTx(ctx, tx, spend, "customer_email:"+key.String()); err != nil {
+			if errors.Is(err, destructive.ErrHeld) {
+				held = err
+				return nil
+			}
+			return err
+		}
+		if result, err = store.Claim(ctx, tx, attempt); err != nil {
+			return err
+		}
+		if result != delivery.Claimed {
+			return errUnclaimedMessage
+		}
+		claimed = true
 		return nil
 	})
-	return claimed, err
+	if errors.Is(err, errUnclaimedMessage) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return claimed, held
 }
 
 // settled is where a message moves.
