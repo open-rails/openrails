@@ -44,7 +44,12 @@ export {
   SavePaymentMethod,
   type SavePaymentMethodProps,
 } from "./save-payment-method"
-export { InvoicePayment, type InvoicePaymentProps } from "./invoice-payment"
+export {
+  CheckoutPayment,
+  InvoicePayment,
+  type CheckoutPaymentProps,
+  type InvoicePaymentProps,
+} from "./invoice-payment"
 export {
   PAYMENT_COMPLETE_MESSAGE,
   PAYMENT_RESIZE_MESSAGE,

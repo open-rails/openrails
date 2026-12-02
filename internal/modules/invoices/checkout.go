@@ -231,20 +231,17 @@ var money = func() []string {
 	return out
 }()
 
-// checkoutFacts stamps a new checkout with what its request and its
-// customer's history at now say, under the customer lock its creation holds.
-func checkoutFacts(ctx context.Context, q *gen.Queries, params *gen.CreateInvoiceParams, facts CheckoutFacts, now time.Time) error {
-	who, err := q.GetCheckoutCustomer(ctx, gen.GetCheckoutCustomerParams{MerchantID: params.MerchantID, CustomerID: params.CustomerID, Money: money, At: now})
-	if err != nil {
-		return err
-	}
-	kind, number := string(customerType(who)), who.Purchases+1
-	a := facts.Attribution
-	params.CustomerType, params.PurchaseNumber = &kind, &number
-	params.IpCountry, params.Language = optional(Country(facts.IPCountry)), optional(language(facts.Language))
-	params.AttributionSource, params.AttributionMedium, params.AttributionCampaign = a.Source, a.Medium, a.Campaign
-	params.AttributionTerm, params.AttributionContent, params.AttributionReferrer, params.AttributionAffiliate = a.Term, a.Content, a.Referrer, a.Affiliate
-	return nil
+// CheckoutCustomerHistory is the classification and purchase number used for
+// a newly frozen purchase. The caller holds the customer's lock.
+func CheckoutCustomerHistory(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) (string, int32, error) {
+	who, err := q.GetCheckoutCustomer(ctx, gen.GetCheckoutCustomerParams{MerchantID: merchantID, CustomerID: customerID, Money: money, At: now})
+	return string(customerType(who)), who.Purchases + 1, err
+}
+
+// CheckoutRequestLocation gives the normalized, optional location and language
+// fields stored for a customer present on checkout.
+func CheckoutRequestLocation(facts CheckoutFacts) (*string, *string) {
+	return optional(Country(facts.IPCountry)), optional(language(facts.Language))
 }
 
 // customerType is who a checkout's customer is: reactivated when they had

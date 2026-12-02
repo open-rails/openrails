@@ -10,6 +10,13 @@ DELETE FROM billing.mandates WHERE merchant_id = $1;
 -- name: CountMerchantRowsPaymentMethods :one
 SELECT count(*) FROM billing.payment_methods WHERE merchant_id = $1;
 
+-- name: ClearAbandonedCheckoutPaymentMethods :exec
+-- An abandoned session keeps its funnel history without pinning a card that
+-- could no longer be charged through it.
+UPDATE billing.checkout_sessions
+SET payment_method_id = NULL
+WHERE merchant_id = $1 AND status = 'expired' AND payment_id IS NULL AND payment_method_id IS NOT NULL;
+
 -- name: PurgeMerchantRowsPaymentMethods :exec
 DELETE FROM billing.payment_methods WHERE merchant_id = $1;
 
@@ -87,11 +94,11 @@ SELECT count(*) FROM billing.psp_customers WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsRailCustomers :exec
 DELETE FROM billing.psp_customers WHERE merchant_id = $1;
 
--- name: CountMerchantRowsInvoiceAttempts :one
-SELECT count(*) FROM billing.invoice_attempts WHERE merchant_id = $1;
+-- name: CountMerchantRowsCollectionAttempts :one
+SELECT count(*) FROM billing.collection_attempts WHERE merchant_id = $1;
 
--- name: PurgeMerchantRowsInvoiceAttempts :exec
-DELETE FROM billing.invoice_attempts WHERE merchant_id = $1;
+-- name: PurgeMerchantRowsCollectionAttempts :exec
+DELETE FROM billing.collection_attempts WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsOperationLog :one
 SELECT count(*) FROM billing.operation_log WHERE merchant_id = $1;

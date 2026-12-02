@@ -44,9 +44,9 @@ var rules = map[string]string{
 var verbs = []string{
 	"Get", "List", "Create", "Update", "Delete", "Set", "Ensure", "Verify",
 	"Acknowledge", "Adjust", "Admit", "Apply", "Approve", "Cancel", "Capture", "Change", "Check",
-	"Clear", "Deny", "Dismiss", "Erase", "Export", "Extend", "Import", "Link", "Mark", "Preview",
+	"Clear", "Deny", "Dismiss", "Erase", "Expire", "Export", "Extend", "Import", "Link", "Mark", "Preview",
 	"Query", "Record", "Refund", "Reinstate", "Release", "Reset", "Resolve", "Resume", "Revoke",
-	"Snooze", "Start", "Stop", "Sync", "Waive",
+	"Snooze", "Start", "Stop", "Sync", "Void", "Waive",
 }
 
 // stringParams are the names a *Client method's positional string may have.

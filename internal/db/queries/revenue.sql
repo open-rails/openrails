@@ -73,4 +73,3 @@ LIMIT 1;
 SELECT id, revoked_at, deleted_at, ends_at FROM billing.product_access
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY id;
-

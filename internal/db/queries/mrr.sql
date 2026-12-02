@@ -155,9 +155,9 @@ SELECT EXISTS (
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid AND s.deleted_at IS NULL
       AND s.started_at < sqlc.arg(at)::timestamptz AND s.id <> ALL (sqlc.arg(moving)::uuid[])
       AND (EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription'
-                      AND b.status = 'complete' AND b.total > 0)
+                      AND b.status = 'paid' AND b.total > 0)
            OR EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.id = s.checkout_invoice_id
-                      AND b.status = 'complete' AND b.total > 0)
+                      AND b.status = 'paid' AND b.total > 0)
            OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = s.merchant_id AND y.subscription_id = s.id
                       AND y.status IN ('succeeded', 'refunded') AND y.amount > 0)
            OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.outcome = 'approved'))
@@ -233,7 +233,7 @@ JOIN LATERAL (SELECT x.price_id, x.quantity, x.amount, x.billing_interval_months
               WHERE x.merchant_id = inv.merchant_id AND x.invoice_id = inv.id AND x.price_id IS NOT NULL
               ORDER BY x.position LIMIT 1) l ON true
 WHERE inv.merchant_id = sqlc.arg(merchant_id)::uuid AND inv.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
-  AND inv.origin = 'subscription' AND inv.status = 'complete' AND inv.period_starts_at IS NOT NULL
+  AND inv.origin = 'subscription' AND inv.status = 'paid' AND inv.period_starts_at IS NOT NULL
 ORDER BY inv.subscription_id, inv.period_starts_at, inv.id;
 
 -- name: ListImportedMRRLines :many

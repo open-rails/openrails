@@ -52,7 +52,7 @@ type StripeConvergeService struct {
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
 	RailCustomerService          *payments.RailCustomerService
-	InvoiceAttemptService        *payment.InvoiceAttemptService
+	CollectionAttemptService     *payment.CollectionAttemptService
 	// Objects records the Stripe price a parked subscription bills.
 	Objects *providerobjects.Observer
 	Log     *slog.Logger

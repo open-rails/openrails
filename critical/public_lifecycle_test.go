@@ -34,8 +34,7 @@ func TestPublicLifecycle(t *testing.T) {
 		require.Equal(t, billing.InvoiceOriginMerchant, created.Origin)
 		for _, id := range []billing.InvoiceID{usage, created.ID} {
 			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+id.String()+"/cancel", a.aliceToken, nil)
-			require.Equal(t, http.StatusConflict, status, string(raw))
-			require.Contains(t, string(raw), `"code":"invoice_not_cancelable"`)
+			require.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, status, string(raw))
 			invoice, err := a.alphaRemote.GetInvoice(t.Context(), id)
 			require.NoError(t, err)
 			require.Equal(t, billing.InvoiceOpen, invoice.Status)
@@ -46,9 +45,9 @@ func TestPublicLifecycle(t *testing.T) {
 		require.Positive(t, count)
 		require.EqualValues(t, 30_000_000, owed)
 		owedIsReceivable(t, a, customer, owed)
-		canceled, err := a.alphaRemote.CancelInvoice(t.Context(), created.ID)
+		voided, err := a.alphaRemote.VoidInvoice(t.Context(), created.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceCanceled, canceled.Status)
+		require.Equal(t, billing.InvoiceVoid, voided.Status)
 	})
 
 	t.Run("OR-J04-S02/cached-catalog-and-credentials-remain-merchant-bound", func(t *testing.T) {

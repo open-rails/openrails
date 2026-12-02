@@ -137,7 +137,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				runUsageDue(t, fleet)
 				require.Eventually(t, func() bool {
 					rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-					return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
+					return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 				}, 15*time.Second, 20*time.Millisecond)
 				invoice := oneUsageInvoice(t, a, customer)
 				require.Equal(t, native, invoice.Total)
@@ -249,7 +249,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				require.NoError(t, err)
 				before := oneUsageInvoice(t, a, customer)
 				require.EqualValues(t, 30_000_000, before.Total)
-				expectedStatus, expectedPaid, expectedDue, expectedOwed := billing.InvoiceComplete, int64(30_000_000), int64(0), int64(0)
+				expectedStatus, expectedPaid, expectedDue, expectedOwed := billing.InvoicePaid, int64(30_000_000), int64(0), int64(0)
 				switch disposition {
 				case "waived":
 					expectedStatus, expectedPaid, expectedDue = billing.InvoiceVoid, 0, 0
@@ -397,7 +397,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		postUsageMonth(t, a.world, fleet)
 		require.Eventually(t, func() bool {
 			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
+			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 30*time.Second, 50*time.Millisecond, "the pass continues past its first page")
 		require.Eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.usage_invoices").States(rivertype.JobStateCompleted).First(100))
@@ -423,7 +423,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		runUsageDue(t, fleet)
 		require.Eventually(t, func() bool {
 			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
+			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		nextBill := func() *time.Time {
 			c, err := a.alpha.GetCustomer(t.Context(), customer)
@@ -461,7 +461,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		hold.Release()
 		require.Eventually(t, func() bool {
 			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
+			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		p.money(t, 1, 3000)
 	})
@@ -648,7 +648,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		runUsageDue(t, fleet)
 		require.Eventually(t, func() bool {
 			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
+			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond, "the dollar threshold collects")
 		require.EqualValues(t, 30_000_000, oneUsageInvoice(t, a, customer).Total)
 		p.money(t, 1, 3000)

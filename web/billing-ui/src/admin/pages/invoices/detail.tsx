@@ -130,6 +130,11 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
         </Link>{" "}
         · {invoice.origin} · {invoice.currency}
       </p>
+      {invoice.checkout_session_id && (
+        <Link to={`/checkout-sessions/${invoice.checkout_session_id}`} className="text-sm underline">
+          <AdminMessage id="View checkout session" />
+        </Link>
+      )}
       <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(min(100%,max(10rem,calc((100%_-_2rem)/3))),1fr))]">
         {[
           ["Total", invoice.total],
@@ -261,7 +266,7 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
             </p>
           )}
           {invoice.usage && <UsageActions invoice={invoice} />}
-          {!invoice.usage && invoice.status === "processing" && (
+          {!invoice.usage && invoice.payment.status === "processing" && (
             <p role="status">
               <AdminMessage
                 id={
@@ -474,7 +479,7 @@ function UsageActions({ invoice }: { invoice: Invoice }) {
   }
   return (
     <>
-      {invoice.status === "processing" && (
+      {invoice.payment.status === "processing" && (
         <p role="status">
           <AdminMessage
             id={
@@ -497,7 +502,7 @@ function UsageActions({ invoice }: { invoice: Invoice }) {
           </Button>
         ))}
       </div>
-      {!actions.length && invoice.status !== "processing" && (
+      {!actions.length && invoice.payment.status !== "processing" && (
         <p className="text-muted-foreground">
           <AdminMessage
             id={

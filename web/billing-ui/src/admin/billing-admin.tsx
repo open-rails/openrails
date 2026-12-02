@@ -283,7 +283,7 @@ function areaOf(
     pathname === prefix || pathname.startsWith(prefix + "/")
   if (under("/payments/health"))
     return { name: "payment health", allowed: access.metrics === true }
-  if (["/customers", "/subscriptions", "/payments", "/invoices"].some(under))
+  if (["/customers", "/subscriptions", "/payments", "/invoices", "/checkout-sessions"].some(under))
     return {
       name: "customer support",
       allowed: access.admin === "read" || access.admin === "update",

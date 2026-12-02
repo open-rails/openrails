@@ -51,7 +51,7 @@ func TestPersonalAccessTokens(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var paid billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &paid))
-		require.Equal(t, billing.InvoiceComplete, paid.Status)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
 		require.Len(t, provider.effects(t), 1)
 
 		status, raw = a.request(t, http.MethodGet, "/v1/merchant/pending-actions/proposals", pat.Secret, nil)

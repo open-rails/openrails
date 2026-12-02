@@ -190,7 +190,7 @@ func TestCustomerMessages(t *testing.T) {
 		mail := &alertMailbox{}
 		a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "test-psp-receipt"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "test-psp-receipt"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Len(t, p.effects(t), 1, "the test PSP took the payment")
 		startFleet(t, a.world)
@@ -375,10 +375,9 @@ func TestCustomerMessages(t *testing.T) {
 		t.Run("staff-refund", func(t *testing.T) {
 			mail := &alertMailbox{}
 			a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
-			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-purchase"})
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-purchase"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
+			invoice := paidCheckoutInvoice(t, a, raw)
 			require.NotNil(t, invoice.Payment.PaymentID)
 			params := billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Customer asked"}
 			first, err := a.alpha.RefundPayment(t.Context(), "receipt-refund", *invoice.Payment.PaymentID, params)
@@ -529,7 +528,7 @@ func TestCustomerMessages(t *testing.T) {
 		mail := &alertMailbox{}
 		a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		alice := customerOf(a.alice)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "logged-on-test-psp"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "logged-on-test-psp"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		paidExternally(t, a, alice, messageSale(t, a), "logged-receipt")
 		startFleet(t, a.world)
@@ -602,7 +601,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.ErrorAs(t, err, &refusal)
 		require.Equal(t, billing.CodeMessageTemplateInvalid, refusal.Code)
 		require.Contains(t, refusal.Message, "lt cannot order a bool", "a comparison it cannot make is named as one")
-		_, err = a.alpha.PreviewMessage(t.Context(), billing.PreviewMessageParams{EventType: "invoice.completed"})
+		_, err = a.alpha.PreviewMessage(t.Context(), billing.PreviewMessageParams{EventType: "invoice.paid"})
 		require.ErrorAs(t, err, &refusal)
 		require.Equal(t, billing.CodeInvalidParam, refusal.Code)
 		require.Equal(t, "event_type", deref(refusal.Param))
@@ -771,10 +770,9 @@ func TestCustomerMessages(t *testing.T) {
 			t.Helper()
 			mail := &alertMailbox{}
 			a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
-			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-at-the-provider"})
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-at-the-provider"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
+			invoice := paidCheckoutInvoice(t, a, raw)
 			var charge string
 			for _, effect := range p.effects(t) {
 				if effect.Kind == "charge" {
@@ -855,10 +853,9 @@ func TestCustomerMessages(t *testing.T) {
 		// Begun nine days ago: the refund settles eight days on, never in
 		// the future.
 		a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail; w.clock.Advance(-9 * 24 * time.Hour) })
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-late-by-staff"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-late-by-staff"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
+		invoice := paidCheckoutInvoice(t, a, raw)
 		payment := *invoice.Payment.PaymentID
 		// The provider refunds, but its answer is lost: the refund completes
 		// only when recovery finds it, eight days later.
@@ -1176,11 +1173,11 @@ func factEmitted(t *testing.T, client *openrails.Client, eventType string, custo
 	return false
 }
 
-// invoiceCompletedFor is whether client's log holds an invoice.completed
+// invoiceCompletedFor is whether client's log holds an invoice.paid
 // fact naming customer.
 func invoiceCompletedFor(t *testing.T, client *openrails.Client, customer billing.CustomerID) bool {
 	t.Helper()
-	page, err := client.ListEvents(t.Context(), billing.EventListParams{Types: []string{string(billing.HostEventInvoiceCompleted)}, Limit: 100})
+	page, err := client.ListEvents(t.Context(), billing.EventListParams{Types: []string{string(billing.HostEventInvoicePaid)}, Limit: 100})
 	require.NoError(t, err)
 	for _, e := range page.Events {
 		var data struct {

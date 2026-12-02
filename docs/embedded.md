@@ -463,12 +463,7 @@ OpenRails storing the relationship:
 
 ## Checkout page
 
-A pay URL is a page on an origin of its own where the customer pays one invoice:
-your backend creates the invoice with `pay_url` and redirects the customer
-([invoices and checkout](client.md#invoices-and-checkout)). The origin must differ
-from the API's, your app's, the frontend's and every declared issuer's: the page
-runs the PSPs' scripts and never shares an origin with them. Without it,
-an invoice asking for a pay URL is `400 pay_url_unavailable`.
+Your backend creates a checkout session or issues a bill with `pay_url` and redirects the customer to its payment page. Each link pays one document. The page runs payment providers' scripts on a separate origin from the API, the app, the frontend and declared issuers. Without that origin, a request for a hosted pay URL receives `400 pay_url_unavailable`. See the [client guide](client.md#invoices-and-checkout).
 
 Set `Config.CheckoutOrigin` and `Deps.CheckoutAssets`, then route that origin's
 requests to `Engine.CheckoutPage()`'s handler ahead of everything else. With Gin:

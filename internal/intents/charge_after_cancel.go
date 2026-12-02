@@ -159,7 +159,7 @@ func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *models.Paym
 // payment; it answers the intent key and the reservation, or "" when the rail
 // cannot refund automatically or nothing remains.
 func queueFullRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
-	if payment.Rail == models.RailCCBill || payment.PspID == nil {
+	if payment.Rail == models.RailCCBill || payment.Rail == models.RailSolana || payment.PspID == nil {
 		return "", uuid.Nil, nil
 	}
 	svc := payments.NewPaymentService(d, clock)

@@ -219,7 +219,7 @@ func ValidateValues(p Profile, values []*string) error {
 			if v == "pending" {
 				return bad()
 			}
-		case "invoice_attempts.status":
+		case "collection_attempts.status":
 			if v != "succeeded" && v != "failed" && v != "expired" && v != "canceled" {
 				return bad()
 			}
@@ -242,22 +242,23 @@ func ValidateValues(p Profile, values []*string) error {
 			if v := value(p, values, "customer_id"); v != nil {
 				customer, _ = uuid.Parse(*v)
 			}
-			status := models.InvoiceAttemptStatusExpired
+			status := models.CollectionAttemptStatusExpired
 			if capture.PaymentMethodID != uuid.Nil {
-				status = models.InvoiceAttemptStatusSucceeded
+				status = models.CollectionAttemptStatusSucceeded
 			}
 			if _, err := models.DecodeCardCapture([]byte(*raw), owner, customer, capture.PSPID, status, &capture.ExpiresAt); err != nil {
 				return err
 			}
 		}
 	}
-	if p.Name == "invoice_attempts" {
-		if id := value(p, values, "invoice_id"); id == nil || !uuidPattern.MatchString(*id) {
-			return fmt.Errorf("invoice attempt requires its invoice")
+	if p.Name == "collection_attempts" || p.Name == "payments" {
+		invoice, session := value(p, values, "invoice_id"), value(p, values, "checkout_session_id")
+		if (invoice == nil) == (session == nil) {
+			return fmt.Errorf("%s requires exactly one payable", p.Name)
 		}
-		if value(p, values, "amount") == nil || value(p, values, "currency") == nil {
-			return fmt.Errorf("invoice attempt requires its monetary terms")
-		}
+	}
+	if p.Name == "collection_attempts" && (value(p, values, "amount") == nil || value(p, values, "currency") == nil) {
+		return fmt.Errorf("collection attempt requires its monetary terms")
 	}
 
 	if p.Name == "webhook_events" && value(p, values, "completed_at") == nil {

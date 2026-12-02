@@ -52,4 +52,4 @@ ORDER BY due_at DESC LIMIT 1;
 SELECT EXISTS (SELECT 1 FROM billing.invoices
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND origin = 'subscription' AND subscription_id = sqlc.arg(subscription_id)::uuid
       AND period_starts_at >= sqlc.arg(day_start)::timestamptz AND period_starts_at < sqlc.arg(day_end)::timestamptz
-      AND subscription_bill_kind = 'renewal' AND status = 'complete')::boolean;
+      AND subscription_bill_kind = 'renewal' AND status = 'paid')::boolean;

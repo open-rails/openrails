@@ -45,7 +45,7 @@ SET started_at = sqlc.arg(started_at)::timestamptz, lifecycle_rev = s.lifecycle_
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.deleted_at IS NULL
   AND (s.started_at IS NULL OR s.started_at > sqlc.arg(started_at)::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
-                    AND b.origin = 'subscription' AND b.status = 'complete' AND b.period_starts_at < sqlc.arg(started_at)::timestamptz)
+                    AND b.origin = 'subscription' AND b.status = 'paid' AND b.period_starts_at < sqlc.arg(started_at)::timestamptz)
 RETURNING s.*;
 
 -- name: CorrectPaidThrough :many

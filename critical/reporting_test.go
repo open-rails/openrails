@@ -225,7 +225,7 @@ func consolidatedMeasures(t *testing.T) {
 	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
 	paid, err := a.alpha.GetInvoice(t.Context(), recovered)
 	require.NoError(t, err)
-	require.Equal(t, billing.InvoiceComplete, paid.Status)
+	require.Equal(t, billing.InvoicePaid, paid.Status)
 	m.decline(t, "j53-failed")
 
 	from := a.clock.Now().Add(-time.Hour)
@@ -300,9 +300,9 @@ func consolidatedMeasures(t *testing.T) {
 // left open.
 func (m *mixedSale) decline(t *testing.T, key string) billing.InvoiceID {
 	t.Helper()
-	input := billing.CreateMyInvoiceParams{Lines: m.lines, ExpectedTotal: ptr(int64(100_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: m.lines, ExpectedTotal: ptr(int64(100_000_000)), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: m.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})}}
-	status, raw := m.a.request(t, http.MethodPost, "/v1/me/invoices", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+	status, raw := m.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 	var refused struct {
 		Error billing.ErrorDetails `json:"error"`
@@ -453,13 +453,12 @@ func sellOnce(t *testing.T, a *authorityWorld, p *providerLedger, key string, cu
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount}})
 	require.NoError(t, err)
-	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	invoice := paidCheckoutInvoice(t, a, raw)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 }
 
 // A USD membership and a EUR sale, and prepaid credit held in both.

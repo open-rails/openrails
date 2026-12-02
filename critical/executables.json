@@ -52,6 +52,12 @@
     "OR-J03-S07": [
       "TestHostedBrowser/OR-J03-S07/the-payment-page-reads-its-invoice-once-before-showing-it"
     ],
+    "OR-J03-S08": [
+      "TestHostedCheckout/OR-J03-S08/checkout-session-link-is-bound-to-its-purchase"
+    ],
+    "OR-J03-S09": [
+      "TestHostedBrowser/OR-J03-S09/the-payment-page-binds-the-frame-to-its-checkout"
+    ],
     "OR-J04-S01": [
       "TestPublicSDK/OR-J04-S01/built-client-and-real-HTTP-preserve-domain-outcomes"
     ],
@@ -62,7 +68,7 @@
       "TestPublicSDK/OR-J04-S03/browser-network-retry-and-cancellation-stay-bounded"
     ],
     "OR-J04-S04": [
-      "TestPublicSDK/OR-J04-S04/expired-token-retry-commits-only-one-invoice"
+      "TestPublicSDK/OR-J04-S04/expired-token-retry-commits-only-one-checkout"
     ],
     "OR-J04-S05": [
       "TestPublicLifecycle/OR-J04-S05/close-preserves-borrowed-pool-and-worker-fleet"
@@ -3016,6 +3022,9 @@
     "OR-J28-S22": [
       "TestCCBillWebhookToken/OR-J28-S22/a-tokenless-delivery-is-never-handed-to-a-sibling-psp-without-a-token"
     ],
+    "OR-J28-S24": [
+      "TestCallbackContracts/OR-J28-S24/a-hosted-payment-settles-with-an-earlier-attempt-prefix"
+    ],
     "OR-J28-S23": [
       "TestCCBillWebhookToken/OR-J28-S23/rotating-the-webhook-token-over-the-api-keeps-the-old-one-for-its-overlap"
     ],
@@ -3160,6 +3169,9 @@
     "OR-J14-S75": [
       "TestRenewalAgreements/OR-J14-S75/a-seat-upgrade-renews-at-its-new-unit-price"
     ],
+    "OR-J14-S73": [
+      "TestCheckoutSessionRenewal/OR-J14-S73/a-renewal-reuses-checkout-attribution-without-creating-a-session"
+    ],
     "OR-J04-S90": [
       "TestSubmittedRenewalGrace/OR-J04-S90/a-sent-renewal-keeps-access-until-its-answer"
     ],
@@ -3247,7 +3259,41 @@
       "TestMerchantInvoicesStayOpen/OR-J08-S72/a-merchant-invoice-is-open-and-payable-well-past-30-days"
     ],
     "OR-J08-S73": [
-      "TestMerchantInvoicesStayOpen/OR-J08-S73/a-merchant-cancels-its-invoice-well-past-30-days"
+      "TestMerchantInvoicesStayOpen/OR-J08-S73/a-merchant-voids-its-invoice-well-past-30-days"
+    ],
+    "OR-J08-S76": [
+      "TestCheckoutSessionLifecycle/OR-J08-S76/a-hosted-checkout-issues-one-invoice-only-at-settlement"
+    ],
+    "OR-J08-S88": [
+      "TestCheckoutConsole/OR-J08-S88/an-open-checkout-is-visible-separately-from-invoices"
+    ],
+    "OR-J08-S77": [
+      "TestCheckoutSessionLifecycle/OR-J08-S77/a-card-decline-and-a-later-success-keep-distinct-checkout-receipts"
+    ],
+    "OR-J08-S78": [
+      "TestCheckoutSessionLifecycle/OR-J08-S78/a-late-ccbill-sale-settles-only-a-buyable-checkout",
+      "TestCheckoutSessionLifecycle/OR-J08-S78/a-late-ccbill-sale-settles-only-a-buyable-checkout/still-buyable",
+      "TestCheckoutSessionLifecycle/OR-J08-S78/a-late-ccbill-sale-settles-only-a-buyable-checkout/already-bought-by-card"
+    ],
+    "OR-J08-S79": [
+      "TestCheckoutSessionLifecycle/OR-J08-S79/the-expiry-pass-releases-claims-on-an-unpaid-checkout"
+    ],
+    "OR-J08-S80": [
+      "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout",
+      "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout/still-buyable",
+      "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout/claimed-by-a-bill"
+    ],
+    "OR-J08-S81": [
+      "TestCheckoutSessionLifecycle/OR-J08-S81/a-single-call-purchase-replays-its-session-and-invoice"
+    ],
+    "OR-J08-S82": [
+      "TestCheckoutSessionLifecycle/OR-J08-S82/shoppers-use-checkout-and-can-still-pay-an-issued-bill"
+    ],
+    "OR-J08-S83": [
+      "TestSolanaContracts/OR-J08-S83/the-solana-poller-enrolls-the-membership-from-a-finalized-checkout-payment"
+    ],
+    "OR-J08-S75": [
+      "TestMerchantInvoicesStayOpen/OR-J08-S75/money-on-a-void-bill-is-refunded"
     ],
     "OR-J08-S74": [
       "TestMerchantInvoicesStayOpen/OR-J08-S74/the-customer-list-omits-an-expired-purchase-the-merchant-list-keeps-it"
@@ -3563,7 +3609,7 @@
       "TestInvoicePaymentBrowser/OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again"
     ],
     "OR-J04-S99": [
-      "TestInvoicePaymentBrowser/OR-J04-S99/a-buy-button-pays-the-invoice-it-made-without-reading-it-or-the-merchant-config-again"
+      "TestInvoicePaymentBrowser/OR-J04-S99/a-buy-button-shows-its-new-checkout-without-reading-it-or-the-merchant-config-again"
     ],
     "OR-J16-S80": [
       "TestResumedCollection/OR-J16-S80/a-renewal-declined-during-a-pause-is-dunned-from-the-first-own-attempt"

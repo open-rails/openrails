@@ -164,7 +164,7 @@ func (s *Service) ClearCart(ctx context.Context, customerID uuid.UUID) error {
 
 // takeCart empties the customer's cart into an invoice being created in q's
 // transaction and returns its lines.
-func (s *Service) takeCart(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) ([]billing.InvoiceLineParams, error) {
+func (s *Service) TakeCart(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) ([]billing.InvoiceLineParams, error) {
 	var taken []cartLine
 	err := s.changeCart(ctx, q, merchantID, customerID, func(lines []cartLine) ([]cartLine, error) {
 		taken = lines

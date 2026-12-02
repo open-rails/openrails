@@ -484,9 +484,9 @@ func (h *NMISaleIntentHandler) releaseUnconfirmed(ctx context.Context, in gen.Bi
 // closed when the sale completes.
 func (h *NMISaleIntentHandler) unresolvedSale(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, reason string) intents.Outcome {
 	reference := payments.NMISaleOrderReference(in.ID, p.E2ERunID)
-	invoice := billing.InvoiceID(p.InvoiceID).String()
-	evidence := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, "order_reference": reference, "reason": reason, "invoice_id": invoice}
-	subject := "the card sale for invoice " + invoice
+	kind, id := salePayable(p)
+	evidence := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, "order_reference": reference, "reason": reason, kind + "_id": id}
+	subject := "the card sale for " + kind + " " + id
 	raw, _ := json.Marshal(evidence)
 	action := fmt.Sprintf("NMI cannot confirm %s (customer %s): %s. Nothing is resent, and the customer cannot pay for it again while this stands. Look up order reference %s at NMI, then run `openrails intents resolve --intent %s --receipt <transaction id>` if it was charged; `--not-executed` accepts NMI's definitive decline or an empty order search with an actor and reason attesting release without proof. An empty order search releases automatically after 24h from submission.", subject, p.UserID, reason, reference, in.ID)
 	wctx, cancel := intents.LedgerWriteContext(ctx)
@@ -622,15 +622,16 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, SaleUnresolvedFinding, in.ID.String()); err != nil {
 			return err
 		}
-		if err := h.completeInvoice(ctx, d, in, p, customer, receipt, success, evidence, outcome, now, saved); err != nil {
+		if err := h.completeCardSale(ctx, d, in, p, customer, receipt, success, evidence, outcome, now, saved); err != nil {
 			return err
 		}
 		if record := intents.OperatorResolutionRecord(ctx); record != nil {
 			evidence["operator_resolution"] = record
 		}
+		kind, id := salePayable(p)
 		if outcome.Evidence["released_unconfirmed"] == true {
-			action := fmt.Sprintf("Sale for customer %s, invoice %s was released without proof of nonexecution. Check order %s at NMI. If the sale appears at NMI later, refund it in the NMI dashboard. OpenRails books neither that sale nor its refund. A terminal intent cannot accept --receipt; release does not schedule further verification.", p.UserID, billing.InvoiceID(p.InvoiceID), payments.NMISaleOrderReference(in.ID, p.E2ERunID))
-			facts := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, "invoice_id": billing.InvoiceID(p.InvoiceID).String(), "order_reference": payments.NMISaleOrderReference(in.ID, p.E2ERunID), "submitted_at": evidence["submitted_at"], "reason": evidence["release_reason"]}
+			action := fmt.Sprintf("Sale for customer %s, %s %s was released without proof of nonexecution. Check order %s at NMI. If the sale appears at NMI later, refund it in the NMI dashboard. OpenRails books neither that sale nor its refund. A terminal intent cannot accept --receipt; release does not schedule further verification.", p.UserID, kind, id, payments.NMISaleOrderReference(in.ID, p.E2ERunID))
+			facts := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, kind + "_id": id, "order_reference": payments.NMISaleOrderReference(in.ID, p.E2ERunID), "submitted_at": evidence["submitted_at"], "reason": evidence["release_reason"]}
 			raw, err := json.Marshal(facts)
 			if err != nil {
 				return err
@@ -644,8 +645,8 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 			if err != nil {
 				return err
 			}
-			facts := map[string]any{"customer_id": p.UserID, "invoice_id": billing.InvoiceID(p.InvoiceID).String(), "reason": storageErr.Error()}
-			action := fmt.Sprintf("Card was not saved for customer %s, invoice %s. Paid access is available; card storage will retry. Ask the customer to save a card if storage cannot recover.", p.UserID, billing.InvoiceID(p.InvoiceID))
+			facts := map[string]any{"customer_id": p.UserID, kind + "_id": id, "reason": storageErr.Error()}
+			action := fmt.Sprintf("Card was not saved for customer %s, %s %s. Paid access is available and card storage will retry. Ask the customer to save a card if storage cannot recover.", p.UserID, kind, id)
 			if payment.SubscriptionID != nil {
 				facts["subscription_id"] = billing.SubscriptionID(*payment.SubscriptionID).String()
 				action += fmt.Sprintf(" Fix the payment method for subscription %s.", billing.SubscriptionID(*payment.SubscriptionID))
@@ -727,11 +728,23 @@ func saleResultEvidence(evidence map[string]any) map[string]any {
 func recordSaleAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p payments.NMISalePayload, customer uuid.UUID, method *uuid.UUID, a attempts.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, customer, *in.PspID, in.Rail
 	a.Kind, a.At, a.Target, a.Step = attempts.Initial, at, p.InvoiceID.String(), "charge"
-	a.InvoiceID, a.NewCard, a.ClientNetwork = &p.InvoiceID, p.NewCard, p.ClientNetwork
+	if p.CheckoutSessionID != uuid.Nil {
+		a.Target, a.CheckoutSessionID = p.CheckoutSessionID.String(), &p.CheckoutSessionID
+	} else {
+		a.InvoiceID = &p.InvoiceID
+	}
+	a.NewCard, a.ClientNetwork = p.NewCard, p.ClientNetwork
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Amount, p.Currency, method, &in.ID
 	a.TokenType = saleTokenType(p)
 	a.Sent = p.Instrument.Mandate
 	return attempts.Record(ctx, d.Gen(ctx), a)
+}
+
+func salePayable(p payments.NMISalePayload) (string, string) {
+	if p.CheckoutSessionID != uuid.Nil {
+		return "checkout_session", billing.CheckoutSessionID(p.CheckoutSessionID).String()
+	}
+	return "invoice", billing.InvoiceID(p.InvoiceID).String()
 }
 
 // saleTokenType is the credential form a sale presents: the PSP's own stored

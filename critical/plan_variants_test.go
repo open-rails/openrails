@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -52,19 +51,22 @@ func providerVariants(t *testing.T) {
 	require.False(t, plans(), "one plan sold three ways: no Plans section")
 
 	// Bob joins on the first FlexForm; six days on he still holds it.
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: flex}},
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: flex}},
 		ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.NotNil(t, invoice.Payment.NextAction, string(raw))
-	form, err := url.Parse(*invoice.Payment.NextAction.URL)
+	session := readCheckout(t, raw)
+	require.Nil(t, session.InvoiceID)
+	require.NotNil(t, session.Payment.NextAction, string(raw))
+	form, err := url.Parse(*session.Payment.NextAction.URL)
 	require.NoError(t, err)
 	status, body := ccbillNotice(t, a, "NewSaleSuccess", map[string]any{"subscriptionId": "0910000000000005001", "transactionId": "0810000000000005001",
 		"reservationId": form.Query().Get("reservationId"), "flexId": "critical-flex", "username": a.bob.Username, "billedInitialPrice": "10.00", "billedRecurringPrice": "10.00",
 		"billedCurrencyCode": "840", "nextRenewalDate": a.clock.Now().UTC().Add(720 * time.Hour).Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
 	require.Equal(t, http.StatusOK, status, body)
+	invoice := waitForCheckoutInvoice(t, a, session.ID)
+	require.Len(t, invoice.Lines, 1)
 	sub := onlySubscription(t, a.alpha, customerOf(a.bob))
+	require.Equal(t, &sub.ID, invoice.Lines[0].SubscriptionID)
 	require.NotNil(t, sub.PriceID)
 	require.Equal(t, flex, *sub.PriceID, "on the FlexForm")
 	a.clock.Advance(6 * day)

@@ -21,10 +21,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// invoicePaymentBrowser opens alice's open Solana invoice in the built
+// invoicePaymentBrowser opens a merchant-issued Solana invoice in the built
 // InvoicePayment, against the real router, and runs the browser case. The
-// page holds the invoice as its creation answered it ("given"), or buys its
-// price with a BuyButton ("buy").
+// page holds the invoice as its creation answered it ("given"), or prepares
+// a checkout for a price with a BuyButton ("buy").
 func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*solanaWorld, billing.InvoiceID) {
 	t.Helper()
 	directory, err := filepath.Abs("../web/billing-ui")
@@ -37,12 +37,23 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	require.NoError(t, err)
 	price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
 	require.NoError(t, err)
-	status, raw := s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}}, map[string]string{"Idempotency-Key": "browser-invoice"})
-	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceOpen, invoice.Status)
-	created := json.RawMessage(raw)
+	var created json.RawMessage
+	if !slices.Contains(mode, "buy") {
+		issued, err := s.alpha.CreateInvoice(t.Context(), "browser-issued-invoice", billing.CreateInvoiceParams{
+			CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID)),
+			Lines:      []billing.InvoiceLineParams{{PriceID: price.ID}},
+		})
+		require.NoError(t, err)
+		invoice = *issued
+		require.Equal(t, billing.InvoiceOpen, invoice.Status)
+		require.Equal(t, billing.InvoiceOriginMerchant, invoice.Origin)
+		if slices.Contains(mode, "given") {
+			status, raw := s.request(t, http.MethodGet, "/v1/me/invoices/"+invoice.ID.String(), s.aliceToken, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			created = raw
+		}
+	}
 
 	target, err := url.Parse(s.server.URL)
 	require.NoError(t, err)
@@ -86,7 +97,7 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	output, err := cmd.CombinedOutput()
 	t.Log(string(output))
 	require.NoError(t, err)
-	raw, err = os.ReadFile(report)
+	raw, err := os.ReadFile(report)
 	require.NoError(t, err)
 	var receipt struct {
 		Stats struct{ Expected, Unexpected, Flaky, Skipped int }
@@ -99,18 +110,18 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	return s, invoice.ID
 }
 
-// invoiceAttempts counts the invoice's payment attempts.
-func invoiceAttempts(t *testing.T, w *world, id billing.InvoiceID) int {
+// collectionAttempts counts the invoice's payment attempts.
+func collectionAttempts(t *testing.T, w *world, id billing.InvoiceID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "invoice_attempts"}.Sanitize()+" WHERE invoice_id = $1", id.UUID()).Scan(&n))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "collection_attempts"}.Sanitize()+" WHERE invoice_id = $1", id.UUID()).Scan(&n))
 	return n
 }
 
 func TestInvoicePaymentBrowser(t *testing.T) {
 	t.Run("OR-J04-S78/a-lost-pay-answer-is-read-back-under-its-key-and-a-retry-keeps-it", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-01")
-		require.Equal(t, 1, invoiceAttempts(t, s.world, invoice), "the retry was answered as the pay it repeated")
+		require.Equal(t, 1, collectionAttempts(t, s.world, invoice), "the retry was answered as the pay it repeated")
 		// The customer's view carries the wallet's next action.
 		status, raw := s.request(t, http.MethodGet, "/v1/me/invoices/"+invoice.String(), s.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -121,27 +132,36 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 	})
 	t.Run("OR-J04-S79/an-invoice-awaiting-its-wallet-is-read-and-confirmed-well-under-the-purchase-limit", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-02")
-		require.Equal(t, 1, invoiceAttempts(t, s.world, invoice))
+		require.Equal(t, 1, collectionAttempts(t, s.world, invoice))
 		current, err := s.alpha.GetInvoice(t.Context(), invoice)
 		require.NoError(t, err)
-		require.NotEqual(t, billing.InvoiceComplete, current.Status, "no wallet paid")
+		require.NotEqual(t, billing.InvoicePaid, current.Status, "no wallet paid")
 	})
 	t.Run("OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-04", "given")
-		require.Zero(t, invoiceAttempts(t, s.world, invoice), "showing it pays nothing")
+		require.Zero(t, collectionAttempts(t, s.world, invoice), "showing it pays nothing")
 	})
-	t.Run("OR-J04-S99/a-buy-button-pays-the-invoice-it-made-without-reading-it-or-the-merchant-config-again", func(t *testing.T) {
-		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-05", "buy")
-		require.Zero(t, invoiceAttempts(t, s.world, invoice), "opening the payment pays nothing")
-		page, err := s.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID))})
+	t.Run("OR-J04-S99/a-buy-button-shows-its-new-checkout-without-reading-it-or-the-merchant-config-again", func(t *testing.T) {
+		s, _ := invoicePaymentBrowser(t, "OR-ORDERPAY-05", "buy")
+		customer := billing.CustomerID(uuid.MustParse(s.alice.ID))
+		page, err := s.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.Len(t, page.Items, 1, "the button paid the customer's open invoice of its price, making no other")
+		require.Empty(t, page.Items, "opening checkout has no invoice")
+		var checkouts, attempts int
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+
+			pgx.Identifier{s.schema, "checkout_sessions"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2",
+			s.alpha.MerchantID().UUID(), customer.UUID()).Scan(&checkouts))
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+
+			pgx.Identifier{s.schema, "collection_attempts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2",
+			s.alpha.MerchantID().UUID(), customer.UUID()).Scan(&attempts))
+		require.Equal(t, 1, checkouts)
+		require.Zero(t, attempts, "opening checkout starts no payment")
 	})
 	t.Run("OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-03")
-		require.Equal(t, 1, invoiceAttempts(t, s.world, invoice))
+		require.Equal(t, 1, collectionAttempts(t, s.world, invoice))
 		current, err := s.alpha.GetInvoice(t.Context(), invoice)
 		require.NoError(t, err)
-		require.NotEqual(t, billing.InvoiceComplete, current.Status, "no wallet paid")
+		require.NotEqual(t, billing.InvoicePaid, current.Status, "no wallet paid")
 	})
 }

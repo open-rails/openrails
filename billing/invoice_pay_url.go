@@ -5,7 +5,7 @@ import "time"
 // InvoicePayURLParams asks for a merchant invoice's pay URL: a short-lived URL on
 // the deployment's checkout origin where the customer pays, then returns to
 // SuccessURL. {INVOICE_ID} in either URL becomes the invoice's id. Fulfil on
-// invoice.completed, never the redirect.
+// invoice.paid, never the redirect.
 type InvoicePayURLParams struct {
 	// Embedded: the merchant's page frames the pay URL (billing-ui's
 	// EmbeddedPayment), only on the origins its settings register

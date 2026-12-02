@@ -30,9 +30,6 @@ import (
 )
 
 const (
-	// CustomerTTL is how long a customer's own purchase takes payment
-	// (Stripe Checkout's session); no other invoice expires.
-	CustomerTTL = 24 * time.Hour
 	// MaxQuantity bounds one line.
 	MaxQuantity = 10_000
 )
@@ -40,10 +37,9 @@ const (
 var (
 	ErrNotFound       = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Invoice not found.")
 	ErrNotPayable     = apperr.New(http.StatusConflict, billing.CodeInvoiceNotPayable, "The invoice takes no payment.")
-	ErrNotCancelable  = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "The invoice cannot be canceled.")
-	ErrRenewalCancel  = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "A renewal is not canceled; cancel its subscription.")
-	ErrInProgress     = apperr.New(http.StatusConflict, billing.CodeInvoicePaymentInProgress, "A payment on this invoice is unresolved.")
-	ErrTotalChanged   = apperr.New(http.StatusConflict, billing.CodeInvoiceTotalChanged, "The invoice's total is not expected_total.")
+	ErrNotVoidable    = apperr.New(http.StatusConflict, billing.CodeInvoiceNotVoidable, "The invoice cannot be voided.")
+	ErrInProgress     = apperr.New(http.StatusConflict, billing.CodePaymentInProgress, "A payment is unresolved.")
+	ErrTotalChanged   = apperr.New(http.StatusConflict, billing.CodeTotalChanged, "The total is different from expected_total.")
 	ErrOptionMissing  = apperr.New(http.StatusUnprocessableEntity, billing.CodePaymentOptionUnavailable, "No PSP that can take these lines accepts this payment.")
 	ErrRecurringLine  = apperr.New(http.StatusConflict, billing.CodeInvoiceHasRecurringLine, "An invoice with a recurring line is paid by its customer; it cannot be recorded as paid.")
 	ErrAmountNotTotal = apperr.New(http.StatusConflict, billing.CodePaymentExceedsDue, "A recorded payment must equal the invoice's total.")
@@ -61,16 +57,6 @@ func (e *LineError) Error() string {
 	return fmt.Sprintf("lines[%d]: %s", e.Index, e.Refusal.Message)
 }
 
-// HeldBy is the customer's other invoice whose claim refused the line: the
-// invoice of other lines FindOrCreate replaces when it can.
-func (e *LineError) HeldBy() (uuid.UUID, bool) {
-	if e.Refusal.Code != RefusalAlreadyOwned || e.Refusal.OwnedBy == nil {
-		return uuid.Nil, false
-	}
-	id, err := billing.ParseInvoiceID(*e.Refusal.OwnedBy)
-	return id.UUID(), err == nil
-}
-
 // Code is the wire error code.
 func (e *LineError) Code() billing.ErrorCode {
 	switch e.Refusal.Code {
@@ -81,7 +67,7 @@ func (e *LineError) Code() billing.ErrorCode {
 	case RefusalEntitlementRequired:
 		return billing.CodeEntitlementRequired
 	}
-	return billing.CodeInvoiceLineUnavailable
+	return billing.CodeLineUnavailable
 }
 
 // Line refusal codes.
@@ -127,15 +113,15 @@ type Invoice struct {
 	ProviderBills   []billing.InvoiceProviderBill
 }
 
-// Payable reports an engine-collected open invoice not past its expiry.
+// Payable reports an engine-collected invoice available to pay.
 func Payable(o gen.BillingInvoice, now time.Time) bool {
-	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && !Expired(o, now)
+	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.InvoicePaymentProcessing) && !Expired(o, now)
 }
 
-// Expired reports an engine-collected open invoice past its expiry: closed,
-// whether or not the expiry pass has written it yet.
+// Expired reports a customer purchase past its expiry whose payment is idle
+// or awaiting the customer.
 func Expired(o gen.BillingInvoice, now time.Time) bool {
-	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.ExpiresAt != nil && !o.ExpiresAt.After(now)
+	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.InvoicePaymentProcessing) && o.ExpiresAt != nil && !o.ExpiresAt.After(now)
 }
 
 // AsOf is the invoice as read at now: one past its expiry reads as the expiry
@@ -150,7 +136,7 @@ func (o *Invoice) AsOf(now time.Time) *Invoice {
 
 // Live reports an invoice that may still take payment.
 func (o *Invoice) Live() bool {
-	return o.Status == string(billing.InvoiceOpen) || o.Status == string(billing.InvoiceProcessing)
+	return o.Status == string(billing.InvoiceOpen)
 }
 
 // AwaitsCustomer reports an open invoice whose payment waits for the customer's
@@ -197,6 +183,10 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Invoice
 		ExpiresAt: o.ExpiresAt, CompletedAt: o.CompletedAt, CanceledAt: o.CanceledAt, ExpiredAt: o.ExpiredAt, VoidedAt: o.VoidedAt,
 		UncollectibleAt: o.UncollectibleAt, CreatedAt: o.CreatedAt,
 	}
+	if o.CheckoutSessionID != nil {
+		id := billing.CheckoutSessionID(*o.CheckoutSessionID)
+		out.CheckoutSessionID = &id
+	}
 	if o.PspID != nil {
 		psp := billing.PSPID(*o.PspID)
 		out.CollectionPSPID = &psp
@@ -219,7 +209,7 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Invoice
 		out.PayURLExpiresAt, out.Embedded, out.SavedPaymentMethods = &expires, *o.Embedded, *o.SavedPaymentMethods
 		out.SuccessURL, out.CancelURL = o.SuccessUrl, o.CancelUrl
 	}
-	if o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && options != nil {
+	if o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.InvoicePaymentProcessing) && options != nil {
 		out.PaymentOptions = options
 	}
 	if len(o.LastPaymentError) > 0 {
@@ -290,7 +280,7 @@ func intPtr(v *int32) *int {
 	return &out
 }
 
-func int32Ptr(v *int) (*int32, error) {
+func LineInt32(v *int) (*int32, error) {
 	if v == nil {
 		return nil, nil
 	}

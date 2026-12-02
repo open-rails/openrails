@@ -314,7 +314,7 @@ func TestRevenueRecognition(t *testing.T) {
 					_, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-usage-receipt"})
 					require.NoError(t, err)
 				} else {
-					require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoiceComplete }, 15*time.Second, 20*time.Millisecond)
+					require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 				}
 				require.Empty(t, invoiceServices(t, a.world, invoice.ID.UUID()), "a usage invoice sells no service: its usage was revenue as it accrued")
 				require.EqualValues(t, -30_000_000, balanceMoves(t, a.alpha, customer, "USD")[billing.BalanceTransactionOwedPayment], "the payment pays what is owed")
@@ -360,7 +360,7 @@ func TestRevenueRecognition(t *testing.T) {
 			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		lines := []billing.InvoiceLineParams{{PriceID: price.ID}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/preview", a.aliceToken, billing.PreviewMyInvoiceParams{Lines: lines})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyInvoiceParams{Lines: lines})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var preview billing.InvoicePreview
 		require.NoError(t, json.Unmarshal(raw, &preview))
@@ -374,19 +374,18 @@ func TestRevenueRecognition(t *testing.T) {
 
 		// Alice opens the CCBill page and leaves; the invoice expires and she
 		// buys the membership by card in another.
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
 			Payment: &billing.InvoicePaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var abandoned billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &abandoned))
+		abandoned := readCheckout(t, raw)
 		link, err := url.Parse(*abandoned.Payment.NextAction.URL)
 		require.NoError(t, err)
 		a.clock.Advance(25 * time.Hour)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		expired, err := a.alpha.GetInvoice(t.Context(), abandoned.ID)
+		expired, err := a.alpha.GetCheckoutSession(t.Context(), abandoned.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceExpired, expired.Status)
+		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 		card := buy(t, a, provider, "card-instead", lines, 10_000_000)
 
 		// The page is completed after all: the money lands on the expired
@@ -406,7 +405,7 @@ func TestRevenueRecognition(t *testing.T) {
 		// payment: read through now, its figures are known.
 		destinationRead(t, a.world, a.alpha)
 		require.EqualValues(t, 10_000_000, paidRevenue(t, a.alpha, a.world), "the card's bill, earned and deferred; the late payment waits for its refund")
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.invoice.late_payment"})
+		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.checkout_session.late_payment"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
 		require.Equal(t, late.String(), findings.Items[0].SubjectKey)
@@ -634,13 +633,12 @@ func oneOffPrice(t *testing.T, a *authorityWorld, key string, amount int64, hour
 // buy is alice paying for lines with a new card she keeps.
 func buy(t *testing.T, a *authorityWorld, provider *providerLedger, key string, lines []billing.InvoiceLineParams, total int64) billing.Invoice {
 	t.Helper()
-	input := billing.CreateMyInvoiceParams{Lines: lines, ExpectedTotal: ptr(total), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(total), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status, string(raw))
+	invoice := paidCheckoutInvoice(t, a, raw)
+	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return invoice
 }

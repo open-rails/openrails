@@ -15,12 +15,11 @@ import (
 type InvoiceStatus string
 
 const (
-	InvoiceOpen       InvoiceStatus = "open"
-	InvoiceProcessing InvoiceStatus = "processing"
-	InvoiceComplete   InvoiceStatus = "complete"
-	InvoiceCanceled   InvoiceStatus = "canceled"
-	InvoiceExpired    InvoiceStatus = "expired"
-	InvoiceVoid       InvoiceStatus = "void"
+	InvoiceOpen     InvoiceStatus = "open"
+	InvoicePaid     InvoiceStatus = "paid"
+	InvoiceCanceled InvoiceStatus = "canceled"
+	InvoiceExpired  InvoiceStatus = "expired"
+	InvoiceVoid     InvoiceStatus = "void"
 	// InvoiceUncollectible is a usage invoice written off.
 	InvoiceUncollectible InvoiceStatus = "uncollectible"
 )
@@ -44,6 +43,8 @@ type InvoiceOrigin string
 const (
 	InvoiceOriginCustomer InvoiceOrigin = "customer"
 	InvoiceOriginMerchant InvoiceOrigin = "merchant"
+	// InvoiceOriginCheckout is the paid invoice issued by a completed checkout.
+	InvoiceOriginCheckout InvoiceOrigin = "checkout"
 	// InvoiceOriginSubscription is a renewal of an engine-owned subscription:
 	// one per period, due when it starts. Its automatic collection and
 	// retries are its attempts; a failed one leaves it open for the customer
@@ -100,31 +101,6 @@ type InvoicePaymentParams struct {
 type PreviewMyInvoiceParams struct {
 	Lines []InvoiceLineParams `json:"lines,omitempty"`
 	Cart  bool                `json:"cart,omitempty"`
-}
-
-// CreateMyInvoiceParams creates the signed-in customer's invoice and, with
-// Payment, pays it in the same call. ExpectedTotal is required with Payment:
-// a different total refuses the invoice with invoice_total_changed. Reusable
-// keeps a new card for one-click buys where that needs the customer's opt-in
-// (billing or card country in the EEA or the UK); elsewhere every new card is
-// kept. Without Payment the invoice is open for POST /v1/me/invoices/{id}/pay,
-// and asking again for the same Lines answers the customer's open invoice of
-// them instead of a second one. Cart true buys the customer's cart instead of
-// Lines: the invoice takes the cart's lines in the transaction that creates it.
-type CreateMyInvoiceParams struct {
-	Lines         []InvoiceLineParams   `json:"lines,omitempty"`
-	Cart          bool                  `json:"cart,omitempty"`
-	ExpectedTotal *int64                `json:"expected_total,omitempty,string"`
-	Payment       *InvoicePaymentParams `json:"payment,omitempty"`
-	Reusable      *bool                 `json:"reusable,omitempty"`
-	// PayURL asks, instead of Payment, for the invoice's embedded pay URL:
-	// Invoice.PayURL on the checkout origin, fresh on every answer (the last
-	// one stops working).
-	PayURL *MyInvoicePayURLParams `json:"pay_url,omitempty"`
-	// Attribution is where the host's page says the customer came from.
-	// It comes from the browser, unverified; the customer's open invoice of
-	// the same lines keeps its first.
-	Attribution *InvoiceAttribution `json:"attribution,omitempty"`
 }
 
 // InvoiceAttribution is where the merchant says a checkout came from: the
@@ -210,11 +186,9 @@ type CreateInvoiceParams struct {
 	// PayURL asks for the invoice's pay URL (Invoice.PayURL), where the
 	// customer pays. The deployment must serve a checkout origin.
 	PayURL *InvoicePayURLParams `json:"pay_url,omitempty"`
-	// Attribution is where the customer came from, as the host knows it.
-	Attribution *InvoiceAttribution `json:"attribution,omitempty"`
 }
 
-// PayInvoiceParams pays an open invoice; Reusable as in CreateMyInvoiceParams.
+// PayInvoiceParams pays an open invoice; Reusable sets the customer’s choice to keep a new card.
 type PayInvoiceParams struct {
 	Payment       InvoicePaymentParams `json:"payment"`
 	ExpectedTotal int64                `json:"expected_total,string"`
@@ -262,9 +236,10 @@ type Invoice struct {
 	CustomerID CustomerID `json:"customer_id"`
 	// CustomerContact is the customer's directory contact on a staff list;
 	// absent when the directory holds none or could not answer.
-	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
-	Origin          InvoiceOrigin    `json:"origin"`
-	Status          InvoiceStatus    `json:"status"`
+	CustomerContact   *CustomerContact   `json:"customer_contact,omitempty"`
+	CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id,omitempty"`
+	Origin            InvoiceOrigin      `json:"origin"`
+	Status            InvoiceStatus      `json:"status"`
 	// CollectionOwner is frozen when the bill is accepted. Only engine
 	// invoices accept generic pay, confirm and remittance commands.
 	CollectionOwner InvoiceCollectionOwner `json:"collection_owner"`

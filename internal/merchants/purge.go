@@ -30,7 +30,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // The customer_contacts inventory key counts the directory fields on customers.
 //
 // The order is load-bearing, not cosmetic. prices→products, subscriptions→prices
-// and invoice_attempts→payments are all RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
+// and collection_attempts→payments are all RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
 // whole purge (SQLSTATE 23001) for any merchant that owned a product with a
 // price — i.e. every real one. Nothing caught it because the only test seeded a
 // single entitlement row.
@@ -44,7 +44,7 @@ var merchantOwnedTables = []string{
 	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
-	"invoice_attempts", "product_access", "stripe_fee_reads", "disputes", "payments", "customer_tiers", "subscriptions",
+	"collection_attempts", "product_access", "stripe_fee_reads", "disputes", "payments", "customer_tiers", "subscriptions",
 	"money_settings", "payment_methods", "psp_customers",
 	// The directory's copy of the merchant's customers and the tokens it
 	// pushes them with.
@@ -95,8 +95,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsSolanaPayReferences(ctx, id)
 	case "psp_customers":
 		return q.CountMerchantRowsRailCustomers(ctx, id)
-	case "invoice_attempts":
-		return q.CountMerchantRowsInvoiceAttempts(ctx, id)
+	case "collection_attempts":
+		return q.CountMerchantRowsCollectionAttempts(ctx, id)
 	case "operation_log":
 		return q.CountMerchantRowsOperationLog(ctx, id)
 	case "provider_intents":
@@ -122,6 +122,9 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 	case "usage_deliveries":
 		return q.PurgeMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
+		if err := q.ClearAbandonedCheckoutPaymentMethods(ctx, id); err != nil {
+			return err
+		}
 		return q.PurgeMerchantRowsPaymentMethods(ctx, id)
 	case "subscriptions":
 		return q.PurgeMerchantRowsSubscriptions(ctx, id)
@@ -149,8 +152,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsSolanaPayReferences(ctx, id)
 	case "psp_customers":
 		return q.PurgeMerchantRowsRailCustomers(ctx, id)
-	case "invoice_attempts":
-		return q.PurgeMerchantRowsInvoiceAttempts(ctx, id)
+	case "collection_attempts":
+		return q.PurgeMerchantRowsCollectionAttempts(ctx, id)
 	case "operation_log":
 		return q.PurgeMerchantRowsOperationLog(ctx, id)
 	case "provider_intents":

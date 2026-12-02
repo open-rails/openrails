@@ -1509,6 +1509,15 @@ func (q *Queries) ListOverdueProviderOperations(ctx context.Context, arg ListOve
 }
 
 const listPaidEngineAgreementsAtBoundary = `-- name: ListPaidEngineAgreementsAtBoundary :many
+WITH paid_first_period AS (
+    SELECT o.merchant_id, o.id, o.origin, o.checkout_session_id
+    FROM billing.invoice_lines l
+    JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
+    WHERE l.merchant_id=$1::uuid AND l.subscription_id=$2::uuid
+      AND o.status='paid'
+      AND (o.completed_at + make_interval(hours => l.billing_interval_hours)=$3::timestamptz
+        OR ((o.completed_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC'=$3::timestamptz)
+)
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at FROM billing.provider_intents
 WHERE merchant_id=$1::uuid AND id IN (
     SELECT i.id FROM billing.provider_intents i
@@ -1523,15 +1532,15 @@ WHERE merchant_id=$1::uuid AND id IN (
       AND i.subscription_id=$2::uuid
       AND (i.payload->'renewal'->>'period_end')::timestamptz=$3::timestamptz
     UNION ALL
-    -- An invoice's sale paid the first period of the subscription its line made.
-    SELECT i.id FROM billing.invoice_lines l
-    JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
+    -- The first period can come from a card sale on an issued invoice or on
+    -- the session that produced a paid checkout invoice.
+    SELECT i.id FROM paid_first_period o
     JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.payload->>'order_id' = o.id::text
-    WHERE l.merchant_id=$1::uuid AND l.subscription_id=$2::uuid
-      AND o.status='complete'
-      AND (o.completed_at + make_interval(hours => l.billing_interval_hours)=$3::timestamptz
-        OR ((o.completed_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC'=$3::timestamptz)
-      AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'order_id')
+    WHERE o.origin <> 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'order_id'
+    UNION ALL
+    SELECT i.id FROM paid_first_period o
+    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.payload->>'checkout_session_id' = o.checkout_session_id::text
+    WHERE o.origin = 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'checkout_session_id')
 ORDER BY id LIMIT 2
 `
 

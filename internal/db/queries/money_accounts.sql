@@ -135,7 +135,7 @@ FROM (
     UNION ALL
     SELECT customer_id, currency FROM billing.invoices
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-      AND origin = 'usage' AND status IN ('open', 'processing') AND amount_paid < total
+      AND origin = 'usage' AND status = 'open' AND amount_paid < total
 ) currencies
 ORDER BY customer_id, currency
 LIMIT sqlc.arg(row_limit)::int;

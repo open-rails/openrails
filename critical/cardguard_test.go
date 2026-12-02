@@ -35,7 +35,7 @@ func TestCardGuard(t *testing.T) {
 		// stands still.
 		embedded.Graph(a.engine).Runtime.AbuseState.SetClock(a.clock.Now)
 		buy := func(from string) (int, []byte) {
-			return a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{},
+			return a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{},
 				map[string]string{"Idempotency-Key": uuid.NewString(), "X-Forwarded-For": from})
 		}
 		// One subscriber's /64 spends the limit, whichever address in it asks.
@@ -94,8 +94,8 @@ func TestCardGuard(t *testing.T) {
 		require.NoError(t, err)
 		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
-		invoice := func(payment billing.InvoicePaymentParams, reusable *bool) billing.CreateMyInvoiceParams {
-			return billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &payment, Reusable: reusable}
+		invoice := func(payment billing.InvoicePaymentParams, reusable *bool) billing.CreateMyCheckoutSessionParams {
+			return billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &payment, Reusable: reusable}
 		}
 		const pan = "4111 1111 1111 1111"
 		holding := func(field, value string) *billing.BillingDetails {
@@ -219,11 +219,10 @@ func TestCardGuard(t *testing.T) {
 		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods/"+method.ID.String()+"/confirm", a.aliceToken, billing.ConfirmPaymentMethodParams{Capture: &billing.CustodianCaptureReference{CustodianID: reference, SessionID: "ps_" + solana, Token: "pm_" + solana}})
 		passed(status, raw)
 
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		pay := "/v1/me/invoices/" + invoice.ID.String() + "/pay"
+		invoice := readCheckout(t, raw)
+		pay := "/v1/me/checkout-sessions/" + invoice.ID.String() + "/pay"
 		token := journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
 		refused(http.MethodPost, pay, billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: token, BillingDetails: &billing.BillingDetails{Phone: ptr("4111111111111111")}}, ExpectedTotal: 10_000_000, Reusable: ptr(false)}, "payment.billing_details.phone", map[string]string{"Idempotency-Key": "firewall-pay-refused"})
 		status, raw = a.request(t, http.MethodPost, pay, a.aliceToken, billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: token, BillingDetails: legit}, ExpectedTotal: 10_000_000, Reusable: ptr(false)}, map[string]string{"Idempotency-Key": "firewall-pay"})

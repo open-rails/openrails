@@ -3,28 +3,23 @@
 // iframe the checkout origin allows only on the merchant's registered origins.
 // The framed page reports its height and the invoice's completion, and only
 // messages from the pay URL's origin and this iframe are heard. Fulfil
-// on invoice.completed, never on the completion message. Fallbacks reach the
+// on invoice.paid, never on the completion message. Fallbacks reach the
 // framed page in the URL fragment, never through the server.
 import * as React from "react"
 
 import { withPaymentFallbacks, type PaymentFallbacks } from "./fallbacks"
 
-/** The framed page's message once the invoice completes. */
+/** The framed page's message when a payment has been accepted. */
 export const PAYMENT_COMPLETE_MESSAGE = "openrails.payment.complete"
 /** The framed page's message when its height changes. */
 export const PAYMENT_RESIZE_MESSAGE = "openrails.payment.resize"
 
-export interface EmbeddedPaymentCompletion {
-  invoiceId: string
-  /**
-   * The invoice's success_url, with the invoice id filled in; "" for a
-   * customer's own pay URL, which returns nowhere (the frame says it is paid).
-   */
-  successUrl: string
-}
+export type EmbeddedPaymentCompletion =
+  | { invoiceId: string; checkoutSessionId?: never; successUrl: string }
+  | { invoiceId: string | null; checkoutSessionId: string; successUrl: string }
 
 export interface EmbeddedPaymentProps {
-  /** The invoice's pay_url, secret and all. */
+  /** The invoice or checkout's pay URL, including its fragment secret. */
   url: string
   /**
    * Called once the invoice completes. Without it the page goes to the
@@ -71,20 +66,20 @@ function PaymentFrame({
   const destination = React.useMemo(() => {
     try {
       const parsed = new URL(url)
-      const invoiceId = /^\/pay\/([^/]+)$/.exec(parsed.pathname)?.[1]
+      const payableId = /^\/pay\/([^/]+)$/.exec(parsed.pathname)?.[1]
       return (parsed.protocol === "https:" || parsed.protocol === "http:") &&
-        invoiceId
-        ? { origin: parsed.origin, invoiceId }
+        payableId
+        ? { origin: parsed.origin, payableId }
         : null
     } catch {
       return null
     }
   }, [url])
   const origin = destination?.origin
-  const invoiceId = destination?.invoiceId
+  const payableId = destination?.payableId
 
   React.useEffect(() => {
-    if (!origin) return
+    if (!origin || !payableId) return
     let done = false
     const heard = (event: MessageEvent) => {
       if (
@@ -106,24 +101,28 @@ function PaymentFrame({
         setHeight(Math.ceil(message.height))
         return
       }
-      if (
-        message.type !== PAYMENT_COMPLETE_MESSAGE ||
-        typeof message.invoice_id !== "string" ||
-        message.invoice_id !== invoiceId ||
-        done
-      )
-        return
-      done = true
+      if (message.type !== PAYMENT_COMPLETE_MESSAGE || done) return
       const successUrl =
         typeof message.success_url === "string" ? message.success_url : ""
+      let completion: EmbeddedPaymentCompletion
+      if (payableId.startsWith("cs_")) {
+        if (message.checkout_session_id !== payableId ||
+          (message.invoice_id !== null && typeof message.invoice_id !== "string"))
+          return
+        completion = { checkoutSessionId: payableId, invoiceId: message.invoice_id, successUrl }
+      } else {
+        if (message.invoice_id !== payableId) return
+        completion = { invoiceId: payableId, successUrl }
+      }
+      done = true
       if (completed.current)
-        completed.current({ invoiceId: message.invoice_id, successUrl })
+        completed.current(completion)
       else if (/^https?:\/\//i.test(successUrl))
         window.location.assign(successUrl)
     }
     window.addEventListener("message", heard)
     return () => window.removeEventListener("message", heard)
-  }, [origin, invoiceId])
+  }, [origin, payableId])
 
   React.useEffect(() => {
     if (!origin || loaded || failed) return

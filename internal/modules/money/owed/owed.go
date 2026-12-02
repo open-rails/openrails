@@ -59,7 +59,7 @@ func settle(ctx context.Context, d *db.DB, merchantID, customer uuid.UUID, curre
 	var billed, inFlight int64
 	for _, c := range claims {
 		billed += c.AmountDue
-		if c.Status == "processing" {
+		if c.PaymentStatus == "processing" {
 			inFlight += c.AmountDue
 		}
 	}
@@ -72,7 +72,7 @@ func settle(ctx context.Context, d *db.DB, merchantID, customer uuid.UUID, curre
 		if remaining == 0 {
 			break
 		}
-		if c.Status == "processing" {
+		if c.PaymentStatus == "processing" {
 			continue
 		}
 		part := min(remaining, c.AmountDue)

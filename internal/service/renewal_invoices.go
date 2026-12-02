@@ -45,7 +45,7 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 		return payment.InvoiceCharge{}, false, errors.New("renewal invoice has no subscription")
 	}
 	switch {
-	case invoice.Status == string(billing.InvoiceProcessing) || invoice.AwaitsCustomer():
+	case invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) || invoice.AwaitsCustomer():
 		return payment.InvoiceCharge{}, false, invoices.ErrInProgress
 	case invoice.Status != string(billing.InvoiceOpen):
 		return payment.InvoiceCharge{}, false, invoices.ErrNotPayable
@@ -55,7 +55,7 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 		return payment.InvoiceCharge{}, false, err
 	}
 	user := &payment.CustomerIdentity{ID: actor.Customer.String(), ClientIP: actor.ClientIP}
-	if err := rt.InvoiceAttemptService.GuardCardAttempt(ctx, user, true); err != nil {
+	if err := rt.CollectionAttemptService.GuardCardAttempt(ctx, user, true); err != nil {
 		return payment.InvoiceCharge{}, false, err
 	}
 	customer := actor.Customer.UUID()
@@ -97,7 +97,7 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 	}
 	_ = json.Unmarshal(result.ResultEvidence, &evidence)
 	if evidence.Declined && !replayed {
-		rt.InvoiceAttemptService.NoteCardAttempt(ctx, user)
+		rt.CollectionAttemptService.NoteCardAttempt(ctx, user)
 	}
 	return payment.InvoiceCharge{Failed: true, Declined: evidence.Declined}, replayed, nil
 }

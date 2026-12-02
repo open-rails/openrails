@@ -230,9 +230,18 @@ func TestCustomerBindingContracts(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, status, string(raw), "the removed hosted account route is not a fallback enrollment path")
 		removeMerchant := map[string]any{"Op": "host-delete", "Merchant": w.Merchants["alpha"].ID.String()}
 		require.Contains(t, w.hostResult(t, removeMerchant, nil), "open invoices")
-		canceled, err := w.alpha.CancelInvoice(t.Context(), invoice.ID)
+		voided, err := w.alpha.VoidInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceCanceled, canceled.Status)
+		require.Equal(t, billing.InvoiceVoid, voided.Status)
+		session, err := w.alpha.CreateCheckoutSession(t.Context(), "standalone-mapped-checkout", billing.CreateCheckoutSessionParams{
+			CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}},
+		})
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Contains(t, w.hostResult(t, removeMerchant, nil), "open checkouts")
+		expired, err := w.alpha.ExpireCheckoutSession(t.Context(), session.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 		require.Empty(t, w.hostResult(t, removeMerchant, nil))
 		status, raw = w.request(t, http.MethodGet, path, w.AliceToken, nil)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
@@ -339,7 +348,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 			status, raw = a.request(t, http.MethodPost, path+"/confirm", fresh, map[string]any{})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			require.NoError(t, json.Unmarshal(raw, &completed))
-			require.Equal(t, billing.InvoiceComplete, completed.Status)
+			require.Equal(t, billing.InvoicePaid, completed.Status)
 		}
 		require.Len(t, provider.effects(t), 1)
 		require.EqualValues(t, 1000, provider.effects(t)[0].Amount)

@@ -259,15 +259,22 @@ func (e *Env) checkoutSubmission(route Route) []router.Middleware {
 			ctx := r.Request.Context()
 			scope, scoped := r.CustomerScope()
 			mid, bound := merchant.FromContext(ctx)
-			id, err := billing.ParseInvoiceID(r.Param("id"))
-			if scoped && bound && err == nil && scope.Present() {
+			if scoped && bound && scope.Present() {
 				now := time.Now()
 				if e.Runtime.Clock != nil {
 					now = e.Runtime.Clock.Now()
 				}
 				facts := invoices.CheckoutFacts{IPCountry: r.ClientCountry(), Language: r.ClientLanguage()}
-				if err := invoices.MarkCheckoutSubmitted(ctx, e.Runtime.DB, mid.UUID(), scope.Customer().UUID(), id.UUID(), facts, "", uuid.Nil, now); err != nil {
-					r.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "invoice_id", id.String())
+				if route.PayURL == PayURLCheckoutSession {
+					if id, err := billing.ParseCheckoutSessionID(r.Param("id")); err == nil {
+						if err := e.Runtime.Checkouts.MarkSubmitted(ctx, scope.Customer(), id, facts, "", uuid.Nil, now); err != nil {
+							r.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "checkout_session_id", id.String())
+						}
+					}
+				} else if id, err := billing.ParseInvoiceID(r.Param("id")); err == nil {
+					if err := invoices.MarkCheckoutSubmitted(ctx, e.Runtime.DB, mid.UUID(), scope.Customer().UUID(), id.UUID(), facts, "", uuid.Nil, now); err != nil {
+						r.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "invoice_id", id.String())
+					}
 				}
 			}
 			next(r)
@@ -472,8 +479,7 @@ func (e *Env) payURLLimit(route Route) router.Middleware {
 	})
 }
 
-// payURLScope refuses what the pay URL's secret does not open: another
-// invoice, or saved cards the pay URL does not offer.
+// payURLScope binds the request to the secret's document and saved-card policy.
 func payURLScope(route Route) router.Middleware {
 	return func(next router.Handler) router.Handler {
 		return func(r *httprequest.Request) {
@@ -481,7 +487,8 @@ func payURLScope(route Route) router.Middleware {
 			switch {
 			case !ok:
 				r.AbortCode("pay_url_not_found", "")
-			case route.PayURL == PayURLInvoice && r.Param("id") != c.InvoiceID.String(),
+			case route.PayURL == PayURLInvoice && (c.InvoiceID.IsZero() || r.Param("id") != c.InvoiceID.String()),
+				route.PayURL == PayURLCheckoutSession && (c.CheckoutSessionID.IsZero() || r.Param("id") != c.CheckoutSessionID.String()),
 				route.PayURL == PayURLSavedCards && !c.SavedPaymentMethods:
 				r.AbortCode(billing.CodeResourceNotFound, "")
 			default:

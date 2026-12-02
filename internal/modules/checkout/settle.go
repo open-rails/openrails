@@ -1,0 +1,228 @@
+package checkout
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
+)
+
+// Settle creates the invoice in the verified provider result's transaction.
+func (s *Service) Settle(ctx context.Context, d *db.DB, id uuid.UUID, charge *invoices.Charge) (invoices.Outcome, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return "", err
+	}
+	q := d.Gen(ctx)
+	row, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: mid.UUID(), ID: id})
+	if err != nil {
+		return "", err
+	}
+	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
+		MerchantID: mid.UUID(), ID: row.CustomerID,
+	}); err != nil {
+		return "", err
+	}
+	row, err = q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: mid.UUID(), ID: id})
+	if err != nil {
+		return "", err
+	}
+	if charge == nil || charge.PaymentID == uuid.Nil || charge.Amount != row.Total || !strings.EqualFold(charge.Currency, row.Currency) {
+		return "", fmt.Errorf("checkout %s charge contradicts frozen terms", id)
+	}
+	now := s.now()
+	if row.Status == string(billing.CheckoutSessionComplete) && row.InvoiceID != nil {
+		outcome, err := s.invoices.SettleCheckoutInvoice(ctx, d, *row.InvoiceID, charge)
+		if err != nil {
+			return "", err
+		}
+		return outcome, recordAttemptReceipt(ctx, q, row, charge, now)
+	}
+	if row.Status == string(billing.CheckoutSessionOpen) && row.PaymentStatus != string(billing.InvoicePaymentProcessing) && !row.ExpiresAt.After(now) {
+		if _, err := expire(ctx, q, row, now); err != nil {
+			return "", err
+		}
+		row.Status = string(billing.CheckoutSessionExpired)
+	}
+	switch row.Status {
+	case string(billing.CheckoutSessionOpen):
+		return s.complete(ctx, d, row, charge, now)
+	case string(billing.CheckoutSessionExpired):
+		return s.settleExpired(ctx, d, row, charge, now)
+	default:
+		return "", fmt.Errorf("checkout %s cannot settle from %s", id, row.Status)
+	}
+}
+
+func (s *Service) settleExpired(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) (invoices.Outcome, error) {
+	q := d.Gen(ctx)
+	if row.PaymentID != nil {
+		return s.holdPayment(ctx, d, row, charge, now)
+	}
+	lines, err := q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{MerchantID: row.MerchantID, CheckoutSessionID: row.ID})
+	if err != nil {
+		return "", err
+	}
+	if err := s.invoices.CheckoutStillBuyable(ctx, q, row, lines, now); err != nil {
+		var refusal *apperr.Error
+		if !errors.As(err, &refusal) || refusal.Status < 400 || refusal.Status >= 500 {
+			return "", err
+		}
+		return s.holdPayment(ctx, d, row, charge, now)
+	}
+	for _, line := range lines {
+		if line.ClaimKey == nil {
+			continue
+		}
+		n, err := q.ClaimCheckoutOwnership(ctx, gen.ClaimCheckoutOwnershipParams{
+			MerchantID: row.MerchantID, CustomerID: row.CustomerID, CheckoutSessionID: row.ID, ClaimKey: *line.ClaimKey, Now: now,
+		})
+		if err != nil {
+			return "", err
+		}
+		if n == 0 {
+			if _, err := q.ReleaseCheckoutClaims(ctx, gen.ReleaseCheckoutClaimsParams{
+				MerchantID: row.MerchantID, CustomerID: row.CustomerID, CheckoutSessionID: row.ID,
+			}); err != nil {
+				return "", err
+			}
+			return s.holdPayment(ctx, d, row, charge, now)
+		}
+	}
+	return s.complete(ctx, d, row, charge, now)
+}
+
+func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) (invoices.Outcome, error) {
+	q := d.Gen(ctx)
+	prior, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: row.MerchantID, ID: charge.PaymentID})
+	switch {
+	case err == nil && prior.CheckoutSessionID != nil && *prior.CheckoutSessionID == row.ID:
+		return invoices.OutcomeRefunded, nil
+	case err == nil:
+		return "", fmt.Errorf("payment %s belongs to another payable", charge.PaymentID)
+	case !db.IsNotFound(err):
+		return "", err
+	}
+	kind := payments.AttemptInitial
+	p := &models.Payment{
+		ID: charge.PaymentID, CustomerID: row.CustomerID, CheckoutSessionID: &row.ID,
+		Channel: models.ChannelRail, Rail: models.Rail(charge.Rail), PspID: &charge.PSPID,
+		TransactionID: charge.TransactionID, Amount: charge.Amount, ListAmount: row.Total,
+		Currency: row.Currency, Status: payments.PaymentStatusSucceededValue,
+		MoneyMovement: models.MoneyMovementRail, AttemptKind: &kind,
+		Metadata: charge.Metadata, PurchasedAt: charge.PurchasedAt, CreatedAt: now,
+	}
+	if charge.PaymentMethodID == uuid.Nil {
+		payments.SetCard(p, charge.Card)
+	} else if err := payments.SetMethodCard(ctx, q, row.MerchantID, charge.PaymentMethodID, p); err != nil {
+		return "", err
+	}
+	if err := payments.NewPaymentService(d, s.clock).Create(ctx, p); err != nil {
+		return "", err
+	}
+	if err := recordAttemptReceipt(ctx, q, row, charge, now); err != nil {
+		return "", err
+	}
+	if _, err := q.RecordCheckoutLatePayment(ctx, gen.RecordCheckoutLatePaymentParams{
+		MerchantID: row.MerchantID, ID: row.ID, PaymentID: p.ID, Now: now,
+	}); err != nil {
+		return "", err
+	}
+	return invoices.OutcomeRefunded, intents.RefundLatePayment(ctx, d, p, s.clock)
+}
+
+func recordAttemptReceipt(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) error {
+	if charge == nil || charge.AttemptID == uuid.Nil {
+		return nil
+	}
+	_, err := q.SettleCheckoutCollectionAttempt(ctx, gen.SettleCheckoutCollectionAttemptParams{
+		MerchantID: row.MerchantID, ID: charge.AttemptID, CheckoutSessionID: row.ID,
+		PaymentID: charge.PaymentID, TransactionID: charge.TransactionID, Now: now,
+	})
+	return err
+}
+
+func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) (invoices.Outcome, error) {
+	q := d.Gen(ctx)
+	id := uuidutil.NewV7()
+	n, err := q.CreateCheckoutInvoice(ctx, gen.CreateCheckoutInvoiceParams{
+		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id, Now: now,
+	})
+	if err != nil {
+		return "", err
+	}
+	if n != 1 {
+		return "", fmt.Errorf("checkout %s did not create its invoice", row.ID)
+	}
+	if err := q.CopyCheckoutInvoiceLines(ctx, gen.CopyCheckoutInvoiceLinesParams{
+		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id, Now: now,
+	}); err != nil {
+		return "", err
+	}
+	if _, err := q.TransferCheckoutClaims(ctx, gen.TransferCheckoutClaimsParams{
+		MerchantID: row.MerchantID, CustomerID: row.CustomerID, CheckoutSessionID: row.ID, InvoiceID: id, Now: now,
+	}); err != nil {
+		return "", err
+	}
+	outcome, err := s.invoices.SettleCheckoutInvoice(ctx, d, id, charge)
+	if err != nil {
+		return "", err
+	}
+	if outcome != invoices.OutcomePaid {
+		return "", fmt.Errorf("checkout %s settlement returned %q", row.ID, outcome)
+	}
+	if err := recordAttemptReceipt(ctx, q, row, charge, now); err != nil {
+		return "", err
+	}
+	p := gen.CompleteCheckoutSessionParams{MerchantID: row.MerchantID, ID: row.ID, InvoiceID: id, Now: now}
+	if charge != nil && charge.PaymentID != uuid.Nil {
+		p.PaymentID = &charge.PaymentID
+		if charge.PaymentMethodID != uuid.Nil {
+			p.PaymentMethodID = &charge.PaymentMethodID
+			if _, err := q.SetInvoicePaymentMethod(ctx, gen.SetInvoicePaymentMethodParams{
+				MerchantID: row.MerchantID, ID: id, PaymentMethodID: charge.PaymentMethodID, Now: now,
+			}); err != nil {
+				return "", err
+			}
+		}
+	}
+	n, err = q.CompleteCheckoutSession(ctx, p)
+	if err != nil {
+		return "", err
+	}
+	if n != 1 {
+		return "", fmt.Errorf("checkout %s did not record its completion", row.ID)
+	}
+	return outcome, sessionEvent(ctx, q, row, billing.HostEventCheckoutCompleted, &id, now)
+}
+
+func sessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, kind billing.HostEventType, invoice *uuid.UUID, at time.Time) error {
+	data := map[string]any{"customer_id": row.CustomerID.String()}
+	if invoice != nil {
+		data["invoice_id"] = billing.InvoiceID(*invoice).String()
+	}
+	body, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return hostevents.Record(ctx, q, hostevents.Fact{
+		MerchantID: row.MerchantID, EventType: string(kind), SubjectType: "checkout_session", SubjectID: row.ID,
+		Amount: &row.Total, Currency: &row.Currency, OccurredAt: at, Data: body, DedupeKey: string(kind) + ":" + row.ID.String(),
+	})
+}

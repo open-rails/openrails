@@ -33,13 +33,13 @@ func (c *Client) PreviewInvoice(ctx context.Context, params billing.PreviewInvoi
 	return &out, nil
 }
 
-// GetInvoicePaymentAttempt reads one retained purchase payment attempt by
+// GetInvoiceCollectionAttempt reads one retained purchase payment attempt by
 // idempotencyKey, its original POST /me/invoices/{id}/pay Idempotency-Key.
 // It does not look up create-invoice-with-payment or renewal/usage keys,
 // retry or perform a provider write.
-func (c *Client) GetInvoicePaymentAttempt(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.InvoicePaymentAttempt, error) {
-	var out billing.InvoicePaymentAttempt
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/invoices/{id}/payment-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
+func (c *Client) GetInvoiceCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.CollectionAttempt, error) {
+	var out billing.CollectionAttempt
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/invoices/{id}/collection-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -59,17 +59,17 @@ func (c *Client) CreateInvoice(ctx context.Context, idempotencyKey string, param
 	return &out, nil
 }
 
-// CancelInvoice withdraws an open invoice you created.
-func (c *Client) CancelInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
+// VoidInvoice voids an open invoice you issued.
+func (c *Client) VoidInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
 	var out billing.Invoice
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/invoices/{id}/cancel", args: []string{id.String()}}, &out); err != nil {
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/invoices/{id}/void", args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
 // ListInvoices is one page of the merchant's invoices, newest first. Status
-// complete with PriceID answers whether a customer bought a price.
+// paid with PriceID answers whether a customer bought a price.
 func (c *Client) ListInvoices(ctx context.Context, params billing.InvoiceListParams) (*billing.ListPage[billing.Invoice], error) {
 	var out billing.ListPage[billing.Invoice]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/invoices", query: params}, &out); err != nil {
@@ -103,6 +103,61 @@ func (c *Client) WaiveInvoiceBalance(ctx context.Context, id billing.InvoiceID) 
 func (c *Client) MarkInvoiceUncollectible(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
 	var out billing.Invoice
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/invoices/{id}/mark-uncollectible", args: []string{id.String()}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateCheckoutSession prepares a customer's purchase.
+func (c *Client) CreateCheckoutSession(ctx context.Context, idempotencyKey string, params billing.CreateCheckoutSessionParams) (*billing.CheckoutSession, error) {
+	var out billing.CheckoutSession
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/checkout-sessions", idempotencyKey: idempotencyKey, body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PreviewCheckoutSession prices a customer's purchase before creating it.
+func (c *Client) PreviewCheckoutSession(ctx context.Context, params billing.PreviewInvoiceParams) (*billing.InvoicePreview, error) {
+	var out billing.InvoicePreview
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/checkout-sessions/preview", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetCheckoutCollectionAttempt reads the attempt for the original checkout
+// payment key.
+func (c *Client) GetCheckoutCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.CheckoutSessionID) (*billing.CollectionAttempt, error) {
+	var out billing.CollectionAttempt
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/checkout-sessions/{id}/collection-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ExpireCheckoutSession abandons an open purchase.
+func (c *Client) ExpireCheckoutSession(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+	var out billing.CheckoutSession
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/checkout-sessions/{id}/expire", args: []string{id.String()}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListCheckoutSessions pages the merchant's purchases, newest first.
+func (c *Client) ListCheckoutSessions(ctx context.Context, params billing.CheckoutSessionListParams) (*billing.ListPage[billing.CheckoutSession], error) {
+	var out billing.ListPage[billing.CheckoutSession]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/checkout-sessions", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetCheckoutSession reads a customer purchase.
+func (c *Client) GetCheckoutSession(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+	var out billing.CheckoutSession
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/checkout-sessions/{id}", args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

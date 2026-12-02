@@ -1,0 +1,492 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/paymentpage"
+	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
+)
+
+// PreviewCheckoutSession prices the customer's cart or the given lines.
+func (s *Service) PreviewCheckoutSession(ctx context.Context, actor InvoiceActor, p billing.PreviewMyInvoiceParams) (*billing.InvoicePreview, error) {
+	return s.previewCheckout(ctx, actor.Customer, &actor, p)
+}
+
+// PreviewMerchantCheckoutSession prices a checkout for the merchant's customer.
+func (s *Service) PreviewMerchantCheckoutSession(ctx context.Context, p billing.PreviewInvoiceParams) (*billing.InvoicePreview, error) {
+	if p.CustomerID.IsZero() {
+		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
+	}
+	return s.previewCheckout(ctx, p.CustomerID, nil, billing.PreviewMyInvoiceParams{Lines: p.Lines})
+}
+
+func (s *Service) previewCheckout(ctx context.Context, customer billing.CustomerID, actor *InvoiceActor, p billing.PreviewMyInvoiceParams) (*billing.InvoicePreview, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rt, err := s.invoiceRuntime()
+	if err != nil {
+		return nil, err
+	}
+	lines, err := invoiceLinesOf(ctx, rt, customer, p.Lines, p.Cart)
+	if err != nil {
+		return nil, err
+	}
+	var digest []byte
+	if actor != nil && !p.Cart {
+		digest, err = s.invoiceLinesDigest(ctx, lines)
+		if err != nil {
+			return nil, err
+		}
+	}
+	quote, err := s.rt.Checkouts.Preview(ctx, customer.UUID(), lines, digest)
+	if err != nil {
+		return nil, err
+	}
+	var options []billing.InvoicePaymentOption
+	if quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
+		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products())
+		if err != nil {
+			return nil, err
+		}
+	}
+	view := quote.Preview(options)
+	return &view, nil
+}
+
+// CreateMyCheckoutSession prepares the caller's purchase.
+func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActor, p billing.CreateMyCheckoutSessionParams, key string) (*billing.CheckoutSession, bool, bool, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, false, false, err
+	}
+	defer release()
+	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
+		return nil, false, false, err
+	}
+	var pay invoicePayment
+	if p.Payment != nil {
+		switch {
+		case p.PayURL != nil:
+			return nil, false, false, apperr.Invalidf("pay_url and payment are exclusive").WithParam("pay_url")
+		case p.ExpectedTotal == nil:
+			return nil, false, false, apperr.Invalidf("expected_total is required with a payment").WithParam("expected_total")
+		case key == "":
+			return nil, false, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required with a payment.")
+		}
+		pay, err = readInvoicePayment(p.Payment, p.Reusable)
+		if err != nil {
+			return nil, false, false, err
+		}
+	}
+	if p.Cart && len(p.Lines) > 0 {
+		return nil, false, false, apperr.Invalidf("choose the cart or lines").WithParam("lines")
+	}
+	facts := actor.checkout()
+	facts.Attribution = s.attribution(ctx, p.Attribution)
+	in := checkout.CreateInput{
+		CustomerID: actor.Customer.UUID(), Origin: billing.CheckoutSessionOriginCustomer, Lines: p.Lines, FromCart: p.Cart,
+		ExpectedTotal: p.ExpectedTotal, Facts: facts,
+	}
+	if p.Payment != nil {
+		in.CheckPayment = func(ctx context.Context, quote *invoices.Quote) error {
+			return s.checkoutPaymentUsable(ctx, quote, pay, actor.Customer)
+		}
+	}
+	if key != "" {
+		in.Key = "customer:" + actor.Customer.String() + ":" + key
+		if in.Digest, err = checkoutRequestDigest(p); err != nil {
+			return nil, false, false, err
+		}
+	}
+	if !p.Cart && key == "" {
+		if in.LinesDigest, err = s.invoiceLinesDigest(ctx, p.Lines); err != nil {
+			return nil, false, false, err
+		}
+	}
+	var url string
+	if p.PayURL != nil {
+		payOrigin, err := s.embeddedCheckoutOrigin(ctx, p.PayURL.Embedded)
+		if err != nil {
+			return nil, false, false, err
+		}
+		in.Attach = func(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, replay bool, now time.Time) error {
+			var err error
+			url, err = paymentpage.AttachCheckout(ctx, q, payOrigin, row, paymentpage.PayURL{Embedded: true, SavedPaymentMethods: true}, replay, now)
+			return err
+		}
+	}
+	session, replayed, err := s.rt.Checkouts.Create(ctx, in)
+	if err != nil {
+		return nil, false, false, err
+	}
+	if p.Payment != nil {
+		if actor.Present && session.OpenedAt == nil {
+			if err := s.rt.Checkouts.MarkOpened(ctx, session, actor.checkout()); err != nil {
+				s.Log.WarnContext(ctx, "checkout: cannot record that its payment page opened", logx.Err(err), "checkout_session_id", session.ID.String())
+			}
+		}
+		view, failed, err := s.PayCheckoutSession(ctx, actor, billing.CheckoutSessionID(session.ID), billing.PayInvoiceParams{
+			Payment: *p.Payment, ExpectedTotal: *p.ExpectedTotal, Reusable: p.Reusable,
+		}, key)
+		return view, replayed, failed, err
+	}
+	view, err := s.checkoutView(ctx, session, &actor)
+	s.showNewCheckoutURL(ctx, view, url)
+	return view, replayed, false, err
+}
+
+// checkoutPaymentUsable verifies that the supplied payment can collect the
+// quote before its session is written or another session's claim is replaced.
+func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quote, pay invoicePayment, customer billing.CustomerID) error {
+	_, inexact := moneyutil.NativeToRailMinorExact(quote.Currency, quote.Total)
+	if pay.solana == nil && pay.hosted == nil && inexact != nil {
+		return invoices.ErrOptionMissing
+	}
+	options, err := s.rt.CollectionAttemptService.CustomerInvoiceOptions(ctx, customer.UUID(), quote.Prices(), quote.Products())
+	if err != nil {
+		return err
+	}
+	switch {
+	case pay.card != nil:
+		option, err := payment.NewCardOption(options, pay.card.PSPID)
+		if err != nil {
+			return err
+		}
+		_, err = s.rt.CollectionAttemptService.NewCardBilling(ctx, *option, pay.card.Billing)
+		return err
+	case pay.solana != nil:
+		_, err := payment.SolanaOption(options, pay.solana.PSPID)
+		return err
+	case pay.hosted != nil:
+		if err := s.rt.CollectionAttemptService.CheckReturnURL(ctx, pay.hosted.ReturnURL); err != nil {
+			return err
+		}
+		option, err := payment.HostedOption(options, pay.hosted.PSPID)
+		if err != nil {
+			return err
+		}
+		if inexact != nil && models.Rail(option.Rail) != models.RailCCBill {
+			return invoices.ErrOptionMissing
+		}
+		return nil
+	}
+	pm, err := s.rt.PaymentMethodService.ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
+	if err != nil {
+		return fmt.Errorf("%w: %w", payment.ErrPaymentMethodStale, err)
+	}
+	if pm.Status != paymentmethods.StatusActive {
+		return fmt.Errorf("%w: the card is %s", payment.ErrPaymentMethodStale, pm.Status)
+	}
+	for _, o := range options {
+		if models.BasisTheoryCustody(pm.Custodian) {
+			if slices.Contains(o.SavedPaymentMethodIDs, pay.method) {
+				return nil
+			}
+			continue
+		}
+		if strings.EqualFold(string(pm.Rail), o.Rail) && pm.ChargeableOn(o.PSPID) {
+			return nil
+		}
+	}
+	return invoices.ErrOptionMissing
+}
+
+// CreateMerchantCheckoutSession prepares a purchaser's checkout from the
+// merchant's backend.
+func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.CreateCheckoutSessionParams, key string) (*billing.CheckoutSession, bool, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required")
+	}
+	if err := s.invoiceCustomerAllowed(ctx, p.CustomerID); err != nil {
+		return nil, false, err
+	}
+	digest, err := checkoutRequestDigest(p)
+	if err != nil {
+		return nil, false, err
+	}
+	in := checkout.CreateInput{
+		CustomerID: p.CustomerID.UUID(), Origin: billing.CheckoutSessionOriginMerchant, Lines: p.Lines,
+		ExpectedTotal: p.ExpectedTotal, Key: "merchant:" + key, Digest: digest,
+		Facts: invoices.CheckoutFacts{Attribution: s.attribution(ctx, p.Attribution)},
+	}
+	var url string
+	if p.PayURL != nil {
+		origin := s.rt.CheckoutOrigin()
+		if origin == "" {
+			return nil, false, apperr.New(http.StatusBadRequest, billing.CodePayURLUnavailable, "this deployment serves no checkout origin").WithParam("pay_url")
+		}
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		allowed, err := s.rt.ReturnOrigins(ctx, mid)
+		if err != nil {
+			return nil, false, err
+		}
+		if _, err := paymentpage.PlanCheckout(*p.PayURL, billing.CheckoutSessionID{}, allowed); err != nil {
+			return nil, false, err
+		}
+		if p.PayURL.Embedded {
+			if _, err := s.embedOrigins(ctx); err != nil {
+				if errors.Is(err, errEmbedOriginsRequired) {
+					err = errEmbedOriginsRequired.WithParam("pay_url.embedded")
+				}
+				return nil, false, err
+			}
+		}
+		in.Attach = func(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, replay bool, now time.Time) error {
+			plan, err := paymentpage.PlanCheckout(*p.PayURL, billing.CheckoutSessionID(row.ID), allowed)
+			if err != nil {
+				return err
+			}
+			url, err = paymentpage.AttachCheckout(ctx, q, origin, row, plan, replay, now)
+			return err
+		}
+	}
+	session, replayed, err := s.rt.Checkouts.Create(ctx, in)
+	if err != nil {
+		return nil, false, err
+	}
+	view, err := s.checkoutView(ctx, session, nil)
+	if err == nil {
+		view.Facts = session.Facts()
+	}
+	s.showNewCheckoutURL(ctx, view, url)
+	return view, replayed, err
+}
+
+func (s *Service) showNewCheckoutURL(ctx context.Context, view *billing.CheckoutSession, url string) {
+	if view == nil || view.Status != billing.CheckoutSessionOpen || url == "" {
+		return
+	}
+	view.PayURL = &url
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return
+	}
+	s.rt.Go("payment domain registration", func(ctx context.Context) {
+		if err := s.rt.RegisterPaymentDomain(ctx, mid); err != nil && ctx.Err() == nil {
+			s.Log.WarnContext(ctx, "payment domain: cannot queue its registration", logx.Err(err), "merchant_id", mid.String())
+		}
+	})
+}
+
+func checkoutRequestDigest(p any) ([]byte, error) {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(raw)
+	return sum[:], nil
+}
+
+func (s *Service) GetCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	session, err := s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())
+	if err != nil {
+		return nil, err
+	}
+	if actor.Customer.IsZero() {
+		view := session.View()
+		view.Facts = session.Facts()
+		return &view, nil
+	}
+	if actor.Present && session.OpenedAt == nil && session.Status == string(billing.CheckoutSessionOpen) {
+		if err := s.rt.Checkouts.MarkOpened(ctx, session, actor.checkout()); err != nil {
+			s.Log.WarnContext(ctx, "checkout: cannot record that its payment page opened", logx.Err(err), "checkout_session_id", id.String())
+		}
+	}
+	return s.checkoutView(ctx, session, &actor)
+}
+
+// ListCheckoutSessions pages the customer's purchases, or staff's merchant scope.
+func (s *Service) ListCheckoutSessions(ctx context.Context, customer billing.CustomerID, p billing.CheckoutSessionListParams) (billing.ListPage[billing.CheckoutSession], error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return billing.ListPage[billing.CheckoutSession]{}, err
+	}
+	defer release()
+	if !customer.IsZero() {
+		p.CustomerID = customer
+	}
+	switch p.Status {
+	case "", billing.CheckoutSessionOpen, billing.CheckoutSessionExpired, billing.CheckoutSessionComplete:
+	default:
+		return billing.ListPage[billing.CheckoutSession]{}, apperr.Invalidf("unknown checkout status").WithParam("status")
+	}
+	switch p.Origin {
+	case "", billing.CheckoutSessionOriginCustomer, billing.CheckoutSessionOriginMerchant:
+	default:
+		return billing.ListPage[billing.CheckoutSession]{}, apperr.Invalidf("unknown checkout origin").WithParam("origin")
+	}
+	return s.rt.Checkouts.List(ctx, p, customer.IsZero())
+}
+
+func (s *Service) ExpireCheckoutSession(ctx context.Context, id billing.CheckoutSessionID, customer uuid.UUID) (*billing.CheckoutSession, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	session, err := s.rt.Checkouts.Expire(ctx, id, customer)
+	if err != nil {
+		return nil, err
+	}
+	return s.checkoutView(ctx, session, nil)
+}
+
+func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID, p billing.PayInvoiceParams, key string) (*billing.CheckoutSession, bool, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	session, err := s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())
+	if err != nil {
+		return nil, false, err
+	}
+	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
+		return nil, false, err
+	}
+	if session.Total != p.ExpectedTotal {
+		return nil, false, invoices.ErrTotalChanged
+	}
+	pay, err := readInvoicePayment(&p.Payment, p.Reusable)
+	if err != nil {
+		return nil, false, err
+	}
+	var country string
+	if pay.card != nil && pay.card.Billing != nil && pay.card.Billing.Address != nil && pay.card.Billing.Address.Country != nil {
+		country = *pay.card.Billing.Address.Country
+	}
+	if actor.Present && (session.SubmittedAt == nil || country != "" || pay.method != uuid.Nil) {
+		if err := s.rt.Checkouts.MarkSubmitted(ctx, actor.Customer, id, actor.checkout(), country, pay.method, s.now()); err != nil {
+			s.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "checkout_session_id", id.String())
+		}
+	}
+	lines, err := s.checkoutFrozenQuote(ctx, session)
+	if err != nil {
+		return nil, false, err
+	}
+	key = "pay:" + strings.TrimSpace(key)
+	if err := s.reconsentPaying(ctx, actor.Customer.UUID(), pay.method, key); err != nil {
+		return nil, false, err
+	}
+	user := &payment.CustomerIdentity{ID: session.CustomerID.String(), ClientIP: actor.ClientIP}
+	identify := func(ctx context.Context, user *payment.CustomerIdentity) error { return s.identify(ctx, actor, user) }
+	outcome, err := s.rt.CollectionAttemptService.PayCheckout(ctx, session, payment.InvoicePayInput{
+		PaymentMethodID: pay.method, Card: pay.card, Hosted: pay.hosted, Solana: pay.solana,
+		User: user, Identify: identify, Key: key, Prices: lines.prices, Products: lines.products,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	current, err := s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())
+	if err != nil {
+		return nil, false, err
+	}
+	view, err := s.checkoutView(ctx, current, &actor)
+	return view, outcome.Failed, err
+}
+
+func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID, p billing.ConfirmInvoiceParams) (*billing.CheckoutSession, bool, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	session, err := s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())
+	if err != nil {
+		return nil, false, err
+	}
+	session, err = s.rt.Checkouts.ExpireIfDue(ctx, session)
+	if err != nil {
+		return nil, false, err
+	}
+	var failed bool
+	if session.Status == string(billing.CheckoutSessionOpen) {
+		var signature string
+		if p.Signature != nil {
+			signature = strings.TrimSpace(*p.Signature)
+		}
+		outcome, err := s.rt.CollectionAttemptService.ConfirmCheckout(ctx, session, actor.Principal, signature)
+		if err != nil {
+			return nil, false, err
+		}
+		failed = outcome.Failed
+		session, err = s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	view, err := s.checkoutView(ctx, session, &actor)
+	return view, failed && view != nil && view.Payment.LastPaymentError != nil, err
+}
+
+func (s *Service) checkoutFrozenQuote(ctx context.Context, session *checkout.Session) (frozenLines, error) {
+	var out frozenLines
+	for _, line := range session.Lines {
+		if err := s.frozenLine(ctx, &out, line.PriceID, line.ProductID); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, actor *InvoiceActor) (*billing.CheckoutSession, error) {
+	view := session.View()
+	if view.Status != billing.CheckoutSessionOpen {
+		return &view, nil
+	}
+	if actor != nil && actor.Present && view.Payment.Status == billing.InvoicePaymentRequiresAction {
+		action, err := s.rt.CollectionAttemptService.CheckoutNextAction(ctx, session, actor.Principal, s.rt.StripeEngines())
+		if err != nil {
+			return nil, err
+		}
+		view.Payment.NextAction = action
+	}
+	lines, err := s.checkoutFrozenQuote(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	options, err := s.invoiceOptions(ctx, session.CustomerID, actor, lines.prices, lines.products)
+	if err != nil {
+		return nil, err
+	}
+	if view.Payment.Status != billing.InvoicePaymentProcessing {
+		view.PaymentOptions = append(view.PaymentOptions, options...)
+	}
+	return &view, nil
+}

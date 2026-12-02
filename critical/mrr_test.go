@@ -161,12 +161,11 @@ func mrrPlan(t *testing.T, client *openrails.Client, key string, price billing.C
 func buyMRRPlan(t *testing.T, a *authorityWorld, provider *providerLedger, price billing.PriceID, total int64, key string) *billing.Subscription {
 	t.Helper()
 	token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(total), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(total), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status, string(raw))
+	invoice := paidCheckoutInvoice(t, a, raw)
+	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
 	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
@@ -444,19 +443,22 @@ func TestMRR(t *testing.T) {
 		require.NoError(t, err)
 		bob := customerOf(a.bob)
 		// Bob buys the membership on CCBill's FlexForm.
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}},
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}},
 			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.NotNil(t, invoice.Payment.NextAction, string(raw))
-		form, err := url.Parse(*invoice.Payment.NextAction.URL)
+		session := readCheckout(t, raw)
+		require.Nil(t, session.InvoiceID)
+		require.NotNil(t, session.Payment.NextAction, string(raw))
+		form, err := url.Parse(*session.Payment.NextAction.URL)
 		require.NoError(t, err)
 		status, body := ccbillNotice(t, a, "NewSaleSuccess", map[string]any{"subscriptionId": "0223344556677889900", "transactionId": "0812233445566778802",
 			"reservationId": form.Query().Get("reservationId"), "flexId": "critical-flex", "username": a.bob.Username, "billedInitialPrice": "10.00", "billedRecurringPrice": "10.00",
 			"billedCurrencyCode": "840", "nextRenewalDate": a.clock.Now().UTC().Add(720 * time.Hour).Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
 		require.Equal(t, http.StatusOK, status, body)
+		invoice := waitForCheckoutInvoice(t, a, session.ID)
+		require.Len(t, invoice.Lines, 1)
 		sub := onlySubscription(t, a.alpha, bob)
+		require.Equal(t, &sub.ID, invoice.Lines[0].SubscriptionID)
 		require.Equal(t, billing.SubscriptionMRR{Amount: ccbillMemberMRR, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID))
 		moves := mrrMoves(t, a.world, a.alpha, bob)
 		require.Equal(t, []string{mrrKind("USD", "new", ccbillMemberMRR)}, mrrKinds(moves))
@@ -662,14 +664,14 @@ func TestMRR(t *testing.T) {
 			require.Equal(t, "completed", receipts[0].Status)
 			// The run records the one instant every row it hid carries.
 			var affected struct {
-				Subscriptions   int       `json:"subscriptions"`
-				Payments        int       `json:"payments"`
-				InvoiceAttempts int       `json:"invoice_attempts"`
-				ProductAccess   int       `json:"product_access"`
-				DeletedAt       time.Time `json:"deleted_at"`
+				Subscriptions      int       `json:"subscriptions"`
+				Payments           int       `json:"payments"`
+				CollectionAttempts int       `json:"collection_attempts"`
+				ProductAccess      int       `json:"product_access"`
+				DeletedAt          time.Time `json:"deleted_at"`
 			}
 			require.NoError(t, json.Unmarshal(receipts[0].Affected, &affected))
-			require.Equal(t, [4]int{1, 0, 0, 0}, [4]int{affected.Subscriptions, affected.Payments, affected.InvoiceAttempts, affected.ProductAccess})
+			require.Equal(t, [4]int{1, 0, 0, 0}, [4]int{affected.Subscriptions, affected.Payments, affected.CollectionAttempts, affected.ProductAccess})
 			var deleted time.Time
 			require.NoError(t, w.pool.QueryRow(ctx, "SELECT deleted_at FROM "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 				w.alpha.MerchantID().UUID(), pruned.ID.UUID()).Scan(&deleted))

@@ -66,15 +66,15 @@ func (s *Service) requirePriceService() (*catalog.PriceService, error) {
 	return rt.PriceService, nil
 }
 
-func (s *Service) requireInvoiceAttemptService() (*payment.InvoiceAttemptService, error) {
+func (s *Service) requireCollectionAttemptService() (*payment.CollectionAttemptService, error) {
 	rt, err := s.runtime()
 	if err != nil {
 		return nil, err
 	}
-	if rt.InvoiceAttemptService == nil {
+	if rt.CollectionAttemptService == nil {
 		return nil, fmt.Errorf("billing service: not initialized")
 	}
-	return rt.InvoiceAttemptService, nil
+	return rt.CollectionAttemptService, nil
 }
 
 func (s *Service) requireDB() (*db.DB, error) {

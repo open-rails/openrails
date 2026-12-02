@@ -66,7 +66,7 @@ func (s *billingShop) save(t *testing.T, details *billing.BillingDetails) (int, 
 // also vaults it with its billing.
 func (s *billingShop) buy(t *testing.T, details *billing.BillingDetails, key string) (int, []byte) {
 	t.Helper()
-	return s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: s.price}}, ExpectedTotal: ptr(int64(10_000_000)),
+	return s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: s.price}}, ExpectedTotal: ptr(int64(10_000_000)),
 		Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: s.token(), BillingDetails: details}}, map[string]string{"Idempotency-Key": key})
 }
 
@@ -118,15 +118,18 @@ func TestBillingFields(t *testing.T) {
 		requireBillingRefusal(t, status, raw, "billing_details.address.country")
 		status, raw = s.buy(t, billedTo("US", ""), "us-without-zip")
 		requireBillingRefusal(t, status, raw, "payment.billing_details.address.postal_code")
-		invoices, err := s.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID))})
+		customer := billing.CustomerID(uuid.MustParse(s.alice.ID))
+		sessions, err := s.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Empty(t, sessions.Items, "a refused one-call buy makes no session")
+		invoices, err := s.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, invoices.Items, "a refused one-call buy makes no invoice")
 
-		status, raw = s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: s.price}}})
+		status, raw = s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: s.price}}})
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		pay := "/v1/me/invoices/" + invoice.ID.String() + "/pay"
+		session := readCheckout(t, raw)
+		pay := "/v1/me/checkout-sessions/" + session.ID.String() + "/pay"
 		status, raw = s.request(t, http.MethodPost, pay, s.aliceToken, billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: s.token(), BillingDetails: billedTo("US", "")}, ExpectedTotal: 10_000_000},
 			map[string]string{"Idempotency-Key": "pay-us-without-zip"})
 		requireBillingRefusal(t, status, raw, "payment.billing_details.address.postal_code")
@@ -143,6 +146,7 @@ func TestBillingFields(t *testing.T) {
 		status, raw = s.request(t, http.MethodPost, pay, s.aliceToken, billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: s.token(), BillingDetails: billedTo("US", "94105")}, ExpectedTotal: 10_000_000, Reusable: ptr(true)},
 			map[string]string{"Idempotency-Key": "pay-us-with-zip"})
 		require.Equal(t, http.StatusOK, status, string(raw))
+		paidCheckoutInvoice(t, s.authorityWorld, raw)
 		require.Equal(t, "94105", s.sold(t).Get("zip"))
 		require.Equal(t, "US", s.sold(t).Get("country"))
 	})
@@ -156,9 +160,7 @@ func TestBillingFields(t *testing.T) {
 
 		status, raw = s.buy(t, billedTo("DE", ""), "de-without-postcode")
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.Equal(t, billing.InvoiceComplete, invoice.Status)
+		paidCheckoutInvoice(t, s.authorityWorld, raw)
 		require.Equal(t, "add_customer", s.sold(t).Get("customer_vault"))
 		require.Equal(t, "DE", s.sold(t).Get("country"))
 		require.False(t, s.sold(t).Has("zip"))

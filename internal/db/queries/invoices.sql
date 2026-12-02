@@ -26,7 +26,7 @@ INSERT INTO billing.invoices (
 SELECT
     (SELECT count(*) FROM billing.invoices
      WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-       AND status = 'complete' AND (origin IN ('customer', 'merchant') OR subscription_bill_kind = 'initial')
+       AND status = 'paid' AND (origin IN ('customer', 'checkout', 'merchant') OR subscription_bill_kind = 'initial')
        AND currency = ANY(sqlc.arg(money)::text[]))::int AS purchases,
     EXISTS (SELECT 1 FROM billing.mrr_movements
             WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
@@ -44,7 +44,7 @@ SET opened_at = sqlc.arg(now)::timestamptz,
     ip_country = COALESCE(ip_country, sqlc.narg(ip_country)::text),
     language = COALESCE(language, sqlc.narg(language)::text)
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND purchase_number IS NOT NULL AND opened_at IS NULL AND status = 'open'
+  AND purchase_number IS NOT NULL AND opened_at IS NULL AND status = 'open' AND payment_status <> 'processing'
   AND (expires_at IS NULL OR expires_at > sqlc.arg(now)::timestamptz);
 
 -- name: MarkCheckoutSubmitted :execrows
@@ -66,7 +66,7 @@ SET submitted_at = COALESCE(o.submitted_at, sqlc.arg(now)::timestamptz),
     billing_country = COALESCE(asked.billing_country, o.billing_country)
 FROM asked
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.customer_id = sqlc.arg(customer_id)::uuid AND o.id = sqlc.arg(id)::uuid
-  AND o.purchase_number IS NOT NULL AND o.status = 'open'
+  AND o.purchase_number IS NOT NULL AND o.status = 'open' AND o.payment_status <> 'processing'
   AND (o.expires_at IS NULL OR o.expires_at > sqlc.arg(now)::timestamptz)
   AND (o.submitted_at IS NULL OR (asked.billing_country IS NOT NULL AND asked.billing_country IS DISTINCT FROM o.billing_country));
 
@@ -77,7 +77,8 @@ UPDATE billing.subscriptions s
 SET checkout_invoice_id = o.id
 FROM billing.invoices o
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.checkout_invoice_id IS NULL
-  AND o.merchant_id = s.merchant_id AND o.id = sqlc.arg(invoice_id)::uuid AND o.purchase_number IS NOT NULL
+  AND o.merchant_id = s.merchant_id AND o.customer_id = s.customer_id AND o.id = sqlc.arg(invoice_id)::uuid
+  AND (o.checkout_session_id IS NOT NULL OR o.purchase_number IS NOT NULL)
 RETURNING s.*;
 
 -- name: InheritSubscriptionCheckout :many
@@ -101,24 +102,24 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND num_nonnulls(attribution_source, attribution_medium, attribution_campaign, attribution_term,
       attribution_content, attribution_referrer, attribution_affiliate) > 0;
 
--- name: GetOpenInvoiceByLines :one
--- The customer's open invoice of these lines, expired or not.
-SELECT id, expires_at FROM billing.invoices
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND lines_digest = sqlc.arg(lines_digest)::bytea AND status = 'open';
-
 -- name: CreateRenewalInvoice :execrows
 -- A renewal's invoice, once per subscription and period: zero rows when it
 -- exists. It names the checkout that bought its subscription.
+WITH original AS (
+    SELECT s.checkout_invoice_id, o.checkout_session_id
+    FROM billing.subscriptions s
+    JOIN billing.invoices o ON o.merchant_id = s.merchant_id AND o.id = s.checkout_invoice_id
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(subscription_id)::uuid
+)
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind, checkout_invoice_id
+    subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind, checkout_invoice_id, checkout_session_id
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, 'subscription',
     'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint,
     sqlc.arg(subscription_id)::uuid, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
     sqlc.arg(due_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, 'renewal',
-    (SELECT s.checkout_invoice_id FROM billing.subscriptions s WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(subscription_id)::uuid)
+    (SELECT checkout_invoice_id FROM original), (SELECT checkout_session_id FROM original)
 )
 ON CONFLICT (merchant_id, subscription_id, period_starts_at) WHERE origin = 'subscription' AND collection_owner = 'engine' AND subscription_bill_kind = 'renewal' DO NOTHING;
 
@@ -135,13 +136,13 @@ SET status = 'void', voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.a
     payment_id = sqlc.narg(payment_id)::uuid,
     payment_status = CASE WHEN sqlc.narg(payment_id)::uuid IS NULL THEN 'requires_payment_method' ELSE 'succeeded' END
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND origin = 'subscription' AND status IN ('open', 'processing');
+  AND origin = 'subscription' AND status = 'open';
 
 -- name: GetOpenRenewalInvoice :one
 -- The subscription's unpaid renewal, if any.
 SELECT * FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND origin = 'subscription' AND collection_owner = 'engine' AND subscription_bill_kind = 'renewal'
-  AND subscription_id = sqlc.arg(subscription_id)::uuid AND status IN ('open', 'processing')
+  AND subscription_id = sqlc.arg(subscription_id)::uuid AND status = 'open'
 ORDER BY period_starts_at DESC
 LIMIT 1;
 
@@ -184,12 +185,12 @@ SELECT o.* FROM billing.invoices o
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_id)::uuid IS NULL OR o.customer_id = sqlc.narg(customer_id)::uuid)
   AND (sqlc.narg(status)::text IS NULL OR sqlc.narg(status)::text = CASE
-        WHEN o.status = 'open' AND o.collection_owner = 'engine' AND o.expires_at <= sqlc.arg(now)::timestamptz THEN 'expired' ELSE o.status END)
+        WHEN o.status = 'open' AND o.payment_status <> 'processing' AND o.collection_owner = 'engine' AND o.expires_at <= sqlc.arg(now)::timestamptz THEN 'expired' ELSE o.status END)
   AND NOT (sqlc.arg(omit_expired_purchases)::boolean AND o.origin = 'customer' AND (o.status = 'expired'
-        OR o.status = 'open' AND o.collection_owner = 'engine' AND o.expires_at <= sqlc.arg(now)::timestamptz))
+        OR o.status = 'open' AND o.payment_status <> 'processing' AND o.collection_owner = 'engine' AND o.expires_at <= sqlc.arg(now)::timestamptz))
   AND (sqlc.narg(origin)::text IS NULL OR o.origin = sqlc.narg(origin)::text)
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR o.subscription_id = sqlc.narg(subscription_id)::uuid)
-  AND (sqlc.narg(overdue_at)::timestamptz IS NULL OR (o.status = 'open' AND o.due_at < sqlc.narg(overdue_at)::timestamptz))
+  AND (sqlc.narg(overdue_at)::timestamptz IS NULL OR (o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at < sqlc.narg(overdue_at)::timestamptz))
   AND (sqlc.narg(price_id)::uuid IS NULL OR EXISTS (
         SELECT 1 FROM billing.invoice_lines l
         WHERE l.merchant_id = o.merchant_id AND l.invoice_id = o.id AND l.price_id = sqlc.narg(price_id)::uuid))
@@ -237,21 +238,20 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- customer's action on an attempt that has since ended.
 -- Admission is durable before provider execution: a lost process must not make
 -- potentially billable work look like a cart that still needs a payment method.
--- name: StartInvoiceAttempt :execrows
+-- name: StartCollectionAttempt :execrows
 UPDATE billing.invoices
-SET status = 'processing', payment_status = 'processing', attempt_id = sqlc.arg(attempt_id)::uuid, payment_method_id = sqlc.narg(payment_method_id)::uuid,
+SET payment_status = 'processing', attempt_id = sqlc.arg(attempt_id)::uuid, payment_method_id = sqlc.narg(payment_method_id)::uuid,
     psp_id = sqlc.arg(psp_id)::uuid, last_payment_error = NULL, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'open';
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'open' AND payment_status <> 'processing';
 
 -- name: SetInvoicePending :execrows
 -- The live attempt awaits the customer (the invoice stays open) or the
--- provider (the invoice is processing).
+-- provider (the payment is processing).
 UPDATE billing.invoices
 SET payment_status = sqlc.arg(payment_status)::text,
-    status = CASE sqlc.arg(payment_status)::text WHEN 'processing' THEN 'processing' ELSE 'open' END,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND attempt_id = sqlc.arg(attempt_id)::uuid AND status IN ('open', 'processing')
+  AND attempt_id = sqlc.arg(attempt_id)::uuid AND status = 'open'
   AND sqlc.arg(payment_status)::text IN ('requires_action', 'processing');
 
 -- name: SetInvoiceDeclined :execrows
@@ -259,7 +259,7 @@ UPDATE billing.invoices
 SET status = 'open', payment_status = 'requires_payment_method', last_payment_error = sqlc.arg(last_payment_error)::jsonb,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND attempt_id = sqlc.arg(attempt_id)::uuid AND status IN ('open', 'processing');
+  AND attempt_id = sqlc.arg(attempt_id)::uuid AND status = 'open';
 
 -- name: SetInvoicePaymentMethod :execrows
 -- The card a new card's charge saved, once it exists.
@@ -267,11 +267,11 @@ UPDATE billing.invoices
 SET payment_method_id = sqlc.arg(payment_method_id)::uuid, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
--- name: SetInvoiceComplete :execrows
+-- name: SetInvoicePaid :execrows
 UPDATE billing.invoices
-SET status = 'complete', payment_status = 'succeeded', number = sqlc.arg(number)::bigint, payment_id = sqlc.narg(payment_id)::uuid,
+SET status = 'paid', payment_status = 'succeeded', number = sqlc.arg(number)::bigint, payment_id = sqlc.narg(payment_id)::uuid,
     completed_at = sqlc.arg(now)::timestamptz, last_payment_error = NULL, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status <> 'complete';
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status NOT IN ('paid', 'void');
 
 -- name: SetInvoiceLatePayment :execrows
 -- Money moved on a closed invoice whose claims were taken meanwhile: the
@@ -279,29 +279,33 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 UPDATE billing.invoices
 SET payment_id = sqlc.arg(payment_id)::uuid, payment_status = 'succeeded', updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND status IN ('canceled', 'expired') AND payment_id IS NULL;
+  AND status IN ('canceled', 'expired', 'void') AND payment_id IS NULL;
 
 -- name: CloseInvoice :execrows
 -- An invoice expires at its expires_at, however late the pass closes it.
 UPDATE billing.invoices
 SET status = sqlc.arg(status)::text, payment_status = 'requires_payment_method',
-    canceled_at = CASE WHEN sqlc.arg(status)::text = 'canceled' THEN sqlc.arg(now)::timestamptz ELSE canceled_at END,
     expired_at = CASE WHEN sqlc.arg(status)::text = 'expired' THEN LEAST(COALESCE(expires_at, sqlc.arg(now)::timestamptz), sqlc.arg(now)::timestamptz) ELSE expired_at END,
+    voided_at = CASE WHEN sqlc.arg(status)::text = 'void' THEN sqlc.arg(now)::timestamptz ELSE voided_at END,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND collection_owner = 'engine' AND status = 'open' AND sqlc.arg(status)::text IN ('canceled', 'expired');
+  AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing' AND sqlc.arg(status)::text IN ('expired', 'void');
 
 -- name: ListInvoiceExpiryMerchants :many
--- The expiry's work queue: merchants with a live invoice or an invoice attempt
+-- The expiry's work queue: merchants with a live invoice or a collection attempt
 -- waiting on its customer past its expiry, in id order after a cursor.
 SELECT merchant_id FROM (
     SELECT merchant_id FROM billing.invoices
-    WHERE collection_owner = 'engine' AND status = 'open' AND expires_at <= sqlc.arg(now)::timestamptz
+    WHERE collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing' AND expires_at <= sqlc.arg(now)::timestamptz
       AND merchant_id > sqlc.arg(after_merchant_id)::uuid
     UNION
-    SELECT merchant_id FROM billing.invoice_attempts
+    SELECT merchant_id FROM billing.checkout_sessions
+    WHERE status = 'open' AND payment_status <> 'processing' AND expires_at <= sqlc.arg(now)::timestamptz
+      AND merchant_id > sqlc.arg(after_merchant_id)::uuid
+    UNION
+    SELECT merchant_id FROM billing.collection_attempts
     WHERE expires_at IS NOT NULL AND expires_at < sqlc.arg(now)::timestamptz
-      AND deleted_at IS NULL AND status IN ('created', 'requires_action')
+      AND deleted_at IS NULL AND status IN ('created', 'requires_action') AND checkout_session_id IS NULL
       AND merchant_id > sqlc.arg(after_merchant_id)::uuid
 ) due
 ORDER BY merchant_id
@@ -311,7 +315,7 @@ LIMIT sqlc.arg(merchant_limit)::int;
 -- A merchant's live purchases past their expiry (no other invoice has one), in
 -- expiry order after a cursor.
 SELECT id, expires_at::timestamptz AS expires_at FROM billing.invoices
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND collection_owner = 'engine' AND status = 'open'
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing'
   AND expires_at <= sqlc.arg(now)::timestamptz
   AND (sqlc.narg(after_expires_at)::timestamptz IS NULL
        OR (expires_at, id) > (sqlc.narg(after_expires_at)::timestamptz, sqlc.narg(after_id)::uuid))
@@ -327,7 +331,7 @@ WHERE o.ctid IN (
     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.collection_owner = 'engine' AND c.status IN ('canceled', 'expired')
       AND c.payment_id IS NULL AND c.attempt_id IS NULL
       AND COALESCE(c.canceled_at, c.expired_at) < sqlc.arg(before)::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM billing.invoice_attempts a WHERE a.merchant_id = c.merchant_id AND a.invoice_id = c.id)
+      AND NOT EXISTS (SELECT 1 FROM billing.collection_attempts a WHERE a.merchant_id = c.merchant_id AND a.invoice_id = c.id)
     LIMIT sqlc.arg(row_limit)::int
 );
 
@@ -380,32 +384,33 @@ WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = sqlc.arg(c
   AND a.source_type IN ('purchase', 'grant') AND a.ends_at IS NULL AND a.revoked_at IS NULL AND a.deleted_at IS NULL
   AND a.starts_at <= sqlc.arg(now)::timestamptz;
 
--- name: CreateInvoiceAttempt :exec
+-- name: CreateCollectionAttempt :exec
 -- A card attempt starts created; a Solana one requires_action, with its
 -- reference.
-INSERT INTO billing.invoice_attempts (
-    id, merchant_id, customer_id, invoice_id, rail, status, reference, amount, currency,
+INSERT INTO billing.collection_attempts (
+    id, merchant_id, customer_id, invoice_id, checkout_session_id, rail, status, reference, amount, currency,
     expires_at, rail_state, psp_id, created_at, updated_at
 ) VALUES (
-    sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(invoice_id)::uuid,
+    sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid,
+    NULLIF(sqlc.arg(invoice_id)::uuid, '00000000-0000-0000-0000-000000000000'::uuid), sqlc.narg(checkout_session_id)::uuid,
     sqlc.arg(rail)::text, sqlc.arg(status)::text, sqlc.narg(reference)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency)::text,
     sqlc.arg(expires_at)::timestamptz, sqlc.arg(rail_state)::jsonb, sqlc.arg(psp_id)::uuid,
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 );
 
--- name: GetInvoiceAttempt :one
-SELECT * FROM billing.invoice_attempts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND invoice_id IS NOT NULL AND deleted_at IS NULL;
+-- name: GetCollectionAttempt :one
+SELECT * FROM billing.collection_attempts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL;
 
--- name: SetInvoiceAttemptStatus :execrows
+-- name: SetCollectionAttemptStatus :execrows
 -- A terminal attempt never moves again.
-UPDATE billing.invoice_attempts
+UPDATE billing.collection_attempts
 SET status = sqlc.arg(status)::text,
     payment_id = COALESCE(sqlc.narg(payment_id)::uuid, payment_id),
     transaction_id = COALESCE(sqlc.narg(transaction_id)::text, transaction_id),
     rail_state = COALESCE(rail_state, '{}'::jsonb) || COALESCE(sqlc.narg(rail_state)::jsonb, '{}'::jsonb),
     updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND invoice_id IS NOT NULL
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status IN ('created', 'requires_action', 'processing') AND deleted_at IS NULL;
 
 -- name: VoidPassedOverRenewals :execrows
@@ -414,7 +419,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 UPDATE billing.invoices
 SET status = 'void', voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz, payment_status = 'requires_payment_method'
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
-  AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open'
+  AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open' AND payment_status <> 'processing'
   AND period_starts_at < sqlc.arg(due)::timestamptz;
 
 -- name: VoidEndedRenewalInvoices :many
@@ -423,5 +428,5 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(s
 UPDATE billing.invoices o
 SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
-  AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open'
+  AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
 RETURNING o.id, o.customer_id, o.total, o.currency, o.voided_at;

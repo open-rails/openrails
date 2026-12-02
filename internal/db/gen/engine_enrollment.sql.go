@@ -152,9 +152,9 @@ type GetConflictingInvoiceClaimParams struct {
 }
 
 // An unpaid invoice of the customer claiming the product or its tier group.
-func (q *Queries) GetConflictingInvoiceClaim(ctx context.Context, arg GetConflictingInvoiceClaimParams) (uuid.UUID, error) {
+func (q *Queries) GetConflictingInvoiceClaim(ctx context.Context, arg GetConflictingInvoiceClaimParams) (*uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, getConflictingInvoiceClaim, arg.ProductID, arg.MerchantID, arg.CustomerID)
-	var invoice_id uuid.UUID
+	var invoice_id *uuid.UUID
 	err := row.Scan(&invoice_id)
 	return invoice_id, err
 }

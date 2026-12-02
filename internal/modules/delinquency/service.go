@@ -29,7 +29,7 @@ func init() { usage.Changed = changed }
 // and open or in collection.
 func counted(o gen.BillingInvoice) bool {
 	return o.Origin == "usage" && o.DueAt != nil && o.AmountPaid != nil && *o.AmountPaid < o.Total &&
-		(o.Status == string(billing.InvoiceOpen) || o.Status == string(billing.InvoiceProcessing))
+		o.Status == string(billing.InvoiceOpen)
 }
 
 // changed announces what a change to one usage invoice did to its customer's
@@ -71,7 +71,7 @@ func withChange(a account, before, after gen.BillingInvoice) account {
 	}
 	if counted(before) {
 		b.open = append(b.open, Invoice{ID: before.ID, DueAt: before.DueAt.UTC(), Due: before.Total - *before.AmountPaid,
-			Open: before.Status == string(billing.InvoiceOpen), CreatedAt: before.CreatedAt.UTC()})
+			Open: before.Status == string(billing.InvoiceOpen) && before.PaymentStatus != string(billing.InvoicePaymentProcessing), CreatedAt: before.CreatedAt.UTC()})
 	}
 	return b
 }

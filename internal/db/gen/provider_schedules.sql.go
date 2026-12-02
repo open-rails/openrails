@@ -294,7 +294,7 @@ const subscriptionRenewalSettledOn = `-- name: SubscriptionRenewalSettledOn :one
 SELECT EXISTS (SELECT 1 FROM billing.invoices
     WHERE merchant_id = $1::uuid AND origin = 'subscription' AND subscription_id = $2::uuid
       AND period_starts_at >= $3::timestamptz AND period_starts_at < $4::timestamptz
-      AND subscription_bill_kind = 'renewal' AND status = 'complete')::boolean
+      AND subscription_bill_kind = 'renewal' AND status = 'paid')::boolean
 `
 
 type SubscriptionRenewalSettledOnParams struct {

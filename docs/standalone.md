@@ -551,7 +551,8 @@ prefix `openrails_st_<key_id>` identifies it. Grant a backend only what it needs
 | read or change configuration and archives | `merchant:config:read`, `merchant:config:manage` |
 | admit and report usage, limits and running charges (a gate needs both) | `merchant:usage:read`, `merchant:usage:manage` |
 | check entitlements | `merchant:entitlements:read` |
-| create invoices | `merchant:invoices:manage` |
+| create checkout sessions | `merchant:checkout-sessions:manage` |
+| issue invoices | `merchant:invoices:manage` |
 | read the event log | `merchant:events:read` |
 | read or act on customers | `merchant:customer:read`, `merchant:customer:manage` |
 
@@ -589,13 +590,7 @@ The server mounts none of OpenRails' own SCIM routes (`/v1/app/scim/v2`, [client
 
 ## The payment page
 
-An invoice's pay URL is a page on an origin of its own, `/pay/<invoice>#<secret>`,
-where the customer pays that one invoice. The server serves it at
-`checkout_origin` (the engine's `Config.CheckoutOrigin`), answering by `Host`: point
-that origin's DNS and TLS at the same server. The checkout origin has no path
-and must differ from `public_url`, the server's issuer and the
-frontend's origin: the page runs the PSPs' scripts and never shares an origin
-with the API or the console. Boot refuses otherwise. It is needed only for this page: with the embedded checkout or your own card form leave it unset, and an invoice asking for a pay URL is `400 pay_url_unavailable`.
+A hosted pay link at `/pay/<id>#<secret>` pays one checkout session or issued invoice. Set `checkout_origin` (the engine's `Config.CheckoutOrigin`) and point that origin's DNS and TLS at the server. The payment page runs payment providers' scripts, so its origin must have no path and be distinct from `public_url`, the issuer and the frontend's origin. An installation that uses only its own payment form can leave the origin unset. A request for a hosted URL then receives `400 pay_url_unavailable`.
 
 The page is built from `web/pay` and embedded in the release binary and image.
 A host building its own binary on `server` builds it with
@@ -843,7 +838,7 @@ Redis when configured, otherwise in each process's memory; never in PostgreSQL.
 
 | Bucket | Default per minute | Routes |
 |---|---|---|
-| `purchase` | 10 | `POST /v1/me/invoices`, an invoice's pay and confirm, `POST /v1/invoices/{id}/solana-pay` |
+| `purchase` | 10 | `POST /v1/me/checkout-sessions`, checkout and invoice pay and confirm, and their Solana Pay writes |
 | `subscribe` | 20 | the `/v1/me/subscriptions` writes |
 | `payment` | 40 | `/v1/me/payment-methods` |
 | `webhook` | 1200 | `/v1/webhooks/{rail}/{account_id}` |
@@ -981,7 +976,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `subscription_changes`, `operation_log`, `payment_attempts`, `rebill_cycles` | 25 months |
 | `provider_intents` | instruction-only intents 25 months after they last changed; the rest are permanent |
 | `operator_findings` | resolved ones, 12 months after resolved and last seen |
-| `invoice_attempts`; `invoices`, `invoice_lines` | attempts that never reached a provider 90 days after `expires_at`; unpaid closed invoices with no attempt, 397 days |
+| `collection_attempts`; `invoices`, `invoice_lines` | attempts that never reached a provider 90 days after `expires_at`; unpaid closed invoices with no attempt, 397 days |
 | `parked_provider_subscriptions` | 90 days after release |
 | `carts` | 30 days after `last_changed_at` |
 | the event log | 90 days |

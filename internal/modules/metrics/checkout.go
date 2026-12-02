@@ -47,7 +47,7 @@ func cardAttempts(m, lo, hi, asOf string) string {
          COALESCE(a.decline_cause, '') AS cause, a.rail, a.psp_id, a.client_network AS net,
          date_trunc('day', a.attempted_at, 'UTC') AS day,
          COALESCE(pm.fingerprint, a.card_bin || ':' || a.card_last4, a.card_brand || ':' || a.card_last4, a.payment_method_id::text) AS card,
-         COALESCE(s.product_id, pr.product_id, il.product_id) AS product_id
+         COALESCE(s.product_id, pr.product_id, il.product_id, cl.product_id) AS product_id
   FROM billing.payment_attempts a
   LEFT JOIN billing.payment_methods pm ON pm.merchant_id = a.merchant_id AND pm.id = a.payment_method_id
   LEFT JOIN billing.subscriptions s ON s.merchant_id = a.merchant_id AND s.id = a.subscription_id
@@ -55,6 +55,9 @@ func cardAttempts(m, lo, hi, asOf string) string {
   LEFT JOIN LATERAL (SELECT l.product_id FROM billing.invoice_lines l
     WHERE l.merchant_id = a.merchant_id AND l.invoice_id = a.invoice_id AND l.product_id IS NOT NULL
     ORDER BY l.position LIMIT 1) il ON true
+  LEFT JOIN LATERAL (SELECT l.product_id FROM billing.checkout_session_lines l
+    WHERE l.merchant_id = a.merchant_id AND l.checkout_session_id = a.checkout_session_id
+    ORDER BY l.position LIMIT 1) cl ON true
   WHERE a.merchant_id = %[1]s AND a.kind IN ('initial', 'verify')
     AND a.attempted_at >= %[2]s AND a.attempted_at < %[3]s AND a.attempted_at <= %[4]s
 ), tested AS MATERIALIZED (

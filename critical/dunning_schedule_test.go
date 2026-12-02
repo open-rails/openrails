@@ -267,7 +267,7 @@ func TestDunningSchedule(t *testing.T) {
 				require.Equal(t, http.StatusOK, status, string(raw))
 				var paid billing.Invoice
 				require.NoError(t, json.Unmarshal(raw, &paid))
-				require.Equal(t, billing.InvoiceComplete, paid.Status)
+				require.Equal(t, billing.InvoicePaid, paid.Status)
 				subscriptionState(t, a, sub.ID, "active")
 				require.Len(t, p.effects(t), 2, "enrollment and the renewal on the new card")
 			})

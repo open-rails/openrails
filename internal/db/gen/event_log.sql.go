@@ -177,7 +177,7 @@ func (q *Queries) GetEventLogStream(ctx context.Context, merchantID uuid.UUID) (
 }
 
 const getEventPaymentRefs = `-- name: GetEventPaymentRefs :one
-SELECT customer_id, subscription_id, invoice_id FROM billing.payments
+SELECT customer_id, subscription_id, invoice_id, checkout_session_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -187,16 +187,22 @@ type GetEventPaymentRefsParams struct {
 }
 
 type GetEventPaymentRefsRow struct {
-	CustomerID     uuid.UUID
-	SubscriptionID *uuid.UUID
-	InvoiceID      *uuid.UUID
+	CustomerID        uuid.UUID
+	SubscriptionID    *uuid.UUID
+	InvoiceID         *uuid.UUID
+	CheckoutSessionID *uuid.UUID
 }
 
 // What a payment's host fact names besides the payment.
 func (q *Queries) GetEventPaymentRefs(ctx context.Context, arg GetEventPaymentRefsParams) (GetEventPaymentRefsRow, error) {
 	row := q.db.QueryRow(ctx, getEventPaymentRefs, arg.MerchantID, arg.PaymentID)
 	var i GetEventPaymentRefsRow
-	err := row.Scan(&i.CustomerID, &i.SubscriptionID, &i.InvoiceID)
+	err := row.Scan(
+		&i.CustomerID,
+		&i.SubscriptionID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+	)
 	return i, err
 }
 

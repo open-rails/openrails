@@ -39,7 +39,7 @@ import (
 // recorded and held for refund when it paid an invoice, else refused, and the
 // merchant refunds and cancels it at CCBill.
 
-// ccbillFlow marks an invoice attempt paid on a CCBill FlexForm.
+// ccbillFlow marks a collection attempt paid on a CCBill FlexForm.
 const ccbillFlow = "ccbill_flexform"
 
 // ccbillPageTTL is how long an invoice waits on its CCBill page before another
@@ -73,20 +73,27 @@ var errCCBillSaleWaits = errors.New("ccbill sale waits: another payment on the i
 
 var ccbillPageLapsed = &billing.PaymentFailure{Reason: billing.DeclinePaymentPageExpired, Message: "The payment page expired before you paid."}
 
-func ccbillAttempt(attempt gen.BillingInvoiceAttempt) bool {
+func ccbillAttempt(attempt gen.BillingCollectionAttempt) bool {
 	return attempt.Rail == string(models.RailCCBill) && railStateText(attempt.RailState, "flow") == ccbillFlow
 }
 
-func ccbillPageLive(attempt gen.BillingInvoiceAttempt, now time.Time) bool {
-	return ccbillAttempt(attempt) && attempt.Status == string(models.InvoiceAttemptStatusRequiresAction) && attempt.ExpiresAt != nil && now.Before(*attempt.ExpiresAt)
+func ccbillPageLive(attempt gen.BillingCollectionAttempt, now time.Time) bool {
+	return ccbillAttempt(attempt) && attempt.Status == string(models.CollectionAttemptStatusRequiresAction) && attempt.ExpiresAt != nil && now.Before(*attempt.ExpiresAt)
 }
 
-// payInvoiceCCBill opens the invoice's CCBill page under attemptID, or answers
-// the page already open.
-func (s *InvoiceAttemptService) payInvoiceCCBill(ctx context.Context, in InvoicePayInput, option InvoiceOption, attemptID uuid.UUID, returnURL string) error {
-	invoice := in.Invoice
-	if len(invoice.Lines) != 1 || len(in.Prices) != 1 || invoice.Lines[0].BillingIntervalHours == nil || invoice.Lines[0].Quantity != nil && *invoice.Lines[0].Quantity != 1 {
-		return fmt.Errorf("%w: a CCBill sale is one seat of one subscription", ErrInvoiceAttemptValidation)
+// payCCBill opens the payable's CCBill FlexForm under the collection attempt.
+func (s *CollectionAttemptService) payCCBill(ctx context.Context, in InvoicePayInput, target payable, option InvoiceOption, attemptID uuid.UUID, returnURL string) error {
+	if len(in.Prices) != 1 {
+		return fmt.Errorf("%w: a CCBill sale is one seat of one subscription", ErrCollectionAttemptValidation)
+	}
+	var hours, quantity *int32
+	if target.session != nil && len(target.session.Lines) == 1 {
+		hours, quantity = target.session.Lines[0].BillingIntervalHours, target.session.Lines[0].Quantity
+	} else if target.invoice != nil && len(target.invoice.Lines) == 1 {
+		hours, quantity = target.invoice.Lines[0].BillingIntervalHours, target.invoice.Lines[0].Quantity
+	}
+	if hours == nil || quantity != nil && *quantity != 1 {
+		return fmt.Errorf("%w: a CCBill sale is one seat of one subscription", ErrCollectionAttemptValidation)
 	}
 	linked := *in.Prices[0]
 	// A stand-in sells the line of ours on its CCBill provider price's FlexForm.
@@ -128,7 +135,7 @@ func (s *InvoiceAttemptService) payInvoiceCCBill(ctx context.Context, in Invoice
 	username := strings.TrimSpace(in.User.Username)
 	link, err := client.GenerateFlexFormURL(&ccbill.GenerateFlexFormURLParams{
 		Username: username, Email: strings.TrimSpace(*in.User.Email), FlexID: flex,
-		ReservationID: billing.InvoiceAttemptID(attemptID).String(), Currency: invoice.Currency,
+		ReservationID: billing.CollectionAttemptID(attemptID).String(), Currency: target.currency,
 	})
 	if errors.Is(err, ccbill.ErrReadOnly) {
 		return ErrProviderWritesDisabled
@@ -138,7 +145,7 @@ func (s *InvoiceAttemptService) payInvoiceCCBill(ctx context.Context, in Invoice
 	}
 	state, err := json.Marshal(map[string]any{
 		"flow": ccbillFlow, "return_url": returnURL, "checkout_url": link.RedirectURL, "flex_id": flex,
-		"recurring_billing_option_id": rbo, "username": username, "interval_hours": strconv.Itoa(int(*invoice.Lines[0].BillingIntervalHours)),
+		"recurring_billing_option_id": rbo, "username": username, "interval_hours": strconv.Itoa(int(*hours)),
 		"price_id": linked.ID.String(),
 	})
 	if err != nil {
@@ -150,6 +157,10 @@ func (s *InvoiceAttemptService) payInvoiceCCBill(ctx context.Context, in Invoice
 	}
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.db.NewWithPgxTx(tx)
+		if target.session != nil {
+			return s.startHostedAttempt(ctx, d, mid.UUID(), target, attemptID, option, state, ccbillPageTTL)
+		}
+		invoice := target.invoice
 		q := d.Gen(ctx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: invoice.CustomerID}); err != nil {
 			return err
@@ -160,7 +171,7 @@ func (s *InvoiceAttemptService) payInvoiceCCBill(ctx context.Context, in Invoice
 		}
 		now := s.now().UTC().Truncate(time.Microsecond)
 		if current.PaymentStatus == string(billing.InvoicePaymentRequiresAction) && current.AttemptID != nil {
-			live, err := q.GetInvoiceAttempt(ctx, gen.GetInvoiceAttemptParams{MerchantID: mid.UUID(), ID: *current.AttemptID})
+			live, err := q.GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: *current.AttemptID})
 			if err != nil {
 				return err
 			}
@@ -172,7 +183,7 @@ func (s *InvoiceAttemptService) payInvoiceCCBill(ctx context.Context, in Invoice
 			return err
 		}
 		switch {
-		case current.Status == string(billing.InvoiceProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
+		case current.PaymentStatus == string(billing.InvoicePaymentProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
 			return invoices.ErrInProgress
 		case !invoices.Payable(current, now):
 			return invoices.ErrNotPayable
@@ -184,12 +195,12 @@ func (s *InvoiceAttemptService) payInvoiceCCBill(ctx context.Context, in Invoice
 		if current.ExpiresAt != nil && current.ExpiresAt.Before(expires) {
 			expires = *current.ExpiresAt
 		}
-		if err := q.CreateInvoiceAttempt(ctx, gen.CreateInvoiceAttemptParams{ID: attemptID, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: invoice.ID,
-			Rail: string(models.RailCCBill), Status: string(models.InvoiceAttemptStatusRequiresAction), Amount: current.Total, Currency: current.Currency,
+		if err := q.CreateCollectionAttempt(ctx, gen.CreateCollectionAttemptParams{ID: attemptID, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: invoice.ID,
+			Rail: string(models.RailCCBill), Status: string(models.CollectionAttemptStatusRequiresAction), Amount: current.Total, Currency: current.Currency,
 			ExpiresAt: expires, RailState: state, PspID: option.PSPID, Now: now}); err != nil {
 			return err
 		}
-		if n, err := q.StartInvoiceAttempt(ctx, gen.StartInvoiceAttemptParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PspID: option.PSPID, Now: now}); err != nil || n != 1 {
+		if n, err := q.StartCollectionAttempt(ctx, gen.StartCollectionAttemptParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PspID: option.PSPID, Now: now}); err != nil || n != 1 {
 			return errors.Join(err, invoices.ErrNotPayable)
 		}
 		n, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PaymentStatus: string(billing.InvoicePaymentRequiresAction), Now: now})
@@ -204,12 +215,12 @@ func (s *InvoiceAttemptService) payInvoiceCCBill(ctx context.Context, in Invoice
 // transaction holding the invoice's lock: the attempt fails as expired and
 // the invoice takes another payment. A sale CCBill reports for it later
 // settles as a late sale.
-func (s *InvoiceAttemptService) releaseLapsedCCBill(ctx context.Context, d *db.DB, current *gen.BillingInvoice, now time.Time) error {
+func (s *CollectionAttemptService) releaseLapsedCCBill(ctx context.Context, d *db.DB, current *gen.BillingInvoice, now time.Time) error {
 	if s.invoices == nil || current.Status != string(billing.InvoiceOpen) || current.PaymentStatus != string(billing.InvoicePaymentRequiresAction) || current.AttemptID == nil {
 		return nil
 	}
 	q := d.Gen(ctx)
-	attempt, err := q.GetInvoiceAttempt(ctx, gen.GetInvoiceAttemptParams{MerchantID: current.MerchantID, ID: *current.AttemptID})
+	attempt, err := q.GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: current.MerchantID, ID: *current.AttemptID})
 	if err != nil {
 		return err
 	}
@@ -227,10 +238,53 @@ func (s *InvoiceAttemptService) releaseLapsedCCBill(ctx context.Context, d *db.D
 	return nil
 }
 
+// releaseLapsedCheckoutCCBill frees a session whose provider page lapsed.
+func (s *CollectionAttemptService) releaseLapsedCheckoutCCBill(ctx context.Context, d *db.DB, current *gen.BillingCheckoutSession, now time.Time) error {
+	if s.checkouts == nil || current.Status != string(billing.CheckoutSessionOpen) ||
+		current.PaymentStatus != string(billing.InvoicePaymentRequiresAction) || current.AttemptID == nil {
+		return nil
+	}
+	q := d.Gen(ctx)
+	attempt, err := q.GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: current.MerchantID, ID: *current.AttemptID})
+	if err != nil {
+		return err
+	}
+	if !ccbillAttempt(attempt) || ccbillPageLive(attempt, now) {
+		return nil
+	}
+	if err := s.checkouts.Declined(ctx, d, current.ID, attempt.ID, ccbillPageLapsed); err != nil {
+		return err
+	}
+	next, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: current.MerchantID, ID: current.ID})
+	if err == nil {
+		*current = next
+	}
+	return err
+}
+
+func (s *CollectionAttemptService) confirmCheckoutCCBill(ctx context.Context, attempt gen.BillingCollectionAttempt) (InvoiceCharge, error) {
+	if ccbillPageLive(attempt, s.now().UTC()) || attempt.CheckoutSessionID == nil {
+		return InvoiceCharge{}, nil
+	}
+	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.db.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: attempt.MerchantID, ID: attempt.CustomerID}); err != nil {
+			return err
+		}
+		current, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: attempt.MerchantID, ID: *attempt.CheckoutSessionID})
+		if err != nil || current.AttemptID == nil || *current.AttemptID != attempt.ID {
+			return err
+		}
+		return s.releaseLapsedCheckoutCCBill(ctx, d, &current, s.now().UTC())
+	})
+	return InvoiceCharge{Failed: err == nil}, err
+}
+
 // confirmInvoiceCCBill answers a customer back from CCBill: the sale settles
 // when CCBill reports it, so a live page waits, and a lapsed one frees the
 // invoice.
-func (s *InvoiceAttemptService) confirmInvoiceCCBill(ctx context.Context, attempt gen.BillingInvoiceAttempt) (InvoiceCharge, error) {
+func (s *CollectionAttemptService) confirmInvoiceCCBill(ctx context.Context, attempt gen.BillingCollectionAttempt) (InvoiceCharge, error) {
 	if ccbillPageLive(attempt, s.now().UTC()) || attempt.InvoiceID == nil {
 		return InvoiceCharge{}, nil
 	}
@@ -245,7 +299,7 @@ func (s *InvoiceAttemptService) confirmInvoiceCCBill(ctx context.Context, attemp
 	return InvoiceCharge{Failed: err == nil}, err
 }
 
-// SettleInvoiceCCBill settles the CCBill sale of an invoice attempt: in one
+// SettleInvoiceCCBill settles the CCBill sale of a collection attempt: in one
 // transaction the invoice completes and the subscription CCBill bills opens
 // with its access. A redelivered sale changes nothing. A sale for an invoice
 // another payment completed, or that closed while what it buys is held, is
@@ -255,7 +309,7 @@ func (s *InvoiceAttemptService) confirmInvoiceCCBill(ctx context.Context, attemp
 // One contradicting the attempt answers CCBillSaleUnhonored and writes
 // nothing. An unresolved other payment on the
 // invoice answers a retryable error.
-func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attemptID uuid.UUID, sale payments.CCBillSale) error {
+func (s *CollectionAttemptService) SettleInvoiceCCBill(ctx context.Context, attemptID uuid.UUID, sale payments.CCBillSale) error {
 	if s.invoices == nil {
 		return errors.New("invoice settlement is unavailable")
 	}
@@ -263,12 +317,12 @@ func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attempt
 	if err != nil {
 		return err
 	}
-	attempt, err := s.db.Gen(ctx).GetInvoiceAttempt(ctx, gen.GetInvoiceAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
+	attempt, err := s.db.Gen(ctx).GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
 	if err != nil {
 		return err
 	}
-	if !ccbillAttempt(attempt) || attempt.InvoiceID == nil {
-		return unhonored("not_ccbill_attempt", "invoice attempt %s was not paid on a CCBill FlexForm", attemptID)
+	if !ccbillAttempt(attempt) || (attempt.InvoiceID == nil && attempt.CheckoutSessionID == nil) {
+		return unhonored("not_ccbill_attempt", "collection attempt %s was not paid on a CCBill FlexForm", attemptID)
 	}
 	if psp := db.PSPIDFromContext(ctx); psp != uuid.Nil && psp != attempt.PspID {
 		return unhonored("account_mismatch", "the sale came from another CCBill account than attempt %s's", attemptID)
@@ -283,7 +337,7 @@ func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attempt
 	}
 	hours, _ := strconv.Atoi(railStateText(attempt.RailState, "interval_hours"))
 	if hours <= 0 {
-		return fmt.Errorf("invoice attempt %s has no billing interval", attemptID)
+		return fmt.Errorf("collection attempt %s has no billing interval", attemptID)
 	}
 	interval := time.Duration(hours) * time.Hour
 	end := start.Add(interval)
@@ -306,20 +360,41 @@ func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attempt
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: attempt.CustomerID}); err != nil {
 			return err
 		}
+		if attempt.CheckoutSessionID != nil {
+			checkoutRow, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: mid.UUID(), ID: *attempt.CheckoutSessionID})
+			if err != nil {
+				return err
+			}
+			if checkoutRow.Status == string(billing.CheckoutSessionOpen) &&
+				(checkoutRow.AttemptID == nil || *checkoutRow.AttemptID != attemptID) &&
+				(checkoutRow.PaymentStatus == string(billing.InvoicePaymentProcessing) || checkoutRow.PaymentStatus == string(billing.InvoicePaymentRequiresAction)) {
+				return errCCBillSaleWaits
+			}
+			charge := invoices.Charge{PaymentID: paymentID, AttemptID: attemptID, PSPID: attempt.PspID,
+				Rail: string(models.RailCCBill), TransactionID: sale.TransactionID, Amount: checkoutRow.Total, Currency: checkoutRow.Currency, PurchasedAt: start, Card: sale.Card,
+				Metadata: map[string]any{"ccbill_subscription_id": sale.SubscriptionID, "ccbill_flex_id": sale.FlexID, "collection_attempt_id": billing.CollectionAttemptID(attemptID).String()},
+				Enrolled: &invoices.Enrolled{RailSubscriptionID: sale.SubscriptionID, PeriodStart: start, PeriodEnd: end, PriceID: billedPrice}}
+			outcome, err := s.settleCollectionAttempt(ctx, d, attempt, charge)
+			if err != nil || outcome != invoices.OutcomeRefunded {
+				return err
+			}
+			return recordCCBillRepair(ctx, d, now, "ccbill_sale_checkout_unpayable", "checkout session", "checkout_session_id",
+				billing.CheckoutSessionID(checkoutRow.ID).String(), attempt, paymentID, sale)
+		}
 		invoice, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: mid.UUID(), ID: *attempt.InvoiceID})
 		if err != nil {
 			return err
 		}
-		current, err := q.GetInvoiceAttempt(ctx, gen.GetInvoiceAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
+		current, err := q.GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
 		if err != nil {
 			return err
 		}
 		ours := invoice.AttemptID != nil && *invoice.AttemptID == attemptID
 		charge := invoices.Charge{PaymentID: paymentID, AttemptID: attemptID, PSPID: attempt.PspID,
 			Rail: string(models.RailCCBill), TransactionID: sale.TransactionID, Amount: invoice.Total, Currency: invoice.Currency, PurchasedAt: start, Card: sale.Card,
-			Metadata: map[string]any{"ccbill_subscription_id": sale.SubscriptionID, "ccbill_flex_id": sale.FlexID, "invoice_attempt_id": billing.InvoiceAttemptID(attemptID).String()}}
+			Metadata: map[string]any{"ccbill_subscription_id": sale.SubscriptionID, "ccbill_flex_id": sale.FlexID, "collection_attempt_id": billing.CollectionAttemptID(attemptID).String()}}
 		switch {
-		case invoice.Status == string(billing.InvoiceComplete):
+		case invoice.Status == string(billing.InvoicePaid):
 			if ours && current.TransactionID != nil && *current.TransactionID == sale.TransactionID {
 				return nil
 			}
@@ -330,7 +405,7 @@ func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attempt
 				return err
 			}
 			return ccbillCancelRepair(ctx, d, now, "ccbill_sale_invoice_paid", attempt, invoice.ID, paymentID, sale)
-		case (invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired)) && invoice.PaymentID != nil && *invoice.PaymentID != paymentID:
+		case (invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired) || invoice.Status == string(billing.InvoiceVoid)) && invoice.PaymentID != nil && *invoice.PaymentID != paymentID:
 			// An earlier sale already landed on the closed invoice and is held
 			// for refund: this one is held beside it.
 			recorded, err := s.invoices.PaidAgain(ctx, d, invoice.ID, charge)
@@ -338,12 +413,12 @@ func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attempt
 				return err
 			}
 			return ccbillCancelRepair(ctx, d, now, "ccbill_sale_after_close", attempt, invoice.ID, paymentID, sale)
-		case !ours && (invoice.Status == string(billing.InvoiceProcessing) || invoice.PaymentStatus == string(billing.InvoicePaymentRequiresAction)):
+		case !ours && (invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) || invoice.PaymentStatus == string(billing.InvoicePaymentRequiresAction)):
 			return errCCBillSaleWaits
 		case !ours && invoice.Status == string(billing.InvoiceOpen) && !invoices.Expired(invoice, now):
 			// The page lapsed or was declined, and nothing else is in flight:
 			// the sale pays the invoice.
-			if n, err := q.StartInvoiceAttempt(ctx, gen.StartInvoiceAttemptParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PspID: attempt.PspID, Now: now}); err != nil || n != 1 {
+			if n, err := q.StartCollectionAttempt(ctx, gen.StartCollectionAttemptParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PspID: attempt.PspID, Now: now}); err != nil || n != 1 {
 				return errors.Join(err, invoices.ErrNotPayable)
 			}
 		}
@@ -364,19 +439,23 @@ func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attempt
 // ccbillCancelRepair raises the repair a sale held for refund needs: CCBill
 // bills its subscription until the merchant cancels it there. OpenRails
 // neither refunds nor cancels at CCBill.
-func ccbillCancelRepair(ctx context.Context, d *db.DB, now time.Time, operation string, attempt gen.BillingInvoiceAttempt, invoiceID, paymentID uuid.UUID, sale payments.CCBillSale) error {
+func ccbillCancelRepair(ctx context.Context, d *db.DB, now time.Time, operation string, attempt gen.BillingCollectionAttempt, invoiceID, paymentID uuid.UUID, sale payments.CCBillSale) error {
+	return recordCCBillRepair(ctx, d, now, operation, "invoice", "invoice_id", billing.InvoiceID(invoiceID).String(), attempt, paymentID, sale)
+}
+
+func recordCCBillRepair(ctx context.Context, d *db.DB, now time.Time, operation, kind, idKey, id string, attempt gen.BillingCollectionAttempt, paymentID uuid.UUID, sale payments.CCBillSale) error {
 	return alerting.RecordLedgerRepair(ctx, d, now, alerting.LedgerRepair{
 		Provider: string(models.RailCCBill), Operation: operation, TransactionID: sale.TransactionID,
 		CustomerID: attempt.CustomerID.String(), IdempotencyKey: operation + ":" + sale.TransactionID,
 		OriginalPaymentID: &paymentID, Err: errors.New("cancel the CCBill subscription and refund its sale"),
-		Action:   fmt.Sprintf("CCBill sale %s paid invoice %s after another payment settled it or after it closed: OpenRails recorded the sale and holds it for refund. Refund transaction %s and cancel subscription %s in CCBill's admin; CCBill keeps billing the subscription until you cancel it there.", sale.TransactionID, billing.InvoiceID(invoiceID), sale.TransactionID, sale.SubscriptionID),
-		Metadata: map[string]any{"rail_subscription_id": sale.SubscriptionID, "invoice_id": billing.InvoiceID(invoiceID).String(), "invoice_attempt_id": billing.InvoiceAttemptID(attempt.ID).String()},
+		Action:   fmt.Sprintf("CCBill sale %s paid %s %s after another payment settled it or after it closed: OpenRails recorded the sale and holds it for refund. Refund transaction %s and cancel subscription %s in CCBill's admin; CCBill keeps billing the subscription until you cancel it there.", sale.TransactionID, kind, id, sale.TransactionID, sale.SubscriptionID),
+		Metadata: map[string]any{"rail_subscription_id": sale.SubscriptionID, idKey: id, "collection_attempt_id": billing.CollectionAttemptID(attempt.ID).String()},
 	})
 }
 
 // ccbillSaleContradicts is why a sale is not the one its attempt offered:
 // another currency, amount, FlexForm or customer.
-func ccbillSaleContradicts(attempt gen.BillingInvoiceAttempt, sale payments.CCBillSale) string {
+func ccbillSaleContradicts(attempt gen.BillingCollectionAttempt, sale payments.CCBillSale) string {
 	if attempt.Amount == nil || attempt.Currency == nil || !strings.EqualFold(*attempt.Currency, sale.Currency) {
 		return fmt.Sprintf("billed currency %s is not the invoice's", sale.Currency)
 	}
@@ -405,11 +484,11 @@ func unhonored(reason, format string, args ...any) error {
 	return &payments.CCBillSaleUnhonored{Reason: reason, Detail: fmt.Sprintf(format, args...)}
 }
 
-// DeclineInvoiceCCBill records CCBill's decline of an invoice attempt's sale:
+// DeclineInvoiceCCBill records CCBill's decline of a collection attempt's sale:
 // the invoice takes another payment. It answers the attempt's customer, or
 // pgx.ErrNoRows when attemptID is no CCBill attempt. A settled attempt is
 // left as it is.
-func (s *InvoiceAttemptService) DeclineInvoiceCCBill(ctx context.Context, attemptID uuid.UUID, code, text string) (uuid.UUID, error) {
+func (s *CollectionAttemptService) DeclineInvoiceCCBill(ctx context.Context, attemptID uuid.UUID, code, text string) (uuid.UUID, error) {
 	if s.invoices == nil {
 		return uuid.Nil, errors.New("invoice settlement is unavailable")
 	}
@@ -417,14 +496,14 @@ func (s *InvoiceAttemptService) DeclineInvoiceCCBill(ctx context.Context, attemp
 	if err != nil {
 		return uuid.Nil, err
 	}
-	attempt, err := s.db.Gen(ctx).GetInvoiceAttempt(ctx, gen.GetInvoiceAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
+	attempt, err := s.db.Gen(ctx).GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if !ccbillAttempt(attempt) || attempt.InvoiceID == nil {
+	if !ccbillAttempt(attempt) || (attempt.InvoiceID == nil && attempt.CheckoutSessionID == nil) {
 		return uuid.Nil, pgx.ErrNoRows
 	}
-	if attempt.Status == string(models.InvoiceAttemptStatusSucceeded) {
+	if attempt.Status == string(models.CollectionAttemptStatusSucceeded) {
 		return attempt.CustomerID, nil
 	}
 	reason := decline.ClassifyEvidence(decline.Evidence{Rail: string(models.RailCCBill), Code: strings.TrimSpace(code), Text: strings.TrimSpace(text)}).Reason
@@ -433,6 +512,10 @@ func (s *InvoiceAttemptService) DeclineInvoiceCCBill(ctx context.Context, attemp
 	}
 	failure := reason.Failure()
 	return attempt.CustomerID, s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return s.invoices.Declined(ctx, s.db.NewWithPgxTx(tx), *attempt.InvoiceID, attemptID, &failure)
+		d := s.db.NewWithPgxTx(tx)
+		if attempt.CheckoutSessionID != nil {
+			return s.checkouts.Declined(ctx, d, *attempt.CheckoutSessionID, attemptID, &failure)
+		}
+		return s.invoices.Declined(ctx, d, *attempt.InvoiceID, attemptID, &failure)
 	})
 }

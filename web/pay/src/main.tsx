@@ -4,16 +4,16 @@ import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
 import { App } from "./app"
-import { invoiceIdFromPath, takeFragment } from "./secret"
+import { payableIdFromPath, takeFragment } from "./secret"
 import "./styles.css"
 
-const invoiceId = invoiceIdFromPath()
-const fragment = invoiceId ? takeFragment(invoiceId) : { secret: null }
+const payableId = payableIdFromPath()
+const fragment = payableId ? takeFragment(payableId) : { secret: null }
 const root = createRoot(document.getElementById("root")!)
 root.render(
   <StrictMode>
-    {invoiceId ? (
-      <App invoiceId={invoiceId} secret={fragment.secret} fallbacks={fragment.fallbacks} />
+    {payableId ? (
+      <App payableId={payableId} secret={fragment.secret} fallbacks={fragment.fallbacks} />
     ) : (
       <p>Not found.</p>
     )}

@@ -136,6 +136,9 @@ type MerchantSource string
 // MerchantInvoice: the merchant of the invoice its {id} names.
 const MerchantInvoice MerchantSource = "invoice"
 
+// MerchantCheckoutSession: the merchant of the checkout session named by {id}.
+const MerchantCheckoutSession MerchantSource = "checkout_session"
+
 // PayURLAccess is how the checkout origin serves a route under a
 // pay URL's secret, which acts as its invoice's customer.
 type PayURLAccess string
@@ -147,6 +150,8 @@ const (
 	PayURLMerchant PayURLAccess = "merchant"
 	// PayURLInvoice: a customer route whose {id} is the secret's invoice.
 	PayURLInvoice PayURLAccess = "invoice"
+	// PayURLCheckoutSession: a customer route whose {id} is the secret's session.
+	PayURLCheckoutSession PayURLAccess = "checkout_session"
 	// PayURLSavedCards: a customer route served only when the pay URL
 	// offers saved cards.
 	PayURLSavedCards PayURLAccess = "saved_cards"
@@ -342,7 +347,7 @@ func Catalog() []Route { return allRoutes }
 var allRoutes, index = func() ([]Route, map[string]Route) {
 	var all []Route
 	for _, resource := range [][]Route{
-		metaRoutes, configRoutes, invoicesRoutes, cartsRoutes, catalogRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes,
+		metaRoutes, configRoutes, invoicesRoutes, checkoutSessionRoutes, cartsRoutes, catalogRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes,
 		creditsRoutes, meteringRoutes, limitsRoutes, paymentsRoutes, paymentMethodsRoutes, agreementsRoutes, pspsRoutes,
 		merchantRoutes, messagesRoutes, opsRoutes, pendingActionsRoutes, provisioningRoutes,
 	} {
@@ -458,9 +463,9 @@ func (r Route) validate() error {
 		if r.Auth == AuthPublic && !r.NoConn {
 			return fmt.Errorf("a public route names its merchant in the request, or reads no merchant's rows (NoConn)")
 		}
-	case MerchantInvoice:
+	case MerchantInvoice, MerchantCheckoutSession:
 		if r.Auth != AuthPublic || r.NoConn || !strings.Contains(r.Path, "{id}") {
-			return fmt.Errorf("only a public route names its merchant, by the invoice its {id} names")
+			return fmt.Errorf("only a public route identifies its merchant by the document its {id} names")
 		}
 	default:
 		return fmt.Errorf("unknown merchant source %s", r.Merchant)
@@ -471,9 +476,10 @@ func (r Route) validate() error {
 		if r.Auth != AuthPublic {
 			return fmt.Errorf("a public pay URL route takes no credential")
 		}
-	case PayURLInvoice, PayURLSavedCards, PayURLMerchant:
-		if r.Auth != AuthCustomer || (r.PayURL == PayURLInvoice) != strings.Contains(r.Path, "{id}") {
-			return fmt.Errorf("a pay URL customer route is a customer route; an invoice route names the invoice as {id}")
+	case PayURLInvoice, PayURLCheckoutSession, PayURLSavedCards, PayURLMerchant:
+		namesDocument := r.PayURL == PayURLInvoice || r.PayURL == PayURLCheckoutSession
+		if r.Auth != AuthCustomer || namesDocument != strings.Contains(r.Path, "{id}") {
+			return fmt.Errorf("a document-specific pay URL route names the document as {id}")
 		}
 	default:
 		return fmt.Errorf("unknown pay URL access %s", r.PayURL)

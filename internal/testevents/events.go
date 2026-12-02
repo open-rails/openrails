@@ -48,7 +48,7 @@ func Hosts(ctx context.Context, c Reader, kind billing.HostEventType) (*billing.
 			case billing.HostEventProductEntitlementsChanged:
 				event.ProductEntitlements = new(billing.ProductEntitlementsChangedEvent)
 				payload = event.ProductEntitlements
-			case billing.HostEventInvoiceCompleted, billing.HostEventInvoiceRequiresAction, billing.HostEventInvoicePaymentFailed, billing.HostEventInvoiceCanceled, billing.HostEventInvoiceExpired, billing.HostEventInvoiceVoided:
+			case billing.HostEventInvoicePaid, billing.HostEventInvoiceRequiresAction, billing.HostEventInvoicePaymentFailed, billing.HostEventInvoiceCanceled, billing.HostEventInvoiceExpired, billing.HostEventInvoiceVoided:
 				event.Invoice = new(billing.InvoiceHostEvent)
 				payload = event.Invoice
 			case billing.HostEventMandateRevoked:

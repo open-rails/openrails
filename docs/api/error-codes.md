@@ -31,6 +31,10 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `card_requires_https` | 400 | `invalid_request_error` | Card data is accepted only over HTTPS. |
 | `catalog_benefit_overlap` | 409 | `invalid_request_error` | Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group. |
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
+| `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or its payment is processing. |
+| `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired. |
+| `collection_attempt_closed` | 409 | `invalid_request_error` | The collection attempt already completed or was canceled. |
+| `collection_attempt_expired` | 410 | `invalid_request_error` | The collection attempt expired before it was paid. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
 | `credit_grant_not_found` | 404 | `invalid_request_error` | The credit grant does not exist. |
@@ -74,17 +78,13 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `invalid_request_body` | 400 | `invalid_request_error` | The request body could not be read or is not one JSON value. |
 | `invalid_settlement_status_request` | 400 | `invalid_request_error` | A settlement status read needs a customer and a price. |
 | `invoice_action_not_allowed` | 409 | `invalid_request_error` | The invoice's origin or status does not allow this action. |
-| `invoice_attempt_closed` | 409 | `invalid_request_error` | The invoice attempt already completed or was canceled. |
-| `invoice_attempt_expired` | 410 | `invalid_request_error` | The invoice attempt expired before it was paid. |
 | `invoice_has_recurring_line` | 409 | `invalid_request_error` | An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid. |
-| `invoice_line_unavailable` | 422 | `invalid_request_error` | A line cannot be bought; param names it and metadata.code says why. |
-| `invoice_not_cancelable` | 409 | `invalid_request_error` | Only an open invoice, or one awaiting the customer's action, can be canceled. |
-| `invoice_not_payable` | 409 | `invalid_request_error` | The invoice takes no payment: it is paid, canceled or expired. |
-| `invoice_payment_in_progress` | 409 | `invalid_request_error` | A payment on this invoice is unresolved; read the invoice. |
-| `invoice_total_changed` | 409 | `invalid_request_error` | The invoice's total is not expected_total; preview it again. |
+| `invoice_not_payable` | 409 | `invalid_request_error` | The invoice takes no payment: it is paid, void, canceled or expired. |
+| `invoice_not_voidable` | 409 | `invalid_request_error` | An open merchant invoice can be voided while its payment is idle or awaiting the customer. |
 | `invoker_scoped_principal` | 403 | `authorization_error` | An invoker-scoped credential spends a customer's balance but may not manage the account. |
 | `lease_not_found` | 404 | `invalid_request_error` | No lease of the merchant has this id, which is older than the replay horizon; start a new lease. |
 | `limit_not_found` | 404 | `invalid_request_error` | The catalog declares no limit under this key. |
+| `line_unavailable` | 422 | `invalid_request_error` | A line cannot be bought; param names it and metadata.code says why. |
 | `merchant_config_read_only` | 409 | `invalid_request_error` | The merchant's configuration is read from a file; change the file. |
 | `merchant_mismatch` | 412 | `invalid_request_error` | The credential is bound to a different merchant than OpenRails-Expected-Merchant; the operation was not executed. |
 | `merchant_unit_unsupported` | 400 | `invalid_request_error` | The currency is one of the merchant's own units, which the operation does not take: it takes a currency from OpenRails' registry. |
@@ -191,6 +191,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `subscription_paid_through` | 409 | `invalid_request_error` | A canceled subscription to this product is still paid; buy again once its paid period ends. |
 | `subscription_resumable` | 409 | `invalid_request_error` | A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again. |
 | `too_many_buckets` | 400 | `invalid_request_error` | The window at the interval holds more buckets than a series answers (a usage series: 1,000); shorten the window or widen the interval. param is interval. |
+| `total_changed` | 409 | `invalid_request_error` | The total changed. Preview it again. |
 | `trial_unsupported_on_rail` | 400 | `invalid_request_error` | This rail cannot run a trial first phase. |
 | `trust_tier_pending` | 503 | `api_error` | The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly. |
 | `unknown_field` | 400 | `invalid_request_error` | The JSON body names a field the route does not accept; param is the field. |

@@ -117,9 +117,9 @@ func CheckLines(lines []billing.InvoiceLineParams) error {
 	return nil
 }
 
-// quote prices lines for customer through q (the caller's transaction when
+// Quote prices lines for customer through q (the caller's transaction when
 // creating). exceptInvoice's own claims do not refuse it.
-func (s *Service) quote(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, lines []billing.InvoiceLineParams, exceptInvoice uuid.UUID, at time.Time) (*Quote, error) {
+func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, lines []billing.InvoiceLineParams, exceptInvoice uuid.UUID, at time.Time) (*Quote, error) {
 	if err := CheckLines(lines); err != nil {
 		return nil, err
 	}
@@ -385,7 +385,7 @@ func (s *Service) refuseOwned(ctx context.Context, q *gen.Queries, merchantID, c
 			continue
 		}
 		for _, c := range claims {
-			if c.ClaimKey != l.ClaimKey || c.HolderType == "invoice" && (c.InvoiceID == exceptInvoice || lapsed[c.InvoiceID]) {
+			if c.ClaimKey != l.ClaimKey || (c.HolderType == "invoice" || c.HolderType == "checkout_session") && (c.HolderID == exceptInvoice || lapsed[c.HolderID]) {
 				continue
 			}
 			l.Refusal = claimRefusal(c)
@@ -404,25 +404,35 @@ func (s *Service) refuseOwned(ctx context.Context, q *gen.Queries, merchantID, c
 	return nil
 }
 
-// lapsedHolders are the claims' holding invoices past their expiry, whose
-// claims refuse nothing: a create expires them before it claims.
+// lapsedHolders identifies expired purchase holders that can release a claim.
 func lapsedHolders(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, claims []gen.BillingOwnershipClaim, at time.Time) (map[uuid.UUID]bool, error) {
-	var ids []uuid.UUID
+	var invoiceIDs, sessionIDs []uuid.UUID
 	for _, c := range claims {
-		if c.HolderType == "invoice" {
-			ids = append(ids, c.InvoiceID)
+		switch c.HolderType {
+		case "invoice":
+			invoiceIDs = append(invoiceIDs, c.HolderID)
+		case "checkout_session":
+			sessionIDs = append(sessionIDs, c.HolderID)
 		}
 	}
 	out := map[uuid.UUID]bool{}
-	if len(ids) == 0 {
-		return out, nil
+	if len(invoiceIDs) != 0 {
+		rows, err := q.ListInvoicesByIDs(ctx, gen.ListInvoicesByIDsParams{MerchantID: merchantID, Ids: invoiceIDs})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			out[row.ID] = Expired(row, at)
+		}
 	}
-	rows, err := q.ListInvoicesByIDs(ctx, gen.ListInvoicesByIDsParams{MerchantID: merchantID, Ids: ids})
-	if err != nil {
-		return nil, err
-	}
-	for _, o := range rows {
-		out[o.ID] = Expired(o, at)
+	if len(sessionIDs) != 0 {
+		rows, err := q.ListLapsedCheckoutHolders(ctx, gen.ListLapsedCheckoutHoldersParams{MerchantID: merchantID, Ids: sessionIDs, Now: at})
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range rows {
+			out[id] = true
+		}
 	}
 	return out, nil
 }
@@ -446,9 +456,12 @@ func claimRefusal(c gen.BillingOwnershipClaim) *billing.InvoiceLineRefusal {
 		return owned(billing.SubscriptionID(c.HolderID).String(), &hint, "The customer already has this subscription.")
 	case "product_access":
 		return owned(billing.ProductAccessID(c.HolderID).String(), nil, "The customer already owns this product.")
+	case "checkout_session":
+		hint := "resume"
+		return owned(billing.CheckoutSessionID(c.HolderID).String(), &hint, "Another checkout of the customer buys this.")
 	}
 	hint := "resume"
-	return owned(billing.InvoiceID(c.InvoiceID).String(), &hint, "Another unpaid invoice of the customer buys this.")
+	return owned(billing.InvoiceID(c.HolderID).String(), &hint, "Another unpaid invoice of the customer buys this.")
 }
 
 // creditSnapshot is a credit product's frozen benefit for one unit.

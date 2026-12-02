@@ -43,15 +43,17 @@ const (
 	// HostEventProductEntitlementsChanged is a product gaining or losing keys:
 	// every holder's access changed with it.
 	HostEventProductEntitlementsChanged HostEventType = "product.entitlements_changed"
-	// Invoice transitions: fulfil on invoice.completed.
-	HostEventInvoiceCompleted      HostEventType = "invoice.completed"
+	// Invoice transitions: fulfil on invoice.paid.
+	HostEventInvoicePaid           HostEventType = "invoice.paid"
 	HostEventInvoiceRequiresAction HostEventType = "invoice.requires_action"
 	HostEventInvoicePaymentFailed  HostEventType = "invoice.payment_failed"
 	HostEventInvoiceCanceled       HostEventType = "invoice.canceled"
 	HostEventInvoiceExpired        HostEventType = "invoice.expired"
 	// HostEventInvoiceVoided: a renewal invoice its subscription's end left
 	// unowed.
-	HostEventInvoiceVoided HostEventType = "invoice.voided"
+	HostEventInvoiceVoided     HostEventType = "invoice.voided"
+	HostEventCheckoutCompleted HostEventType = "checkout.session.completed"
+	HostEventCheckoutExpired   HostEventType = "checkout.session.expired"
 	// HostEventMandateRevoked: the customer revoked one of its charge
 	// agreements; the merchant charges nothing more under it.
 	HostEventMandateRevoked HostEventType = "mandate.revoked"
@@ -86,7 +88,7 @@ type BalanceHostEvent struct {
 
 // InvoiceHostEvent is one invoice transition: the invoice's status and its
 // payment's as the transition left them. Number and PaymentID are set on
-// invoice.completed.
+// invoice.paid.
 type InvoiceHostEvent struct {
 	InvoiceID     InvoiceID            `json:"invoice_id"`
 	CustomerID    CustomerID           `json:"customer_id"`

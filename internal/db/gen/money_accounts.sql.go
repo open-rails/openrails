@@ -268,7 +268,7 @@ FROM (
     UNION ALL
     SELECT customer_id, currency FROM billing.invoices
     WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-      AND origin = 'usage' AND status IN ('open', 'processing') AND amount_paid < total
+      AND origin = 'usage' AND status = 'open' AND amount_paid < total
 ) currencies
 ORDER BY customer_id, currency
 LIMIT $3::int
