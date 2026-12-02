@@ -278,10 +278,11 @@ func (s *PaymentService) refundLocked(ctx context.Context, originalPaymentID uui
 	}
 
 	refund := &models.Payment{
-		ID:             uuidutil.NewV7(),
-		CustomerID:     orig.CustomerID,
-		SubscriptionID: orig.SubscriptionID,
-		InvoiceID:      orig.InvoiceID,
+		ID:                uuidutil.NewV7(),
+		CustomerID:        orig.CustomerID,
+		SubscriptionID:    orig.SubscriptionID,
+		InvoiceID:         orig.InvoiceID,
+		CheckoutSessionID: orig.CheckoutSessionID,
 		RefundedPaymentID: func() *uuid.UUID {
 			id := orig.ID
 			return &id
@@ -361,10 +362,11 @@ func (s *PaymentService) reserveRefundLocked(ctx context.Context, originalPaymen
 	now := s.now()
 	kind := ReversalRefund
 	refund := &models.Payment{
-		ID:             uuidutil.NewV7(),
-		CustomerID:     orig.CustomerID,
-		SubscriptionID: orig.SubscriptionID,
-		InvoiceID:      orig.InvoiceID,
+		ID:                uuidutil.NewV7(),
+		CustomerID:        orig.CustomerID,
+		SubscriptionID:    orig.SubscriptionID,
+		InvoiceID:         orig.InvoiceID,
+		CheckoutSessionID: orig.CheckoutSessionID,
 		RefundedPaymentID: func() *uuid.UUID {
 			id := orig.ID
 			return &id

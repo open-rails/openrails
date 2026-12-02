@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -53,14 +54,9 @@ func (s *Service) GetInvoiceCollectionAttempt(ctx context.Context, actor *Invoic
 	if attempt.CustomerID != invoice.CustomerID || attempt.InvoiceID == nil || *attempt.InvoiceID != invoice.ID {
 		return nil, invoices.ErrNotFound
 	}
-	if attempt.Amount == nil || attempt.Currency == nil {
-		return nil, fmt.Errorf("collection attempt has no accepted amount")
-	}
-	result := &billing.CollectionAttempt{InvoiceID: id, CustomerID: billing.CustomerID(invoice.CustomerID), AttemptID: billing.CollectionAttemptID(attempt.ID),
-		State: attempt.Status, PSPID: billing.PSPID(attempt.PspID), Amount: *attempt.Amount, Currency: catalog.Currency(*attempt.Currency)}
-	if attempt.PaymentID != nil {
-		value := billing.PaymentID(*attempt.PaymentID)
-		result.PaymentID = &value
+	result, err := collectionReceipt(attempt)
+	if err != nil {
+		return nil, err
 	}
 	// The same immutable operation key is used by purchase admission. Unlike
 	// an invoice's latest payment, it cannot name a competing accepted attempt.
@@ -84,4 +80,55 @@ func (s *Service) GetInvoiceCollectionAttempt(ctx context.Context, actor *Invoic
 		result.PaymentMethodID = &value
 	}
 	return result, nil
+}
+
+// GetCheckoutCollectionAttempt reads the checkout's attempt for the original
+// payment key. It performs no provider read or write.
+func (s *Service) GetCheckoutCollectionAttempt(ctx context.Context, actor *InvoiceActor, id billing.CheckoutSessionID, key string) (*billing.CollectionAttempt, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	customer := uuid.Nil
+	if actor != nil {
+		customer = actor.Customer.UUID()
+	}
+	session, err := s.rt.Checkouts.Get(ctx, id, customer)
+	if err != nil {
+		return nil, err
+	}
+	attemptID := payment.CollectionAttemptID(session.MerchantID, session.ID, "pay:"+key)
+	attempt, err := s.rt.DB.Gen(ctx).GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: session.MerchantID, ID: attemptID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, checkout.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if attempt.CustomerID != session.CustomerID || attempt.CheckoutSessionID == nil || *attempt.CheckoutSessionID != session.ID {
+		return nil, checkout.ErrNotFound
+	}
+	return collectionReceipt(attempt)
+}
+
+func collectionReceipt(attempt gen.BillingCollectionAttempt) (*billing.CollectionAttempt, error) {
+	if attempt.Amount == nil || attempt.Currency == nil {
+		return nil, fmt.Errorf("collection attempt has no accepted amount")
+	}
+	out := &billing.CollectionAttempt{CustomerID: billing.CustomerID(attempt.CustomerID), AttemptID: billing.CollectionAttemptID(attempt.ID),
+		State: attempt.Status, PSPID: billing.PSPID(attempt.PspID), Amount: *attempt.Amount, Currency: catalog.Currency(*attempt.Currency)}
+	if attempt.InvoiceID != nil {
+		id := billing.InvoiceID(*attempt.InvoiceID)
+		out.InvoiceID = &id
+	}
+	if attempt.CheckoutSessionID != nil {
+		id := billing.CheckoutSessionID(*attempt.CheckoutSessionID)
+		out.CheckoutSessionID = &id
+	}
+	if attempt.PaymentID != nil {
+		id := billing.PaymentID(*attempt.PaymentID)
+		out.PaymentID = &id
+	}
+	return out, nil
 }

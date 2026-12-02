@@ -26,6 +26,8 @@ export type OpenRailsErrorCode =
   | "card_requires_https"
   | "catalog_benefit_overlap"
   | "catalog_revision_conflict"
+  | "checkout_session_not_expirable"
+  | "checkout_session_not_payable"
   | "collection_attempt_closed"
   | "collection_attempt_expired"
   | "credential_expired"
@@ -230,6 +232,8 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   card_requires_https: { status: 400, type: "invalid_request_error", meaning: "Card data is accepted only over HTTPS." },
   catalog_benefit_overlap: { status: 409, type: "invalid_request_error", meaning: "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group." },
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
+  checkout_session_not_expirable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or its payment is processing." },
+  checkout_session_not_payable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or expired." },
   collection_attempt_closed: { status: 409, type: "invalid_request_error", meaning: "The collection attempt already completed or was canceled." },
   collection_attempt_expired: { status: 410, type: "invalid_request_error", meaning: "The collection attempt expired before it was paid." },
   credential_expired: { status: 401, type: "authentication_error", meaning: "The credential has expired." },

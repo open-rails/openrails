@@ -51,8 +51,9 @@ type APIError struct {
 	Param      *string
 	Metadata   map[string]any
 	// Invoice is the invoice a failed payment left open.
-	Invoice *billing.Invoice
-	cause   error
+	Invoice         *billing.Invoice
+	CheckoutSession *billing.CheckoutSession
+	cause           error
 	// unregistered is the code Coded refused to answer.
 	unregistered billing.ErrorCode
 }
@@ -69,13 +70,14 @@ func (e *APIError) Error() string {
 func (e *APIError) ToResponse() ErrorResponse {
 	return ErrorResponse{
 		Error: ErrorDetails{
-			Type:      e.Type,
-			Code:      e.Code,
-			Message:   e.Message,
-			RequestID: e.RequestID,
-			Param:     e.Param,
-			Metadata:  e.Metadata,
-			Invoice:   e.Invoice,
+			Type:            e.Type,
+			Code:            e.Code,
+			Message:         e.Message,
+			RequestID:       e.RequestID,
+			Param:           e.Param,
+			Metadata:        e.Metadata,
+			Invoice:         e.Invoice,
+			CheckoutSession: e.CheckoutSession,
 		},
 	}
 }

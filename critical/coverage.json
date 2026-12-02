@@ -90,6 +90,11 @@
     {
       "id": "OR-J03-S08",
       "journey": "J03",
+      "name": "A hosted checkout link opens only its session, returns to the selected site, and expires with the session"
+    },
+    {
+      "id": "OR-J03-S09",
+      "journey": "J03",
       "name": "An embedded pay link reads its checkout once, discards completion messages for another session, and returns the session and invoice identities"
     },
     {

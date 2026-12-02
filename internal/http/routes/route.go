@@ -147,6 +147,8 @@ const (
 	PayURLMerchant PayURLAccess = "merchant"
 	// PayURLInvoice: a customer route whose {id} is the secret's invoice.
 	PayURLInvoice PayURLAccess = "invoice"
+	// PayURLCheckoutSession: a customer route whose {id} is the secret's session.
+	PayURLCheckoutSession PayURLAccess = "checkout_session"
 	// PayURLSavedCards: a customer route served only when the pay URL
 	// offers saved cards.
 	PayURLSavedCards PayURLAccess = "saved_cards"
@@ -471,9 +473,10 @@ func (r Route) validate() error {
 		if r.Auth != AuthPublic {
 			return fmt.Errorf("a public pay URL route takes no credential")
 		}
-	case PayURLInvoice, PayURLSavedCards, PayURLMerchant:
-		if r.Auth != AuthCustomer || (r.PayURL == PayURLInvoice) != strings.Contains(r.Path, "{id}") {
-			return fmt.Errorf("a pay URL customer route is a customer route; an invoice route names the invoice as {id}")
+	case PayURLInvoice, PayURLCheckoutSession, PayURLSavedCards, PayURLMerchant:
+		namesDocument := r.PayURL == PayURLInvoice || r.PayURL == PayURLCheckoutSession
+		if r.Auth != AuthCustomer || namesDocument != strings.Contains(r.Path, "{id}") {
+			return fmt.Errorf("a document-specific pay URL route names the document as {id}")
 		}
 	default:
 		return fmt.Errorf("unknown pay URL access %s", r.PayURL)

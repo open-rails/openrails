@@ -50,6 +50,10 @@ func paymentView(p *models.Payment, amountRefunded int64) billing.Payment {
 		id := billing.InvoiceID(*p.InvoiceID)
 		out.InvoiceID = &id
 	}
+	if p.CheckoutSessionID != nil {
+		id := billing.CheckoutSessionID(*p.CheckoutSessionID)
+		out.CheckoutSessionID = &id
+	}
 	if p.Channel == models.ChannelManual {
 		out.Channel = billing.ChannelManual
 	} else {

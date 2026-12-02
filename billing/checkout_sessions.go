@@ -107,8 +107,9 @@ type CheckoutPayURLParams struct {
 
 // CreateMyCheckoutSessionParams prepares the authenticated customer's purchase.
 type CreateMyCheckoutSessionParams struct {
-	Lines         []InvoiceLineParams `json:"lines,omitempty"`
-	Cart          bool                `json:"cart,omitempty"`
-	ExpectedTotal *int64              `json:"expected_total,string,omitempty"`
-	Attribution   *InvoiceAttribution `json:"attribution,omitempty"`
+	Lines         []InvoiceLineParams    `json:"lines,omitempty"`
+	Cart          bool                   `json:"cart,omitempty"`
+	ExpectedTotal *int64                 `json:"expected_total,string,omitempty"`
+	PayURL        *MyInvoicePayURLParams `json:"pay_url,omitempty"`
+	Attribution   *InvoiceAttribution    `json:"attribution,omitempty"`
 }

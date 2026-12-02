@@ -14,10 +14,11 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// Store keeps pay URLs on their invoices.
+// Store resolves the checkout origin’s payment capabilities.
 type Store struct {
 	db  *db.DB
 	Log *slog.Logger
@@ -64,7 +65,17 @@ func ReplayURL(ctx context.Context, q *gen.Queries, origin string, invoice gen.B
 		return "", nil
 	}
 
-	row, err := q.GetIdempotencyKey(ctx, gen.GetIdempotencyKeyParams{MerchantID: invoice.MerchantID, Operation: "pay_url_creation", IdempotencyKey: invoice.ID.String()})
+	secret, err := replaySecret(ctx, q, gen.GetIdempotencyKeyParams{
+		MerchantID: invoice.MerchantID, Operation: "pay_url_creation", IdempotencyKey: invoice.ID.String(),
+	}, invoice.PayUrlSecretHash, now)
+	if err != nil || secret == "" {
+		return "", err
+	}
+	return URL(origin, billing.InvoiceID(invoice.ID), secret), nil
+}
+
+func replaySecret(ctx context.Context, q *gen.Queries, key gen.GetIdempotencyKeyParams, storedHash []byte, now time.Time) (string, error) {
+	row, err := q.GetIdempotencyKey(ctx, key)
 	if db.IsNotFound(err) {
 		return "", nil
 	}
@@ -81,10 +92,10 @@ func ReplayURL(ctx context.Context, q *gen.Queries, origin string, invoice gen.B
 		return "", err
 	}
 	hash, ok := Hash(receipt.Secret)
-	if !ok || subtle.ConstantTimeCompare(hash, invoice.PayUrlSecretHash) != 1 {
+	if !ok || subtle.ConstantTimeCompare(hash, storedHash) != 1 {
 		return "", nil
 	}
-	return URL(origin, billing.InvoiceID(invoice.ID), receipt.Secret), nil
+	return receipt.Secret, nil
 }
 
 // Resolve finds the pay URL a presented secret opens: ErrNotFound for none
@@ -94,14 +105,26 @@ func (s *Store) Resolve(ctx context.Context, secret string, now time.Time) (PayU
 	if !ok || s == nil || s.db == nil {
 		return PayURL{}, ErrNotFound
 	}
-	mids, err := s.db.GenDirectory().ResolveInvoicePayURLMerchant(ctx, hash)
+	rows, err := s.db.GenDirectory().ResolvePayURLMerchant(ctx, hash)
 	if err != nil {
 		return PayURL{}, err
 	}
-	if len(mids) != 1 {
+	if len(rows) != 1 {
 		return PayURL{}, ErrNotFound
 	}
-	mid := billing.MerchantID(mids[0])
+	mid := billing.MerchantID(rows[0].MerchantID)
+	ctx = merchant.WithID(ctx, mid)
+	switch rows[0].Kind {
+	case "checkout_session":
+		return s.resolveCheckout(ctx, mid, hash, now)
+	case "invoice":
+		return s.resolveInvoice(ctx, mid, hash, now)
+	default:
+		return PayURL{}, ErrNotFound
+	}
+}
+
+func (s *Store) resolveInvoice(ctx context.Context, mid billing.MerchantID, hash []byte, now time.Time) (PayURL, error) {
 	row, err := s.db.Gen(ctx).GetInvoicePayURL(ctx, gen.GetInvoicePayURLParams{MerchantID: mid.UUID(), SecretHash: hash})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PayURL{}, ErrNotFound
@@ -117,18 +140,26 @@ func (s *Store) Resolve(ctx context.Context, secret string, now time.Time) (PayU
 		ExpiresAt: *row.PayUrlExpiresAt, SuccessURL: row.SuccessUrl, CancelURL: row.CancelUrl,
 		SavedPaymentMethods: *row.SavedPaymentMethods,
 	}
+	return checkExpiry(c, now)
+}
+
+func checkExpiry(c PayURL, now time.Time) (PayURL, error) {
 	if c.Expired(now) {
 		return c, ErrExpired
 	}
 	return c, nil
 }
 
-// MaxDeclines caps the card attempts a pay URL's invoice may have declined
-// (card testing): the merchant makes a new invoice after that.
+// MaxDeclines caps the card attempts that a document's pay URL may decline.
 const MaxDeclines = 10
 
-// Exhausted reports whether c's invoice has taken MaxDeclines declines.
+// Exhausted reports whether the document has reached MaxDeclines.
 func (s *Store) Exhausted(ctx context.Context, c PayURL) (bool, error) {
-	n, err := s.db.Gen(ctx).CountInvoiceDeclines(ctx, gen.CountInvoiceDeclinesParams{MerchantID: c.MerchantID.UUID(), InvoiceID: c.InvoiceID.UUID()})
+	q := s.db.Gen(ctx)
+	if !c.CheckoutSessionID.IsZero() {
+		n, err := q.CountCheckoutDeclines(ctx, gen.CountCheckoutDeclinesParams{MerchantID: c.MerchantID.UUID(), CheckoutSessionID: c.CheckoutSessionID.UUID()})
+		return n >= MaxDeclines, err
+	}
+	n, err := q.CountInvoiceDeclines(ctx, gen.CountInvoiceDeclinesParams{MerchantID: c.MerchantID.UUID(), InvoiceID: c.InvoiceID.UUID()})
 	return n >= MaxDeclines, err
 }

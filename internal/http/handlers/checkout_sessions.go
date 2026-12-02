@@ -8,7 +8,9 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/intents"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
@@ -24,6 +26,9 @@ func checkoutSessionID(r *httprequest.Request) (billing.CheckoutSessionID, bool)
 func CreateMyCheckoutSession(r *httprequest.Request) {
 	var p billing.CreateMyCheckoutSessionParams
 	if !r.BindJSON(&p) || refuseCardNumber(r, p) {
+		return
+	}
+	if p.PayURL != nil && !signedInPerson(r) {
 		return
 	}
 	actor := invoiceActor(r, false)
@@ -128,8 +133,8 @@ func PayMyCheckoutSession(r *httprequest.Request) {
 	if actor == nil {
 		return
 	}
-	var p billing.PayInvoiceParams
-	if !r.BindJSON(&p) || refuseCardNumber(r, p) {
+	p, ok := readPaymentRequest(r)
+	if !ok || !payURLPayment(r, p) {
 		return
 	}
 	key := invoiceKey(r)
@@ -140,13 +145,16 @@ func PayMyCheckoutSession(r *httprequest.Request) {
 	if svc == nil {
 		return
 	}
-	session, failed, err := svc.PayCheckoutSession(r.Request.Context(), *actor, id, p, key)
+	ctx := intents.WithInvoiceCaptchaSubjects(r.Request.Context(), middleware.SubjectKeysFromContext(r.Request.Context()))
+	session, failed, err := svc.PayCheckoutSession(ctx, *actor, id, p, key)
 	if err != nil {
 		writeInvoiceError(r, err)
 		return
 	}
 	if failed {
-		r.ErrorCode(billing.CodePaymentFailed, "The payment page could not be opened.")
+		failure := api.Coded(billing.CodePaymentFailed, "The payment could not be completed.")
+		failure.CheckoutSession = session
+		r.APIError(failure)
 		return
 	}
 	writeCheckout(r, session, nil)
@@ -164,6 +172,24 @@ func ConfirmMyCheckoutSession(r *httprequest.Request) {
 	}
 	session, err := svc.ConfirmCheckoutSession(r.Request.Context(), *actor, id)
 	writeCheckout(r, session, err)
+}
+
+// ReportMyCheckoutPayURLFailure records a frame load failure from the customer's app.
+func ReportMyCheckoutPayURLFailure(r *httprequest.Request) {
+	actor := invoiceActor(r, false)
+	if actor == nil {
+		return
+	}
+	id, ok := checkoutSessionID(r)
+	svc := invoiceService(r)
+	if !ok || svc == nil {
+		return
+	}
+	if err := svc.ReportCheckoutPayURLFailure(r.Request.Context(), *actor, id); err != nil {
+		writeInvoiceError(r, err)
+		return
+	}
+	r.NoContent()
 }
 
 func writeCheckout(r *httprequest.Request, session *billing.CheckoutSession, err error) {

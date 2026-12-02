@@ -154,3 +154,18 @@ FROM billing.checkout_session_lines line
 JOIN billing.checkout_sessions checkout ON checkout.merchant_id = line.merchant_id AND checkout.id = line.checkout_session_id
 WHERE line.merchant_id = sqlc.arg(merchant_id)::uuid AND line.checkout_session_id = sqlc.arg(checkout_session_id)::uuid
 ORDER BY line."position";
+
+-- name: RecordCheckoutLatePayment :execrows
+UPDATE billing.checkout_sessions
+SET payment_id = sqlc.arg(payment_id)::uuid, payment_status = 'succeeded', updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND status = 'expired' AND payment_id IS NULL;
+
+-- name: MarkCheckoutSessionSubmitted :exec
+UPDATE billing.checkout_sessions
+SET submitted_at = coalesce(submitted_at, sqlc.arg(now)::timestamptz),
+    ip_country = coalesce(ip_country, sqlc.narg(ip_country)::text),
+    language = coalesce(language, sqlc.narg(language)::text)
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'open'
+  AND expires_at > sqlc.arg(now)::timestamptz;

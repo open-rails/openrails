@@ -108,6 +108,33 @@ func (c *Client) MarkInvoiceUncollectible(ctx context.Context, id billing.Invoic
 	return &out, nil
 }
 
+// CreateCheckoutSession prepares a customer's purchase.
+func (c *Client) CreateCheckoutSession(ctx context.Context, idempotencyKey string, params billing.CreateCheckoutSessionParams) (*billing.CheckoutSession, error) {
+	var out billing.CheckoutSession
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/checkout-sessions", idempotencyKey: idempotencyKey, body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ExpireCheckoutSession abandons an open purchase.
+func (c *Client) ExpireCheckoutSession(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+	var out billing.CheckoutSession
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/checkout-sessions/{id}/expire", args: []string{id.String()}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetCheckoutSession reads a customer purchase.
+func (c *Client) GetCheckoutSession(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+	var out billing.CheckoutSession
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/checkout-sessions/{id}", args: []string{id.String()}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ApplyCatalog creates absent objects and applies changes to existing
 // objects only at their expected_revision. Equal declarations do nothing.
 // Stale changes are reported in Conflicts. The rest of the document applies.

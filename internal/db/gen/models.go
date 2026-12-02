@@ -104,7 +104,73 @@ type BillingChangeLog struct {
 	OperationID *uuid.UUID
 }
 
-// One try at paying an invoice through one PSP (a card charge, a hosted payment, a Solana Pay transfer) and its status; an invoice has at most one live attempt. Retention: attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.
+// Frozen terms for a purchase in progress. Settlement makes a paid invoice. Retention: an expired session that never reached a provider and received no payment is deleted 397 days after expiry; all other sessions are permanent.
+type BillingCheckoutSession struct {
+	MerchantID           uuid.UUID
+	ID                   uuid.UUID
+	CustomerID           uuid.UUID
+	Origin               string
+	Status               string
+	Currency             string
+	Total                int64
+	IdempotencyKey       *string
+	RequestDigest        []byte
+	LinesDigest          []byte
+	InvoiceID            *uuid.UUID
+	AttemptID            *uuid.UUID
+	PaymentID            *uuid.UUID
+	PaymentMethodID      *uuid.UUID
+	PspID                *uuid.UUID
+	PaymentStatus        string
+	LastPaymentError     []byte
+	ExpiresAt            time.Time
+	CompletedAt          *time.Time
+	ExpiredAt            *time.Time
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	PayUrlSecretHash     []byte
+	SuccessUrl           *string
+	CancelUrl            *string
+	SavedPaymentMethods  *bool
+	Embedded             *bool
+	CustomerType         *string
+	PurchaseNumber       *int32
+	OpenedAt             *time.Time
+	SubmittedAt          *time.Time
+	BillingCountry       *string
+	CardCountry          *string
+	IpCountry            *string
+	Language             *string
+	AttributionSource    *string
+	AttributionMedium    *string
+	AttributionCampaign  *string
+	AttributionTerm      *string
+	AttributionContent   *string
+	AttributionReferrer  *string
+	AttributionAffiliate *string
+}
+
+// Frozen catalog terms copied to invoice lines at settlement. Retention: deleted with their checkout session.
+type BillingCheckoutSessionLine struct {
+	MerchantID            uuid.UUID
+	CheckoutSessionID     uuid.UUID
+	Position              int32
+	PriceID               uuid.UUID
+	ProductID             uuid.UUID
+	Description           string
+	Quantity              *int32
+	UnitAmount            int64
+	Amount                int64
+	Ownership             string
+	ClaimKey              *string
+	BillingIntervalHours  *int32
+	BillingIntervalMonths *int32
+	AccessDurationHours   *int32
+	CreditGrant           []byte
+	ProviderAccessDefault bool
+}
+
+// One attempt to pay an invoice or checkout session through one PSP. Each invoice or session has at most one live attempt. Retention: attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.
 type BillingCollectionAttempt struct {
 	ID             uuid.UUID
 	Rail           string
@@ -129,6 +195,7 @@ type BillingCollectionAttempt struct {
 	DestructiveRunID    *uuid.UUID
 	DestructiveRunClass *string
 	InvoiceID           *uuid.UUID
+	CheckoutSessionID   *uuid.UUID
 }
 
 // Credit lots: prepaid money or units added to a customer's balance (bought, given or imported), each with its own expiry; spending takes the soonest-expiring first. Retention: permanent, never pruned.
@@ -641,6 +708,7 @@ type BillingInvoice struct {
 	AttributionAffiliate *string
 	// On a subscription's bill: the checkout that bought the subscription, whose facts its money is reported under.
 	CheckoutInvoiceID *uuid.UUID
+	CheckoutSessionID *uuid.UUID
 }
 
 // The lines of an invoice (price, quantity, amount, what it grants), frozen with the invoice, and what paying each produced (access, subscription, credit). Retention: deleted with their invoice.
@@ -1192,16 +1260,17 @@ type BillingOwedItem struct {
 	UpdatedAt  time.Time
 }
 
-// Keeps a customer to at most one live copy of a product (or one product per tier group): each row names the invoice, subscription or access window holding it.
+// Keeps a customer to at most one live copy of a product or tier group within a merchant. Each row names its checkout session, invoice, subscription or access window.
 type BillingOwnershipClaim struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	ClaimKey   string
-	InvoiceID  uuid.UUID
-	HolderType string
-	HolderID   uuid.UUID
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	MerchantID        uuid.UUID
+	CustomerID        uuid.UUID
+	ClaimKey          string
+	InvoiceID         *uuid.UUID
+	CheckoutSessionID *uuid.UUID
+	HolderType        string
+	HolderID          uuid.UUID
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // Live subscriptions at a PSP that OpenRails cannot take in yet (unmapped price or unlinked customer), kept with why until they land or disappear. Retention: released parks are deleted 90 days after released_at.
@@ -1269,7 +1338,8 @@ type BillingPayment struct {
 	// rail|none — positive marker for real money movement at the payment rail. 'rail' rows carry a rail-issued transaction_id and are the ONLY rows the host settlement feed publishes; 'none' rows are bookkeeping (attempt anchors, declines, placeholders). Fail-closed default: undeclared = 'none'.
 	MoneyMovement string
 	// Required immutable bill identity for every payment and reversal. Prices and products belong to the invoice lines.
-	InvoiceID *uuid.UUID
+	InvoiceID         *uuid.UUID
+	CheckoutSessionID *uuid.UUID
 	// The owed payment that settled a usage invoice's charge or remittance. A balance repayment moves no money and is only its ledger transfer.
 	LedgerTransferID *uuid.UUID
 	// Seats a per-seat subscription payment billed: a period at that many seats, or the seats a mid-period increase added. NULL otherwise.
@@ -1324,6 +1394,7 @@ type BillingPaymentAttempt struct {
 	// The initial transaction id the attempt sent the provider, verbatim.
 	SentInitialTransactionID *string
 	InvoiceID                *uuid.UUID
+	CheckoutSessionID        *uuid.UUID
 	// approved; declined (the issuer said no); refused (the merchant or its gateway refused it before the issuer); error (it did not complete).
 	Outcome string
 	// Who or what refused it: customer, issuer (discretion), fraud, merchant (or its gateway), processing or unknown. Follows the reason; null on approvals.

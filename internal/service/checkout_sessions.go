@@ -4,13 +4,20 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -21,6 +28,9 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 		return nil, false, err
 	}
 	defer release()
+	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
+		return nil, false, err
+	}
 	if p.Cart && len(p.Lines) > 0 {
 		return nil, false, apperr.Invalidf("choose the cart or lines").WithParam("lines")
 	}
@@ -39,11 +49,24 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 			return nil, false, err
 		}
 	}
+	var url string
+	if p.PayURL != nil {
+		payOrigin, err := s.payURLOrigin(ctx, billing.CreateMyInvoiceParams{PayURL: p.PayURL})
+		if err != nil {
+			return nil, false, err
+		}
+		in.Attach = func(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, replay bool, now time.Time) error {
+			var err error
+			url, err = paymentpage.AttachCheckout(ctx, q, payOrigin, row, paymentpage.PayURL{Embedded: true, SavedPaymentMethods: true}, replay, now)
+			return err
+		}
+	}
 	session, replayed, err := s.rt.Checkouts.Create(ctx, in)
 	if err != nil {
 		return nil, false, err
 	}
 	view, err := s.checkoutView(ctx, session, &actor)
+	s.showNewCheckoutURL(ctx, view, url)
 	return view, replayed, err
 }
 
@@ -55,22 +78,74 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 		return nil, false, err
 	}
 	defer release()
-	if p.PayURL != nil {
-		return nil, false, apperr.Invalidf("checkout pay URLs are unavailable").WithParam("pay_url")
+	if err := s.invoiceCustomerAllowed(ctx, p.CustomerID); err != nil {
+		return nil, false, err
 	}
 	digest, err := checkoutRequestDigest(p)
 	if err != nil {
 		return nil, false, err
 	}
-	session, replayed, err := s.rt.Checkouts.Create(ctx, checkout.CreateInput{
+	in := checkout.CreateInput{
 		CustomerID: p.CustomerID.UUID(), Origin: billing.CheckoutSessionOriginMerchant, Lines: p.Lines,
 		ExpectedTotal: p.ExpectedTotal, Key: "merchant:" + key, Digest: digest,
-	})
+	}
+	var url string
+	if p.PayURL != nil {
+		origin := s.rt.CheckoutOrigin()
+		if origin == "" {
+			return nil, false, apperr.New(http.StatusBadRequest, billing.CodePayURLUnavailable, "this deployment serves no checkout origin").WithParam("pay_url")
+		}
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		allowed, err := s.rt.ReturnOrigins(ctx, mid)
+		if err != nil {
+			return nil, false, err
+		}
+		if _, err := paymentpage.PlanCheckout(*p.PayURL, billing.CheckoutSessionID{}, allowed); err != nil {
+			return nil, false, err
+		}
+		if p.PayURL.Embedded {
+			if _, err := s.embedOrigins(ctx); err != nil {
+				if errors.Is(err, errEmbedOriginsRequired) {
+					err = errEmbedOriginsRequired.WithParam("pay_url.embedded")
+				}
+				return nil, false, err
+			}
+		}
+		in.Attach = func(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, replay bool, now time.Time) error {
+			plan, err := paymentpage.PlanCheckout(*p.PayURL, billing.CheckoutSessionID(row.ID), allowed)
+			if err != nil {
+				return err
+			}
+			url, err = paymentpage.AttachCheckout(ctx, q, origin, row, plan, replay, now)
+			return err
+		}
+	}
+	session, replayed, err := s.rt.Checkouts.Create(ctx, in)
 	if err != nil {
 		return nil, false, err
 	}
 	view, err := s.checkoutView(ctx, session, nil)
+	s.showNewCheckoutURL(ctx, view, url)
 	return view, replayed, err
+}
+
+func (s *Service) showNewCheckoutURL(ctx context.Context, view *billing.CheckoutSession, url string) {
+	if view == nil || view.Status != billing.CheckoutSessionOpen || url == "" {
+		return
+	}
+	view.PayURL = &url
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return
+	}
+	s.rt.Go("payment domain registration", func(ctx context.Context) {
+		if err := s.rt.RegisterPaymentDomain(ctx, mid); err != nil && ctx.Err() == nil {
+			s.Log.WarnContext(ctx, "payment domain: cannot queue its registration", logx.Err(err), "merchant_id", mid.String())
+		}
+	})
 }
 
 func checkoutRequestDigest(p any) ([]byte, error) {
@@ -118,6 +193,9 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	if err != nil {
 		return nil, false, err
 	}
+	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
+		return nil, false, err
+	}
 	if session.Total != p.ExpectedTotal {
 		return nil, false, invoices.ErrTotalChanged
 	}
@@ -134,7 +212,7 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	}
 	user := &payment.CustomerIdentity{ID: session.CustomerID.String(), ClientIP: actor.ClientIP}
 	outcome, err := s.rt.CollectionAttemptService.PayCheckoutHosted(ctx, session, payment.InvoicePayInput{
-		Hosted: pay.hosted, User: user, Key: strings.TrimSpace(key), Prices: lines.prices, Products: lines.products,
+		Hosted: pay.hosted, User: user, Key: "pay:" + strings.TrimSpace(key), Prices: lines.prices, Products: lines.products,
 	})
 	if err != nil {
 		return nil, false, err

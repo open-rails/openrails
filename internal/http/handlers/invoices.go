@@ -209,20 +209,8 @@ func CreateMyInvoice(r *httprequest.Request) {
 
 // PayMyInvoice handles POST /v1/me/invoices/{id}/pay.
 func PayMyInvoice(r *httprequest.Request) {
-	var input struct {
-		billing.PayInvoiceParams
-		ExpectedTotal *int64 `json:"expected_total,string"`
-	}
-	if !r.BindJSON(&input) || refuseCardNumber(r, input) {
-		return
-	}
-	if input.ExpectedTotal == nil {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "expected_total is required with a payment").WithParam("expected_total"))
-		return
-	}
-	body := input.PayInvoiceParams
-	body.ExpectedTotal = *input.ExpectedTotal
-	if !payURLPayment(r, body) {
+	body, ok := readPaymentRequest(r)
+	if !ok || !payURLPayment(r, body) {
 		return
 	}
 	actor := invoiceActor(r, true)
@@ -245,6 +233,23 @@ func PayMyInvoice(r *httprequest.Request) {
 		return
 	}
 	answerInvoice(r, answer)
+}
+
+func readPaymentRequest(r *httprequest.Request) (billing.PayInvoiceParams, bool) {
+	var input struct {
+		billing.PayInvoiceParams
+		ExpectedTotal *int64 `json:"expected_total,string"`
+	}
+	if !r.BindJSON(&input) || refuseCardNumber(r, input) {
+		return billing.PayInvoiceParams{}, false
+	}
+	if input.ExpectedTotal == nil {
+		r.APIError(api.Coded(billing.CodeInvalidParam, "expected_total is required with a payment").WithParam("expected_total"))
+		return billing.PayInvoiceParams{}, false
+	}
+	body := input.PayInvoiceParams
+	body.ExpectedTotal = *input.ExpectedTotal
+	return body, true
 }
 
 // ConfirmMyInvoice handles POST /v1/me/invoices/{id}/confirm: a nudge after the

@@ -149,6 +149,9 @@ func event(ctx context.Context, q *gen.Queries, f Fact) (eventlog.Event, error) 
 			if refs.InvoiceID != nil {
 				payload["invoice_id"] = refs.InvoiceID.String()
 			}
+			if refs.CheckoutSessionID != nil {
+				payload["checkout_session_id"] = billing.CheckoutSessionID(*refs.CheckoutSessionID).String()
+			}
 		}
 	}
 	// A fact naming another account (a network account linked to this

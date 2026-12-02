@@ -89,8 +89,10 @@ func paymentInsertParams(p *models.Payment) (gen.CreatePaymentParams, error) {
 	default:
 		return gen.CreatePaymentParams{}, fmt.Errorf("payment channel %q is not a known value", channel)
 	}
-	if p.InvoiceID == nil || *p.InvoiceID == uuid.Nil {
-		return gen.CreatePaymentParams{}, fmt.Errorf("payment requires its invoice")
+	hasInvoice := p.InvoiceID != nil && *p.InvoiceID != uuid.Nil
+	hasCheckout := p.CheckoutSessionID != nil && *p.CheckoutSessionID != uuid.Nil
+	if hasInvoice == hasCheckout {
+		return gen.CreatePaymentParams{}, fmt.Errorf("payment requires one invoice or checkout session")
 	}
 	var quantity *int32
 	if p.Quantity != nil {
@@ -130,6 +132,7 @@ func paymentInsertParams(p *models.Payment) (gen.CreatePaymentParams, error) {
 		TokenType:         p.TokenType,
 		MoneyMovement:     string(movement),
 		InvoiceID:         p.InvoiceID,
+		CheckoutSessionID: p.CheckoutSessionID,
 		Quantity:          quantity,
 	}, nil
 }

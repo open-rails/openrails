@@ -122,7 +122,7 @@ func TestHostedBrowser(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
 	})
-	t.Run("OR-J03-S08/the-payment-page-binds-the-frame-to-its-checkout", func(t *testing.T) {
+	t.Run("OR-J03-S09/the-payment-page-binds-the-frame-to-its-checkout", func(t *testing.T) {
 		_, p, _ := hostedBrowser(t, "OR-HOSTED-03")
 		require.Empty(t, p.effects(t), "a read and frame messages move no money")
 	})

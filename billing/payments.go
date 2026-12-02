@@ -56,7 +56,8 @@ type Payment struct {
 	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
 	SubscriptionID  *SubscriptionID  `json:"subscription_id"`
 	// InvoiceID is the invoice the charge paid; its lines say what it bought.
-	InvoiceID *InvoiceID `json:"invoice_id"`
+	InvoiceID         *InvoiceID         `json:"invoice_id"`
+	CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id"`
 	// Quantity is the seats a subscription payment billed; null on a payment
 	// that bills no seats.
 	Quantity          *int            `json:"quantity"`
