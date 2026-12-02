@@ -213,7 +213,8 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 
 // claim marks the message sending to recipient unless the customer was sent
 // RateCap messages in the last RateWindow; then it is rate_limited, and the
-// merchant has a finding. False when it does not send.
+// merchant has a finding. False when it does not send, as when another send
+// claimed or ended it since m was read.
 func (s *Service) claim(ctx context.Context, m gen.GetCustomerMessageRow, recipient string) (bool, error) {
 	now := s.Clock.Now().UTC()
 	claimed := false
@@ -221,6 +222,16 @@ func (s *Service) claim(ctx context.Context, m gen.GetCustomerMessageRow, recipi
 		q := gen.New(tx)
 		if err := q.LockCustomerMessages(ctx, gen.LockCustomerMessagesParams{MerchantID: m.MerchantID, CustomerID: m.CustomerID}); err != nil {
 			return err
+		}
+		current, err := q.GetCustomerMessage(ctx, gen.GetCustomerMessageParams{MerchantID: m.MerchantID, ID: m.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if current.Attempts != m.Attempts || current.Status != statusQueued && current.Status != statusSending {
+			return nil
 		}
 		sent, err := q.CountCustomerMessagesSince(ctx, gen.CountCustomerMessagesSinceParams{
 			MerchantID: m.MerchantID, CustomerID: m.CustomerID, ID: m.ID, Since: now.Add(-RateWindow),

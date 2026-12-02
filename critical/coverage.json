@@ -5168,6 +5168,11 @@
       "name": "Erasing a customer over SCIM clears its notification facts from the event log and keeps its billing facts and other customers' facts; a reader's cursor resting on an erased fact reads on, and a replay of an erased fact publishes nothing and queues no message"
     },
     {
+      "id": "OR-J39-S32",
+      "journey": "J39",
+      "name": "Two sends that read one queued message before either claims it send it once: the one that loses the claim sends nothing, and the message ends sent after one attempt"
+    },
+    {
       "id": "OR-J37-S76",
       "journey": "J37",
       "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"

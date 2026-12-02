@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/adapters/smtpmail"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/db/models"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -881,6 +882,55 @@ func TestCustomerMessages(t *testing.T) {
 		log, err := customerMessages(t, a.alpha, erased)
 		require.NoError(t, err)
 		require.Empty(t, log, "and queues no message")
+	})
+	t.Run("OR-J39-S32/two-sends-racing-for-one-message-send-it-once", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		alice := customerOf(a.alice)
+		paidExternally(t, a, alice, messageSale(t, a), "raced-receipt")
+		log, err := customerMessages(t, a.alpha, alice)
+		require.NoError(t, err)
+		require.Len(t, log, 1)
+		require.Equal(t, billing.MessageQueued, log[0].Status)
+		mid := a.alpha.MerchantID().UUID()
+
+		// Both sends read the queued message, then wait on the customer's send
+		// lock, which the scenario holds.
+		const key = "hashtextextended('openrails.customer_messages:' || $1::uuid::text || ':' || $2::uuid::text, 0)"
+		lock, err := a.pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer func() { _ = lock.Rollback(context.Background()) }()
+		_, err = lock.Exec(t.Context(), "SELECT pg_advisory_xact_lock("+key+")", mid, alice.UUID())
+		require.NoError(t, err)
+		messages := embedded.Graph(a.engine).Runtime.Messages
+		args := billingfact.SendArgs{MerchantID: mid, MessageID: log[0].ID.UUID()}
+		done := make(chan error, 2)
+		for range 2 {
+			go func() {
+				done <- messages.Send(merchant.WithID(context.Background(), a.alpha.MerchantID()), args, false)
+			}()
+		}
+		require.Eventually(t, func() bool {
+			var waiting int
+			err := a.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_locks l, (SELECT "+key+" AS k) h WHERE l.locktype = 'advisory' AND NOT l.granted"+
+				" AND l.classid = ((h.k >> 32) & 4294967295)::oid AND l.objid = (h.k & 4294967295)::oid AND l.objsubid = 1", mid, alice.UUID()).Scan(&waiting)
+			return err == nil && waiting == 2
+		}, 20*time.Second, 20*time.Millisecond, "both sends wait to claim the message")
+		require.NoError(t, lock.Rollback(t.Context()))
+		for range 2 {
+			select {
+			case err := <-done:
+				require.NoError(t, err)
+			case <-time.After(30 * time.Second):
+				t.Fatal("a send never returned")
+			}
+		}
+		require.Len(t, mail.to(a.alice.Email), 1, "the send that lost the claim sends nothing")
+		log, err = customerMessages(t, a.alpha, alice)
+		require.NoError(t, err)
+		require.Len(t, log, 1)
+		require.Equal(t, billing.MessageSent, log[0].Status)
+		require.Equal(t, 1, log[0].Attempts)
 	})
 }
 
