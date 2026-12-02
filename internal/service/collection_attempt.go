@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -54,32 +55,7 @@ func (s *Service) GetInvoiceCollectionAttempt(ctx context.Context, actor *Invoic
 	if attempt.CustomerID != invoice.CustomerID || attempt.InvoiceID == nil || *attempt.InvoiceID != invoice.ID {
 		return nil, invoices.ErrNotFound
 	}
-	result, err := collectionReceipt(attempt)
-	if err != nil {
-		return nil, err
-	}
-	// The same immutable operation key is used by purchase admission. Unlike
-	// an invoice's latest payment, it cannot name a competing accepted attempt.
-	operation, err := rt.DB.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{
-		MerchantID: mid.UUID(), IdempotencyKey: payment.NMISaleIdempotencyKey("order:" + attempt.ID.String())})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return result, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	accepted, err := payments.DecodeNMISalePayload(operation)
-	if err != nil {
-		return nil, err
-	}
-	if accepted.InvoiceID != invoice.ID || accepted.CollectionAttemptID != attempt.ID || accepted.UserID != invoice.CustomerID.String() || accepted.Instrument.PSPID != attempt.PspID {
-		return nil, fmt.Errorf("invoice payment receipt does not match its accepted operation")
-	}
-	if attempt.Status == "succeeded" && !accepted.PurchaseScoped && accepted.PaymentMethodID != uuid.Nil {
-		value := billing.PaymentMethodID(accepted.PaymentMethodID)
-		result.PaymentMethodID = &value
-	}
-	return result, nil
+	return collectionReceipt(ctx, rt.DB.Gen(ctx), attempt)
 }
 
 // GetCheckoutCollectionAttempt reads the checkout's attempt for the original
@@ -109,10 +85,10 @@ func (s *Service) GetCheckoutCollectionAttempt(ctx context.Context, actor *Invoi
 	if attempt.CustomerID != session.CustomerID || attempt.CheckoutSessionID == nil || *attempt.CheckoutSessionID != session.ID {
 		return nil, checkout.ErrNotFound
 	}
-	return collectionReceipt(attempt)
+	return collectionReceipt(ctx, s.rt.DB.Gen(ctx), attempt)
 }
 
-func collectionReceipt(attempt gen.BillingCollectionAttempt) (*billing.CollectionAttempt, error) {
+func collectionReceipt(ctx context.Context, q *gen.Queries, attempt gen.BillingCollectionAttempt) (*billing.CollectionAttempt, error) {
 	if attempt.Amount == nil || attempt.Currency == nil {
 		return nil, fmt.Errorf("collection attempt has no accepted amount")
 	}
@@ -129,6 +105,32 @@ func collectionReceipt(attempt gen.BillingCollectionAttempt) (*billing.Collectio
 	if attempt.PaymentID != nil {
 		id := billing.PaymentID(*attempt.PaymentID)
 		out.PaymentID = &id
+	}
+
+	// The key resolves the operation the customer accepted for this attempt.
+	// The payable's latest payment may be from a different attempt.
+	operation, err := q.GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{
+		MerchantID: attempt.MerchantID, IdempotencyKey: payment.NMISaleIdempotencyKey("order:" + attempt.ID.String()),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	accepted, err := payments.DecodeNMISalePayload(operation)
+	if err != nil {
+		return nil, err
+	}
+	if accepted.InvoiceID != models.DerefUUID(attempt.InvoiceID) ||
+		accepted.CheckoutSessionID != models.DerefUUID(attempt.CheckoutSessionID) ||
+		accepted.CollectionAttemptID != attempt.ID || accepted.UserID != attempt.CustomerID.String() ||
+		accepted.Instrument.PSPID != attempt.PspID {
+		return nil, fmt.Errorf("collection receipt does not match its accepted operation")
+	}
+	if attempt.Status == "succeeded" && !accepted.PurchaseScoped && accepted.PaymentMethodID != uuid.Nil {
+		value := billing.PaymentMethodID(accepted.PaymentMethodID)
+		out.PaymentMethodID = &value
 	}
 	return out, nil
 }
