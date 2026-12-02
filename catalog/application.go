@@ -108,6 +108,10 @@ type Application struct {
 	Products            map[string]ApplyProduct `json:"products,omitempty"`
 	Meters              map[string]ApplyMeter   `json:"meters,omitempty"`
 	Limits              map[string]ApplyLimit   `json:"limits,omitempty"`
+	// Ignored names each field the parsed document declares that the schema
+	// does not, which the document loads without. The HTTP API refuses a
+	// document with any.
+	Ignored []string `json:"-"`
 }
 
 // MaxEntitlementReplacements bounds the replacements of one application.

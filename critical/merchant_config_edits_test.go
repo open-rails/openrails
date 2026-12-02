@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -15,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -322,10 +325,10 @@ func TestMerchantConfigEdits(t *testing.T) {
 			require.Equal(t, psp.ID, psps.Items[0].ID)
 		}
 
-		// Each misspells a field, so neither decodes; no served revision
-		// changes.
-		writeVaultDoc(t, a, "psps/newpsp", map[string]any{"rail": "stripe", "environment": "test", "account_id": "acct_new", "secrts": map[string]any{"secret_key": "sk_test_new"}})
-		writeVaultDoc(t, a, "messages", map[string]any{"default_langauge": "en"})
+		// Each gives a field a value of the wrong type, so neither decodes;
+		// no served revision changes.
+		writeVaultDoc(t, a, "psps/newpsp", map[string]any{"rail": "stripe", "environment": "test", "account_id": "acct_new", "archived": "maybe", "secrets": map[string]any{"secret_key": "sk_test_new"}})
+		writeVaultDoc(t, a, "messages", map[string]any{"default_language": 5})
 		eventuallyRefused(t, a, "messages", "psps/newpsp")
 		served()
 
@@ -351,7 +354,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 			edit func(map[string]any)
 		}{
 			{"fails-its-checks", func(doc map[string]any) { doc["alert_email"] = "broken" }},
-			{"does-not-decode", func(doc map[string]any) { doc["alert_emial"] = "ops@alpha.example" }},
+			{"does-not-decode", func(doc map[string]any) { doc["alert_email"] = 5 }},
 		} {
 			served := merchantConfigState(t, a)
 			require.Nil(t, served["refused_revision"], bad.name)
@@ -397,6 +400,50 @@ func TestMerchantConfigEdits(t *testing.T) {
 		for _, e := range historyOf(t, a.alphaRemote, billing.LogListParams{ObjectType: billing.LogObjectMerchant, ObjectID: a.alpha.MerchantID().String()}) {
 			require.NotEqual(t, billing.LogActionDelete, e.Action, "a document that does not decode was never deleted")
 		}
+	})
+
+	t.Run("OR-J06-S155/a-document-with-an-unknown-field-and-a-retired-key-loads-without-them-and-names-each", func(t *testing.T) {
+		logs := &capturedLogs{}
+		a, _ := newPSPWorld(t, func(w *world) { w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil)) })
+		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"alert_email": "ops@alpha.example"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		ignored := func() map[string]billing.Finding {
+			t.Helper()
+			page, err := a.alphaRemote.ListFindings(t.Context(), billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
+			require.NoError(t, err)
+			out := map[string]billing.Finding{}
+			for _, f := range page.Items {
+				out[f.SubjectKey] = f
+			}
+			return out
+		}
+
+		// An unknown field and a retired key on the merchant, a misspelled
+		// field on its PSP: each document loads without them.
+		editVaultDoc(t, a, "merchant", func(doc map[string]any) { doc["monthly_floor"] = "5000000"; doc["charge_psps"] = []any{"stripe"} })
+		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { doc["publishable_kye"] = "pk_test_typo" })
+		want := []string{"merchant: charge_psps", "merchant: monthly_floor", "psps/stripe: publishable_kye"}
+		require.Eventually(t, func() bool { return slices.Equal(slices.Sorted(maps.Keys(ignored())), want) }, 10*time.Second, 50*time.Millisecond, "each ignored field is named")
+		eventuallyRefused(t, a)
+		require.Contains(t, *ignored()["merchant: charge_psps"].RecommendedAction, "takes_new_payments", "a retired key names what replaced it")
+		require.Equal(t, "ops@alpha.example", merchantConfigState(t, a)["alert_email"], "the rest of the merchant document serves")
+		psps, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		require.Equal(t, psp.ID, psps.Items[0].ID, "the PSP serves")
+		require.Equal(t, "pk_test_critical", psps.Items[0].PublishableKey, "the rest of the PSP document serves")
+		require.True(t, psps.Items[0].Credentials["secret_key"].Configured)
+		require.Eventually(t, func() bool {
+			text := logs.text()
+			return strings.Contains(text, "ignoring a field OpenRails does not read") && strings.Contains(text, "merchant: monthly_floor") && strings.Contains(text, "merchant: charge_psps") && strings.Contains(text, "psps/stripe: publishable_kye")
+		}, 10*time.Second, 50*time.Millisecond, "a warning names each field")
+
+		// Removing them closes the findings.
+		editVaultDoc(t, a, "merchant", func(doc map[string]any) { delete(doc, "monthly_floor"); delete(doc, "charge_psps") })
+		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { delete(doc, "publishable_kye") })
+		require.Eventually(t, func() bool { return len(ignored()) == 0 }, 10*time.Second, 50*time.Millisecond, "the findings close")
 	})
 
 	t.Run("OR-J06-S152/a-configuration-write-whose-reload-fails-spends-one-action-that-the-window-ends", func(t *testing.T) {

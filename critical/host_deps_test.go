@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
@@ -176,7 +176,7 @@ func TestHostDeps(t *testing.T) {
 			require.True(t, time.Now().Before(served), "not served once the login completed: %v", state)
 		}
 	})
-	t.Run("OR-J04-S77/a-vault-merchant-document-with-an-unknown-key-is-refused", func(t *testing.T) {
+	t.Run("OR-J04-S77/a-vault-merchant-document-with-an-unknown-key-loads-without-it", func(t *testing.T) {
 		t.Setenv(vaulttest.AddrEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"))
 		t.Setenv(vaulttest.TokenEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN"))
 		vault := vaulttest.New(t)
@@ -188,16 +188,16 @@ func TestHostDeps(t *testing.T) {
 			}
 		})
 		vault.Put(t, "openrails/merchants/"+w.alpha.MerchantID().UUID().String()+"/merchant", map[string]any{"display_name": "Alpha", "monthly_floor": "5000000"})
-		// The next process to load it refuses it, naming the key.
+		// The next process to load it serves it without the key, and names it.
 		// The configuration loads after New returns.
 		engine, err := openrails.New(t.Context(), w.cfg, w.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 		probe := configurationProbe(t, engine)
-		const want = `unknown field "monthly_floor"`
 		require.Eventually(t, func() bool {
-			err := probe.Check(t.Context())
-			return err != nil && strings.Contains(err.Error(), want)
-		}, 30*time.Second, 50*time.Millisecond, want)
+			page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
+			return err == nil && len(page.Items) == 1 && page.Items[0].SubjectKey == "merchant: monthly_floor"
+		}, 30*time.Second, 50*time.Millisecond, "the unknown key is named")
+		require.Eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")
 	})
 }

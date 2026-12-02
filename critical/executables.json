@@ -1800,7 +1800,7 @@
       "TestLogging/OR-J04-S76/the-standalone-server-boots-with-every-logger-set"
     ],
     "OR-J04-S77": [
-      "TestHostDeps/OR-J04-S77/a-vault-merchant-document-with-an-unknown-key-is-refused"
+      "TestHostDeps/OR-J04-S77/a-vault-merchant-document-with-an-unknown-key-loads-without-it"
     ],
     "OR-J42-S01": [
       "TestMRR/OR-J42-S01/new-expansion-contraction-churn-reactivation-once-normalised-per-currency"
@@ -4151,6 +4151,9 @@
       "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator",
       "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator/refunded-in-the-dashboard",
       "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator/never-sent"
+    ],
+    "OR-J06-S155": [
+      "TestMerchantConfigEdits/OR-J06-S155/a-document-with-an-unknown-field-and-a-retired-key-loads-without-them-and-names-each"
     ]
   }
 }

@@ -10,9 +10,12 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
+	"reflect"
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/logx"
 )
@@ -58,7 +61,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		return Set{}, fmt.Errorf("merchantdocs: a merchant is required")
 	}
 	set := Set{}.Clone()
-	set.Rejected, set.RefusedRevisions = map[string]string{}, map[string]int64{}
+	set.Rejected, set.RefusedRevisions, set.Ignored = map[string]string{}, map[string]int64{}, map[string]string{}
 	base := v.MerchantPath(id) + "/"
 	doc, err := v.kv.ReadDocument(ctx, base+merchantDoc)
 	if err != nil {
@@ -66,7 +69,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 	}
 	if doc.Found {
 		var m Merchant
-		if err := decodeStrict(doc.Data, &m); err != nil {
+		if err := set.decode(merchantDoc, merchantWalker, doc.Data, &m); err != nil {
 			set.Rejected[merchantDoc] = err.Error()
 			set.RefusedRevisions[merchantDoc] = doc.Version
 		} else {
@@ -79,7 +82,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 	}
 	if doc.Found {
 		var m billing.MessageSettings
-		if err := decodeStrict(doc.Data, &m); err != nil {
+		if err := set.decode(messagesDoc, documentWalker, doc.Data, &m); err != nil {
 			set.Rejected[messagesDoc] = err.Error()
 			set.RefusedRevisions[messagesDoc] = doc.Version
 		} else {
@@ -99,7 +102,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 			continue
 		}
 		var p PSP
-		if err := decodeStrict(doc.Data, &p); err != nil {
+		if err := set.decode(pspDir+key, documentWalker, doc.Data, &p); err != nil {
 			set.Rejected[pspDir+key] = err.Error()
 			set.RefusedRevisions[pspDir+key] = doc.Version
 			continue
@@ -120,7 +123,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 			continue
 		}
 		var c Custodian
-		if err := decodeStrict(doc.Data, &c); err != nil {
+		if err := set.decode(custodianDir+key, documentWalker, doc.Data, &c); err != nil {
 			set.Rejected[custodianDir+key] = err.Error()
 			set.RefusedRevisions[custodianDir+key] = doc.Version
 			continue
@@ -129,6 +132,9 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 	}
 	if len(set.Rejected) == 0 {
 		set.Rejected, set.RefusedRevisions = nil, nil
+	}
+	if len(set.Ignored) == 0 {
+		set.Ignored = nil
 	}
 	return set, nil
 }
@@ -260,8 +266,43 @@ func unavailable(err error) error {
 	return errors.Join(ErrUnavailable, err)
 }
 
-// decodeStrict refuses an unknown field: a misspelled key would otherwise be
-// stored inert.
+// merchantWalker and documentWalker find the fields a document does not
+// take; the merchant document's retired keys name what replaced them.
+var (
+	merchantWalker = configdocument.Walker{Tag: "json", Retired: config.RetiredMerchantKeys}
+	documentWalker = configdocument.Walker{Tag: "json", Flat: flatDocument}
+)
+
+// flatDocument are the keys a PSP or custodian document takes.
+func flatDocument(t reflect.Type, object map[string]any) ([]string, bool) {
+	switch t {
+	case reflect.TypeFor[PSP]():
+		return config.PSPKeys(object)
+	case reflect.TypeFor[Custodian]():
+		return config.CustodianKeys(object)
+	}
+	return nil, false
+}
+
+// decode reads the document name into into without the fields it does not
+// take, noting each in s.Ignored; a document that still does not decode
+// notes none.
+func (s *Set) decode(name string, w configdocument.Walker, data []byte, into any) error {
+	clean, ignored, err := w.StripJSON(data, reflect.TypeOf(into).Elem())
+	if err != nil {
+		return err
+	}
+	if err := decodeStrict(clean, into); err != nil {
+		return err
+	}
+	for _, field := range ignored {
+		s.Ignored[name+": "+field.Path] = field.Reason()
+	}
+	return nil
+}
+
+// decodeStrict refuses what the walker left: a field a type that decodes
+// itself does not take.
 func decodeStrict(data []byte, into any) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()

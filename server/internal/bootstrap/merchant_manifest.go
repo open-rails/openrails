@@ -128,7 +128,10 @@ type ProvisionMerchantParams struct {
 	Merchants    *merchants.Service
 	Slug         string
 	Merchant     MerchantConfig
-	Insert       bool
+	// Ignored are the fields its manifest entry names and OpenRails does not
+	// read (merchantbootstrap.IgnoredFields).
+	Ignored map[string]string
+	Insert  bool
 	// Tolerate refuses a document the merchant cannot serve alone, instead
 	// of failing.
 	Tolerate bool
@@ -152,6 +155,15 @@ func ReconcileMerchantManifestData(ctx context.Context, logger *slog.Logger, cfg
 	}
 	if manifest.Version != merchantbootstrap.BootstrapManifestVersion {
 		return fmt.Errorf("merchant bootstrap: manifest version must be %d", merchantbootstrap.BootstrapManifestVersion)
+	}
+	for _, key := range slices.Sorted(maps.Keys(manifest.Ignored)) {
+		for _, field := range manifest.Ignored[key] {
+			path := field.Path
+			if key != "" {
+				path = "merchants." + key + "." + path
+			}
+			logger.WarnContext(ctx, "merchant config manifest: ignoring a field OpenRails does not read", "field", path, "reason", field.Reason())
+		}
 	}
 	merchantsDeclared := maps.Clone(manifest.Merchants)
 	for _, slug := range slices.Sorted(maps.Keys(merchantsDeclared)) {
@@ -182,6 +194,7 @@ func ReconcileMerchantManifestData(ctx context.Context, logger *slog.Logger, cfg
 		tn, err := ProvisionMerchant(ctx, ProvisionMerchantParams{
 			Config: cfg, ControlPlane: cp, Database: database, Merchants: opts.Merchants,
 			Slug: slug, Merchant: merchantsDeclared[slug], Insert: opts.Insert,
+			Ignored:  merchantbootstrap.IgnoredFields(slug, manifest.Ignored[slug]),
 			Tolerate: opts.Refuse != nil,
 		})
 		if err != nil && opts.Refuse != nil {
@@ -234,7 +247,7 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merch
 	}
 	tn, refused, err := merchantbootstrap.ProvisionMerchant(ctx, merchantbootstrap.ProvisionMerchantParams{
 		MerchantID: id, Config: req.Config, Database: req.Database, Merchants: req.Merchants,
-		Slug: slug, Merchant: mt.MerchantDocument,
+		Slug: slug, Merchant: mt.MerchantDocument, Ignored: req.Ignored,
 	})
 	if err != nil {
 		return nil, err

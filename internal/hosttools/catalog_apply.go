@@ -61,6 +61,12 @@ func ApplyMerchantCatalog(ctx context.Context, logger *slog.Logger, opts Catalog
 	if err != nil {
 		return nil, err
 	}
+	for _, field := range params.Ignored {
+		if logger == nil {
+			break
+		}
+		logger.WarnContext(ctx, "catalog: ignoring a field OpenRails does not read", "file", opts.File, "field", field)
+	}
 	rt, svc, cleanup, err := catalogRuntime(ctx, logger, opts)
 	if err != nil {
 		return nil, err

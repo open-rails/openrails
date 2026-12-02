@@ -24,6 +24,7 @@ var registry = []Spec{
 	{Type: "consistency.duplicate.provider_charge", Label: "Bill charged more than its total", Severity: SeverityCritical, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
 	{Type: "consistency.ledger.unbooked", Label: "Provider event the ledger could not book", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "consistency.merchant_config.accounting_timezone", Label: "Accounting time zone invalid", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
+	{Type: "consistency.merchant_config.ignored_field", Label: "Configuration declares a field OpenRails does not read", Severity: SeverityLow, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
 	{Type: "consistency.merchant_config.not_served", Label: "Merchant configuration not served", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "consistency.merchant_config.undeclared_account", Label: "Configuration names an undeclared account", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "consistency.reference.source_reference", Label: "Access whose source is gone", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertWebhook},

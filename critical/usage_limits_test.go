@@ -227,8 +227,10 @@ func TestUsageLimits(t *testing.T) {
 	t.Run("OR-J23-S36/a-catalog-naming-an-unknown-limit-field-is-refused-and-applies-nothing", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		const document = "schema_version: 1\nmeters:\n  tokens: {event_type: chat, value_property: tokens, aggregation: sum}\nlimits:\n  weekly:\n    unit: usage_units\n    reset: {kind: lifetime}\n    rate_cards: [{meter: tokens, price: {model: per_unit, per_unit: {unit_amount: \"1\"}}}]\n"
-		_, err := catalog.ParseApplicationYAML([]byte(document))
-		require.ErrorContains(t, err, `unknown field "rate_cards"`)
+		parsed, err := catalog.ParseApplicationYAML([]byte(document))
+		require.NoError(t, err, "a catalog file loads without the field")
+		require.Len(t, parsed.Ignored, 1)
+		require.Contains(t, parsed.Ignored[0], `unknown field "rate_cards"`)
 		status, raw := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, json.RawMessage(`{"schema_version": 1,
 			"meters": {"tokens": {"event_type": "chat", "value_property": "tokens", "aggregation": "sum"}},
 			"limits": {"weekly": {"unit": "usage_units", "reset": {"kind": "lifetime"}, "rate_cards": [{"meter": "tokens", "price": {"model": "per_unit", "per_unit": {"unit_amount": "1"}}}]}}}`))

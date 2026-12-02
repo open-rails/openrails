@@ -322,7 +322,7 @@ group holding its owner role ([trusted issuers](#trusted-issuers)).
 (an explicit path must exist), else `/etc/openrails/merchants.yaml` when present;
 none boots control-plane-only. At boot:
 
-1. The manifest parses strictly: unknown fields, settings and PSP declarations the configuration API would refuse, and secrets for an undeclared PSP refuse boot.
+1. The manifest parses: a field it does not take is ignored, with a warning and a `consistency.merchant_config.ignored_field` finding (a retired key names what replaced it); settings and PSP declarations the configuration API would refuse, and secrets for an undeclared PSP, refuse boot.
 2. Missing merchants are created and each PSP's and custodian's identity is
    recorded; PostgreSQL keeps only those identities, never configuration. A
    name that already belongs to a merchant is bound only when the manifest
@@ -398,7 +398,9 @@ openssl rand -base64 32 > totp.key
 ```
 
 Documents use the manifest's spelling, flat, with credentials under `secrets`;
-unknown fields are refused. A key matches `^[a-z0-9][a-z0-9_-]{0,62}$`.
+a field a document does not take is ignored: the document loads without it, the
+log warns and a `consistency.merchant_config.ignored_field` finding names it,
+and a retired key (`card_vault`, `charge_psps`) names what replaced it. A key matches `^[a-z0-9][a-z0-9_-]{0,62}$`.
 `credential_fingerprint_key` is created on first start and keys the fingerprints
 that catch one gateway account declared twice: back it up with Vault.
 

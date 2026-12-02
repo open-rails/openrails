@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -31,6 +33,10 @@ const DefaultMerchantConfigManifestPath = "/etc/openrails/merchants.yaml"
 type Manifest[M any] struct {
 	Version   int          `yaml:"version"`
 	Merchants map[string]M `yaml:"merchants"`
+	// Ignored are the fields the manifest declares and OpenRails does not
+	// read, by merchant key ("" for the manifest's own): it loads without
+	// them.
+	Ignored map[string][]configdocument.Ignored `yaml:"-"`
 }
 
 // BillingConfig is the manifest as the engine reads it.
@@ -70,10 +76,15 @@ func parseManifest[M any](raw []byte, check func(slug string, entry M) error) (*
 	if err := RejectMisplacedMerchantConfigKeys(raw); err != nil {
 		return nil, fmt.Errorf("parse merchant config manifest: %w", err)
 	}
+	raw, ignored, err := stripManifest[M](raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse merchant config manifest: %w", err)
+	}
 	var manifest Manifest[M]
 	if err := yaml.UnmarshalWithOptions(raw, &manifest, yaml.DisallowUnknownField()); err != nil {
 		return nil, fmt.Errorf("parse merchant config manifest: %w", err)
 	}
+	manifest.Ignored = ignored
 	if len(manifest.Merchants) == 0 {
 		return nil, fmt.Errorf("merchant config manifest must declare at least one merchant")
 	}
@@ -90,6 +101,48 @@ func parseManifest[M any](raw []byte, check func(slug string, entry M) error) (*
 		}
 	}
 	return &manifest, nil
+}
+
+// stripManifest is raw without the fields OpenRails does not read, and those
+// fields by merchant key ("" for the manifest's own); raw itself when there
+// are none. A merchant's retired keys name what replaced them.
+func stripManifest[M any](raw []byte) ([]byte, map[string][]configdocument.Ignored, error) {
+	var tree map[string]any
+	if err := yaml.Unmarshal(raw, &tree); err != nil || tree == nil {
+		return raw, nil, nil // the strict parse reports it
+	}
+	out := map[string][]configdocument.Ignored{}
+	for _, key := range slices.Sorted(maps.Keys(tree)) {
+		if key != "version" && key != "merchants" {
+			delete(tree, key)
+			out[""] = append(out[""], configdocument.Ignored{Path: key})
+		}
+	}
+	merchants, _ := tree["merchants"].(map[string]any)
+	w := configdocument.Walker{Tag: "yaml", Retired: config.RetiredMerchantKeys, Flat: config.DocumentKeys}
+	for _, key := range slices.Sorted(maps.Keys(merchants)) {
+		if ignored := w.Strip(merchants[key], reflect.TypeFor[M]()); len(ignored) > 0 {
+			out[key] = ignored
+		}
+	}
+	if len(out) == 0 {
+		return raw, nil, nil
+	}
+	clean, err := yaml.Marshal(tree)
+	return clean, out, err
+}
+
+// IgnoredFields are a merchant's ignored manifest fields as its configuration
+// set names them, with why.
+func IgnoredFields(key string, ignored []configdocument.Ignored) map[string]string {
+	if len(ignored) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(ignored))
+	for _, field := range ignored {
+		out["merchants."+key+"."+field.Path] = field.Reason()
+	}
+	return out
 }
 
 // RejectMisplacedMerchantConfigKeys fails a manifest entry that names its own
@@ -129,6 +182,9 @@ type ProvisionMerchantParams struct {
 	Merchants *merchants.Service
 	Slug      string
 	Merchant  billing.MerchantDocument
+	// Ignored are the fields its declaration names and OpenRails does not
+	// read (IgnoredFields): the configuration set notes them.
+	Ignored map[string]string
 	// Insert registers the merchant when it is missing.
 	Insert bool
 }
@@ -203,6 +259,7 @@ func PutDeclaration(ctx context.Context, req ProvisionMerchantParams, id billing
 	if len(refused) > 0 {
 		set.Rejected = refused
 	}
+	set.Ignored = req.Ignored
 	source.Put(id, set)
 	set, err := cache.Reload(ctx, id)
 	if err != nil {

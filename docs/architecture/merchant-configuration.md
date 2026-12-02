@@ -66,8 +66,13 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   (`merchantconfig.Store`). With a file, `PutDeclaration` fills the `FileSource` and
   edit routes are not mounted (`FeatureMerchantConfigManages`).
 - **Vault.** One document per object under `VaultSource.MerchantPath`: `merchant`,
-  `psps/<key>`, `custodians/<key>`. Keys match `merchantdocs.KeyShape`; decoding
-  refuses unknown fields (`decodeStrict`). A declaration naming configuration beside
+  `psps/<key>`, `custodians/<key>`. Keys match `merchantdocs.KeyShape`. A field a
+  document does not take is dropped before decoding (`configdocument.Walker`) and
+  named in `Set.Ignored`, a retired key with what replaced it
+  (`config.RetiredMerchantKeys`); `recordRefusedDocuments` logs each and keeps a
+  `consistency.merchant_config.ignored_field` finding open while the document names
+  it. The manifest is read the same way (`stripManifest`); the HTTP API still
+  refuses unknown fields. A declaration naming configuration beside
   Vault is refused (`config.RefuseDeclarationBesideVault`).
 - **Cache.** A merchant loads on first use (`Cache.Get`); a Vault set reloads when an
   access finds it older than `merchantdocs.Recheck` (30 s) or a replica announces an

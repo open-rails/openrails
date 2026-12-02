@@ -338,6 +338,7 @@ func configFindings(set merchantdocs.Set) []configFinding {
 	return []configFinding{
 		{merchantdocs.RefusedDocumentFindingType, "The merchant does not serve its %s document: %s. Correct it; it serves once it checks.", set.Rejected},
 		{merchantdocs.UndeclaredAccountFindingType, "%s: %s.", set.Undeclared},
+		{merchantdocs.IgnoredFieldFindingType, "The merchant's configuration declares %s, which OpenRails does not read (%s); the rest of it serves. Remove the field, or use what replaced it.", set.Ignored},
 	}
 }
 
@@ -351,8 +352,13 @@ type configFinding struct {
 // the findings of problems that are gone. A failure is logged: the state itself is served
 // from memory.
 func (r *Runtime) recordRefusedDocuments(ctx context.Context, id billing.MerchantID, previous, set merchantdocs.Set) {
-	if maps.Equal(previous.Rejected, set.Rejected) && maps.Equal(previous.Undeclared, set.Undeclared) && len(previous.Revisions()) > 0 {
+	if maps.Equal(previous.Rejected, set.Rejected) && maps.Equal(previous.Undeclared, set.Undeclared) && maps.Equal(previous.Ignored, set.Ignored) && len(previous.Revisions()) > 0 {
 		return
+	}
+	for _, field := range slices.Sorted(maps.Keys(set.Ignored)) {
+		if _, noted := previous.Ignored[field]; !noted {
+			r.Log.WarnContext(ctx, "merchant config: ignoring a field OpenRails does not read", "merchant_id", id.String(), "field", field, "reason", set.Ignored[field])
+		}
 	}
 	ctx = merchant.WithID(ctx, id)
 	err := r.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
