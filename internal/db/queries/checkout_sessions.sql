@@ -46,7 +46,7 @@ INSERT INTO billing.checkout_session_lines (
     billing_interval_months, access_duration_hours, credit_grant, provider_access_default
 )
 VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(checkout_session_id)::uuid, sqlc.arg("position")::integer,
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(checkout_session_id)::uuid, sqlc.arg(position)::integer,
     sqlc.arg(price_id)::uuid, sqlc.arg(product_id)::uuid, sqlc.arg(description)::text,
     sqlc.narg(quantity)::integer, sqlc.arg(unit_amount)::bigint, sqlc.arg(amount)::bigint,
     sqlc.arg(ownership)::text, sqlc.narg(claim_key)::text, sqlc.narg(billing_interval_hours)::integer,
