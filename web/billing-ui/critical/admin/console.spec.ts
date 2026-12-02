@@ -540,6 +540,18 @@ test("console-pending-actions-decides-every-proposal", async ({ page }) => {
   await expect(rows).toHaveCount(6)
   await expect(proposed).toContainText("Showing 26–31")
 
+  // A link to one proposal opens it alone, with the way back to every one.
+  const linked = await rows.first().getAttribute("data-proposal")
+  expect(linked).toBeTruthy()
+  await open(page, `/ops/pending-actions?proposals=${linked}`)
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toHaveAttribute("data-proposal", linked!)
+  await expect(proposed).not.toContainText("Showing")
+  await proposed
+    .getByRole("link", { name: "Show every proposed change" })
+    .click()
+  await expect(rows).toHaveCount(25)
+
   // Narrowed to the change that ends access, it is denied with a reason.
   await proposed
     .getByLabel("Change", { exact: true })
