@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/user-intelligence/notify"
 	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
 	"github.com/riverqueue/river"
@@ -427,16 +428,27 @@ func TestNoticesFollowState(t *testing.T) {
 		require.Eventually(t, func() bool {
 			return slices.Equal(noticeIDs(t, inbox, v.alice.ID), subscriptionNotices([]billing.Subscription{sub}, "payment_method_failed", "payment_method_update_required"))
 		}, 20*time.Second, 20*time.Millisecond, "the decline's own refresh asks for a card")
-		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(storedCardRefresh).States(rivertype.JobStateCompleted).First(100))
-		require.NoError(t, err)
+		// River records a job completed a moment after its work commits.
 		after := 0
-		for _, job := range jobs.Jobs {
-			var queued paymentmethods.StoredCardRefreshArgs
-			require.NoError(t, json.Unmarshal(job.EncodedArgs, &queued))
-			if queued.Declined && queued.After == running.Job.ID {
-				after++
+		require.Eventually(t, func() bool {
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(storedCardRefresh).First(100))
+			require.NoError(t, err)
+			after = 0
+			for _, job := range jobs.Jobs {
+				if job.ID == running.Job.ID {
+					continue
+				}
+				if job.State != rivertype.JobStateCompleted {
+					return false
+				}
+				var queued paymentmethods.StoredCardRefreshArgs
+				require.NoError(t, json.Unmarshal(job.EncodedArgs, &queued))
+				if queued.Declined && queued.After == running.Job.ID {
+					after++
+				}
 			}
-		}
+			return true
+		}, 20*time.Second, 20*time.Millisecond, "every other refresh finishes")
 		require.Equal(t, 1, after, "one refresh queued after the running one")
 		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_failed"), "the case emails once")
 		require.Zero(t, noticeCount(t, v.authorityWorld, "payment_method_update_required"), "the ask is inbox state only")
@@ -508,25 +520,27 @@ func TestNoticesFollowState(t *testing.T) {
 			Data: json.RawMessage(`{"retry_status":"unknown"}`), CreatedAt: a.clock.Now()}}))
 		require.Equal(t, []string{key}, noticeIDs(t, inbox, a.alice.ID))
 
-		// Its grace ends with no word from Stripe: the due pass unverifies it.
+		// Its grace ends with no word from Stripe: the due pass unverifies it
+		// and asks Stripe, whose answer is held so the state read is the due
+		// pass's own.
 		var grace *time.Time
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT grace_ends_at FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1",
 			sub.ID.UUID()).Scan(&grace))
 		require.NotNil(t, grace)
 		a.clock.Advance(grace.Add(time.Minute).Sub(a.clock.Now()))
-		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+*sub.RailSubscriptionID)
+		remote := *sub.RailSubscriptionID
+		read := accounts.accounts["sk_test_old"].core.Hold(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && r.URL.Path == "/v1/subscriptions/"+remote
+		}, stripemock.HoldRequest)
+		t.Cleanup(read.Release)
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
-			return err == nil && current.Status != billing.SubscriptionStatus("past_due")
-		}, 20*time.Second, 20*time.Millisecond, "the due pass moved it out of dunning, keeping access")
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
-		require.NoError(t, err)
-		require.NotEqual(t, billing.SubscriptionStatus("canceled"), current.Status)
-		require.Eventually(t, func() bool {
-			return accounts.count("sk_test_old", "/v1/subscriptions/"+*sub.RailSubscriptionID) > asked
-		}, 20*time.Second, 20*time.Millisecond)
+		select {
+		case <-read.Arrived():
+		case <-time.After(20 * time.Second):
+			t.Fatal("the due pass never asked Stripe about the subscription")
+		}
+		subscriptionState(t, a, sub.ID, "unverified")
 		require.Equal(t, []string{key}, noticeIDs(t, inbox, a.alice.ID), "an unverified renewal is no evidence: its notice stays")
 	})
 
