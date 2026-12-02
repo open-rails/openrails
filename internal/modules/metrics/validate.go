@@ -164,6 +164,7 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 	}
 
 	var from, to time.Time
+	rangeResolved := false
 	if q.Range == nil || (q.Range.Last == "" && q.Range.Next == "" && (q.Range.From == "" || q.Range.To == "")) {
 		add(FieldError{Code: "missing_range", Param: "range",
 			Message: `range is required: {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} (dates are inclusive days in the accounting timezone), RFC3339 timestamps [from,to), or a relative window {"last":"7d"} (Nh ending now; Nd|Nw|Nm|Ny ending today) or {"next":"12w"} (starting today)`})
@@ -182,6 +183,7 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 			} else {
 				from, to, ok = resolveLast(window, now, zone)
 			}
+			rangeResolved = ok
 			if !ok {
 				add(FieldError{Code: "invalid_range", Param: param,
 					Message: fmt.Sprintf(`could not parse %q: use "<N>d", "<N>w", "<N>m" or "<N>y" (e.g. "7d" = the past 7 days incl. today; as next, today and the 6 days after)`, window)})
@@ -191,6 +193,7 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 		var okFrom, okTo bool
 		from, okFrom = parseRangeTime(q.Range.From, false, zone)
 		to, okTo = parseRangeTime(q.Range.To, true, zone)
+		rangeResolved = okFrom && okTo && from.Before(to)
 		if !okFrom {
 			add(FieldError{Code: "invalid_range", Param: "range.from",
 				Message: fmt.Sprintf("could not parse %q: use YYYY-MM-DD or RFC3339", q.Range.From)})
@@ -202,6 +205,22 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 		if okFrom && okTo && !from.Before(to) {
 			add(FieldError{Code: "invalid_range", Param: "range",
 				Message: fmt.Sprintf("range.from (%s) must be before range.to (%s)", q.Range.From, q.Range.To)})
+		}
+	}
+
+	if rangeResolved {
+		earliest := from
+		switch q.Compare {
+		case "previous_year":
+			earliest = yearBefore(from, zone)
+		case "previous_period":
+			earliest = from.Add(-to.Sub(from))
+		}
+		for _, at := range []time.Time{from, to, earliest} {
+			if year := at.UTC().Year(); year < 1 || year > 9999 {
+				add(FieldError{Code: "invalid_range", Param: "range", Message: "range must fall within years 1 to 9999"})
+				break
+			}
 		}
 	}
 
@@ -402,7 +421,8 @@ func resolveLast(last string, now time.Time, zone *time.Location) (from, to time
 		return time.Time{}, time.Time{}, false
 	}
 	if m[2] == "h" {
-		return now.Add(-time.Duration(n) * time.Hour).UTC(), now.UTC(), true
+		// Days, then hours: a time.Duration of N hours overflows.
+		return now.UTC().AddDate(0, 0, -n/24).Add(-time.Duration(n%24) * time.Hour), now.UTC(), true
 	}
 	// Dates, not wall clocks: a day that starts at a transition stays whole.
 	y, mo, d := now.In(zone).Date()
@@ -433,7 +453,7 @@ func resolveNext(next string, now time.Time, zone *time.Location) (from, to time
 		return time.Time{}, time.Time{}, false
 	}
 	if m[2] == "h" {
-		return now.UTC(), now.Add(time.Duration(n) * time.Hour).UTC(), true
+		return now.UTC(), now.UTC().AddDate(0, 0, n/24).Add(time.Duration(n%24) * time.Hour), true
 	}
 	y, mo, d := now.In(zone).Date()
 	from = calendarutil.DayStart(y, mo, d, zone)

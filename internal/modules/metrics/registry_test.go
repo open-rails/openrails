@@ -83,6 +83,55 @@ func TestQueryShape(t *testing.T) {
 	}
 }
 
+func TestRangeYears(t *testing.T) {
+	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name    string
+		rangeIn QueryRange
+		compare string
+		invalid bool
+	}{
+		{"last years", QueryRange{Last: "300000y"}, "", true},
+		{"inclusive end", QueryRange{From: "0001-01-01", To: "9999-12-31"}, "", true},
+		{"last hours", QueryRange{Last: "9999999999h"}, "", true},
+		{"next hours", QueryRange{Next: "9999999999h"}, "", true},
+		{"previous year", QueryRange{From: "0001-01-02", To: "0001-01-03"}, "previous_year", true},
+		{"previous period", QueryRange{From: "0001-01-02", To: "0001-01-04"}, "previous_period", true},
+		{"UTC start", QueryRange{From: "0001-01-01T00:00:00+01:00", To: "0001-01-02T00:00:00+01:00"}, "", true},
+		{"UTC end", QueryRange{From: "9999-12-30T00:00:00-01:00", To: "9999-12-31T23:59:59-01:00"}, "", true},
+		{"last days", QueryRange{Last: "30d"}, "", false},
+		{"explicit year", QueryRange{From: "2000-01-01", To: "2000-12-31"}, "", false},
+		{"long hours", QueryRange{Last: "3000000h"}, "", false},
+		{"next long hours", QueryRange{Next: "3000000h"}, "", false},
+		{"first year", QueryRange{From: "0001-01-01", To: "0001-01-02"}, "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			plan, verr := ValidateAt(&Query{Measures: []string{"cash"}, Range: &c.rangeIn, Compare: c.compare}, now)
+			if !c.invalid {
+				if verr != nil {
+					t.Fatal(verr)
+				}
+				if c.rangeIn.Last == "3000000h" || c.rangeIn.Next == "3000000h" {
+					if got := plan.To.Unix() - plan.From.Unix(); got != 3000000*3600 {
+						t.Fatalf("window = %d seconds, want %d", got, 3000000*3600)
+					}
+				}
+				return
+			}
+			if verr == nil {
+				t.Fatal("range outside years 1 to 9999 was accepted")
+			}
+			if len(verr.Errors) != 1 {
+				t.Fatalf("errors = %+v", verr.Errors)
+			}
+			fe := verr.Errors[0]
+			if fe.Code != "invalid_range" || (fe.Param != "range" && fe.Param != "range.last" && fe.Param != "range.next") || fe.Message != "range must fall within years 1 to 9999" {
+				t.Fatalf("field error = %+v", fe)
+			}
+		})
+	}
+}
+
 // One name is one dimension: a second definition would shadow the first.
 func TestDimensionNamesAreUnique(t *testing.T) {
 	seen := map[string]bool{}
