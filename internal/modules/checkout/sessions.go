@@ -466,6 +466,19 @@ func (s *Service) Expire(ctx context.Context, id billing.CheckoutSessionID, cust
 	return s.Get(ctx, id, customer)
 }
 
+// ExpireIfDue persists the expiration projected by a read and abandons the
+// provider attempt, then returns the latest state.
+func (s *Service) ExpireIfDue(ctx context.Context, session *Session) (*Session, error) {
+	if session.Status != string(billing.CheckoutSessionExpired) {
+		return session, nil
+	}
+	now := s.now()
+	if err := s.close(ctx, session.ID, session.CustomerID, &now); err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, billing.CheckoutSessionID(session.ID), session.CustomerID)
+}
+
 // ExpireDue closes due nonprocessing purchases with the same claim and attempt
 // handling as customer and merchant expiry.
 func (s *Service) ExpireDue(ctx context.Context, now time.Time, batch int32) error {

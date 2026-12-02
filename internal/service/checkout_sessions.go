@@ -363,6 +363,10 @@ func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor
 	if err != nil {
 		return nil, err
 	}
+	session, err = s.rt.Checkouts.ExpireIfDue(ctx, session)
+	if err != nil {
+		return nil, err
+	}
 	if session.Status == string(billing.CheckoutSessionOpen) {
 		var signature string
 		if p.Signature != nil {
