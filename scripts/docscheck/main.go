@@ -186,8 +186,8 @@ func realIndex(ctx context.Context, root string) (*Index, error) {
 		switch {
 		case strings.HasPrefix(base, "catalog"):
 			app, err := catalog.ParseApplicationYAML(raw)
-			if err == nil && len(app.Ignored) > 0 {
-				err = fmt.Errorf("%s", app.Ignored[0])
+			if ignored := app.Ignored(); err == nil && len(ignored) > 0 {
+				err = fmt.Errorf("%s", ignored[0])
 			}
 			return err
 		case strings.HasPrefix(base, "merchant"):
