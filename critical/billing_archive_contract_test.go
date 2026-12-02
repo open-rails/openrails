@@ -382,6 +382,58 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, payment.Refunds[0].ID, kept.Refunds[0].ID)
 		require.Equal(t, &stalled.ID, kept.Refunds[0].CheckoutSessionID)
 	})
+	t.Run("OR-J31-S20/a-ccbill-flexform-sale-moves-with-the-book-and-its-attempt", func(t *testing.T) {
+		// Alice buys a membership on a CCBill FlexForm, and CCBill reports
+		// the sale.
+		a := ccbillWebhookWorld(t, func(w *world) { w.posture = "full" })
+		price := ccbillMemberPrice(t, a.alpha)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}},
+			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "archived-ccbill"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		session := readCheckout(t, raw)
+		status, body := ccbillNotice(t, a, "NewSaleSuccess", ccbillLateSale(a, ccbillReservation(t, raw), "0778899001122334491", "0812233445566778861"))
+		require.Equal(t, http.StatusOK, status, body)
+		complete, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionComplete, complete.Status)
+		require.NotNil(t, complete.InvoiceID)
+		member := onlySubscription(t, a.alpha, customerOf(a.alice))
+		require.Equal(t, billing.RailCCBill, member.Rail)
+
+		// The attempt holds the FlexForm it opened and what it sold.
+		attempt := func(w *world) map[string]any {
+			t.Helper()
+			var row map[string]any
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT to_jsonb(c) FROM "+pgx.Identifier{w.schema, "collection_attempts"}.Sanitize()+" c WHERE merchant_id = $1 AND checkout_session_id = $2",
+				a.alpha.MerchantID().UUID(), session.ID.UUID()).Scan(&row))
+			return row
+		}
+		paid := attempt(a.world)
+		require.Equal(t, "succeeded", paid["status"])
+		state, ok := paid["rail_state"].(map[string]any)
+		require.True(t, ok, "%v", paid)
+		require.Equal(t, "ccbill_flexform", state["flow"])
+		require.Equal(t, "critical-flex", state["flex_id"])
+		require.Equal(t, a.alice.Username, state["username"])
+		require.Equal(t, "720", state["interval_hours"])
+		require.Contains(t, state, "recurring_billing_option_id")
+		require.Contains(t, state, "price_id")
+
+		// The book exports and restores with the attempt as it stood.
+		archive := archiveBytes(t, a.alpha)
+		target, client := archiveTarget(t, a.world)
+		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		require.NoError(t, err)
+		require.Equal(t, paid, attempt(target))
+		restored, err := client.GetCheckoutSession(t.Context(), session.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionComplete, restored.Status)
+		require.Equal(t, complete.InvoiceID, restored.InvoiceID)
+		require.Equal(t, complete.Payment.PaymentID, restored.Payment.PaymentID)
+		kept := onlySubscription(t, client, customerOf(a.alice))
+		require.Equal(t, member.ID, kept.ID)
+		require.Equal(t, billing.RailCCBill, kept.Rail)
+	})
 	t.Run("OR-J31-S03/restored-custody-cannot-charge-before-explicit-arm", func(t *testing.T) {
 		source, provider := newPaymentWorld(t)
 		input := saleInput(t, source, provider)
