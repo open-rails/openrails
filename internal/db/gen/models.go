@@ -696,31 +696,17 @@ type BillingLedgerUnit struct {
 	CreatedAt  time.Time
 }
 
-// A staff reset of a customer's calendar limit window. Retention: rows are deleted 61 days after reset_at.
-type BillingLimitReset struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	SourceID   string
-	LimitKey   string
-	ResetAt    time.Time
-}
-
-// How much of a usage limit a customer has used in each window (e.g. this hour or this billing period), against the capacity it had. Retention: rows are deleted a day after window_ends_at, 61 days after it once reached_at is set; a row without an end stays while its customer does.
+// Window starts the clock and subscription cannot place: a session or first-use window's, and a staff reset's inside a calendar week or month. Usage is counted in the event store. Retention: rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at.
 type BillingLimitWindow struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	// A catalog limit's key.
-	LimitKey string
-	// 1970-01-01 for the one row of a lifetime or rate limit.
+	LimitKey       string
 	WindowStartsAt time.Time
-	// NULL for a lifetime or rate limit.
-	WindowEndsAt *time.Time
-	// Capacity at the last write; reads use the live capacity.
-	Capacity int64
-	// When usage and holds first reached capacity.
-	ReachedAt *time.Time
+	WindowEndsAt   time.Time
+	// A staff reset's source_id: a retry with it replays the reset. NULL for a first-use window.
+	SourceID  *string
 	CreatedAt time.Time
-	UpdatedAt time.Time
 }
 
 // Bulk maintenance runs on a merchant's data (prune, approval, merchant purge, usage discard, billing restore, purge inventory): who ran each, when and what it touched. Retention: permanent, never pruned.

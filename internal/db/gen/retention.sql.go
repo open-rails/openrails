@@ -158,12 +158,12 @@ func (q *Queries) DeleteLeasesBefore(ctx context.Context, arg DeleteLeasesBefore
 }
 
 const deleteLimitResetsBefore = `-- name: DeleteLimitResetsBefore :execrows
-DELETE FROM billing.limit_resets a
-WHERE (a.merchant_id, a.customer_id, a.source_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.source_id
-    FROM billing.limit_resets e
-    WHERE e.merchant_id = $1::uuid AND e.reset_at < $2::timestamptz
-    ORDER BY e.reset_at
+DELETE FROM billing.limit_windows w
+WHERE (w.merchant_id, w.customer_id, w.limit_key, w.window_starts_at) IN (
+    SELECT e.merchant_id, e.customer_id, e.limit_key, e.window_starts_at
+    FROM billing.limit_windows e
+    WHERE e.merchant_id = $1::uuid AND e.source_id IS NOT NULL AND e.window_starts_at < $2::timestamptz
+    ORDER BY e.window_starts_at
     LIMIT $3::int
     FOR UPDATE SKIP LOCKED
 )
@@ -175,6 +175,7 @@ type DeleteLimitResetsBeforeParams struct {
 	RowLimit   int32
 }
 
+// A staff reset past its replay horizon: started before cutoff.
 func (q *Queries) DeleteLimitResetsBefore(ctx context.Context, arg DeleteLimitResetsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteLimitResetsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
@@ -188,31 +189,23 @@ DELETE FROM billing.limit_windows w
 WHERE (w.merchant_id, w.customer_id, w.limit_key, w.window_starts_at) IN (
     SELECT e.merchant_id, e.customer_id, e.limit_key, e.window_starts_at
     FROM billing.limit_windows e
-    WHERE e.merchant_id = $1::uuid AND e.window_ends_at < $2::timestamptz
-      AND (e.reached_at IS NULL OR e.window_ends_at < $3::timestamptz)
+    WHERE e.merchant_id = $1::uuid AND e.source_id IS NULL AND e.window_ends_at < $2::timestamptz
     ORDER BY e.window_ends_at
-    LIMIT $4::int
+    LIMIT $3::int
     FOR UPDATE SKIP LOCKED
 )
 `
 
 type DeleteLimitWindowsBeforeParams struct {
-	MerchantID    uuid.UUID
-	Cutoff        time.Time
-	ReachedCutoff time.Time
-	RowLimit      int32
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
 }
 
-// A closed limit window past its retention: one that reached its capacity
-// after reached_cutoff, any other after cutoff; a row another writer holds
-// waits for a later pass.
+// A first-use window ended before cutoff; a row another writer holds waits
+// for a later pass.
 func (q *Queries) DeleteLimitWindowsBefore(ctx context.Context, arg DeleteLimitWindowsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteLimitWindowsBefore,
-		arg.MerchantID,
-		arg.Cutoff,
-		arg.ReachedCutoff,
-		arg.RowLimit,
-	)
+	result, err := q.db.Exec(ctx, deleteLimitWindowsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -484,33 +477,32 @@ FROM (
     (SELECT DISTINCT lw.merchant_id AS mid
        FROM billing.limit_windows lw
       WHERE ($1::uuid IS NULL OR lw.merchant_id > $1::uuid)
-        AND lw.window_ends_at < $12::timestamptz
-        AND (lw.reached_at IS NULL OR lw.window_ends_at < $13::timestamptz)
+        AND lw.source_id IS NULL AND lw.window_ends_at < $12::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT le.merchant_id AS mid
        FROM billing.leases le
       WHERE ($1::uuid IS NULL OR le.merchant_id > $1::uuid)
-        AND le.last_sync_at < $14::timestamptz
+        AND le.last_sync_at < $13::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT la.merchant_id AS mid
-       FROM billing.limit_resets la
+       FROM billing.limit_windows la
       WHERE ($1::uuid IS NULL OR la.merchant_id > $1::uuid)
-        AND la.reset_at < $14::timestamptz
+        AND la.source_id IS NOT NULL AND la.window_starts_at < $13::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT lr.merchant_id AS mid
        FROM billing.provider_listed_rebills lr
       WHERE ($1::uuid IS NULL OR lr.merchant_id > $1::uuid)
-        AND lr.listed_at < $15::timestamptz
+        AND lr.listed_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE ($1::uuid IS NULL OR ut.merchant_id > $1::uuid)
         AND ut.lease_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND ut.period_ends_at < $16::timestamptz
+        AND ut.period_ends_at < $15::timestamptz
       ORDER BY 1 LIMIT $3::int)
 ) q
 ORDER BY q.mid
@@ -530,7 +522,6 @@ type ListRetentionWorkMerchantsParams struct {
 	ProviderWriteCutoff      time.Time
 	ParkCutoff               time.Time
 	LimitWindowCutoff        time.Time
-	ReachedLimitWindowCutoff time.Time
 	ReplayCutoff             time.Time
 	ListedRebillCutoff       time.Time
 	UsageTotalsCutoff        time.Time
@@ -554,7 +545,6 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.ProviderWriteCutoff,
 		arg.ParkCutoff,
 		arg.LimitWindowCutoff,
-		arg.ReachedLimitWindowCutoff,
 		arg.ReplayCutoff,
 		arg.ListedRebillCutoff,
 		arg.UsageTotalsCutoff,

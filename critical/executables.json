@@ -541,7 +541,7 @@
       "TestLimitDecisions/OR-J23-S14/a-request-past-the-balance-or-a-monthly-spend-cap-takes-from-neither"
     ],
     "OR-J23-S16": [
-      "TestLimitDecisions/OR-J23-S16/an-overrun-settles-past-capacity-and-records-reached-once"
+      "TestLimitDecisions/OR-J23-S16/an-overrun-settles-past-capacity-and-refuses-until-a-refill"
     ],
     "OR-J23-S17": [
       "TestLimitDecisions/OR-J23-S17/a-delegated-invoker-is-refused-and-takes-nothing"
@@ -3250,6 +3250,12 @@
       "TestDailyPosting/OR-J24-S90",
       "TestDailyPosting/OR-J24-S90/a-fall-is-credited-before-a-later-rise-is-spent-in-usd",
       "TestDailyPosting/OR-J24-S90/a-fall-is-credited-before-a-later-rise-is-spent-in-a-unit"
+    ],
+    "OR-J24-S91": [
+      "TestLeaseVersions/OR-J24-S91/only-window-starts-the-clock-cannot-place-are-stored"
+    ],
+    "OR-J24-S92": [
+      "TestLeaseVersions/OR-J24-S92/a-lapsed-grant-counts-usage-in-the-windows-its-access-reached-used-or-not"
     ],
     "OR-J25-S47": [
       "TestLowBalanceAmounts/OR-J25-S47/usage-that-leaves-the-amount-is-low"

@@ -7846,7 +7846,7 @@
           "admin"
         ],
         "operationId": "ResetCustomerLimit",
-        "description": "ResetCustomerLimit starts a new counting boundary for the rest of the customer's calendar week or month. Live holds remain. A repeated SourceID returns the current standing without resetting again.",
+        "description": "ResetCustomerLimit restarts the customer's current calendar week or month of a limit now: usage admitted from then counts in the new window. Live holds remain. A repeated SourceID returns the current standing without resetting again. params.Reason is why; the staff action audit records it with who asked.",
         "parameters": [
           {
             "name": "customer_id",
@@ -28790,6 +28790,9 @@
             "type": "string"
           },
           "source_id": {
+            "type": "string"
+          },
+          "reason": {
             "type": "string"
           }
         }

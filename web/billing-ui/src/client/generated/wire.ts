@@ -2538,6 +2538,7 @@ export type Renewal = {
 export type ResetCustomerLimitParams = {
   limit?: string
   source_id?: string
+  reason?: string
 }
 
 export type ResolveFindingParams = {

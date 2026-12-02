@@ -91,7 +91,6 @@ export const MEASURE_NAMES: Record<string, string> = {
   usage_charged: "Usage charged",
   usage_units: "Usage units",
   active_customers: "Active customers",
-  limits_reached: "Limits reached",
   customers_at_depletion_risk: "Customers running out of credit",
   // Books
   recognized_revenue: "Recognised revenue",
@@ -156,7 +155,6 @@ export const DIM_NAMES: Record<string, string> = {
   customer_type: "Customer type",
   entitlement: "Entitlement",
   discount_code: "Discount code",
-  limit: "Limit",
   owner: "Collected by",
   kind: "Kind",
   network: "Card network",

@@ -85,8 +85,7 @@ FROM (
     (SELECT DISTINCT lw.merchant_id AS mid
        FROM billing.limit_windows lw
       WHERE (sqlc.narg(after)::uuid IS NULL OR lw.merchant_id > sqlc.narg(after)::uuid)
-        AND lw.window_ends_at < sqlc.arg(limit_window_cutoff)::timestamptz
-        AND (lw.reached_at IS NULL OR lw.window_ends_at < sqlc.arg(reached_limit_window_cutoff)::timestamptz)
+        AND lw.source_id IS NULL AND lw.window_ends_at < sqlc.arg(limit_window_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT le.merchant_id AS mid
@@ -96,9 +95,9 @@ FROM (
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT la.merchant_id AS mid
-       FROM billing.limit_resets la
+       FROM billing.limit_windows la
       WHERE (sqlc.narg(after)::uuid IS NULL OR la.merchant_id > sqlc.narg(after)::uuid)
-        AND la.reset_at < sqlc.arg(replay_cutoff)::timestamptz
+        AND la.source_id IS NOT NULL AND la.window_starts_at < sqlc.arg(replay_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT lr.merchant_id AS mid
@@ -215,16 +214,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     LIMIT sqlc.arg(row_limit)::int
 );
 
--- A closed limit window past its retention: one that reached its capacity
--- after reached_cutoff, any other after cutoff; a row another writer holds
--- waits for a later pass.
+-- A first-use window ended before cutoff; a row another writer holds waits
+-- for a later pass.
 -- name: DeleteLimitWindowsBefore :execrows
 DELETE FROM billing.limit_windows w
 WHERE (w.merchant_id, w.customer_id, w.limit_key, w.window_starts_at) IN (
     SELECT e.merchant_id, e.customer_id, e.limit_key, e.window_starts_at
     FROM billing.limit_windows e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.window_ends_at < sqlc.arg(cutoff)::timestamptz
-      AND (e.reached_at IS NULL OR e.window_ends_at < sqlc.arg(reached_cutoff)::timestamptz)
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.source_id IS NULL AND e.window_ends_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY e.window_ends_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED
@@ -259,13 +256,14 @@ WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key
     FOR UPDATE SKIP LOCKED
 );
 
+-- A staff reset past its replay horizon: started before cutoff.
 -- name: DeleteLimitResetsBefore :execrows
-DELETE FROM billing.limit_resets a
-WHERE (a.merchant_id, a.customer_id, a.source_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.source_id
-    FROM billing.limit_resets e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.reset_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY e.reset_at
+DELETE FROM billing.limit_windows w
+WHERE (w.merchant_id, w.customer_id, w.limit_key, w.window_starts_at) IN (
+    SELECT e.merchant_id, e.customer_id, e.limit_key, e.window_starts_at
+    FROM billing.limit_windows e
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.source_id IS NOT NULL AND e.window_starts_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.window_starts_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED
 );
