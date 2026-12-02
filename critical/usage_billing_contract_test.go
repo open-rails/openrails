@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -74,13 +75,56 @@ func usageBillingAccount(t *testing.T, manual bool, configure ...func(*world)) (
 	return a, p, customer
 }
 
-// owedAccruedAt is when the earliest owed item an invoice bills accrued.
+// billedOwedSQL is the owed transactions a usage invoice ($1) bills, by
+// their line: those stored after the previous usage invoice's cutoff, through
+// its own.
+const billedOwedSQL = `SELECT COALESCE(x.resource, x.source), x.owed, x.occurred_at
+FROM %[1]s.invoices i
+JOIN %[1]s.balance_transactions x ON x.merchant_id = i.merchant_id AND x.customer_id = i.customer_id AND x.currency = i.currency
+WHERE i.id = $1 AND x.type IN ('owed_accrual', 'owed_reopened') AND x.owed > 0 AND x.created_at <= i.owed_through_at
+  AND x.created_at > COALESCE((SELECT max(p.owed_through_at) FROM %[1]s.invoices p WHERE p.merchant_id = i.merchant_id
+      AND p.customer_id = i.customer_id AND p.currency = i.currency AND p.origin = 'usage' AND p.owed_through_at < i.owed_through_at), '-infinity')
+ORDER BY x.occurred_at, x.created_at`
+
+// billedOwed is what the owed log says a usage invoice bills: each line's
+// amount, and when the earliest of its owed occurred.
+func billedOwed(t *testing.T, w *world, invoice billing.InvoiceID) (map[string]int64, time.Time) {
+	t.Helper()
+	rows, err := w.pool.Query(t.Context(), fmt.Sprintf(billedOwedSQL, pgx.Identifier{w.schema}.Sanitize()), invoice.UUID())
+	require.NoError(t, err)
+	defer rows.Close()
+	lines := map[string]int64{}
+	var first time.Time
+	for rows.Next() {
+		var line string
+		var owed int64
+		var at time.Time
+		require.NoError(t, rows.Scan(&line, &owed, &at))
+		lines[line] += owed
+		if first.IsZero() {
+			first = at.UTC()
+		}
+	}
+	require.NoError(t, rows.Err())
+	return lines, first
+}
+
+// owedAccruedAt is when the earliest owed an invoice bills occurred.
 func owedAccruedAt(t *testing.T, w *world, invoice billing.InvoiceID) time.Time {
 	t.Helper()
-	var at time.Time
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT min(accrued_at) FROM "+pgx.Identifier{w.schema, "owed_items"}.Sanitize()+" WHERE invoice_id = $1",
-		invoice.UUID()).Scan(&at))
-	return at.UTC()
+	_, at := billedOwed(t, w, invoice)
+	return at
+}
+
+// usageLines are a usage invoice's lines, by source.
+func usageLines(invoice *billing.Invoice) map[string]int64 {
+	out := map[string]int64{}
+	for _, l := range invoice.Lines {
+		if l.Source != nil {
+			out[*l.Source] += l.Amount
+		}
+	}
+	return out
 }
 
 // postUsageMonth ends the month the usage occurred: it posts, and what it

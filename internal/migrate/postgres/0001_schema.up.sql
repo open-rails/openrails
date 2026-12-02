@@ -1861,6 +1861,7 @@ CREATE TABLE billing.invoices (
     subscription_bill_kind text,
     embedded boolean,
     checkout_session_id uuid,
+    owed_through_at timestamptz,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT invoices_customer_id_id_key UNIQUE (merchant_id, customer_id, id),
     CONSTRAINT invoices_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
@@ -1893,7 +1894,8 @@ CREATE TABLE billing.invoices (
         AND (status <> 'uncollectible' OR origin = 'usage')
     ),
     CONSTRAINT invoices_usage_check CHECK (
-        (origin = 'usage') = (amount_paid IS NOT NULL AND collection_method IS NOT NULL AND tax IS NOT NULL AND billing_contacts IS NOT NULL AND collection_failure_count IS NOT NULL)
+        (origin = 'usage') = (amount_paid IS NOT NULL AND collection_method IS NOT NULL AND tax IS NOT NULL AND billing_contacts IS NOT NULL AND collection_failure_count IS NOT NULL
+            AND owed_through_at IS NOT NULL)
         AND (amount_paid IS NULL OR amount_paid BETWEEN 0 AND total)
         AND (status <> 'paid' OR amount_paid IS NULL OR amount_paid = total)
         AND collection_failure_count >= 0
@@ -1924,6 +1926,7 @@ COMMENT ON COLUMN billing.invoices.pay_url_expires_at IS 'When the pay URL stops
 COMMENT ON COLUMN billing.invoices.success_url IS 'Where a merchant invoice''s pay URL returns once paid.';
 COMMENT ON COLUMN billing.invoices.due_at IS 'When a renewal is owed: its period''s start. An open invoice past it is overdue.';
 COMMENT ON COLUMN billing.invoices.amount_paid IS 'A usage invoice''s paid part: its payments, remittances and the funded balance that repaid it. Complete once it is the total.';
+COMMENT ON COLUMN billing.invoices.owed_through_at IS 'A usage invoice''s cutoff: it bills the customer''s owed transactions in its currency stored after the previous usage invoice''s cutoff, through this one (their created_at).';
 COMMENT ON COLUMN billing.invoices.collection_method IS 'A usage invoice''s collection: charge_automatically (charged to the currency''s collection card) or send_invoice (the customer remits).';
 COMMENT ON COLUMN billing.invoices.collection_failed_at IS 'A usage invoice''s first declined collection, which its retry schedule counts from.';
 COMMENT ON COLUMN billing.invoices.next_collection_attempt_at IS 'When a usage invoice''s next scheduled charge runs: its due date when it opens, then the retry schedule''s; NULL while none is scheduled (stopped until the customer designates a card).';
@@ -1957,6 +1960,9 @@ CREATE INDEX invoices_usage_collection_due_idx ON billing.invoices (next_collect
     WHERE origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND collection_method = 'charge_automatically' AND next_collection_attempt_at IS NOT NULL;
 CREATE INDEX invoices_usage_open_idx ON billing.invoices (merchant_id, customer_id, currency, due_at)
     WHERE origin = 'usage' AND status IN ('open', 'uncollectible');
+CREATE UNIQUE INDEX invoices_usage_owed_through_key ON billing.invoices (merchant_id, customer_id, currency, owed_through_at)
+    WHERE origin = 'usage';
+COMMENT ON INDEX billing.invoices_usage_owed_through_key IS 'Each usage invoice bills past the last one''s cutoff: the latest cutoff, read by index, is where the next starts, and no two bill the same owed.';
 CREATE UNIQUE INDEX invoices_usage_period_key ON billing.invoices (merchant_id, customer_id, currency, period_starts_at, period_ends_at)
     WHERE origin = 'usage';
 
@@ -2371,6 +2377,7 @@ CREATE TABLE billing.balance_transactions (
     source_id text NOT NULL CHECK (octet_length(source_id) BETWEEN 1 AND 512),
     invoker text CHECK (octet_length(invoker) BETWEEN 1 AND 512),
     resource text CHECK (resource <> ''),
+    period_starts_at timestamptz CONSTRAINT balance_transactions_period_starts_at_check CHECK (period_starts_at IS NULL OR type = 'owed_accrual'),
     occurred_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
@@ -2391,7 +2398,10 @@ CREATE TABLE billing.balance_transactions (
 );
 COMMENT ON TABLE billing.balance_transactions IS 'Every movement of a customer''s balance and of what it owes, single-entry and append-only: amount moves the balance (and the lot it names), owed what the customer owes in arrears. Never updated: a reversal is a new row. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.balance_transactions.type IS 'deposit (a lot''s units added); spend (drawn from a lot; positive: usage given back as a new lot); expire (a lot''s rest lapsed); refund (live units a settled refund or chargeback withdrew); owed_accrual (usage owed; negative: taken back), owed_payment (collected), owed_writeoff (waived), owed_repayment (paid from a lot: amount and owed fall together), owed_reopened (owed again after a chargeback).';
-COMMENT ON COLUMN billing.balance_transactions.occurred_at IS 'When the movement happened on the clock of the write that made it, as payments and owed items are dated: revenue and balances are read at it. created_at is when it was stored.';
+COMMENT ON COLUMN billing.balance_transactions.occurred_at IS 'When the movement happened on the clock of the write that made it, as payments are dated; owed a posting accrues is dated in its pricing period: revenue and balances are read at it.';
+COMMENT ON COLUMN billing.balance_transactions.created_at IS 'When it was stored, under the customer''s lock: strictly increasing per customer and currency (balance.Post), so a usage invoice''s cutoff (invoices.owed_through_at) divides what it billed from what the next one bills.';
+COMMENT ON COLUMN billing.balance_transactions.resource IS 'What the movement charged for; on owed, the usage invoice line that bills it (a posting''s metered:<meter> or running_charge, a chargeback''s chargeback), else its source.';
+COMMENT ON COLUMN billing.balance_transactions.period_starts_at IS 'When the charges an owed accrual bills began (its pricing period, or its running charges'' last posting): where the usage invoice that bills it starts. NULL: when it occurred.';
 COMMENT ON COLUMN billing.balance_transactions.operation IS 'The engine-composed kind of money write (capture, spend, deposit, usage_posting, ...): with source and source_id the once-only key a caller''s retry lands on.';
 COMMENT ON COLUMN billing.balance_transactions.payment_id IS 'The payment the movement records: the usage invoice payment that paid owed, or the reversal whose adjustment withdrew units.';
 
@@ -2404,6 +2414,9 @@ CREATE INDEX balance_transactions_customer_id_created_at_idx ON billing.balance_
 CREATE INDEX balance_transactions_lot_id_idx ON billing.balance_transactions (merchant_id, lot_id, id)
     WHERE lot_id IS NOT NULL;
 CREATE INDEX balance_transactions_occurred_at_idx ON billing.balance_transactions (merchant_id, occurred_at);
+CREATE INDEX balance_transactions_owed_idx ON billing.balance_transactions (merchant_id, customer_id, currency, created_at)
+    WHERE type IN ('owed_accrual', 'owed_reopened') AND owed > 0;
+COMMENT ON INDEX billing.balance_transactions_owed_idx IS 'What usage invoices bill: owed accrued or reopened, stored after the last usage invoice''s cutoff.';
 CREATE INDEX balance_transactions_payment_id_idx ON billing.balance_transactions (merchant_id, payment_id)
     WHERE payment_id IS NOT NULL;
 CREATE INDEX balance_transactions_invoice_id_idx ON billing.balance_transactions (merchant_id, invoice_id)
@@ -2473,33 +2486,6 @@ COMMENT ON TABLE billing.carts IS 'A customer''s shopping cart (prices and quant
 COMMENT ON COLUMN billing.carts.lines IS '[{price_id, quantity, amount}]; quantity and amount are optional.';
 
 CREATE INDEX carts_last_changed_at_idx ON billing.carts (last_changed_at);
-
-CREATE TABLE billing.owed_items (
-    id uuid NOT NULL DEFAULT uuidv7(),
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    customer_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    invoice_id uuid,
-    source_type text NOT NULL,
-    source_id text NOT NULL,
-    accrued_at timestamptz NOT NULL,
-    amount bigint NOT NULL CHECK (amount >= 0),
-    metadata jsonb NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT owed_items_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT owed_items_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id) ON DELETE RESTRICT
-);
-COMMENT ON TABLE billing.owed_items IS 'Owed charges awaiting their usage invoice; one with invoice_id is billed. Retention: permanent, never pruned.';
-
-CREATE INDEX owed_items_billed_idx ON billing.owed_items (merchant_id, customer_id, currency, accrued_at)
-    WHERE invoice_id IS NOT NULL;
-CREATE INDEX owed_items_invoice_id_idx ON billing.owed_items (merchant_id, invoice_id);
-CREATE INDEX owed_items_pending_idx ON billing.owed_items (merchant_id, customer_id, currency, accrued_at)
-    WHERE invoice_id IS NULL;
-CREATE UNIQUE INDEX owed_items_source_key ON billing.owed_items (merchant_id, customer_id, currency, source_type, source_id);
-CREATE INDEX owed_items_accrued_at_idx ON billing.owed_items (merchant_id, accrued_at);
 
 CREATE TABLE billing.solana_pay_references (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

@@ -17,8 +17,8 @@ import (
 // posting to that instant or its stop. A stop posts nothing; until a posting
 // takes it, a balance read adds the accrual from the charge's row.
 
-// runningChargeOwedSource is the owed items' source of what running charges
-// leave owed: a usage invoice's line.
+// runningChargeOwedSource is the usage invoice line of what running charges
+// leave owed.
 const runningChargeOwedSource = "running_charge"
 
 // ledgerPosting is what a posting's balance write runs under: accrual is held
@@ -29,9 +29,10 @@ type ledgerPosting struct {
 	owed []owedShare
 }
 
-// owedShare is one part of what a posting leaves owed: its owed item's
-// source (metered:<meter>, running_charge), its weight, when its charges
-// began (where the usage invoice that bills it starts) and when it is dated.
+// owedShare is one part of what a posting leaves owed, one owed accrual: its
+// usage invoice line (metered:<meter>, running_charge), its weight, when its
+// charges began (where the usage invoice that bills it starts) and when it
+// is dated.
 type owedShare struct {
 	source   string
 	weight   int64

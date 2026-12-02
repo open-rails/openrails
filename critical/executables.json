@@ -2988,6 +2988,12 @@
       "TestUsageReceivable/OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled/refund-reserved-then-chargeback-then-won",
       "TestUsageReceivable/OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled"
     ],
+    "OR-J40-S67": [
+      "TestUsageReceivable/OR-J40-S67/a-usage-invoices-lines-are-the-owed-log-by-source"
+    ],
+    "OR-J40-S68": [
+      "TestUsageReceivable/OR-J40-S68/owed-stored-after-its-windows-invoice-is-billed-by-the-next-once"
+    ],
     "OR-J47-S01": [
       "TestCheckoutFunnel/OR-J47-S01/steps-are-recorded-where-the-customer-takes-them"
     ],

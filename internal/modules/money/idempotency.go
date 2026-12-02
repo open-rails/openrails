@@ -155,12 +155,3 @@ func (k IdempotencyKey) requireSameAmount(ctx context.Context, q *gen.Queries, m
 	}
 	return true, nil
 }
-
-// owedItemSourceID is the pending-invoice-item key for this coordinate.
-// owed_items_source_key is (merchant, customer, currency, source_type,
-// source_id), so the OPERATION has to be in the string for the same reason it
-// is in a balance transaction's key — otherwise a capture's owed leg and a usage
-// charge's owed leg at one (source, source_id) collide into one accrued item.
-func (k IdempotencyKey) owedItemSourceID() string {
-	return string(k.coord.Operation) + ":" + k.coord.Source + ":" + k.coord.SourceID
-}

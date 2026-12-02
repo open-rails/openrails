@@ -1,5 +1,6 @@
 -- Usage invoices (invoices.origin = 'usage'): owed charges billed in arrears for
--- a period. Pending charges wait in owed_items until an invoice bills them.
+-- a period. An invoice bills the customer's owed transactions in its currency
+-- stored after the previous one's cutoff (owed_through_at), through its own.
 
 -- name: GetUsageInvoiceOfWindow :one
 -- The usage invoice a close of the window [window_starts_at, period_ends_at)
@@ -11,25 +12,55 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 ORDER BY period_starts_at DESC
 LIMIT 1;
 
--- name: EarliestPendingOwedCharge :one
--- Where the charges of a window's pending owed items began: each item's
--- period start, else when it accrued; window_starts_at when none is pending.
-SELECT COALESCE(MIN(LEAST(accrued_at, COALESCE((metadata ->> 'period_starts_at')::timestamptz, accrued_at))),
-    sqlc.arg(window_starts_at)::timestamptz)::timestamptz AS starts_at
-FROM billing.owed_items
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND invoice_id IS NULL
-  AND accrued_at >= sqlc.arg(window_starts_at)::timestamptz
-  AND accrued_at < sqlc.arg(window_ends_at)::timestamptz;
+-- name: ListPendingOwed :many
+-- What the customer owes in the currency that no usage invoice bills yet, by
+-- the line that bills it: owed accrued or reopened and stored after the last
+-- usage invoice's cutoff. starts_at is where its charges began, first_at
+-- when the first occurred, through_at when the last was stored.
+SELECT COALESCE(x.resource, x.source)::text AS line, sum(x.owed)::bigint AS amount,
+       min(LEAST(x.occurred_at, x.period_starts_at))::timestamptz AS starts_at,
+       min(x.occurred_at)::timestamptz AS first_at, max(x.created_at)::timestamptz AS through_at,
+       bool_or(x.type = 'owed_reopened')::boolean AS reopened
+FROM billing.balance_transactions x
+WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.customer_id = sqlc.arg(customer_id)::uuid AND x.currency = sqlc.arg(currency)::text
+  AND x.type IN ('owed_accrual', 'owed_reopened') AND x.owed > 0
+  AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
+      WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.customer_id = sqlc.arg(customer_id)::uuid AND i.currency = sqlc.arg(currency)::text
+        AND i.origin = 'usage')
+GROUP BY 1
+ORDER BY 1;
+
+-- name: EarliestPendingOwed :one
+-- When the customer's owed in the currency that no usage invoice bills yet
+-- first occurred; none for none.
+SELECT x.occurred_at FROM billing.balance_transactions x
+WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.customer_id = sqlc.arg(customer_id)::uuid AND x.currency = sqlc.arg(currency)::text
+  AND x.type IN ('owed_accrual', 'owed_reopened') AND x.owed > 0
+  AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
+      WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.customer_id = sqlc.arg(customer_id)::uuid AND i.currency = sqlc.arg(currency)::text
+        AND i.origin = 'usage')
+ORDER BY x.occurred_at
+LIMIT 1;
+
+-- name: HasPendingReopenedOwed :one
+-- Whether owed a chargeback reopened waits for a usage invoice.
+SELECT EXISTS (
+    SELECT 1 FROM billing.balance_transactions x
+    WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.customer_id = sqlc.arg(customer_id)::uuid AND x.currency = sqlc.arg(currency)::text
+      AND x.type = 'owed_reopened' AND x.owed > 0
+      AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
+          WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.customer_id = sqlc.arg(customer_id)::uuid AND i.currency = sqlc.arg(currency)::text
+            AND i.origin = 'usage')
+)::boolean AS reopened;
 
 -- name: CreateUsageInvoice :exec
 -- An open usage invoice, first charged at its due date when it is collected
 -- automatically; one a funded balance already paid in full is created
--- complete, numbered.
+-- complete, numbered. owed_through_at is its cutoff.
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total, amount_paid, number,
     period_starts_at, period_ends_at, due_at, completed_at, collection_method, po_number, memo, tax, billing_contacts,
-    collection_failure_count, next_collection_attempt_at, created_at, updated_at
+    collection_failure_count, next_collection_attempt_at, owed_through_at, created_at, updated_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, 'usage',
     CASE WHEN sqlc.narg(number)::bigint IS NULL THEN 'open' ELSE 'paid' END,
@@ -39,54 +70,13 @@ INSERT INTO billing.invoices (
     CASE WHEN sqlc.narg(number)::bigint IS NULL THEN NULL ELSE sqlc.arg(now)::timestamptz END,
     sqlc.arg(collection_method)::text, sqlc.narg(po_number)::text, sqlc.narg(memo)::text, sqlc.arg(tax)::jsonb, sqlc.arg(billing_contacts)::jsonb,
     0, CASE WHEN sqlc.narg(number)::bigint IS NULL AND sqlc.arg(collection_method)::text = 'charge_automatically' THEN sqlc.arg(due_at)::timestamptz END,
-    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+    sqlc.arg(owed_through_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 );
 
 -- name: CreateUsageInvoiceLine :exec
 INSERT INTO billing.invoice_lines (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(position)::int,
         sqlc.arg(source)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(source)::text, sqlc.arg(now)::timestamptz);
-
--- name: InsertPendingOwedItem :exec
--- owed_items is the pending-accrual workspace: rows are born pending and only
--- leave via AttachPendingOwedItemsToInvoice.
-INSERT INTO billing.owed_items (
-    id, merchant_id, customer_id, currency,
-    source_type, source_id, accrued_at, amount, metadata,
-    created_at, updated_at
-) VALUES (
-    sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency),
-    sqlc.arg(source_type), sqlc.arg(source_id), sqlc.arg(accrued_at), sqlc.arg(amount),
-    COALESCE(sqlc.arg(metadata), '{}'::jsonb),
-    sqlc.arg(created_at), sqlc.arg(updated_at)
-)
-ON CONFLICT (merchant_id, customer_id, currency, source_type, source_id) DO NOTHING;
-
--- name: AttachPendingOwedItemsToInvoice :execrows
-UPDATE billing.owed_items
-SET invoice_id = sqlc.arg(invoice_id)::uuid,
-    updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND customer_id = sqlc.arg(customer_id)::uuid
-  AND currency = sqlc.arg(currency)
-  AND invoice_id IS NULL
-  AND accrued_at >= sqlc.arg(period_starts_at)::timestamptz
-  AND accrued_at < sqlc.arg(period_ends_at)::timestamptz;
-
--- name: SumPendingOwedItemAmountBySourceInPeriod :many
--- A period's pending charges per accrual source: a usage invoice's lines.
--- Metered accruals carry their rating identity (e.g. metered:<meter>) in
--- metadata->>'source'.
-SELECT COALESCE(NULLIF(metadata ->> 'source', ''), source_type)::text AS source,
-       COALESCE(SUM(amount), 0)::bigint AS amount,
-       COUNT(*)::bigint AS item_count
-FROM billing.owed_items
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)
-  AND invoice_id IS NULL
-  AND accrued_at >= sqlc.arg(period_starts_at)::timestamptz
-  AND accrued_at < sqlc.arg(period_ends_at)::timestamptz
-GROUP BY 1
-ORDER BY 1 ASC;
 
 -- name: ListDueUsageCollections :many
 -- CROSS-MERCHANT: open usage invoices collected automatically whose next
@@ -176,14 +166,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND amount_paid < total
   AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at IS NULL;
-
--- name: EarliestPendingOwedAccrual :one
--- When the customer's unbilled usage in the currency began; none for none.
-SELECT accrued_at FROM billing.owed_items
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND invoice_id IS NULL
-ORDER BY accrued_at
-LIMIT 1;
 
 -- name: ListOpenUsageInvoices :many
 -- The customer's open usage invoices in every currency, oldest first in
@@ -337,14 +319,6 @@ SELECT p.id, p.rail FROM billing.psps p
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.rail IN ('nmi', 'stripe')
   AND p.live = (SELECT live FROM billing.psps WHERE merchant_id = p.merchant_id AND id = sqlc.arg(routed_psp)::uuid)
 ORDER BY p.id;
-
--- name: HasPendingReopenedOwed :one
--- Whether owed a chargeback reopened waits for a usage invoice.
-SELECT EXISTS (
-    SELECT 1 FROM billing.owed_items
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-      AND invoice_id IS NULL AND source_type = 'owed_reopened'
-)::boolean AS reopened;
 
 -- name: ListUsagePaymentReversals :many
 -- A usage invoice payment's settled reversals (refunds, chargebacks and won

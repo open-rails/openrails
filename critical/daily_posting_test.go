@@ -92,8 +92,11 @@ func owedInItsPeriod(t *testing.T) {
 		return out
 	}
 	want := []dated{{boundary.Add(-time.Microsecond), 200}, {posted, 300}}
-	require.Equal(t, want, read("SELECT accrued_at, amount FROM "+pgx.Identifier{w.schema, "owed_items"}.Sanitize()+
-		" WHERE customer_id = $1 ORDER BY accrued_at"), "each period's owed item in its period, where its revenue is read")
+	require.Equal(t, want, read("SELECT occurred_at, owed FROM "+pgx.Identifier{w.schema, "balance_transactions"}.Sanitize()+
+		" WHERE customer_id = $1 AND type = 'owed_accrual' ORDER BY occurred_at"), "each period's owed accrual in its period, where its revenue is read")
+	month := boundary.AddDate(0, -1, 0)
+	require.Equal(t, map[string]int64{month.Format("2006-01") + "|usage_revenue": 200, boundary.Format("2006-01") + "|usage_revenue": 300},
+		revenueByMonth(t, w.alpha, time.UTC, month.Format("2006-01-02"), boundary.AddDate(0, 1, -1).Format("2006-01-02"), "USD"), "usage revenue by the month it accrued in")
 }
 
 func fallBeforeRise(t *testing.T, currency catalog.Currency) {

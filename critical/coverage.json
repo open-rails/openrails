@@ -4635,7 +4635,7 @@
     {
       "id": "OR-J40-S22",
       "journey": "J40",
-      "name": "What is owed equals the usage_receivable balance after a usage posting, a running charge, a remittance, a gift's repayment, an uncollectible invoice and a waiver, and after a chargeback whose reopened owed is billed at once and collected again, even once usage terms are withdrawn"
+      "name": "What is owed equals the usage_receivable balance after a usage posting, a running charge, a remittance, a gift's repayment, an uncollectible invoice and a waiver, and after a chargeback whose reopened owed is billed at once, on its own chargeback line, and collected again, even once usage terms are withdrawn"
     },
     {
       "id": "OR-J40-S28",
@@ -4646,6 +4646,16 @@
       "id": "OR-J40-S29",
       "journey": "J40",
       "name": "A merchant's refund of a usage invoice's payment, made through OpenRails or observed from the provider, records and leaves its owed settled; a chargeback after a refund owes again only what the refund left, keeps it if the refund settles later, and its won dispute settles it and gives the loss back"
+    },
+    {
+      "id": "OR-J40-S67",
+      "journey": "J40",
+      "name": "A posting of two meters and a running charge beyond the balance owes each as an accrual of its own, and the usage invoice's lines are those accruals by the line each names"
+    },
+    {
+      "id": "OR-J40-S68",
+      "journey": "J40",
+      "name": "Owed from a transaction that began before a usage invoice and committed after it, dated in that invoice's period, is stored after its cutoff and billed by the next invoice, once; the first invoice stays as it was"
     },
     {
       "id": "OR-J40-S66",
@@ -5160,7 +5170,7 @@
     {
       "id": "OR-J24-S89",
       "journey": "J24",
-      "name": "A posting just past a period's end dates each period's owed in its own period: the old period's before its end, the new period's when it posted, in its owed items and in the books"
+      "name": "A posting just past a period's end dates each period's owed in its own period: the old period's before its end, the new period's when it posted, one owed accrual each, and usage revenue by month reads them there"
     },
     {
       "id": "OR-J24-S90",

@@ -406,7 +406,6 @@ var jsonRules = map[string]jsonRule{
 	"payments.metadata":        metadataJSON,
 	"payment_methods.capture":  nullable(captureJSON),
 	"payment_methods.metadata": metadataJSON,
-	"owed_items.metadata":      metadataJSON,
 	// Retained sale payloads include the terms the qualified receipt binds.
 	"provider_intents.nmi_sale.payload": object(map[string]jsonRule{
 		"order_captcha_subjects": array(textValue),

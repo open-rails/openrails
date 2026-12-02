@@ -2,8 +2,8 @@
 // periods are constants: the same for every merchant and not configuration.
 // Each table's comment in the
 // baseline states its class (tables.go lists them):
-//   - permanent: balance transactions, credit lots, payments, processor fees,
-//     owed usage, usage receipts
+//   - permanent: balance transactions (owed usage included), credit lots,
+//     payments, processor fees, usage receipts
 //     and card prints, receipts, operation authorizations, refusals, running charges,
 //     maintenance runs; also a collection attempt
 //     that reached a provider, and a cost observation while its operation is
