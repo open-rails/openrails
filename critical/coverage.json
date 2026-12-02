@@ -5773,6 +5773,11 @@
       "name": "A card removal NMI cannot confirm is a stuck finding whose record names the operator command that finishes it"
     },
     {
+      "id": "OR-J12-S83",
+      "journey": "J12",
+      "name": "A card payment or card save the customer makes in person reaches NMI with its public IPv4 address as ipaddress; one relayed from a private network or made over IPv6 names none, nor does the engine's merchant-initiated renewal"
+    },
+    {
       "id": "OR-J07-S18",
       "journey": "J07",
       "name": "A host's EraseCustomer erases its contact and message log and keeps its billing"

@@ -15,7 +15,7 @@ func (c *Charger) VerifyCard(ctx context.Context, order string) (string, error) 
 		return "", errors.New("card setup requires a newly collected platform card")
 	}
 	req := charge.Request{Currency: "USD", OrderRef: order, Context: charge.Customer(charge.AgreementCardOnFile, nil)}
-	form, err := paymentForm(req, c.Source, c.Gateway, nil, "validate")
+	form, err := paymentForm(ctx, req, c.Source, c.Gateway, nil, "validate")
 	if err != nil {
 		return "", err
 	}
