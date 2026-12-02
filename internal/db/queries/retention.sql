@@ -41,18 +41,11 @@ FROM (
         AND NOT EXISTS (SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = ca.merchant_id AND pi.payload ? 'order_attempt_id' AND pi.payload->>'order_attempt_id' = ca.id::text)
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT o.merchant_id AS mid
-       FROM billing.invoices o
-      WHERE (sqlc.narg(after)::uuid IS NULL OR o.merchant_id > sqlc.narg(after)::uuid)
-        AND o.collection_owner = 'engine' AND o.status IN ('canceled', 'expired') AND o.payment_id IS NULL AND o.attempt_id IS NULL
-        AND COALESCE(o.canceled_at, o.expired_at) < sqlc.arg(unpaid_invoice_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
     (SELECT DISTINCT c.merchant_id AS mid
        FROM billing.checkout_sessions c
       WHERE (sqlc.narg(after)::uuid IS NULL OR c.merchant_id > sqlc.narg(after)::uuid)
         AND c.status = 'expired' AND c.payment_id IS NULL AND c.attempt_id IS NULL
-        AND c.expired_at < sqlc.arg(unpaid_invoice_cutoff)::timestamptz
+        AND c.expired_at < sqlc.arg(abandoned_checkout_cutoff)::timestamptz
         AND NOT EXISTS (
             SELECT 1 FROM billing.collection_attempts ca
             WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id

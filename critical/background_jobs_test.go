@@ -201,7 +201,7 @@ func TestBackgroundJobs(t *testing.T) {
 		require.EqualValues(t, 3600, *health["openrails.billing_pass"].PeriodSeconds)
 		require.NotContains(t, health, "openrails.customer_messages_dispatch", "a fact queues its message's job; no pass dispatches")
 		require.NotContains(t, health, "openrails.nmi_history", "NMI's own history is no job")
-		for _, scan := range []string{"openrails.usage_posting", "openrails.dunning", "openrails.credit_expiry", "openrails.delinquency", "openrails.invoice_expiry",
+		for _, scan := range []string{"openrails.usage_posting", "openrails.dunning", "openrails.credit_expiry", "openrails.delinquency", "openrails.checkout_session_expiry",
 			"openrails.stored_card_refresh_due"} {
 			require.NotContains(t, health, scan, "a scan runs in the billing pass; it is no job kind")
 		}

@@ -66,7 +66,7 @@ var Tables = map[string]Table{
 	"operator_finding_records":      {Rows, "deleted with their finding."},
 	"collection_attempts":           {Rows, "attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent."},
 	"parked_provider_subscriptions": {Rows, "released parks are deleted 90 days after released_at."},
-	"invoices":                      {Rows, "unpaid canceled and expired invoices that never started a payment attempt are deleted 397 days after they closed; every other invoice is permanent."},
+	"invoices":                      {Permanent, permanent},
 	"invoice_lines":                 {Rows, "deleted with their invoice."},
 	"checkout_sessions":             {Rows, "an expired session with no collection attempt or payment is deleted 397 days after expiry; all other sessions are permanent."},
 	"checkout_session_lines":        {Rows, "deleted with their checkout session."},

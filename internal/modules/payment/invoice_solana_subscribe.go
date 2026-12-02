@@ -209,7 +209,7 @@ func (s *CollectionAttemptService) enrollSolanaInvoice(ctx context.Context, atte
 			if invoice.Status == string(billing.InvoicePaid) && invoice.AttemptID != nil && *invoice.AttemptID == attempt.ID {
 				return nil
 			}
-			if live, err := solanaInvoiceLive(ctx, d, attempt, s.now().UTC()); err != nil || !live {
+			if live, err := solanaInvoiceLive(ctx, d, attempt); err != nil || !live {
 				return errors.Join(err, errSolanaInvoiceClosed)
 			}
 		}

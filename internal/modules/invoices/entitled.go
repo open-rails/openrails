@@ -58,13 +58,9 @@ func refuseUnentitled(ctx context.Context, q *gen.Queries, merchantID, customerI
 	return nil
 }
 
-// entitled refuses an invoice line whose product requires keys the customer
-// no longer holds at at. Only purchases are checked: renewals and usage are
-// not new sales.
-func entitled(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, origin string, lines []gen.BillingInvoiceLine, at time.Time) error {
-	if origin != string(billing.InvoiceOriginCustomer) && origin != string(billing.InvoiceOriginMerchant) {
-		return nil
-	}
+// entitled refuses a sale's line whose product requires keys the customer no
+// longer holds at at.
+func entitled(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, lines []gen.BillingInvoiceLine, at time.Time) error {
 	ids := make([]uuid.UUID, 0, len(lines))
 	for _, l := range lines {
 		if l.ProductID != nil {

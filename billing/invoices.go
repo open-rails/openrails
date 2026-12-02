@@ -6,20 +6,17 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// InvoiceStatus is where an invoice stands, as Stripe's Invoice: open (it takes
-// payment or awaits the customer's action), processing (the provider has its
-// payment), complete (paid and fulfilled), canceled or expired (a purchase
-// closed unpaid), void (a renewal its subscription's end left unowed, or a
-// usage invoice the merchant voided) or uncollectible (a usage invoice the
-// merchant wrote off; collecting it reopens it).
+// InvoiceStatus is where a bill stands, as Stripe's Invoice: open (it is owed;
+// its payment may be in progress), paid (paid and fulfilled), void (withdrawn
+// by the merchant, or a renewal its subscription's end left unowed) or
+// uncollectible (a usage invoice the merchant wrote off; collecting it
+// reopens it). An invoice never expires.
 type InvoiceStatus string
 
 const (
-	InvoiceOpen     InvoiceStatus = "open"
-	InvoicePaid     InvoiceStatus = "paid"
-	InvoiceCanceled InvoiceStatus = "canceled"
-	InvoiceExpired  InvoiceStatus = "expired"
-	InvoiceVoid     InvoiceStatus = "void"
+	InvoiceOpen InvoiceStatus = "open"
+	InvoicePaid InvoiceStatus = "paid"
+	InvoiceVoid InvoiceStatus = "void"
 	// InvoiceUncollectible is a usage invoice written off.
 	InvoiceUncollectible InvoiceStatus = "uncollectible"
 )
@@ -37,11 +34,11 @@ const (
 	InvoicePaymentSucceeded      InvoicePaymentStatus = "succeeded"
 )
 
-// InvoiceOrigin says who created an invoice.
+// InvoiceOrigin says what issued an invoice.
 type InvoiceOrigin string
 
 const (
-	InvoiceOriginCustomer InvoiceOrigin = "customer"
+	// InvoiceOriginMerchant is a bill the merchant created for the customer.
 	InvoiceOriginMerchant InvoiceOrigin = "merchant"
 	// InvoiceOriginCheckout is the paid invoice issued by a completed checkout.
 	InvoiceOriginCheckout InvoiceOrigin = "checkout"
@@ -236,8 +233,11 @@ type Invoice struct {
 	CustomerID CustomerID `json:"customer_id"`
 	// CustomerContact is the customer's directory contact on a staff list;
 	// absent when the directory holds none or could not answer.
-	CustomerContact   *CustomerContact   `json:"customer_contact,omitempty"`
-	CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id,omitempty"`
+	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
+	// CheckoutSessionID is the checkout session that issued the invoice
+	// (origin checkout) or bought the subscription a renewal bills; null on
+	// any other.
+	CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id"`
 	Origin            InvoiceOrigin      `json:"origin"`
 	Status            InvoiceStatus      `json:"status"`
 	// CollectionOwner is frozen when the bill is accepted. Only engine
@@ -256,9 +256,9 @@ type Invoice struct {
 	Payment  InvoicePayment   `json:"payment"`
 	// PaymentOptions are the PSPs that can take this invoice while it is open.
 	PaymentOptions []InvoicePaymentOption `json:"payment_options"`
-	// PayURL is where the customer pays the invoice on the checkout origin,
-	// /pay/<invoice>#<secret>; the secret stays in the fragment and is stored
-	// hashed. Creation and a re-ask while the invoice is open answer it;
+	// PayURL is where the customer pays a merchant invoice on the checkout
+	// origin, /pay/<invoice>#<secret>; the secret stays in the fragment and is
+	// stored hashed. Its creation and a retry under the same key answer it;
 	// other reads are null.
 	PayURL *string `json:"pay_url"`
 	// PayURLExpiresAt is when the pay URL stops working; null without one.
@@ -266,7 +266,7 @@ type Invoice struct {
 	// Embedded: the merchant's page frames the pay URL.
 	Embedded bool `json:"embedded"`
 	// SuccessURL and CancelURL are where a merchant invoice's pay URL returns
-	// and its back link; a customer's embedded one has neither.
+	// and its back link.
 	SuccessURL          *string `json:"success_url"`
 	CancelURL           *string `json:"cancel_url"`
 	SavedPaymentMethods bool    `json:"saved_payment_methods"`
@@ -275,21 +275,12 @@ type Invoice struct {
 	Renewal *InvoiceRenewal `json:"renewal"`
 	// Usage is a usage invoice's period, collection and document fields; null
 	// on any other.
-	Usage *InvoiceUsage `json:"usage"`
-	// ExpiresAt is when a customer's unpaid purchase (origin customer)
-	// expires, a day after it was created; any other invoice has none.
-	ExpiresAt   *time.Time `json:"expires_at"`
-	CompletedAt *time.Time `json:"completed_at"`
-	CanceledAt  *time.Time `json:"canceled_at"`
-	ExpiredAt   *time.Time `json:"expired_at"`
-	VoidedAt    *time.Time `json:"voided_at"`
+	Usage       *InvoiceUsage `json:"usage"`
+	CompletedAt *time.Time    `json:"completed_at"`
+	VoidedAt    *time.Time    `json:"voided_at"`
 	// UncollectibleAt is when a usage invoice was written off.
 	UncollectibleAt *time.Time `json:"uncollectible_at"`
 	CreatedAt       time.Time  `json:"created_at"`
-	// Checkout is what OpenRails recorded of a checkout, on the merchant's
-	// reads; null on the customer's own and on invoices that are not
-	// checkouts.
-	Checkout *InvoiceCheckout `json:"checkout"`
 }
 
 // InvoiceProviderBill is a verified provider document attached to an invoice.
@@ -311,10 +302,6 @@ type InvoiceRenewal struct {
 	PeriodStartsAt time.Time      `json:"period_starts_at"`
 	PeriodEndsAt   time.Time      `json:"period_ends_at"`
 	DueAt          time.Time      `json:"due_at"`
-	// CheckoutInvoiceID is the checkout that bought the subscription; null
-	// when none did (imported, started at its provider, or bought before
-	// checkouts were recorded).
-	CheckoutInvoiceID *InvoiceID `json:"checkout_invoice_id"`
 }
 
 // InvoiceUsage is what a usage invoice bills and how it is collected: the

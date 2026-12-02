@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -60,13 +62,11 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "open-bill", 9_990_000, nil)
 		bill := billFor(t, a, "open-bill", price.ID)
-		require.Nil(t, bill.ExpiresAt, "a bill has no expiry")
 		advanceTo(a.world, a.clock.Now().Add(pastBothLimits))
 		require.False(t, runPass(t, fleet))
 		open, err := a.alphaRemote.GetInvoice(t.Context(), bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, open.Status)
-		require.Nil(t, open.ExpiresAt)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken,
 			billing.PayInvoiceParams{ExpectedTotal: 9_990_000, Payment: billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}},
 			map[string]string{"Idempotency-Key": "late-bill"})
@@ -87,7 +87,6 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, voided.Status)
 		require.NotNil(t, voided.VoidedAt)
-		require.Nil(t, voided.ExpiredAt)
 		require.Empty(t, p.effects(t))
 	})
 	t.Run("OR-J08-S75/money-on-a-void-bill-is-refunded", func(t *testing.T) {
@@ -126,6 +125,52 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		require.Nil(t, retained.Number)
 		require.NotNil(t, retained.Payment.PaymentID)
 		require.False(t, entitledTo(t, a.alpha, bill.CustomerID, "library:read"))
+	})
+	t.Run("OR-J08-S89/an-invoice-is-only-a-bill-and-no-purchase-state-is-reachable", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		_, price := publicSale(t, a, "only-bills", 9_990_000, nil)
+		bill := billFor(t, a, "only-bill", price.ID)
+		status, raw := a.request(t, http.MethodGet, "/v1/me/invoices/"+bill.ID.String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(raw, &fields))
+		for _, gone := range []string{"expires_at", "canceled_at", "expired_at", "checkout"} {
+			require.NotContains(t, fields, gone, "a bill reads no purchase field")
+		}
+		require.Contains(t, fields, "checkout_session_id")
+
+		for _, query := range []string{"?status=canceled", "?status=expired", "?origin=customer"} {
+			status, raw := a.request(t, http.MethodGet, "/v1/me/invoices"+query, a.aliceToken, nil)
+			require.Equal(t, http.StatusBadRequest, status, string(raw))
+			require.Contains(t, string(raw), string(billing.CodeInvalidQuery), query)
+		}
+		_, err := a.alphaRemote.ListInvoices(t.Context(), billing.InvoiceListParams{Status: "expired"})
+		requireCode(t, err, billing.CodeInvalidQuery)
+		_, err = a.alphaRemote.ListInvoices(t.Context(), billing.InvoiceListParams{Origin: "customer"})
+		requireCode(t, err, billing.CodeInvalidQuery)
+
+		// The schema's own domains refuse a purchase state.
+		invoices := pgx.Identifier{a.schema, "invoices"}.Sanitize()
+		for _, refused := range []struct{ column, value string }{{"status", "canceled"}, {"status", "expired"}, {"origin", "customer"}} {
+			_, err := a.pool.Exec(t.Context(), "UPDATE "+invoices+" SET "+refused.column+" = $3 WHERE merchant_id = $1 AND id = $2",
+				a.alpha.MerchantID().UUID(), bill.ID.UUID(), refused.value)
+			var check *pgconn.PgError
+			require.ErrorAs(t, err, &check, "%s %s", refused.column, refused.value)
+			require.Equal(t, "23514", check.Code)
+			require.Equal(t, "invoices_"+refused.column+"_check", check.ConstraintName, "%s %s", refused.column, refused.value)
+		}
+		rows, err := a.pool.Query(t.Context(), `SELECT column_name FROM information_schema.columns
+			WHERE table_schema = $1 AND table_name = 'invoices' AND column_name = ANY($2) ORDER BY column_name`, a.schema,
+			[]string{"expires_at", "canceled_at", "expired_at", "lines_digest", "purchase_number", "opened_at", "submitted_at", "attribution_source", "checkout_invoice_id"})
+		require.NoError(t, err)
+		stale, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		require.Empty(t, stale, "an invoice keeps no purchase column")
+
+		current, err := a.alphaRemote.GetInvoice(t.Context(), bill.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceOpen, current.Status)
+		require.Equal(t, billing.InvoiceOriginMerchant, current.Origin)
 	})
 	t.Run("OR-J08-S74/the-customer-list-omits-an-expired-purchase-the-merchant-list-keeps-it", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)

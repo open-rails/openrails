@@ -263,15 +263,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid
 DELETE FROM billing.ownership_claims c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.customer_id = sqlc.arg(customer_id)::uuid
   AND c.claim_key = ANY(sqlc.arg(claim_keys)::text[])
-  AND (
-    c.holder_type = 'checkout_session' AND EXISTS (
-        SELECT 1 FROM billing.checkout_sessions s
-        WHERE s.merchant_id = c.merchant_id AND s.id = c.checkout_session_id
-          AND (s.status = 'expired' OR s.status = 'open' AND s.payment_status <> 'processing' AND s.expires_at <= sqlc.arg(now)::timestamptz)
-    )
-    OR sqlc.arg(include_legacy)::boolean AND c.holder_type = 'invoice' AND EXISTS (
-        SELECT 1 FROM billing.invoices i
-        WHERE i.merchant_id = c.merchant_id AND i.id = c.invoice_id AND i.origin = 'customer'
-          AND (i.status = 'expired' OR i.status = 'open' AND i.payment_status <> 'processing' AND i.expires_at <= sqlc.arg(now)::timestamptz)
-    )
+  AND c.holder_type = 'checkout_session' AND EXISTS (
+    SELECT 1 FROM billing.checkout_sessions s
+    WHERE s.merchant_id = c.merchant_id AND s.id = c.checkout_session_id
+      AND (s.status = 'expired' OR s.status = 'open' AND s.payment_status <> 'processing' AND s.expires_at <= sqlc.arg(now)::timestamptz)
 );

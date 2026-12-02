@@ -594,9 +594,8 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Len(t, bills.Items, 1)
 		renewal := bills.Items[0]
 		require.Equal(t, billing.InvoiceOriginSubscription, renewal.Origin)
-		require.Nil(t, renewal.Checkout, "a renewal is not a checkout")
-		require.NotNil(t, renewal.Renewal.CheckoutInvoiceID)
-		require.Equal(t, bought.ID, *renewal.Renewal.CheckoutInvoiceID)
+		require.NotNil(t, renewal.CheckoutSessionID, "a renewal names the checkout that bought it")
+		require.Equal(t, bought.CheckoutSessionID, renewal.CheckoutSessionID)
 		checkout := checkoutOf(t, a, *renewal.CheckoutSessionID)
 		require.Equal(t, "SE", *checkout.Country)
 		require.Equal(t, "renewals", *checkout.Attribution.Campaign)
@@ -632,8 +631,8 @@ func TestCheckoutFunnel(t *testing.T) {
 			if bill.Origin != billing.InvoiceOriginSubscription || bill.Renewal == nil {
 				continue
 			}
-			require.NotNil(t, bill.Renewal.CheckoutInvoiceID, "%s names the checkout", bill.ID)
-			require.Equal(t, bought.ID, *bill.Renewal.CheckoutInvoiceID)
+			require.NotNil(t, bill.CheckoutSessionID, "%s names the checkout", bill.ID)
+			require.Equal(t, bought.CheckoutSessionID, bill.CheckoutSessionID)
 			if bill.Renewal.PeriodStartsAt.Equal(upgradeDue) {
 				renewed++
 			}

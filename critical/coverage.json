@@ -4970,7 +4970,7 @@
     {
       "id": "OR-J14-S74",
       "journey": "J14",
-      "name": "A per-seat invoice purchase renews at its purchased unit price times its seats: three $10 seats pay $30 at checkout and $30 at each engine renewal"
+      "name": "A per-seat checkout purchase renews at its purchased unit price times its seats: three $10 seats pay $30 at checkout and $30 at each engine renewal"
     },
     {
       "id": "OR-J14-S75",
@@ -5121,6 +5121,11 @@
       "id": "OR-J08-S88",
       "journey": "J08",
       "name": "Support staff can open a checkout session from its own console list and see its items, state and expiry before an invoice exists"
+    },
+    {
+      "id": "OR-J08-S89",
+      "journey": "J08",
+      "name": "An invoice is only a bill: it reads no expiry, cancel or checkout facts, both invoice lists refuse the canceled and expired statuses and the customer origin, and the schema's status and origin refuse them"
     },
     {
       "id": "OR-J08-S77",

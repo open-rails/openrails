@@ -209,7 +209,7 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 	if n != 1 {
 		return "", fmt.Errorf("checkout %s did not record its completion", row.ID)
 	}
-	return outcome, sessionEvent(ctx, q, row, billing.HostEventCheckoutCompleted, &id, now)
+	return outcome, sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionCompleted, &id, now)
 }
 
 func sessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, kind billing.HostEventType, invoice *uuid.UUID, at time.Time) error {

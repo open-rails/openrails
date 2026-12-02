@@ -245,16 +245,13 @@ func (s *CollectionAttemptService) lockPayable(ctx context.Context, d *db.DB, me
 		return p, invoices.ErrNotPayable
 	case current.PaymentStatus == string(billing.InvoicePaymentProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
 		return p, invoices.ErrInProgress
-	case !invoices.Payable(current, now), current.CustomerID != target.customer, current.Total != target.total, current.Currency != target.currency:
+	case !invoices.Payable(current), current.CustomerID != target.customer, current.Total != target.total, current.Currency != target.currency:
 		return p, invoices.ErrNotPayable
 	}
 	if err := s.invoices.StillBuyable(ctx, q, target.invoice, now); err != nil {
 		return p, err
 	}
 	p.InvoiceID = current.ID
-	if current.ExpiresAt != nil && current.ExpiresAt.Before(p.ExpiresAt) {
-		p.ExpiresAt = *current.ExpiresAt
-	}
 	return p, nil
 }
 

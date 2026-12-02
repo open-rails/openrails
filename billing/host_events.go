@@ -47,13 +47,13 @@ const (
 	HostEventInvoicePaid           HostEventType = "invoice.paid"
 	HostEventInvoiceRequiresAction HostEventType = "invoice.requires_action"
 	HostEventInvoicePaymentFailed  HostEventType = "invoice.payment_failed"
-	HostEventInvoiceCanceled       HostEventType = "invoice.canceled"
-	HostEventInvoiceExpired        HostEventType = "invoice.expired"
-	// HostEventInvoiceVoided: a renewal invoice its subscription's end left
-	// unowed.
-	HostEventInvoiceVoided     HostEventType = "invoice.voided"
-	HostEventCheckoutCompleted HostEventType = "checkout.session.completed"
-	HostEventCheckoutExpired   HostEventType = "checkout.session.expired"
+	// HostEventInvoiceVoided: an invoice the merchant voided, or a renewal
+	// invoice its subscription's end left unowed.
+	HostEventInvoiceVoided HostEventType = "invoice.voided"
+	// Checkout session transitions: a completed session names its paid
+	// invoice; an expired one never had one.
+	HostEventCheckoutSessionCompleted HostEventType = "checkout.session.completed"
+	HostEventCheckoutSessionExpired   HostEventType = "checkout.session.expired"
 	// HostEventMandateRevoked: the customer revoked one of its charge
 	// agreements; the merchant charges nothing more under it.
 	HostEventMandateRevoked HostEventType = "mandate.revoked"

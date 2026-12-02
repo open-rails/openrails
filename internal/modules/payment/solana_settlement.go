@@ -65,7 +65,7 @@ func (s *CollectionAttemptService) SettleSolanaTransfer(ctx context.Context, ref
 		if open && session.InvoiceID != nil {
 			// A transfer pays the invoice only on its current attempt while it
 			// takes payment; any other is money to review.
-			if open, err = solanaInvoiceLive(ctx, d, session, now); err != nil {
+			if open, err = solanaInvoiceLive(ctx, d, session); err != nil {
 				return err
 			}
 		}

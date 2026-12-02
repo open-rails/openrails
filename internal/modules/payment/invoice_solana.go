@@ -132,7 +132,7 @@ func (s *CollectionAttemptService) openSolana(ctx context.Context, target payabl
 		switch {
 		case current.CollectionOwner != string(billing.InvoiceCollectionEngine):
 			return invoices.ErrNotPayable
-		case current.Status != string(billing.InvoiceOpen), current.ExpiresAt != nil && !current.ExpiresAt.After(now):
+		case current.Status != string(billing.InvoiceOpen):
 			return invoices.ErrNotPayable
 		case replaces == uuid.Nil && (current.PaymentStatus == string(billing.InvoicePaymentProcessing) || awaiting):
 			return invoices.ErrInProgress
@@ -430,7 +430,7 @@ func (s *CollectionAttemptService) solanaCollectionAttempt(ctx context.Context, 
 	if invoice.Status == string(billing.InvoicePaid) {
 		return nil, gen.BillingCollectionAttempt{}, ErrCollectionAttemptAlreadyCompleted
 	}
-	if !invoice.AwaitsCustomer() || invoice.AttemptID == nil || invoices.Expired(invoice.BillingInvoice, s.now().UTC()) {
+	if !invoice.AwaitsCustomer() || invoice.AttemptID == nil {
 		return nil, gen.BillingCollectionAttempt{}, invoices.ErrNotPayable
 	}
 	attempt, err := s.db.Gen(ctx).GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: *invoice.AttemptID})
@@ -443,10 +443,9 @@ func (s *CollectionAttemptService) solanaCollectionAttempt(ctx context.Context, 
 	return invoice, attempt, nil
 }
 
-// solanaInvoiceLive reports whether a transfer on session still pays its invoice
-// at now: the invoice takes payment, not past its expiry, and session is its
-// current attempt.
-func solanaInvoiceLive(ctx context.Context, d *db.DB, session *models.CollectionAttempt, now time.Time) (bool, error) {
+// solanaInvoiceLive reports whether a transfer on session still pays its
+// invoice: the invoice takes payment and session is its current attempt.
+func solanaInvoiceLive(ctx context.Context, d *db.DB, session *models.CollectionAttempt) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
@@ -455,8 +454,7 @@ func solanaInvoiceLive(ctx context.Context, d *db.DB, session *models.Collection
 	if err != nil {
 		return false, err
 	}
-	live := invoice.Status == string(billing.InvoiceOpen) && !invoices.Expired(invoice, now)
-	return live && invoice.AttemptID != nil && *invoice.AttemptID == session.ID, nil
+	return invoice.Status == string(billing.InvoiceOpen) && invoice.AttemptID != nil && *invoice.AttemptID == session.ID, nil
 }
 
 // creditSolanaPayable records a verified transfer in the receipt transaction.

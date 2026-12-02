@@ -537,14 +537,14 @@ type BillingImportRecord struct {
 	UpdatedAt  time.Time
 }
 
-// Every bill a customer pays or owes (purchase, merchant invoice, renewal whoever collects it, usage bill): its frozen total in one currency and its payment state. Retention: unpaid canceled and expired invoices that never started a payment attempt are deleted 397 days after they closed; every other invoice is permanent.
+// Every bill a customer pays or owes (a paid checkout's invoice, a merchant invoice, a renewal whoever collects it, a usage bill): its frozen total in one currency and its payment state. Retention: permanent.
 type BillingInvoice struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	CustomerID uuid.UUID
-	// checkout (issued on settlement), customer (the customer's own purchase), merchant (an unpaid invoice the merchant created for them), subscription (a renewal of an engine-owned subscription) or usage (owed charges billed in arrears for a period).
+	// checkout (issued paid when its checkout session completed), merchant (a bill the merchant created for the customer), subscription (a renewal of a subscription) or usage (owed charges billed in arrears for a period).
 	Origin string
-	// open (the bill awaits payment or its payment is in progress), paid (paid and fulfilled), canceled or expired (a purchase closed unpaid), void (a renewal its subscription's end left unowed, or a usage invoice the merchant voided), uncollectible (a usage invoice the merchant wrote off; collecting it reopens it).
+	// open (the bill awaits payment or its payment is in progress), paid (paid and fulfilled), void (withdrawn by the merchant, or a renewal its subscription's end left unowed), uncollectible (a usage invoice the merchant wrote off; collecting it reopens it).
 	Status   string
 	Currency string
 	Total    int64
@@ -559,20 +559,16 @@ type BillingInvoice struct {
 	AttemptID        *uuid.UUID
 	PaymentID        *uuid.UUID
 	LastPaymentError []byte
-	// When a customer's unpaid purchase (origin customer) expires; no other invoice expires.
-	ExpiresAt   *time.Time
-	CompletedAt *time.Time
-	CanceledAt  *time.Time
-	ExpiredAt   *time.Time
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	// The payment's own status: requires_payment_method (none yet, or the last declined: last_payment_error), requires_action, processing or succeeded. A closed invoice paid late is succeeded with its payment refunded.
+	CompletedAt      *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	// The payment's own status: requires_payment_method (none yet, or the last declined: last_payment_error), requires_action, processing or succeeded. A void invoice paid late is succeeded with its payment refunded.
 	PaymentStatus string
-	// sha256 of the pay URL's secret; the secret is never stored. Set once on a merchant invoice; on a customer's own invoice, again each time the customer asks for its pay URL, which ends the last.
+	// sha256 of a merchant invoice's pay URL secret, set once; the secret is never stored.
 	PayUrlSecretHash []byte
-	// When the pay URL stops working: a customer purchase's with the purchase, a merchant invoice's on its own while the invoice stays open.
+	// When the pay URL stops working; the invoice stays open after it.
 	PayUrlExpiresAt *time.Time
-	// Where a merchant invoice's pay URL returns once paid. NULL on a customer's own embedded pay URL, which returns nowhere: the frame tells its page.
+	// Where a merchant invoice's pay URL returns once paid.
 	SuccessUrl          *string
 	CancelUrl           *string
 	SavedPaymentMethods *bool
@@ -600,36 +596,9 @@ type BillingInvoice struct {
 	CollectionOwner string
 	// Initial observed enrollment, renewal, or a separate adjustment bill; NULL on a provider receipt of a subscription no read has dated, or one before its start (it may be the initial). Provider bills use scoped provider identity rather than period timestamps as document identity.
 	SubscriptionBillKind *string
-	// sha256 of a customer invoice's lines (prices, quantities, amounts), which POST /v1/me/invoices finds its open invoice by. NULL on a cart's invoice and every other origin.
-	LinesDigest []byte
 	// The merchant's page frames the pay URL, only on its registered origins (settings payment_page.embed_origins); otherwise the customer is sent to it.
 	Embedded *bool
-	// Set on a checkout when it was created: reactivated when the customer had MRR with the merchant and has none now, new on a first purchase without MRR history, returning otherwise.
-	CustomerType *string
-	// Set on a checkout (an invoice OpenRails started for its customer to pay): 1 + the customer's paid purchases when it was created. Two checkouts open at once can share one. NULL on every other invoice and on checkouts created before it was recorded.
-	PurchaseNumber *int32
-	// When the customer first read the open checkout in person (the payment form loaded), or created it with its payment.
-	OpenedAt *time.Time
-	// When the customer first asked to pay the checkout, whatever the answer.
-	SubmittedAt *time.Time
-	// ISO 3166-1 alpha-2 country of the billing address the latest pay request gave, or of the saved card it charged.
-	BillingCountry *string
-	// ISO 3166-1 alpha-2 issuing country of the card; not recorded yet.
-	CardCountry *string
-	// ISO 3166-1 alpha-2 country a Cloudflare proxy reported for the customer's first request in person. The address itself is never stored.
-	IpCountry *string
-	// The language the customer's first request in person preferred (Accept-Language), as language[-region].
-	Language            *string
-	AttributionSource   *string
-	AttributionMedium   *string
-	AttributionCampaign *string
-	AttributionTerm     *string
-	AttributionContent  *string
-	// The host of the referrer the merchant reported; never its path or query.
-	AttributionReferrer  *string
-	AttributionAffiliate *string
-	// On a subscription's bill: the checkout that bought the subscription, whose facts its money is reported under.
-	CheckoutInvoiceID *uuid.UUID
+	// The checkout session whose completion issued the invoice (origin checkout), or that bought the subscription a renewal bills.
 	CheckoutSessionID *uuid.UUID
 }
 
@@ -1912,8 +1881,8 @@ type BillingSubscription struct {
 	RailSubscriptionKey *string
 	// The earliest retry the network's advice allowed, when that advice set the scheduled retry: at or past the next renewal it deferred every retry, and the case ends at grace_ends_at. NULL when the dunning policy set it.
 	RetryAdvisedAt *time.Time
-	// The checkout whose payment created the subscription; NULL for one bought before checkouts were recorded, imported or started at its provider.
-	CheckoutInvoiceID *uuid.UUID
+	// The checkout session whose payment created the subscription, kept by a membership that replaces it; NULL for one imported or started at its provider.
+	CheckoutSessionID *uuid.UUID
 	// Why an unverified subscription is: awaiting_provider (no read of its provider since it became unverified: our record is stale) or unconfirmed (its provider was read and could not tell). NULL unless unverified.
 	UnverifiedReason *string
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.

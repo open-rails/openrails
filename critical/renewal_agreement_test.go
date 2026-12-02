@@ -191,8 +191,8 @@ func TestRenewalAgreements(t *testing.T) {
 	})
 }
 
-// boughtSeats is alice buying seats of a $10-a-seat daily team price on an
-// invoice with a kept card; the engine renews it.
+// boughtSeats is alice buying seats of a $10-a-seat daily team price in a
+// checkout with a kept card; the engine renews it.
 func boughtSeats(t *testing.T, seats int) (*authorityWorld, *providerLedger, *billing.Subscription) {
 	t.Helper()
 	w, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
@@ -201,13 +201,16 @@ func boughtSeats(t *testing.T, seats int) (*authorityWorld, *providerLedger, *bi
 	seat, err := w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 	require.NoError(t, err)
 	total := int64(seats) * 10_000_000
-	invoice := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: seat.ID, Quantity: ptr(seats)}}, ExpectedTotal: ptr(total), Reusable: ptr(true),
+	in := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: seat.ID, Quantity: ptr(seats)}}, ExpectedTotal: ptr(total), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
-	status, raw := w.request(t, http.MethodPost, "/v1/me/invoices", w.aliceToken, invoice, map[string]string{"Idempotency-Key": "team-seats"})
+	status, raw := w.request(t, http.MethodPost, "/v1/me/checkout-sessions", w.aliceToken, in, map[string]string{"Idempotency-Key": "team-seats"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var bought billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &bought))
-	require.Equal(t, billing.InvoiceComplete, bought.Status, string(raw))
+	checkout := readCheckout(t, raw)
+	require.Equal(t, billing.CheckoutSessionComplete, checkout.Status, string(raw))
+	require.NotNil(t, checkout.InvoiceID)
+	bought, err := w.alpha.GetInvoice(t.Context(), *checkout.InvoiceID)
+	require.NoError(t, err)
+	require.Equal(t, billing.InvoicePaid, bought.Status)
 	require.EqualValues(t, total, bought.Total)
 	require.Len(t, bought.Lines, 1)
 	require.Equal(t, ptr(seats), bought.Lines[0].Quantity)

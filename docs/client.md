@@ -969,7 +969,7 @@ cursor. `EventReader()` adapts the client to the helpers module's
 
 The envelope: `id`, `merchant_id`, `source`, `type`, `version`, `occurred_at`,
 `recorded_at`, `subject` and `data`, money as decimal strings. Host events are
-the `billing.HostEventType` constants: `checkout.session.completed`, `checkout.session.expired`, `invoice.paid`, `invoice.expired`,
+the `billing.HostEventType` constants: `checkout.session.completed`, `checkout.session.expired`, `invoice.paid`, `invoice.voided`,
 `invoice.payment_failed`, `mandate.revoked`, `delinquency.*`, `balance.low`,
 `balance.depleted`, `product.entitlements_changed`, `destructive.hold_opened`
 and `destructive.hold_cleared`, among others. Customer notices

@@ -16,9 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/currency"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/merchant"
 )
 
 // CheckoutFacts are what a checkout's request tells of its customer: the
@@ -185,42 +183,6 @@ func referrerHost(in *string) (*string, string) {
 	return &host, ""
 }
 
-// MarkOpened records the customer's first read of their open checkout in
-// person; later reads change nothing.
-func (s *Service) MarkOpened(ctx context.Context, customerID, id uuid.UUID, facts CheckoutFacts) error {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	_, err = s.DB.Gen(ctx).MarkCheckoutOpened(ctx, gen.MarkCheckoutOpenedParams{MerchantID: mid.UUID(), CustomerID: customerID, ID: id, Now: s.now(),
-		IpCountry: optional(Country(facts.IPCountry)), Language: optional(language(facts.Language))})
-	return err
-}
-
-// MarkSubmitted records a pay request on the customer's checkout; see
-// MarkCheckoutSubmitted.
-func (s *Service) MarkSubmitted(ctx context.Context, customerID, id uuid.UUID, facts CheckoutFacts, billingCountry string, method uuid.UUID) error {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	return MarkCheckoutSubmitted(ctx, s.DB, mid.UUID(), customerID, id, facts, billingCountry, method, s.now())
-}
-
-// MarkCheckoutSubmitted records a pay request on the customer's open
-// checkout, before anything may refuse it: the first is when it was
-// submitted, and the billing country of the request (else of the saved card
-// method) is kept. A request that would change nothing writes nothing.
-func MarkCheckoutSubmitted(ctx context.Context, d *db.DB, merchantID, customerID, id uuid.UUID, facts CheckoutFacts, billingCountry string, method uuid.UUID, now time.Time) error {
-	params := gen.MarkCheckoutSubmittedParams{MerchantID: merchantID, CustomerID: customerID, ID: id, Now: now.UTC().Truncate(time.Microsecond),
-		IpCountry: optional(Country(facts.IPCountry)), Language: optional(language(facts.Language)), BillingCountry: optional(Country(billingCountry))}
-	if method != uuid.Nil {
-		params.PaymentMethodID = &method
-	}
-	_, err := d.Gen(ctx).MarkCheckoutSubmitted(ctx, params)
-	return err
-}
-
 // money is the registry's currencies: a purchase is in one, never in a
 // merchant's unit.
 var money = func() []string {
@@ -255,32 +217,6 @@ func customerType(c gen.GetCheckoutCustomerRow) billing.CustomerType {
 		return billing.CustomerTypeNew
 	}
 	return billing.CustomerTypeReturning
-}
-
-// Checkout is what was recorded of the invoice as a checkout; nil when it is
-// not one.
-func (o *Invoice) Checkout() *billing.InvoiceCheckout {
-	if o.PurchaseNumber == nil {
-		return nil
-	}
-	out := &billing.InvoiceCheckout{PurchaseNumber: int(*o.PurchaseNumber), OpenedAt: o.OpenedAt, SubmittedAt: o.SubmittedAt,
-		BillingCountry: o.BillingCountry, CardCountry: o.CardCountry, IPCountry: o.IpCountry, Language: o.Language,
-		Attribution: billing.InvoiceAttribution{Source: o.AttributionSource, Medium: o.AttributionMedium, Campaign: o.AttributionCampaign,
-			Term: o.AttributionTerm, Content: o.AttributionContent, Referrer: o.AttributionReferrer, Affiliate: o.AttributionAffiliate}}
-	if o.CustomerType != nil {
-		out.CustomerType = billing.CustomerType(*o.CustomerType)
-	}
-	for _, evidence := range []struct {
-		country *string
-		source  billing.CountrySource
-	}{{o.BillingCountry, billing.CountrySourceBillingAddress}, {o.CardCountry, billing.CountrySourceCard}, {o.IpCountry, billing.CountrySourceIP}} {
-		if evidence.country != nil {
-			country, source := *evidence.country, evidence.source
-			out.Country, out.CountrySource = &country, &source
-			break
-		}
-	}
-	return out
 }
 
 func optional(s string) *string {

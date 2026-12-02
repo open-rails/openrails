@@ -18,58 +18,54 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payment"
 )
 
-// KindInvoiceExpiry is the billing pass's invoice expiry scan.
-const KindInvoiceExpiry = "openrails.invoice_expiry"
+// KindCheckoutExpiry is the billing pass's checkout session expiry scan.
+const KindCheckoutExpiry = "openrails.checkout_session_expiry"
 
-// InvoiceExpiryWorker closes overdue purchases, abandoned collection
-// attempts and card saves left waiting for the bank's authentication.
-type InvoiceExpiryWorker struct {
+// CheckoutExpiryWorker expires checkout sessions past their lifetime,
+// abandoned collection attempts and card saves left waiting for the bank's
+// authentication.
+type CheckoutExpiryWorker struct {
 	DB        *db.DB
-	Invoices  *invoices.Service
 	Checkouts *checkout.Service
 	Clock     clockwork.Clock
 }
 
-// invoiceExpiryBatch is how many merchants, invoices or attempts one read takes.
-// Each read is indexed on the expiry, so a pass costs what is due.
-const invoiceExpiryBatch = 200
+// checkoutExpiryBatch is how many merchants, sessions or attempts one read
+// takes. Each read is indexed on the expiry, so a pass costs what is due.
+const checkoutExpiryBatch = 200
 
-// DueBy reports an invoice or a collection attempt past its expiry since before at.
-func (w InvoiceExpiryWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
+// DueBy reports a checkout session or a collection attempt past its expiry
+// since before at.
+func (w CheckoutExpiryWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
 	due, err := invoices.ExpiryMerchants(ctx, w.DB, at, uuid.Nil, 1)
 	return len(due) > 0, err
 }
 
 // Pass pages through the merchants with something due and drains each, within
 // the pass's budget; what the budget leaves stays due for the next pass.
-func (w InvoiceExpiryWorker) Pass(ctx context.Context) error {
-	if w.Invoices == nil {
+func (w CheckoutExpiryWorker) Pass(ctx context.Context) error {
+	if w.Checkouts == nil {
 		return nil
 	}
 	now := workerNow(w.Clock)
 	// One merchant's failure never stops the others; the job reports them all.
 	failed := failures.New("merchants")
 	for after := uuid.Nil; ; {
-		merchants, err := invoices.ExpiryMerchants(ctx, w.DB, now, after, invoiceExpiryBatch)
+		merchants, err := invoices.ExpiryMerchants(ctx, w.DB, now, after, checkoutExpiryBatch)
 		if err != nil {
-			return errors.Join(failed.Err(), fmt.Errorf("invoice expiry: list merchants: %w", err))
+			return errors.Join(failed.Err(), fmt.Errorf("checkout expiry: list merchants: %w", err))
 		}
 		for _, id := range merchants {
 			if err := ctx.Err(); err != nil {
-				return errors.Join(failed.Err(), fmt.Errorf("invoice expiry: %w", err))
+				return errors.Join(failed.Err(), fmt.Errorf("checkout expiry: %w", err))
 			}
-			if err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(id), "invoice expiry sweep", func(ctx context.Context) error {
-				if _, err := w.Invoices.ExpireDue(ctx, invoiceExpiryBatch); err != nil {
+			if err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(id), "checkout expiry sweep", func(ctx context.Context) error {
+				if err := w.Checkouts.ExpireDue(ctx, now, checkoutExpiryBatch); err != nil {
 					return err
 				}
-				if w.Checkouts != nil {
-					if err := w.Checkouts.ExpireDue(ctx, now, invoiceExpiryBatch); err != nil {
-						return err
-					}
-				}
 				for {
-					n, err := w.DB.Gen(ctx).ExpireCollectionAttempts(ctx, gen.ExpireCollectionAttemptsParams{MerchantID: id, Now: now, RowLimit: invoiceExpiryBatch})
-					if err != nil || n < invoiceExpiryBatch {
+					n, err := w.DB.Gen(ctx).ExpireCollectionAttempts(ctx, gen.ExpireCollectionAttemptsParams{MerchantID: id, Now: now, RowLimit: checkoutExpiryBatch})
+					if err != nil || n < checkoutExpiryBatch {
 						return err
 					}
 					if err := ctx.Err(); err != nil {
@@ -77,17 +73,17 @@ func (w InvoiceExpiryWorker) Pass(ctx context.Context) error {
 					}
 				}
 			}); err != nil {
-				failed.Add(id.String(), fmt.Errorf("invoice expiry: %w", err))
+				failed.Add(id.String(), fmt.Errorf("checkout expiry: %w", err))
 			}
 		}
-		if len(merchants) < invoiceExpiryBatch {
+		if len(merchants) < checkoutExpiryBatch {
 			break
 		}
 		after = merchants[len(merchants)-1]
 	}
 	before := now.Add(-payment.SetupAbandonAfter)
 	for after := uuid.Nil; ; {
-		stale, err := w.DB.GenDirectory().ListStaleSetupMerchants(ctx, gen.ListStaleSetupMerchantsParams{Before: before, Now: now, AfterMerchantID: after, MerchantLimit: invoiceExpiryBatch})
+		stale, err := w.DB.GenDirectory().ListStaleSetupMerchants(ctx, gen.ListStaleSetupMerchantsParams{Before: before, Now: now, AfterMerchantID: after, MerchantLimit: checkoutExpiryBatch})
 		if err != nil {
 			return errors.Join(failed.Err(), fmt.Errorf("card save expiry: list merchants: %w", err))
 		}
@@ -102,7 +98,7 @@ func (w InvoiceExpiryWorker) Pass(ctx context.Context) error {
 				failed.Add(id.String(), fmt.Errorf("card save expiry: %w", err))
 			}
 		}
-		if len(stale) < invoiceExpiryBatch {
+		if len(stale) < checkoutExpiryBatch {
 			return failed.Err()
 		}
 		after = stale[len(stale)-1]

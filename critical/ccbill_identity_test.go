@@ -827,9 +827,8 @@ func TestCCBillIdentity(t *testing.T) {
 	})
 
 	t.Run("OR-J38-S51/a-second-late-sale-on-a-closed-invoice-is-kept-for-refund-beside-the-first", func(t *testing.T) {
-		for _, closing := range []billing.InvoiceStatus{billing.InvoiceCanceled, billing.InvoiceExpired} {
-			t.Run(string(closing), func(t *testing.T) { secondLateSale(t, closing) })
-		}
+		t.Run("canceled", func(t *testing.T) { secondLateSale(t, true) })
+		t.Run("expired", func(t *testing.T) { secondLateSale(t, false) })
 	})
 
 	t.Run("OR-J38-S52/a-late-challenge-on-an-invoice-a-late-sale-holds-is-kept-for-refund-beside-it", func(t *testing.T) {
@@ -893,9 +892,9 @@ func ccbillLateSale(a *authorityWorld, reservation, subscription, transaction st
 		"nextRenewalDate": a.clock.Now().UTC().Add(720 * time.Hour).Format(time.DateOnly), "cardType": "VISA", "last4": "1111"}
 }
 
-// secondLateSale: two CCBill sales land on an invoice that closed (closing)
-// after Alice bought the membership by card instead.
-func secondLateSale(t *testing.T, closing billing.InvoiceStatus) {
+// secondLateSale: two CCBill sales land on a checkout Alice expired (canceled)
+// or that timed out, after she bought the membership by card instead.
+func secondLateSale(t *testing.T, canceled bool) {
 	a, provider, lines, page := ccbillMembership(t)
 
 	// Alice opens a CCBill page, lets it lapse and opens another; the invoice
@@ -911,7 +910,7 @@ func secondLateSale(t *testing.T, closing billing.InvoiceStatus) {
 	require.Equal(t, http.StatusOK, status, string(raw))
 	second := ccbillReservation(t, raw)
 	require.NotEqual(t, first, second)
-	if closing == billing.InvoiceCanceled {
+	if canceled {
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/expire", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 	} else {

@@ -114,24 +114,8 @@ type Invoice struct {
 }
 
 // Payable reports an engine-collected invoice available to pay.
-func Payable(o gen.BillingInvoice, now time.Time) bool {
-	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.InvoicePaymentProcessing) && !Expired(o, now)
-}
-
-// Expired reports a customer purchase past its expiry whose payment is idle
-// or awaiting the customer.
-func Expired(o gen.BillingInvoice, now time.Time) bool {
-	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.InvoicePaymentProcessing) && o.ExpiresAt != nil && !o.ExpiresAt.After(now)
-}
-
-// AsOf is the invoice as read at now: one past its expiry reads as the expiry
-// pass leaves it.
-func (o *Invoice) AsOf(now time.Time) *Invoice {
-	if Expired(o.BillingInvoice, now) {
-		at := *o.ExpiresAt
-		o.Status, o.PaymentStatus, o.ExpiredAt = string(billing.InvoiceExpired), string(billing.InvoicePaymentRequiresPaymentMethod), &at
-	}
-	return o
+func Payable(o gen.BillingInvoice) bool {
+	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.InvoicePaymentProcessing)
 }
 
 // Live reports an invoice that may still take payment.
@@ -179,9 +163,8 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Invoice
 		CollectionOwner: billing.InvoiceCollectionOwner(o.CollectionOwner),
 		ProviderBills:   append(make([]billing.InvoiceProviderBill, 0, len(o.ProviderBills)), o.ProviderBills...),
 		Lines:           make([]billing.InvoiceLine, 0, len(o.Lines)), PaymentOptions: []billing.InvoicePaymentOption{},
-		Payment:   billing.InvoicePayment{Status: billing.InvoicePaymentStatus(o.PaymentStatus)},
-		ExpiresAt: o.ExpiresAt, CompletedAt: o.CompletedAt, CanceledAt: o.CanceledAt, ExpiredAt: o.ExpiredAt, VoidedAt: o.VoidedAt,
-		UncollectibleAt: o.UncollectibleAt, CreatedAt: o.CreatedAt,
+		Payment:     billing.InvoicePayment{Status: billing.InvoicePaymentStatus(o.PaymentStatus)},
+		CompletedAt: o.CompletedAt, VoidedAt: o.VoidedAt, UncollectibleAt: o.UncollectibleAt, CreatedAt: o.CreatedAt,
 	}
 	if o.CheckoutSessionID != nil {
 		id := billing.CheckoutSessionID(*o.CheckoutSessionID)
@@ -193,10 +176,6 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Invoice
 	}
 	if o.SubscriptionID != nil && o.PeriodStartsAt != nil && o.PeriodEndsAt != nil && o.DueAt != nil {
 		out.Renewal = &billing.InvoiceRenewal{SubscriptionID: billing.SubscriptionID(*o.SubscriptionID), PeriodStartsAt: *o.PeriodStartsAt, PeriodEndsAt: *o.PeriodEndsAt, DueAt: *o.DueAt}
-		if o.CheckoutInvoiceID != nil {
-			checkout := billing.InvoiceID(*o.CheckoutInvoiceID)
-			out.Renewal.CheckoutInvoiceID = &checkout
-		}
 	}
 	if o.Origin == string(billing.InvoiceOriginUsage) {
 		out.Usage = usageView(o.BillingInvoice)

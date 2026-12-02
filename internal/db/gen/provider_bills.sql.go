@@ -17,7 +17,7 @@ UPDATE billing.invoices o SET collection_owner = $1::text, psp_id = $2::uuid
 WHERE o.merchant_id = $3::uuid AND o.id = $4::uuid
   AND ((o.collection_owner = $1::text AND (o.psp_id IS NULL OR o.psp_id = $2::uuid)) OR
       -- A checkout no provider bill holds is the provider's whose charge paid it, whichever PSP its last attempt used.
-      (o.origin IN ('checkout', 'customer', 'merchant') AND NOT EXISTS (
+      (o.origin IN ('checkout', 'merchant') AND NOT EXISTS (
        SELECT 1 FROM billing.provider_bills b WHERE b.merchant_id = o.merchant_id AND b.invoice_id = o.id)))
 `
 
@@ -42,23 +42,17 @@ func (q *Queries) BindObservedInvoiceOwner(ctx context.Context, arg BindObserved
 }
 
 const createObservedInvoice = `-- name: CreateObservedInvoice :one
-WITH original AS (
-    SELECT s.checkout_invoice_id, o.checkout_session_id
-    FROM billing.subscriptions s
-    JOIN billing.invoices o ON o.merchant_id = s.merchant_id AND o.id = s.checkout_invoice_id
-    WHERE $4::text = 'subscription' AND s.merchant_id = $1::uuid
-      AND s.id = $10::uuid
-)
 INSERT INTO billing.invoices (merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    psp_id, collection_owner, subscription_bill_kind, subscription_id, period_starts_at, period_ends_at, due_at, expires_at, created_at, updated_at,
-    checkout_invoice_id, checkout_session_id)
+    psp_id, collection_owner, subscription_bill_kind, subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at,
+    checkout_session_id)
 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::text,
     'open', 'requires_payment_method', $5::text, $6::bigint, $7::uuid,
     $8::text, $9::text, $10::uuid,
     $11::timestamptz, $12::timestamptz, $13::timestamptz,
-    $14::timestamptz, $15::timestamptz, $15::timestamptz,
-    (SELECT checkout_invoice_id FROM original), (SELECT checkout_session_id FROM original))
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, attempt_id, payment_id, last_payment_error, expires_at, completed_at, canceled_at, expired_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, lines_digest, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, checkout_invoice_id, checkout_session_id
+    $14::timestamptz, $14::timestamptz,
+    (SELECT s.checkout_session_id FROM billing.subscriptions s
+     WHERE $4::text = 'subscription' AND s.merchant_id = $1::uuid AND s.id = $10::uuid))
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, attempt_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id
 `
 
 type CreateObservedInvoiceParams struct {
@@ -75,7 +69,6 @@ type CreateObservedInvoiceParams struct {
 	PeriodStartsAt       *time.Time
 	PeriodEndsAt         *time.Time
 	DueAt                *time.Time
-	ExpiresAt            *time.Time
 	Now                  time.Time
 }
 
@@ -95,7 +88,6 @@ func (q *Queries) CreateObservedInvoice(ctx context.Context, arg CreateObservedI
 		arg.PeriodStartsAt,
 		arg.PeriodEndsAt,
 		arg.DueAt,
-		arg.ExpiresAt,
 		arg.Now,
 	)
 	var i BillingInvoice
@@ -115,10 +107,7 @@ func (q *Queries) CreateObservedInvoice(ctx context.Context, arg CreateObservedI
 		&i.AttemptID,
 		&i.PaymentID,
 		&i.LastPaymentError,
-		&i.ExpiresAt,
 		&i.CompletedAt,
-		&i.CanceledAt,
-		&i.ExpiredAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.PaymentStatus,
@@ -144,24 +133,7 @@ func (q *Queries) CreateObservedInvoice(ctx context.Context, arg CreateObservedI
 		&i.NextCollectionAttemptAt,
 		&i.CollectionOwner,
 		&i.SubscriptionBillKind,
-		&i.LinesDigest,
 		&i.Embedded,
-		&i.CustomerType,
-		&i.PurchaseNumber,
-		&i.OpenedAt,
-		&i.SubmittedAt,
-		&i.BillingCountry,
-		&i.CardCountry,
-		&i.IpCountry,
-		&i.Language,
-		&i.AttributionSource,
-		&i.AttributionMedium,
-		&i.AttributionCampaign,
-		&i.AttributionTerm,
-		&i.AttributionContent,
-		&i.AttributionReferrer,
-		&i.AttributionAffiliate,
-		&i.CheckoutInvoiceID,
 		&i.CheckoutSessionID,
 	)
 	return i, err

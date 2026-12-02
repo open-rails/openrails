@@ -258,23 +258,15 @@ func (e *Env) checkoutSubmission(route Route) []router.Middleware {
 		return func(r *httprequest.Request) {
 			ctx := r.Request.Context()
 			scope, scoped := r.CustomerScope()
-			mid, bound := merchant.FromContext(ctx)
-			if scoped && bound && scope.Present() {
+			_, bound := merchant.FromContext(ctx)
+			if id, err := billing.ParseCheckoutSessionID(r.Param("id")); err == nil && scoped && bound && scope.Present() {
 				now := time.Now()
 				if e.Runtime.Clock != nil {
 					now = e.Runtime.Clock.Now()
 				}
 				facts := invoices.CheckoutFacts{IPCountry: r.ClientCountry(), Language: r.ClientLanguage()}
-				if route.PayURL == PayURLCheckoutSession {
-					if id, err := billing.ParseCheckoutSessionID(r.Param("id")); err == nil {
-						if err := e.Runtime.Checkouts.MarkSubmitted(ctx, scope.Customer(), id, facts, "", uuid.Nil, now); err != nil {
-							r.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "checkout_session_id", id.String())
-						}
-					}
-				} else if id, err := billing.ParseInvoiceID(r.Param("id")); err == nil {
-					if err := invoices.MarkCheckoutSubmitted(ctx, e.Runtime.DB, mid.UUID(), scope.Customer().UUID(), id.UUID(), facts, "", uuid.Nil, now); err != nil {
-						r.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "invoice_id", id.String())
-					}
+				if err := e.Runtime.Checkouts.MarkSubmitted(ctx, scope.Customer(), id, facts, "", uuid.Nil, now); err != nil {
+					r.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "checkout_session_id", id.String())
 				}
 			}
 			next(r)

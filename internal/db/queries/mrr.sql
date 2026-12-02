@@ -156,8 +156,8 @@ SELECT EXISTS (
       AND s.started_at < sqlc.arg(at)::timestamptz AND s.id <> ALL (sqlc.arg(moving)::uuid[])
       AND (EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription'
                       AND b.status = 'paid' AND b.total > 0)
-           OR EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.id = s.checkout_invoice_id
-                      AND b.status = 'paid' AND b.total > 0)
+           OR EXISTS (SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id = s.merchant_id AND c.id = s.checkout_session_id
+                      AND c.status = 'complete' AND c.total > 0)
            OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = s.merchant_id AND y.subscription_id = s.id
                       AND y.status IN ('succeeded', 'refunded') AND y.amount > 0)
            OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.outcome = 'approved'))

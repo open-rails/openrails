@@ -236,7 +236,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	dunning := r.DunningWorker(clock)
 	creditExpiry := &riverjobs.CreditExpiryWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
-	expiry := &riverjobs.InvoiceExpiryWorker{DB: r.DB, Invoices: r.Invoices, Checkouts: r.Checkouts, Clock: clock}
+	expiry := &riverjobs.CheckoutExpiryWorker{DB: r.DB, Checkouts: r.Checkouts, Clock: clock}
 	storedCards := &riverjobs.StoredCardRefreshDueWorker{DB: r.DB, Clock: clock, Merchants: func() *merchants.Service { return r.Merchants }, Posture: r.Posture(), Log: r.Log}
 	posting := &riverjobs.UsagePostingWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	scans := []riverjobs.Scan{
@@ -250,7 +250,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 			return merchantconfig.RefreshDueTiers(ctx, r.DB, clock.Now().UTC())
 		}},
 		{Kind: riverjobs.KindDelinquency, Run: delinquency.Pass},
-		{Kind: riverjobs.KindInvoiceExpiry, Run: expiry.Pass, DueBy: expiry.DueBy},
+		{Kind: riverjobs.KindCheckoutExpiry, Run: expiry.Pass, DueBy: expiry.DueBy},
 	}
 	scans = append(scans,
 		riverjobs.Scan{Kind: money.KindUsageInvoices, Run: usage.Pass, DueBy: usage.DueBy},

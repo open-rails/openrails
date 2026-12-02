@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,32 +74,10 @@ func LinesDigest(lines []LineKey) []byte {
 	return sum[:]
 }
 
-// staleOpenInvoice is an open invoice past its expiry, of the lines or holding a
-// claim they take, which a create expires before it tries again.
-type staleOpenInvoice struct{ id uuid.UUID }
-
-func (e *staleOpenInvoice) Error() string { return "invoices: the open invoice of these lines expired" }
-
-var errOpenInvoiceClosing = apperr.New(http.StatusConflict, billing.CodeResourceConflict, "The customer's open invoice of these lines is closing; try again.")
-
 // Create freezes lines into an invoice and claims what its unique lines buy.
 // A refused line is a LineError; a total other than ExpectedTotal is
 // ErrTotalChanged. An invoice with nothing to pay is paid at once.
 func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) {
-	for range 3 {
-		invoice, err := s.create(ctx, in)
-		var stale *staleOpenInvoice
-		if !errors.As(err, &stale) {
-			return invoice, err
-		}
-		if err := s.close(ctx, in.CustomerID, stale.id, billing.InvoiceExpired); err != nil {
-			return nil, err
-		}
-	}
-	return nil, errOpenInvoiceClosing
-}
-
-func (s *Service) create(ctx context.Context, in CreateInput) (*Invoice, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -193,13 +169,6 @@ func (s *Service) create(ctx context.Context, in CreateInput) (*Invoice, error) 
 				if err != nil {
 					return err
 				}
-				gone, err := lapsedHolders(ctx, q, mid.UUID(), []gen.BillingOwnershipClaim{held}, now)
-				if err != nil {
-					return err
-				}
-				if gone[held.HolderID] {
-					return &staleOpenInvoice{id: held.HolderID}
-				}
 				return &LineError{Index: i, Refusal: *claimRefusal(held)}
 			}
 		}
@@ -278,9 +247,6 @@ type ListFilter struct {
 	Origin         *string
 	// OverdueAt lists the open invoices due before it.
 	OverdueAt *time.Time
-	// OmitExpiredPurchases leaves out a customer's purchases that expired
-	// unpaid: checkouts, never bills.
-	OmitExpiredPurchases bool
 }
 
 // List pages the merchant's invoices, newest first.
@@ -298,8 +264,8 @@ func (s *Service) List(ctx context.Context, filter ListFilter, page billing.Page
 		return billing.ListPage[*Invoice]{}, err
 	}
 	q := s.DB.Gen(ctx)
-	rows, err := q.ListInvoicesPage(ctx, gen.ListInvoicesPageParams{MerchantID: mid.UUID(), CustomerID: filter.CustomerID, PriceID: filter.PriceID, Status: filter.Status, Now: s.now(),
-		Origin: filter.Origin, SubscriptionID: filter.SubscriptionID, OverdueAt: filter.OverdueAt, OmitExpiredPurchases: filter.OmitExpiredPurchases,
+	rows, err := q.ListInvoicesPage(ctx, gen.ListInvoicesPageParams{MerchantID: mid.UUID(), CustomerID: filter.CustomerID, PriceID: filter.PriceID, Status: filter.Status,
+		Origin: filter.Origin, SubscriptionID: filter.SubscriptionID, OverdueAt: filter.OverdueAt,
 		AfterCreatedAt: at, AfterID: after, RowLimit: pagination.Fetch(limit)})
 	if err != nil {
 		return billing.ListPage[*Invoice]{}, err
@@ -388,119 +354,55 @@ func (s *Service) withLines(ctx context.Context, q *gen.Queries, merchantID uuid
 	return invoices[0], nil
 }
 
-// VoidMerchantInvoice voids an open invoice the merchant created.
+// VoidMerchantInvoice voids an open invoice the merchant created. One whose
+// payment is processing is refused.
 func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoice, error) {
-	invoice, err := s.Get(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if invoice.Origin != string(billing.InvoiceOriginMerchant) {
-		return nil, ErrNotVoidable
-	}
-	if err := s.close(ctx, uuid.Nil, id, billing.InvoiceVoid); err != nil {
-		return nil, err
-	}
-	return s.Get(ctx, id)
-}
-
-// ExpireIfDue materializes an invoice's elapsed expiry when a command replays
-// or confirms it. close rechecks under the invoice lock, so a concurrent payment
-// that has reached processing or completion keeps its invoice and claims.
-func (s *Service) ExpireIfDue(ctx context.Context, invoice *Invoice) (*Invoice, error) {
-	if !Expired(invoice.BillingInvoice, s.now()) {
-		return invoice, nil
-	}
-	if err := s.close(ctx, invoice.CustomerID, invoice.ID, billing.InvoiceExpired); err != nil {
-		return nil, err
-	}
-	return s.GetForCustomer(ctx, invoice.CustomerID, invoice.ID)
-}
-
-// close moves a live invoice to expired or void. A zero customerID is the
-// system (expiry) or the merchant.
-func (s *Service) close(ctx context.Context, customerID, id uuid.UUID, status billing.InvoiceStatus) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var awaiting *uuid.UUID
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.DB.NewWithPgxTx(tx)
-		invoice, err := s.load(ctx, d.Gen(ctx), mid.UUID(), id, true)
+		q := d.Gen(ctx)
+		invoice, err := s.load(ctx, q, mid.UUID(), id, true)
 		if err != nil {
 			return err
 		}
-		if customerID != uuid.Nil && invoice.CustomerID != customerID {
-			return ErrNotFound
-		}
-		if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) {
-			if status == billing.InvoiceExpired {
-				return nil
-			}
-			return ErrNotVoidable
-		}
-		if invoice.Origin == string(billing.InvoiceOriginSubscription) {
-			if status == billing.InvoiceExpired {
-				return nil
-			}
-			return ErrNotVoidable
-		}
-		if invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) {
-			if status == billing.InvoiceExpired {
-				return nil
-			}
+		if invoice.Origin != string(billing.InvoiceOriginMerchant) || invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) ||
+			invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) {
 			return ErrNotVoidable
 		}
 		now := s.now()
-		if status == billing.InvoiceExpired && !Expired(invoice.BillingInvoice, now) {
-			return nil
+		if n, err := q.VoidInvoice(ctx, gen.VoidInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Now: now}); err != nil || n != 1 {
+			return errors.Join(err, ErrNotVoidable)
 		}
-		awaiting, err = s.closeLocked(ctx, d, invoice, status, now)
-		return err
+		if invoice.AwaitsCustomer() {
+			awaiting = invoice.AttemptID
+		}
+		if invoice.AttemptID != nil {
+			if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: invoice.MerchantID, ID: *invoice.AttemptID, Status: "canceled", Now: now}); err != nil {
+				return err
+			}
+		}
+		if _, err := q.ReleaseInvoiceClaims(ctx, gen.ReleaseInvoiceClaimsParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, InvoiceID: invoice.ID}); err != nil {
+			return err
+		}
+		invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.InvoicePaymentRequiresPaymentMethod)
+		if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, nil); err != nil {
+			return err
+		}
+		return notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID)
 	})
-	if err == nil && awaiting != nil && s.Abandon != nil {
+	if err != nil {
+		return nil, err
+	}
+	if awaiting != nil && s.Abandon != nil {
 		if err := s.Abandon(ctx, *awaiting); err != nil {
-			s.Log.WarnContext(ctx, "closed invoice's challenged payment is closed by its verifier later", logx.Err(err), "invoice_id", id)
+			s.Log.WarnContext(ctx, "voided invoice's challenged payment is closed by its verifier later", logx.Err(err), "invoice_id", id)
 		}
 	}
-	return err
-}
-
-// closeLocked closes a locked open invoice in d's transaction, and reports the
-// attempt awaiting its customer, which the caller abandons once committed.
-func (s *Service) closeLocked(ctx context.Context, d *db.DB, invoice *Invoice, status billing.InvoiceStatus, now time.Time) (*uuid.UUID, error) {
-	q := d.Gen(ctx)
-	if _, err := q.CloseInvoice(ctx, gen.CloseInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Status: string(status), Now: now}); err != nil {
-		return nil, err
-	}
-	var awaiting *uuid.UUID
-	if invoice.AwaitsCustomer() {
-		awaiting = invoice.AttemptID
-	}
-	if invoice.AttemptID != nil {
-		if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: invoice.MerchantID, ID: *invoice.AttemptID, Status: attemptClosed(status), Now: now}); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := q.ReleaseInvoiceClaims(ctx, gen.ReleaseInvoiceClaimsParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, InvoiceID: invoice.ID}); err != nil {
-		return nil, err
-	}
-	invoice.Status, invoice.PaymentStatus = string(status), string(billing.InvoicePaymentRequiresPaymentMethod)
-	kind := "invoice." + string(status)
-	if status == billing.InvoiceVoid {
-		kind = "invoice.voided"
-	}
-	if err := s.event(ctx, q, &invoice.BillingInvoice, kind, now, nil); err != nil {
-		return nil, err
-	}
-	return awaiting, notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID)
-}
-
-func attemptClosed(status billing.InvoiceStatus) string {
-	if status == billing.InvoiceExpired {
-		return "expired"
-	}
-	return "canceled"
+	return s.Get(ctx, id)
 }
 
 // event enqueues one host event of an invoice transition; invoice is the row as
@@ -514,43 +416,11 @@ func invoiceEvent(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoi
 	return invoiceevent.Enqueue(ctx, q, invoice, kind, at, extra)
 }
 
-// ExpireDue expires every live customer purchase of the merchant past its
-// expiry (no other invoice has one), a page of batch at a time, until none is
-// left or ctx ends.
-func (s *Service) ExpireDue(ctx context.Context, batch int32) (int, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return 0, err
-	}
-	now := s.now()
-	args := gen.ListExpiredInvoicesParams{MerchantID: mid.UUID(), Now: now, RowLimit: batch}
-	expired := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return expired, err
-		}
-		rows, err := s.DB.Gen(ctx).ListExpiredInvoices(ctx, args)
-		if err != nil {
-			return expired, err
-		}
-		for _, row := range rows {
-			if err := s.close(ctx, uuid.Nil, row.ID, billing.InvoiceExpired); err != nil {
-				return expired, fmt.Errorf("expire invoice %s: %w", row.ID, err)
-			}
-			expired++
-		}
-		if len(rows) < int(batch) {
-			return expired, nil
-		}
-		last := rows[len(rows)-1]
-		args.AfterExpiresAt, args.AfterID = &last.ExpiresAt, &last.ID
-	}
-}
-
-// ExpiryMerchants lists merchants after the cursor with a live invoice or an
-// collection attempt waiting on its customer past its expiry.
+// ExpiryMerchants lists merchants after the cursor with an open checkout
+// session, or an invoice's collection attempt waiting on its customer, past
+// its expiry.
 func ExpiryMerchants(ctx context.Context, database *db.DB, now time.Time, after uuid.UUID, limit int32) ([]uuid.UUID, error) {
-	return database.GenDirectory().ListInvoiceExpiryMerchants(ctx, gen.ListInvoiceExpiryMerchantsParams{Now: now, AfterMerchantID: after, MerchantLimit: limit})
+	return database.GenDirectory().ListCheckoutExpiryMerchants(ctx, gen.ListCheckoutExpiryMerchantsParams{Now: now, AfterMerchantID: after, MerchantLimit: limit})
 }
 
 func invoicePriceReferences(ctx context.Context, q *gen.Queries, lines []gen.BillingInvoiceLine) (map[uuid.UUID]billing.PriceID, error) {

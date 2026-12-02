@@ -127,8 +127,6 @@ var omittedColumns = map[string]string{
 	// approves anew.
 	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by admitted_at",
 	"price_migrations": "destructive_action_id",
-	// Derived from the lines: a restored open invoice is not found by it.
-	"invoices": "lines_digest",
 	// When a usage account is next checked: restore schedules it again.
 	"money_settings": "usage_due_at",
 	// The lines the last look stored: a restored watch looks at each change

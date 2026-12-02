@@ -1030,12 +1030,6 @@ func (s *CollectionAttemptService) ConfirmInvoice(ctx context.Context, invoice *
 	if s.invoices == nil {
 		return InvoiceCharge{}, errors.New("invoices are unavailable")
 	}
-	// Past its expiry the invoice closes first, abandoning its challenge or
-	// settling money that already moved, as the expiry pass does.
-	invoice, err := s.invoices.ExpireIfDue(ctx, invoice)
-	if err != nil {
-		return InvoiceCharge{}, err
-	}
 	// A settled invoice answers as it stands, whoever collects it now (a
 	// settled enrollment hands its invoice to the provider). Any other invoice
 	// is confirmed only while the engine collects it.

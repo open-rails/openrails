@@ -83,20 +83,18 @@ func (c *Charge) lineage() *paycharge.Mandate {
 type Outcome string
 
 const (
-	// OutcomePaid: the invoice is complete (now, or by an earlier delivery).
+	// OutcomePaid: the invoice is paid (now, or by an earlier delivery).
 	OutcomePaid Outcome = "paid"
-	// OutcomeRefunded: the invoice had closed and what it bought is owned
-	// meanwhile, or another payment holds it; the payment is recorded and its
-	// refund queued.
+	// OutcomeRefunded: the invoice is void, or another payment holds it; the
+	// payment is recorded and its refund queued.
 	OutcomeRefunded Outcome = "refunded"
 )
 
 // Paid settles an invoice a charge paid, in d's transaction (the caller's
 // provider-intent completion): the payment, the number, the claims handed
 // to what the lines produce, fulfilment and the invoice.paid event. A charge
-// on a canceled or expired invoice, or one past its expiry, revives it while its
-// claims are free; otherwise the payment is refunded with a finding, as is one
-// on an invoice another payment holds.
+// on a void invoice, or on one another payment holds, is recorded and
+// refunded with a finding; a void invoice is never revived.
 func (s *Service) Paid(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charge Charge) (Outcome, error) {
 	if d == nil || d.Pool() != nil {
 		return "", errors.New("an invoice is settled in its charge's transaction")
@@ -116,7 +114,7 @@ func (s *Service) Paid(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charg
 }
 
 // PaidAgain records, in d's transaction, a charge on an invoice another payment
-// completed, or closed holding an earlier late payment: the payment is recorded
+// paid, or a void one holding an earlier late payment: the payment is recorded
 // against the invoice, grants nothing, and its refund is queued with a finding.
 // It reports whether it recorded the charge; a replay records nothing.
 func (s *Service) PaidAgain(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charge Charge) (bool, error) {
@@ -132,7 +130,7 @@ func (s *Service) PaidAgain(ctx context.Context, d *db.DB, invoiceID uuid.UUID, 
 	if err != nil {
 		return false, err
 	}
-	held := invoice.Status == string(billing.InvoicePaid) || invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired) || invoice.Status == string(billing.InvoiceVoid)
+	held := invoice.Status == string(billing.InvoicePaid) || invoice.Status == string(billing.InvoiceVoid)
 	if !held || invoice.PaymentID == nil || *invoice.PaymentID == charge.PaymentID {
 		return false, fmt.Errorf("invoice %s is not paid by another payment", invoiceID)
 	}
@@ -178,17 +176,10 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 		}
 		return OutcomePaid, nil
 	}
-	if Expired(invoice.BillingInvoice, now) {
-		// Its expiry closed it before the money landed; the money moved, so
-		// nothing is left to abandon.
-		if _, err := s.closeLocked(ctx, d, invoice, billing.InvoiceExpired, now); err != nil {
-			return "", err
-		}
-	}
 	var payment *models.Payment
 	if charge != nil {
 		if invoice.PaymentID != nil {
-			// It closed holding an earlier late payment: this one is held
+			// It is void holding an earlier late payment: this one is held
 			// beside it.
 			if *invoice.PaymentID != charge.PaymentID {
 				_, err := s.holdBeside(ctx, d, invoice, charge)
@@ -201,27 +192,17 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 			return "", err
 		}
 	}
-	if invoice.Status == string(billing.InvoiceVoid) || invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired) {
-		var free bool
-		if invoice.Status != string(billing.InvoiceVoid) {
-			var err error
-			free, err = s.reclaim(ctx, q, invoice, now)
-			if err != nil {
-				return "", err
-			}
+	if invoice.Status == string(billing.InvoiceVoid) {
+		if payment == nil {
+			return "", fmt.Errorf("void invoice %s cannot be paid", invoice.ID)
 		}
-		if !free {
-			if payment == nil {
-				return "", fmt.Errorf("free invoice %s cannot be paid late", invoice.ID)
-			}
-			if _, err := q.SetInvoiceLatePayment(ctx, gen.SetInvoiceLatePaymentParams{MerchantID: invoice.MerchantID, ID: invoice.ID, PaymentID: payment.ID, Now: now}); err != nil {
-				return "", err
-			}
-			if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, now); err != nil {
-				return "", err
-			}
-			return OutcomeRefunded, intents.RefundLatePayment(ctx, d, payment, s.Clock)
+		if _, err := q.SetInvoiceLatePayment(ctx, gen.SetInvoiceLatePaymentParams{MerchantID: invoice.MerchantID, ID: invoice.ID, PaymentID: payment.ID, Now: now}); err != nil {
+			return "", err
 		}
+		if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, now); err != nil {
+			return "", err
+		}
+		return OutcomeRefunded, intents.RefundLatePayment(ctx, d, payment, s.Clock)
 	}
 	number, err := q.NextInvoiceNumber(ctx)
 	if err != nil {
@@ -275,37 +256,13 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	return OutcomePaid, s.event(ctx, q, &invoice.BillingInvoice, "invoice.paid", now, extra)
 }
 
-// reclaim takes a closed invoice's claims again: it reports false when what a
-// unique line buys is held meanwhile.
-func (s *Service) reclaim(ctx context.Context, q *gen.Queries, invoice *Invoice, now time.Time) (bool, error) {
-	for _, l := range invoice.Lines {
-		if l.ClaimKey == nil {
-			continue
-		}
-		n, err := q.ClaimOwnership(ctx, gen.ClaimOwnershipParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, ClaimKey: *l.ClaimKey, InvoiceID: invoice.ID, Now: now})
-		if err != nil {
-			return false, err
-		}
-		if n == 0 {
-			held, err := q.GetOwnershipClaim(ctx, gen.GetOwnershipClaimParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, ClaimKey: *l.ClaimKey})
-			if err != nil {
-				return false, err
-			}
-			if held.InvoiceID == nil || *held.InvoiceID != invoice.ID {
-				return false, nil
-			}
-		}
-	}
-	refused, err := s.claimRefusal(ctx, q, invoice, now)
-	return refused == nil, err
-}
-
 // StillBuyable refuses paying an open invoice whose unique lines the customer
 // came to hold, or started buying elsewhere, since it was created, or whose
 // products require entitlements the customer no longer holds. q is the
 // caller's transaction, holding the customer lock.
 func (s *Service) StillBuyable(ctx context.Context, q *gen.Queries, invoice *Invoice, at time.Time) error {
-	return s.stillBuyable(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.ID, invoice.Origin, invoice.Lines, at)
+	// Renewals and usage are not new sales.
+	return s.stillBuyable(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.ID, invoice.Origin == string(billing.InvoiceOriginMerchant), invoice.Lines, at)
 }
 
 // CheckoutStillBuyable checks the same current claims and entitlement requirements
@@ -316,10 +273,10 @@ func (s *Service) CheckoutStillBuyable(ctx context.Context, q *gen.Queries, sess
 		product := line.ProductID
 		lines = append(lines, gen.BillingInvoiceLine{ProductID: &product, ClaimKey: line.ClaimKey})
 	}
-	return s.stillBuyable(ctx, q, session.MerchantID, session.CustomerID, session.ID, session.Origin, lines, at)
+	return s.stillBuyable(ctx, q, session.MerchantID, session.CustomerID, session.ID, true, lines, at)
 }
 
-func (s *Service) stillBuyable(ctx context.Context, q *gen.Queries, merchantID, customerID, holderID uuid.UUID, origin string, lines []gen.BillingInvoiceLine, at time.Time) error {
+func (s *Service) stillBuyable(ctx context.Context, q *gen.Queries, merchantID, customerID, holderID uuid.UUID, sale bool, lines []gen.BillingInvoiceLine, at time.Time) error {
 	refused, err := s.frozenClaimRefusal(ctx, q, merchantID, customerID, holderID, lines, at)
 	if err != nil {
 		return err
@@ -327,13 +284,10 @@ func (s *Service) stillBuyable(ctx context.Context, q *gen.Queries, merchantID, 
 	if refused != nil {
 		return apperr.Conflictf("%s", refused.Message)
 	}
-	return entitled(ctx, q, merchantID, customerID, origin, lines, at)
-}
-
-// claimRefusal is why another purchase holds one of invoice's unique lines,
-// nil when none does.
-func (s *Service) claimRefusal(ctx context.Context, q *gen.Queries, invoice *Invoice, at time.Time) (*billing.InvoiceLineRefusal, error) {
-	return s.frozenClaimRefusal(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.ID, invoice.Lines, at)
+	if !sale {
+		return nil
+	}
+	return entitled(ctx, q, merchantID, customerID, lines, at)
 }
 
 func (s *Service) frozenClaimRefusal(ctx context.Context, q *gen.Queries, merchantID, customerID, holderID uuid.UUID, lines []gen.BillingInvoiceLine, at time.Time) (*billing.InvoiceLineRefusal, error) {
@@ -458,7 +412,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 			return err
 		}
 		// Its bills name the checkout that bought it.
-		if invoice.CheckoutSessionID != nil || invoice.PurchaseNumber != nil {
+		if invoice.Origin == string(billing.InvoiceOriginCheckout) {
 			if _, err := subscriptionlog.Write(ctx, q, invoice.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 				return q.SetSubscriptionCheckout(ctx, gen.SetSubscriptionCheckoutParams{MerchantID: invoice.MerchantID, ID: sub.ID, InvoiceID: invoice.ID})
 			}); err != nil {
@@ -684,7 +638,7 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 			return ErrRecurringLine
 		case invoice.AwaitsCustomer() || invoice.PaymentStatus == string(billing.InvoicePaymentProcessing):
 			return ErrInProgress
-		case !Payable(invoice.BillingInvoice, now):
+		case !Payable(invoice.BillingInvoice):
 			return ErrNotPayable
 		case in.Amount != invoice.Total:
 			return ErrAmountNotTotal

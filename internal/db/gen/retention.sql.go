@@ -432,13 +432,6 @@ FROM (
         AND NOT EXISTS (SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = ca.merchant_id AND pi.payload ? 'order_attempt_id' AND pi.payload->>'order_attempt_id' = ca.id::text)
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT o.merchant_id AS mid
-       FROM billing.invoices o
-      WHERE ($1::uuid IS NULL OR o.merchant_id > $1::uuid)
-        AND o.collection_owner = 'engine' AND o.status IN ('canceled', 'expired') AND o.payment_id IS NULL AND o.attempt_id IS NULL
-        AND COALESCE(o.canceled_at, o.expired_at) < $7::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
     (SELECT DISTINCT c.merchant_id AS mid
        FROM billing.checkout_sessions c
       WHERE ($1::uuid IS NULL OR c.merchant_id > $1::uuid)
@@ -525,7 +518,7 @@ type ListRetentionWorkMerchantsParams struct {
 	AttemptCutoff            time.Time
 	SubscriptionChangeCutoff time.Time
 	CollectionAttemptCutoff  time.Time
-	UnpaidInvoiceCutoff      time.Time
+	AbandonedCheckoutCutoff  time.Time
 	CounterCutoff            time.Time
 	FindingCutoff            time.Time
 	ProviderWriteCutoff      time.Time
@@ -548,7 +541,7 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.AttemptCutoff,
 		arg.SubscriptionChangeCutoff,
 		arg.CollectionAttemptCutoff,
-		arg.UnpaidInvoiceCutoff,
+		arg.AbandonedCheckoutCutoff,
 		arg.CounterCutoff,
 		arg.FindingCutoff,
 		arg.ProviderWriteCutoff,

@@ -183,7 +183,7 @@ func (s *Service) replayInvoiceAnswer(ctx context.Context, rt *invoiceRuntime, a
 		if err != nil {
 			return InvoiceAnswer{}, err
 		}
-		if result.Invoice.Payment.NextAction, err = rt.Attempts.InvoiceNextAction(ctx, invoice.AsOf(s.now()), actor.Principal, s.rt.StripeEngines()); err != nil {
+		if result.Invoice.Payment.NextAction, err = rt.Attempts.InvoiceNextAction(ctx, invoice, actor.Principal, s.rt.StripeEngines()); err != nil {
 			return InvoiceAnswer{}, err
 		}
 	}
@@ -279,16 +279,6 @@ func (s *Service) payInvoice(ctx context.Context, rt *invoiceRuntime, actor Invo
 	if err != nil {
 		return payment.InvoiceCharge{}, err
 	}
-	if invoice.PurchaseNumber != nil {
-		// Asking to pay is recorded before anything may refuse it.
-		var country string
-		if pay.card != nil && pay.card.Billing != nil && pay.card.Billing.Address != nil && pay.card.Billing.Address.Country != nil {
-			country = *pay.card.Billing.Address.Country
-		}
-		if err := rt.Invoices.MarkSubmitted(ctx, actor.Customer.UUID(), invoice.ID, actor.checkout(), country, pay.method); err != nil {
-			s.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "invoice_id", invoice.ID.String())
-		}
-	}
 	if err := s.reconsentPaying(ctx, actor.Customer.UUID(), pay.method, key); err != nil {
 		return payment.InvoiceCharge{}, err
 	}
@@ -370,30 +360,22 @@ func (s *Service) GetInvoice(ctx context.Context, actor InvoiceActor, id billing
 	if err != nil {
 		return nil, err
 	}
-	// The payment form loading it is the checkout opened.
-	if actor.Present && invoice.PurchaseNumber != nil && invoice.OpenedAt == nil && invoice.Status == string(billing.InvoiceOpen) {
-		if err := rt.Invoices.MarkOpened(ctx, actor.Customer.UUID(), invoice.ID, actor.checkout()); err != nil {
-			s.Log.WarnContext(ctx, "checkout: cannot record its opening", logx.Err(err), "invoice_id", id.String())
-		}
-	}
 	return s.viewOf(ctx, rt, actor, invoice)
 }
 
 // ListInvoices pages the customer's own invoices, newest first. A list carries
 // no next_action or payment options; read the invoice for them.
-// A page leaves out purchases that expired unpaid: they were never bills.
-// Invoices named by id are answered as they are.
 func (s *Service) ListInvoices(ctx context.Context, actor InvoiceActor, params billing.InvoiceListParams) (billing.ListPage[billing.Invoice], error) {
 	if actor.Customer.IsZero() {
 		return billing.ListPage[billing.Invoice]{}, invoices.ErrNotFound
 	}
 	params.CustomerID = actor.Customer
-	return s.listInvoices(ctx, params, false)
+	return s.listInvoices(ctx, params)
 }
 
 // ListMerchantInvoices pages the merchant's invoices for staff, newest first.
 func (s *Service) ListMerchantInvoices(ctx context.Context, params billing.InvoiceListParams) (billing.ListPage[billing.Invoice], error) {
-	return s.listInvoices(ctx, params, true)
+	return s.listInvoices(ctx, params)
 }
 
 // GetMerchantInvoice reads one invoice for staff. Staff never pay, so it carries
@@ -412,13 +394,12 @@ func (s *Service) GetMerchantInvoice(ctx context.Context, id billing.InvoiceID) 
 	if err != nil {
 		return nil, err
 	}
-	view := invoice.AsOf(s.now()).View(nil, nil)
-	view.Checkout = invoice.Checkout()
+	view := invoice.View(nil, nil)
 	return &view, s.markDelinquent(ctx, &view)
 }
 
-// listInvoices pages invoices; merchant reads carry their checkout facts.
-func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListParams, merchant bool) (billing.ListPage[billing.Invoice], error) {
+// listInvoices pages invoices.
+func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListParams) (billing.ListPage[billing.Invoice], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return billing.ListPage[billing.Invoice]{}, err
@@ -440,17 +421,12 @@ func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListPa
 		out := billing.ListPage[billing.Invoice]{Items: make([]billing.Invoice, 0, len(rows))}
 		for _, o := range rows {
 			if params.CustomerID.IsZero() || o.CustomerID == params.CustomerID.UUID() {
-				view := o.AsOf(s.now()).View(nil, nil)
-				if merchant {
-					view.Checkout = o.Checkout()
-				}
-				out.Items = append(out.Items, view)
+				out.Items = append(out.Items, o.View(nil, nil))
 			}
 		}
 		return out, s.markDelinquentPage(ctx, out.Items)
 	}
-	// A customer's page leaves out its purchases that expired unpaid.
-	filter := invoices.ListFilter{OmitExpiredPurchases: !merchant}
+	var filter invoices.ListFilter
 	if !params.CustomerID.IsZero() {
 		filter.CustomerID = new(params.CustomerID.UUID())
 	}
@@ -482,10 +458,7 @@ func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListPa
 	}
 	out := billing.ListPage[billing.Invoice]{Items: make([]billing.Invoice, len(page.Items)), Next: page.Next}
 	for i, o := range page.Items {
-		out.Items[i] = o.AsOf(s.now()).View(nil, nil)
-		if merchant {
-			out.Items[i].Checkout = o.Checkout()
-		}
+		out.Items[i] = o.View(nil, nil)
 	}
 	return out, s.markDelinquentPage(ctx, out.Items)
 }
@@ -503,7 +476,6 @@ func (s *Service) invoiceView(ctx context.Context, rt *invoiceRuntime, actor Inv
 // viewOf is invoiceView of a loaded invoice.
 func (s *Service) viewOf(ctx context.Context, rt *invoiceRuntime, actor InvoiceActor, invoice *invoices.Invoice) (*billing.Invoice, error) {
 	var err error
-	invoice.AsOf(s.now())
 	var next *billing.NextAction
 	if invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) && invoice.AwaitsCustomer() {
 		if next, err = rt.Attempts.InvoiceNextAction(ctx, invoice, actor.Principal, s.rt.StripeEngines()); err != nil {
@@ -735,10 +707,6 @@ func (s *Service) CreateMerchantInvoice(ctx context.Context, params billing.Crea
 		if string(existing.RequestDigest) != string(digest) {
 			return nil, false, errInvoiceKeyReused
 		}
-		existing, err = rt.Invoices.ExpireIfDue(ctx, existing)
-		if err != nil {
-			return nil, true, err
-		}
 		view, err := s.merchantInvoiceView(ctx, existing)
 		if err != nil {
 			return nil, true, err
@@ -884,12 +852,11 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id billing.InvoiceID)
 // merchantInvoiceView is an invoice as the merchant reads it: what can pay it,
 // never a next action (only its customer pays).
 func (s *Service) merchantInvoiceView(ctx context.Context, invoice *invoices.Invoice) (*billing.Invoice, error) {
-	options, err := s.openInvoiceOptions(ctx, invoice.AsOf(s.now()), nil)
+	options, err := s.openInvoiceOptions(ctx, invoice, nil)
 	if err != nil {
 		return nil, err
 	}
 	view := invoice.View(nil, options)
-	view.Checkout = invoice.Checkout()
 	return &view, nil
 }
 

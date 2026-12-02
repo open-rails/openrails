@@ -84,7 +84,6 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 		require.EqualValues(t, 30_000_000, renewal.Total)
 		require.Equal(t, &checkout.ID, renewal.CheckoutSessionID)
 		require.NotNil(t, renewal.Renewal)
-		require.Equal(t, checkout.InvoiceID, renewal.Renewal.CheckoutInvoiceID)
 
 		sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{})
 		require.NoError(t, err)

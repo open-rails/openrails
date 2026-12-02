@@ -287,7 +287,7 @@ func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSess
 	}
 	if len(keys) != 0 {
 		if err := q.ReleaseLapsedPurchaseClaims(ctx, gen.ReleaseLapsedPurchaseClaimsParams{
-			MerchantID: row.MerchantID, CustomerID: row.CustomerID, ClaimKeys: keys, IncludeLegacy: true, Now: now,
+			MerchantID: row.MerchantID, CustomerID: row.CustomerID, ClaimKeys: keys, Now: now,
 		}); err != nil {
 			return err
 		}
@@ -556,7 +556,7 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	if n != 1 {
 		return nil, ErrNotExpirable
 	}
-	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutExpired, nil, now); err != nil {
+	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, now); err != nil {
 		return nil, err
 	}
 	if _, err := q.ReleaseCheckoutClaims(ctx, gen.ReleaseCheckoutClaimsParams{

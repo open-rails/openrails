@@ -1063,20 +1063,14 @@ WHERE c.merchant_id = $1::uuid AND c.customer_id = $2::uuid
         WHERE s.merchant_id = c.merchant_id AND s.id = c.checkout_session_id
           AND (s.status = 'expired' OR s.status = 'open' AND s.payment_status <> 'processing' AND s.expires_at <= $4::timestamptz)
     )
-    OR $5::boolean AND c.holder_type = 'invoice' AND EXISTS (
-        SELECT 1 FROM billing.invoices i
-        WHERE i.merchant_id = c.merchant_id AND i.id = c.invoice_id AND i.origin = 'customer'
-          AND (i.status = 'expired' OR i.status = 'open' AND i.payment_status <> 'processing' AND i.expires_at <= $4::timestamptz)
-    )
 )
 `
 
 type ReleaseLapsedPurchaseClaimsParams struct {
-	MerchantID    uuid.UUID
-	CustomerID    uuid.UUID
-	ClaimKeys     []string
-	Now           time.Time
-	IncludeLegacy bool
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ClaimKeys  []string
+	Now        time.Time
 }
 
 // The caller holds the customer row before replacing any claim. The expiry
@@ -1087,7 +1081,6 @@ func (q *Queries) ReleaseLapsedPurchaseClaims(ctx context.Context, arg ReleaseLa
 		arg.CustomerID,
 		arg.ClaimKeys,
 		arg.Now,
-		arg.IncludeLegacy,
 	)
 	return err
 }

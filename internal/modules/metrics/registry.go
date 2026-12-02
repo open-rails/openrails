@@ -370,53 +370,31 @@ func checkoutFacts(o string) map[string]string {
 	}
 }
 
-// checkoutRows includes purchases recorded before and after the checkout split.
-// The paid predicate lets sales use each source's completed-time index.
+// checkoutRows are the checkout sessions as the funnel reads them: paid once
+// complete, and expiring only while no payment is processing.
 const checkoutRows = `(
 	SELECT id, merchant_id, customer_id, origin, currency, total, created_at, completed_at,
 		expired_at, CASE WHEN payment_status <> 'processing' THEN expires_at END AS expires_at,
 		opened_at, submitted_at, embedded, pay_url_secret_hash, purchase_number, customer_type, billing_country,
 		card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign,
-		attribution_referrer, attribution_affiliate, invoice_id, status = 'complete' AS paid, false AS legacy
+		attribution_referrer, attribution_affiliate, invoice_id, status = 'complete' AS paid
 	FROM billing.checkout_sessions
-	UNION ALL
-	SELECT id, merchant_id, customer_id, origin, currency, total, created_at, completed_at,
-		COALESCE(voided_at, canceled_at, expired_at), CASE WHEN payment_status <> 'processing' THEN expires_at END,
-		opened_at, submitted_at, embedded, pay_url_secret_hash, purchase_number, customer_type, billing_country,
-		card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign,
-		attribution_referrer, attribution_affiliate, id, status = 'paid', true
-	FROM billing.invoices WHERE purchase_number IS NOT NULL AND checkout_session_id IS NULL
 ) o`
 
-// checkoutOf selects the checkout for a payment, including the purchase that
-// opened the subscription on a renewal or an initial charge held for review.
+// checkoutOf selects the checkout a payment is reported under: the session it
+// paid (its invoice, or money held on it), or the one that bought the
+// subscription a renewal's invoice bills.
 const checkoutOf = `LEFT JOIN billing.invoices paid_invoice ON paid_invoice.merchant_id = p.merchant_id AND paid_invoice.id = p.invoice_id
-LEFT JOIN billing.invoices original_bill ON original_bill.merchant_id = p.merchant_id
-	AND original_bill.id = COALESCE(paid_invoice.checkout_invoice_id, paid_invoice.id)
-LEFT JOIN LATERAL (
-	SELECT c.id, c.invoice_id, c.customer_type, c.billing_country, c.card_country, c.ip_country, c.language,
-		c.attribution_source, c.attribution_medium, c.attribution_campaign, c.attribution_referrer, c.attribution_affiliate
-	FROM billing.checkout_sessions c
-	WHERE c.merchant_id = p.merchant_id AND c.id = COALESCE(p.checkout_session_id, original_bill.checkout_session_id)
-	UNION ALL
-	SELECT original_bill.id, original_bill.id, original_bill.customer_type, original_bill.billing_country, original_bill.card_country, original_bill.ip_country,
-		original_bill.language, original_bill.attribution_source, original_bill.attribution_medium, original_bill.attribution_campaign,
-		original_bill.attribution_referrer, original_bill.attribution_affiliate
-	WHERE original_bill.purchase_number IS NOT NULL AND original_bill.checkout_session_id IS NULL AND p.checkout_session_id IS NULL
-) co ON true`
+LEFT JOIN billing.checkout_sessions co ON co.merchant_id = p.merchant_id
+	AND co.id = COALESCE(p.checkout_session_id, paid_invoice.checkout_session_id)`
 
 // checkoutPriceJoin attributes a checkout to a price when every line names
 // the same one, as payments do.
 const checkoutPriceJoin = `LEFT JOIN LATERAL (
-  SELECT min(l.price_id::text)::uuid AS price_id
-  FROM (
-    SELECT il.price_id FROM billing.invoice_lines il
-    WHERE o.legacy AND il.merchant_id=o.merchant_id AND il.invoice_id=o.id
-    UNION ALL
-    SELECT sl.price_id FROM billing.checkout_session_lines sl
-    WHERE NOT o.legacy AND sl.merchant_id=o.merchant_id AND sl.checkout_session_id=o.id
-  ) l
-  HAVING count(*) = count(l.price_id) AND count(DISTINCT l.price_id)=1
+  SELECT min(sl.price_id::text)::uuid AS price_id
+  FROM billing.checkout_session_lines sl
+  WHERE sl.merchant_id=o.merchant_id AND sl.checkout_session_id=o.id
+  HAVING count(DISTINCT sl.price_id)=1
 ) checkout_line ON true
 LEFT JOIN billing.prices opr ON opr.merchant_id=o.merchant_id AND opr.id=checkout_line.price_id`
 
