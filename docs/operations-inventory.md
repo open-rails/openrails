@@ -186,7 +186,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [event_store.sql](../internal/db/queries/event_store.sql) | 2 | `book_identity`, `catalog_meters`, `catalog_limits`, `prices` |
 | [findings.sql](../internal/db/queries/findings.sql) | 14 | `operator_finding_records`, `operator_findings` |
 | [idempotency_keys.sql](../internal/db/queries/idempotency_keys.sql) | 6 | `idempotency_keys` |
-| [import_landing.sql](../internal/db/queries/import_landing.sql) | 10 | `customers`, `import_records`, `subscription_cancellations`, `subscriptions` |
+| [import_landing.sql](../internal/db/queries/import_landing.sql) | 8 | `customers`, `import_records`, `subscriptions` |
 | [imports.sql](../internal/db/queries/imports.sql) | 19 | `import_records`, `imports`, `subscriptions` |
 | [invoice_attempts.sql](../internal/db/queries/invoice_attempts.sql) | 4 | `invoice_attempts` |
 | [invoice_pay_url.sql](../internal/db/queries/invoice_pay_url.sql) | 3 | `idempotency_keys`, `invoices` |
@@ -206,7 +206,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [merchants_platform.sql](../internal/db/queries/merchants_platform.sql) | 2 | `merchants` |
 | [metering_catalog.sql](../internal/db/queries/metering_catalog.sql) | 3 | `catalog_meters`, `prices` |
 | [money_accounts.sql](../internal/db/queries/money_accounts.sql) | 7 | `money_settings` |
-| [mrr.sql](../internal/db/queries/mrr.sql) | 12 | `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`, `mrr_risk_episodes`, `subscription_mrr` |
+| [mrr.sql](../internal/db/queries/mrr.sql) | 2 | `mrr_log` |
 | [notifications.sql](../internal/db/queries/notifications.sql) | 15 | `eventlog_events`, `merchants`, `notification_issue_revisions`, `product_access`, `subscriptions` |
 | [operation_log.sql](../internal/db/queries/operation_log.sql) | 2 | `operation_log` |
 | [parking.sql](../internal/db/queries/parking.sql) | 3 | `parked_provider_subscriptions`, `operator_findings` |
@@ -224,7 +224,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [profiles.sql](../internal/db/queries/profiles.sql) | 1 | `merchants` |
 | [provider_bills.sql](../internal/db/queries/provider_bills.sql) | 6 | `invoice_lines`, `invoices`, `payments`, `provider_bills` |
 | [provider_catalog_objects.sql](../internal/db/queries/provider_catalog_objects.sql) | 3 | `provider_catalog_objects` |
-| [provider_facts.sql](../internal/db/queries/provider_facts.sql) | 5 | `import_records`, `subscription_cancellations`, `subscriptions` |
+| [provider_facts.sql](../internal/db/queries/provider_facts.sql) | 4 | `import_records`, `subscriptions` |
 | [provider_intents.sql](../internal/db/queries/provider_intents.sql) | 36 | `provider_intents` |
 | [provider_reads.sql](../internal/db/queries/provider_reads.sql) | 1 | `psp_refresh_watermarks` |
 | [provider_recovery.sql](../internal/db/queries/provider_recovery.sql) | 1 | `psp_refresh_watermarks` |
@@ -250,7 +250,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [solana_subscriptions.sql](../internal/db/queries/solana_subscriptions.sql) | 4 | `solana_subscriptions` |
 | [stored_card_refresh.sql](../internal/db/queries/stored_card_refresh.sql) | 4 | `payment_methods`, `operator_findings`, `stored_card_checks` |
 | [stripe_fees.sql](../internal/db/queries/stripe_fees.sql) | 6 | `processor_fees`, `stripe_fee_reads` |
-| [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 13 | `operator_finding_records`, `money_settings`, `ownership_claims`, `parked_provider_subscriptions`, `stored_card_checks`, `subscription_cancellations`, `subscription_changes`, `subscription_verifications` |
+| [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 11 | `operator_finding_records`, `money_settings`, `ownership_claims`, `parked_provider_subscriptions`, `stored_card_checks`, `subscription_changes`, `subscription_verifications` |
 | [subscriptions.sql](../internal/db/queries/subscriptions.sql) | 10 | `subscriptions` |
 | [usage_billing.sql](../internal/db/queries/usage_billing.sql) | 7 | `money_settings` |
 | [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 15 | `invoice_lines`, `invoices`, `owed_items`, `payments` |
@@ -267,14 +267,14 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `idempotency_keys`, `import_records`, `imports`, `invoice_attempts`
 - `invoice_lines`, `invoices`, `lease_in_flight`, `leases`
 - `limit_windows`, `maintenance_runs`, `mandates`
-- `merchants`, `money_settings`, `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`
-- `mrr_risk_episodes`, `notification_issue_revisions`, `operation_log`, `owed_items`
+- `merchants`, `money_settings`, `mrr_log`
+- `notification_issue_revisions`, `operation_log`, `owed_items`
 - `ownership_claims`, `parked_provider_subscriptions`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`
 - `price_keys`, `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `product_entitlements`, `products`
 - `processor_fees`, `provider_bills`, `provider_catalog_objects`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`, `provider_schedules`, `provisioning_tokens`
 - `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`, `rebill_cycles`, `operator_findings`
 - `run_leases`, `running_charges`, `scheduled_changes`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
-- `stored_card_checks`, `stripe_fee_reads`, `subscription_cancellations`, `subscription_changes`, `subscription_mrr`
+- `stored_card_checks`, `stripe_fee_reads`, `subscription_changes`
 - `subscription_verifications`, `subscriptions`, `usage_card_prints`, `usage_pending`, `usage_receipts`, `usage_totals`, `webhook_events`
 - `webhook_health_daily`
 

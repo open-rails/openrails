@@ -147,7 +147,7 @@ Checks:
 
 ### 6. Data lifecycle
 
-State: `subscriptions`, `subscription_verifications`. Permanent: `subscription_cancellations`, `scheduled_changes`, `mandates`, `provider_schedules`. Rows (25 months): `subscription_changes`, `rebill_cycles`. Subscriptions soft-delete (`deleted_at`); no partitioned table is read.
+State: `subscriptions`, `subscription_verifications`. Permanent: `scheduled_changes`, `mandates`, `provider_schedules`; cancel decisions are the MRR log's ([MRR](mrr.md)). Rows (25 months): `subscription_changes`, `rebill_cycles`. Subscriptions soft-delete (`deleted_at`); no partitioned table is read.
 
 Checks:
 - Table comments carry the `Retention:` rule in `internal/retention/tables.go`.
