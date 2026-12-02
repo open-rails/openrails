@@ -108,6 +108,57 @@ func (q *Queries) InvoiceAwaitedCustomer(ctx context.Context, arg InvoiceAwaited
 	return awaited, err
 }
 
+const listNoticeChanges = `-- name: ListNoticeChanges :many
+SELECT id, event_type, data FROM billing.eventlog_events
+WHERE merchant_id = $1::uuid AND subject_id = $2::uuid::text
+  AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL
+  AND (event_type = $3::text OR (event_type IN ('notice_updated', 'notice_resolved') AND data->>'notice_kind' = $3::text))
+  AND (data->>'subscription_id' = $4::text OR data->>'invoice_id' = $4::text)
+ORDER BY position DESC
+LIMIT 20
+`
+
+type ListNoticeChangesParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Kind       string
+	Subject    string
+}
+
+type ListNoticeChangesRow struct {
+	ID        string
+	EventType string
+	Data      []byte
+}
+
+// A customer's facts that may change one notice, newest first: facts of its
+// kind and its updates and resolutions, naming its subscription or invoice
+// (by public id). The caller maps each to the notice it changes.
+func (q *Queries) ListNoticeChanges(ctx context.Context, arg ListNoticeChangesParams) ([]ListNoticeChangesRow, error) {
+	rows, err := q.db.Query(ctx, listNoticeChanges,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Kind,
+		arg.Subject,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNoticeChangesRow
+	for rows.Next() {
+		var i ListNoticeChangesRow
+		if err := rows.Scan(&i.ID, &i.EventType, &i.Data); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRestoredProductSubscriptions = `-- name: ListRestoredProductSubscriptions :many
 SELECT prior.id FROM billing.subscriptions prior
 JOIN billing.subscriptions current ON current.merchant_id = prior.merchant_id

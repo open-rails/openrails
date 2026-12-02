@@ -20,16 +20,18 @@ import (
 	"github.com/open-rails/openrails/internal/notice"
 )
 
-// ErrReadOnly holds a notice while its merchant's writes are readonly: a
-// readonly merchant communicates nothing outside. Its job waits, and delivers
-// once writes are back (blocks.Release wakes it); the latest change wins.
+// ErrReadOnly holds a publication while its merchant's writes are readonly: a
+// readonly merchant tells its customers nothing new. Its job waits, and
+// delivers once writes are back (blocks.Release wakes it). A withdrawal only
+// removes stale content and is never held: the inbox ignores the held,
+// older publication when it arrives.
 var ErrReadOnly = errors.New("notice: the merchant's writes are readonly")
 
 // Deliver applies one fact's change to its notice through the merchant's
 // channel: its content published, or the notice withdrawn, at the fact's
 // recorded_at in microseconds. A fact pruned, erased or changing no notice, a
 // merchant without a channel and a customer it does not address deliver
-// nothing; a readonly merchant's is held (ErrReadOnly). The inbox's refusal of
+// nothing; a readonly merchant's publication is held (ErrReadOnly). The inbox's refusal of
 // the change itself cancels the job; any other failure is retried with
 // River's backoff.
 func Deliver(ctx context.Context, d *db.DB, channels *Channels, args notice.Args) error {
@@ -51,12 +53,14 @@ func Deliver(ctx context.Context, d *db.DB, channels *Channels, args notice.Args
 	if !ok {
 		return nil
 	}
-	c, err := controls.Load(ctx, q, args.MerchantID)
-	if err != nil {
-		return err
-	}
-	if c.Posture().ReadOnly() {
-		return ErrReadOnly
+	if !change.Withdrawn {
+		c, err := controls.Load(ctx, q, args.MerchantID)
+		if err != nil {
+			return err
+		}
+		if c.Posture().ReadOnly() {
+			return ErrReadOnly
+		}
 	}
 	channel, err := channels.Channel(ctx, mid)
 	if err != nil || channel == nil {

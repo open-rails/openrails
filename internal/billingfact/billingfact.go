@@ -118,9 +118,10 @@ func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 }
 
 // queueNotice queues the delivery of f's change to its notice when f changes
-// one and the merchant has a channel. A channel it cannot look up now (its
-// configuration unreachable) is the job's to resolve: billing never waits on
-// it.
+// one, unless the merchant is known to have no channel. A process that binds
+// no channels (an operator command) and a channel it cannot look up now (its
+// configuration unreachable) queue it for the job to resolve: billing never
+// waits on it, and no change is lost.
 func queueNotice(ctx context.Context, q *gen.Queries, f Fact, eventID string) error {
 	var data billing.NotificationData
 	if len(f.Data) > 0 {
@@ -131,12 +132,10 @@ func queueNotice(ctx context.Context, q *gen.Queries, f Fact, eventID string) er
 	if _, changes := notice.Of(f.EventType, data, eventID); !changes {
 		return nil
 	}
-	channels := db.NoticeChannelsOf(q)
-	if channels == nil {
-		return nil
-	}
-	if has, err := channels.Has(ctx, billing.MerchantID(f.MerchantID)); err == nil && !has {
-		return nil
+	if channels := db.NoticeChannelsOf(q); channels != nil {
+		if has, err := channels.Has(ctx, billing.MerchantID(f.MerchantID)); err == nil && !has {
+			return nil
+		}
 	}
 	if _, err := db.InsertRiverJobWith(ctx, q, notice.Args{MerchantID: f.MerchantID, EventID: eventID}, nil); err != nil {
 		return fmt.Errorf("queue the notice of %s: %w", f.EventType, err)

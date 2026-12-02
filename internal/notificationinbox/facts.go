@@ -1,8 +1,10 @@
 package notificationinbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -52,14 +54,26 @@ func Resolve(ctx context.Context, q *gen.Queries, customer uuid.UUID, at time.Ti
 	return nil
 }
 
-// Update records an ongoing notice's content at at: a notice_updated fact of
-// the notice's kind with data, whose job publishes it over the notice, unread
-// again. Its case's email is not sent again. Like Resolve, it is recorded in
-// the transaction that changes the state, so it is never recorded twice.
+// Update records an ongoing notice's content at at when it changed: a
+// notice_updated fact of the notice's kind with data, whose job publishes it
+// over the notice, unread again. The same content again, or one naming no
+// subscription or invoice, records nothing, so a repeated call never marks the
+// notice unread. Its case's email is not sent again.
 func Update(ctx context.Context, q *gen.Queries, customer uuid.UUID, kind string, data billing.NotificationData, at time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
+	}
+	ref, ok := refOf(data, kind)
+	if !ok {
+		return nil
+	}
+	last, shown, found, err := latest(ctx, q, mid.UUID(), customer, ref)
+	if err != nil {
+		return err
+	}
+	if found && !last.Withdrawn && sameContent(shown, data) {
+		return nil
 	}
 	data.NoticeKind = kind
 	raw, err := json.Marshal(data)
@@ -69,12 +83,63 @@ func Update(ctx context.Context, q *gen.Queries, customer uuid.UUID, kind string
 	if at.IsZero() {
 		at = db.BusinessTimeOf(q, time.Now())
 	}
-	at = at.UTC()
 	_, err = billingfact.Record(ctx, q, billingfact.Fact{
 		ID:         uuidutil.NewV7(),
-		MerchantID: mid.UUID(), CustomerID: customer, EventType: notice.Updated, Data: raw, CreatedAt: at,
+		MerchantID: mid.UUID(), CustomerID: customer, EventType: notice.Updated, Data: raw, CreatedAt: at.UTC(),
 	})
 	return err
+}
+
+// Open reports whether the customer's notice is shown: the latest fact that
+// changed it published it.
+func Open(ctx context.Context, q *gen.Queries, customer uuid.UUID, ref notice.Ref) (bool, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return false, err
+	}
+	last, _, found, err := latest(ctx, q, mid.UUID(), customer, ref)
+	return found && !last.Withdrawn, err
+}
+
+// latest is the notice's latest change on the log, with the content it
+// carries; found is false when the log holds none.
+func latest(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, ref notice.Ref) (notice.Change, billing.NotificationData, bool, error) {
+	subject := billing.InvoiceID(ref.Invoice).String()
+	if ref.Subscription != uuid.Nil {
+		subject = billing.SubscriptionID(ref.Subscription).String()
+	}
+	rows, err := q.ListNoticeChanges(ctx, gen.ListNoticeChangesParams{MerchantID: merchantID, CustomerID: customer, Kind: ref.Kind, Subject: subject})
+	if err != nil {
+		return notice.Change{}, billing.NotificationData{}, false, err
+	}
+	for _, row := range rows {
+		var data billing.NotificationData
+		if err := json.Unmarshal(row.Data, &data); err != nil {
+			return notice.Change{}, billing.NotificationData{}, false, fmt.Errorf("notice history %s: %w", row.ID, err)
+		}
+		if c, ok := notice.Of(row.EventType, data, row.ID); ok && c.Key == ref.Key() {
+			return c, data, true, nil
+		}
+	}
+	return notice.Change{}, billing.NotificationData{}, false, nil
+}
+
+func refOf(data billing.NotificationData, kind string) (notice.Ref, bool) {
+	switch {
+	case !data.SubscriptionID.IsZero():
+		return notice.Subscription(data.SubscriptionID.UUID(), kind), true
+	case !data.InvoiceID.IsZero():
+		return notice.Invoice(data.InvoiceID.UUID(), kind), true
+	}
+	return notice.Ref{}, false
+}
+
+// sameContent reports whether two notices show the same thing.
+func sameContent(a, b billing.NotificationData) bool {
+	a.NoticeKind, b.NoticeKind = "", ""
+	ja, errA := json.Marshal(a)
+	jb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(ja, jb)
 }
 
 // The kinds an invoice's notices take: its collection's, and a renewal's

@@ -7,11 +7,9 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/notificationinbox"
-	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 // The kinds a subscription's notices take: payment issues are keyed to the
@@ -77,8 +75,7 @@ func inDunningStatus(s models.SubscriptionStatus) bool {
 // made in its case; back to active, its access-ended notice too, as does a
 // canceled one restored. A card accepted out of awaiting_method clears the
 // ask. A move into unverified clears nothing: it is no evidence. A live
-// subscription canceled clears an ask for a card made in its period
-// (cardAsked).
+// subscription canceled clears an open ask for a card (cardAsked).
 func clearedNotices(sub *models.Subscription, from models.SubscriptionStatus, cardAsked bool) []notice.Ref {
 	to := sub.Status
 	var kinds []string
@@ -104,21 +101,6 @@ func clearedNotices(sub *models.Subscription, from models.SubscriptionStatus, ca
 	return refs
 }
 
-// cardAsked reports an update-your-card notice recorded for sub out of
-// dunning in its current period (NoticeOf's id for it).
-func cardAsked(ctx context.Context, d *db.DB, sub *models.Subscription) (bool, error) {
-	if sub.CurrentPeriodEndsAt == nil {
-		return false, nil
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return false, err
-	}
-	end := *sub.CurrentPeriodEndsAt
-	id := uuidutil.DerivedV7(end, sub.ID, string(lifecycle.NoticeUpdateMethod)+":"+end.UTC().Format(time.RFC3339Nano))
-	return d.Gen(ctx).NotificationFactExists(ctx, gen.NotificationFactExistsParams{MerchantID: mid.UUID(), ID: "ntf_" + id.String()})
-}
-
 // subscriptionNoticesCleared is clearedNotices of sub's unsaved change.
 func subscriptionNoticesCleared(ctx context.Context, d *db.DB, sub *models.Subscription) ([]notice.Ref, error) {
 	from := sub.LoadedStatus()
@@ -128,7 +110,7 @@ func subscriptionNoticesCleared(ctx context.Context, d *db.DB, sub *models.Subsc
 	asked := false
 	if sub.Status == models.StatusCanceled && from == models.StatusActive {
 		var err error
-		if asked, err = cardAsked(ctx, d, sub); err != nil {
+		if asked, err = notificationinbox.Open(ctx, d.Gen(ctx), sub.CustomerID, notice.Subscription(sub.ID, noticeCard)); err != nil {
 			return nil, err
 		}
 	}
@@ -138,17 +120,18 @@ func subscriptionNoticesCleared(ctx context.Context, d *db.DB, sub *models.Subsc
 // ResolveMethodNotice follows a card accepted for sub at, without asserting
 // that any remaining outstanding balance has been paid. One out of
 // awaiting_method had its ask resolved by that change and one in dunning has
-// it resolved when it leaves; one out of dunning resolves an ask made in its
-// period.
+// it resolved when it leaves; one out of dunning resolves an open ask for a
+// card, and records nothing when none is open.
 func ResolveMethodNotice(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) error {
 	if !sub.Status.Live() || inDunningStatus(sub.Status) {
 		return nil
 	}
-	asked, err := cardAsked(ctx, d, sub)
-	if err != nil || !asked {
+	ref := notice.Subscription(sub.ID, noticeCard)
+	open, err := notificationinbox.Open(ctx, d.Gen(ctx), sub.CustomerID, ref)
+	if err != nil || !open {
 		return err
 	}
-	return notificationinbox.Resolve(ctx, d.Gen(ctx), sub.CustomerID, at, notice.Subscription(sub.ID, noticeCard))
+	return notificationinbox.Resolve(ctx, d.Gen(ctx), sub.CustomerID, at, ref)
 }
 
 // ResolveInvoicePaymentNotices follows settled payment for this exact

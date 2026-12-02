@@ -5605,7 +5605,17 @@
     {
       "id": "OR-J39-S60",
       "journey": "J39",
-      "name": "A failed payment's notice recorded while the merchant's writes are readonly reaches no inbox: its job waits; raising the writes wakes it and the notice arrives"
+      "name": "A readonly merchant holds its notices' publications: a Stripe decline received while writes are readonly reaches no inbox and arrives once they are on; a resolution while readonly is delivered at once, and the held failure arriving later leaves the notice withdrawn"
+    },
+    {
+      "id": "OR-J39-S61",
+      "journey": "J39",
+      "name": "A resolution recorded by an operator command's process, which binds River and no notice channel, still queues its delivery: a renewal's authentication notice goes when the operator's process voids its invoice"
+    },
+    {
+      "id": "OR-J39-S62",
+      "journey": "J39",
+      "name": "An ongoing notice asked again with unchanged content, such as a second card-updater brand change in one Stripe dunning case, records no fact and leaves the notice read"
     },
     {
       "id": "OR-J37-S76",
