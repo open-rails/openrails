@@ -749,7 +749,7 @@ function DestructiveHolds({ canUpdate }: { canUpdate: boolean }) {
     <Card>
       <CardHeader>
         <CardTitle className="text-sm">
-          <AdminMessage id={"External activity holds"} />
+          <AdminMessage id={"Activity holds"} />
         </CardTitle>
       </CardHeader>
       <CardContent className="grid gap-3">
@@ -769,7 +769,9 @@ function DestructiveHolds({ canUpdate }: { canUpdate: boolean }) {
                 )}{" "}
                 {hold.ceiling}{" "}
                 {adminText(holdActivities[hold.activity] ?? "external writes")}{" "}
-                {adminText(hold.window === "hour" ? "in an hour." : "in a day.")}{" "}
+                {adminText(
+                  hold.window === "hour" ? "in an hour." : "in a day."
+                )}{" "}
                 {adminText(
                   hold.scope === "deployment"
                     ? "They are paused at every merchant"

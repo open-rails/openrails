@@ -1060,7 +1060,7 @@ export const billingAdminMessages = {
   "More customers match. Choose one, or search for more of the name or email.":
     "More customers match. Choose one, or search for more of the name or email.",
   "customers match. Choose one.": "customers match. Choose one.",
-  "External activity holds": "External activity holds",
+  "Activity holds": "Activity holds",
   "All merchants together reached the deployment's limit of":
     "All merchants together reached the deployment's limit of",
   "This merchant reached the limit of": "This merchant reached the limit of",

@@ -402,10 +402,10 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   ).toBeInViewport({ ratio: 1 })
   await page.getByRole("button", { name: "Clear hold" }).click()
   const clear = page.getByRole("dialog")
-  await clear.getByLabel("Reason (required)").fill("Reviewed the revokes")
+  await clear.getByLabel("Reason (required)").fill("Reviewed the provider writes")
   await clear.getByRole("button", { name: "Clear hold" }).click()
   await expect(page.getByText("Hold cleared")).toBeVisible()
-  await expect(page.getByText("External activity holds")).toHaveCount(0)
+  await expect(page.getByText("Activity holds")).toHaveCount(0)
 
   await open(page, `/subscriptions/${fx.subscription}`)
   await expect(
@@ -1753,8 +1753,10 @@ test("console-holds-show-the-deployments-trip-and-when-it-ends", async ({
   // Another merchant tripped the deployment's breaker: this merchant's
   // refunds and cancels are held too, until its hour rolls back.
   await open(page, "/ops")
-  await expect(page.getByText("External activity holds")).toBeVisible()
-  const hold = page.locator('[data-hold-scope="deployment"][data-hold-activity="actions"]')
+  await expect(page.getByText("Activity holds")).toBeVisible()
+  const hold = page.locator(
+    '[data-hold-scope="deployment"][data-hold-activity="actions"]'
+  )
   await expect(hold).toContainText(
     "All merchants together reached the deployment's limit of 4 refunds, provider cancellations or deletions in an hour. They are paused at every merchant until about"
   )
