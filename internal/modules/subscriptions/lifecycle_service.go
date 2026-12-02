@@ -661,7 +661,8 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			Quantity:      CloneQuantity(subscription.Quantity),
 		}
 		if params.Prepared != nil {
-			payment.ID = params.Prepared.PaymentID
+			// The accepted period's price for every seat, which its renewal qualifies against.
+			payment.ID, payment.ListAmount = params.Prepared.PaymentID, params.Prepared.RecurringAmount
 			token := charge.TokenTypePSPToken
 			if params.PaymentCustodian != "" {
 				token = payments.DefaultTokenType(string(params.Rail), params.PaymentCustodian)

@@ -156,6 +156,40 @@ func TestRenewalAgreements(t *testing.T) {
 		renewedAt(t, w, fleet, member.ID, *renewed.CurrentPeriodEndsAt, *renewed.CurrentPeriodEndsAt)
 		require.EqualValues(t, 3_000, lastCharge(t, provider, 3))
 	})
+
+	t.Run("OR-J14-S75/a-seat-upgrade-renews-at-its-new-unit-price", func(t *testing.T) {
+		w, provider, member := boughtSeats(t, 3)
+		_, err := w.alpha.UpdateProduct(t.Context(), member.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("team-level"), TierRank: catalog.Value(1)})
+		require.NoError(t, err)
+		plus, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "team-plus", DisplayName: "Team Plus", TierGroup: ptr("team-level"), TierRank: 2, Entitlements: []string{"team:plus"}})
+		require.NoError(t, err)
+		price, err := w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: plus.ID, Key: "team-plus-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
+		require.NoError(t, err)
+		w.clock.Advance(12 * time.Hour)
+		status, raw := w.request(t, http.MethodPost, "/v1/me/subscriptions/"+member.ID.String()+"/change", w.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "seat-upgrade"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var changed billing.SubscriptionChange
+		require.NoError(t, json.Unmarshal(raw, &changed))
+		require.Equal(t, "succeeded", changed.Status, string(raw))
+		require.NotNil(t, changed.SubscriptionID)
+		require.EqualValues(t, 4_500, lastCharge(t, provider, 2), "three $20 seats less the unused half of three $10 seats")
+		upgraded, err := w.alpha.GetSubscription(t.Context(), *changed.SubscriptionID)
+		require.NoError(t, err)
+		require.Equal(t, ptr(3), upgraded.Quantity)
+
+		// The upgrade's membership is the agreement: three seats at $20.
+		w.clock.Advance(upgraded.CurrentPeriodEndsAt.Sub(w.clock.Now()))
+		fleet := startFleet(t, w.world)
+		renewed := renewedAt(t, w, fleet, upgraded.ID, *upgraded.CurrentPeriodEndsAt, *upgraded.CurrentPeriodEndsAt)
+		require.Equal(t, price.ID, *renewed.PriceID)
+		require.Equal(t, ptr(3), renewed.Quantity)
+		require.EqualValues(t, 6_000, lastCharge(t, provider, 3))
+		cycles, err := w.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: upgraded.ID})
+		require.NoError(t, err)
+		require.Len(t, cycles.Items, 1)
+		require.Equal(t, "collected", cycles.Items[0].Outcome)
+		require.EqualValues(t, 60_000_000, cycles.Items[0].Amount)
+	})
 }
 
 // boughtSeats is alice buying seats of a $10-a-seat daily team price on an
