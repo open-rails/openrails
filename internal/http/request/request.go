@@ -420,9 +420,10 @@ func PreferredLanguage(header string) string {
 	return out
 }
 
-// ClientIP is the request's client IP: the socket peer, or, when that peer is
-// inside a configured trusted_proxies CIDR, the first untrusted address
-// walking X-Forwarded-For right to left. Rate limits, abuse tracking, webhook
+// ClientIP is the request's client IP: CF-Connecting-IP for a request
+// Cloudflare relayed; else the socket peer, or, when that peer is inside a
+// configured trusted_proxies CIDR, the first untrusted address walking
+// X-Forwarded-For right to left. Rate limits, abuse tracking, webhook
 // IP recording and the CCBill allowlist all resolve through it, so proxy trust
 // is enforced identically everywhere.
 func (r *Request) ClientIP() string {

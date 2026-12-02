@@ -4933,6 +4933,11 @@
       "name": "Rotating a CCBill webhook token over the API keeps the old one verifying for its overlap only, and a supplied previous token is refused"
     },
     {
+      "id": "OR-J28-S24",
+      "journey": "J28",
+      "name": "Through Cloudflare a webhook's source address is the CF-Connecting-IP Cloudflare wrote, never an X-Forwarded-For its sender wrote: a Worker naming CCBill's address is refused, CCBill's own delivery is taken"
+    },
+    {
       "id": "OR-J37-S72",
       "journey": "J37",
       "name": "A Solana renewal pull that is confirmed and not finalized books nothing, extends nothing and is not signed again; it is booked once when it finalizes"

@@ -11,8 +11,10 @@ import (
 // tracking, request logs, webhook IP recording and the CCBill allowlist all
 // trust proxies identically.
 //
-// When the peer is trusted, ClientIP walks X-Forwarded-For right-to-left past
-// trusted hops to the first untrusted address; otherwise it is the peer.
+// A request Cloudflare relayed is its CF-Connecting-IP, which Cloudflare
+// writes itself. Otherwise, when the peer is trusted, ClientIP walks
+// X-Forwarded-For right-to-left past trusted hops to the first untrusted
+// address; otherwise it is the peer.
 type TrustedProxies struct {
 	nets []*net.IPNet
 }
@@ -49,19 +51,29 @@ func inNets(ip net.IP, nets []*net.IPNet) bool {
 	return false
 }
 
-// ClientIP returns r's real client IP. Every X-Forwarded-For line counts,
-// joined in order as repeated fields combine (RFC 9110 §5.3): a proxy that
-// appends its own line (HAProxy's option forwardfor) must not leave a
-// client-written first line in charge. Nil-safe: a nil *TrustedProxies
-// always returns the socket peer, matching "empty = trust nothing".
+// ClientIP returns r's real client IP. From Cloudflare it is
+// CF-Connecting-IP, never X-Forwarded-For: a sender relaying through
+// Cloudflare (a Worker) writes the latter, and Cloudflare overwrites the
+// former. Without one it is the Cloudflare address itself. Every
+// X-Forwarded-For line counts, joined in order as repeated fields combine
+// (RFC 9110 §5.3): a proxy that appends its own line (HAProxy's option
+// forwardfor) must not leave a client-written first line in charge.
+// Nil-safe: a nil *TrustedProxies always returns the socket peer, matching
+// "empty = trust nothing".
 func (t *TrustedProxies) ClientIP(r *http.Request) string {
+	if edge := t.cloudflareHop(r); edge != nil {
+		if ip := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); ip != nil {
+			return ip.String()
+		}
+		return edge.String()
+	}
 	return t.resolve(r.RemoteAddr, strings.Join(r.Header.Values("X-Forwarded-For"), ","))
 }
 
 // Country is the client's ISO country code from CF-IPCountry, or "" when
 // Cloudflare did not send the request or the country is unknown.
 func (t *TrustedProxies) Country(r *http.Request) string {
-	if !t.fromCloudflare(r) {
+	if t.cloudflareHop(r) == nil {
 		return ""
 	}
 	country := strings.ToUpper(strings.TrimSpace(r.Header.Get("CF-IPCountry")))
@@ -87,21 +99,22 @@ func (t *TrustedProxies) ForwardedHTTPS(r *http.Request) bool {
 	return true
 }
 
-// fromCloudflare reports whether the peer, or the nearest hop past the
-// configured proxies, is Cloudflare's. A generic proxy relays CF-* headers
-// verbatim, so only Cloudflare's own are believed.
-func (t *TrustedProxies) fromCloudflare(r *http.Request) bool {
+// cloudflareHop is the Cloudflare address that relayed r: the peer, or the
+// nearest hop past the configured proxies; nil when that is not Cloudflare's.
+// A generic proxy relays CF-* headers verbatim, so only Cloudflare's own are
+// believed.
+func (t *TrustedProxies) cloudflareHop(r *http.Request) net.IP {
 	if t == nil {
-		return false
+		return nil
 	}
 	hops := splitForwardedFor(strings.Join(r.Header.Values("X-Forwarded-For"), ","))
 	ip := net.ParseIP(hostOnly(r.RemoteAddr))
 	for i := len(hops); ; i-- {
 		switch {
 		case inNets(ip, cloudflareNets):
-			return true
+			return ip
 		case !inNets(ip, t.nets) || i == 0:
-			return false
+			return nil
 		}
 		ip = net.ParseIP(hops[i-1])
 	}

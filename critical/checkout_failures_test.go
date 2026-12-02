@@ -19,7 +19,7 @@ import (
 func checkoutAs(t *testing.T, a *authorityWorld, token string, price billing.PriceID, client string) billing.CheckoutSession {
 	t.Helper()
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}},
-		map[string]string{"X-Forwarded-For": viaCloudflare(client)})
+		map[string]string{"CF-Connecting-IP": client, "X-Forwarded-For": viaCloudflare(client)})
 	require.Contains(t, []int{http.StatusCreated, http.StatusOK}, status, string(raw))
 	return readCheckout(t, raw)
 }
@@ -29,7 +29,7 @@ func payAs(t *testing.T, a *authorityWorld, token string, invoice billing.Checko
 	t.Helper()
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", token,
 		billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(card)}, ExpectedTotal: invoice.Total},
-		map[string]string{"Idempotency-Key": key, "X-Forwarded-For": viaCloudflare(client)})
+		map[string]string{"Idempotency-Key": key, "CF-Connecting-IP": client, "X-Forwarded-For": viaCloudflare(client)})
 	require.Contains(t, []int{http.StatusOK, http.StatusPaymentRequired}, status, string(raw))
 	return status
 }
