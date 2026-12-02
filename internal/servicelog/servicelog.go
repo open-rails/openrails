@@ -56,14 +56,14 @@ func Record(ctx context.Context, q *gen.Queries, merchant, invoiceID uuid.UUID, 
 		if credit {
 			continue
 		}
-		svc, ended, ready, err := plan(ctx, q, invoice, line, services, at)
+		svc, ended, access, ready, err := plan(ctx, q, invoice, line, services, at)
 		if err != nil {
 			return fmt.Errorf("servicelog: invoice line %s: %w", line.ID, err)
 		}
 		if !ready {
 			continue
 		}
-		if _, err := q.SetInvoiceLineService(ctx, gen.SetInvoiceLineServiceParams{MerchantID: merchant, ID: line.ID, StartsAt: svc.Starts, EndsAt: svc.Ends, EndedAt: ended}); err != nil {
+		if _, err := q.SetInvoiceLineService(ctx, gen.SetInvoiceLineServiceParams{MerchantID: merchant, ID: line.ID, StartsAt: svc.Starts, EndsAt: svc.Ends, EndedAt: ended, ProductAccessID: access}); err != nil {
 			return err
 		}
 	}
@@ -90,10 +90,10 @@ func paidAt(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice) (ti
 	return at.UTC().Truncate(time.Microsecond), nil
 }
 
-// plan is the service a paid line sells and an end already reached (a
-// subscription's, revoked access); ready is false for timed access not yet
-// granted.
-func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line gen.BillingInvoiceLine, services map[uuid.UUID]revenue.Service, at time.Time) (svc revenue.Service, ended *time.Time, ready bool, err error) {
+// plan is the service a paid line sells, an end already reached (a
+// subscription's, revoked access) and the access window that serves it;
+// ready is false for timed access not yet granted.
+func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line gen.BillingInvoiceLine, services map[uuid.UUID]revenue.Service, at time.Time) (svc revenue.Service, ended *time.Time, access *uuid.UUID, ready bool, err error) {
 	switch {
 	case line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil || invoice.PeriodStartsAt != nil:
 		months := 0
@@ -123,33 +123,33 @@ func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line 
 			case err == nil && sub.EndedAt != nil && (sub.CancelType == nil || *sub.CancelType != "upgrade"):
 				ended = sub.EndedAt
 			case err != nil && !errors.Is(err, pgx.ErrNoRows):
-				return svc, nil, false, err
+				return svc, nil, nil, false, err
 			}
 		}
 	case line.AccessDurationHours != nil:
-		var access gen.BillingProductAccess
+		var window gen.BillingProductAccess
 		switch {
 		case line.ProductAccessID != nil:
-			access, err = q.GetProductAccessByID(ctx, gen.GetProductAccessByIDParams{MerchantID: invoice.MerchantID, ID: *line.ProductAccessID})
+			window, err = q.GetProductAccessByID(ctx, gen.GetProductAccessByIDParams{MerchantID: invoice.MerchantID, ID: *line.ProductAccessID})
 		case invoice.PaymentID != nil && line.ProductID != nil:
-			access, err = q.GetPurchaseAccessByPayment(ctx, gen.GetPurchaseAccessByPaymentParams{MerchantID: invoice.MerchantID, PaymentID: *invoice.PaymentID, ProductID: *line.ProductID})
+			window, err = q.GetPurchaseAccessByPayment(ctx, gen.GetPurchaseAccessByPaymentParams{MerchantID: invoice.MerchantID, PaymentID: *invoice.PaymentID, ProductID: *line.ProductID})
 		default:
-			return svc, nil, false, nil
+			return svc, nil, nil, false, nil
 		}
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && access.EndsAt == nil {
-			return svc, nil, false, nil
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && window.EndsAt == nil {
+			return svc, nil, nil, false, nil
 		}
 		if err != nil {
-			return svc, nil, false, err
+			return svc, nil, nil, false, err
 		}
-		svc, ended = revenue.Service{Starts: access.StartsAt, Ends: *access.EndsAt}, access.RevokedAt
+		svc, ended, access = revenue.Service{Starts: window.StartsAt, Ends: *window.EndsAt}, window.RevokedAt, &window.ID
 	default:
 		svc = revenue.Service{Starts: at, Ends: at}
 	}
 	if svc.Ends.Before(svc.Starts) || svc.Ends.Equal(svc.Starts) && (line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil || line.AccessDurationHours != nil) {
-		return svc, nil, false, fmt.Errorf("no service period to recognise over")
+		return svc, nil, nil, false, fmt.Errorf("no service period to recognise over")
 	}
-	return svc.Calendar(), ended, true, nil
+	return svc.Calendar(), ended, access, true, nil
 }
 
 // creditLine reports a line that buys credit: its money is its credit lot's.

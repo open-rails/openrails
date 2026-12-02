@@ -24,9 +24,17 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND source = sqlc.arg(source)::text AND source_id = sqlc.arg(source_id)::text
   AND type = sqlc.arg(type)::text AND lot_id IS NOT DISTINCT FROM sqlc.narg(lot_id)::uuid;
 
+-- name: MoveBalance :execrows
+-- Moves a customer's balance and owed by a movement balance.Post inserted;
+-- no row moved when the customer has none in the currency yet.
+UPDATE billing.balances
+SET amount = amount + sqlc.arg(amount)::bigint, owed = owed + sqlc.arg(owed)::bigint, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
+
 -- name: AddBalance :exec
--- Moves a customer's balance and owed by a movement balance.Post inserted,
--- making the row at the customer's first movement in the currency.
+-- Makes the row at the customer's first movement in the currency. PostgreSQL
+-- checks the proposed row before ON CONFLICT, so a movement that draws goes
+-- through MoveBalance: here only a row opened since that update is added to.
 INSERT INTO billing.balances AS b (merchant_id, customer_id, currency, amount, owed)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, sqlc.arg(amount)::bigint, sqlc.arg(owed)::bigint)
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE

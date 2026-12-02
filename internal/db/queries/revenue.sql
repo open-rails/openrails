@@ -3,11 +3,14 @@
 -- computed on read (internal/modules/money/revenue).
 
 -- name: SetInvoiceLineService :execrows
--- Records the service a paid line sells, once.
+-- Records the service a paid line sells, once, and the access window that
+-- serves it when the line does not name it yet: its end hooks find the line
+-- by it.
 UPDATE billing.invoice_lines
 SET service_starts_at = sqlc.arg(starts_at)::timestamptz, service_ends_at = sqlc.arg(ends_at)::timestamptz,
     service_ended_at = CASE WHEN sqlc.narg(ended_at)::timestamptz < sqlc.arg(ends_at)::timestamptz
-        THEN GREATEST(sqlc.narg(ended_at)::timestamptz, sqlc.arg(starts_at)::timestamptz) END
+        THEN GREATEST(sqlc.narg(ended_at)::timestamptz, sqlc.arg(starts_at)::timestamptz) END,
+    product_access_id = COALESCE(product_access_id, sqlc.narg(product_access_id)::uuid)
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND service_starts_at IS NULL;
 
 -- name: EndSubscriptionLines :exec

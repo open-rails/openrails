@@ -260,27 +260,32 @@ const setInvoiceLineService = `-- name: SetInvoiceLineService :execrows
 UPDATE billing.invoice_lines
 SET service_starts_at = $1::timestamptz, service_ends_at = $2::timestamptz,
     service_ended_at = CASE WHEN $3::timestamptz < $2::timestamptz
-        THEN GREATEST($3::timestamptz, $1::timestamptz) END
-WHERE merchant_id = $4::uuid AND id = $5::uuid AND service_starts_at IS NULL
+        THEN GREATEST($3::timestamptz, $1::timestamptz) END,
+    product_access_id = COALESCE(product_access_id, $4::uuid)
+WHERE merchant_id = $5::uuid AND id = $6::uuid AND service_starts_at IS NULL
 `
 
 type SetInvoiceLineServiceParams struct {
-	StartsAt   time.Time
-	EndsAt     time.Time
-	EndedAt    *time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
+	StartsAt        time.Time
+	EndsAt          time.Time
+	EndedAt         *time.Time
+	ProductAccessID *uuid.UUID
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
 }
 
 // Revenue's facts on invoice lines: the service a paid line sells, set by
 // fulfilment, and an early end, set by the end hooks. Revenue itself is
 // computed on read (internal/modules/money/revenue).
-// Records the service a paid line sells, once.
+// Records the service a paid line sells, once, and the access window that
+// serves it when the line does not name it yet: its end hooks find the line
+// by it.
 func (q *Queries) SetInvoiceLineService(ctx context.Context, arg SetInvoiceLineServiceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setInvoiceLineService,
 		arg.StartsAt,
 		arg.EndsAt,
 		arg.EndedAt,
+		arg.ProductAccessID,
 		arg.MerchantID,
 		arg.ID,
 	)
