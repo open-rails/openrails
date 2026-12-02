@@ -520,13 +520,9 @@ func ccbillReservation(raw string) (uuid.UUID, bool) {
 	return providerAttemptID(raw)
 }
 
-// providerAttemptID reads a collection attempt id a provider echoes back.
+// providerAttemptID reads the cat_ collection attempt id a provider echoes back.
 func providerAttemptID(raw string) (uuid.UUID, bool) {
-	raw = strings.TrimSpace(raw)
-	if strings.HasPrefix(raw, "iat_") || strings.HasPrefix(raw, "oat_") {
-		raw = "cat_" + raw[4:]
-	}
-	id, err := billing.ParseCollectionAttemptID(raw)
+	id, err := billing.ParseCollectionAttemptID(strings.TrimSpace(raw))
 	if err != nil || id.IsZero() {
 		return uuid.Nil, false
 	}

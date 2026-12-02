@@ -3022,9 +3022,6 @@
     "OR-J28-S22": [
       "TestCCBillWebhookToken/OR-J28-S22/a-tokenless-delivery-is-never-handed-to-a-sibling-psp-without-a-token"
     ],
-    "OR-J28-S24": [
-      "TestCallbackContracts/OR-J28-S24/a-hosted-payment-settles-with-an-earlier-attempt-prefix"
-    ],
     "OR-J28-S23": [
       "TestCCBillWebhookToken/OR-J28-S23/rotating-the-webhook-token-over-the-api-keeps-the-old-one-for-its-overlap"
     ],

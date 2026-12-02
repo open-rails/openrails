@@ -4713,11 +4713,6 @@
       "name": "A tokenless CCBill delivery that one PSP of the account refuses for want of its token is refused for all of them, never accepted under a sibling PSP without a token; the right token reaches its own PSP"
     },
     {
-      "id": "OR-J28-S24",
-      "journey": "J28",
-      "name": "A Stripe-hosted payment started with an earlier attempt prefix settles the same invoice and charge"
-    },
-    {
       "id": "OR-J28-S23",
       "journey": "J28",
       "name": "Rotating a CCBill webhook token over the API keeps the old one verifying for its overlap only, and a supplied previous token is refused"
