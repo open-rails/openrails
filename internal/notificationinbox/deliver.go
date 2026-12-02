@@ -13,18 +13,25 @@ import (
 	"github.com/open-rails/user-intelligence/notify"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/notice"
 )
 
+// ErrReadOnly holds a notice while its merchant's writes are readonly: a
+// readonly merchant communicates nothing outside. Its job waits, and delivers
+// once writes are back (blocks.Release wakes it); the latest change wins.
+var ErrReadOnly = errors.New("notice: the merchant's writes are readonly")
+
 // Deliver applies one fact's change to its notice through the merchant's
 // channel: its content published, or the notice withdrawn, at the fact's
 // recorded_at in microseconds. A fact pruned, erased or changing no notice, a
 // merchant without a channel and a customer it does not address deliver
-// nothing. The inbox's refusal of the change itself cancels the job; any other
-// failure is retried with River's backoff.
+// nothing; a readonly merchant's is held (ErrReadOnly). The inbox's refusal of
+// the change itself cancels the job; any other failure is retried with
+// River's backoff.
 func Deliver(ctx context.Context, d *db.DB, channels *Channels, args notice.Args) error {
 	mid := billing.MerchantID(args.MerchantID)
 	ctx = merchant.WithID(ctx, mid)
@@ -43,6 +50,13 @@ func Deliver(ctx context.Context, d *db.DB, channels *Channels, args notice.Args
 	change, ok := notice.Of(fact.EventType, data, args.EventID)
 	if !ok {
 		return nil
+	}
+	c, err := controls.Load(ctx, q, args.MerchantID)
+	if err != nil {
+		return err
+	}
+	if c.Posture().ReadOnly() {
+		return ErrReadOnly
 	}
 	channel, err := channels.Channel(ctx, mid)
 	if err != nil || channel == nil {

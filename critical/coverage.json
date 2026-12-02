@@ -5603,6 +5603,11 @@
       "name": "A provider-collected renewal in dunning that asked for a card withdraws the card notice when the provider reports it active again"
     },
     {
+      "id": "OR-J39-S60",
+      "journey": "J39",
+      "name": "A failed payment's notice recorded while the merchant's writes are readonly reaches no inbox: its job waits; raising the writes wakes it and the notice arrives"
+    },
+    {
       "id": "OR-J37-S76",
       "journey": "J37",
       "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"

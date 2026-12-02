@@ -727,7 +727,8 @@ func TestNoticesFollowState(t *testing.T) {
 
 	t.Run("OR-J39-S53/a-restored-subscription-withdraws-its-access-ended-notice", func(t *testing.T) {
 		var inbox *notifypg.Store
-		a := ccbillWebhookWorld(t, accountInbox(t, &inbox))
+		// Writes on: a readonly merchant's notices wait (OR-J39-S60).
+		a := ccbillWebhookWorld(t, accountInbox(t, &inbox), fullWrites)
 		price := ccbillMemberPrice(t, a.alpha)
 		erin := authtest.NewUser(t, a.auth)
 		now := a.clock.Now().UTC().Truncate(time.Second)
@@ -976,6 +977,44 @@ func TestNoticesFollowState(t *testing.T) {
 		subscriptionState(t, a, sub.ID, "active")
 		require.Eventually(t, func() bool { return !slices.Contains(noticeIDs(t, inbox, a.alice.ID), card) }, 20*time.Second, 20*time.Millisecond,
 			"the renewal out of dunning withdraws its card notice, whoever collects it")
+	})
+
+	t.Run("OR-J39-S60/a-notice-recorded-while-writes-are-readonly-waits-and-arrives-once-they-are-on", func(t *testing.T) {
+		var inbox *notifypg.Store
+		a, _, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox))
+		startFleet(t, a.world)
+		changePosture(t, a, billing.ProviderWritesReadOnly)
+		// A failed payment is recorded while the merchant communicates nothing.
+		rt := embedded.Graph(a.engine).Runtime
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		require.NoError(t, rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			d := rt.DB.NewWithPgxTx(tx)
+			row, err := subscriptions.NewSubscriptionRepo(d).GetByID(ctx, sub.ID.UUID())
+			if err != nil {
+				return err
+			}
+			_, err = rt.SubscriptionLifecycleService.ApplyEffects(ctx, d, row, []lifecycle.Effect{lifecycle.Notify{Kind: lifecycle.NoticePaymentFailed}}, a.clock.Now(), subscriptions.EffectOptions{})
+			return err
+		}))
+		require.Equal(t, 1, noticeCount(t, a, "payment_method_failed"))
+		require.Eventually(t, func() bool {
+			jobs := customerNoticeJobs(t, a.world)
+			if len(jobs) != 1 || jobs[0].State != rivertype.JobStateScheduled {
+				return false
+			}
+			var held struct {
+				Snoozes int `json:"snoozes"`
+			}
+			return json.Unmarshal(jobs[0].Metadata, &held) == nil && held.Snoozes > 0
+		}, 20*time.Second, 20*time.Millisecond, "the notice's job runs and waits for writes")
+		require.Empty(t, accountNotices(t, inbox, a.alice.ID), "a readonly merchant's notice reaches no inbox")
+
+		// Writes come back: the held notice arrives at once.
+		changePosture(t, a, billing.ProviderWritesFull)
+		key := "subscription:" + sub.ID.UUID().String() + ":payment_method_failed"
+		require.Eventually(t, func() bool { return slices.Equal(noticeIDs(t, inbox, a.alice.ID), []string{key}) }, 20*time.Second, 20*time.Millisecond,
+			"raised writes wake the held notice")
+		noticesDelivered(t, a.world)
 	})
 }
 

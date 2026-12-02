@@ -3574,6 +3574,9 @@
     "OR-J39-S59": [
       "TestNoticesFollowState/OR-J39-S59/a-provider-renewal-leaving-dunning-withdraws-its-card-notice"
     ],
+    "OR-J39-S60": [
+      "TestNoticesFollowState/OR-J39-S60/a-notice-recorded-while-writes-are-readonly-waits-and-arrives-once-they-are-on"
+    ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
     ],
