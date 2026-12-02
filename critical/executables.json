@@ -2858,6 +2858,9 @@
     "OR-J19-S24": [
       "TestPriceMigrationContracts/OR-J19-S24/an-nmi-amount-is-pushed-in-the-last-period-and-the-subscription-moves"
     ],
+    "OR-J19-S25": [
+      "TestPriceMigrationScale/OR-J19-S25/notices-are-a-job-committed-with-the-migration-not-the-request"
+    ],
     "OR-J26-S64": [
       "TestUsageBillingContracts/OR-J26-S64/running-charges-bill-on-the-merchants-usage-terms-without-clickhouse"
     ],

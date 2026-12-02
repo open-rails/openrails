@@ -33,6 +33,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
+	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
@@ -536,10 +537,10 @@ type PendingMigration struct {
 	Created   bool
 }
 
-// Create records the rule under its sources' product lock. The same request
+// Create records the rule under its sources' product lock, with the job that
+// tells its subscribers (Notify) in the same transaction. The same request
 // again answers the live rule it recorded; a rule whose sources a live one
-// already moves is refused. It writes one row: telling the subscribers and
-// queueing pushes follow (Notify, PushDue).
+// already moves is refused. Queueing its pushes follows (PushDue).
 func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePriceMigrationParams) (*PendingMigration, error) {
 	plan, err := s.resolve(ctx, p, false)
 	if err != nil {
@@ -606,7 +607,9 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 			return fmt.Errorf("price migration: create: %w", err)
 		}
 		out.ID, out.Created = row.ID, true
-		return nil
+		// The notices commit with the rule: no move applies untold.
+		_, err = s.db.InsertRiverJobTx(ctx, tx, PriceMigrationNoticesArgs{MerchantID: mid.UUID(), PriceMigrationID: row.ID}, nil)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -620,43 +623,74 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 	return out, nil
 }
 
-// noticePage bounds the subscribers one notice transaction tells.
-const noticePage = 100
+// KindPriceMigrationNotices tells a migration's subscribers; its creation
+// commits the first job.
+const KindPriceMigrationNotices = "openrails.price_migration_notices"
 
-// Notify tells each subscriber the migration moves, but CCBill's and
-// Solana's, of the change: a page per transaction, once per subscriber
-// whatever how often it runs. A canceled migration tells no one more.
-func (s *PriceMigrationService) Notify(ctx context.Context, id billing.PriceMigrationID) error {
+// PriceMigrationNoticesArgs is the rest of a migration's subscribers to tell,
+// those after After.
+type PriceMigrationNoticesArgs struct {
+	MerchantID       uuid.UUID `json:"merchant_id"`
+	PriceMigrationID uuid.UUID `json:"price_migration_id"`
+	After            uuid.UUID `json:"after"`
+}
+
+func (PriceMigrationNoticesArgs) Kind() string { return KindPriceMigrationNotices }
+
+func (PriceMigrationNoticesArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: "billing", MaxAttempts: 25}
+}
+
+// Bounds of telling a migration's subscribers: a transaction's page, and the
+// pages one job sends before the next job takes over.
+const (
+	noticePage  = 100
+	noticePages = 50
+)
+
+// Notify tells the migration's subscribers after after, but CCBill's and
+// Solana's, of the change: a page per transaction, up to noticePages, each
+// subscriber once however often it runs. It answers the last subscriber
+// told, and whether none is left. A canceled migration, or one gone, tells
+// no one more.
+func (s *PriceMigrationService) Notify(ctx context.Context, id billing.PriceMigrationID, after uuid.UUID) (uuid.UUID, bool, error) {
+	last, done, err := s.notify(ctx, id, after)
+	if err != nil {
+		err = fmt.Errorf("price migration %s: notices: %w", id.UUID(), err)
+	}
+	return last, done, err
+}
+
+func (s *PriceMigrationService) notify(ctx context.Context, id billing.PriceMigrationID, after uuid.UUID) (uuid.UUID, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return err
+		return after, false, err
 	}
 	row, err := s.db.Gen(ctx).GetPriceMigration(ctx, gen.GetPriceMigrationParams{MerchantID: mid.UUID(), ID: id.UUID()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return after, true, nil
+	}
 	if err != nil {
-		return err
+		return after, false, err
 	}
 	m := row.BillingPriceMigration
 	target, err := s.prices.GetByID(ctx, m.ToPriceID)
 	if err != nil {
-		return err
+		return after, false, err
 	}
 	targetProduct, err := catalog.NewProductService(s.db).GetByID(ctx, target.ProductID)
 	if err != nil {
-		return err
+		return after, false, err
 	}
 	sources, err := s.sources(ctx, m)
 	if err != nil {
-		return err
+		return after, false, err
 	}
 	effective := moveInstant(m)
-	after := uuid.Nil
-	for {
+	for range noticePages {
 		page, err := s.db.Gen(ctx).ListMigrationNoticeCohort(ctx, gen.ListMigrationNoticeCohortParams{MerchantID: mid.UUID(), ID: m.ID, AfterID: after, RowLimit: noticePage})
-		if err != nil {
-			return err
-		}
-		if len(page) == 0 {
-			return nil
+		if err != nil || len(page) == 0 {
+			return after, err == nil, err
 		}
 		err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			d := s.db.NewWithPgxTx(tx)
@@ -672,13 +706,14 @@ func (s *PriceMigrationService) Notify(ctx context.Context, id billing.PriceMigr
 			return nil
 		})
 		if err != nil {
-			return fmt.Errorf("price migration %s: notices: %w", m.ID, err)
-		}
-		if len(page) < noticePage {
-			return nil
+			return after, false, err
 		}
 		after = page[len(page)-1].ID
+		if len(page) < noticePage {
+			return after, true, nil
+		}
 	}
+	return after, false, nil
 }
 
 // notifyMove queues one subscriber's notice of the move, in d's transaction:

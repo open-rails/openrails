@@ -4368,6 +4368,11 @@
       "name": "An NMI schedule's amount is pushed only once its period is the last before the move, and the subscription moves at once while the rebill date stays"
     },
     {
+      "id": "OR-J19-S25",
+      "journey": "J19",
+      "name": "A price migration's notices are a job committed with it: the request tells no one even when its context ends at once, the job tells each subscriber, and a retried job tells no one twice"
+    },
+    {
       "id": "OR-J04-S78",
       "journey": "J04",
       "name": "InvoicePayment reads back a pay whose answer was lost with getInvoicePaymentAttempt under its key, and retries a pay that never arrived under the same key: one attempt"

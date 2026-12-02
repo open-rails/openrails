@@ -10,11 +10,11 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 )
 
-// CreatePriceMigration records the migration's rule, then, outliving the
-// caller, archives its sources as ordinary catalog edits, tells its
-// subscribers and queues the pushes due now. An archive that fails is a
-// warning on the migration, never a refusal. Repeating the request answers
-// the same migration and sends any notice still unsent.
+// CreatePriceMigration records the migration's rule with the job that tells
+// its subscribers, then, outliving the caller, archives its sources as
+// ordinary catalog edits and queues the pushes due now. An archive that
+// fails is a warning on the migration, never a refusal. Repeating the
+// request answers the same migration.
 func (s *Service) CreatePriceMigration(ctx context.Context, p billing.CreatePriceMigrationParams) (*billing.PriceMigration, error) {
 	migrations := s.rt.PriceMigrationService
 	if migrations == nil {
@@ -32,9 +32,6 @@ func (s *Service) CreatePriceMigration(ctx context.Context, p billing.CreatePric
 		}
 	}
 	id := pending.Migration.ID
-	if err := migrations.Notify(ctx, id); err != nil {
-		return nil, fmt.Errorf("price migration %s is recorded, but telling its subscribers failed (%w); repeat the request to tell the rest", id, err)
-	}
 	if err := migrations.PushDue(ctx, id); err != nil {
 		// The billing pass queues them.
 		migrations.Log.WarnContext(ctx, "price migration: queueing pushes failed", logx.Err(err), "price_migration_id", id.UUID())

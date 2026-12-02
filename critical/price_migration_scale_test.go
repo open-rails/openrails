@@ -3,19 +3,52 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
+
+// noticesTold waits until every price migration notice job the fleet holds
+// has finished.
+func noticesTold(t *testing.T, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.price_migration_notices").
+			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled))
+		return err == nil && len(jobs.Jobs) == 0
+	}, 30*time.Second, 50*time.Millisecond, "the migration's notice jobs finish")
+}
+
+// noticeJobs are the notice jobs of a migration in the fleet, in any state.
+func noticeJobs(t *testing.T, fleet *river.Client[pgx.Tx], id billing.PriceMigrationID) []*rivertype.JobRow {
+	t.Helper()
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.price_migration_notices").First(100))
+	require.NoError(t, err)
+	var out []*rivertype.JobRow
+	for _, job := range jobs.Jobs {
+		var args struct {
+			PriceMigrationID string `json:"price_migration_id"`
+		}
+		require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+		if args.PriceMigrationID == id.UUID().String() {
+			out = append(out, job)
+		}
+	}
+	return out
+}
 
 // scheduledNotices are the customer's price-change notices of one type.
 func scheduledNotices(t *testing.T, client *openrails.Client, eventType string, customer billing.CustomerID) []billing.NotificationData {
@@ -184,6 +217,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, price, *current.PriceID)
 		require.Nil(t, current.ScheduledChange)
+		noticesTold(t, manualFleet(t, a.world))
 		require.Empty(t, scheduledNotices(t, a.alpha, "subscription_reprice_scheduled", alice), "no one is told of a move that will not happen")
 	})
 
@@ -269,8 +303,49 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEqual(t, first.ID, next.ID)
 		require.Equal(t, 2, next.Scheduled)
+		noticesTold(t, manualFleet(t, a.world))
 		require.Len(t, notices(t, a, alice), 2, "each migration tells its subscribers once")
 		require.Len(t, p.effects(t), 2, "a migration charges nothing")
+	})
+
+	t.Run("OR-J19-S25/notices-are-a-job-committed-with-the-migration-not-the-request", func(t *testing.T) {
+		a, p, alice := purchasedMembership(t)
+		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "told-bob")
+		target := migrationPrice(t, a, alice, "told-target", 30_000_000)
+		// The request's context ends the moment it answers: nothing after
+		// the commit tells anyone.
+		ctx, cancel := context.WithCancel(t.Context())
+		migration, err := a.alpha.CreatePriceMigration(ctx, billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+		cancel()
+		require.NoError(t, err)
+		require.Equal(t, 2, migration.Scheduled)
+		fleet := hostFleet(t, a.world)
+		jobs := noticeJobs(t, fleet, migration.ID)
+		require.Len(t, jobs, 1, "the notice job commits with the migration")
+		require.Equal(t, rivertype.JobStateAvailable, jobs[0].State)
+		for _, sub := range []*billing.Subscription{alice, bob} {
+			require.Empty(t, notices(t, a, sub), "the request tells no one")
+		}
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		noticesTold(t, fleet)
+		for _, sub := range []*billing.Subscription{alice, bob} {
+			told := notices(t, a, sub)
+			require.Len(t, told, 1, "the job tells each subscriber")
+			require.Equal(t, migration.ID, told[0].PriceMigrationID)
+			require.Equal(t, target.ID, told[0].ToPriceID)
+		}
+		// A retried job sends only what is missing: nothing.
+		_, err = fleet.JobRetry(t.Context(), jobs[0].ID)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			again := noticeJobs(t, fleet, migration.ID)
+			return len(again) == 1 && again[0].State == rivertype.JobStateCompleted && again[0].Attempt == 2
+		}, 30*time.Second, 50*time.Millisecond)
+		for _, sub := range []*billing.Subscription{alice, bob} {
+			require.Len(t, notices(t, a, sub), 1, "each subscriber is told once")
+		}
 	})
 
 	t.Run("OR-J19-S11/a-solana-subscription-is-blocked-and-nothing-is-sent", func(t *testing.T) {
@@ -326,6 +401,8 @@ func TestPriceMigrationScale(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, archived.Archived, "every source version stops selling")
 		}
+		fleet := startFleet(t, a.world)
+		noticesTold(t, fleet)
 		notices := scheduledNotices(t, a.alpha, "subscription_reprice_scheduled", customerOf(a.bob))
 		require.Len(t, notices, 1, "a same-product move is a price change")
 		require.Equal(t, second.ID, notices[0].FromPriceID)
@@ -342,12 +419,12 @@ func TestPriceMigrationScale(t *testing.T) {
 		cross, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: higher.ID, AcknowledgeShortNotice: true, EffectiveAt: *alice.CurrentPeriodEndsAt})
 		require.NoError(t, err)
 		require.Equal(t, 1, cross.Scheduled)
+		noticesTold(t, fleet)
 		plan := scheduledNotices(t, a.alpha, "subscription_plan_change_scheduled", customerOf(a.alice))
 		require.Len(t, plan, 1)
 		require.Equal(t, higher.ProductID, plan[0].ToProductID)
 		require.Equal(t, "Higher membership", plan[0].ToProductName)
 		require.EqualValues(t, 20_000_000, *plan[0].NewAmount)
-		fleet := startFleet(t, a.world)
 		a.clock.Advance(alice.CurrentPeriodEndsAt.Sub(a.clock.Now()))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {

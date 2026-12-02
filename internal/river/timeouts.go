@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/usagedelivery"
@@ -69,6 +70,9 @@ var kinds = map[string]time.Duration{
 	KindStripeWebhookReconcile:           DefaultTimeout,
 	KindBillingPass:                      BillingPassTimeout(),
 	KindImport:                           2 * time.Hour,
+
+	// A run sends at most a bounded number of pages, then queues the next.
+	subscriptions.KindPriceMigrationNotices: DefaultTimeout,
 }
 
 // Timeout is kind's budget; zero for a kind that is not OpenRails'.
