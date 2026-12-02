@@ -44,8 +44,8 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
    (`RecordRefundProviderReceipt`). Then, in one transaction, it revokes the
    payment's access when asked (`RevokeRefundedPaymentAccess`) and completes the
    reservation (`CompleteRefundReservation`), or releases it if a provider notice
-   already booked the refund. When access was revoked and the charge is fully
-   refunded, it also ends a membership OpenRails renews (`subscriptions.EndRefundedMembership`).
+   already booked the refund. It never cancels the membership: renewal stays
+   scheduled whatever access the refund revoked.
 
 A retry with the same key reuses the reservation and intent
 (`preparedRefundReplay`); other terms are `idempotency_key_reused`.
@@ -82,12 +82,9 @@ when the refund completes) and an invoice paid after it closed
   customer, subscription and payment locks, replays a known provider transaction
   id with the same facts and refuses one with other facts, defers while an
   OpenRails refund of the payment is pending (`ErrRefundReservationPending`), and
-  applies the merchant's `provider_refund_access` (`ApplyRefundAccessPolicy`).
-  When access was revoked and the payment is fully refunded, the same
-  `subscriptions.EndRefundedMembership` rule ends an engine-collected membership:
-  now for its latest paid period, otherwise at period end. Provider-owned
-  subscriptions and access kept for review keep their renewal. A partial refund
-  under `revoke_on_any` revokes access but keeps the membership.
+  applies the merchant's `provider_refund_access` (`ApplyRefundAccessPolicy`) to
+  that payment's access only. No refund, voids and refresh reads included,
+  cancels a membership; cancelling is a separate action.
 
 ### Dispute cases and payment protection
 
@@ -266,10 +263,8 @@ Checks:
 - J15 (`TestProviderTime`): OR-J15-S73 keeps sales changed after the prune window; OR-J15-S75 keeps pending refund reservations and booked NMI chargebacks out of prune excess.
 - J46 (`TestDisputes`): OR-J46-S01 a chargeback; S02 an inquiry, its escalation and the reconcile pull; S03 RDR and CE 3.0; S04 won and lost disputes stay decided; S06 CCBill; S07 early fraud warnings; S08 the monitor's findings, alerts and resolution; S09 Mastercard's previous-month basis; S10 the levels in force; S11 the blocked card; S05 an NMI batch; S12 the dispute metrics; S13 the program standings across a restore; S14 refund reasons; S15 only the charged card is blocked; S16 reports on unknown charges; S17 an operator attaches an unmatched NMI chargeback; S18 an NMI chargeback of a refunded charge books nothing with no unbooked finding and the review advises contesting it; S19 the cancel of another NMI schedule on the card is final while its delete waits, its paid access standing; S20 a Stripe subscription a chargeback ended is not resumable; S22 one customer's NMI charges match the closest; S23 a CCBill chargeback naming no recorded charge uses the newest only when it fits; S24 an NMI chargeback matches its calendar day and a charge it can still reverse; S26 a reprocessed NMI batch books an entry without an id once; S27 a failed NMI match is retried and books the entry once; S28 a chargeback takes its credit from credit bought with another card; S30 its shortfall from other lots, soonest expiry first, stopping at zero; S29 the charged NMI schedule is deleted while disarmed, and another provider-billed schedule on the card keeps its paid period, never renews and then ends; S31 the monitor and the program ratios read the records, with no stored count.
 - Credit-line reversals (`TestMixedInvoiceCreditRefunds`): OR-J22-S07 (the adjustment posts at settlement), S08 (refunds, chargeback and won dispute), and S09 (recovery brings back the cash).
-- OR-J20-S09: a full NMI dashboard refund ends an engine membership and prevents
-  renewal; redelivery changes nothing, and a partial refund keeps access and renewal.
-- OR-J27-S04: a staff refund's `revoke_access`, and a full revoking refund ends
-  the membership; OR-J38-S37 (CCBill
+- OR-J20-S09: a full NMI dashboard refund revokes its payment's access and the engine membership renews; redelivery changes nothing, and a partial refund keeps access. OR-J20-S10: an NMI void revokes only its sale's access and the membership renews.
+- OR-J27-S04: a staff refund's `revoke_access` never cancels the membership; OR-J38-S37 (CCBill
   chargeback); OR-J38-S43 (a late CCBill sale held for refund).
 - No Go package test covers this system; `sqlc vet` prepares its queries.
 

@@ -195,10 +195,7 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 				return err
 			}
 		}
-		if !p.RevokeAccess {
-			return nil
-		}
-		return subscriptions.EndRefundedMembership(ctx, txDB, r.Clock, original, p.Reason)
+		return nil
 	})
 }
 

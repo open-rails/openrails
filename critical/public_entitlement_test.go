@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
-	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -506,28 +505,29 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Equal(t, billing.SubscriptionActive, current.Status, "renewal stays scheduled")
 			require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
 		})
-		t.Run("membership-full-refund-revoking-access-ends-it", func(t *testing.T) {
-			a, p, sub := purchasedMembership(t)
+		t.Run("membership-full-refund-revoking-access-keeps-renewing", func(t *testing.T) {
+			a, _, sub := purchasedMembership(t)
+			due := *sub.CurrentPeriodEndsAt
 			a.clock.Advance(time.Hour)
-			_, err := a.alpha.RefundPayment(t.Context(), "membership-full", membershipPayment(t, a, sub), billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund and end"})
+			_, err := a.alpha.RefundPayment(t.Context(), "membership-full", membershipPayment(t, a, sub), billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund, not a cancel"})
 			require.NoError(t, err)
-			ended, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 			require.NoError(t, err)
-			require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status, "the refunded membership renews no more")
-			require.NotNil(t, ended.EndedAt)
-			require.False(t, ended.EndedAt.After(a.clock.Now()), "it ends with the refund")
-			require.False(t, ended.Resumable)
-			require.False(t, member(t, a, sub))
-			// Nothing stands between the customer and buying it again.
-			token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-			again := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
-			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, again, map[string]string{"Idempotency-Key": "membership-again"})
-			require.Equal(t, http.StatusCreated, status, string(raw))
-			invoice := paidCheckoutInvoice(t, a, raw)
-			require.Equal(t, billing.InvoicePaid, invoice.Status)
+			require.Equal(t, billing.SubscriptionActive, current.Status, "a refund never cancels")
+			require.Nil(t, current.EndedAt)
+			require.Nil(t, current.CanceledAt)
+			require.Equal(t, due, *current.CurrentPeriodEndsAt, "renewal stays scheduled")
+			require.False(t, member(t, a, sub), "the refunded period's access is gone")
+			// The next period is charged and grants its own access.
+			a.clock.Advance(due.Sub(a.clock.Now()))
+			runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
+			require.Eventually(t, func() bool {
+				renewed, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+				return err == nil && renewed.CurrentPeriodStartsAt.Equal(due)
+			}, 20*time.Second, 20*time.Millisecond)
 			require.True(t, member(t, a, sub))
 		})
-		t.Run("membership-full-refund-of-an-earlier-period-ends-it-at-period-end", func(t *testing.T) {
+		t.Run("membership-full-refund-of-an-earlier-period-keeps-the-newer-period-and-renewal", func(t *testing.T) {
 			a, p, sub := purchasedMembership(t)
 			first := membershipPayment(t, a, sub)
 			due := *sub.CurrentPeriodEndsAt
@@ -538,7 +538,8 @@ func TestPublicEntitlements(t *testing.T) {
 			require.NoError(t, err)
 			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 			require.NoError(t, err)
-			require.Equal(t, billing.SubscriptionStatus("canceled"), current.Status, "renewal stops")
+			require.Equal(t, billing.SubscriptionActive, current.Status, "renewal stays scheduled")
+			require.Nil(t, current.CanceledAt)
 			require.Equal(t, due.Add(due.Sub(*sub.CurrentPeriodStartsAt)), *current.CurrentPeriodEndsAt, "the newer paid period stays")
 			require.True(t, member(t, a, sub))
 		})

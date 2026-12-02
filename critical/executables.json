@@ -507,12 +507,12 @@
       "TestRefundBoundaryContract/OR-J20-S04/foreign-account-and-off-rail-refunds-have-no-effect"
     ],
     "OR-J20-S09": [
-      "TestRefundRecovery/OR-J20-S09/a-full-dashboard-refund-ends-the-nmi-engine-membership",
-      "TestRefundRecovery/OR-J20-S09/a-full-dashboard-refund-ends-the-nmi-engine-membership/full-refund",
-      "TestRefundRecovery/OR-J20-S09/a-full-dashboard-refund-ends-the-nmi-engine-membership/partial-refund"
+      "TestRefundRecovery/OR-J20-S09/a-dashboard-refund-revokes-its-access-and-the-nmi-engine-membership-renews",
+      "TestRefundRecovery/OR-J20-S09/a-dashboard-refund-revokes-its-access-and-the-nmi-engine-membership-renews/full-refund",
+      "TestRefundRecovery/OR-J20-S09/a-dashboard-refund-revokes-its-access-and-the-nmi-engine-membership-renews/partial-refund"
     ],
     "OR-J20-S10": [
-      "TestRefundRecovery/OR-J20-S10/a-late-nmi-void-revokes-only-the-period-its-sale-paid-for"
+      "TestRefundRecovery/OR-J20-S10/an-nmi-void-revokes-only-the-period-its-sale-paid-for-and-the-membership-renews"
     ],
     "OR-J20-S05": [
       "TestCCBillRefunds/OR-J20-S05/each-partial-refund-of-a-sale-is-booked-once"
@@ -1863,7 +1863,7 @@
       "TestReportingMRR/OR-J42-S32/mrr-leaving-a-product-a-currency-and-a-customer-settles"
     ],
     "OR-J42-S33": [
-      "TestReportingMRR/OR-J42-S33/a-refund-that-revokes-access-finalizes-and-takes-the-customer-out-once"
+      "TestReportingMRR/OR-J42-S33/a-refund-that-revokes-access-keeps-the-mrr-and-the-cancel-takes-the-customer-out-once"
     ],
     "OR-J42-S36": [
       "TestMRRFacts/OR-J42-S36/at-risk-mrr-follows-a-price-change-during-a-case"
@@ -1997,7 +1997,7 @@
       "TestCustomerMessages/OR-J39-S14/a-staff-cancel-that-ends-access-now-sends-one-confirmation"
     ],
     "OR-J39-S15": [
-      "TestCustomerMessages/OR-J39-S15/an-access-end-a-refund-caused-sends-no-confirmation-by-default"
+      "TestCustomerMessages/OR-J39-S15/a-refund-that-revokes-access-sends-its-receipt-and-no-ending"
     ],
     "OR-J39-S16": [
       "TestCustomerMessages/OR-J39-S16/the-log-route-lists-a-customers-messages-with-their-statuses"

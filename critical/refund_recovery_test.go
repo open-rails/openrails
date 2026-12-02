@@ -395,7 +395,7 @@ func TestRefundRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J20-S09/a-full-dashboard-refund-ends-the-nmi-engine-membership", func(t *testing.T) {
+	t.Run("OR-J20-S09/a-dashboard-refund-revokes-its-access-and-the-nmi-engine-membership-renews", func(t *testing.T) {
 		for _, full := range []bool{true, false} {
 			t.Run(map[bool]string{true: "full-refund", false: "partial-refund"}[full], func(t *testing.T) {
 				a, p, sub := nmiEngineMembership(t)
@@ -430,15 +430,10 @@ func TestRefundRecovery(t *testing.T) {
 				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 				require.NoError(t, err)
 				access(!full)
-				if !full {
-					require.Equal(t, billing.SubscriptionActive, current.Status)
-					require.Nil(t, current.EndedAt)
-					require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt, "renewal stays scheduled")
-					return
-				}
-				require.Equal(t, billing.SubscriptionStatus("canceled"), current.Status)
-				require.NotNil(t, current.EndedAt)
-				require.False(t, current.EndedAt.After(a.clock.Now()))
+				require.Equal(t, billing.SubscriptionActive, current.Status, "a refund never cancels")
+				require.Nil(t, current.EndedAt)
+				require.Nil(t, current.CanceledAt)
+				require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt, "renewal stays scheduled")
 				notifications := func() int {
 					t.Helper()
 					var count int
@@ -457,16 +452,22 @@ func TestRefundRecovery(t *testing.T) {
 				payment, err := a.alpha.GetPayment(t.Context(), paid.Items[0].ID)
 				require.NoError(t, err)
 				require.Len(t, payment.Refunds, 1)
-				ledger := p.core.Ledger("")
-				a.clock.Advance(due.Add(time.Hour).Sub(a.clock.Now()))
+				// The next period is charged and grants its own access.
+				a.clock.Advance(due.Sub(a.clock.Now()))
 				runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
-				require.Equal(t, ledger, p.core.Ledger(""), "the refunded membership must never charge again")
-				access(false)
+				require.Eventually(t, func() bool {
+					renewed, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+					return err == nil && renewed.CurrentPeriodStartsAt.Equal(due)
+				}, 20*time.Second, 20*time.Millisecond)
+				charges, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID, Kind: billing.PaymentCharge})
+				require.NoError(t, err)
+				require.Len(t, charges.Items, 2, "the refunded membership renews")
+				access(true)
 			})
 		}
 	})
 
-	t.Run("OR-J20-S10/a-late-nmi-void-revokes-only-the-period-its-sale-paid-for", func(t *testing.T) {
+	t.Run("OR-J20-S10/an-nmi-void-revokes-only-the-period-its-sale-paid-for-and-the-membership-renews", func(t *testing.T) {
 		for _, name := range []string{"late", "latest"} {
 			t.Run(name, func(t *testing.T) {
 				a, p, sub := nmiEngineMembership(t)
@@ -510,16 +511,10 @@ func TestRefundRecovery(t *testing.T) {
 				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 				require.NoError(t, err)
 				access(name == "late")
-				if name == "late" {
-					require.Equal(t, billing.SubscriptionCanceled, current.Status)
-					require.NotNil(t, current.EndedAt)
-					require.Equal(t, sub.CurrentPeriodEndsAt, current.EndedAt)
-					require.True(t, current.EndedAt.After(a.clock.Now()))
-				} else {
-					require.Equal(t, billing.SubscriptionCanceled, current.Status)
-					require.NotNil(t, current.EndedAt)
-					require.False(t, current.EndedAt.After(a.clock.Now()))
-				}
+				require.Equal(t, billing.SubscriptionActive, current.Status, "a void never cancels")
+				require.Nil(t, current.EndedAt)
+				require.Nil(t, current.CanceledAt)
+				require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt, "renewal stays scheduled")
 				payment, err := a.alpha.GetPayment(t.Context(), first.ID)
 				require.NoError(t, err)
 				require.Len(t, payment.Refunds, 1)

@@ -740,12 +740,12 @@
     {
       "id": "OR-J20-S09",
       "journey": "J20",
-      "name": "A full NMI dashboard refund ends the engine membership and prevents renewal, redelivery changes nothing, and a partial refund keeps access and renewal"
+      "name": "A full NMI dashboard refund revokes its payment's access and the engine membership keeps renewing, redelivery changes nothing, and a partial refund keeps access"
     },
     {
       "id": "OR-J20-S10",
       "journey": "J20",
-      "name": "A late NMI void revokes only the period its sale paid for, and a void of the latest sale ends the membership"
+      "name": "An NMI void revokes only the period its sale paid for and never cancels the membership, which keeps renewing"
     },
     {
       "id": "OR-J21-S01",
@@ -3315,7 +3315,7 @@
     {
       "id": "OR-J42-S33",
       "journey": "J42",
-      "name": "A full refund that revokes access ends a subscription whose MRR counted its customer: the refund finalizes, its replay returns the same refund, and the customer leaves the distinct customers once, as one churn, with nothing below zero"
+      "name": "A refund that revokes access keeps the membership and its MRR; the cancel that follows takes the customer out once"
     },
     {
       "id": "OR-J42-S34",
@@ -3570,7 +3570,7 @@
     {
       "id": "OR-J39-S15",
       "journey": "J39",
-      "name": "An access end a refund caused sends no confirmation by default; the refund receipt is sent"
+      "name": "A refund that revokes access sends its receipt and no ending confirmation; the membership is not canceled"
     },
     {
       "id": "OR-J39-S16",
