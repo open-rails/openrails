@@ -25237,6 +25237,9 @@
               "items": {}
             }
           },
+          "truncated": {
+            "type": "boolean"
+          },
           "freshness": {
             "type": "array",
             "items": {
@@ -25260,6 +25263,7 @@
           "range",
           "columns",
           "rows",
+          "truncated",
           "freshness",
           "known_through"
         ]

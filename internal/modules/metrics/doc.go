@@ -17,7 +17,8 @@
 // RFC 3339 half-open interval, or {last: "7d"} ending today there on the
 // deployment's clock. product_id and price_id filters take the catalog's
 // typed ids; a bare UUID is invalid_filter_value. The answer is {grain,
-// timezone, range, columns, rows, compare_range, compare_rows}:
+// timezone, range, columns, rows, compare_range, compare_rows, truncated}
+// (truncated: rows past the limit were cut):
 // time series zero-fill every bucket, money cells are decimal strings of
 // native units (MoneyCell; an average is rounded to whole units), and money
 // never sums across currencies (currency becomes an implicit group-by). Limits:

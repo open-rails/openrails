@@ -6451,6 +6451,11 @@
       "id": "OR-J07-S23",
       "journey": "J07",
       "name": "The hosted portal lists only the merchants where the account signed in itself: a customer row a merchant made or asserted under its id lists nothing"
+    },
+    {
+      "id": "OR-J53-S46",
+      "journey": "J53",
+      "name": "A metrics query whose rows pass its limit answers truncated: true over the wire; the same series within its limit answers false"
     }
   ]
 }

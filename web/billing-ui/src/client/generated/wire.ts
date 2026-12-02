@@ -1730,6 +1730,7 @@ export type MetricsResult = {
   rows: unknown[][]
   compare_range?: MetricsResultRange
   compare_rows?: unknown[][]
+  truncated: boolean
   freshness: PSPKnownThrough[]
   known_through: string | null
 }

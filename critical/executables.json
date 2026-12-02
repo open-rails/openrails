@@ -4140,6 +4140,9 @@
     ],
     "OR-J07-S23": [
       "TestCustomerDirectory/OR-J07-S23/the-hosted-portal-lists-only-merchants-where-the-account-signed-in"
+    ],
+    "OR-J53-S46": [
+      "TestReporting/OR-J53-S46/a-query-whose-rows-pass-its-limit-says-it-was-truncated"
     ]
   }
 }
