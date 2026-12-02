@@ -181,9 +181,11 @@ func (b *Book) Lot(ctx context.Context, id uuid.UUID) (gen.BillingCreditLot, err
 
 // GiveBack returns to the customer, as a new lot worth its units at face that
 // never lapses, what a usage period posted beyond its price: a positive spend
-// at the posting's key. sourceID is the posting's own id, the lot's
-// once-only key: a replay finds the lot already given.
+// at the posting's source under its own source_id, apart from the posting's
+// draws, which may draw the lot it makes. sourceID is the posting's own id,
+// the lot's once-only key: a replay finds the lot already given.
 func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string) (gen.BillingCreditLot, error) {
+	coord.SourceID += "/given_back"
 	if err := coord.Validate(); err != nil {
 		return gen.BillingCreditLot{}, err
 	}
