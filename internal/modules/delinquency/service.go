@@ -276,7 +276,7 @@ func MerchantPolicyChange(ctx context.Context, d *db.DB, previous, current merch
 					return "", err
 				}
 				payment := inputs[key]
-				return s.TrustTier(in.Currency, in.Tier, payment.NetPaidAmount, payment.FirstPaidAt, now), nil
+				return s.TrustTier(in.Currency, in.AssignedTier, payment.NetPaidAmount, payment.FirstPaidAt, now), nil
 			})
 		}
 		before, err := load(previous)

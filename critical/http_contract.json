@@ -579,7 +579,7 @@
     },
     {
       "method": "PUT",
-      "path": "/v1/me/default-payment-methods/{currency}",
+      "path": "/v1/me/default-payment-method",
       "auth": "customer",
       "feature": ""
     },

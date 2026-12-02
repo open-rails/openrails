@@ -71,9 +71,10 @@ type CreditLimit struct {
 	Amount   int64            `json:"amount,string"`
 }
 
-// TrustLevel is a customer's explicit trust tier in one currency: it beats
-// the merchant's trust_tiers rules. A request's own trust level picks only
-// that request's spend windows.
+// TrustLevel is the trust tier staff assign a customer in one currency: a
+// floor under the tier the merchant's trust_tiers rules earn it, which applies
+// when higher. A request's own trust level picks only that request's spend
+// windows.
 type TrustLevel struct {
 	Currency   catalog.Currency `json:"currency"`
 	TrustLevel string           `json:"trust_level"`
@@ -83,7 +84,8 @@ type TrustLevel struct {
 type TrustLevelSource string
 
 const (
-	// TrustLevelExplicit: the customer's own trust level, or the request's.
+	// TrustLevelExplicit: the customer's assigned trust level, above what it
+	// earned, or the request's.
 	TrustLevelExplicit TrustLevelSource = "explicit"
 	// TrustLevelRule: the highest of the merchant's trust_tiers it meets.
 	TrustLevelRule TrustLevelSource = "rule"

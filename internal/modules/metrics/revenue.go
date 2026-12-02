@@ -192,12 +192,13 @@ WHERE lot.merchant_id = $1 AND COALESCE(lot.emptied_at, 'infinity'::timestamptz)
 ORDER BY lot.id, x.created_at, x.id`
 
 	// revenueHeldSQL: credit held and usage owed in each currency as each edge
-	// passes: today's balances less what moved from the edge on. Usage owed
+	// passes: today's opened balances less what moved from the edge on. Usage owed
 	// is dated as it accrued (its owed items), as revenue reads it; the other
 	// movements as they happened.
 	revenueHeldSQL = `SELECT e.edge, b.currency, (b.amount - COALESCE(f.amount, 0))::bigint, (b.owed - COALESCE(f.owed, 0) - COALESCE(o.owed, 0))::bigint
 FROM unnest($2::timestamptz[]) AS e(edge)
-CROSS JOIN (SELECT currency, sum(amount)::bigint AS amount, sum(owed)::bigint AS owed FROM billing.balances WHERE merchant_id = $1 GROUP BY currency) b
+CROSS JOIN (SELECT currency, sum(balance)::bigint AS amount, sum(owed)::bigint AS owed FROM billing.money_accounts
+    WHERE merchant_id = $1 AND balance_opened_at IS NOT NULL GROUP BY currency) b
 LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount, sum(x.owed) FILTER (WHERE x.type <> 'owed_accrual' OR x.owed < 0)::bigint AS owed
     FROM billing.balance_transactions x
     WHERE x.merchant_id = $1 AND x.occurred_at >= e.edge AND x.currency = b.currency) f ON true

@@ -36,8 +36,21 @@ func (s *MoneyService) TrustLevel(ctx context.Context, customer identity.Custome
 		return defaultTrust(cur), err
 	}
 	r := rows[0]
-	tier, err := merchantconfig.EffectiveTier(r.ExplicitTier, r.EarnedTier, r.TierWaiting)
-	return effectiveTrust(cur, r.ExplicitTier, tier, 0, nil), err
+	tier, source, err := s.effectiveTier(ctx, r.AssignedTier, r.EarnedTier, r.TierWaiting)
+	return effectiveTrust(cur, tier, source, 0, nil), err
+}
+
+// effectiveTier is an account's effective tier. The merchant's tier order is
+// read only to compare an assigned tier with an earned one.
+func (s *MoneyService) effectiveTier(ctx context.Context, assigned, earned *string, pending bool) (string, billing.TrustLevelSource, error) {
+	var settings merchantconfig.Settings
+	if assigned != nil && earned != nil {
+		var err error
+		if settings, err = s.merchantSettings(ctx); err != nil {
+			return "", "", err
+		}
+	}
+	return settings.EffectiveTier(assigned, earned, pending)
 }
 
 // CustomersTrustLevels are the customers' effective trust tiers in each
@@ -72,15 +85,16 @@ func (s *MoneyService) CustomersTrustLevels(ctx context.Context, customers []uui
 		return nil, err
 	}
 	for _, r := range rows {
-		tier, err := merchantconfig.EffectiveTier(r.ExplicitTier, r.EarnedTier, r.TierWaiting)
+		tier, source, err := settings.EffectiveTier(r.AssignedTier, r.EarnedTier, r.TierWaiting)
 		if errors.Is(err, merchantconfig.ErrTierPending) {
-			tier, err = merchantconfig.DefaultTrustLevel, nil // Shown at the default until its first evaluation.
+			// Shown at the default until its first evaluation.
+			tier, source, err = merchantconfig.DefaultTrustLevel, billing.TrustLevelDefault, nil
 		}
 		if err != nil {
 			return nil, err
 		}
 		in := inputs[merchantconfig.TierAccount{CustomerID: r.CustomerID, Currency: r.Currency}]
-		out[r.CustomerID] = append(out[r.CustomerID], effectiveTrust(r.Currency, r.ExplicitTier, tier, in.NetPaidAmount, in.FirstPaidAt))
+		out[r.CustomerID] = append(out[r.CustomerID], effectiveTrust(r.Currency, tier, source, in.NetPaidAmount, in.FirstPaidAt))
 	}
 	for id, levels := range out {
 		for cur := range settings.TrustRules {
@@ -98,12 +112,12 @@ func (s *MoneyService) CustomersTrustLevels(ctx context.Context, customers []uui
 
 // trustTier reads the stored tier that sets a customer's credit line. One
 // whose first tier is pending has the default tier's line until it is known.
-func trustTier(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (string, error) {
+func trustTier(ctx context.Context, q *gen.Queries, settings merchantconfig.Settings, merchantID, customer uuid.UUID, currency string) (string, error) {
 	rows, err := q.ListCustomersTrustIn(ctx, gen.ListCustomersTrustInParams{MerchantID: merchantID, CustomerIds: []uuid.UUID{customer}, Currency: currency})
 	if err != nil || len(rows) == 0 {
 		return merchantconfig.DefaultTrustLevel, err
 	}
-	tier, err := merchantconfig.EffectiveTier(rows[0].ExplicitTier, rows[0].EarnedTier, rows[0].TierWaiting)
+	tier, _, err := settings.EffectiveTier(rows[0].AssignedTier, rows[0].EarnedTier, rows[0].TierWaiting)
 	if errors.Is(err, merchantconfig.ErrTierPending) {
 		return merchantconfig.DefaultTrustLevel, nil
 	}
@@ -124,14 +138,8 @@ func defaultTrust(currency string) billing.EffectiveTrustLevel {
 	return billing.EffectiveTrustLevel{Currency: catalog.Currency(currency), TrustLevel: merchantconfig.DefaultTrustLevel, Source: billing.TrustLevelDefault}
 }
 
-func effectiveTrust(currency string, explicit *string, level string, netPaid int64, firstPaidAt *time.Time) billing.EffectiveTrustLevel {
-	out := billing.EffectiveTrustLevel{Currency: catalog.Currency(currency), TrustLevel: level, Source: billing.TrustLevelDefault, NetPaidAmount: netPaid}
-	switch {
-	case explicit != nil && *explicit != "":
-		out.Source = billing.TrustLevelExplicit
-	case level != merchantconfig.DefaultTrustLevel:
-		out.Source = billing.TrustLevelRule
-	}
+func effectiveTrust(currency, level string, source billing.TrustLevelSource, netPaid int64, firstPaidAt *time.Time) billing.EffectiveTrustLevel {
+	out := billing.EffectiveTrustLevel{Currency: catalog.Currency(currency), TrustLevel: level, Source: source, NetPaidAmount: netPaid}
 	if firstPaidAt != nil {
 		at := firstPaidAt.UTC()
 		out.FirstPaidAt = &at

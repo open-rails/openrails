@@ -194,7 +194,6 @@ export const zh: BillingUiMessageBundle = {
     fallbackBrand: "银行卡",
     expires: "有效期至 {date}",
     usedBy: "用于 {names}",
-    defaultFor: "{currencies} 默认卡",
     makeDefault: "设为默认",
     defaultUpdated: "默认银行卡已更新。",
     remove: "移除",

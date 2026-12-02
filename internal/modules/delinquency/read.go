@@ -91,8 +91,12 @@ func settings(ctx context.Context, d *db.DB) (merchantconfig.Settings, error) {
 	return s, nil
 }
 
-func storedTier(in gen.ListCustomerPolicyInputsRow) (string, error) {
-	return merchantconfig.EffectiveTier(in.Tier, in.EarnedTier, in.TierWaiting)
+// storedTier reads an account's stored tiers under s.
+func storedTier(s merchantconfig.Settings) func(gen.ListCustomerPolicyInputsRow) (string, error) {
+	return func(in gen.ListCustomerPolicyInputsRow) (string, error) {
+		tier, _, err := s.EffectiveTier(in.AssignedTier, in.EarnedTier, in.TierWaiting)
+		return tier, err
+	}
 }
 
 // withPolicies binds each account's policy. An account whose first tier is
@@ -157,7 +161,7 @@ func load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantc
 	if err != nil {
 		return account{}, err
 	}
-	kept, err := withPolicies(ctx, q, merchantID, s, []*account{&a}, storedTier)
+	kept, err := withPolicies(ctx, q, merchantID, s, []*account{&a}, storedTier(s))
 	if err != nil {
 		return account{}, err
 	}
@@ -170,7 +174,7 @@ func load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantc
 // loadAll is the accounts at at of the customers owing an overdue usage
 // invoice: of customers, or of every one when customers is nil.
 func loadAll(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, customers []uuid.UUID, at time.Time) ([]*account, error) {
-	return loadAllWithTier(ctx, q, merchantID, s, customers, at, storedTier)
+	return loadAllWithTier(ctx, q, merchantID, s, customers, at, storedTier(s))
 }
 
 func loadAllWithTier(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, customers []uuid.UUID, at time.Time, tierOf func(gen.ListCustomerPolicyInputsRow) (string, error)) ([]*account, error) {

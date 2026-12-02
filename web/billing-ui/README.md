@@ -90,7 +90,7 @@ contract](docs/payment-form-contract.md).
 ## Account billing
 
 ```tsx
-<AccountBilling plansHref="/plans" defaultCurrency="USD"
+<AccountBilling plansHref="/plans"
   sendSolanaTransaction={(tx) => wallet.signAndSend(tx)} />
 ```
 

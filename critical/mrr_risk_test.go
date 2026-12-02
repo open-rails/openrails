@@ -135,7 +135,7 @@ func closedCase(t *testing.T, w *world, client *openrails.Client, id billing.Sub
 // setDefaultCard makes method the bearer's default card in USD.
 func setDefaultCard(t *testing.T, a *authorityWorld, bearer string, method billing.PaymentMethodID) {
 	t.Helper()
-	status, raw := a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", bearer, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method})
+	status, raw := a.request(t, http.MethodPut, "/v1/me/default-payment-method", bearer, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method})
 	require.Equal(t, http.StatusOK, status, string(raw))
 }
 

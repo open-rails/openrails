@@ -107,3 +107,44 @@ WHERE m.deleted_at IS NULL
   AND m.status = 'active'
   AND m.id IN (SELECT c.merchant_id FROM billing.customers c WHERE c.id = sqlc.arg(subject)::uuid AND c.issuer IS NULL)
 ORDER BY m.slug;
+
+-- name: GetCustomerCollection :one
+-- The customer's default card and whether it revoked collection.
+SELECT default_payment_method_id, collection_revoked_at FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
+
+-- name: GetCustomerCollectionForShare :one
+-- GetCustomerCollection under a shared lock, which waits for a revocation in
+-- flight and holds one off until the reader commits.
+SELECT default_payment_method_id, collection_revoked_at FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
+FOR SHARE;
+
+-- name: LockCustomerCollection :one
+-- GetCustomerCollection under the customer's spend lock (LockCustomerForSpend).
+SELECT default_payment_method_id, collection_revoked_at FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
+FOR NO KEY UPDATE;
+
+-- name: SetCustomerDefaultPaymentMethod :exec
+UPDATE billing.customers SET default_payment_method_id = sqlc.narg(payment_method_id)::uuid
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
+
+-- name: RevokeCustomerCollection :exec
+-- The customer revoked its collection agreement: every balance spends only
+-- what it holds until a default card is set again.
+UPDATE billing.customers SET collection_revoked_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
+
+-- name: RestoreCustomerCollection :execrows
+-- A default card set again: the merchant's billing modes apply again.
+UPDATE billing.customers SET collection_revoked_at = NULL
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
+  AND collection_revoked_at IS NOT NULL;
+
+-- name: ListCustomersDefaultPaymentMethods :many
+-- The named customers' default cards; a customer without one is absent.
+SELECT id AS customer_id, default_payment_method_id::uuid AS default_payment_method_id
+FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND default_payment_method_id IS NOT NULL;

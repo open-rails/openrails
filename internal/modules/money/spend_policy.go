@@ -47,24 +47,16 @@ func (s *MoneyService) getAccountSettings(ctx context.Context, customer identity
 	if err := RequireBillingCurrency(cur); err != nil {
 		return nil, err
 	}
-	row, err := s.db.Gen(ctx).GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{
+	row, err := s.db.Gen(ctx).GetMoneyAccount(ctx, gen.GetMoneyAccountParams{
 		MerchantID: tenantID, CustomerID: customer.UUID(), Currency: cur,
 	})
-	if err == nil {
-		row, err = s.usagePolicySettings(ctx, row)
-		if err != nil {
-			return nil, err
-		}
-		return settingsFromGen(row), nil
-	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		row, err := s.usagePolicySettings(ctx, gen.BillingMoneySetting{MerchantID: tenantID, CustomerID: customer.UUID(), Currency: cur, BillingMode: BillingModePrepaid})
-		if err != nil {
-			return nil, err
-		}
-		return settingsFromGen(row), nil
+		row, err = gen.BillingMoneyAccount{MerchantID: tenantID, CustomerID: customer.UUID(), Currency: cur}, nil
 	}
-	return nil, err
+	if err != nil {
+		return nil, err
+	}
+	return s.usagePolicySettings(ctx, row)
 }
 
 // AccountSettingsInput is the upsert payload for a customer's spend policy. Only
@@ -138,18 +130,12 @@ func (s *MoneyService) upsertAccountSettingsTx(ctx context.Context, customer ide
 	if err := RequireBillingCurrency(cur.Currency); err != nil {
 		return nil, err
 	}
-	cur.UpdatedAt = now
-	if cur.CreatedAt.IsZero() {
-		cur.CreatedAt = now
-	}
-
-	if err := s.db.Gen(ctx).UpsertMoneyAccountSettings(ctx, gen.UpsertMoneyAccountSettingsParams{
+	if err := s.db.Gen(ctx).SetMoneyAccountBillingMode(ctx, gen.SetMoneyAccountBillingModeParams{
 		MerchantID:  cur.MerchantID,
 		CustomerID:  cur.CustomerID,
 		Currency:    cur.Currency,
 		BillingMode: cur.BillingMode,
-		CreatedAt:   cur.CreatedAt,
-		UpdatedAt:   cur.UpdatedAt,
+		Now:         now,
 	}); err != nil {
 		return nil, err
 	}

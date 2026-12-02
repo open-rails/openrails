@@ -17,10 +17,10 @@ type Customer struct {
 	Settings   CustomerSettings `json:"settings"`
 	// Balances are the currencies the customer holds money, settings or debt in.
 	Balances []Balance `json:"balances"`
-	// DefaultPaymentMethods are the customer's default card per currency:
-	// it pays the currency's invoices and every subscription in it without
-	// its own card. A currency without one is absent.
-	DefaultPaymentMethods []DefaultPaymentMethod `json:"default_payment_methods"`
+	// DefaultPaymentMethodID is the customer's default card: it pays their
+	// usage invoices in every fiat currency and every card subscription
+	// without its own card. Null without one.
+	DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
 	// TrustLevels are its effective trust tier in each currency it holds an
 	// explicit level in, has paid in, or the merchant's trust_tiers name;
 	// in any other it is the default tier, free.
@@ -44,14 +44,14 @@ type CustomerContact struct {
 	SyncedAt *time.Time `json:"synced_at"`
 }
 
-// CustomerAccount is the signed-in customer's own summary (GET /v1/me): per
-// currency its balance, its default card and the low-balance line it is told
-// at.
+// CustomerAccount is the signed-in customer's own summary (GET /v1/me): its
+// default card, and per currency its balance and the low-balance line it is
+// told at.
 type CustomerAccount struct {
-	ID                    CustomerID                `json:"id"`
-	Balances              []Balance                 `json:"balances"`
-	DefaultPaymentMethods []DefaultPaymentMethod    `json:"default_payment_methods"`
-	LowBalanceLines       []EffectiveLowBalanceLine `json:"low_balance_lines"`
+	ID                     CustomerID                `json:"id"`
+	Balances               []Balance                 `json:"balances"`
+	DefaultPaymentMethodID *PaymentMethodID          `json:"default_payment_method_id"`
+	LowBalanceLines        []EffectiveLowBalanceLine `json:"low_balance_lines"`
 }
 
 // CustomerListParams lists customers, newest first. Search instead lists the

@@ -26,10 +26,6 @@ import (
 // KindUsageInvoices bills the due usage accounts and queues the due collections.
 const KindUsageInvoices = "openrails.usage_invoices"
 
-// UsageInvoicesInterval is the pass's cadence: how long a bill date or a due
-// collection waits. A threshold crossing queues a pass at once.
-const UsageInvoicesInterval = 5 * time.Minute
-
 // usageOutstanding are a pass's states before it finishes.
 var usageOutstanding = []rivertype.JobState{
 	rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled,
@@ -102,12 +98,12 @@ func NextUsageBillingDate(now, anchor time.Time) time.Time {
 	return next
 }
 
-func (s *MoneyService) ensureUsageBillingAccount(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency string, cfg *billing.UsageBillingSettings) (gen.BillingMoneySetting, error) {
+func (s *MoneyService) ensureUsageBillingAccount(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency string, cfg *billing.UsageBillingSettings) (gen.BillingMoneyAccount, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingMoneySetting{}, err
+		return gen.BillingMoneyAccount{}, err
 	}
-	existing, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
+	existing, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
 	if err == nil && existing.UsageBillingAnchor != nil && existing.UsageNextBillAt != nil {
 		return existing, nil
 	}
@@ -134,9 +130,9 @@ func (s *MoneyService) ensureUsageBillingAccount(ctx context.Context, q *gen.Que
 // creditLimit is the arrears credit line a customer has in row's currency:
 // its own credit limit when it has one, else its policy's cap in that
 // currency, else the merchant's usage terms' (none without them).
-func creditLimit(row gen.BillingMoneySetting, policy models.BillingPolicy, cfg *billing.UsageBillingCurrency) int64 {
-	if row.CreditLimitOverride {
-		return row.CreditLimitAmount
+func creditLimit(row gen.BillingMoneyAccount, policy models.BillingPolicy, cfg *billing.UsageBillingCurrency) int64 {
+	if row.CreditLimitAmount != nil {
+		return *row.CreditLimitAmount
 	}
 	if policy.OutstandingCapAmount > 0 && inPolicyCurrency(policy, row.Currency) {
 		return policy.OutstandingCapAmount
@@ -157,7 +153,7 @@ func inPolicyCurrency(policy models.BillingPolicy, currency string) bool {
 	return strings.EqualFold(policy.PolicyCurrency, currency)
 }
 
-func usageMinimumInvoice(row gen.BillingMoneySetting, cfg *billing.UsageBillingCurrency) int64 {
+func usageMinimumInvoice(row gen.BillingMoneyAccount, cfg *billing.UsageBillingCurrency) int64 {
 	if row.UsageMinimumInvoiceAmount != nil {
 		return *row.UsageMinimumInvoiceAmount
 	}
@@ -181,17 +177,12 @@ func (s *MoneyService) enrollUsageBilling(ctx context.Context, q *gen.Queries, c
 // queueUsageBilling runs inside the accrual transaction. The due record is the
 // source of work; the coalesced River job only wakes its processor.
 func (s *MoneyService) queueUsageBilling(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency string) error {
-	return s.requestUsageBilling(ctx, q, customer, currency, false, 0)
+	return s.requestUsageBilling(ctx, q, customer, currency, 0)
 }
 
-// RequestUsageCollection asks to collect an existing balance when a new request
-// would exceed the credit limit. A denial commits this wakeup without reserving
-// or charging the rejected work.
-func (s *MoneyService) RequestUsageCollection(ctx context.Context, q *gen.Queries, customer identity.CustomerID, currency string) error {
-	return s.requestUsageBilling(ctx, q, customer.UUID(), currency, true, 0)
-}
-
-func (s *MoneyService) requestUsageBilling(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency string, force bool, pending int64) error {
+// requestUsageBilling checks the account at once when what it owes, with
+// pending, reaches its collection threshold and minimum.
+func (s *MoneyService) requestUsageBilling(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency string, pending int64) error {
 	cfg, cur, err := s.usageBillingConfig(ctx, currency)
 	if err != nil || cur == nil {
 		return err
@@ -204,9 +195,6 @@ func (s *MoneyService) requestUsageBilling(ctx context.Context, q *gen.Queries, 
 	if err != nil {
 		return err
 	}
-	if row.UsageCollectionDue {
-		return nil
-	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -216,10 +204,10 @@ func (s *MoneyService) requestUsageBilling(ctx context.Context, q *gen.Queries, 
 		return err
 	}
 	owed = addSat(owed, pending)
-	if (!force && owed < terms.threshold) || owed <= 0 || owed < terms.minimum {
-		return err
+	if owed < terms.threshold || owed <= 0 || owed < terms.minimum {
+		return nil
 	}
-	if err = q.FlagUsageCollectionDue(ctx, gen.FlagUsageCollectionDueParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, Now: s.now()}); err != nil {
+	if err = q.PullUsageDue(ctx, gen.PullUsageDueParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, Now: s.now()}); err != nil {
 		return err
 	}
 	_, err = s.db.InsertRiverJob(ctx, UsageInvoiceArgs{}, nil)
@@ -261,7 +249,7 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 	now := s.now()
 	accounts := make([]account, 0, len(inputs))
 	for _, in := range inputs {
-		tier, err := merchantconfig.EffectiveTier(in.Tier, in.EarnedTier, in.TierWaiting)
+		tier, _, err := settings.EffectiveTier(in.AssignedTier, in.EarnedTier, in.TierWaiting)
 		if errors.Is(err, merchantconfig.ErrTierPending) {
 			continue // Its terms are read once its tier is.
 		}
@@ -269,7 +257,7 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 			return err
 		}
 		policy, bound := settings.BoundAccountPolicy(in.BillingPolicy, tier)
-		limit := merchantconfig.UsageCreditLimit(in.Currency, policy, bound, in.CreditLimitOverride, in.CreditLimitAmount, limits[in.Currency])
+		limit := merchantconfig.UsageCreditLimit(in.Currency, policy, bound, in.CreditLimitAmount, limits[in.Currency])
 		threshold := &limit
 		if t := merchantconfig.UsageCollectionThreshold(in.Currency, policy, bound, thresholds[in.Currency]); t != nil && *t < limit {
 			threshold = t
@@ -288,10 +276,10 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 }
 
 // BillDueUsageAccount checks one due usage account and bills what is due:
-// everything pending at its bill date, the period so far once spending
-// crossed its threshold or an admission asked to collect. The account is
-// then due at its next bill date, or not at all with nothing pending. The
-// check serializes with spending on the customer.
+// everything pending at its bill date, the period so far once what it owes
+// reaches its threshold or a chargeback reopened debt. The account is then
+// due at its next bill date, or not at all with nothing pending. The check
+// serializes with spending on the customer.
 func (s *MoneyService) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, currency string, now time.Time) (bool, error) {
 	cfg, cur, err := s.usageBillingConfig(ctx, currency)
 	if err != nil {
@@ -343,7 +331,14 @@ func (s *MoneyService) BillDueUsageAccount(ctx context.Context, customer uuid.UU
 		if err != nil {
 			return err
 		}
-		if due || row.UsageCollectionDue || owed >= terms.threshold {
+		// The check posted first: a threshold is judged on what is owed now.
+		bill := due || owed >= terms.threshold
+		if !bill {
+			if bill, err = q.HasPendingReopenedOwed(ctx, gen.HasPendingReopenedOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err != nil {
+				return err
+			}
+		}
+		if bill {
 			if billed, err = s.billPendingUsage(ctx, s.db.NewWithPgxTx(tx), customer, currency, owed, terms, now); err != nil {
 				return err
 			}
@@ -415,17 +410,18 @@ func (s *MoneyService) billPendingUsage(ctx context.Context, d *db.DB, customer 
 	return invoice != nil, nil
 }
 
-// canCollectUsage reports whether usage can be collected from row's customer:
-// collection is not revoked and its default card is chargeable under a live
-// unscheduled mandate.
-func (s *MoneyService) canCollectUsage(ctx context.Context, q *gen.Queries, row gen.BillingMoneySetting) (bool, error) {
-	if row.CollectionRevokedAt != nil || row.DefaultPaymentMethodID == nil {
+// canCollectUsage reports whether row's usage can be collected from its
+// customer (c): collection is not revoked, the currency is fiat and the
+// default card is chargeable, through one PSP, under a live unscheduled
+// mandate.
+func (s *MoneyService) canCollectUsage(ctx context.Context, q *gen.Queries, row gen.BillingMoneyAccount, c customerCollection) (bool, error) {
+	if c.revoked || c.card == nil || !cardCurrency(row.Currency) {
 		return false, nil
 	}
 	method, err := s.collectionMethodFor(ctx, q, row.MerchantID, row.CustomerID, row.Currency, usageCollectionEnqueue{
-		paymentMethodID: row.DefaultPaymentMethodID, initiator: charge.InitiatorMerchant, read: true,
+		paymentMethodID: c.card, initiator: charge.InitiatorMerchant, read: true,
 	})
-	if errors.Is(err, ErrDefaultPaymentMethodInvalid) || errors.Is(err, ErrDefaultPaymentMethodRequired) || errors.Is(err, charge.ErrAgreementRequired) {
+	if errors.Is(err, ErrDefaultPaymentMethodInvalid) || errors.Is(err, ErrDefaultPaymentMethodRequired) || errors.Is(err, charge.ErrAgreementRequired) || errors.Is(err, charge.ErrNoRoute) {
 		return false, nil
 	}
 	if err != nil {
@@ -437,24 +433,23 @@ func (s *MoneyService) canCollectUsage(ctx context.Context, q *gen.Queries, row 
 // usageAdmissionBillingMode is the billing mode usageAdmissionCapacity admits
 // row's customer under: under usage terms arrears whenever usage can be
 // collected, even on a credit line of 0; revoked collection is prepaid.
-func (s *MoneyService) usageAdmissionBillingMode(ctx context.Context, row gen.BillingMoneySetting) (string, error) {
-	if row.CollectionRevokedAt != nil {
-		return BillingModePrepaid, nil
+func (s *MoneyService) usageAdmissionBillingMode(ctx context.Context, row gen.BillingMoneyAccount) (string, error) {
+	q := s.db.Gen(ctx)
+	c, err := readCollection(ctx, q, row.MerchantID, row.CustomerID)
+	if err != nil || c.revoked {
+		return BillingModePrepaid, err
 	}
 	cfg, cur, err := s.usageBillingConfig(ctx, row.Currency)
 	if err != nil {
 		return "", err
 	}
 	if cfg == nil {
-		return row.BillingMode, nil
+		return billingMode(row), nil
 	}
 	if cur == nil {
 		return BillingModePrepaid, nil
 	}
-	collectible, err := s.canCollectUsage(ctx, s.db.Gen(ctx), row)
-	if errors.Is(err, charge.ErrNoRoute) {
-		return BillingModePrepaid, nil
-	}
+	collectible, err := s.canCollectUsage(ctx, q, row, c)
 	if err != nil {
 		return "", err
 	}
@@ -477,11 +472,11 @@ func (s *MoneyService) GetAdmissionBillingMode(ctx context.Context, customer ide
 	if err := RequireBillingCurrency(cur); err != nil {
 		return "", err
 	}
-	row, err := s.db.Gen(ctx).GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{
+	row, err := s.db.Gen(ctx).GetMoneyAccount(ctx, gen.GetMoneyAccountParams{
 		MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: cur,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		row = gen.BillingMoneySetting{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: cur, BillingMode: BillingModePrepaid}
+		row = gen.BillingMoneyAccount{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: cur}
 	} else if err != nil {
 		return "", err
 	}
@@ -491,16 +486,20 @@ func (s *MoneyService) GetAdmissionBillingMode(ctx context.Context, customer ide
 // usageAdmissionCapacity resolves capacity's credit line (creditLimit) and,
 // under the merchant's usage_billing terms, its billing mode: arrears while
 // the customer can be collected from, else prepaid. Without terms the
-// customer's own mode stands, and a prepaid customer's line is unread.
+// customer's own mode stands, and a prepaid customer's line is unread. A
+// customer that revoked collection is prepaid in every currency.
 func (s *MoneyService) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, customer identity.CustomerID, currency string, capacity AdmissionCapacity) (AdmissionCapacity, error) {
 	cfg, cur, err := s.usageBillingConfig(ctx, currency)
 	if err != nil {
 		return capacity, err
 	}
-	if cfg != nil && cur == nil {
+	prepaid := func() (AdmissionCapacity, error) {
 		capacity.BillingMode = BillingModePrepaid
 		capacity.CreditLimit = 0
 		return capacity, nil
+	}
+	if cfg != nil && cur == nil {
+		return prepaid()
 	}
 	if cfg == nil && capacity.BillingMode != BillingModeArrears {
 		return capacity, nil
@@ -509,9 +508,16 @@ func (s *MoneyService) usageAdmissionCapacity(ctx context.Context, q *gen.Querie
 	if err != nil {
 		return capacity, err
 	}
-	row, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency})
+	c, err := readCollection(ctx, q, mid.UUID(), customer.UUID())
+	if err != nil {
+		return capacity, err
+	}
+	if c.revoked {
+		return prepaid()
+	}
+	row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
-		row = gen.BillingMoneySetting{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency}
+		row = gen.BillingMoneyAccount{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency}
 	} else if err != nil {
 		return capacity, err
 	}
@@ -527,7 +533,7 @@ func (s *MoneyService) usageAdmissionCapacity(ctx context.Context, q *gen.Querie
 		return capacity, fmt.Errorf("usage minimum invoice exceeds the credit limit for %s", currency)
 	}
 	capacity.BillingMode = BillingModeArrears
-	collectible, err := s.canCollectUsage(ctx, q, row)
+	collectible, err := s.canCollectUsage(ctx, q, row, c)
 	if err != nil {
 		return capacity, err
 	}
@@ -549,7 +555,7 @@ func (s *MoneyService) ValidateUsageBillingAccountTx(ctx context.Context, q *gen
 	if err != nil {
 		return err
 	}
-	row, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
+	row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -573,13 +579,13 @@ type usageTerms struct{ creditLimit, minimum, threshold int64 }
 // default), its minimum invoice and its collection threshold once. A
 // collection threshold changes when to invoice, never how much is owed. cur
 // is nil without usage terms.
-func (s *MoneyService) resolveUsageTerms(ctx context.Context, q *gen.Queries, row gen.BillingMoneySetting, cur *billing.UsageBillingCurrency) (usageTerms, error) {
+func (s *MoneyService) resolveUsageTerms(ctx context.Context, q *gen.Queries, row gen.BillingMoneyAccount, cur *billing.UsageBillingCurrency) (usageTerms, error) {
 	terms := usageTerms{minimum: usageMinimumInvoice(row, cur)}
 	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
 	if err != nil {
 		return terms, err
 	}
-	tier, err := trustTier(ctx, q, row.MerchantID, row.CustomerID, row.Currency)
+	tier, err := trustTier(ctx, q, settings, row.MerchantID, row.CustomerID, row.Currency)
 	if err != nil {
 		return terms, err
 	}
@@ -613,32 +619,33 @@ func (s *MoneyService) WakeUsageBillingTx(ctx context.Context, q *gen.Queries, c
 	return s.queueUsageBilling(ctx, q, customer, currency)
 }
 
-// usagePolicySettings resolves the configured policy, independently of whether
-// a payment method currently makes that credit usable.
-func (s *MoneyService) usagePolicySettings(ctx context.Context, row gen.BillingMoneySetting) (gen.BillingMoneySetting, error) {
+// usagePolicySettings resolves row's settings under the configured policy,
+// independently of whether a payment method currently makes that credit
+// usable.
+func (s *MoneyService) usagePolicySettings(ctx context.Context, row gen.BillingMoneyAccount) (*models.MoneyAccount, error) {
+	out := settingsFromGen(row)
 	cfg, cur, err := s.usageBillingConfig(ctx, row.Currency)
 	if err != nil {
-		return row, err
+		return nil, err
 	}
 	if cfg != nil && cur == nil {
-		row.CreditLimitAmount = 0
-		row.BillingMode = BillingModePrepaid
-		return row, nil
+		out.CreditLimitAmount, out.BillingMode = 0, BillingModePrepaid
+		return out, nil
 	}
-	if cfg == nil && row.BillingMode != BillingModeArrears {
-		return row, nil
+	if cfg == nil && out.BillingMode != BillingModeArrears {
+		return out, nil
 	}
 	terms, err := s.resolveUsageTerms(ctx, s.db.Gen(ctx), row, cur)
 	if err != nil {
-		return row, err
+		return nil, err
 	}
-	row.CreditLimitAmount = terms.creditLimit
+	out.CreditLimitAmount = terms.creditLimit
 	if cfg == nil {
-		return row, nil
+		return out, nil
 	}
-	row.BillingMode = BillingModeArrears
-	if row.CreditLimitAmount == 0 {
-		row.BillingMode = BillingModePrepaid
+	out.BillingMode = BillingModeArrears
+	if out.CreditLimitAmount == 0 {
+		out.BillingMode = BillingModePrepaid
 	}
-	return row, nil
+	return out, nil
 }

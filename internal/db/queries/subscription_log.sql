@@ -65,12 +65,10 @@ DELETE FROM billing.ownership_claims
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND holder_type = sqlc.arg(holder_type)::text AND holder_id = ANY(sqlc.arg(holder_ids)::uuid[]);
 
 -- name: GetSubscriptionDefaultCard :one
--- The customer's default card for the price's currency, the card an
--- engine-collected NMI or Stripe subscription without its own uses.
-SELECT ms.default_payment_method_id
-FROM billing.prices p
-JOIN billing.money_settings ms ON ms.merchant_id = p.merchant_id AND ms.customer_id = sqlc.arg(customer_id)::uuid AND ms.currency = p.currency
-WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(price_id)::uuid;
+-- The customer's default card, the card a priced card subscription without
+-- its own uses.
+SELECT default_payment_method_id FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
 
 -- name: MarkStoredCardCheck :exec
 -- A stored card a live subscription renews on is checked before the renewal:
@@ -111,30 +109,24 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(c
   AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified');
 
 -- name: RecordDefaultCardChanges :exec
--- A customer's default card changing in a currency is a change of every live
--- subscription that follows it there.
+-- A customer's default card changing is a change of every live subscription
+-- that follows it.
 INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, from_payment_method_id, to_payment_method_id, origin, actor, executor, operation_id)
 SELECT s.merchant_id, s.id, 'default_card', sqlc.narg(from_payment_method_id)::uuid, sqlc.narg(to_payment_method_id)::uuid,
        sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid
 FROM billing.subscriptions s
-JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid AND p.currency = sqlc.arg(currency)::text
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid AND s.price_id IS NOT NULL
   AND s.payment_method_id IS NULL AND s.rail IN ('stripe', 'nmi') AND s.collection_policy IN ('engine', 'nmi_schedule')
   AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified');
 
 -- name: ReleaseInactiveDefaults :many
--- A default card no longer active is no customer's default.
-WITH released AS (
-    SELECT ms.customer_id, ms.currency FROM billing.money_settings ms
-    JOIN billing.payment_methods pm ON pm.merchant_id = ms.merchant_id AND pm.id = ms.default_payment_method_id
-    WHERE ms.merchant_id = sqlc.arg(merchant_id)::uuid AND ms.default_payment_method_id = sqlc.arg(payment_method_id)::uuid AND pm.status <> 'active'
-    FOR UPDATE OF ms
-)
-UPDATE billing.money_settings ms SET default_payment_method_id = NULL, updated_at = now()
-FROM released r
-WHERE ms.merchant_id = sqlc.arg(merchant_id)::uuid AND ms.customer_id = r.customer_id AND ms.currency = r.currency
-RETURNING ms.customer_id, ms.currency;
+-- A default card no longer active is not its customer's default.
+UPDATE billing.customers c SET default_payment_method_id = NULL
+FROM billing.payment_methods pm
+WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_method_id)::uuid AND pm.status <> 'active'
+  AND c.merchant_id = pm.merchant_id AND c.id = pm.customer_id AND c.default_payment_method_id = pm.id
+RETURNING c.id AS customer_id;
 
 -- name: ReleaseEndedAccessClaims :exec
 -- Access windows revoked or deleted no longer hold their product or tier

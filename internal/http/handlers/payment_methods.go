@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/catalog"
-
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
@@ -37,7 +35,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/paymentpage"
-	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -575,21 +572,13 @@ func respondPaymentMethodDeleteError(r *httprequest.Request, pm *models.PaymentM
 	}
 }
 
-// SetDefaultPaymentMethod (PUT /me/default-payment-methods/{currency}) makes
-// one of the caller's cards their default for a currency: it collects their
-// invoices there and pays every card subscription in it without a card of its
-// own, which move onto it.
+// SetDefaultPaymentMethod (PUT /me/default-payment-method) makes one of the
+// caller's cards their default: it collects their usage invoices in every
+// fiat currency and pays every card subscription without a card of its own,
+// which move onto it.
 func SetDefaultPaymentMethod(r *httprequest.Request) {
 	customer, ok := selfAccountCustomer(r)
 	if !ok {
-		return
-	}
-	currency, ok := serviceRequiredCurrency(r, r.Param("currency"))
-	if !ok {
-		return
-	}
-	if err := money.RequireBillingCurrency(currency); err != nil {
-		r.APIError(api.Coded(billing.CodeInvalidParam, err.Error()).WithParam("currency"))
 		return
 	}
 	var req billing.SetDefaultPaymentMethodParams
@@ -608,14 +597,14 @@ func SetDefaultPaymentMethod(r *httprequest.Request) {
 		return
 	}
 	change := subscriptions.DefaultPaymentMethodChange{
-		Customer: customer.UUID(), Currency: currency, PaymentMethodID: req.PaymentMethodID.UUID(),
+		Customer: customer.UUID(), PaymentMethodID: req.PaymentMethodID.UUID(),
 		Verify: r.State.RecurringVerifier(mid.UUID(), intents.OriginUser), Swaps: r.State.PaymentSourceUpdateIntents,
 	}
 	if err := r.State.SubscriptionLifecycleService.SetDefaultPaymentMethod(ctx, change); err != nil {
 		writeMoveRefusal(r, err, "failed to set the default payment method")
 		return
 	}
-	r.SuccessJSON(billing.DefaultPaymentMethod{Currency: catalog.Currency(currency), PaymentMethodID: req.PaymentMethodID})
+	r.SuccessJSON(billing.DefaultPaymentMethod{PaymentMethodID: req.PaymentMethodID})
 }
 
 func writePaymentMethod(r *httprequest.Request, status int, customer identity.CustomerID, pm *models.PaymentMethod) {
@@ -628,8 +617,8 @@ func writePaymentMethod(r *httprequest.Request, status int, customer identity.Cu
 }
 
 // paymentMethodsView builds the wire methods of one customer: each card's
-// derived health, the subscriptions it pays, the currencies it is the
-// default for and its agreements (ended ones too when ended).
+// derived health, the subscriptions it pays, whether it is the default and
+// its agreements (ended ones too when ended).
 func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, methods []*models.PaymentMethod, ended bool) ([]billing.PaymentMethod, error) {
 	out := make([]billing.PaymentMethod, 0, len(methods))
 	if len(methods) == 0 {
@@ -640,7 +629,7 @@ func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, me
 	if err != nil {
 		return nil, err
 	}
-	defaults, err := money.NewMoneyService(r.State.DB, r.Clock).DefaultPaymentMethodCurrencies(ctx, customer)
+	def, err := money.NewMoneyService(r.State.DB, r.Clock).DefaultPaymentMethod(ctx, customer)
 	if err != nil {
 		return nil, err
 	}
@@ -663,7 +652,7 @@ func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, me
 		if c, ok := charges[pm.ID]; ok {
 			latest = &c
 		}
-		view := PaymentMethodToAPI(pm, latest, defaults[pm.ID], now)
+		view := PaymentMethodToAPI(pm, latest, def != nil && *def == pm.ID, now)
 		view.Mandates = []billing.Mandate{}
 		for _, row := range agreements[pm.ID] {
 			m := mandates.View(row)
@@ -682,8 +671,9 @@ func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, me
 	return out, nil
 }
 
-// PaymentMethodToAPI is a stored card on the wire.
-func PaymentMethodToAPI(pm *models.PaymentMethod, charge *models.PaymentMethodCharge, defaults []string, now time.Time) billing.PaymentMethod {
+// PaymentMethodToAPI is a stored card on the wire; def: it is its customer's
+// default.
+func PaymentMethodToAPI(pm *models.PaymentMethod, charge *models.PaymentMethodCharge, def bool, now time.Time) billing.PaymentMethod {
 	subs := make([]billing.PaymentMethodSubscription, 0, len(pm.Subscriptions))
 	for _, s := range pm.Subscriptions {
 		if s == nil || (s.Status != models.StatusActive && s.Status != models.StatusPending && s.Status != models.StatusPastDue) {
@@ -694,9 +684,6 @@ func PaymentMethodToAPI(pm *models.PaymentMethod, charge *models.PaymentMethodCh
 			item.DisplayName = s.Product.DisplayName
 		}
 		subs = append(subs, item)
-	}
-	if defaults == nil {
-		defaults = []string{}
 	}
 	out := billing.PaymentMethod{
 		ID:                  billing.PaymentMethodID(pm.ID),
@@ -709,7 +696,7 @@ func PaymentMethodToAPI(pm *models.PaymentMethod, charge *models.PaymentMethodCh
 		ContactCardholderAt: pm.ContactCardholderAt,
 		Mandates:            []billing.Mandate{},
 		Subscriptions:       subs,
-		DefaultCurrencies:   normalize.Strings[catalog.Currency](defaults),
+		Default:             def,
 		CreatedAt:           pm.CreatedAt,
 	}
 	if !pm.Chargeable() {

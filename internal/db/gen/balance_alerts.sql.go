@@ -96,7 +96,7 @@ func (q *Queries) ListOpenBalanceAlerts(ctx context.Context, arg ListOpenBalance
 }
 
 const listUsageBalanceAccounts = `-- name: ListUsageBalanceAccounts :many
-SELECT b.customer_id::uuid FROM billing.balances b
+SELECT b.customer_id::uuid FROM billing.money_accounts b
 WHERE b.merchant_id=$1::uuid AND b.customer_id=ANY($2::uuid[])
   AND b.currency=$3::text
   AND (EXISTS (

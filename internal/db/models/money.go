@@ -9,7 +9,7 @@ import (
 
 // Money domain types. Amount precision is implied by Currency.
 
-// MoneyBalance is a customer's balance in a currency: its balances row, less
+// MoneyBalance is a customer's balance in a currency: its money account's, less
 // what the balance has not taken yet.
 type MoneyBalance struct {
 	ID         uuid.UUID `json:"id"`
@@ -87,8 +87,7 @@ type MoneyAccount struct {
 	CustomerID uuid.UUID `json:"customer_id"`
 	Currency   string    `json:"currency"`
 
-	BillingMode          string     `json:"billing_mode"`
-	DefaultPaymentMethod *uuid.UUID `json:"default_payment_method_id,omitempty"`
+	BillingMode string `json:"billing_mode"`
 
 	// CreditLimitAmount is the admin-set arrears credit line: under
 	// billing_mode=arrears the balance may go negative up to it, and a hold
@@ -98,16 +97,6 @@ type MoneyAccount struct {
 
 	TrustLevel *string `json:"trust_level,omitempty"`
 
-	// CollectionRevokedAt is when the customer revoked its collection
-	// agreement in the currency: no credit from then until it gives another.
-	CollectionRevokedAt *time.Time `json:"collection_revoked_at,omitempty"`
-
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
-}
-
-// ExtendsCredit reports whether the account may spend past its balance: the
-// merchant bills it in arrears and the customer has not revoked collection.
-func (a *MoneyAccount) ExtendsCredit() bool {
-	return a != nil && a.BillingMode == "arrears" && a.CollectionRevokedAt == nil
 }

@@ -12,13 +12,13 @@ import (
 )
 
 const listAccountPolicyInputs = `-- name: ListAccountPolicyInputs :many
-SELECT s.customer_id, s.currency, c.billing_policy, s.tier, pt.earned_tier,
-    (pt.customer_id IS NOT NULL AND pt.earned_tier IS NULL)::boolean AS tier_waiting,
-    s.credit_limit_override, s.credit_limit_amount, s.usage_minimum_invoice_amount
-FROM billing.money_settings s
+SELECT s.customer_id, s.currency, c.billing_policy, s.assigned_tier, s.earned_tier,
+    (s.earned_tier IS NULL AND s.tier_next_at IS NOT NULL)::boolean AS tier_waiting,
+    s.credit_limit_amount, s.usage_minimum_invoice_amount
+FROM billing.money_accounts s
 JOIN billing.customers c ON c.merchant_id = s.merchant_id AND c.id = s.customer_id
-LEFT JOIN billing.customer_tiers pt ON pt.merchant_id = s.merchant_id AND pt.customer_id = s.customer_id AND pt.currency = s.currency
 WHERE s.merchant_id = $1::uuid AND s.currency = ANY($2::text[])
+  AND s.billing_mode IS NOT NULL
   AND ($3::uuid IS NULL OR s.customer_id = $3::uuid)
 ORDER BY s.customer_id, s.currency
 `
@@ -33,16 +33,16 @@ type ListAccountPolicyInputsRow struct {
 	CustomerID                uuid.UUID
 	Currency                  string
 	BillingPolicy             *string
-	Tier                      *string
+	AssignedTier              *string
 	EarnedTier                *string
 	TierWaiting               bool
-	CreditLimitOverride       bool
-	CreditLimitAmount         int64
+	CreditLimitAmount         *int64
 	UsageMinimumInvoiceAmount *int64
 }
 
-// What binds the billing policy of the merchant's accounts in the currencies
-// (or one customer's): its assignment, tiers and credit settings.
+// What binds the billing policy of the merchant's accounts with settings in
+// the currencies (or one customer's): its assignment, tiers and credit
+// settings.
 func (q *Queries) ListAccountPolicyInputs(ctx context.Context, arg ListAccountPolicyInputsParams) ([]ListAccountPolicyInputsRow, error) {
 	rows, err := q.db.Query(ctx, listAccountPolicyInputs, arg.MerchantID, arg.Currencies, arg.CustomerID)
 	if err != nil {
@@ -56,10 +56,9 @@ func (q *Queries) ListAccountPolicyInputs(ctx context.Context, arg ListAccountPo
 			&i.CustomerID,
 			&i.Currency,
 			&i.BillingPolicy,
-			&i.Tier,
+			&i.AssignedTier,
 			&i.EarnedTier,
 			&i.TierWaiting,
-			&i.CreditLimitOverride,
 			&i.CreditLimitAmount,
 			&i.UsageMinimumInvoiceAmount,
 		); err != nil {
@@ -74,21 +73,12 @@ func (q *Queries) ListAccountPolicyInputs(ctx context.Context, arg ListAccountPo
 }
 
 const listCustomersTrust = `-- name: ListCustomersTrust :many
-SELECT k.customer_id, k.currency, ms.tier AS explicit_tier,
-    pt.earned_tier,
-    (pt.customer_id IS NOT NULL AND pt.earned_tier IS NULL)::boolean AS tier_waiting
-FROM (
-    SELECT s.customer_id, s.currency FROM billing.money_settings s
-    WHERE s.merchant_id = $1::uuid AND s.customer_id = ANY($2::uuid[]) AND s.tier IS NOT NULL
-    UNION
-    SELECT t.customer_id, t.currency FROM billing.customer_tiers t
-    WHERE t.merchant_id = $1::uuid AND t.customer_id = ANY($2::uuid[])
-) k
-LEFT JOIN billing.money_settings ms
-  ON ms.merchant_id = $1::uuid AND ms.customer_id = k.customer_id AND ms.currency = k.currency
-LEFT JOIN billing.customer_tiers pt
-  ON pt.merchant_id = $1::uuid AND pt.customer_id = k.customer_id AND pt.currency = k.currency
-ORDER BY k.customer_id, k.currency
+SELECT a.customer_id, a.currency, a.assigned_tier, a.earned_tier,
+    (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
+FROM billing.money_accounts a
+WHERE a.merchant_id = $1::uuid AND a.customer_id = ANY($2::uuid[])
+  AND (a.assigned_tier IS NOT NULL OR a.tier_rules_generation IS NOT NULL OR a.tier_next_at IS NOT NULL)
+ORDER BY a.customer_id, a.currency
 LIMIT $3::int
 `
 
@@ -101,13 +91,13 @@ type ListCustomersTrustParams struct {
 type ListCustomersTrustRow struct {
 	CustomerID   uuid.UUID
 	Currency     string
-	ExplicitTier *string
+	AssignedTier *string
 	EarnedTier   *string
 	TierWaiting  bool
 }
 
 // What the customers' trust tiers are read from in each currency they hold an
-// explicit or resolved level in, by customer and currency.
+// assigned tier in or the rules evaluated or will, by customer and currency.
 func (q *Queries) ListCustomersTrust(ctx context.Context, arg ListCustomersTrustParams) ([]ListCustomersTrustRow, error) {
 	rows, err := q.db.Query(ctx, listCustomersTrust, arg.MerchantID, arg.CustomerIds, arg.RowLimit)
 	if err != nil {
@@ -120,7 +110,7 @@ func (q *Queries) ListCustomersTrust(ctx context.Context, arg ListCustomersTrust
 		if err := rows.Scan(
 			&i.CustomerID,
 			&i.Currency,
-			&i.ExplicitTier,
+			&i.AssignedTier,
 			&i.EarnedTier,
 			&i.TierWaiting,
 		); err != nil {
@@ -135,14 +125,11 @@ func (q *Queries) ListCustomersTrust(ctx context.Context, arg ListCustomersTrust
 }
 
 const listCustomersTrustIn = `-- name: ListCustomersTrustIn :many
-SELECT c.customer_id::uuid AS customer_id, ms.tier AS explicit_tier,
-    pt.earned_tier,
-    (pt.customer_id IS NOT NULL AND pt.earned_tier IS NULL)::boolean AS tier_waiting
+SELECT c.customer_id::uuid AS customer_id, a.assigned_tier, a.earned_tier,
+    (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
 FROM unnest($1::uuid[]) AS c(customer_id)
-LEFT JOIN billing.money_settings ms
-  ON ms.merchant_id = $2::uuid AND ms.customer_id = c.customer_id AND ms.currency = $3::text
-LEFT JOIN billing.customer_tiers pt
-  ON pt.merchant_id = $2::uuid AND pt.customer_id = c.customer_id AND pt.currency = $3::text
+LEFT JOIN billing.money_accounts a
+  ON a.merchant_id = $2::uuid AND a.customer_id = c.customer_id AND a.currency = $3::text
 `
 
 type ListCustomersTrustInParams struct {
@@ -153,13 +140,14 @@ type ListCustomersTrustInParams struct {
 
 type ListCustomersTrustInRow struct {
 	CustomerID   uuid.UUID
-	ExplicitTier *string
+	AssignedTier *string
 	EarnedTier   *string
 	TierWaiting  bool
 }
 
 // What the customers' trust tier in one currency is read from, one row per
-// customer named: the explicit and resolved levels.
+// customer named: the assigned and earned tiers, and whether the first earned
+// one is pending.
 func (q *Queries) ListCustomersTrustIn(ctx context.Context, arg ListCustomersTrustInParams) ([]ListCustomersTrustInRow, error) {
 	rows, err := q.db.Query(ctx, listCustomersTrustIn, arg.CustomerIds, arg.MerchantID, arg.Currency)
 	if err != nil {
@@ -171,7 +159,7 @@ func (q *Queries) ListCustomersTrustIn(ctx context.Context, arg ListCustomersTru
 		var i ListCustomersTrustInRow
 		if err := rows.Scan(
 			&i.CustomerID,
-			&i.ExplicitTier,
+			&i.AssignedTier,
 			&i.EarnedTier,
 			&i.TierWaiting,
 		); err != nil {

@@ -410,7 +410,7 @@ func (r *SubscriptionRepo) attachSubscriptionRelations(ctx context.Context, subs
 	if err != nil {
 		return err
 	}
-	charged, err := paymentMethodsOf(ctx, q, scope.UUID(), subs, prices)
+	charged, err := paymentMethodsOf(ctx, q, scope.UUID(), subs)
 	if err != nil {
 		return err
 	}

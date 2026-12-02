@@ -44,14 +44,15 @@ var merchantOwnedTables = []string{
 	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
-	"invoice_attempts", "product_access", "stripe_fee_reads", "disputes", "payments", "customer_tiers", "subscriptions",
-	"money_settings", "payment_methods", "psp_customers",
+	"invoice_attempts", "product_access", "stripe_fee_reads", "disputes", "payments", "subscriptions",
+	// money_accounts: its settings and earned tier; the balance stays.
+	"money_accounts", "payment_methods", "psp_customers",
 	// The directory's copy of the merchant's customers and the tokens it
 	// pushes them with.
 	"customer_contacts", "provisioning_tokens",
-	// The append-only balance_transactions and credit_lots (and the balances
-	// and processor fees beside them) are immutable and intentionally NOT
-	// row-purged here — which is also why a merchant whose credit lots pin
+	// The append-only balance_transactions and credit_lots (and the money
+	// accounts' balances and processor fees beside them) are immutable and
+	// intentionally NOT row-purged here — which is also why a merchant whose credit lots pin
 	// payments/products cannot be purged at all; see
 	// ErrPurgeBlockedByRetainedHistory. Products, prices and their owner bindings are retained
 	// with the tombstoned merchant; they can only be archived. The configuration
@@ -79,8 +80,6 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsDisputes(ctx, id)
 	case "stripe_fee_reads":
 		return q.CountMerchantRowsStripeFeeReads(ctx, id)
-	case "customer_tiers":
-		return q.CountMerchantRowsCustomerTiers(ctx, id)
 	case "payment_attempts":
 		return q.CountMerchantRowsPaymentAttempts(ctx, id)
 	case "rebill_cycles":
@@ -101,7 +100,7 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsOperationLog(ctx, id)
 	case "provider_intents":
 		return q.CountMerchantRowsProviderIntents(ctx, id)
-	case "money_settings":
+	case "money_accounts":
 		return q.CountMerchantRowsMoneyAccounts(ctx, id)
 	case "customer_contacts":
 		return q.CountMerchantRowsCustomerContacts(ctx, id)
@@ -133,8 +132,6 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsDisputes(ctx, id)
 	case "stripe_fee_reads":
 		return q.PurgeMerchantRowsStripeFeeReads(ctx, id)
-	case "customer_tiers":
-		return q.PurgeMerchantRowsCustomerTiers(ctx, id)
 	case "payment_attempts":
 		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
 	case "rebill_cycles":
@@ -155,7 +152,7 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsOperationLog(ctx, id)
 	case "provider_intents":
 		return q.PurgeMerchantRowsProviderIntents(ctx, id)
-	case "money_settings":
+	case "money_accounts":
 		return q.PurgeMerchantRowsMoneyAccounts(ctx, id)
 	case "customer_contacts":
 		return q.PurgeMerchantRowsCustomerContacts(ctx, id)
@@ -175,7 +172,7 @@ func notCaptured(counts map[string]int, secrets int) []string {
 		fmt.Sprintf("CONFIGURATION. %d Vault configuration documents are listed by name; no credential is ever read or written out. "+
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
-		"THE APPEND-ONLY SPINE. balance_transactions, balances, credit_lots, processor_fees, " +
+		"THE APPEND-ONLY SPINE. balance_transactions, money_accounts' balances, credit_lots, processor_fees, " +
 			"subscription_changes and the configuration history (merchant_config_changes) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",
@@ -585,7 +582,7 @@ func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*events
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		store = db.EventStoreOf(q)
-		rows, err := q.ListMerchantUsagePending(ctx, id.UUID())
+		rows, err := q.ListMerchantUsagePostings(ctx, id.UUID())
 		if err != nil || len(rows) == 0 {
 			return err
 		}

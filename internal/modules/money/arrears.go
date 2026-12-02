@@ -107,15 +107,15 @@ func (s *MoneyService) AccrueOwed(ctx context.Context, customer identity.Custome
 	return trx, nil
 }
 
-// ensureSettingsRowTx inserts a default settings row for customer if one does not
-// exist, using the given billing mode. No-op when the row exists.
+// ensureSettingsRowTx gives the customer's account in currency the given
+// billing mode when no settings write chose one. No-op when one did.
 func (s *MoneyService) ensureSettingsRowTx(ctx context.Context, q *gen.Queries, tenantID, customerID uuid.UUID, currency, mode string, now time.Time) error {
-	// money_settings references the customers row; this is the shared choke
+	// money_accounts references the customers row; this is the shared choke
 	// point for settings writes.
 	if err := ensureCustomer(ctx, q, tenantID, customerID); err != nil {
 		return err
 	}
-	inserted, err := q.InsertMoneyAccountSettingsIfAbsent(ctx, gen.InsertMoneyAccountSettingsIfAbsentParams{
+	inserted, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{
 		MerchantID: tenantID, CustomerID: customerID, Currency: normalizeCurrency(currency),
 		BillingMode: mode, Now: now,
 	})

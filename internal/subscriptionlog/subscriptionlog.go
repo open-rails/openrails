@@ -274,8 +274,8 @@ func storedCardCheck(ctx context.Context, q *gen.Queries, old, s *gen.BillingSub
 	return q.MarkStoredCardCheck(ctx, gen.MarkStoredCardCheckParams{MerchantID: s.MerchantID, PaymentMethodID: *card})
 }
 
-// Card is the card a subscription renews on: its own, else, engine-collected
-// on NMI or Stripe, its customer's default card in its price's currency.
+// Card is the card a subscription renews on: its own, else, a priced card
+// subscription on NMI or Stripe, its customer's default card.
 func Card(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) (*uuid.UUID, error) {
 	if s.PaymentMethodID != nil {
 		return s.PaymentMethodID, nil
@@ -283,7 +283,7 @@ func Card(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) (*uuid
 	if s.PriceID == nil || (s.Rail != "nmi" && s.Rail != "stripe") || (s.CollectionPolicy != "engine" && s.CollectionPolicy != "nmi_schedule") {
 		return nil, nil
 	}
-	card, err := q.GetSubscriptionDefaultCard(ctx, gen.GetSubscriptionDefaultCardParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID, PriceID: *s.PriceID})
+	card, err := q.GetSubscriptionDefaultCard(ctx, gen.GetSubscriptionDefaultCardParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID})
 	if db.IsNotFound(err) {
 		return nil, nil
 	}
@@ -373,14 +373,14 @@ func CardVersion(ctx context.Context, q *gen.Queries, merchantID, customerID, me
 		VersionID: versionID, Kind: kind, Origin: text(origin), Actor: text(by.Actor), Executor: text(executor), OperationID: by.OperationID})
 }
 
-// DefaultCardChanged records a customer's default card in a currency moving
-// from one card to another as a change of every live subscription following
-// it, and makes the new default due for a check.
-func DefaultCardChanged(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, from, to *uuid.UUID, by Attribution) error {
+// DefaultCardChanged records a customer's default card moving from one card
+// to another as a change of every live subscription following it, and makes
+// the new default due for a check.
+func DefaultCardChanged(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, from, to *uuid.UUID, by Attribution) error {
 	if sameID(from, to) {
 		return nil
 	}
-	if err := q.RecordDefaultCardChanges(ctx, gen.RecordDefaultCardChangesParams{MerchantID: merchantID, CustomerID: customerID, Currency: currency,
+	if err := q.RecordDefaultCardChanges(ctx, gen.RecordDefaultCardChangesParams{MerchantID: merchantID, CustomerID: customerID,
 		FromPaymentMethodID: from, ToPaymentMethodID: to, Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor), OperationID: by.OperationID}); err != nil {
 		return fmt.Errorf("record default card change: %w", err)
 	}
@@ -390,16 +390,16 @@ func DefaultCardChanged(ctx context.Context, q *gen.Queries, merchantID, custome
 	return q.MarkStoredCardCheck(ctx, gen.MarkStoredCardCheckParams{MerchantID: merchantID, PaymentMethodID: *to})
 }
 
-// ReleaseInactiveDefault clears the card from every currency it is a
-// customer's default in once it is no longer active. Every writer that moves
-// a card out of active calls it in the same transaction.
+// ReleaseInactiveDefault clears the card as its customer's default once it is
+// no longer active. Every writer that moves a card out of active calls it in
+// the same transaction.
 func ReleaseInactiveDefault(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID) error {
 	released, err := q.ReleaseInactiveDefaults(ctx, gen.ReleaseInactiveDefaultsParams{MerchantID: merchantID, PaymentMethodID: methodID})
 	if err != nil {
 		return fmt.Errorf("release inactive default card %s: %w", methodID, err)
 	}
-	for _, r := range released {
-		if err := DefaultCardChanged(ctx, q, merchantID, r.CustomerID, r.Currency, &methodID, nil, Attribution{}); err != nil {
+	for _, customer := range released {
+		if err := DefaultCardChanged(ctx, q, merchantID, customer, &methodID, nil, Attribution{}); err != nil {
 			return err
 		}
 	}

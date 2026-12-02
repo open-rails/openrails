@@ -214,7 +214,6 @@ export const de: BillingUiMessageBundle = {
     fallbackBrand: "Karte",
     expires: "Gültig bis {date}",
     usedBy: "Verwendet von {names}",
-    defaultFor: "Standard für {currencies}",
     makeDefault: "Als Standard festlegen",
     defaultUpdated: "Standardkarte aktualisiert.",
     remove: "Entfernen",

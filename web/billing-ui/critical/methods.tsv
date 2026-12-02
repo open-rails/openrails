@@ -13,7 +13,7 @@ getUsage	OR-UI-01	One real metered event returns20 native units and the authenti
 addPaymentMethod	OR-UI-02	External bank challenge yields a pending saved card; independent simple card can also be saved.
 listPaymentMethods	OR-UI-02,OR-UI-07	Saved IDs appear; unsupported Stripe deletion preserves them; NMI deletion removes its exact card.
 confirmPaymentMethod	OR-UI-02	Actual external setup authentication transitions the same pending card to active.
-setDefaultPaymentMethod	OR-UI-02	Actual account read returns the selected card for uppercaseUSD.
+setDefaultPaymentMethod	OR-UI-02	Actual account read returns the selected card as the customer's default.
 confirmInvoice	OR-UI-02	Actual external payment authentication settles the original membership invoice.
 getSubscription	OR-UI-02	Membership and successor upgrade retain actual IDs, selected price and active state.
 getInvoicePaymentAttempt	OR-UI-01	Exact original payment key returns its own retained succeeded payment and method without another provider write.

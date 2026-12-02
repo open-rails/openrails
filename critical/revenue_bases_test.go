@@ -314,7 +314,7 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	york, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
 	mid := a.alpha.MerchantID().UUID()
-	indexed := []string{"payments", "invoices", "invoice_lines", "credit_lots", "balance_transactions", "balances", "owed_items", "processor_fees"}
+	indexed := []string{"payments", "invoices", "invoice_lines", "credit_lots", "balance_transactions", "money_accounts", "owed_items", "processor_fees"}
 	planned := 0
 	for _, zone := range []*time.Location{time.UTC, york} {
 		for _, name := range []string{"recognized_revenue", "balance", "credits_sold", "cash", "scheduled_revenue"} {
