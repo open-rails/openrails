@@ -53,6 +53,12 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 		require.Equal(t, billing.InvoicePaid, initial.Status)
 		require.Len(t, initial.Lines, 1)
 		require.NotNil(t, initial.Lines[0].SubscriptionID)
+		status, raw = a.request(t, http.MethodGet, "/v1/me/invoices?origin=checkout", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var purchases billing.ListPage[billing.Invoice]
+		require.NoError(t, json.Unmarshal(raw, &purchases))
+		require.Len(t, purchases.Items, 1)
+		require.Equal(t, initial.ID, purchases.Items[0].ID)
 		sub, err := a.alpha.GetSubscription(t.Context(), *initial.Lines[0].SubscriptionID)
 		require.NoError(t, err)
 		require.NotNil(t, sub.CurrentPeriodEndsAt)

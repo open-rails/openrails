@@ -495,7 +495,7 @@ func invoiceListQuery(r *httprequest.Request, merchant bool) (billing.InvoiceLis
 		return params, false
 	}
 	switch params.Origin {
-	case "", billing.InvoiceOriginCustomer, billing.InvoiceOriginMerchant, billing.InvoiceOriginSubscription, billing.InvoiceOriginUsage:
+	case "", billing.InvoiceOriginCheckout, billing.InvoiceOriginCustomer, billing.InvoiceOriginMerchant, billing.InvoiceOriginSubscription, billing.InvoiceOriginUsage:
 	default:
 		r.APIError(api.Coded(billing.CodeInvalidQuery, "origin is invalid").WithParam("origin"))
 		return params, false
