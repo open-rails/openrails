@@ -5998,6 +5998,11 @@
       "name": "ClickHouse out of reach or hung leaves the page's currencies and non-usage figures answering normally within 30 seconds, with only usage lines refused as service_unavailable"
     },
     {
+      "id": "OR-J53-S44",
+      "journey": "J53",
+      "name": "A fresh merchant's revenue report refuses next month and 2999-12 with invalid_param on month, while the current month answers normally"
+    },
+    {
       "id": "OR-J04-S98",
       "journey": "J04",
       "name": "InvoicePayment given the invoice its page already read (just created, or read by the payment page) shows its payment at once and reads it no second time"
