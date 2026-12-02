@@ -28,7 +28,10 @@ import {
 import { Textarea } from "#orck/admin/components/ui/textarea"
 import { ApiError } from "#orck/admin/lib/api/client"
 import type { ProposalFilter } from "#orck/admin/lib/api/endpoints"
-import { usePendingActionsUpdates } from "#orck/admin/lib/capabilities"
+import {
+  useAdminUpdates,
+  usePendingActionsUpdates,
+} from "#orck/admin/lib/capabilities"
 import { useUrlCursor } from "#orck/admin/lib/cursor-pages"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import { errorText } from "#orck/admin/lib/error-text"
@@ -58,6 +61,17 @@ const KINDS: Record<Kind, string> = {
   collect_skipped_renewal: "Collect a skipped renewal",
   refund_charge_after_cancel: "Refund a charge made after cancel",
 }
+
+// The kinds that only record what a provider did; approving any other
+// cancels, revokes, refunds or changes a subscription, which also needs
+// customer support's manage.
+const RECORDS: ReadonlySet<Kind> = new Set<Kind>([
+  "create_subscription",
+  "record_charge",
+  "record_refund",
+  "adopt_subscription",
+  "update_card",
+])
 
 const EFFECTS: Record<Effect, string> = {
   ends_access: "Ends access",
@@ -94,6 +108,9 @@ export function ProposedChanges() {
   const { text, id: adminId } = useAdminUI()
   const { adminQueries } = useAdminServices()
   const canDecide = usePendingActionsUpdates()
+  const customerWrites = useAdminUpdates()
+  const approvable = (f: Finding) =>
+    customerWrites || (!!f.change && RECORDS.has(f.change.kind))
   const [params, setParams] = useSearchParams()
   const paging = useUrlCursor(25, "proposals")
   const filter: ProposalFilter = params.get("proposals")
@@ -155,7 +172,7 @@ export function ProposedChanges() {
               {chosen.length}
             </Button>
             <Button
-              disabled={!chosen.length}
+              disabled={!chosen.length || !chosen.every(approvable)}
               onClick={() =>
                 setDeciding({ decision: "approve", findings: chosen })
               }
@@ -239,6 +256,7 @@ export function ProposedChanges() {
                   key={f.id}
                   finding={f}
                   canDecide={canDecide && !f.resolved_at}
+                  canApprove={approvable(f)}
                   selected={selected.has(f.id)}
                   onToggle={(on) => toggle([f.id], on)}
                   onDecide={(decision) =>
@@ -275,12 +293,14 @@ export function ProposedChanges() {
 function ProposalRow({
   finding: f,
   canDecide,
+  canApprove,
   selected,
   onToggle,
   onDecide,
 }: {
   finding: Finding
   canDecide: boolean
+  canApprove: boolean
   selected: boolean
   onToggle: (on: boolean) => void
   onDecide: (decision: Decision) => void
@@ -368,9 +388,11 @@ function ProposalRow({
             <Button size="sm" variant="outline" onClick={() => onDecide("deny")}>
               <AdminMessage id="Deny" />
             </Button>
-            <Button size="sm" onClick={() => onDecide("approve")}>
-              <AdminMessage id="Approve" />
-            </Button>
+            {canApprove && (
+              <Button size="sm" onClick={() => onDecide("approve")}>
+                <AdminMessage id="Approve" />
+              </Button>
+            )}
           </span>
         )}
       </TableCell>

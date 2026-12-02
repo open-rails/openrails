@@ -21,6 +21,7 @@ import {
 import "react-grid-layout/css/styles.css"
 
 import { useConfirm } from "#orck/admin/lib/confirm"
+import { errorText } from "#orck/admin/lib/error-text"
 import { Button } from "#orck/admin/components/ui/button"
 import { DashboardSkeleton } from "#orck/admin/components/page-skeleton"
 import {
@@ -248,7 +249,12 @@ function MetricsDashboard() {
     adminMutations.saveDashboard(queryClient)
   )
   const dashboardOptions = adminQueries.dashboard()
-  const { data, isPending: loading } = useQuery(dashboardOptions)
+  const {
+    data,
+    isPending: loading,
+    error,
+    refetch,
+  } = useQuery(dashboardOptions)
   const [draftWidgets, setDraftWidgets] = React.useState<Widget[] | null>(null)
   const widgets = draftWidgets ?? data?.widgets ?? null
   const [editing, setEditing] = React.useState<{
@@ -493,6 +499,18 @@ function MetricsDashboard() {
       <div className="flex flex-col gap-4">
         {header}
         <PaymentSetup />
+        {error ? (
+          <p role="alert" className="text-sm">
+            {errorText(error).text}{" "}
+            <button
+              type="button"
+              className="underline underline-offset-4"
+              onClick={() => void refetch()}
+            >
+              <AdminMessage id={"Try again"} />
+            </button>
+          </p>
+        ) : null}
       </div>
     )
 

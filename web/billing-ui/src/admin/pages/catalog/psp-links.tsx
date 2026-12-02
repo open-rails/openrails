@@ -44,12 +44,13 @@ const SKIP_LABELS: Record<PSPRoutingSkip, string> = {
     "This provider has nothing to sell this price on: a CCBill FlexForm, or a published Solana plan.",
   not_sold_via:
     "The price is not sold this way: its sell_via leaves this method out.",
-  not_a_charge_psp:
-    "New card charges go to the merchant's charge PSPs; this provider is not one.",
+  not_taking_new_payments:
+    "This provider's Takes new payments is off, so no new purchase goes to it.",
   provider_price:
     "A provider price sells only through its own provider, and only CCBill still sells new ones.",
   mode_unsupported:
     "This provider cannot take this kind of payment (one-off or recurring).",
+  currency_unsupported: "This provider cannot charge in the price's currency.",
   posture_disarmed:
     "The provider's credentials failed their test-mode check, so it is switched off.",
   service_unavailable: "The connection to this provider is not running.",
@@ -65,9 +66,10 @@ const SKIP_HEADLINES: Record<PSPRoutingSkip, string> = {
   credentials_missing: "credentials missing",
   link_missing: "nothing to sell on",
   not_sold_via: "not sold this way",
-  not_a_charge_psp: "not a charge PSP",
+  not_taking_new_payments: "not taking new payments",
   provider_price: "provider's price",
   mode_unsupported: "cannot take this payment",
+  currency_unsupported: "currency not supported",
   posture_disarmed: "credentials failed check",
   service_unavailable: "connection not running",
   resolve_failed: "could not be worked out",

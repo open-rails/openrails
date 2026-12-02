@@ -108,10 +108,11 @@ export function WidgetEditor({
     if (untimed(next)) setDraft((d) => ({ ...d, time: false }))
     if (series(next)) setDraft((d) => ({ ...d, time: true }))
   }
+  // A saved query without a comparison reads back as "".
   const base = {
     ...initial.query,
     compare: scalar(viz)
-      ? (initial.query.compare ?? "previous_period")
+      ? initial.query.compare || "previous_period"
       : undefined,
   }
   const query = heading ? initial.query : queryOf(draft, base)

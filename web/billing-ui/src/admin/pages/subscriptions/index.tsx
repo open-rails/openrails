@@ -39,6 +39,26 @@ import { isView, subscriptionViews, viewFilters } from "./views"
 
 const RAILS = ["nmi", "ccbill", "stripe", "solana"]
 
+// The date filters are days where the list shows its dates: the viewer's own
+// time zone, as formatDay reads them. The API takes instants, so a day is
+// sent as its first instant, or as its last one PostgreSQL's microseconds
+// hold for the inclusive end. A day the URL mangled is sent as it is, for the
+// API to refuse.
+const dayStart = (day: string) => new Date(`${day}T00:00`)
+
+function dayFrom(day: string): string {
+  const start = dayStart(day)
+  return Number.isNaN(start.getTime()) ? day : start.toISOString()
+}
+
+function dayThrough(day: string): string {
+  const next = dayStart(day)
+  if (Number.isNaN(next.getTime())) return day
+  next.setDate(next.getDate() + 1)
+  const last = new Date(next.getTime() - 1000).toISOString().slice(0, 19)
+  return `${last}.999999Z`
+}
+
 // periodEnd is when a subscription's paid access ends or ended.
 function periodEnd(sub: AdminSubscription): string | null {
   return sub.state === "ended" ? sub.ended_at : sub.current_period_ends_at
@@ -75,8 +95,8 @@ export function SubscriptionsPage() {
     ...(viewed ?? { sort: "started_at", ...(state ? { state } : {}) }),
     ...(rail ? { rail } : {}),
     ...(product ? { product_id: product } : {}),
-    ...(startedAfter ? { started_after: startedAfter } : {}),
-    ...(startedBefore ? { started_before: startedBefore } : {}),
+    ...(startedAfter ? { started_after: dayFrom(startedAfter) } : {}),
+    ...(startedBefore ? { started_before: dayThrough(startedBefore) } : {}),
     ...(userId ? { customer_id: userId } : {}),
   }
   const pages = useUrlCursor()
@@ -84,6 +104,8 @@ export function SubscriptionsPage() {
     data,
     isPending: loading,
     isFetching,
+    error,
+    refetch,
   } = useQuery(adminQueries.subscriptions(filters, pages.size, pages.cursor))
 
   // A filter change starts at the first page.
@@ -390,6 +412,8 @@ export function SubscriptionsPage() {
         loading={loading}
         onRowClick={(row) => navigate(`/subscriptions/${row.id}`)}
         emptyMessage="No subscriptions match."
+        error={error}
+        onRetry={() => void refetch()}
       />
       <CursorPager
         pages={pages}

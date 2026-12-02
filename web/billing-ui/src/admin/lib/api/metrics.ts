@@ -42,15 +42,17 @@ export interface OrderTerm {
   dir?: "asc" | "desc"
 }
 
+// A saved widget's query reads back with null filters and limit, and ""
+// for no comparison.
 export interface QueryMetricsParams {
   measures: string[]
   by?: string[]
   grain?: string
   range: MetricsRange
-  filters?: Record<string, string[]>
+  filters?: Record<string, string[]> | null
   order?: OrderTerm[]
-  limit?: number
-  compare?: Compare
+  limit?: number | null
+  compare?: Compare | ""
 }
 
 // MetricsBatchParams asks a page's reads at once (POST /v1/metrics/batch).
@@ -168,8 +170,8 @@ export interface Dashboard {
   is_default: boolean
   // profile is what the default layout was built for; null on a saved one.
   profile?: DashboardProfile | null
-  updated_at?: string
-  updated_by?: string
+  updated_at?: string | null
+  updated_by?: string | null
 }
 
 export function createMetrics(client: AdminClient) {

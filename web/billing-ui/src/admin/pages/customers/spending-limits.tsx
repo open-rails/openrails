@@ -78,20 +78,34 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
   const parsed = scale === undefined ? null : amountFromInput(amount, scale)
   const valid = amount !== "" && parsed !== null && !parsed.startsWith("-")
 
-  const save = async (event: React.FormEvent) => {
-    event.preventDefault()
-    if (!valid || parsed === null) return
+  // A limit of the customer's own; without one the merchant's default
+  // applies.
+  const own = (code: string) =>
+    limits.find((l) => l.currency.toUpperCase() === code)
+
+  const save = async ({
+    amount,
+    inherit,
+  }: {
+    amount: string
+    inherit?: boolean
+  }) => {
     try {
       await setLimit.mutateAsync({
         customerId: customer.id,
         currency: chosen,
-        amount: parsed,
+        amount,
+        inherit,
       })
       await queryClient.invalidateQueries({
         queryKey: queryKeys.customer(customer.id),
       })
       setAmount("")
-      toast.success(text("Credit limit updated"))
+      toast.success(
+        text(
+          inherit ? "Credit limit back to the default" : "Credit limit updated"
+        )
+      )
     } catch (err) {
       toastApiError(err, "Set credit limit")
     }
@@ -131,9 +145,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
             </TableHeader>
             <TableBody>
               {currencies.map((code) => {
-                const limit = limits.find(
-                  (l) => l.currency.toUpperCase() === code
-                )
+                const limit = own(code)
                 const trust = customer.trust_levels.find(
                   (t) => t.currency.toUpperCase() === code
                 )
@@ -177,7 +189,10 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
         {canUpdate && (
           <form
             className="flex flex-wrap items-end gap-2"
-            onSubmit={(event) => void save(event)}
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (valid && parsed !== null) void save({ amount: parsed })
+            }}
           >
             <Select
               items={(currencies.length ? currencies : [chosen]).map((c) => ({
@@ -218,6 +233,16 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
             >
               {text(setLimit.isPending ? "Saving…" : "Set credit limit")}
             </Button>
+            {own(chosen) && (
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={setLimit.isPending}
+                onClick={() => void save({ amount: "0", inherit: true })}
+              >
+                <AdminMessage id={"Use the default"} />
+              </Button>
+            )}
             <span className="text-xs text-muted-foreground">
               <AdminMessage id={"0 turns credit off."} />
             </span>

@@ -1009,7 +1009,10 @@ function ProductDialog({ product }: { product?: Product }) {
                   </Field>
                 )}
               </form.Field>
-              <form.Field name="tierRank">
+              <form.Field
+                name="tierRank"
+                validators={{ onChange: tierRankError }}
+              >
                 {(field) => (
                   <Field
                     label={adminText("Tier rank")}
@@ -1019,12 +1022,15 @@ function ProductDialog({ product }: { product?: Product }) {
                     <Input
                       id={adminId("p-tr")}
                       type="number"
+                      step={1}
                       value={field.state.value}
                       onBlur={field.handleBlur}
                       onChange={(event) =>
                         field.handleChange(event.target.value)
                       }
+                      aria-invalid={field.state.meta.errors.length > 0}
                     />
+                    <FormFieldErrors errors={field.state.meta.errors} />
                   </Field>
                 )}
               </form.Field>
@@ -1084,6 +1090,9 @@ function ProductDialog({ product }: { product?: Product }) {
     </Dialog>
   )
 }
+
+const tierRankError = ({ value }: { value: string }) =>
+  Number.isInteger(Number(value)) ? undefined : "Enter a whole number"
 
 const durationError = ({ value }: { value: string }) =>
   !value || parseHours(value)

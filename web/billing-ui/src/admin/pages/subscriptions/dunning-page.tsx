@@ -125,6 +125,8 @@ export function DunningPage() {
     data,
     isPending: loading,
     isFetching,
+    error,
+    refetch,
   } = useQuery(adminQueries.subscriptions(filters, pages.size, pages.cursor))
   const plan = useQuery(adminQueries.dunningPlan())
 
@@ -215,6 +217,8 @@ export function DunningPage() {
         loading={loading}
         onRowClick={(row) => navigate(`/subscriptions/${row.id}`)}
         emptyMessage={adminText("No subscription is in dunning.")}
+        error={error}
+        onRetry={() => void refetch()}
       />
       <CursorPager
         pages={pages}
