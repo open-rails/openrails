@@ -13,12 +13,17 @@ import (
 )
 
 const applyPendingImportEnd = `-- name: ApplyPendingImportEnd :many
-WITH pending AS (
+WITH prior AS (
+    SELECT r.merchant_id, r.id, r.pending_end FROM billing.import_records r
+    WHERE r.merchant_id = $2::uuid AND r.object_id = $3::uuid AND r.kind = 'subscription'
+      AND r.pending_end IS NOT NULL
+      AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id AND s.status = 'canceled')
+    FOR UPDATE
+), pending AS (
     UPDATE billing.import_records r SET pending_end = NULL, updated_at = now()
-     WHERE r.merchant_id = $2::uuid AND r.object_id = $3::uuid AND r.kind = 'subscription'
-       AND r.pending_end IS NOT NULL
-       AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id AND s.status = 'canceled')
-    RETURNING r.pending_end AS e
+    FROM prior p
+    WHERE r.merchant_id = p.merchant_id AND r.id = p.id
+    RETURNING p.pending_end AS e
 ), book AS (
     SELECT NULLIF(NULLIF(p.e->>'cancel_type', ''), 'unknown') AS cancel_type, NULLIF(p.e->>'cancel_feedback', '') AS cancel_feedback,
         (p.e->>'canceled_at')::timestamptz AS canceled_at,
@@ -432,29 +437,24 @@ WITH b AS (
     FROM jsonb_to_recordset($1::jsonb) AS b(customer_id uuid, email text, display_name text, user_name text)
 ), taken AS (
     SELECT DISTINCT b.customer_id FROM b
-    JOIN billing.customer_contacts o ON o.merchant_id = $2::uuid AND lower(o.user_name) = lower(b.user_name)
-     AND o.customer_id <> b.customer_id
+    JOIN billing.customers o ON o.merchant_id = $2::uuid AND lower(o.contact_user_name) = lower(b.user_name)
+     AND o.id <> b.customer_id
     WHERE b.user_name IS NOT NULL
 ), w AS (
     SELECT b.customer_id, b.email, b.display_name, CASE WHEN t.customer_id IS NULL THEN b.user_name END AS user_name
     FROM b LEFT JOIN taken t ON t.customer_id = b.customer_id
 ), kept AS (
-    UPDATE billing.customer_contacts c
-    SET email = COALESCE(w.email, c.email), display_name = COALESCE(w.display_name, c.display_name),
-        user_name = COALESCE(w.user_name, c.user_name), directory_updated_at = $3::timestamptz, updated_at = now()
+    UPDATE billing.customers c
+    SET contact_email = COALESCE(w.email, c.contact_email), contact_display_name = COALESCE(w.display_name, c.contact_display_name),
+        contact_user_name = COALESCE(w.user_name, c.contact_user_name),
+        contact_directory_updated_at = $3::timestamptz, contact_updated_at = now()
     FROM w
-    WHERE c.merchant_id = $2::uuid AND c.customer_id = w.customer_id
-      AND (c.directory_updated_at IS NULL OR c.directory_updated_at <= $3::timestamptz)
-      AND NOT (c.email IS NULL AND c.display_name IS NULL AND c.user_name IS NULL AND c.directory_updated_at IS NOT NULL)
-      AND ROW(c.email, c.display_name, c.user_name) IS DISTINCT FROM
-          ROW(COALESCE(w.email, c.email), COALESCE(w.display_name, c.display_name), COALESCE(w.user_name, c.user_name))
-    RETURNING c.customer_id
-), added AS (
-    INSERT INTO billing.customer_contacts (merchant_id, customer_id, email, display_name, user_name, directory_updated_at)
-    SELECT $2::uuid, w.customer_id, w.email, w.display_name, w.user_name, $3::timestamptz
-    FROM w
-    WHERE NOT EXISTS (SELECT 1 FROM billing.customer_contacts c WHERE c.merchant_id = $2::uuid AND c.customer_id = w.customer_id)
-    RETURNING customer_id
+    WHERE c.merchant_id = $2::uuid AND c.id = w.customer_id
+      AND (c.contact_updated_at IS NULL OR (
+          (c.contact_directory_updated_at IS NULL OR c.contact_directory_updated_at <= $3::timestamptz)
+          AND NOT (c.contact_email IS NULL AND c.contact_display_name IS NULL AND c.contact_user_name IS NULL AND c.contact_directory_updated_at IS NOT NULL)
+          AND ROW(c.contact_email, c.contact_display_name, c.contact_user_name) IS DISTINCT FROM
+              ROW(COALESCE(w.email, c.contact_email), COALESCE(w.display_name, c.contact_display_name), COALESCE(w.user_name, c.contact_user_name))))
 )
 SELECT customer_id FROM taken
 `

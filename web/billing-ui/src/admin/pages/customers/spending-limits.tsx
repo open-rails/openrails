@@ -37,48 +37,10 @@ import {
   formatDay,
   formatSummaryAmount,
 } from "#orck/admin/lib/format"
-import type {
-  BudgetWindow,
-  Customer,
-  MerchantConfigurationState,
-} from "#orck/client/generated/wire"
-
-// per names a window: "a day", "a week", "30 days".
-function per(seconds: number): string {
-  const named: Record<number, string> = {
-    3600: "an hour",
-    86400: "a day",
-    604800: "a week",
-  }
-  if (named[seconds]) return named[seconds]
-  if (seconds % 86400 === 0) return `per ${seconds / 86400} days`
-  if (seconds % 3600 === 0) return `per ${seconds / 3600} hours`
-  return `per ${seconds} seconds`
-}
-
-// allows is what a trust tier lets a customer spend: the spend windows of
-// the billing policy bound to the tier, else the merchant's default policy.
-export function allows(
-  configuration: MerchantConfigurationState | undefined,
-  tier: string,
-  currency: string
-): string {
-  const bindings = configuration?.billing_policy_bindings ?? []
-  const name =
-    bindings.find((b) => b.tier === tier)?.policy ??
-    bindings.find((b) => !b.tier)?.policy
-  const policy = configuration?.billing_policies?.find((p) => p.name === name)
-  const windows: BudgetWindow[] = policy?.spend_windows ?? []
-  return windows
-    .map(
-      (w) =>
-        `${formatSummaryAmount(w.limit, w.currency ?? policy?.policy_currency ?? currency)} ${per(w.window_seconds)}`
-    )
-    .join(" · ")
-}
+import type { Customer } from "#orck/client/generated/wire"
 
 // SpendingLimits is what a customer may run up unpaid and spend, per
-// currency: its credit limit, its trust level and what that allows, and what
+// currency: its credit limit, its trust level, and what
 // it paid. It shows only where those matter: a merchant selling usage or
 // credit, or a customer holding a limit.
 export function SpendingLimits({ customer }: { customer: Customer }) {
@@ -146,7 +108,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
         <p className="text-xs text-muted-foreground">
           <AdminMessage
             id={
-              "The credit limit is how much unpaid usage the customer may run up; its trust level sets how much new spend it may make in each window."
+              "The credit limit is how much unpaid usage the customer may run up. Products and trust tiers grant metered limits."
             }
           />
         </p>
@@ -158,7 +120,6 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
                   "Currency",
                   "Credit limit",
                   "Trust level",
-                  "It allows",
                   "Net paid",
                   "First paid",
                 ].map((h) => (
@@ -198,9 +159,6 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
                           )}
                         </span>
                       </span>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {allows(configuration, level, code) || "—"}
                     </TableCell>
                     <TableCell className="tabular-nums">
                       {formatSummaryAmount(trust?.net_paid_amount ?? "0", code)}

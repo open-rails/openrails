@@ -21,7 +21,7 @@ const analyzeMinRows = 1000
 
 // analyzeBookTables are the tables a book fills in bulk. An autovacuum
 // holding one yields to it.
-const analyzeBookTables = `ANALYZE billing.customers, billing.customer_contacts, billing.psp_customers,
+const analyzeBookTables = `ANALYZE billing.customers, billing.psp_customers,
  billing.payment_methods, billing.payment_method_versions, billing.subscriptions, billing.subscription_changes,
  billing.subscription_cancellations, billing.subscription_mrr, billing.psp_reads, billing.product_access, billing.import_records`
 

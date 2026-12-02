@@ -12,8 +12,23 @@ import (
 	"github.com/google/uuid"
 )
 
+const clearLeaseInFlight = `-- name: ClearLeaseInFlight :exec
+DELETE FROM billing.lease_in_flight
+WHERE merchant_id = $1::uuid AND lease_id = $2::uuid
+`
+
+type ClearLeaseInFlightParams struct {
+	MerchantID uuid.UUID
+	LeaseID    uuid.UUID
+}
+
+func (q *Queries) ClearLeaseInFlight(ctx context.Context, arg ClearLeaseInFlightParams) error {
+	_, err := q.db.Exec(ctx, clearLeaseInFlight, arg.MerchantID, arg.LeaseID)
+	return err
+}
+
 const closeLease = `-- name: CloseLease :exec
-UPDATE billing.usage_streams
+UPDATE billing.leases
 SET closed_at = COALESCE(closed_at, GREATEST(created_at, $1::timestamptz))
 WHERE merchant_id = $2::uuid AND id = $3::uuid
 `
@@ -31,7 +46,7 @@ func (q *Queries) CloseLease(ctx context.Context, arg CloseLeaseParams) error {
 }
 
 const countLiveLeases = `-- name: CountLiveLeases :one
-SELECT count(*)::int AS live FROM billing.usage_streams
+SELECT count(*)::int AS live FROM billing.leases
 WHERE merchant_id = $1::uuid AND closed_at IS NULL
   AND last_sync_at > $2::timestamptz
 `
@@ -49,8 +64,33 @@ func (q *Queries) CountLiveLeases(ctx context.Context, arg CountLiveLeasesParams
 	return live, err
 }
 
+const deleteLeaseInFlight = `-- name: DeleteLeaseInFlight :exec
+DELETE FROM billing.lease_in_flight
+WHERE merchant_id = $1::uuid AND lease_id = $2::uuid
+  AND customer_id = $3::uuid AND limit_key = $4::text AND unit = $5::text
+`
+
+type DeleteLeaseInFlightParams struct {
+	MerchantID uuid.UUID
+	LeaseID    uuid.UUID
+	CustomerID uuid.UUID
+	LimitKey   string
+	Unit       string
+}
+
+func (q *Queries) DeleteLeaseInFlight(ctx context.Context, arg DeleteLeaseInFlightParams) error {
+	_, err := q.db.Exec(ctx, deleteLeaseInFlight,
+		arg.MerchantID,
+		arg.LeaseID,
+		arg.CustomerID,
+		arg.LimitKey,
+		arg.Unit,
+	)
+	return err
+}
+
 const insertLease = `-- name: InsertLease :one
-INSERT INTO billing.usage_streams (merchant_id, id, created_at, last_sync_at, settled_through_n, receipts)
+INSERT INTO billing.leases (merchant_id, id, created_at, last_sync_at, settled_through_n, receipts)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz,
     $4::bigint, '[]'::jsonb)
 ON CONFLICT (merchant_id, id) DO NOTHING
@@ -66,14 +106,14 @@ type InsertLeaseParams struct {
 
 // The first sync under a lease id creates it; a concurrent first sync
 // inserts nothing and locks the row the other made.
-func (q *Queries) InsertLease(ctx context.Context, arg InsertLeaseParams) (BillingUsageStream, error) {
+func (q *Queries) InsertLease(ctx context.Context, arg InsertLeaseParams) (BillingLease, error) {
 	row := q.db.QueryRow(ctx, insertLease,
 		arg.MerchantID,
 		arg.ID,
 		arg.Now,
 		arg.SettledThroughN,
 	)
-	var i BillingUsageStream
+	var i BillingLease
 	err := row.Scan(
 		&i.MerchantID,
 		&i.ID,
@@ -84,6 +124,49 @@ func (q *Queries) InsertLease(ctx context.Context, arg InsertLeaseParams) (Billi
 		&i.Receipts,
 	)
 	return i, err
+}
+
+const listLeaseInFlight = `-- name: ListLeaseInFlight :many
+SELECT customer_id, limit_key, unit, amount FROM billing.lease_in_flight
+WHERE merchant_id = $1::uuid AND lease_id = $2::uuid
+FOR UPDATE
+`
+
+type ListLeaseInFlightParams struct {
+	MerchantID uuid.UUID
+	LeaseID    uuid.UUID
+}
+
+type ListLeaseInFlightRow struct {
+	CustomerID uuid.UUID
+	LimitKey   string
+	Unit       string
+	Amount     int64
+}
+
+func (q *Queries) ListLeaseInFlight(ctx context.Context, arg ListLeaseInFlightParams) ([]ListLeaseInFlightRow, error) {
+	rows, err := q.db.Query(ctx, listLeaseInFlight, arg.MerchantID, arg.LeaseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLeaseInFlightRow
+	for rows.Next() {
+		var i ListLeaseInFlightRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.LimitKey,
+			&i.Unit,
+			&i.Amount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listRunningRatesOf = `-- name: ListRunningRatesOf :many
@@ -126,7 +209,7 @@ func (q *Queries) ListRunningRatesOf(ctx context.Context, arg ListRunningRatesOf
 
 const lockLease = `-- name: LockLease :one
 
-SELECT merchant_id, id, created_at, last_sync_at, settled_through_n, closed_at, receipts FROM billing.usage_streams
+SELECT merchant_id, id, created_at, last_sync_at, settled_through_n, closed_at, receipts FROM billing.leases
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -136,11 +219,11 @@ type LockLeaseParams struct {
 	ID         uuid.UUID
 }
 
-// A gate or batch job's usage stream and settlement cursor. Every statement
-// names the merchant.
-func (q *Queries) LockLease(ctx context.Context, arg LockLeaseParams) (BillingUsageStream, error) {
+// A gate's lease: its usage stream, its in-flight report and the request
+// holds its gate admitted. Every statement names the merchant.
+func (q *Queries) LockLease(ctx context.Context, arg LockLeaseParams) (BillingLease, error) {
 	row := q.db.QueryRow(ctx, lockLease, arg.MerchantID, arg.ID)
-	var i BillingUsageStream
+	var i BillingLease
 	err := row.Scan(
 		&i.MerchantID,
 		&i.ID,
@@ -154,7 +237,7 @@ func (q *Queries) LockLease(ctx context.Context, arg LockLeaseParams) (BillingUs
 }
 
 const renewLease = `-- name: RenewLease :exec
-UPDATE billing.usage_streams
+UPDATE billing.leases
 SET last_sync_at = GREATEST(last_sync_at, $1::timestamptz)
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND closed_at IS NULL
 `
@@ -171,6 +254,42 @@ func (q *Queries) RenewLease(ctx context.Context, arg RenewLeaseParams) error {
 	return err
 }
 
+const sumWindowHeld = `-- name: SumWindowHeld :one
+SELECT (CASE WHEN $1::boolean THEN COALESCE((SELECT LEAST(COALESCE(SUM(f.amount), 0), 9223372036854775807)
+    FROM billing.lease_in_flight f
+    JOIN billing.leases l ON l.merchant_id = f.merchant_id AND l.id = f.lease_id
+    WHERE f.merchant_id = $2::uuid AND f.customer_id = $3::uuid
+      AND f.limit_key = $4::text
+      AND l.closed_at IS NULL AND l.last_sync_at > $5::timestamptz
+      AND ($6::uuid IS NULL OR f.lease_id <> $6::uuid)), 0) ELSE 0 END)::bigint AS held
+`
+
+type SumWindowHeldParams struct {
+	InFlight       bool
+	MerchantID     uuid.UUID
+	CustomerID     uuid.UUID
+	LimitKey       string
+	LeaseLiveSince time.Time
+	ExceptLease    *uuid.UUID
+}
+
+// What live gates other than except_lease report in flight of a limit; only
+// a read of its current window counts it (in_flight). The total saturates:
+// reports of several leases may add up past bigint.
+func (q *Queries) SumWindowHeld(ctx context.Context, arg SumWindowHeldParams) (int64, error) {
+	row := q.db.QueryRow(ctx, sumWindowHeld,
+		arg.InFlight,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.LimitKey,
+		arg.LeaseLiveSince,
+		arg.ExceptLease,
+	)
+	var held int64
+	err := row.Scan(&held)
+	return held, err
+}
+
 const syncElapsed = `-- name: SyncElapsed :one
 SELECT (EXTRACT(EPOCH FROM clock_timestamp() - transaction_timestamp()) * 1000000)::bigint AS elapsed_micros
 `
@@ -185,7 +304,7 @@ func (q *Queries) SyncElapsed(ctx context.Context) (int64, error) {
 }
 
 const updateLeaseSettlement = `-- name: UpdateLeaseSettlement :exec
-UPDATE billing.usage_streams
+UPDATE billing.leases
 SET settled_through_n = $1::bigint, receipts = $2::jsonb
 WHERE merchant_id = $3::uuid AND id = $4::uuid
 `
@@ -203,6 +322,37 @@ func (q *Queries) UpdateLeaseSettlement(ctx context.Context, arg UpdateLeaseSett
 		arg.Receipts,
 		arg.MerchantID,
 		arg.ID,
+	)
+	return err
+}
+
+const upsertLeaseInFlight = `-- name: UpsertLeaseInFlight :exec
+INSERT INTO billing.lease_in_flight (merchant_id, lease_id, customer_id, limit_key, unit, amount, updated_at)
+VALUES ($1::uuid, $2::uuid, $3::uuid, $4::text,
+    $5::text, $6::bigint, $7::timestamptz)
+ON CONFLICT (merchant_id, customer_id, limit_key, unit, lease_id)
+DO UPDATE SET amount = EXCLUDED.amount, updated_at = EXCLUDED.updated_at
+`
+
+type UpsertLeaseInFlightParams struct {
+	MerchantID uuid.UUID
+	LeaseID    uuid.UUID
+	CustomerID uuid.UUID
+	LimitKey   string
+	Unit       string
+	Amount     int64
+	Now        time.Time
+}
+
+func (q *Queries) UpsertLeaseInFlight(ctx context.Context, arg UpsertLeaseInFlightParams) error {
+	_, err := q.db.Exec(ctx, upsertLeaseInFlight,
+		arg.MerchantID,
+		arg.LeaseID,
+		arg.CustomerID,
+		arg.LimitKey,
+		arg.Unit,
+		arg.Amount,
+		arg.Now,
 	)
 	return err
 }

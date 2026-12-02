@@ -267,7 +267,6 @@ func NormalizeDeclaredBillingPolicy(in billing.BillingPolicy) (string, models.Bi
 	}
 	body, err := NormalizeBillingPolicy(name, models.BillingPolicy{
 		OutstandingCapAmount:      in.OutstandingCapAmount,
-		SpendWindows:              budgetWindows(in.SpendWindows),
 		BadSpendWindows:           budgetWindows(in.BadSpendWindows),
 		CollectionThresholdAmount: in.CollectionThresholdAmount,
 		CollectionCycleBoundary:   in.CollectionCycleBoundary,

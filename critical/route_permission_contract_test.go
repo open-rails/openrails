@@ -466,8 +466,8 @@ func TestDirectoryAuthority(t *testing.T) {
 
 		// Over HTTP, customer support's manage permission erases a contact
 		// that came back; the provisioning permission alone is refused.
-		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()+
-			" SET email = 'again@directory.invalid', directory_updated_at = NULL WHERE merchant_id = $1 AND customer_id = $2",
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "customers"}.Sanitize()+
+			" SET contact_email = 'again@directory.invalid', contact_directory_updated_at = NULL, contact_updated_at = now() WHERE merchant_id = $1 AND id = $2",
 			a.alpha.MerchantID().UUID(), customer.UUID())
 		require.NoError(t, err)
 		status, raw := a.request(t, "POST", "/v1/admin/customers/"+customer.String()+"/erase", roleKey(t, a, "provisioning-erasure", billing.MerchantProvisioningManage), nil)
@@ -485,6 +485,20 @@ func TestDirectoryAuthority(t *testing.T) {
 		id := uuid.NewString()
 		status, raw := a.request(t, "POST", scimUsers, token.Token, scimUser(id, "first"))
 		require.Equal(t, http.StatusCreated, status, string(raw))
+		created := func(raw []byte) time.Time {
+			t.Helper()
+			var v struct {
+				Meta struct {
+					Created      time.Time `json:"created"`
+					LastModified time.Time `json:"lastModified"`
+				} `json:"meta"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &v))
+			require.False(t, v.Meta.Created.IsZero())
+			require.False(t, v.Meta.LastModified.IsZero())
+			return v.Meta.Created
+		}
+		first := created(raw)
 		pinned := scimUser(id, "pinned")
 		pinned["meta"] = map[string]any{"lastModified": "9999-01-01T00:00:00Z"}
 		status, raw = a.request(t, "PUT", scimUsers+"/"+id, token.Token, pinned)
@@ -494,10 +508,13 @@ func TestDirectoryAuthority(t *testing.T) {
 		status, raw = a.request(t, "GET", scimUsers+"/"+id, token.Token, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Contains(t, string(raw), `"userName":"renamed"`)
+		require.Equal(t, first, created(raw), "a directory update preserves SCIM creation time")
 		status, raw = a.request(t, "DELETE", scimUsers+"/"+id, token.Token, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
+		a.clock.Advance(time.Minute)
 		status, raw = a.request(t, "POST", scimUsers, token.Token, scimUser(id, "again"))
 		require.Equal(t, http.StatusCreated, status, string(raw))
+		require.True(t, created(raw).After(first), "reprovisioning has its own SCIM creation time")
 		older := scimUser(id, "older-put")
 		older["meta"] = map[string]any{"lastModified": "2020-01-01T00:00:00Z"}
 		status, raw = a.request(t, "PUT", scimUsers+"/"+id, token.Token, older)
