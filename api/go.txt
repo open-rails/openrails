@@ -7,6 +7,7 @@ pkg openrails, func MigrateClickHouse(context.Context, *pgxpool.Pool, driver.Con
 pkg openrails, func New(context.Context, Config, Deps) (*Engine, error)
 pkg openrails, func NewGate(*Client, GateDeps) (*Gate, error)
 pkg openrails, func NewRemote(string, RemoteOptions) (*Remote, error)
+pkg openrails, func Notifications(notify.Publisher, billing.MerchantID, ...string) *NotificationChannel
 pkg openrails, func ParseMerchantDocument([]byte) (billing.MerchantDocument, error)
 pkg openrails, func WithRiverClient(*river.Client[pgx.Tx]) StartOption
 pkg openrails, method (*BoundMerchantError) Error() string
@@ -355,7 +356,6 @@ pkg openrails, type UsageOutbox interface, Put(context.Context, []billing.Outbox
 pkg openrails, var ErrUnavailable error
 pkg openrails/adapters/authkit, func BindMerchant(context.Context, *pgxpool.Pool, billing.DatabaseConfig, *authkit.Client, billing.MerchantBinding) error
 pkg openrails/adapters/authkit, func MerchantGroups(*authkit.Client) billing.MerchantGroupReader
-pkg openrails/adapters/authkit, func Notifications(notify.Publisher, billing.MerchantID, ...string) *openrails.NotificationChannel
 pkg openrails/adapters/fiber, const RouteNamePrefix untyped string = "openrails."
 pkg openrails/adapters/fiber, func Mount(*fiber.App, *openrails.Engine, openrails.Routes) error
 pkg openrails/adapters/gin, func CheckoutOrigin(string, http.Handler) (gin.HandlerFunc, error)

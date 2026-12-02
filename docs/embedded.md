@@ -142,7 +142,7 @@ and closes none.
 | `MessageRenderer` | Renders customer messages in your code: content it returns true for is sent instead of the merchant's templates, and an error is retried. Nil renders every message from the templates. |
 | `Logger` | A `*slog.Logger`; nil is `slog.Default()`, read once in `New`. OpenRails never changes your logger or the default, and never logs secrets, card data or SQL arguments. At info it logs a standing state once per change and a loop's failures as one line; requests log at debug. |
 | `UserInfo` | Your directory, for customer contacts and staff search: `ak.UserInfo()`, or your own `Get` and `Search`. Without it, SCIM pushes fill a copy instead, through the `Programmatic` group ([customers](client.md#customers)). |
-| `Notifications` | An account-inbox channel for selected customer notices ([account inbox](#account-inbox)). |
+| `Notifications` | The host's inbox channel for selected customer notices ([account inbox](#account-inbox)). |
 | `MerchantGroups` | Live group metadata for tenant-bound merchants ([merchants](#merchants)). |
 | `CheckoutAssets` | The built payment page (`web/pay`) as an `fs.FS`. |
 | `StripeTransport`, `NMITransport`, `BasisTheoryTransport`, `FXTransport`, `Clock` | Test seams; refused beside a live PSP. |
@@ -431,15 +431,7 @@ return tx.Commit(ctx)
 
 ### Account inbox
 
-`Deps.Notifications` publishes selected customer notices to an AuthKit account
-inbox in the billing transaction: unexpected payment failures, required card
-updates or authentication, stopped collection, access loss and applied
-downgrades, each withdrawn when resolved. The `adapters/authkit` module's
-`Notifications(publisher, merchantID, issuer)` builds the channel from AuthKit's
-producer. A billing-archive move carries the inbox ordering beside the archive:
-`LocalClient.ExportNotificationOrdering` on the source, then
-`RestoreNotificationOrdering` with that snapshot on the destination before it
-delivers again.
+`Deps.Notifications` publishes selected customer notices to the host's inbox (User Intelligence, `github.com/open-rails/user-intelligence`) in the billing transaction: unexpected payment failures, required card updates or authentication, stopped collection, access loss and applied downgrades, each withdrawn when resolved. `openrails.Notifications(publisher, merchantID, issuers...)` builds the channel from the inbox's producer for that merchant (`notify.Publisher`, such as `inbox.Inbox.Publisher`); a customer's ID is its inbox user ID when it is one of the host's own users or comes from a listed issuer. A billing-archive move carries the inbox ordering beside the archive: `LocalClient.ExportNotificationOrdering` on the source, then `RestoreNotificationOrdering` with that snapshot on the destination before it delivers again.
 
 ## Browser configuration
 
