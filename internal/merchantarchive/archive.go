@@ -293,7 +293,8 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 				return err
 			}
 		}
-		// Usage accounts are due again at their bill dates.
+		// Usage accounts are due again at their exported due dates, their bill
+		// dates if sooner.
 		if err := q.RebuildUsageDue(ctx, gen.RebuildUsageDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
 			return err
 		}

@@ -397,7 +397,7 @@ func TestNMIRecovery(t *testing.T) {
 
 		cardC := save("1111")
 		p.core.FailScheduleUpdates(1)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
 		require.Equal(t, http.StatusBadGateway, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_update_failed"`)
 		require.Contains(t, string(raw), `"message":"Your default card was changed, but your subscription stays on its current card: the payment provider refused to move it."`)
@@ -415,8 +415,8 @@ func TestNMIRecovery(t *testing.T) {
 		require.GreaterOrEqual(t, c, 0)
 		require.Len(t, methods.Items[b].Subscriptions, 1)
 		require.Equal(t, sub.ID, methods.Items[b].Subscriptions[0].ID)
-		require.Empty(t, methods.Items[b].DefaultCurrencies)
-		require.Equal(t, []catalog.Currency{"USD"}, methods.Items[c].DefaultCurrencies)
+		require.False(t, methods.Items[b].Default)
+		require.True(t, methods.Items[c].Default)
 		require.Empty(t, methods.Items[c].Subscriptions)
 		recurring := slices.IndexFunc(methods.Items[b].Mandates, func(m billing.Mandate) bool { return m.Kind == billing.MandateRecurring })
 		require.GreaterOrEqual(t, recurring, 0)
@@ -468,7 +468,7 @@ func TestNMIRecovery(t *testing.T) {
 		p.core.TooManyRequests(func(r *http.Request) bool {
 			return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "transact.php") && r.FormValue("recurring") == "update_subscription"
 		}, 1, 0)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NotContains(t, string(raw), `"code":"payment_method_update_failed"`)
 		require.Equal(t, vaultB, p.core.Schedule(*sub.RailSubscriptionID).Vault)
@@ -512,7 +512,7 @@ func TestNMIRecovery(t *testing.T) {
 
 		cardC := save("1111")
 		p.core.DeleteSchedule(*sub.RailSubscriptionID)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
 		require.Equal(t, http.StatusBadGateway, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_update_failed"`)
 		require.Contains(t, string(raw), `"message":"Your default card was changed, but your subscription could not be moved to it."`)

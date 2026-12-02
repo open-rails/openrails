@@ -364,8 +364,8 @@ export const paymentMethodSchema = z.object({
       })
     )
     .nullish(),
-  /** Currencies whose usage invoices this card pays. */
-  default_currencies: z.array(z.string()).nullish(),
+  /** The customer's default card: it pays their usage invoices. */
+  default: z.boolean().nullish(),
   created_at: time.nullish(),
 })
 export type PaymentMethod = z.infer<typeof paymentMethodSchema>
@@ -714,14 +714,12 @@ export type LowBalanceLine = z.infer<typeof lowBalanceLineSchema>
 
 /**
  * The signed-in customer's summary (`GET /me`): money per currency, the
- * default card of each currency, and the low-balance line of each balance.
+ * default card, and the low-balance line of each balance.
  */
 export const accountSchema = z.object({
   id: z.string(),
   balances: z.array(balanceSchema),
-  default_payment_methods: z.array(
-    z.object({ currency: z.string(), payment_method_id: z.string() })
-  ),
+  default_payment_method_id: z.string().nullable(),
   low_balance_lines: z.array(lowBalanceLineSchema),
 })
 export type Account = z.infer<typeof accountSchema>

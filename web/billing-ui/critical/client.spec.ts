@@ -270,18 +270,11 @@ test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
   const methods = await page.evaluate(() => window.billing.listPaymentMethods())
   expect(methods.data.map((item) => item.id)).toContain(saved.id)
   await page.evaluate(
-    (id) =>
-      window.billing.setDefaultPaymentMethod({
-        currency: "usd",
-        paymentMethodId: id,
-      }),
+    (id) => window.billing.setDefaultPaymentMethod({ paymentMethodId: id }),
     saved.id
   )
   const account = await page.evaluate(() => window.billing.getAccount())
-  expect(account.default_payment_methods).toContainEqual({
-    currency: "USD",
-    payment_method_id: saved.id,
-  })
+  expect(account.default_payment_method_id).toBe(saved.id)
   const purchase = await page.evaluate(
     (id) =>
       window.billing.createInvoice({

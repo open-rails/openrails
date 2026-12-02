@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
+	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -122,9 +123,6 @@ func (s *Service) agreements(ctx context.Context, customer billing.CustomerID, r
 			at := m.EndedAt.UTC()
 			a.EndedAt = &at
 		}
-		if m.Currency != nil {
-			a.Currency = catalog.Currency(*m.Currency)
-		}
 		if m.PaymentMethodID != nil {
 			id := billing.PaymentMethodID(*m.PaymentMethodID)
 			a.PaymentMethodID, a.Card = &id, cards[*m.PaymentMethodID]
@@ -135,7 +133,8 @@ func (s *Service) agreements(ctx context.Context, customer billing.CustomerID, r
 			if ok {
 				terms.Product, terms.NextChargeAt = agreementTerms(sub, terms)
 				if sub.Price != nil {
-					a.Currency = sub.Price.Currency
+					currency := sub.Price.Currency
+					a.Currency = &currency
 				}
 			}
 			a.Subscription = terms
@@ -173,9 +172,10 @@ func agreementTerms(sub billing.Subscription, terms *billing.AgreementSubscripti
 // subscription at the period's end, through the customer's own cancel; when
 // that cannot run (a provider-billed schedule while the merchant's
 // destructive actions are disarmed) nothing is revoked. An unscheduled one
-// bills the usage owed until now as an open usage invoice the customer pays
-// themselves, stops collecting every open usage invoice in its currency, and
-// leaves only the balance to spend there until the customer gives another.
+// bills the usage owed until now in each currency as an open usage invoice
+// the customer pays themselves, stops collecting every open usage invoice,
+// and leaves each balance only what it holds until the customer sets a
+// default card again.
 // The merchant hears mandate.revoked; the customer gets the confirmation.
 func (s *Service) RevokeAgreement(ctx context.Context, customer billing.CustomerID, id billing.MandateID) (billing.AgreementRevocation, error) {
 	ctx, release, err := s.pin(ctx)
@@ -194,14 +194,14 @@ func (s *Service) RevokeAgreement(ctx context.Context, customer billing.Customer
 	case err != nil:
 		return billing.AgreementRevocation{}, err
 	}
-	var out billing.AgreementRevocation
+	out := billing.AgreementRevocation{UsageInvoices: []billing.Invoice{}}
 	switch billing.MandateKind(m.Kind) {
 	case billing.MandateRecurring:
 		if out.Subscription, err = s.revokeRecurring(ctx, customer, m); err != nil {
 			return billing.AgreementRevocation{}, err
 		}
 	case billing.MandateUnscheduled:
-		if out.UsageInvoice, err = s.revokeUnscheduled(ctx, customer, m); err != nil {
+		if out.UsageInvoices, err = s.revokeUnscheduled(ctx, customer, m); err != nil {
 			return billing.AgreementRevocation{}, err
 		}
 	default:
@@ -236,9 +236,9 @@ func (s *Service) revokeRecurring(ctx context.Context, customer billing.Customer
 		return nil, errors.Join(err, errors.New("revoked agreement: subscription not found"))
 	}
 	view := page.Items[0].View()
-	currency := ""
+	var currency *catalog.Currency
 	if view.Price != nil {
-		currency = string(view.Price.Currency)
+		currency = &view.Price.Currency
 	}
 	if err := s.endAgreement(ctx, m, currency, nil); err != nil {
 		return nil, err
@@ -246,54 +246,77 @@ func (s *Service) revokeRecurring(ctx context.Context, customer billing.Customer
 	return &view, nil
 }
 
-// revokeUnscheduled bills the usage owed until now, then in one transaction
-// revokes the agreement, stops collecting the currency's open usage invoices,
-// closes the customer's credit there and tells the customer what it owes.
-func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.CustomerID, m gen.BillingMandate) (*billing.Invoice, error) {
+// revokeUnscheduled bills the usage owed until now in every currency, then in
+// one transaction revokes the agreement, stops collecting every open usage
+// invoice, limits every balance to what it holds and tells the customer what
+// it owes in each currency. The default card stays.
+func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.CustomerID, m gen.BillingMandate) ([]billing.Invoice, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	currency := ""
-	if m.Currency != nil {
-		currency = *m.Currency
-	}
 	now := s.now().UTC()
-	var billed *gen.BillingInvoice
-	// What the customer's usage cost is owed before the agreement ends.
-	if _, err := s.rt.MoneyService.PostUsageNow(ctx, customer.UUID(), currency, now); err != nil {
+	currencies, err := s.rt.DB.Gen(ctx).ListMoneyAccountCurrencies(ctx, gen.ListMoneyAccountCurrenciesParams{MerchantID: mid.UUID(), CustomerID: customer.UUID()})
+	if err != nil {
 		return nil, err
 	}
-	from, err := s.rt.DB.Gen(ctx).EarliestPendingOwedAccrual(ctx, gen.EarliestPendingOwedAccrualParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency})
-	switch {
-	case db.IsNotFound(err):
-	case err != nil:
-		return nil, err
-	default:
-		// The window closes just past now: usage accrued this instant is in it
-		// (timestamps are microseconds).
-		if billed, err = s.rt.MoneyService.FinalizeUsage(ctx, identity.CustomerID(customer), currency, from, now.Add(time.Microsecond), now); err != nil {
+	var billed []uuid.UUID
+	for _, currency := range currencies {
+		// A merchant's own units are never owed.
+		if money.IsMerchantUnit(currency) {
+			continue
+		}
+		// What the customer's usage cost is owed before the agreement ends.
+		if _, err := s.rt.MoneyService.PostUsageNow(ctx, customer.UUID(), currency, now); err != nil {
 			return nil, err
 		}
+		from, err := s.rt.DB.Gen(ctx).EarliestPendingOwedAccrual(ctx, gen.EarliestPendingOwedAccrualParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency})
+		switch {
+		case db.IsNotFound(err):
+			continue
+		case err != nil:
+			return nil, err
+		}
+		// The window closes just past now: usage accrued this instant is in it
+		// (timestamps are microseconds).
+		invoice, err := s.rt.MoneyService.FinalizeUsage(ctx, identity.CustomerID(customer), currency, from, now.Add(time.Microsecond), now)
+		if err != nil {
+			return nil, err
+		}
+		if invoice != nil {
+			billed = append(billed, invoice.ID)
+		}
 	}
-	err = s.endAgreement(ctx, m, currency, func(ctx context.Context, q *gen.Queries) error {
-		if err := q.RevokeMoneyCollection(ctx, gen.RevokeMoneyCollectionParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency, Now: now}); err != nil {
+	err = s.endAgreement(ctx, m, nil, func(ctx context.Context, q *gen.Queries) error {
+		if err := q.RevokeCustomerCollection(ctx, gen.RevokeCustomerCollectionParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Now: now}); err != nil {
 			return err
 		}
-		// It now spends only its balance, which is watched as a prepaid one.
-		if err := db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency); err != nil {
-			return err
+		// Each balance now spends only what it holds, watched as a prepaid one.
+		for _, currency := range currencies {
+			if err := db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency); err != nil {
+				return err
+			}
 		}
-		open, err := q.ListOpenUsageInvoicesOfCurrency(ctx, gen.ListOpenUsageInvoicesOfCurrencyParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency, RowLimit: openUsageInvoiceLimit})
+		open, err := q.ListOpenUsageInvoices(ctx, gen.ListOpenUsageInvoicesParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), RowLimit: openUsageInvoiceLimit})
 		if err != nil {
 			return err
 		}
 		failure := billing.PaymentFailure{Reason: charge.AgreementRequiredCode, Message: "The customer revoked the agreement to charge its card for usage; it pays this invoice itself."}
-		var due int64
-		var latest *uuid.UUID
+		type owed struct {
+			due    int64
+			latest uuid.UUID
+		}
+		var owing []string
+		byCurrency := map[string]*owed{}
 		for _, o := range open {
-			due += usage.Due(o)
-			latest = &o.ID
+			d := byCurrency[o.Currency]
+			if d == nil {
+				d = &owed{}
+				byCurrency[o.Currency] = d
+				owing = append(owing, o.Currency)
+			}
+			d.due += usage.Due(o)
+			d.latest = o.ID
 			if o.CollectionMethod == nil || *o.CollectionMethod != "charge_automatically" || o.NextCollectionAttemptAt == nil && o.CollectionFailureCount != nil && *o.CollectionFailureCount > 0 {
 				continue
 			}
@@ -301,39 +324,70 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 				return err
 			}
 		}
-		data := billing.NotificationData{Reason: "agreement_revoked", Currency: catalog.Currency(currency), EffectiveAt: &now}
-		if due > 0 {
-			data.AmountDue = &due
+		// The customer hears what it owes in each currency, or, owing
+		// nothing, that the agreement ended.
+		if len(owing) == 0 {
+			return s.recordAgreementRevoked(ctx, q, m, billing.NotificationData{Reason: "agreement_revoked", EffectiveAt: &now}, now)
 		}
-		if latest != nil {
-			data.InvoiceID = billing.InvoiceID(*latest)
+		for _, currency := range owing {
+			d := byCurrency[currency]
+			data := billing.NotificationData{Reason: "agreement_revoked", Currency: catalog.Currency(currency), EffectiveAt: &now, InvoiceID: billing.InvoiceID(d.latest)}
+			if d.due > 0 {
+				due := d.due
+				data.AmountDue = &due
+			}
+			if err := s.recordAgreementRevoked(ctx, q, m, data, now); err != nil {
+				return err
+			}
 		}
-		raw, err := json.Marshal(data)
-		if err != nil {
-			return err
-		}
-		_, err = billingfact.Record(ctx, q, billingfact.Fact{
-			ID:         uuidutil.DerivedV7(uuidutil.TimeOf(m.ID), uuidutil.DeterministicNamespace, uuidutil.Name(string(models.NotificationAgreementRevoked), mid.String(), m.ID.String())),
-			MerchantID: mid.UUID(), CustomerID: customer.UUID(), EventType: string(models.NotificationAgreementRevoked), Data: raw, CreatedAt: now,
-		})
-		return err
+		return nil
 	})
-	if err != nil || billed == nil {
-		return nil, err
-	}
-	invoice, err := s.GetInvoice(ctx, InvoiceActor{Customer: customer}, billing.InvoiceID(billed.ID))
 	if err != nil {
 		return nil, err
 	}
-	return invoice, nil
+	invoices := make([]billing.Invoice, 0, len(billed))
+	for _, id := range billed {
+		invoice, err := s.GetInvoice(ctx, InvoiceActor{Customer: customer}, billing.InvoiceID(id))
+		if err != nil {
+			return nil, err
+		}
+		invoices = append(invoices, *invoice)
+	}
+	return invoices, nil
 }
 
-// endAgreement revokes the agreement and tells the merchant, with the
-// kind's own writes, in one transaction. currency is what it charged in.
-func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, currency string, also func(context.Context, *gen.Queries) error) error {
+// recordAgreementRevoked tells the customer its unscheduled agreement ended:
+// one fact per currency it owes in (data.Currency), else one.
+func (s *Service) recordAgreementRevoked(ctx context.Context, q *gen.Queries, m gen.BillingMandate, data billing.NotificationData, now time.Time) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	parts := []string{string(models.NotificationAgreementRevoked), m.MerchantID.String(), m.ID.String()}
+	if data.Currency != "" {
+		parts = append(parts, string(data.Currency))
+	}
+	_, err = billingfact.Record(ctx, q, billingfact.Fact{
+		ID:         uuidutil.DerivedV7(uuidutil.TimeOf(m.ID), uuidutil.DeterministicNamespace, uuidutil.Name(parts...)),
+		MerchantID: m.MerchantID, CustomerID: m.CustomerID, EventType: string(models.NotificationAgreementRevoked), Data: raw, CreatedAt: now,
+	})
+	return err
+}
+
+// endAgreement revokes the agreement and tells the merchant, with the kind's
+// own writes (also), in one transaction; currency is what a recurring one
+// charged in. also runs first: an unscheduled revocation locks the customer
+// before the mandate, in the order a settlement recording an agreement takes
+// them (mandates.RecordStored).
+func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, currency *catalog.Currency, also func(context.Context, *gen.Queries) error) error {
 	now := s.now().UTC()
 	return s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
+		if also != nil {
+			if err := also(ctx, q); err != nil {
+				return err
+			}
+		}
 		n, err := q.EndMandate(ctx, gen.EndMandateParams{MerchantID: m.MerchantID, ID: m.ID, Reason: string(billing.MandateEndCustomerRevoked), Now: now})
 		if err != nil {
 			return err
@@ -341,7 +395,7 @@ func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, curren
 		if n == 0 {
 			return ErrAgreementNotFound
 		}
-		event := billing.MandateHostEvent{MandateID: billing.MandateID(m.ID), Kind: billing.MandateKind(m.Kind), CustomerID: billing.CustomerID(m.CustomerID), Currency: catalog.Currency(currency), RevokedAt: now}
+		event := billing.MandateHostEvent{MandateID: billing.MandateID(m.ID), Kind: billing.MandateKind(m.Kind), CustomerID: billing.CustomerID(m.CustomerID), Currency: currency, RevokedAt: now}
 		if m.SubscriptionID != nil {
 			sub := billing.SubscriptionID(*m.SubscriptionID)
 			event.SubscriptionID = &sub
@@ -350,14 +404,8 @@ func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, curren
 		if err != nil {
 			return err
 		}
-		if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: m.MerchantID, EventType: "mandate.revoked", SubjectType: "mandate", SubjectID: m.ID,
-			OccurredAt: now, Data: raw, DedupeKey: "mandate.revoked:" + m.ID.String()}); err != nil {
-			return err
-		}
-		if also != nil {
-			return also(ctx, q)
-		}
-		return nil
+		return hostevents.Record(ctx, q, hostevents.Fact{MerchantID: m.MerchantID, EventType: "mandate.revoked", SubjectType: "mandate", SubjectID: m.ID,
+			OccurredAt: now, Data: raw, DedupeKey: "mandate.revoked:" + m.ID.String()})
 	})
 }
 

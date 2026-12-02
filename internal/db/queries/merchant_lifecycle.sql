@@ -37,12 +37,6 @@ SELECT count(*) FROM billing.stripe_fee_reads WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsStripeFeeReads :exec
 DELETE FROM billing.stripe_fee_reads WHERE merchant_id = $1;
 
--- name: CountMerchantRowsCustomerTiers :one
-SELECT count(*) FROM billing.customer_tiers WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsCustomerTiers :exec
-DELETE FROM billing.customer_tiers WHERE merchant_id = $1;
-
 -- name: CountMerchantRowsPayments :one
 SELECT count(*) FROM billing.payments WHERE merchant_id = $1;
 
@@ -106,10 +100,16 @@ SELECT count(*) FROM billing.provider_intents WHERE merchant_id = $1;
 DELETE FROM billing.provider_intents WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsMoneyAccounts :one
-SELECT count(*) FROM billing.money_settings WHERE merchant_id = $1;
+-- The accounts whose settings or earned tier a purge clears; their balances
+-- stay with the transactions.
+SELECT count(*) FROM billing.money_accounts WHERE merchant_id = $1
+  AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL);
 
 -- name: PurgeMerchantRowsMoneyAccounts :exec
-DELETE FROM billing.money_settings WHERE merchant_id = $1;
+UPDATE billing.money_accounts SET billing_mode = NULL, credit_limit_amount = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
+    usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_minimum_invoice_amount = NULL,
+    usage_due_at = NULL, updated_at = now()
+WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL);
 
 -- name: CountMerchantRowsCustomerContacts :one
 SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL;

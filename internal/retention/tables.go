@@ -33,7 +33,7 @@ var Tables = map[string]Table{
 	"notification_versions": {Class: State},
 	// Money, credit lots, owed usage and receipts.
 	"balance_transactions":       {Permanent, permanent},
-	"balances":                   {Class: State},
+	"money_accounts":             {Class: State},
 	"credit_lots":                {Permanent, permanent},
 	"processor_fees":             {Permanent, permanent},
 	"payments":                   {Permanent, permanent},
@@ -73,7 +73,6 @@ var Tables = map[string]Table{
 	"payment_attempts":              {Rows, "rows are deleted 25 months (761 days) after attempted_at."},
 	"rebill_cycles":                 {Rows, "rows are deleted 25 months (761 days) after due_at, once their attempts are gone."},
 	"idempotency_keys":              {Rows, "rows are deleted at expires_at."},
-	"customer_tiers":                {Class: State},
 	"limit_windows":                 {Rows, "rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at."},
 	"leases":                        {Rows, "rows are deleted 61 days after last_sync_at."},
 	"lease_in_flight":               {Rows, "rows; each sync replaces its lease's rows, close clears them, and they go with the lease."},
@@ -85,7 +84,6 @@ var Tables = map[string]Table{
 
 	"merchants":                  {Class: State},
 	"book_identity":              {Class: State},
-	"usage_pending":              {Class: State},
 	"run_leases":                 {Class: State},
 	"solana_crankers":            {Class: State},
 	"dashboard_configs":          {Class: State},
@@ -111,7 +109,6 @@ var Tables = map[string]Table{
 	"stripe_fee_reads":           {Class: State},
 	"solana_subscriptions":       {Class: State},
 	"product_access":             {Class: State},
-	"money_settings":             {Class: State},
 	"usage_deliveries":           {Class: State},
 	"psp_refresh_watermarks":     {Class: State},
 	"psp_sync_state":             {Class: State},

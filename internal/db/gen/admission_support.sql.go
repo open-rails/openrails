@@ -72,7 +72,7 @@ func (q *Queries) ListCustomerBillingPolicyAssignments(ctx context.Context, arg 
 const listMerchantUnitsInUse = `-- name: ListMerchantUnitsInUse :many
 SELECT DISTINCT u.code::text AS code
 FROM (
-    SELECT b.currency AS code FROM billing.balances b WHERE b.merchant_id = $1::uuid
+    SELECT b.currency AS code FROM billing.money_accounts b WHERE b.merchant_id = $1::uuid
     UNION ALL SELECT l.unit FROM billing.credit_lots l WHERE l.merchant_id = $1::uuid
     UNION ALL SELECT p.currency FROM billing.prices p WHERE p.merchant_id = $1::uuid
     UNION ALL SELECT pr.credit_grant ->> 'currency' FROM billing.products pr WHERE pr.merchant_id = $1::uuid AND pr.credit_grant IS NOT NULL

@@ -46,22 +46,19 @@ func (q *Queries) ForgetSubscriptionUnverified(ctx context.Context, arg ForgetSu
 }
 
 const getSubscriptionDefaultCard = `-- name: GetSubscriptionDefaultCard :one
-SELECT ms.default_payment_method_id
-FROM billing.prices p
-JOIN billing.money_settings ms ON ms.merchant_id = p.merchant_id AND ms.customer_id = $1::uuid AND ms.currency = p.currency
-WHERE p.merchant_id = $2::uuid AND p.id = $3::uuid
+SELECT default_payment_method_id FROM billing.customers
+WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
 type GetSubscriptionDefaultCardParams struct {
-	CustomerID uuid.UUID
 	MerchantID uuid.UUID
-	PriceID    uuid.UUID
+	CustomerID uuid.UUID
 }
 
-// The customer's default card for the price's currency, the card an
-// engine-collected NMI or Stripe subscription without its own uses.
+// The customer's default card, the card a priced card subscription without
+// its own uses.
 func (q *Queries) GetSubscriptionDefaultCard(ctx context.Context, arg GetSubscriptionDefaultCardParams) (*uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, getSubscriptionDefaultCard, arg.CustomerID, arg.MerchantID, arg.PriceID)
+	row := q.db.QueryRow(ctx, getSubscriptionDefaultCard, arg.MerchantID, arg.CustomerID)
 	var default_payment_method_id *uuid.UUID
 	err := row.Scan(&default_payment_method_id)
 	return default_payment_method_id, err
@@ -396,8 +393,7 @@ INSERT INTO billing.subscription_changes
 SELECT s.merchant_id, s.id, 'default_card', $1::uuid, $2::uuid,
        $3::text, $4::text, $5::text, $6::uuid
 FROM billing.subscriptions s
-JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
-WHERE s.merchant_id = $7::uuid AND s.customer_id = $8::uuid AND p.currency = $9::text
+WHERE s.merchant_id = $7::uuid AND s.customer_id = $8::uuid AND s.price_id IS NOT NULL
   AND s.payment_method_id IS NULL AND s.rail IN ('stripe', 'nmi') AND s.collection_policy IN ('engine', 'nmi_schedule')
   AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
 `
@@ -411,11 +407,10 @@ type RecordDefaultCardChangesParams struct {
 	OperationID         *uuid.UUID
 	MerchantID          uuid.UUID
 	CustomerID          uuid.UUID
-	Currency            string
 }
 
-// A customer's default card changing in a currency is a change of every live
-// subscription that follows it there.
+// A customer's default card changing is a change of every live subscription
+// that follows it.
 func (q *Queries) RecordDefaultCardChanges(ctx context.Context, arg RecordDefaultCardChangesParams) error {
 	_, err := q.db.Exec(ctx, recordDefaultCardChanges,
 		arg.FromPaymentMethodID,
@@ -426,7 +421,6 @@ func (q *Queries) RecordDefaultCardChanges(ctx context.Context, arg RecordDefaul
 		arg.OperationID,
 		arg.MerchantID,
 		arg.CustomerID,
-		arg.Currency,
 	)
 	return err
 }
@@ -452,16 +446,11 @@ func (q *Queries) ReleaseEndedAccessClaims(ctx context.Context, arg ReleaseEnded
 }
 
 const releaseInactiveDefaults = `-- name: ReleaseInactiveDefaults :many
-WITH released AS (
-    SELECT ms.customer_id, ms.currency FROM billing.money_settings ms
-    JOIN billing.payment_methods pm ON pm.merchant_id = ms.merchant_id AND pm.id = ms.default_payment_method_id
-    WHERE ms.merchant_id = $1::uuid AND ms.default_payment_method_id = $2::uuid AND pm.status <> 'active'
-    FOR UPDATE OF ms
-)
-UPDATE billing.money_settings ms SET default_payment_method_id = NULL, updated_at = now()
-FROM released r
-WHERE ms.merchant_id = $1::uuid AND ms.customer_id = r.customer_id AND ms.currency = r.currency
-RETURNING ms.customer_id, ms.currency
+UPDATE billing.customers c SET default_payment_method_id = NULL
+FROM billing.payment_methods pm
+WHERE pm.merchant_id = $1::uuid AND pm.id = $2::uuid AND pm.status <> 'active'
+  AND c.merchant_id = pm.merchant_id AND c.id = pm.customer_id AND c.default_payment_method_id = pm.id
+RETURNING c.id AS customer_id
 `
 
 type ReleaseInactiveDefaultsParams struct {
@@ -469,25 +458,20 @@ type ReleaseInactiveDefaultsParams struct {
 	PaymentMethodID uuid.UUID
 }
 
-type ReleaseInactiveDefaultsRow struct {
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// A default card no longer active is no customer's default.
-func (q *Queries) ReleaseInactiveDefaults(ctx context.Context, arg ReleaseInactiveDefaultsParams) ([]ReleaseInactiveDefaultsRow, error) {
+// A default card no longer active is not its customer's default.
+func (q *Queries) ReleaseInactiveDefaults(ctx context.Context, arg ReleaseInactiveDefaultsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, releaseInactiveDefaults, arg.MerchantID, arg.PaymentMethodID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ReleaseInactiveDefaultsRow
+	var items []uuid.UUID
 	for rows.Next() {
-		var i ReleaseInactiveDefaultsRow
-		if err := rows.Scan(&i.CustomerID, &i.Currency); err != nil {
+		var customer_id uuid.UUID
+		if err := rows.Scan(&customer_id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, customer_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

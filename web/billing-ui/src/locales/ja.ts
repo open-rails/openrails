@@ -209,7 +209,6 @@ export const ja: BillingUiMessageBundle = {
     fallbackBrand: "カード",
     expires: "有効期限 {date}",
     usedBy: "{names}で使用中",
-    defaultFor: "{currencies}のデフォルト",
     makeDefault: "デフォルトにする",
     defaultUpdated: "デフォルトのカードを更新しました。",
     remove: "削除",

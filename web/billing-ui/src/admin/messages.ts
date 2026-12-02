@@ -397,7 +397,6 @@ export const billingAdminMessages = {
   Declines: "Declines",
   "Default price": "Default price",
   "Default rate": "Default rate",
-  "Default · ": "Default · ",
   "Define the event fields OpenRails will aggregate. Your host still reports each event through the usage API.":
     "Define the event fields OpenRails will aggregate. Your host still reports each event through the usage API.",
   "Define usage streams and the default rates charged when usage is recorded. Applications report the events separately.":
@@ -701,8 +700,8 @@ export const billingAdminMessages = {
   "Pick a stored payment method": "Pick a stored payment method",
   "Pinned to an archived (prior) version":
     "Pinned to an archived (prior) version",
-  "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card for its currency.":
-    "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card for its currency.",
+  "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card.":
+    "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card.",
   Preview: "Preview",
   "Previous page": "Previous page",
   "Previous period": "Previous period",

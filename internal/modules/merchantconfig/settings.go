@@ -85,6 +85,8 @@ type Settings struct {
 	Default string
 	// TrustRules are each currency's trust tier rules, highest tier first.
 	TrustRules map[string][]TrustRule
+	// TierOrder is the declared trust tiers, lowest first.
+	TierOrder []string
 	// Currencies is the merchant's currency registry: OpenRails' and the
 	// merchant's own units.
 	Currencies currency.Registry
@@ -252,7 +254,7 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 			out.Tiers[tier] = name
 		}
 	}
-	if out.TrustRules, err = NormalizeTrustTiers(in.TrustTiers, out.Tiers); err != nil {
+	if out.TrustRules, out.TierOrder, err = NormalizeTrustTiers(in.TrustTiers, out.Tiers); err != nil {
 		return Settings{}, err
 	}
 	return out, nil

@@ -166,8 +166,8 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 					now := s.now()
 					for _, a := range accounts {
 						in := payments[merchantconfig.TierAccount{CustomerID: a.CustomerID, Currency: a.Currency}]
-						policy, bound := settings.AccountPolicy(a.Currency, a.BillingPolicy, a.Tier, in.NetPaidAmount, in.FirstPaidAt, now)
-						limit := merchantconfig.UsageCreditLimit(a.Currency, policy, bound, a.CreditLimitOverride, a.CreditLimitAmount, cur.CreditLimit)
+						policy, bound := settings.AccountPolicy(a.Currency, a.BillingPolicy, a.AssignedTier, in.NetPaidAmount, in.FirstPaidAt, now)
+						limit := merchantconfig.UsageCreditLimit(a.Currency, policy, bound, a.CreditLimitAmount, cur.CreditLimit)
 						minimum := cur.MinimumInvoiceAmount
 						if a.UsageMinimumInvoiceAmount != nil {
 							minimum = *a.UsageMinimumInvoiceAmount

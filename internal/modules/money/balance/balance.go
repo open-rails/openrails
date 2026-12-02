@@ -2,7 +2,7 @@
 // single-entry balance_transactions that move them and what customers owe.
 // Post is the one writer: in the caller's transaction it takes the customer's
 // lock, inserts the transaction once at its key and, only when it inserted,
-// draws the lot it names and moves the customer's balances row. The CHECKs on
+// draws the lot it names and moves the customer's money account. The CHECKs on
 // the lot (never below zero) and the balance (never negative) are the
 // backstop of every spend.
 package balance
@@ -231,8 +231,8 @@ func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingBalanceTrans
 	return row, true, nil
 }
 
-// move applies a posted movement to the customer's balances row, opening it
-// at the first movement in the currency.
+// move applies a posted movement to the customer's money account, opening
+// its balance at the first movement in the currency.
 func (b *Book) move(ctx context.Context, t Transaction) error {
 	n, err := b.q.MoveBalance(ctx, gen.MoveBalanceParams{MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Amount: t.Amount, Owed: t.Owed})
 	if err != nil || n == 1 {
@@ -275,27 +275,32 @@ func (b *Book) EnsureMany(ctx context.Context, balances []CustomerCurrency) erro
 		return strings.Compare(a.Currency, c.Currency)
 	})
 	sorted = slices.Compact(sorted)
-	p := gen.EnsureBalancesParams{MerchantID: b.merchant}
+	p := gen.InsertOpenBalancesParams{MerchantID: b.merchant}
 	for _, a := range sorted {
 		p.CustomerIds, p.Currencies = append(p.CustomerIds, a.Customer), append(p.Currencies, a.Currency)
 	}
-	if err := b.q.EnsureBalances(ctx, p); err != nil {
+	// The insert waits out another transaction opening the same account, so
+	// the update, in a later snapshot, sees every account the insert met.
+	if err := b.q.InsertOpenBalances(ctx, p); err != nil {
+		return fmt.Errorf("balance: open balances: %w", err)
+	}
+	if err := b.q.OpenBalances(ctx, gen.OpenBalancesParams(p)); err != nil {
 		return fmt.Errorf("balance: open balances: %w", err)
 	}
 	return nil
 }
 
-// Get reads a customer's balance in a currency; found is false when it has
-// none, a clean zero.
-func (b *Book) Get(ctx context.Context, customer uuid.UUID, currency string) (row gen.BillingBalance, found bool, err error) {
-	row, err = b.q.GetBalanceRow(ctx, gen.GetBalanceRowParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency})
+// Get reads a customer's money account in a currency; found is false when
+// its balance never opened, a clean zero.
+func (b *Book) Get(ctx context.Context, customer uuid.UUID, currency string) (row gen.BillingMoneyAccount, found bool, err error) {
+	row, err = b.q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return gen.BillingBalance{}, false, nil
+		return gen.BillingMoneyAccount{}, false, nil
 	}
 	if err != nil {
-		return gen.BillingBalance{}, false, fmt.Errorf("balance: read %s's balance: %w", customer, err)
+		return gen.BillingMoneyAccount{}, false, fmt.Errorf("balance: read %s's balance: %w", customer, err)
 	}
-	return row, true, nil
+	return row, row.BalanceOpenedAt != nil, nil
 }
 
 // Owed is what the customer owes in arrears in a currency, positive, read in

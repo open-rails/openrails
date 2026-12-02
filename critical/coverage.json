@@ -1710,7 +1710,7 @@
     {
       "id": "OR-J23-S47",
       "journey": "J23",
-      "name": "A named customer tier overrides earned rules for admission until staff clear it"
+      "name": "A tier staff assign is a floor: below the earned tier it changes nothing, above it applies, the earned tier rising past it takes over, an undeclared tier outranks the declared ones, and clearing it leaves the earned tier"
     },
     {
       "id": "OR-J23-S48",
@@ -4468,6 +4468,46 @@
       "name": "A customer's admin balance and own summary show the billing mode the gate admits it under: prepaid without a card, arrears with one under the merchant's usage terms"
     },
     {
+      "id": "OR-J26-S70",
+      "journey": "J26",
+      "name": "Euro usage under the merchant's euro usage terms is admitted on credit and collected in euros on the customer's one default card"
+    },
+    {
+      "id": "OR-J26-S71",
+      "journey": "J26",
+      "name": "Revoking the one collection agreement bills the usage owed in every currency, one usage invoice each, and leaves every balance prepaid with the card still the default; setting the default again restores arrears in each"
+    },
+    {
+      "id": "OR-J26-S72",
+      "journey": "J26",
+      "name": "A USDC account under usage terms stays prepaid though the customer has a default card that extends credit in dollars, and no card is charged in USDC"
+    },
+    {
+      "id": "OR-J26-S77",
+      "journey": "J26",
+      "name": "After the collection agreement is revoked, usage billed later is not charged to the default card, and the customer paying an invoice with it in person restores no agreement"
+    },
+    {
+      "id": "OR-J26-S73",
+      "journey": "J26",
+      "name": "A usage account restored keeps the due date it was exported with, its bill date if sooner, so one pulled forward by a threshold is billed at once and once"
+    },
+    {
+      "id": "OR-J26-S74",
+      "journey": "J26",
+      "name": "A usage bill under the minimum invoice bills nothing, keeps the debt, moves the bill date a month and is not checked again before it"
+    },
+    {
+      "id": "OR-J26-S75",
+      "journey": "J26",
+      "name": "A threshold crossed after the bill date but before the pass is billed at once, in one invoice with what the bill date bills"
+    },
+    {
+      "id": "OR-J26-S76",
+      "journey": "J26",
+      "name": "A billing anchor moved later leaves the check at the old date, which bills nothing under the threshold, and bills at the new date"
+    },
+    {
       "id": "OR-J24-S66",
       "journey": "J24",
       "name": "Two engines starting together on a fresh schema and a fresh ClickHouse database take turns migrating it: each migration is recorded once, one store identity, and both serve usage"
@@ -5776,6 +5816,16 @@
       "id": "OR-J12-S83",
       "journey": "J12",
       "name": "A card payment or card save the customer makes in person reaches NMI with its public IPv4 address as ipaddress; one relayed from a private network or made over IPv6 names none, nor does the engine's merchant-initiated renewal"
+    },
+    {
+      "id": "OR-J12-S84",
+      "journey": "J12",
+      "name": "One default change, naming no currency, moves a USD and a EUR engine subscription that have no card of their own onto the new card, recurring agreements included"
+    },
+    {
+      "id": "OR-J12-S85",
+      "journey": "J12",
+      "name": "A default change is refused when a subscription following the default, in any currency, sits on another PSP account than the card, and nothing changes"
     },
     {
       "id": "OR-J07-S18",

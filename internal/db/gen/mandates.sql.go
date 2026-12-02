@@ -46,7 +46,7 @@ UPDATE billing.mandates SET
     end_reason = $1::text, ended_at = COALESCE($2::timestamptz, now()), updated_at = COALESCE($2::timestamptz, now())
 WHERE merchant_id = $3::uuid AND payment_method_id = $4::uuid
   AND status IN ('active', 'requires_reconsent')
-RETURNING id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at
+RETURNING id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at
 `
 
 type EndPaymentMethodMandatesParams struct {
@@ -81,7 +81,6 @@ func (q *Queries) EndPaymentMethodMandates(ctx context.Context, arg EndPaymentMe
 			&i.Rail,
 			&i.Kind,
 			&i.SubscriptionID,
-			&i.Currency,
 			&i.Status,
 			&i.EndReason,
 			&i.EndedAt,
@@ -105,7 +104,7 @@ func (q *Queries) EndPaymentMethodMandates(ctx context.Context, arg EndPaymentMe
 }
 
 const getLiveAgreement = `-- name: GetLiveAgreement :one
-SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
+SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND customer_id = $3::uuid
   AND kind IN ('recurring', 'unscheduled') AND status IN ('active', 'requires_reconsent')
 `
@@ -129,7 +128,6 @@ func (q *Queries) GetLiveAgreement(ctx context.Context, arg GetLiveAgreementPara
 		&i.Rail,
 		&i.Kind,
 		&i.SubscriptionID,
-		&i.Currency,
 		&i.Status,
 		&i.EndReason,
 		&i.EndedAt,
@@ -146,7 +144,7 @@ func (q *Queries) GetLiveAgreement(ctx context.Context, arg GetLiveAgreementPara
 }
 
 const getLiveCardOnFileMandate = `-- name: GetLiveCardOnFileMandate :one
-SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
+SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND payment_method_id = $2::uuid
   AND psp_id = $3::uuid
   AND kind = 'card_on_file' AND status IN ('active', 'requires_reconsent')
@@ -170,7 +168,6 @@ func (q *Queries) GetLiveCardOnFileMandate(ctx context.Context, arg GetLiveCardO
 		&i.Rail,
 		&i.Kind,
 		&i.SubscriptionID,
-		&i.Currency,
 		&i.Status,
 		&i.EndReason,
 		&i.EndedAt,
@@ -187,7 +184,7 @@ func (q *Queries) GetLiveCardOnFileMandate(ctx context.Context, arg GetLiveCardO
 }
 
 const getLiveRecurringMandateForShare = `-- name: GetLiveRecurringMandateForShare :one
-SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
+SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
   AND kind = 'recurring' AND status IN ('active', 'requires_reconsent')
 FOR SHARE
@@ -211,7 +208,6 @@ func (q *Queries) GetLiveRecurringMandateForShare(ctx context.Context, arg GetLi
 		&i.Rail,
 		&i.Kind,
 		&i.SubscriptionID,
-		&i.Currency,
 		&i.Status,
 		&i.EndReason,
 		&i.EndedAt,
@@ -228,22 +224,20 @@ func (q *Queries) GetLiveRecurringMandateForShare(ctx context.Context, arg GetLi
 }
 
 const getLiveUnscheduledMandate = `-- name: GetLiveUnscheduledMandate :one
-SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
+SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND currency = $3::text
   AND kind = 'unscheduled' AND status IN ('active', 'requires_reconsent')
 `
 
 type GetLiveUnscheduledMandateParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	Currency   string
 }
 
-// The customer's collection agreement in one currency, read without a lock
-// (a capacity read, in a read-only snapshot).
+// The customer's collection agreement, read without a lock (a capacity read,
+// in a read-only snapshot).
 func (q *Queries) GetLiveUnscheduledMandate(ctx context.Context, arg GetLiveUnscheduledMandateParams) (BillingMandate, error) {
-	row := q.db.QueryRow(ctx, getLiveUnscheduledMandate, arg.MerchantID, arg.CustomerID, arg.Currency)
+	row := q.db.QueryRow(ctx, getLiveUnscheduledMandate, arg.MerchantID, arg.CustomerID)
 	var i BillingMandate
 	err := row.Scan(
 		&i.ID,
@@ -254,7 +248,6 @@ func (q *Queries) GetLiveUnscheduledMandate(ctx context.Context, arg GetLiveUnsc
 		&i.Rail,
 		&i.Kind,
 		&i.SubscriptionID,
-		&i.Currency,
 		&i.Status,
 		&i.EndReason,
 		&i.EndedAt,
@@ -271,9 +264,8 @@ func (q *Queries) GetLiveUnscheduledMandate(ctx context.Context, arg GetLiveUnsc
 }
 
 const getLiveUnscheduledMandateForShare = `-- name: GetLiveUnscheduledMandateForShare :one
-SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
+SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND currency = $3::text
   AND kind = 'unscheduled' AND status IN ('active', 'requires_reconsent')
 FOR SHARE
 `
@@ -281,12 +273,11 @@ FOR SHARE
 type GetLiveUnscheduledMandateForShareParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	Currency   string
 }
 
-// The customer's collection agreement in one currency.
+// The customer's collection agreement.
 func (q *Queries) GetLiveUnscheduledMandateForShare(ctx context.Context, arg GetLiveUnscheduledMandateForShareParams) (BillingMandate, error) {
-	row := q.db.QueryRow(ctx, getLiveUnscheduledMandateForShare, arg.MerchantID, arg.CustomerID, arg.Currency)
+	row := q.db.QueryRow(ctx, getLiveUnscheduledMandateForShare, arg.MerchantID, arg.CustomerID)
 	var i BillingMandate
 	err := row.Scan(
 		&i.ID,
@@ -297,7 +288,6 @@ func (q *Queries) GetLiveUnscheduledMandateForShare(ctx context.Context, arg Get
 		&i.Rail,
 		&i.Kind,
 		&i.SubscriptionID,
-		&i.Currency,
 		&i.Status,
 		&i.EndReason,
 		&i.EndedAt,
@@ -314,7 +304,7 @@ func (q *Queries) GetLiveUnscheduledMandateForShare(ctx context.Context, arg Get
 }
 
 const getMandate = `-- name: GetMandate :one
-SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
+SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -335,7 +325,6 @@ func (q *Queries) GetMandate(ctx context.Context, arg GetMandateParams) (Billing
 		&i.Rail,
 		&i.Kind,
 		&i.SubscriptionID,
-		&i.Currency,
 		&i.Status,
 		&i.EndReason,
 		&i.EndedAt,
@@ -352,7 +341,7 @@ func (q *Queries) GetMandate(ctx context.Context, arg GetMandateParams) (Billing
 }
 
 const getMandateForShare = `-- name: GetMandateForShare :one
-SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
+SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR SHARE
 `
@@ -376,7 +365,6 @@ func (q *Queries) GetMandateForShare(ctx context.Context, arg GetMandateForShare
 		&i.Rail,
 		&i.Kind,
 		&i.SubscriptionID,
-		&i.Currency,
 		&i.Status,
 		&i.EndReason,
 		&i.EndedAt,
@@ -418,23 +406,22 @@ func (q *Queries) HasSubscriptionMandate(ctx context.Context, arg HasSubscriptio
 const insertMandate = `-- name: InsertMandate :one
 
 INSERT INTO billing.mandates (
-    merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency,
+    merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id,
     status, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id,
     storing_attempt_id, accepted_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
-    $4::uuid, $5::text, $6::text, $7::uuid,
-    $8::text, 'active',
+    $4::uuid, $5::text, $6::text, $7::uuid, 'active',
     (SELECT NULLIF(pm.card_brand, '') FROM billing.payment_methods pm
      WHERE pm.merchant_id = $1::uuid AND pm.id = $3::uuid),
-    $9::text,
-    $10::text, $11::text,
+    $8::text,
+    $9::text, $10::text,
     (SELECT a.id FROM billing.payment_attempts a
      WHERE a.merchant_id = $1::uuid AND a.psp_id = $4::uuid
-       AND a.transaction_id = $9::text),
-    $12::timestamptz
+       AND a.transaction_id = $8::text),
+    $11::timestamptz
 )
-RETURNING id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at
+RETURNING id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at
 `
 
 type InsertMandateParams struct {
@@ -445,7 +432,6 @@ type InsertMandateParams struct {
 	Rail                 string
 	Kind                 string
 	SubscriptionID       *uuid.UUID
-	Currency             *string
 	InitialTransactionID *string
 	NetworkTransactionID *string
 	TransactionLinkID    *string
@@ -465,7 +451,6 @@ func (q *Queries) InsertMandate(ctx context.Context, arg InsertMandateParams) (B
 		arg.Rail,
 		arg.Kind,
 		arg.SubscriptionID,
-		arg.Currency,
 		arg.InitialTransactionID,
 		arg.NetworkTransactionID,
 		arg.TransactionLinkID,
@@ -481,7 +466,6 @@ func (q *Queries) InsertMandate(ctx context.Context, arg InsertMandateParams) (B
 		&i.Rail,
 		&i.Kind,
 		&i.SubscriptionID,
-		&i.Currency,
 		&i.Status,
 		&i.EndReason,
 		&i.EndedAt,
@@ -526,7 +510,7 @@ func (q *Queries) LinkMandateStoringAttempt(ctx context.Context, arg LinkMandate
 }
 
 const listLiveAgreementsPage = `-- name: ListLiveAgreementsPage :many
-SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
+SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND kind IN ('recurring', 'unscheduled') AND status IN ('active', 'requires_reconsent')
   AND ($3::timestamptz IS NULL
@@ -569,7 +553,6 @@ func (q *Queries) ListLiveAgreementsPage(ctx context.Context, arg ListLiveAgreem
 			&i.Rail,
 			&i.Kind,
 			&i.SubscriptionID,
-			&i.Currency,
 			&i.Status,
 			&i.EndReason,
 			&i.EndedAt,
@@ -593,7 +576,7 @@ func (q *Queries) ListLiveAgreementsPage(ctx context.Context, arg ListLiveAgreem
 }
 
 const listLiveMandatesOfPaymentMethods = `-- name: ListLiveMandatesOfPaymentMethods :many
-SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
+SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND payment_method_id = ANY ($3::uuid[])
   AND status IN ('active', 'requires_reconsent')
@@ -625,7 +608,6 @@ func (q *Queries) ListLiveMandatesOfPaymentMethods(ctx context.Context, arg List
 			&i.Rail,
 			&i.Kind,
 			&i.SubscriptionID,
-			&i.Currency,
 			&i.Status,
 			&i.EndReason,
 			&i.EndedAt,
@@ -649,7 +631,7 @@ func (q *Queries) ListLiveMandatesOfPaymentMethods(ctx context.Context, arg List
 }
 
 const listMandatesAwaitingConsent = `-- name: ListMandatesAwaitingConsent :many
-SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
+SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND payment_method_id = $2::uuid
   AND status = 'requires_reconsent'
 ORDER BY created_at, id
@@ -680,7 +662,6 @@ func (q *Queries) ListMandatesAwaitingConsent(ctx context.Context, arg ListManda
 			&i.Rail,
 			&i.Kind,
 			&i.SubscriptionID,
-			&i.Currency,
 			&i.Status,
 			&i.EndReason,
 			&i.EndedAt,
@@ -704,7 +685,7 @@ func (q *Queries) ListMandatesAwaitingConsent(ctx context.Context, arg ListManda
 }
 
 const listPaymentMethodMandates = `-- name: ListPaymentMethodMandates :many
-SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
+SELECT id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at FROM billing.mandates
 WHERE merchant_id = $1::uuid AND payment_method_id = ANY ($2::uuid[])
   AND (NOT $3::boolean OR status IN ('active', 'requires_reconsent'))
 ORDER BY created_at DESC, id DESC
@@ -736,7 +717,6 @@ func (q *Queries) ListPaymentMethodMandates(ctx context.Context, arg ListPayment
 			&i.Rail,
 			&i.Kind,
 			&i.SubscriptionID,
-			&i.Currency,
 			&i.Status,
 			&i.EndReason,
 			&i.EndedAt,
@@ -826,7 +806,7 @@ UPDATE billing.mandates SET status = 'revoked', end_reason = 'customer_revoked',
     ended_at = $1::timestamptz, updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND payment_method_id = $3::uuid
   AND kind = 'card_on_file' AND status IN ('active', 'requires_reconsent')
-RETURNING id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at
+RETURNING id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, status, end_reason, ended_at, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id, storing_attempt_id, accepted_at, created_at, updated_at
 `
 
 type RevokeCardOnFileMandatesParams struct {
@@ -854,7 +834,6 @@ func (q *Queries) RevokeCardOnFileMandates(ctx context.Context, arg RevokeCardOn
 			&i.Rail,
 			&i.Kind,
 			&i.SubscriptionID,
-			&i.Currency,
 			&i.Status,
 			&i.EndReason,
 			&i.EndedAt,

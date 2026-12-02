@@ -189,17 +189,17 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 }
 
 // queueRunningCharge queues the customer for the daily posting at due, once
-// the accounting-zone day the charge started in ends. A queue row due no
+// the accounting-zone day the charge started in ends. An account queued no
 // later is left unwritten, so intakes holding it never wait on the start.
 func queueRunningCharge(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, due, now time.Time) error {
-	row, err := q.GetUsagePending(ctx, gen.GetUsagePendingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
+	queued, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
 	switch {
-	case err == nil && !due.Before(row.DueAt):
+	case err == nil && !due.Before(queued):
 		return nil
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
-	return q.UpsertUsagePending(ctx, gen.UpsertUsagePendingParams{MerchantID: merchantID, Currency: currency, Now: now,
+	return q.QueueUsagePosting(ctx, gen.QueueUsagePostingParams{MerchantID: merchantID, Currency: currency, Now: now,
 		CustomerIds: []uuid.UUID{customer}, DueAts: []time.Time{due}})
 }
 
@@ -509,15 +509,19 @@ func (s *MoneyService) capacityFloor(ctx context.Context, q *gen.Queries, mercha
 	if owed, err = s.balances(q, merchantID).Owed(ctx, customer, currency); err != nil {
 		return 0, 0, err
 	}
-	settings, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
+	settings, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, err
 	}
-	var row *gen.BillingMoneySetting
-	if err == nil {
-		row = &settings
+	arrears := err == nil && billingMode(settings) == BillingModeArrears
+	if arrears {
+		c, err := readCollection(ctx, q, merchantID, customer)
+		if err != nil {
+			return 0, 0, err
+		}
+		arrears = !c.revoked
 	}
-	floor, _, _ = capacityFloors(row, owed, overdraft)
+	floor, _ = capacityFloors(arrears, ownCreditLimit(settings), owed, overdraft)
 	return floor, owed, nil
 }
 

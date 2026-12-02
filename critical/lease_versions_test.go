@@ -576,7 +576,7 @@ func TestLeaseVersions(t *testing.T) {
 		balance(t, w.alpha, customer, 900, 100, 1000)
 
 		second := numbered(2, usageInput(customer, "behind-a-posting", 1))
-		failWhileHeld("SELECT customer_id FROM "+pgx.Identifier{w.schema, "usage_pending"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR UPDATE", second)
+		failWhileHeld("SELECT customer_id FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR UPDATE", second)
 		balance(t, w.alpha, customer, 900, 100, 1000)
 		out = settleUsage(t, w.alpha, lease, second...)
 		require.EqualValues(t, 2, out.Usage.ThroughN)

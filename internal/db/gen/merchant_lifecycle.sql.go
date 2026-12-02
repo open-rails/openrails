@@ -22,17 +22,6 @@ func (q *Queries) CountMerchantRowsCustomerContacts(ctx context.Context, merchan
 	return count, err
 }
 
-const countMerchantRowsCustomerTiers = `-- name: CountMerchantRowsCustomerTiers :one
-SELECT count(*) FROM billing.customer_tiers WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsCustomerTiers(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsCustomerTiers, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countMerchantRowsDisputes = `-- name: CountMerchantRowsDisputes :one
 SELECT count(*) FROM billing.disputes WHERE merchant_id = $1
 `
@@ -70,9 +59,12 @@ func (q *Queries) CountMerchantRowsMandates(ctx context.Context, merchantID uuid
 }
 
 const countMerchantRowsMoneyAccounts = `-- name: CountMerchantRowsMoneyAccounts :one
-SELECT count(*) FROM billing.money_settings WHERE merchant_id = $1
+SELECT count(*) FROM billing.money_accounts WHERE merchant_id = $1
+  AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL)
 `
 
+// The accounts whose settings or earned tier a purge clears; their balances
+// stay with the transactions.
 func (q *Queries) CountMerchantRowsMoneyAccounts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsMoneyAccounts, merchantID)
 	var count int64
@@ -245,15 +237,6 @@ func (q *Queries) PurgeMerchantRowsCustomerContacts(ctx context.Context, merchan
 	return err
 }
 
-const purgeMerchantRowsCustomerTiers = `-- name: PurgeMerchantRowsCustomerTiers :exec
-DELETE FROM billing.customer_tiers WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsCustomerTiers(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerTiers, merchantID)
-	return err
-}
-
 const purgeMerchantRowsDisputes = `-- name: PurgeMerchantRowsDisputes :exec
 DELETE FROM billing.disputes WHERE merchant_id = $1
 `
@@ -282,7 +265,10 @@ func (q *Queries) PurgeMerchantRowsMandates(ctx context.Context, merchantID uuid
 }
 
 const purgeMerchantRowsMoneyAccounts = `-- name: PurgeMerchantRowsMoneyAccounts :exec
-DELETE FROM billing.money_settings WHERE merchant_id = $1
+UPDATE billing.money_accounts SET billing_mode = NULL, credit_limit_amount = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
+    usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_minimum_invoice_amount = NULL,
+    usage_due_at = NULL, updated_at = now()
+WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL)
 `
 
 func (q *Queries) PurgeMerchantRowsMoneyAccounts(ctx context.Context, merchantID uuid.UUID) error {

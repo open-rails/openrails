@@ -190,25 +190,43 @@ func TestTrustTiers(t *testing.T) {
 		requireTrust(t, s, bob(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 	})
 
-	t.Run("OR-J23-S47/a-named-customer-tier-controls-the-limit-until-cleared", func(t *testing.T) {
-		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
-		s.buy(t, "explicit-1")
-		s.buy(t, "explicit-2")
+	t.Run("OR-J23-S47/an-assigned-tier-is-a-floor-under-the-earned-tier", func(t *testing.T) {
+		s := tieredSales(t, usdTier("builder", 15_000_000, 0), usdTier("pro", 25_000_000, 0), usdTier("elite", 35_000_000, 0))
+		assign := func(tier string) {
+			t.Helper()
+			_, err := s.a.alpha.UpdateCustomer(t.Context(), alice(s), billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: tier}}})
+			require.NoError(t, err)
+		}
+		s.buy(t, "floor-1")
+		s.buy(t, "floor-2")
 		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 20_000_000)
 
-		_, err := s.a.alpha.UpdateCustomer(t.Context(), alice(s), billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: freeTier}}})
-		require.NoError(t, err)
-		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelExplicit, 20_000_000)
-		requireGraduated(t, s, alice(s), "held-back", false)
-		_, err = s.a.alpha.UpdateCustomer(t.Context(), alice(s), billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: "builder"}}})
-		require.NoError(t, err)
-		requireTrust(t, s, alice(s), "builder", billing.TrustLevelExplicit, 20_000_000)
-		requireGraduated(t, s, alice(s), "named-tier", true)
-
-		_, err = s.a.alpha.UpdateCustomer(t.Context(), alice(s), billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD"}}})
-		require.NoError(t, err)
+		// Below the earned tier, an assignment changes nothing.
+		assign(freeTier)
 		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 20_000_000)
-		requireGraduated(t, s, alice(s), "released", true)
+		requireGraduated(t, s, alice(s), "assigned-below", true)
+
+		// Above it, the assigned tier applies.
+		assign("pro")
+		requireTrust(t, s, alice(s), "pro", billing.TrustLevelExplicit, 20_000_000)
+		requireTierView(t, trustViews(t, s, alice(s)), 0, alice(s), "pro", billing.TrustLevelExplicit, 50_000_000)
+
+		// The earned tier rising past it takes over, with no refresh.
+		s.buy(t, "floor-3")
+		s.buy(t, "floor-4")
+		requireTrust(t, s, alice(s), "elite", billing.TrustLevelRule, 40_000_000)
+		requireTierView(t, trustViews(t, s, alice(s)), 0, alice(s), "elite", billing.TrustLevelRule, 50_000_000)
+
+		// A tier the merchant does not declare outranks the declared ones.
+		assign("partner")
+		requireTrust(t, s, alice(s), "partner", billing.TrustLevelExplicit, 40_000_000)
+
+		// Clearing the assignment leaves the earned tier, evaluated all along.
+		assign("")
+		requireTrust(t, s, alice(s), "elite", billing.TrustLevelRule, 40_000_000)
+		c, err := s.a.alpha.GetCustomer(t.Context(), alice(s))
+		require.NoError(t, err)
+		require.Empty(t, c.Settings.TrustLevels)
 	})
 
 	t.Run("OR-J23-S48/a-gates-view-carries-the-computed-tier-and-its-policy", func(t *testing.T) {
@@ -332,7 +350,7 @@ func TestTrustTiers(t *testing.T) {
 		// A payment write in flight holds Alice's tier.
 		held, err := s.a.pool.Begin(t.Context())
 		require.NoError(t, err)
-		_, err = held.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{s.a.schema, "customer_tiers"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR UPDATE",
+		_, err = held.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{s.a.schema, "money_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR NO KEY UPDATE",
 			s.a.alpha.MerchantID().UUID(), alice(s).UUID())
 		require.NoError(t, err)
 

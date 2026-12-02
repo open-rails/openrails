@@ -24,8 +24,8 @@ func selfAccountCustomer(r *httprequest.Request) (identity.CustomerID, bool) {
 	return identity.CustomerID(scope.Customer()), true
 }
 
-// GetMe answers the customer's own summary: money per currency, the card
-// that pays each currency, and the low-balance line of each balance.
+// GetMe answers the customer's own summary: money per currency, the default
+// card, and the low-balance line of each balance.
 func GetMe(r *httprequest.Request) {
 	customer, ok := selfAccountCustomer(r)
 	if !ok {

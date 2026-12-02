@@ -75,12 +75,11 @@ func (q *Queries) ListCustomerOverdueUsageInvoices(ctx context.Context, arg List
 }
 
 const listCustomerPolicyInputs = `-- name: ListCustomerPolicyInputs :many
-SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, c.billing_policy, ms.tier, pt.earned_tier,
-    (pt.customer_id IS NOT NULL AND pt.earned_tier IS NULL)::boolean AS tier_waiting
+SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, c.billing_policy, a.assigned_tier, a.earned_tier,
+    (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
 FROM unnest($1::uuid[], $2::text[]) AS k (customer_id, currency)
 JOIN billing.customers c ON c.merchant_id = $3::uuid AND c.id = k.customer_id
-LEFT JOIN billing.money_settings ms ON ms.merchant_id = c.merchant_id AND ms.customer_id = c.id AND ms.currency = k.currency
-LEFT JOIN billing.customer_tiers pt ON pt.merchant_id = c.merchant_id AND pt.customer_id = c.id AND pt.currency = k.currency
+LEFT JOIN billing.money_accounts a ON a.merchant_id = c.merchant_id AND a.customer_id = c.id AND a.currency = k.currency
 `
 
 type ListCustomerPolicyInputsParams struct {
@@ -93,7 +92,7 @@ type ListCustomerPolicyInputsRow struct {
 	CustomerID    uuid.UUID
 	Currency      string
 	BillingPolicy *string
-	Tier          *string
+	AssignedTier  *string
 	EarnedTier    *string
 	TierWaiting   bool
 }
@@ -113,7 +112,7 @@ func (q *Queries) ListCustomerPolicyInputs(ctx context.Context, arg ListCustomer
 			&i.CustomerID,
 			&i.Currency,
 			&i.BillingPolicy,
-			&i.Tier,
+			&i.AssignedTier,
 			&i.EarnedTier,
 			&i.TierWaiting,
 		); err != nil {

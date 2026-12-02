@@ -211,7 +211,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	logf("[posting] daily posting: %s in %.1fs %s", r.DailyPosting.State, r.DailyPosting.Seconds, r.DailyPosting.Error)
 	var after2, pending int64
 	_ = e.pool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{schema}.Sanitize()+".usage_receipts").Scan(&after2)
-	_ = e.pool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{schema}.Sanitize()+".usage_pending WHERE due_at <= $1", clock.Now()).Scan(&pending)
+	_ = e.pool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{schema}.Sanitize()+".money_accounts WHERE usage_post_due_at <= $1", clock.Now()).Scan(&pending)
 	r.DailyPostings = after2 - before
 	r.check("daily-posting-posts-everyone", r.DailyPosting.State == "completed" && pending == 0, "%d postings by the daily posting, %d customers still due", r.DailyPostings, pending)
 	e.checkPostedOnce(ctx, r, schema, id)

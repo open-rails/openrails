@@ -160,9 +160,8 @@ type Subscription struct {
 	RailSubscriptionID string `json:"rail_subscription_id"` // Subscription ID from rail
 	// PspID is the PSP that owns this subscription.
 	PspID uuid.UUID `json:"psp_id"`
-	// PaymentMethodID is the subscription's own card. nil on a card
-	// subscription follows the customer's default for its currency
-	// (subscriptions.PaymentMethodOf).
+	// PaymentMethodID is the subscription's own card. nil on a priced card
+	// subscription follows the customer's default (subscriptions.PaymentMethodOf).
 	PaymentMethodID *uuid.UUID `json:"payment_method_id"`
 
 	// Manual rebill attempt fields for NMI

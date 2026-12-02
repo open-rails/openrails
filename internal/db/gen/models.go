@@ -11,19 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// A customer's balance and what it owes in one currency or unit, read in one row on the admission path: amount is its lots' remaining units, owed the sum of its owed transactions. Moved only by balance.Post with each transaction.
-type BillingBalance struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	Amount     int64
-	// What the customer owes in arrears (positive); nothing is owed in a merchant's own unit.
-	Owed int64
-	// When the customer first held or owed in the currency: the anchor of its anniversary usage periods.
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
 // Every movement of a customer's balance and of what it owes, single-entry and append-only: amount moves the balance (and the lot it names), owed what the customer owes in arrears. Never updated: a reversal is a new row. Retention: permanent, never pruned.
 type BillingBalanceTransaction struct {
 	MerchantID uuid.UUID
@@ -207,19 +194,10 @@ type BillingCustomer struct {
 	ContactDirectoryUpdatedAt *time.Time
 	// The last write to the kept directory contact, served as SCIM meta.lastModified. NULL until a contact is kept.
 	ContactUpdatedAt *time.Time
-}
-
-// The resolved earned trust tier and next evaluation per customer and currency.
-type BillingCustomerTier struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	// The last tier earned under the merchant rules; it serves while a refresh is due. NULL until first computed.
-	EarnedTier *string
-	// The next age threshold, or when a refresh fell due.
-	NextTierAt *time.Time
-	// The merchants.tier_rules_generation earned_tier was computed under; NULL until first computed.
-	RulesGeneration *int64
+	// Collects the customer's usage invoices in every fiat currency and pays its card subscriptions that have no card of their own.
+	DefaultPaymentMethodID *uuid.UUID
+	// When the customer revoked its collection agreement; each balance then spends only what it holds until a default card is set again.
+	CollectionRevokedAt *time.Time
 }
 
 // A merchant's saved staff-dashboard layout (which widgets, where); a merchant without a row sees the built-in overview.
@@ -673,10 +651,9 @@ type BillingMandate struct {
 	// The gateway account its references belong to; a charge through another account never cites them.
 	PspID uuid.UUID
 	Rail  string
-	// recurring covers one subscription, unscheduled collection in one currency, card_on_file one-click reuse.
+	// recurring covers one subscription, unscheduled the customer's collection on its default card, card_on_file one-click reuse.
 	Kind           string
 	SubscriptionID *uuid.UUID
-	Currency       *string
 	// requires_reconsent: merchant-initiated charges wait for fresh consent.
 	Status    string
 	EndReason *string
@@ -748,31 +725,40 @@ type BillingMerchantConfigChange struct {
 	OperationID *uuid.UUID
 }
 
-// A customer's billing settings per currency: prepaid or billed in arrears, credit limit, default card, trust tier, and when its usage is next billed.
-type BillingMoneySetting struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	BillingMode string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	Tier        *string
-	Currency    string
-	// The arrears credit line; 0 allows no arrears.
-	CreditLimitAmount int64
-	// Collects the customer's invoices and pays its card subscriptions in this currency that have no card of their own.
-	DefaultPaymentMethodID *uuid.UUID
-	// When the customer revoked collection in this currency; admission then spends only the balance until a new default card.
-	CollectionRevokedAt *time.Time
-	// False inherits the merchant's usage-billing limit; true uses credit_limit_amount, even zero.
-	CreditLimitOverride bool
-	// Monthly UTC anchor of usage pricing and invoicing; threshold payments never move it.
+// A customer's money in one currency or unit, read in one row on the admission path: its balance and what it owes, its billing settings, its trust tier and when its usage next posts and bills. Any writer opens it with the defaults.
+type BillingMoneyAccount struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	// Its lots' remaining units. Moved only by balance.Post with each transaction, as owed is.
+	Balance int64
+	// What the customer owes in arrears (positive), the sum of its owed transactions; nothing is owed in a merchant's own unit.
+	Owed int64
+	// When the customer first held or owed in the currency, NULL before: the anchor of its anniversary usage periods.
+	BalanceOpenedAt *time.Time
+	// Prepaid or billed in arrears; NULL until a settings write chooses it, read as prepaid.
+	BillingMode *string
+	// The account's own arrears credit line, 0 allowing no arrears; NULL follows its billing policy's cap, else the merchant's usage terms.
+	CreditLimitAmount *int64
+	// The trust tier staff assigned; NULL for none.
+	AssignedTier *string
+	// The last tier earned under the merchant's rules; it serves while a refresh is due. NULL until first computed.
+	EarnedTier *string
+	// When the earned tier is next evaluated: its next age threshold, or when a refresh fell due. Set with no earned tier, its first evaluation is pending.
+	TierNextAt *time.Time
+	// The merchants.tier_rules_generation earned_tier was computed under; NULL until first computed.
+	TierRulesGeneration *int64
+	// Monthly UTC anchor of a usage-billed currency's pricing and invoicing; threshold payments never move it.
 	UsageBillingAnchor *time.Time
-	// The next monthly usage bill; NULL while nothing is pending.
+	// The next monthly usage bill, past until its check runs; NULL while nothing is pending.
 	UsageNextBillAt           *time.Time
 	UsageMinimumInvoiceAmount *int64
-	UsageCollectionDue        bool
-	// When the usage account is next checked; NULL while nothing is pending.
+	// When the usage account is next checked: its bill date, unless a threshold or a reopened debt pulled it to then. NULL while nothing is pending.
 	UsageDueAt *time.Time
+	// When its unposted usage and running charges next post: the end of the accounting-zone day of the oldest. NULL with none.
+	UsagePostDueAt *time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // Each change in a customer's MRR in one currency (new, expansion, contraction, churn, reactivation, correction): the history MRR reports sum. Retention: permanent, never pruned.
@@ -1948,16 +1934,6 @@ type BillingUsageDelivery struct {
 	CustomerIds []uuid.UUID
 	Events      []byte
 	CreatedAt   time.Time
-}
-
-// Queue of customers, per currency, with usage or running charges not yet posted to the balance, and when each is next due to post.
-type BillingUsagePending struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	// The end of the accounting-zone day of its oldest unposted usage or running charge.
-	DueAt     time.Time
-	UpdatedAt time.Time
 }
 
 // What each usage posting charged a customer in one currency (per period, meter and running charge, and what was forgiven); never changed. Retention: permanent, never pruned.

@@ -13,7 +13,7 @@ ORDER BY id FOR NO KEY UPDATE;
 -- name: ListUsageBalanceAccounts :many
 -- The first usage opens a zero balance. A prepaid threshold crossing needs
 -- past funding or an active running charge with its own spending floor.
-SELECT b.customer_id::uuid FROM billing.balances b
+SELECT b.customer_id::uuid FROM billing.money_accounts b
 WHERE b.merchant_id=sqlc.arg(merchant_id)::uuid AND b.customer_id=ANY(sqlc.arg(customer_ids)::uuid[])
   AND b.currency=sqlc.arg(currency)::text
   AND (EXISTS (

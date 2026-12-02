@@ -249,7 +249,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	}
 	if charge != nil && !charge.Manual && charge.Reuse {
 		if err := mandates.RecordStored(ctx, q, mandates.Stored{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
-			Rail: charge.Rail, Currency: invoice.Currency, Lineage: *charge.lineage(), AcceptedAt: now}); err != nil {
+			Rail: charge.Rail, Lineage: *charge.lineage(), AcceptedAt: now}); err != nil {
 			return "", err
 		}
 	}
