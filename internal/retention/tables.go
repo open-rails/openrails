@@ -64,7 +64,7 @@ var Tables = map[string]Table{
 	"operation_log":                 {Rows, "rows are deleted 25 months (761 days) after occurred_at."},
 	"operator_findings":             {Rows, "resolved findings are deleted 12 months (366 days) after they were resolved and last seen."},
 	"operator_finding_records":      {Rows, "deleted with their finding."},
-	"collection_attempts":           {Rows, "attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent."},
+	"collection_attempts":           {Rows, "invoice attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent."},
 	"parked_provider_subscriptions": {Rows, "released parks are deleted 90 days after released_at."},
 	"invoices":                      {Permanent, permanent},
 	"invoice_lines":                 {Rows, "deleted with their invoice."},

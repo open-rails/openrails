@@ -191,7 +191,7 @@ type BillingCheckoutSessionLine struct {
 	ProviderAccessDefault bool
 }
 
-// One attempt to pay an invoice or checkout session through one PSP. Each invoice or session has at most one live attempt. Retention: invoice attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is retained.
+// One attempt to pay an invoice or checkout session through one PSP. Each invoice or session has at most one live attempt. Retention: invoice attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.
 type BillingCollectionAttempt struct {
 	ID             uuid.UUID
 	Rail           string

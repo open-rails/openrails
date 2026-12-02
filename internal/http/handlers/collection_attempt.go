@@ -46,7 +46,9 @@ func GetMyCheckoutCollectionAttempt(r *httprequest.Request) {
 	}
 }
 
-func GetCheckoutSessionCollectionAttempt(r *httprequest.Request) { readCheckoutCollectionAttempt(r, nil) }
+func GetCheckoutSessionCollectionAttempt(r *httprequest.Request) {
+	readCheckoutCollectionAttempt(r, nil)
+}
 
 func readCheckoutCollectionAttempt(r *httprequest.Request, actor *billingservice.InvoiceActor) {
 	id, ok := checkoutSessionID(r)
