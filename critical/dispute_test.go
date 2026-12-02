@@ -252,8 +252,8 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	require.Contains(t, cardStatuses(t, c.a, ann.customer), "disputed", "the card is never charged again")
 	require.Eventually(t, func() bool {
 		wakeJobs(t, fleet, "openrails.provider_operation")
-		return !c.p.core.ScheduleLive(ann.schedule) && c.count(t, "provider_intents", "subscription_id = $2 AND intent_type = 'nmi_delete_subscription' AND status = 'succeeded' AND payload->>'chargeback' = $3",
-			charged.ID.UUID(), cases.Items[0].ID.String()) == 1
+		return !c.p.core.ScheduleLive(ann.schedule) && c.count(t, "provider_intents", "subscription_id = $2 AND intent_type = 'nmi_delete_subscription' AND status = 'succeeded' AND origin_reason = $3",
+			charged.ID.UUID(), "CHARGEBACK "+cases.Items[0].ID.String()+" of its charge") == 1
 	}, time.Minute, 200*time.Millisecond, "the notice deletes the charged schedule at NMI, disarmed, and the stop names the case")
 	require.Zero(t, c.count(t, "merchant_controls", "destructive_armed"), "nothing armed destructive actions")
 
