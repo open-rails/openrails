@@ -8,6 +8,7 @@ import (
 	"github.com/goccy/go-yaml"
 	"github.com/goccy/go-yaml/ast"
 	"github.com/goccy/go-yaml/parser"
+	"github.com/goccy/go-yaml/token"
 	"io"
 )
 
@@ -71,8 +72,40 @@ func (v *applicationYAMLGuard) Visit(node ast.Node) ast.Visitor {
 	case ast.AnchorType, ast.AliasType, ast.MergeKeyType, ast.TagType:
 		v.state.err = fmt.Errorf("configuration YAML aliases, anchors, merge keys and tags are not supported")
 		return nil
+	case ast.SequenceType:
+		if key, text := splitFlowScalar(node.(*ast.SequenceNode)); key != nil {
+			v.state.err = fmt.Errorf("configuration YAML line %d: quote %q: in a [list] inside {…}, the YAML parser misreads a value holding \":\" as a mapping", key.Position.Line, text)
+			return nil
+		}
 	}
 	return &applicationYAMLGuard{depth: v.depth + 1, state: v.state}
+}
+
+// splitFlowScalar is the first plain scalar of a flow sequence that the
+// parser split at a ":" with no space after it (a:b). YAML reads one scalar;
+// goccy/go-yaml, inside a flow mapping, reads the mapping {a: b}.
+func splitFlowScalar(seq *ast.SequenceNode) (*token.Token, string) {
+	if !seq.IsFlowStyle {
+		return nil, ""
+	}
+	for _, item := range seq.Values {
+		pair, ok := item.(*ast.MappingValueNode)
+		if m, isMap := item.(*ast.MappingNode); isMap && !m.IsFlowStyle && len(m.Values) == 1 {
+			pair, ok = m.Values[0], true
+		}
+		if !ok {
+			continue
+		}
+		_, scalar := pair.Value.(ast.ScalarNode)
+		colon, key, value := pair.Start, pair.Key.GetToken(), pair.Value.GetToken()
+		if !scalar || colon == nil || key == nil || value == nil || key.Indicator != token.NotIndicator ||
+			(value.Indicator != token.NotIndicator && value.Indicator != token.QuotedScalarIndicator) ||
+			value.Position.Line != colon.Position.Line || value.Position.Offset != colon.Position.Offset+1 {
+			continue
+		}
+		return key, key.Value + ":" + value.Value
+	}
+	return nil, ""
 }
 
 func applicationJSONValue(d *json.Decoder, depth int) error {
