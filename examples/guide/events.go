@@ -20,7 +20,7 @@ func Fulfil(ctx context.Context, shop *openrails.Client, db *pgxpool.Pool) error
 			return err
 		}
 		page, err := shop.ListEvents(ctx, billing.EventListParams{After: cursor, Limit: 100,
-			Types: []string{string(billing.HostEventInvoiceCompleted)}})
+			Types: []string{string(billing.HostEventInvoicePaid)}})
 		var status *billing.StatusError
 		if errors.As(err, &status) && status.Code == billing.CodeEventCursorExpired {
 			return rebuild(ctx, db) // 410: re-derive your state, then start a new cursor

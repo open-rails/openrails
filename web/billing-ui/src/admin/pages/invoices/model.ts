@@ -19,7 +19,7 @@ export const usageActionDescriptions: Record<UsageAction, string> = {
 // invoice in its state: none while a collection is in progress.
 export function usageActions(invoice: Invoice): UsageAction[] {
   const usage = invoice.usage
-  if (invoice.collection_owner !== "engine" || !usage || BigInt(usage.amount_due) <= 0n) return []
+  if (invoice.payment.status === "processing" || invoice.collection_owner !== "engine" || !usage || BigInt(usage.amount_due) <= 0n) return []
   switch (invoice.status) {
     case "open":
       return ["record_payment", "mark_uncollectible", "waive_balance"]
@@ -30,8 +30,8 @@ export function usageActions(invoice: Invoice): UsageAction[] {
 }
 export function usageResultMessage(result: Invoice | Payment) {
   if ("kind" in result) return "Payment recorded."
-  if (result.status === "complete") return "Invoice paid."
-  if (result.status === "processing")
+  if (result.status === "paid") return "Invoice paid."
+  if (result.payment.status === "processing")
     return "Collection is pending verification. No new collection should be started."
   return "Invoice updated."
 }

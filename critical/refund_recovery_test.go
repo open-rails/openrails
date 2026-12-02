@@ -28,11 +28,10 @@ func purchasedSale(t *testing.T, configure ...func(*world)) (*authorityWorld, *p
 	t.Helper()
 	a, p := newPaymentWorld(t, configure...)
 	input := saleInput(t, a, p)
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "sale-for-refund"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "sale-for-refund"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	invoice := paidCheckoutInvoice(t, a, raw)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return a, p, invoice
 }
@@ -42,7 +41,7 @@ func purchasedNMISale(t *testing.T) (*authorityWorld, *nmiJournal, billing.Payme
 	a, p := newNMIWorld(t)
 	invoice := nmiCheckoutInvoice(t, a, "refund-sale", false)
 	invoice = payNMICheckout(t, a, invoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), true)
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return a, p, *invoice.Payment.PaymentID
 }

@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/logx"
@@ -11,8 +13,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
-// Framing frames an embedded payment page's page, /pay/{invoice_id}, by the origins
-// its merchant registered. The invoice id is not a credential: it only picks
+// Framing scopes the embedded payment page to the origins
+// its merchant registered. The resource ID only picks
 // which registered origins may frame the page. A lookup that fails frames
 // nothing.
 func (s *Store) Framing(settings db.MerchantConfig) Framing {
@@ -20,14 +22,20 @@ func (s *Store) Framing(settings db.MerchantConfig) Framing {
 		if r.Method != http.MethodGet || s == nil || s.db == nil || settings == nil {
 			return nil
 		}
-		invoice, ok := pageInvoice(r)
+		raw, ok := strings.CutPrefix(r.URL.Path, PagePrefix)
 		if !ok {
 			return nil
 		}
 		ctx := r.Context()
-		mids, err := s.db.GenDirectory().ResolveEmbeddedPayURLMerchant(ctx, invoice.UUID())
+		var mids []uuid.UUID
+		var err error
+		if id, parseErr := billing.ParseInvoiceID(raw); parseErr == nil && !id.IsZero() {
+			mids, err = s.db.GenDirectory().ResolveEmbeddedPayURLMerchant(ctx, id.UUID())
+		} else if id, parseErr := billing.ParseCheckoutSessionID(raw); parseErr == nil && !id.IsZero() {
+			mids, err = s.db.GenDirectory().ResolveEmbeddedCheckoutPayURLMerchant(ctx, id.UUID())
+		}
 		if err != nil {
-			s.Log.WarnContext(ctx, "payment page: cannot resolve an embedded invoice's merchant", logx.Err(err))
+			s.Log.WarnContext(ctx, "payment page: cannot resolve an embedded page's merchant", logx.Err(err))
 			return nil
 		}
 		if len(mids) != 1 {
@@ -41,17 +49,4 @@ func (s *Store) Framing(settings db.MerchantConfig) Framing {
 		}
 		return merchantconfig.EmbedOrigins(doc)
 	}
-}
-
-// pageInvoice is the invoice a page's path names.
-func pageInvoice(r *http.Request) (billing.InvoiceID, bool) {
-	raw, ok := strings.CutPrefix(r.URL.Path, PagePrefix)
-	if !ok {
-		return billing.InvoiceID{}, false
-	}
-	id, err := billing.ParseInvoiceID(raw)
-	if err != nil || id.IsZero() {
-		return billing.InvoiceID{}, false
-	}
-	return id, true
 }

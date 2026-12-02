@@ -42,7 +42,7 @@ func TestDoNotRetry(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var paid billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &paid))
-		require.Equal(t, billing.InvoiceComplete, paid.Status)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
 		subscriptionState(t, a, sub.ID, "active")
 		require.Len(t, p.effects(t), 2, "enrollment and the renewal on the new card")
 	})
@@ -183,7 +183,7 @@ func myRenewalInvoice(t *testing.T, a *authorityWorld, id billing.SubscriptionID
 
 func payMyRenewal(t *testing.T, a *authorityWorld, invoice billing.Invoice, method billing.PaymentMethodID, key string) (int, []byte) {
 	t.Helper()
-	return a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: invoice.Total, Payment: billing.InvoicePaymentParams{PaymentMethodID: &method}}, map[string]string{"Idempotency-Key": key})
+	return a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: invoice.Total, Payment: billing.PaymentParams{PaymentMethodID: &method}}, map[string]string{"Idempotency-Key": key})
 }
 
 // paymentIntentCreates counts the PaymentIntents Stripe was asked to create.

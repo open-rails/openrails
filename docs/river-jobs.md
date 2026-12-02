@@ -67,7 +67,7 @@ Each `openrails.billing_pass` job runs these scans in order within its own River
 | `openrails.credit_expiry` | Settles the remaining units of expired credit lots. [Source](../internal/river/jobs_credit_expiry.go) |
 | `openrails.earned_tier_refresh` | Merchants with an earned tier due (an age threshold, or a payment a replica could not evaluate) or computed under replaced trust rules, refreshed as `openrails.tier_refresh` does. [Source](../internal/modules/merchantconfig/earned_tiers.go) |
 | `openrails.delinquency` | Tells each delinquency onset time began within the last week (a usage invoice falling due, a grace window ending), once; the state itself is computed from the invoices. [Source](../internal/river/jobs_delinquency.go) |
-| `openrails.invoice_expiry` | Expired invoices and attempts, including abandoned card saves. [Source](../internal/river/jobs_invoice_expiry.go) |
+| `openrails.checkout_session_expiry` | Expired checkout sessions and attempts, including abandoned card saves. [Source](../internal/river/jobs_checkout_expiry.go) |
 | `openrails.usage_invoices` | Due usage bills and collections. [Source](../internal/river/jobs_usage_invoices.go) |
 | `openrails.stored_card_refresh_due` | Stored cards due for account updater checks before renewal. [Source](../internal/river/jobs_stored_card_refresh.go) |
 | `openrails.operation_wakes` | Live provider operations more than an hour overdue that need another wake. [Source](../internal/river/jobs_operation_wakes.go) |

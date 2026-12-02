@@ -29,13 +29,12 @@ func TestPublicLifecycle(t *testing.T) {
 	t.Run("OR-J38-S95/customer-cancel-preserves-usage-and-merchant-invoices", func(t *testing.T) {
 		a, customer, usage := openUsageInvoice(t)
 		_, price := publicSale(t, a, "merchant-cancel", 5_000_000, nil)
-		created, err := a.alphaRemote.CreateInvoice(t.Context(), "merchant-cancel", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		created, err := a.alphaRemote.CreateInvoice(t.Context(), "merchant-cancel", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOriginMerchant, created.Origin)
 		for _, id := range []billing.InvoiceID{usage, created.ID} {
 			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+id.String()+"/cancel", a.aliceToken, nil)
-			require.Equal(t, http.StatusConflict, status, string(raw))
-			require.Contains(t, string(raw), `"code":"invoice_not_cancelable"`)
+			require.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, status, string(raw))
 			invoice, err := a.alphaRemote.GetInvoice(t.Context(), id)
 			require.NoError(t, err)
 			require.Equal(t, billing.InvoiceOpen, invoice.Status)
@@ -46,9 +45,9 @@ func TestPublicLifecycle(t *testing.T) {
 		require.Positive(t, count)
 		require.EqualValues(t, 30_000_000, owed)
 		owedIsReceivable(t, a, customer, owed)
-		canceled, err := a.alphaRemote.CancelInvoice(t.Context(), created.ID)
+		voided, err := a.alphaRemote.VoidInvoice(t.Context(), created.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceCanceled, canceled.Status)
+		require.Equal(t, billing.InvoiceVoid, voided.Status)
 	})
 
 	t.Run("OR-J04-S02/cached-catalog-and-credentials-remain-merchant-bound", func(t *testing.T) {
@@ -156,7 +155,7 @@ func TestPublicLifecycle(t *testing.T) {
 	t.Run("OR-J04-S06/adapters-preserve-credential-and-encoded-path-boundaries", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		_, price := publicSale(t, a, "adapter-control", 9_990_000, nil)
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "adapter-owned-invoice", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.CreateInvoice(t.Context(), "adapter-owned-invoice", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		selection := openrails.Routes{Prefix: "/billing", Auth: a.auth.Authenticator()}
 		missing := selection

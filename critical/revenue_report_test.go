@@ -32,8 +32,8 @@ func revenueReport(t *testing.T) {
 	s := newCreditShop(t, atClock(start), inZone("America/New_York"))
 	a, w := s.a, s.a.world
 
-	buy(t, a, s.p, "s15-annual", []billing.InvoiceLineParams{{PriceID: calendarPrice(t, a, "s15-annual", 120_000_000, 12)}}, 120_000_000)
-	lifetime := buy(t, a, s.p, "s15-lifetime", []billing.InvoiceLineParams{{PriceID: oneOffPrice(t, a, "s15-lifetime", 30_000_000, nil)}}, 30_000_000)
+	buy(t, a, s.p, "s15-annual", []billing.LineParams{{PriceID: calendarPrice(t, a, "s15-annual", 120_000_000, 12)}}, 120_000_000)
+	lifetime := buy(t, a, s.p, "s15-lifetime", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s15-lifetime", 30_000_000, nil)}}, 30_000_000)
 
 	// Owed beyond the balance, posted once New York's day ends (04:00 UTC),
 	// then repaid at face by a gift.
@@ -62,7 +62,7 @@ func revenueReport(t *testing.T) {
 	passAt(t, a, fleet, time.Date(2026, time.July, 1, 5, 0, 0, 0, time.UTC))
 	s.buy(t, s.pack(t, "s15-pack-b", 10_000_000, 10_000_000, 365), 10_000_000, "s15-pack-b")
 	a.clock.Advance(time.Date(2026, time.July, 5, 14, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
-	monthly := buy(t, a, s.p, "s15-monthly", []billing.InvoiceLineParams{{PriceID: calendarPrice(t, a, "s15-monthly", 10_000_000, 1)}}, 10_000_000)
+	monthly := buy(t, a, s.p, "s15-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "s15-monthly", 10_000_000, 1)}}, 10_000_000)
 
 	// The short pack lapses with ten credits, then its payment is charged
 	// back: its 11 credits come from the second pack and the gift.
@@ -142,7 +142,7 @@ func revenueReport(t *testing.T) {
 	a.clock.Advance(time.Date(2026, time.August, 3, 15, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
 	_, err = a.alpha.RefundPayment(t.Context(), "s15-monthly-refund", *monthly.Payment.PaymentID, billing.RefundPaymentParams{Amount: 2_000_000, Reason: "Partial refund"})
 	require.NoError(t, err)
-	buy(t, a, s.p, "s15-august", []billing.InvoiceLineParams{{PriceID: oneOffPrice(t, a, "s15-august", 7_000_000, nil)}}, 7_000_000)
+	buy(t, a, s.p, "s15-august", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s15-august", 7_000_000, nil)}}, 7_000_000)
 	passAt(t, a, fleet, time.Date(2026, time.August, 6, 5, 0, 0, 0, time.UTC))
 	require.Equal(t, june, reportFigures(t, a, "2026-06"), "June reads the same")
 	require.Equal(t, julyReport, reportFigures(t, a, "2026-07"), "July reads the same")

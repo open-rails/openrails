@@ -42,7 +42,7 @@ func TestUsageReceivable(t *testing.T) {
 			owedIsReceivable(t, a, customer, 20_000_000)
 			remit(t, a, invoice, 20_000_000, "bank-rest")
 			owedIsReceivable(t, a, customer, 0)
-			require.Equal(t, billing.InvoiceComplete, oneUsageInvoice(t, a, customer).Status)
+			require.Equal(t, billing.InvoicePaid, oneUsageInvoice(t, a, customer).Status)
 			require.Equal(t, []int64{-10_000_000, -20_000_000}, owedTransactions(t, w, "owed_payment"))
 			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
@@ -140,7 +140,7 @@ func TestUsageReceivable(t *testing.T) {
 			runUsageDue(t, fleet)
 			require.Eventually(t, func() bool {
 				rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-				return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoiceComplete && rows.Items[1].Status == billing.InvoiceComplete
+				return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoicePaid && rows.Items[1].Status == billing.InvoicePaid
 			}, 15*time.Second, 20*time.Millisecond, "the reopened debt is billed and collected")
 			owedIsReceivable(t, a, customer, 0)
 			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "a reopened debt is no new revenue")
@@ -179,7 +179,7 @@ func TestUsageReceivable(t *testing.T) {
 		owedIsReceivable(t, a, customer, 14_321_000)
 		require.Equal(t, []int64{14_321_000}, owedTransactions(t, w, "owed_reopened"))
 		require.EqualValues(t, -9_000, revenueIn(t, a.alpha, window(w), "USD")["chargebacks"], "the change is the chargeback's loss")
-		require.Equal(t, billing.InvoiceComplete, oneUsageInvoice(t, a, customer).Status, "the invoice stays as it was paid")
+		require.Equal(t, billing.InvoicePaid, oneUsageInvoice(t, a, customer).Status, "the invoice stays as it was paid")
 		// Replayed, the chargeback reopens nothing more.
 		_, err = service.Refund(ctx, payment.UUID(), "surplus-chargeback", 14_330_000, payments.ReversalChargeback)
 		require.NoError(t, err)
@@ -189,7 +189,7 @@ func TestUsageReceivable(t *testing.T) {
 		runUsageDue(t, fleet)
 		require.Eventually(t, func() bool {
 			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-			return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoiceComplete && rows.Items[1].Status == billing.InvoiceComplete
+			return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoicePaid && rows.Items[1].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		owedIsReceivable(t, a, customer, 0)
 
@@ -233,7 +233,7 @@ func TestUsageReceivable(t *testing.T) {
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 0)
 			require.Empty(t, owedTransactions(t, w, "owed_reopened"))
-			require.Equal(t, billing.InvoiceComplete, oneUsageInvoice(t, a, customer).Status)
+			require.Equal(t, billing.InvoicePaid, oneUsageInvoice(t, a, customer).Status)
 			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "refunds": -15_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			booksAudited(t, w)
 		})
@@ -310,7 +310,7 @@ func cardCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, bill
 	runUsageDue(t, fleet)
 	require.Eventually(t, func() bool {
 		rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
+		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
 	require.NotNil(t, invoice.Payment.PaymentID)
@@ -332,7 +332,7 @@ func surplusCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, b
 	_, err = a.alpha.StopRunningCharge(t.Context(), "surplus", billing.StopRunningChargeParams{})
 	require.NoError(t, err)
 	runUsageDue(t, fleet)
-	require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoiceComplete }, 15*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
 	require.EqualValues(t, 14_321_000, invoice.Total)
 	require.NotNil(t, invoice.Payment.PaymentID)

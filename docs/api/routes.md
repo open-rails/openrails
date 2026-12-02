@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (207), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (220), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`, `provisioning` (the merchant's provisioning token, or an application holding the route's permission, as `application`). Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -29,6 +29,8 @@ An invoice's Solana Pay transaction requests.
 |---|---|---|---|---|---|---|
 | GET | `/v1/invoices/{id}/solana-pay` | public | — | — | 200 `SolanaPayGetResponse` | when `solana` |
 | POST | `/v1/invoices/{id}/solana-pay` | public | — | `SolanaPayPostRequest` | 200 `SolanaPayPostResponse` | when `solana` |
+| GET | `/v1/checkout-sessions/{id}/solana-pay` | public | — | — | 200 `SolanaPayGetResponse` | when `solana` |
+| POST | `/v1/checkout-sessions/{id}/solana-pay` | public | — | `SolanaPayPostRequest` | 200 `SolanaPayPostResponse` | when `solana` |
 
 ## Customer (`/v1/me`)
 
@@ -37,15 +39,21 @@ A customer acting on its own account.
 | Method | Path | Tier | Permission | Request | Response | Notes |
 |---|---|---|---|---|---|---|
 | GET | `/v1/me/config` | customer | — | — | 200 `CustomerConfig` |  |
-| POST | `/v1/me/invoices/preview` | customer | — | `PreviewMyInvoiceParams` | 200 `InvoicePreview` |  |
-| POST | `/v1/me/invoices` | customer | — | `CreateMyInvoiceParams` | 200 `Invoice`<br>201 `Invoice` | `Idempotency-Key` |
 | GET | `/v1/me/invoices` | customer | — | — | 200 `ListPage<Invoice>` |  |
 | GET | `/v1/me/invoices/{id}` | customer | — | — | 200 `Invoice` |  |
-| GET | `/v1/me/invoices/{id}/payment-attempt` | customer | — | — | 200 `InvoicePaymentAttempt` | `Idempotency-Key` |
-| POST | `/v1/me/invoices/{id}/pay` | customer | — | `PayInvoiceParams` | 200 `Invoice` | `Idempotency-Key` |
-| POST | `/v1/me/invoices/{id}/confirm` | customer | — | `ConfirmInvoiceParams` | 200 `Invoice` |  |
+| GET | `/v1/me/invoices/{id}/collection-attempt` | customer | — | — | 200 `CollectionAttempt` | `Idempotency-Key` |
+| POST | `/v1/me/invoices/{id}/pay` | customer | — | `PayParams` | 200 `Invoice` | `Idempotency-Key` |
+| POST | `/v1/me/invoices/{id}/confirm` | customer | — | `ConfirmParams` | 200 `Invoice` |  |
 | POST | `/v1/me/invoices/{id}/pay-url-failure` | customer | — | — | 204 — |  |
-| POST | `/v1/me/invoices/{id}/cancel` | customer | — | — | 200 `Invoice` |  |
+| POST | `/v1/me/checkout-sessions` | customer | — | `CreateMyCheckoutSessionParams` | 200 `CheckoutSession`<br>201 `CheckoutSession` | `Idempotency-Key` |
+| POST | `/v1/me/checkout-sessions/preview` | customer | — | `PreviewMyCheckoutSessionParams` | 200 `Preview` |  |
+| GET | `/v1/me/checkout-sessions` | customer | — | — | 200 `ListPage<CheckoutSession>` |  |
+| GET | `/v1/me/checkout-sessions/{id}` | customer | — | — | 200 `CheckoutSession` |  |
+| GET | `/v1/me/checkout-sessions/{id}/collection-attempt` | customer | — | — | 200 `CollectionAttempt` | `Idempotency-Key` |
+| POST | `/v1/me/checkout-sessions/{id}/pay` | customer | — | `PayParams` | 200 `CheckoutSession` | `Idempotency-Key` |
+| POST | `/v1/me/checkout-sessions/{id}/confirm` | customer | — | `ConfirmParams` | 200 `CheckoutSession` |  |
+| POST | `/v1/me/checkout-sessions/{id}/expire` | customer | — | — | 200 `CheckoutSession` |  |
+| POST | `/v1/me/checkout-sessions/{id}/pay-url-failure` | customer | — | — | 204 — |  |
 | GET | `/v1/me/cart` | customer | — | — | 200 `Cart` |  |
 | PUT | `/v1/me/cart/lines/{price_id}` | customer | — | `SetCartLineParams` | 200 `Cart` |  |
 | DELETE | `/v1/me/cart` | customer | — | — | 204 — |  |
@@ -88,6 +96,8 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/admin/invoices/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Invoice` |  |
 | POST | `/v1/admin/invoices/{id}/waive-balance` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `Invoice` |  |
 | POST | `/v1/admin/invoices/{id}/mark-uncollectible` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `Invoice` |  |
+| GET | `/v1/admin/checkout-sessions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CheckoutSession>` |  |
+| GET | `/v1/admin/checkout-sessions/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CheckoutSession` |  |
 | GET | `/v1/admin/subscriptions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Subscription>` |  |
 | GET | `/v1/admin/subscriptions/dunning-plan` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `DunningPlan` |  |
 | GET | `/v1/admin/subscriptions/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Subscription` |  |
@@ -190,7 +200,6 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | GET | `/v1/merchant/billing-archive` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 200 `application/x-ndjson` |  |
 | POST | `/v1/merchant/billing-archive` | merchant | `merchant:config:manage`<br>`root:config:manage` | `application/x-ndjson` | 200 `BillingArchiveImport` |  |
 | POST | `/v1/merchant/billing-import` | merchant | `merchant:config:manage`<br>`root:config:manage` | `DeclaredBilling` | 200 `BillingImportResult` |  |
-| POST | `/v1/merchant/billing-import/preview` | merchant | `merchant:config:manage`<br>`root:config:manage` | `DeclaredBilling` | 200 `BillingImportResult` |  |
 | POST | `/v1/merchant/psp-imports` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreatePSPImportParams` | 202 `PSPImport` |  |
 | GET | `/v1/merchant/psp-imports` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<PSPImport>` |  |
 | GET | `/v1/merchant/psp-imports/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `PSPImport` |  |
@@ -253,10 +262,14 @@ The host backend's own calls, with `RouteGroups.Programmatic`: an application th
 
 | Method | Path | Tier | Permission | Request | Response | Notes |
 |---|---|---|---|---|---|---|
-| POST | `/v1/app/invoices/preview` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `PreviewInvoiceParams` | 200 `InvoicePreview` |  |
-| GET | `/v1/app/invoices/{id}/payment-attempt` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `InvoicePaymentAttempt` | `Idempotency-Key` |
+| POST | `/v1/app/invoices/preview` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `PreviewParams` | 200 `Preview` |  |
+| GET | `/v1/app/invoices/{id}/collection-attempt` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `CollectionAttempt` | `Idempotency-Key` |
 | POST | `/v1/app/invoices` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `CreateInvoiceParams` | 200 `Invoice`<br>201 `Invoice` | `Idempotency-Key` |
-| POST | `/v1/app/invoices/{id}/cancel` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `Invoice` |  |
+| POST | `/v1/app/invoices/{id}/void` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `Invoice` |  |
+| POST | `/v1/app/checkout-sessions` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | `CreateCheckoutSessionParams` | 200 `CheckoutSession`<br>201 `CheckoutSession` | `Idempotency-Key` |
+| POST | `/v1/app/checkout-sessions/preview` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | `PreviewParams` | 200 `Preview` |  |
+| GET | `/v1/app/checkout-sessions/{id}/collection-attempt` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | — | 200 `CollectionAttempt` | `Idempotency-Key` |
+| POST | `/v1/app/checkout-sessions/{id}/expire` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | — | 200 `CheckoutSession` |  |
 | POST | `/v1/app/entitlements/check` | application | `merchant:entitlements:read`<br>`root:entitlements:read` | `CheckEntitlementsParams` | 200 `EntitlementCheck` |  |
 | POST | `/v1/app/running-charges` | application | `merchant:usage:manage`<br>`root:usage:manage` | `StartRunningChargeParams` | 201 `RunningCharge`<br>200 `RunningCharge` |  |
 | POST | `/v1/app/running-charges/{reference}/stop` | application | `merchant:usage:manage`<br>`root:usage:manage` | `StopRunningChargeParams` | 200 `RunningCharge` |  |

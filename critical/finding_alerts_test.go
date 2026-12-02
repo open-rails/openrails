@@ -391,13 +391,12 @@ func TestFindingAlerts(t *testing.T) {
 		}
 		var subs []*billing.Subscription
 		for i, token := range tokens {
-			input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
-				Payment: &billing.InvoicePaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
-			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", token, input, map[string]string{"Idempotency-Key": fmt.Sprintf("wave-%d", i)})
+			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+				Payment: &billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": fmt.Sprintf("wave-%d", i)})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
-			require.Equal(t, billing.InvoiceComplete, invoice.Status)
+			invoice := paidCheckoutInvoice(t, a, raw)
+			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			require.NotNil(t, invoice.Lines[0].SubscriptionID)
 			sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
 			require.NoError(t, err)

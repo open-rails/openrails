@@ -31,10 +31,10 @@ func (s *Service) engineSubscriptionRecovery(ctx context.Context, sub *models.Su
 	}
 	id := billing.InvoiceID(invoice.ID)
 	out.InvoiceID = &id
-	switch billing.InvoicePaymentStatus(invoice.PaymentStatus) {
-	case billing.InvoicePaymentRequiresAction:
+	switch billing.PaymentIntentStatus(invoice.PaymentStatus) {
+	case billing.PaymentIntentRequiresAction:
 		out.BlockedReason = "authentication_required"
-	case billing.InvoicePaymentProcessing:
+	case billing.PaymentIntentProcessing:
 		out.BlockedReason = "payment_in_progress"
 	default:
 		out.Retryable = true

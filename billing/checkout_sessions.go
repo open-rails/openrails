@@ -1,0 +1,215 @@
+package billing
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/open-rails/openrails/catalog"
+)
+
+// CheckoutSessionID names a purchase that a customer can still pay.
+type CheckoutSessionID uuid.UUID
+
+const checkoutSessionIDPrefix = "cs_"
+
+func ParseCheckoutSessionID(s string) (CheckoutSessionID, error) {
+	id, err := parsePrefixedID("checkout session", checkoutSessionIDPrefix, s)
+	return CheckoutSessionID(id), err
+}
+
+func (id CheckoutSessionID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id CheckoutSessionID) IsZero() bool    { return id.UUID() == uuid.Nil }
+
+func (id CheckoutSessionID) String() string {
+	return formatPrefixedID(checkoutSessionIDPrefix, id.UUID())
+}
+
+func (id CheckoutSessionID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+
+func (id *CheckoutSessionID) UnmarshalText(text []byte) error {
+	parsed, err := ParseCheckoutSessionID(string(text))
+	*id = parsed
+	return err
+}
+
+// CheckoutSessionStatus is the purchase's lifecycle.
+type CheckoutSessionStatus string
+
+const (
+	CheckoutSessionOpen     CheckoutSessionStatus = "open"
+	CheckoutSessionComplete CheckoutSessionStatus = "complete"
+	CheckoutSessionExpired  CheckoutSessionStatus = "expired"
+)
+
+// CheckoutSessionOrigin identifies the party that prepared a purchase.
+type CheckoutSessionOrigin string
+
+const (
+	CheckoutSessionOriginCustomer CheckoutSessionOrigin = "customer"
+	CheckoutSessionOriginMerchant CheckoutSessionOrigin = "merchant"
+)
+
+// CheckoutSession is a purchase in progress with frozen terms and one payable
+// amount. Settlement creates its invoice.
+type CheckoutSession struct {
+	ID                  CheckoutSessionID     `json:"id"`
+	CustomerID          CustomerID            `json:"customer_id"`
+	CustomerContact     *CustomerContact      `json:"customer_contact,omitempty"`
+	Origin              CheckoutSessionOrigin `json:"origin"`
+	Status              CheckoutSessionStatus `json:"status"`
+	Currency            catalog.Currency      `json:"currency"`
+	Total               int64                 `json:"total,string"`
+	Lines               []CheckoutSessionLine `json:"lines"`
+	Payment             PaymentState          `json:"payment"`
+	PaymentOptions      []PaymentOption       `json:"payment_options"`
+	InvoiceID           *InvoiceID            `json:"invoice_id"`
+	PayURL              *string               `json:"pay_url"`
+	SuccessURL          *string               `json:"success_url"`
+	CancelURL           *string               `json:"cancel_url"`
+	SavedPaymentMethods bool                  `json:"saved_payment_methods"`
+	Embedded            bool                  `json:"embedded"`
+	// Facts is what OpenRails recorded of the checkout, on staff and
+	// application reads; null on the customer's own.
+	Facts       *CheckoutFacts `json:"facts"`
+	ExpiresAt   time.Time      `json:"expires_at"`
+	CreatedAt   time.Time      `json:"created_at"`
+	CompletedAt *time.Time     `json:"completed_at"`
+	ExpiredAt   *time.Time     `json:"expired_at"`
+}
+
+// CheckoutSessionLine freezes one set of catalog terms for the purchase.
+type CheckoutSessionLine struct {
+	PriceID               PriceID   `json:"price_id"`
+	ProductID             ProductID `json:"product_id"`
+	Description           string    `json:"description"`
+	Quantity              *int      `json:"quantity"`
+	UnitAmount            int64     `json:"unit_amount,string"`
+	Amount                int64     `json:"amount,string"`
+	BillingIntervalHours  *int      `json:"billing_interval_hours"`
+	BillingIntervalMonths *int      `json:"billing_interval_months"`
+	AccessDurationHours   *int      `json:"access_duration_hours"`
+}
+
+// CreateCheckoutSessionParams prepares a merchant's checkout for a customer.
+type CreateCheckoutSessionParams struct {
+	CustomerID    CustomerID            `json:"customer_id"`
+	Lines         []LineParams          `json:"lines"`
+	ExpectedTotal *int64                `json:"expected_total,string,omitempty"`
+	PayURL        *CheckoutPayURLParams `json:"pay_url,omitempty"`
+	Attribution   *Attribution          `json:"attribution,omitempty"`
+}
+
+// CheckoutPayURLParams makes a link that stays open through the session's
+// lifetime. The URLs can contain {CHECKOUT_SESSION_ID}.
+type CheckoutPayURLParams struct {
+	Embedded            bool    `json:"embedded,omitempty"`
+	SuccessURL          string  `json:"success_url"`
+	CancelURL           *string `json:"cancel_url,omitempty"`
+	SavedPaymentMethods bool    `json:"saved_payment_methods,omitempty"`
+}
+
+// CreateMyCheckoutSessionParams prepares the authenticated customer's purchase.
+// Payment optionally submits it in the same request with ExpectedTotal and an
+// Idempotency-Key.
+type CreateMyCheckoutSessionParams struct {
+	Lines         []LineParams            `json:"lines,omitempty"`
+	Cart          bool                    `json:"cart,omitempty"`
+	ExpectedTotal *int64                  `json:"expected_total,string,omitempty"`
+	Payment       *PaymentParams          `json:"payment,omitempty"`
+	Reusable      *bool                   `json:"reusable,omitempty"`
+	PayURL        *MyCheckoutPayURLParams `json:"pay_url,omitempty"`
+	Attribution   *Attribution            `json:"attribution,omitempty"`
+}
+
+// CheckoutSessionListParams selects purchases newest first. A customer's own
+// list always uses the identity from their credential.
+type CheckoutSessionListParams struct {
+	CustomerID CustomerID            `form:"customer_id"`
+	Status     CheckoutSessionStatus `form:"status"`
+	Origin     CheckoutSessionOrigin `form:"origin"`
+	PageRequest
+}
+
+// PreviewMyCheckoutSessionParams prices lines for the signed-in customer
+// without creating a checkout session: Lines, or the customer's cart (Cart
+// true).
+type PreviewMyCheckoutSessionParams struct {
+	Lines []LineParams `json:"lines,omitempty"`
+	Cart  bool         `json:"cart,omitempty"`
+}
+
+// MyCheckoutPayURLParams asks POST /v1/me/checkout-sessions for the
+// session's pay URL, embedded (the only kind a customer asks for) and framed
+// by the merchant's registered origins. It returns nowhere: the frame tells
+// its page when the checkout completes, and redirect PSPs come back inside
+// it. Only the merchant's own person, signed in, asks for one: it offers
+// their saved cards. It lasts as long as the session is open.
+type MyCheckoutPayURLParams struct {
+	Embedded bool `json:"embedded"`
+}
+
+// Attribution is where the merchant says a checkout came from: the
+// marketing source, medium, campaign, term and content (as utm_*), the
+// referrer and an affiliate. Each is optional, 1 to 100 bytes of printable
+// text without "@" or a card number; Referrer is a URL or host, kept as its
+// lowercase host only.
+type Attribution struct {
+	Source    *string `json:"source"`
+	Medium    *string `json:"medium"`
+	Campaign  *string `json:"campaign"`
+	Term      *string `json:"term"`
+	Content   *string `json:"content"`
+	Referrer  *string `json:"referrer"`
+	Affiliate *string `json:"affiliate"`
+}
+
+// CountrySource is which evidence a checkout's country came from.
+type CountrySource string
+
+const (
+	// CountrySourceBillingAddress is the billing address the customer gave.
+	CountrySourceBillingAddress CountrySource = "billing_address"
+	// CountrySourceCard is the card's issuing country, as its PSP reports it.
+	CountrySourceCard CountrySource = "card"
+	// CountrySourceIP is the country a trusted proxy reported for the
+	// customer's request; the address itself is never stored.
+	CountrySourceIP CountrySource = "ip"
+)
+
+// CustomerType is who a checkout's customer was when it was created.
+type CustomerType string
+
+const (
+	// CustomerTypeNew is a first purchase by a customer who never
+	// subscribed.
+	CustomerTypeNew CustomerType = "new"
+	// CustomerTypeReturning bought before, or subscribes now.
+	CustomerTypeReturning CustomerType = "returning"
+	// CustomerTypeReactivated subscribed before and subscribes to nothing
+	// now.
+	CustomerTypeReactivated CustomerType = "reactivated"
+)
+
+// CheckoutFacts is what OpenRails recorded of a checkout session: which
+// purchase it is for the customer,
+// how far they got, where they are, the language they read and the
+// merchant's attribution. Countries are ISO 3166-1 alpha-2; Country is the
+// billing address's, else the card's, else the IP's, as CountrySource says.
+type CheckoutFacts struct {
+	CustomerType CustomerType `json:"customer_type"`
+	// PurchaseNumber is 1 + the customer's paid purchases with the merchant
+	// when the checkout was created.
+	PurchaseNumber int `json:"purchase_number"`
+	// OpenedAt is when the customer first read the open checkout in person
+	// (the payment form loaded); SubmittedAt when they first asked to pay it.
+	OpenedAt       *time.Time     `json:"opened_at"`
+	SubmittedAt    *time.Time     `json:"submitted_at"`
+	Country        *string        `json:"country"`
+	CountrySource  *CountrySource `json:"country_source"`
+	BillingCountry *string        `json:"billing_country"`
+	CardCountry    *string        `json:"card_country"`
+	IPCountry      *string        `json:"ip_country"`
+	// Language is what the customer's browser preferred, language[-region].
+	Language    *string     `json:"language"`
+	Attribution Attribution `json:"attribution"`
+}

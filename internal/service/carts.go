@@ -13,7 +13,7 @@ import (
 
 // checkInvoiceLines refuses a request naming both or neither of lines and the
 // cart.
-func checkInvoiceLines(lines []billing.InvoiceLineParams, cart bool) error {
+func checkInvoiceLines(lines []billing.LineParams, cart bool) error {
 	switch {
 	case cart && len(lines) > 0:
 		return apperr.Invalidf("send lines or cart: true, not both").WithParam("cart")
@@ -25,7 +25,7 @@ func checkInvoiceLines(lines []billing.InvoiceLineParams, cart bool) error {
 
 // invoiceLinesOf is what an invoice request buys: its lines, or the customer's
 // cart.
-func invoiceLinesOf(ctx context.Context, rt *invoiceRuntime, customer billing.CustomerID, lines []billing.InvoiceLineParams, cart bool) ([]billing.InvoiceLineParams, error) {
+func invoiceLinesOf(ctx context.Context, rt *invoiceRuntime, customer billing.CustomerID, lines []billing.LineParams, cart bool) ([]billing.LineParams, error) {
 	if err := checkInvoiceLines(lines, cart); err != nil || !cart {
 		return lines, err
 	}
@@ -97,7 +97,7 @@ func (s *Service) cartView(ctx context.Context, rt *invoiceRuntime, actor Invoic
 	if err != nil {
 		return nil, err
 	}
-	out := &billing.Cart{Lines: []billing.InvoicePreviewLine{}, PaymentOptions: []billing.InvoicePaymentOption{}}
+	out := &billing.Cart{Lines: []billing.PreviewLine{}, PaymentOptions: []billing.PaymentOption{}}
 	if len(cart.Lines) == 0 {
 		return out, nil
 	}

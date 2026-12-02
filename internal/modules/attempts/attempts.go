@@ -98,6 +98,8 @@ type Attempt struct {
 	SubscriptionID, PaymentMethodID, PaymentID, ProviderIntentID *uuid.UUID
 	// InvoiceID is the invoice the attempt tried to pay.
 	InvoiceID *uuid.UUID
+	// CheckoutSessionID is the purchase the attempt tried to pay.
+	CheckoutSessionID *uuid.UUID
 	// Step keys an operation's attempts that carry no transaction id.
 	Step      string
 	TokenType string
@@ -174,7 +176,7 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 		Kind: string(a.Kind), Owner: string(OwnerNone), CardEntry: "saved", Source: "openrails", ObservedVia: "response",
 		Amount: a.Amount, Currency: optional(strings.ToUpper(a.Currency)), AttemptedAt: a.At.UTC(),
 		SubscriptionID: a.SubscriptionID, PaymentMethodID: a.PaymentMethodID, PaymentID: a.PaymentID,
-		ProviderIntentID: a.ProviderIntentID, Step: a.Step, InvoiceID: a.InvoiceID,
+		ProviderIntentID: a.ProviderIntentID, Step: a.Step, InvoiceID: a.InvoiceID, CheckoutSessionID: a.CheckoutSessionID,
 		TransactionID: optional(a.TransactionID), ResponseText: optional(truncate(a.Answer.Text, 128)),
 		ClientNetwork: optional(a.ClientNetwork),
 	}
@@ -318,7 +320,7 @@ func cardFromMethod(ctx context.Context, q *gen.Queries, a Attempt, row *gen.Ins
 // purchaseFor continues the buyer's open purchase on this target, or opens a
 // new one. A purchase ends when its target is approved or it goes quiet.
 func purchaseFor(ctx context.Context, q *gen.Queries, a Attempt) (uuid.UUID, error) {
-	last, err := q.LatestPaymentInvoiceAttempt(ctx, gen.LatestPaymentInvoiceAttemptParams{
+	last, err := q.LatestPaymentCollectionAttempt(ctx, gen.LatestPaymentCollectionAttemptParams{
 		MerchantID: a.MerchantID, CustomerID: a.CustomerID, PurchaseTarget: a.Target, Since: a.At.Add(-purchaseGap),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

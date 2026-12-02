@@ -349,7 +349,7 @@ SELECT
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_lots c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = $1::uuid AND r.id = $2::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid AND r.deleted_at IS NULL)
-  OR EXISTS(SELECT 1 FROM billing.invoice_attempts cs WHERE cs.merchant_id = $1::uuid AND cs.payment_id = $2::uuid AND cs.deleted_at IS NULL)
+  OR EXISTS(SELECT 1 FROM billing.collection_attempts cs WHERE cs.merchant_id = $1::uuid AND cs.payment_id = $2::uuid AND cs.deleted_at IS NULL)
   AS protected
 `
 
@@ -358,7 +358,7 @@ type PaymentHasProtectedDependentsParams struct {
 	PaymentID  uuid.UUID
 }
 
-// A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or invoice attempt is
+// A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or collection attempt is
 // retracted through convergence, never pruned.
 func (q *Queries) PaymentHasProtectedDependents(ctx context.Context, arg PaymentHasProtectedDependentsParams) (*bool, error) {
 	row := q.db.QueryRow(ctx, paymentHasProtectedDependents, arg.MerchantID, arg.PaymentID)
@@ -404,8 +404,8 @@ func (q *Queries) PruneSoftDeleteAccessBySubscription(ctx context.Context, arg P
 	return items, nil
 }
 
-const pruneSoftDeleteInvoiceAttemptsBySubscription = `-- name: PruneSoftDeleteInvoiceAttemptsBySubscription :execrows
-UPDATE billing.invoice_attempts
+const pruneSoftDeleteCollectionAttemptsBySubscription = `-- name: PruneSoftDeleteCollectionAttemptsBySubscription :execrows
+UPDATE billing.collection_attempts
 SET deleted_at = $1::timestamptz,
     updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid
@@ -413,14 +413,14 @@ WHERE merchant_id = $2::uuid
   AND deleted_at IS NULL
 `
 
-type PruneSoftDeleteInvoiceAttemptsBySubscriptionParams struct {
+type PruneSoftDeleteCollectionAttemptsBySubscriptionParams struct {
 	Now            time.Time
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
 }
 
-func (q *Queries) PruneSoftDeleteInvoiceAttemptsBySubscription(ctx context.Context, arg PruneSoftDeleteInvoiceAttemptsBySubscriptionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneSoftDeleteInvoiceAttemptsBySubscription, arg.Now, arg.MerchantID, arg.SubscriptionID)
+func (q *Queries) PruneSoftDeleteCollectionAttemptsBySubscription(ctx context.Context, arg PruneSoftDeleteCollectionAttemptsBySubscriptionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneSoftDeleteCollectionAttemptsBySubscription, arg.Now, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
 		return 0, err
 	}
@@ -458,7 +458,7 @@ SET deleted_at = $1::timestamptz,
 WHERE merchant_id = $2::uuid
   AND id = $3::uuid
   AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_session_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
 `
 
 type PruneSoftDeleteSubscriptionByIDParams struct {
@@ -514,7 +514,7 @@ func (q *Queries) PruneSoftDeleteSubscriptionByID(ctx context.Context, arg Prune
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
+			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ResumedAt,

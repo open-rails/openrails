@@ -221,7 +221,7 @@ const billing = createBillingClient({ baseUrl: "/billing/v1", fetch: auth.authFe
 ```
 
 `onPaid` is a hint for the page. Grant access from what OpenRails holds: an
-entitlement check (below) or the `invoice.completed` event
+entitlement check (below) or the `invoice.paid` event
 ([events](client.md#events)), never the browser's word.
 
 **6. Gate access.** Ask OpenRails which keys the signed-in user holds, in one

@@ -38,7 +38,7 @@ type QuotedLine struct {
 	Ownership  catalog.Ownership
 	ClaimKey   string
 	Credit     *models.CreditGrantSnapshot
-	Refusal    *billing.InvoiceLineRefusal
+	Refusal    *billing.LineRefusal
 }
 
 // Refused is the first refused line, -1 when every line can be bought.
@@ -52,13 +52,13 @@ func (q *Quote) Refused() int {
 }
 
 // Preview is the quote as the customer reads it.
-func (q *Quote) Preview(options []billing.InvoicePaymentOption) billing.InvoicePreview {
-	out := billing.InvoicePreview{Currency: catalog.Currency(q.Currency), Total: q.Total, Lines: make([]billing.InvoicePreviewLine, 0, len(q.Lines)), PaymentOptions: options}
+func (q *Quote) Preview(options []billing.PaymentOption) billing.Preview {
+	out := billing.Preview{Currency: catalog.Currency(q.Currency), Total: q.Total, Lines: make([]billing.PreviewLine, 0, len(q.Lines)), PaymentOptions: options}
 	if out.PaymentOptions == nil {
-		out.PaymentOptions = []billing.InvoicePaymentOption{}
+		out.PaymentOptions = []billing.PaymentOption{}
 	}
 	for _, l := range q.Lines {
-		line := billing.InvoicePreviewLine{Quantity: l.Quantity, UnitAmount: l.UnitAmount, Amount: l.Amount, Ownership: l.Ownership, Refusal: l.Refusal}
+		line := billing.PreviewLine{Quantity: l.Quantity, UnitAmount: l.UnitAmount, Amount: l.Amount, Ownership: l.Ownership, Refusal: l.Refusal}
 		if l.Price != nil {
 			line.PriceID, line.BillingIntervalHours, line.BillingIntervalMonths, line.AccessDurationHours = l.Price.PublicID, l.Price.BillingIntervalHours, l.Price.BillingIntervalMonths, l.Price.AccessDurationHours
 		}
@@ -92,14 +92,14 @@ func (q *Quote) Products() []*models.Product {
 	return out
 }
 
-func refusal(code, message string) *billing.InvoiceLineRefusal {
-	return &billing.InvoiceLineRefusal{Code: code, Message: message}
+func refusal(code, message string) *billing.LineRefusal {
+	return &billing.LineRefusal{Code: code, Message: message}
 }
 
 // CheckLines refuses a malformed request before anything is read.
-func CheckLines(lines []billing.InvoiceLineParams) error {
-	if len(lines) == 0 || len(lines) > billing.MaxInvoiceLines {
-		return apperr.Invalidf("an invoice has 1 to %d lines", billing.MaxInvoiceLines).WithParam("lines")
+func CheckLines(lines []billing.LineParams) error {
+	if len(lines) == 0 || len(lines) > billing.MaxLines {
+		return apperr.Invalidf("an invoice has 1 to %d lines", billing.MaxLines).WithParam("lines")
 	}
 	seen := map[billing.PriceID]bool{}
 	for i, l := range lines {
@@ -117,9 +117,9 @@ func CheckLines(lines []billing.InvoiceLineParams) error {
 	return nil
 }
 
-// quote prices lines for customer through q (the caller's transaction when
+// Quote prices lines for customer through q (the caller's transaction when
 // creating). exceptInvoice's own claims do not refuse it.
-func (s *Service) quote(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, lines []billing.InvoiceLineParams, exceptInvoice uuid.UUID, at time.Time) (*Quote, error) {
+func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, lines []billing.LineParams, exceptInvoice uuid.UUID, at time.Time) (*Quote, error) {
 	if err := CheckLines(lines); err != nil {
 		return nil, err
 	}
@@ -254,7 +254,7 @@ func (s *Service) quote(ctx context.Context, q *gen.Queries, merchantID, custome
 
 // chosenAmount is the price a line buys at: the price, or, when its customer
 // chooses the amount, a copy at the amount chosen within its bounds.
-func chosenAmount(price *models.Price, amount *int64) (*models.Price, *billing.InvoiceLineRefusal) {
+func chosenAmount(price *models.Price, amount *int64) (*models.Price, *billing.LineRefusal) {
 	if price.CustomerAmount == nil {
 		if amount != nil {
 			return price, refusal(RefusalAmountNotAllowed, "The price is fixed: send no amount.")
@@ -281,7 +281,7 @@ func chosenAmount(price *models.Price, amount *int64) (*models.Price, *billing.I
 // lineQuantity is a line's quantity under its price: seats within a per-seat
 // price's bounds (its minimum when omitted), none on another recurring price,
 // units of a consumable, and 1 on another one-time price.
-func lineQuantity(price *models.Price, ownership catalog.Ownership, asked *int) (*int, *billing.InvoiceLineRefusal) {
+func lineQuantity(price *models.Price, ownership catalog.Ownership, asked *int) (*int, *billing.LineRefusal) {
 	one := 1
 	if price.IsRecurring() {
 		low, high, perSeat := SeatBounds(price)
@@ -385,7 +385,7 @@ func (s *Service) refuseOwned(ctx context.Context, q *gen.Queries, merchantID, c
 			continue
 		}
 		for _, c := range claims {
-			if c.ClaimKey != l.ClaimKey || c.HolderType == "invoice" && (c.InvoiceID == exceptInvoice || lapsed[c.InvoiceID]) {
+			if c.ClaimKey != l.ClaimKey || (c.HolderType == "invoice" || c.HolderType == "checkout_session") && (c.HolderID == exceptInvoice || lapsed[c.HolderID]) {
 				continue
 			}
 			l.Refusal = claimRefusal(c)
@@ -404,25 +404,24 @@ func (s *Service) refuseOwned(ctx context.Context, q *gen.Queries, merchantID, c
 	return nil
 }
 
-// lapsedHolders are the claims' holding invoices past their expiry, whose
-// claims refuse nothing: a create expires them before it claims.
+// lapsedHolders identifies expired checkout sessions that can release a claim;
+// an invoice never expires.
 func lapsedHolders(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, claims []gen.BillingOwnershipClaim, at time.Time) (map[uuid.UUID]bool, error) {
-	var ids []uuid.UUID
+	var sessionIDs []uuid.UUID
 	for _, c := range claims {
-		if c.HolderType == "invoice" {
-			ids = append(ids, c.InvoiceID)
+		if c.HolderType == "checkout_session" {
+			sessionIDs = append(sessionIDs, c.HolderID)
 		}
 	}
 	out := map[uuid.UUID]bool{}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	rows, err := q.ListInvoicesByIDs(ctx, gen.ListInvoicesByIDsParams{MerchantID: merchantID, Ids: ids})
-	if err != nil {
-		return nil, err
-	}
-	for _, o := range rows {
-		out[o.ID] = Expired(o, at)
+	if len(sessionIDs) != 0 {
+		rows, err := q.ListLapsedCheckoutHolders(ctx, gen.ListLapsedCheckoutHoldersParams{MerchantID: merchantID, Ids: sessionIDs, Now: at})
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range rows {
+			out[id] = true
+		}
 	}
 	return out, nil
 }
@@ -434,21 +433,24 @@ func pendingPurchase(ctx context.Context, q *gen.Queries, merchantID, customerID
 	return reason != "", err
 }
 
-func owned(by string, hint *string, message string) *billing.InvoiceLineRefusal {
-	return &billing.InvoiceLineRefusal{Code: RefusalAlreadyOwned, Message: message, OwnedBy: &by, Hint: hint}
+func owned(by string, hint *string, message string) *billing.LineRefusal {
+	return &billing.LineRefusal{Code: RefusalAlreadyOwned, Message: message, OwnedBy: &by, Hint: hint}
 }
 
 // claimRefusal names the holder of a claim.
-func claimRefusal(c gen.BillingOwnershipClaim) *billing.InvoiceLineRefusal {
+func claimRefusal(c gen.BillingOwnershipClaim) *billing.LineRefusal {
 	switch c.HolderType {
 	case "subscription":
 		hint := "change"
 		return owned(billing.SubscriptionID(c.HolderID).String(), &hint, "The customer already has this subscription.")
 	case "product_access":
 		return owned(billing.ProductAccessID(c.HolderID).String(), nil, "The customer already owns this product.")
+	case "checkout_session":
+		hint := "resume"
+		return owned(billing.CheckoutSessionID(c.HolderID).String(), &hint, "Another checkout of the customer buys this.")
 	}
 	hint := "resume"
-	return owned(billing.InvoiceID(c.InvoiceID).String(), &hint, "Another unpaid invoice of the customer buys this.")
+	return owned(billing.InvoiceID(c.HolderID).String(), &hint, "Another unpaid invoice of the customer buys this.")
 }
 
 // creditSnapshot is a credit product's frozen benefit for one unit.

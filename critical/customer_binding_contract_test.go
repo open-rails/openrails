@@ -44,7 +44,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		price := hostProduct(t, a.alpha, "mapped-customer")
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "mapped-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.CreateInvoice(t.Context(), "mapped-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		link := uuid.NewString()
 		credential := &bindingAuthenticator{Authenticator: a.auth.Authenticator()}
@@ -132,7 +132,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		_, err = a.alpha.GetCustomer(t.Context(), missing)
 		require.ErrorIs(t, err, billing.ErrNotFound, "mapping does not provision a customer")
 		otherCustomer := billing.CustomerID(uuid.New())
-		otherInvoice, err := a.alpha.CreateInvoice(t.Context(), "other-customer-invoice", billing.CreateInvoiceParams{CustomerID: otherCustomer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		otherInvoice, err := a.alpha.CreateInvoice(t.Context(), "other-customer-invoice", billing.CreateInvoiceParams{CustomerID: otherCustomer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		payment, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "mapped-owned-receipt"})
 		require.NoError(t, err)
@@ -215,7 +215,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		price := hostProduct(t, w.alpha, "standalone-mapped")
-		invoice, err := w.alpha.CreateInvoice(t.Context(), "standalone-mapped-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		invoice, err := w.alpha.CreateInvoice(t.Context(), "standalone-mapped-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		path := "/__mapped/alpha/me/invoices/" + invoice.ID.String()
 		status, raw := w.request(t, http.MethodGet, path, w.AliceToken, nil)
@@ -230,9 +230,18 @@ func TestCustomerBindingContracts(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, status, string(raw), "the removed hosted account route is not a fallback enrollment path")
 		removeMerchant := map[string]any{"Op": "host-delete", "Merchant": w.Merchants["alpha"].ID.String()}
 		require.Contains(t, w.hostResult(t, removeMerchant, nil), "open invoices")
-		canceled, err := w.alpha.CancelInvoice(t.Context(), invoice.ID)
+		voided, err := w.alpha.VoidInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceCanceled, canceled.Status)
+		require.Equal(t, billing.InvoiceVoid, voided.Status)
+		session, err := w.alpha.CreateCheckoutSession(t.Context(), "standalone-mapped-checkout", billing.CreateCheckoutSessionParams{
+			CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
+		})
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Contains(t, w.hostResult(t, removeMerchant, nil), "open checkouts")
+		expired, err := w.alpha.ExpireCheckoutSession(t.Context(), session.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 		require.Empty(t, w.hostResult(t, removeMerchant, nil))
 		status, raw = w.request(t, http.MethodGet, path, w.AliceToken, nil)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
@@ -248,7 +257,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		require.NoError(t, err)
 		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "mapped-membership-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.CreateInvoice(t.Context(), "mapped-membership-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		routes, err := a.engine.CustomerRoutes(openrails.CustomerRoutes{Prefix: "/mapped", Auth: a.auth.Authenticator(), Resolve: func(r *http.Request, v auth.Verified) (openrails.CustomerBinding, error) {
 			actor, err := a.auth.ResolveTenantActor(r.Context(), v)
@@ -271,7 +280,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		path := "/mapped/invoices/" + invoice.ID.String()
 		status, raw := a.request(t, http.MethodGet, path, stale, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		payment := billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242", Decline: "auth"})}, ExpectedTotal: 10_000_000, Reusable: ptr(true)}
+		payment := billing.PayParams{Payment: billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242", Decline: "auth"})}, ExpectedTotal: 10_000_000, Reusable: ptr(true)}
 		status, raw = a.request(t, http.MethodPost, path+"/pay", stale, payment, map[string]string{"Idempotency-Key": "mapped-pay"})
 		require.Equal(t, http.StatusUnauthorized, status, string(raw))
 		require.Contains(t, string(raw), "step_up_required")
@@ -318,7 +327,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, string(raw))
 			require.NoError(t, json.Unmarshal(raw, &waiting))
 			require.Equal(t, customer, waiting.CustomerID)
-			require.Equal(t, billing.InvoicePaymentRequiresAction, waiting.Payment.Status)
+			require.Equal(t, billing.PaymentIntentRequiresAction, waiting.Payment.Status)
 		}
 		status, raw = a.request(t, http.MethodGet, path, fresh, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -339,7 +348,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 			status, raw = a.request(t, http.MethodPost, path+"/confirm", fresh, map[string]any{})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			require.NoError(t, json.Unmarshal(raw, &completed))
-			require.Equal(t, billing.InvoiceComplete, completed.Status)
+			require.Equal(t, billing.InvoicePaid, completed.Status)
 		}
 		require.Len(t, provider.effects(t), 1)
 		require.EqualValues(t, 1000, provider.effects(t)[0].Amount)

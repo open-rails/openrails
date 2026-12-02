@@ -9,7 +9,7 @@ import (
 )
 
 // PurchaseKind is the offer category used by processor routing policies.
-// Invoice attempts themselves are owned by invoices and carry no mode.
+// Collection attempts themselves are owned by invoices and carry no mode.
 type PurchaseKind string
 
 const (
@@ -17,26 +17,27 @@ const (
 	PurchaseSubscription PurchaseKind = "subscription"
 )
 
-type InvoiceAttemptStatus string
+type CollectionAttemptStatus string
 
 const (
-	InvoiceAttemptStatusCreated        InvoiceAttemptStatus = "created"
-	InvoiceAttemptStatusRequiresAction InvoiceAttemptStatus = "requires_action"
-	InvoiceAttemptStatusSucceeded      InvoiceAttemptStatus = "succeeded"
-	InvoiceAttemptStatusFailed         InvoiceAttemptStatus = "failed"
-	InvoiceAttemptStatusExpired        InvoiceAttemptStatus = "expired"
-	InvoiceAttemptStatusCanceled       InvoiceAttemptStatus = "canceled"
+	CollectionAttemptStatusCreated        CollectionAttemptStatus = "created"
+	CollectionAttemptStatusRequiresAction CollectionAttemptStatus = "requires_action"
+	CollectionAttemptStatusSucceeded      CollectionAttemptStatus = "succeeded"
+	CollectionAttemptStatusFailed         CollectionAttemptStatus = "failed"
+	CollectionAttemptStatusExpired        CollectionAttemptStatus = "expired"
+	CollectionAttemptStatusCanceled       CollectionAttemptStatus = "canceled"
 )
 
-type InvoiceAttempt struct {
+type CollectionAttempt struct {
 	ID uuid.UUID `json:"id"`
 	// CustomerID is the host's subject UUID within MerchantID.
 	CustomerID uuid.UUID `json:"customer_id,omitempty"`
 
-	InvoiceID *uuid.UUID `json:"invoice_id,omitempty"`
+	InvoiceID         *uuid.UUID `json:"invoice_id,omitempty"`
+	CheckoutSessionID *uuid.UUID `json:"checkout_session_id,omitempty"`
 
-	Rail   Rail                 `json:"rail"`
-	Status InvoiceAttemptStatus `json:"status"`
+	Rail   Rail                    `json:"rail"`
+	Status CollectionAttemptStatus `json:"status"`
 
 	Amount   *int64  `json:"amount"`
 	Currency *string `json:"currency"`
@@ -123,9 +124,10 @@ const (
 )
 
 // ValidateTerms checks the invoice's frozen payment amount and currency.
-func (s *InvoiceAttempt) ValidateTerms() error {
-	if s == nil || s.InvoiceID == nil || *s.InvoiceID == uuid.Nil {
-		return fmt.Errorf("payment attempt requires its invoice")
+func (s *CollectionAttempt) ValidateTerms() error {
+	if s == nil || (s.InvoiceID == nil) == (s.CheckoutSessionID == nil) ||
+		(s.InvoiceID != nil && *s.InvoiceID == uuid.Nil) || (s.CheckoutSessionID != nil && *s.CheckoutSessionID == uuid.Nil) {
+		return fmt.Errorf("collection attempt needs exactly one payable")
 	}
 	if s.Amount == nil || s.Currency == nil || strings.TrimSpace(*s.Currency) == "" {
 		return fmt.Errorf("payment attempt requires amount and currency")

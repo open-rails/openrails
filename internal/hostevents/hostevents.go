@@ -78,11 +78,16 @@ func check(f Fact) error {
 		want = shape{"payment", true, true, true}
 	case billing.HostEventDelinquencyGrace, billing.HostEventDelinquencyEntered, billing.HostEventDelinquencyCleared, billing.HostEventBalanceLow, billing.HostEventBalanceDepleted:
 		want = shape{subject: "customer", currency: true}
-	case billing.HostEventInvoiceCompleted, billing.HostEventInvoiceRequiresAction, billing.HostEventInvoicePaymentFailed, billing.HostEventInvoiceCanceled, billing.HostEventInvoiceExpired, billing.HostEventInvoiceVoided:
+	case billing.HostEventInvoicePaid, billing.HostEventInvoiceRequiresAction, billing.HostEventInvoicePaymentFailed, billing.HostEventInvoiceVoided:
 		if f.Amount != nil && *f.Amount < 0 {
 			return fmt.Errorf("host event %s: a negative amount", f.EventType)
 		}
 		want = shape{subject: "invoice", amount: true, currency: true}
+	case billing.HostEventCheckoutSessionCompleted, billing.HostEventCheckoutSessionExpired:
+		if f.Amount != nil && *f.Amount < 0 {
+			return fmt.Errorf("host event %s: a negative amount", f.EventType)
+		}
+		want = shape{subject: "checkout_session", amount: true, currency: true}
 	case billing.HostEventProductEntitlementsChanged:
 		want = shape{subject: "product"}
 	case "customer.network_linked", "customer.network_unlinked":
@@ -122,6 +127,8 @@ func event(ctx context.Context, q *gen.Queries, f Fact) (eventlog.Event, error) 
 		payload["customer_id"] = f.SubjectID.String()
 	case "invoice":
 		payload["invoice_id"] = "in_" + f.SubjectID.String()
+	case "checkout_session":
+		payload["checkout_session_id"] = billing.CheckoutSessionID(f.SubjectID).String()
 	case "product":
 		payload["product_id"] = "prod_" + f.SubjectID.String()
 	case "mandate":
@@ -141,6 +148,9 @@ func event(ctx context.Context, q *gen.Queries, f Fact) (eventlog.Event, error) 
 			}
 			if refs.InvoiceID != nil {
 				payload["invoice_id"] = refs.InvoiceID.String()
+			}
+			if refs.CheckoutSessionID != nil {
+				payload["checkout_session_id"] = billing.CheckoutSessionID(*refs.CheckoutSessionID).String()
 			}
 		}
 	}

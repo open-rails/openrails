@@ -8,7 +8,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query"
 
-import type { InvoiceFilters } from "./api/invoice-endpoints"
+import type { CheckoutFilters, InvoiceFilters } from "./api/invoice-endpoints"
 
 import type { InvoiceProfile } from "#orck/client/generated/wire"
 export function createInvoiceQueries(
@@ -29,6 +29,18 @@ export function createInvoiceQueries(
   }
 
   const invoiceQueries = {
+    checkoutSessions: (filters: CheckoutFilters, limit: number, cursor?: string) =>
+      queryOptions({
+        queryKey: [...queryRoot(), "checkout-sessions", "list", filters, limit, cursor],
+        queryFn: ({ signal }) => api.listCheckoutSessions(filters, { limit, cursor }, signal),
+        placeholderData: keepPreviousData,
+      }),
+    checkoutSession: (id: string) =>
+      queryOptions({
+        queryKey: [...queryRoot(), "checkout-sessions", id],
+        queryFn: ({ signal }) => api.getCheckoutSession(id, signal),
+        enabled: !!id,
+      }),
     list: (filters: InvoiceFilters, limit: number, cursor?: string) =>
       queryOptions({
         queryKey: [...invoiceKeys.root(), "list", filters, limit, cursor],

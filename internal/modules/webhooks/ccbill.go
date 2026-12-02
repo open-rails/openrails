@@ -57,7 +57,7 @@ type CCBillWebhookService struct {
 	ProfileRepo                  *identitydir.Customers
 	PaymentService               *payments.PaymentService
 	DeduplicationService         *DeduplicationService
-	InvoiceAttemptService        *payment.InvoiceAttemptService
+	CollectionAttemptService     *payment.CollectionAttemptService
 	MoneyService                 *money.MoneyService
 	// Disputes records each chargeback; nil records with no alerts.
 	Disputes *disputes.Service
@@ -438,14 +438,14 @@ func (s *CCBillWebhookService) validateWebhookAuth(ctx context.Context) error {
 }
 
 // CCBillNewSubscriptionRefused is the refusal code for a NewSaleSuccess no
-// invoice attempt of OpenRails' issued: a FlexForm link OpenRails did not sign.
+// collection attempt of OpenRails' issued: a FlexForm link OpenRails did not sign.
 const CCBillNewSubscriptionRefused = "ccbill_new_subscription_unsupported"
 
-// CCBillSaleUnhonored is the refusal code for a sale of an invoice attempt
+// CCBillSaleUnhonored is the refusal code for a sale of a collection attempt
 // that the invoice no longer takes, or that contradicts the attempt.
 const CCBillSaleUnhonored = "ccbill_sale_unhonored"
 
-// handleNewSaleSuccess settles the sale of the invoice attempt its
+// handleNewSaleSuccess settles the sale of the collection attempt its
 // reservationId names: the invoice completes with the subscription CCBill
 // bills. A sale for a membership OpenRails holds is a replay and changes
 // nothing. One for an invoice another payment completed is held for refund. A
@@ -469,7 +469,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 			return fmt.Errorf("look up CCBill subscription for NewSaleSuccess: %w", err)
 		}
 	}
-	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.InvoiceAttemptService != nil && railSubID != "" && transactionID != "" {
+	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.CollectionAttemptService != nil && railSubID != "" && transactionID != "" {
 		err := s.settleInvoiceSale(ctx, attemptID, &data)
 		var refused *payments.CCBillSaleUnhonored
 		switch {
@@ -479,7 +479,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 			if alertErr := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
 				Provider: string(models.RailCCBill), Operation: CCBillSaleUnhonored, TransactionID: transactionID,
 				IdempotencyKey: CCBillSaleUnhonored + ":" + transactionID, Err: refused,
-				Metadata: map[string]any{"rail_subscription_id": railSubID, "invoice_attempt_id": billing.InvoiceAttemptID(attemptID).String(), "reason": refused.Reason},
+				Metadata: map[string]any{"rail_subscription_id": railSubID, "collection_attempt_id": billing.CollectionAttemptID(attemptID).String(), "reason": refused.Reason},
 			}); alertErr != nil {
 				return fmt.Errorf("record unhonored CCBill sale repair alert: %w", alertErr)
 			}
@@ -490,7 +490,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 		}
 	}
 
-	refusal := fmt.Errorf("CCBill NewSaleSuccess for unknown subscription %q refused: no invoice attempt issued its FlexForm", railSubID)
+	refusal := fmt.Errorf("CCBill NewSaleSuccess for unknown subscription %q refused: no collection attempt issued its FlexForm", railSubID)
 	key := transactionID
 	if key == "" {
 		key = railSubID
@@ -515,21 +515,21 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 	return MarkWebhookErrorNonRetryable(&WebhookRefusal{Code: CCBillNewSubscriptionRefused, Err: refusal})
 }
 
-// ccbillReservation is the invoice attempt a FlexForm's reservationId names.
+// ccbillReservation is the collection attempt a FlexForm's reservationId names.
 func ccbillReservation(raw string) (uuid.UUID, bool) {
 	return providerAttemptID(raw)
 }
 
-// providerAttemptID reads an invoice attempt id a provider echoes back.
+// providerAttemptID reads the cat_ collection attempt id a provider echoes back.
 func providerAttemptID(raw string) (uuid.UUID, bool) {
-	id, err := billing.ParseInvoiceAttemptID(strings.TrimSpace(raw))
+	id, err := billing.ParseCollectionAttemptID(strings.TrimSpace(raw))
 	if err != nil || id.IsZero() {
 		return uuid.Nil, false
 	}
 	return id.UUID(), true
 }
 
-// settleInvoiceSale hands the sale, as CCBill billed it, to its invoice attempt.
+// settleInvoiceSale hands the sale, as CCBill billed it, to its collection attempt.
 func (s *CCBillWebhookService) settleInvoiceSale(ctx context.Context, attemptID uuid.UUID, data *CCBillNewSaleSuccessEvent) error {
 	currency, err := requireCCBillCurrency(data.BilledCurrencyCode, "billedCurrencyCode")
 	if err != nil {
@@ -556,7 +556,7 @@ func (s *CCBillWebhookService) settleInvoiceSale(ctx context.Context, attemptID 
 	if sale.NextRenewalAt, err = parseCCBillDateUsingTimestamp(data.NextRenewalDate); err != nil {
 		return &payments.CCBillSaleUnhonored{Reason: "terms_mismatch", Detail: err.Error()}
 	}
-	return s.InvoiceAttemptService.SettleInvoiceCCBill(ctx, attemptID, sale)
+	return s.CollectionAttemptService.SettleInvoiceCCBill(ctx, attemptID, sale)
 }
 
 // ccbillEventPurchasedAt parses a CCBill event `timestamp` ("YYYY-MM-DD
@@ -586,11 +586,11 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 	if _, err := requireCCBillCurrency(data.BilledCurrencyCode, "billedCurrencyCode"); err != nil {
 		return err
 	}
-	// The decline of an invoice attempt's sale: the invoice takes another
+	// The decline of a collection attempt's sale: the invoice takes another
 	// payment, and the attempt names its customer.
 	ordered := ""
-	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.InvoiceAttemptService != nil {
-		customer, err := s.InvoiceAttemptService.DeclineInvoiceCCBill(ctx, attemptID, failureCode, failureReason)
+	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.CollectionAttemptService != nil {
+		customer, err := s.CollectionAttemptService.DeclineInvoiceCCBill(ctx, attemptID, failureCode, failureReason)
 		switch {
 		case err == nil:
 			ordered = customer.String()

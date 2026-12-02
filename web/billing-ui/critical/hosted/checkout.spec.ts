@@ -17,6 +17,56 @@ async function post(page: Page, frame: Frame, invoice: string) {
   )
   await page.waitForFunction((before) => window.messageSeen > before, before)
 }
+
+test("OR-HOSTED-03: the page reads the session and accepts only its checkout completion", async ({ page }) => {
+  await page.route("**/*", async (route) => {
+    const host = new URL(route.request().url()).hostname
+    if (host === "127.0.0.1" || host === "localhost") await route.continue()
+    else await route.abort()
+  })
+  const reads: string[] = []
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === "GET" &&
+      /^\/v1\/me\/(invoices|checkout-sessions)\/[^/]+$/.test(path))
+      reads.push(path)
+  })
+
+  await page.goto("/")
+  await expect(page.locator("body")).toHaveAttribute("data-ready", "true")
+  const fixture = await page.evaluate(() => window.hostedFixture)
+  expect(fixture.checkoutSession).toBeDefined()
+  const payable = fixture.checkoutSession!
+  const locator = page.getByTitle("Payment", { exact: true })
+  const frame = await (await locator.elementHandle())!.contentFrame()
+  expect(frame).not.toBeNull()
+  await expect(page.frameLocator('iframe[title="Payment"]').getByText("Total", { exact: true })).toBeVisible()
+  expect(reads).toEqual([`/v1/me/checkout-sessions/${payable}`])
+
+  const postCheckout = async (id: string) => {
+    const before = await page.evaluate(() => window.messageSeen)
+    await frame!.evaluate(
+      ({ checkout, invoice }) => window.parent.postMessage({
+        type: "openrails.payment.complete",
+        checkout_session_id: checkout,
+        invoice_id: invoice,
+        success_url: "https://critical.invalid/done",
+      }, "*"),
+      { checkout: id, invoice: fixture.invoices[0] }
+    )
+    await page.waitForFunction((count) => window.messageSeen > count, before)
+  }
+  await postCheckout(fixture.invoices[1].replace("in_", "cs_"))
+  expect(await page.evaluate(() => window.completions)).toEqual([])
+  await postCheckout(payable)
+  expect(await page.evaluate(() => window.completions)).toEqual([
+    {
+      checkoutSessionId: payable,
+      invoiceId: fixture.invoices[0],
+      successUrl: "https://critical.invalid/done",
+    },
+  ])
+})
 test("OR-HOSTED-01: only the expected origin frame and invoice can complete", async ({
   page,
 }) => {

@@ -24,7 +24,7 @@ func TestEnrollmentContracts(t *testing.T) {
 		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
 		type response struct {
 			status int
 			raw    []byte
@@ -35,41 +35,59 @@ func TestEnrollmentContracts(t *testing.T) {
 		for range 2 {
 			go func() {
 				<-begin
-				status, raw, err := a.do(t.Context(), http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "one-membership"})
+				status, raw, err := a.do(t.Context(), http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "one-membership"})
 				answers <- response{status, raw, err}
 			}()
 		}
 		close(begin)
-		ids := []billing.InvoiceID{}
+		var accepted []billing.CheckoutSession
 		for range 2 {
 			r := <-answers
 			require.NoError(t, r.err)
 			if r.status == http.StatusConflict {
-				require.Contains(t, string(r.raw), "idempotency_key_in_use")
+				var refused struct {
+					Error struct {
+						Code string `json:"code"`
+					} `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(r.raw, &refused))
+				require.Contains(t, []string{"idempotency_key_in_use", "payment_in_progress"}, refused.Error.Code, string(r.raw))
 				continue
 			}
-			require.Equal(t, http.StatusCreated, r.status, string(r.raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(r.raw, &invoice))
-			require.Equal(t, billing.InvoiceComplete, invoice.Status)
-			ids = append(ids, invoice.ID)
+			require.Contains(t, []int{http.StatusCreated, http.StatusOK}, r.status, string(r.raw))
+			session := readCheckout(t, r.raw)
+			if session.Status == billing.CheckoutSessionOpen {
+				require.Equal(t, billing.PaymentIntentProcessing, session.Payment.Status)
+				require.Nil(t, session.InvoiceID)
+			} else {
+				require.Equal(t, billing.CheckoutSessionComplete, session.Status)
+				require.NotNil(t, session.InvoiceID)
+			}
+			accepted = append(accepted, session)
 		}
-		require.NotEmpty(t, ids)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "one-membership"})
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		var replay billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &replay))
-		for _, id := range ids {
-			require.Equal(t, id, replay.ID)
+		require.NotEmpty(t, accepted)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "one-membership"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		replay := readCheckout(t, raw)
+		paid := paidCheckoutInvoice(t, a, raw)
+		for _, session := range accepted {
+			require.Equal(t, replay.ID, session.ID)
+			if session.InvoiceID != nil {
+				require.Equal(t, paid.ID, *session.InvoiceID)
+			}
 		}
-		require.Equal(t, billing.InvoiceComplete, replay.Status)
-		subscriptions, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Len(t, invoices.Items, 1)
+		require.Equal(t, paid.ID, invoices.Items[0].ID)
+		subscriptions, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, subscriptions.Items, 1)
 		require.Equal(t, billing.SubscriptionActive, subscriptions.Items[0].Status)
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 1000, p.effects(t)[0].Amount)
-		events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+		events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, events.Events, 2)
 	})
@@ -155,17 +173,17 @@ func TestEnrollmentContracts(t *testing.T) {
 			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "trial", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(168), TrialUnitAmount: &amount, TrialDurationHours: ptr(48)}})
 			require.NoError(t, err)
 			token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-			input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: &amount, Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
-			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "unsupported-trial-" + price.ID.String()})
+			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: &amount, Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "unsupported-trial-" + price.ID.String()})
 			require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
-			require.Contains(t, string(raw), "invoice_line_unavailable")
+			require.Contains(t, string(raw), "line_unavailable")
 			require.Empty(t, p.effects(t))
 		}
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, subs.Items)
-		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, facts.Events)
 	})

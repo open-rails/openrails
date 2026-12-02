@@ -6,8 +6,8 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// MaxCartLines bounds one cart, as MaxInvoiceLines bounds an invoice.
-const MaxCartLines = MaxInvoiceLines
+// MaxCartLines bounds one cart, as MaxLines bounds an invoice.
+const MaxCartLines = MaxLines
 
 // Cart is the signed-in customer's cart, priced on every read as an invoice
 // preview prices its lines. One per customer of a merchant, so every site of
@@ -15,10 +15,10 @@ const MaxCartLines = MaxInvoiceLines
 // 30 days after its last change, and an invoice made from it (cart: true)
 // takes its lines.
 type Cart struct {
-	Currency       catalog.Currency       `json:"currency"`
-	Total          int64                  `json:"total,string"`
-	Lines          []InvoicePreviewLine   `json:"lines"`
-	PaymentOptions []InvoicePaymentOption `json:"payment_options"`
+	Currency       catalog.Currency `json:"currency"`
+	Total          int64            `json:"total,string"`
+	Lines          []PreviewLine    `json:"lines"`
+	PaymentOptions []PaymentOption  `json:"payment_options"`
 	// LastChangedAt and ExpiresAt are null while the cart is empty.
 	LastChangedAt *time.Time `json:"last_changed_at"`
 	ExpiresAt     *time.Time `json:"expires_at"`

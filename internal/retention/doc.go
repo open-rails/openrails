@@ -5,7 +5,7 @@
 //   - permanent: balance transactions, credit lots, payments, processor fees,
 //     owed usage, usage receipts
 //     and card prints, receipts, operation authorizations, refusals, running charges,
-//     maintenance runs; also an invoice attempt
+//     maintenance runs; also a collection attempt
 //     that reached a provider, and a cost observation while its operation is
 //     open;
 //   - rows: deleted by the hourly cleanup;
@@ -14,9 +14,9 @@
 // Row periods: subscription_changes, operation_log, payment_attempts and
 // rebill_cycles 25 months; instruction-only
 // provider_intents 25 months after they last changed (the rest are
-// permanent); resolved operator_findings 12 months; invoice_attempts that
-// never reached a provider 90 days, and unpaid closed invoices with none 397
-// days;
+// permanent); resolved operator_findings 12 months; collection_attempts that
+// never reached a provider 90 days, and expired checkout sessions with none
+// 397 days;
 // parked_provider_subscriptions 90 days after release; carts 30 days idle;
 // the event log 90 days; webhook_events
 // 90 days after completion; idempotency_keys and

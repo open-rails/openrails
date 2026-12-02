@@ -361,7 +361,7 @@ func TestProviderTime(t *testing.T) {
 		require.NoError(t, err)
 		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "charged-back", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 6_000_000}})
 		require.NoError(t, err)
-		chargeInvoice, err := a.alpha.CreateInvoice(t.Context(), "charged-back", billing.CreateInvoiceParams{CustomerID: sub.CustomerID, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		chargeInvoice, err := a.alpha.CreateInvoice(t.Context(), "charged-back", billing.CreateInvoiceParams{CustomerID: sub.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		invoice = payNMICheckout(t, a, *chargeInvoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), true)
 		charge := *invoice.Payment.PaymentID

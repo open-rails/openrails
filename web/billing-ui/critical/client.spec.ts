@@ -33,7 +33,7 @@ async function authenticate(page: Page, secret: string) {
   expect(result).toBe(204)
 }
 
-test("OR-UI-01: exact cart, invoice ownership, account and customer policy", async ({
+test("OR-UI-01: exact cart, checkout ownership, paid receipt and customer policy", async ({
   page,
 }) => {
   const facts = await page.evaluate(async () => {
@@ -45,13 +45,14 @@ test("OR-UI-01: exact cart, invoice ownership, account and customer policy", asy
     const cart = await c.setCartLine(f.price, { quantity: 3 })
     await c.clearCart()
     const empty = await c.getCart()
-    const result = await c.createInvoice({
+    const session = await c.createCheckoutSession({
       lines: [{ price_id: f.price, quantity: 3 }],
+      idempotencyKey: "sdk-prepare-oneoff",
     })
-    const own = await c.getInvoice(result.invoice.id)
+    const own = await c.getCheckoutSession(session.id)
     let foreign: unknown
     try {
-      await window.makeBilling(f.otherToken).getInvoice(result.invoice.id)
+      await window.makeBilling(f.otherToken).getCheckoutSession(session.id)
     } catch (error) {
       foreign = {
         status: (error as { status: number }).status,
@@ -75,7 +76,7 @@ test("OR-UI-01: exact cart, invoice ownership, account and customer policy", asy
       account,
       cart,
       empty,
-      invoice: own,
+      session: own,
       foreign,
       low,
       changed,
@@ -95,10 +96,11 @@ test("OR-UI-01: exact cart, invoice ownership, account and customer policy", asy
     amount: "29970000",
   })
   expect(facts.empty.lines).toEqual([])
-  expect(facts.invoice).toMatchObject({
+  expect(facts.session).toMatchObject({
     customer_id: facts.f.alice,
     status: "open",
     total: "29970000",
+    invoice_id: null,
   })
   expect(facts.foreign).toMatchObject({ status: 404 })
   expect(facts.low).toMatchObject({
@@ -114,35 +116,48 @@ test("OR-UI-01: exact cart, invoice ownership, account and customer policy", asy
   const entered = await card(page)
   const paid = await page.evaluate(
     async ({ id, token }) =>
-      window.billing.payInvoice(id, {
+      window.billing.payCheckoutSession(id, {
         payment: { token },
         expectedTotal: "29970000",
+        reusable: true,
         idempotencyKey: "sdk-oneoff",
       }),
-    { id: facts.invoice.id, token: entered.token }
+    { id: facts.session.id, token: entered.token }
   )
   expect(paid.error).toBeUndefined()
-  expect(paid.invoice).toMatchObject({
-    id: facts.invoice.id,
+  expect(paid.session).toMatchObject({
+    id: facts.session.id,
     status: "complete",
     total: "29970000",
   })
+  expect(paid.session.invoice_id).toMatch(/^in_/)
+  const invoice = await page.evaluate(
+    (id) => window.billing.getInvoice(id!),
+    paid.session.invoice_id
+  )
+  expect(invoice).toMatchObject({
+    id: paid.session.invoice_id,
+    checkout_session_id: facts.session.id,
+    status: "paid",
+    total: "29970000",
+  })
   const receipt = await page.evaluate(
-    (id) => window.billing.getInvoicePaymentAttempt(id, "sdk-oneoff"),
-    facts.invoice.id
+    (id) => window.billing.getCheckoutSessionCollectionAttempt(id, "sdk-oneoff"),
+    facts.session.id
   )
   expect(receipt).toMatchObject({
-    invoice_id: facts.invoice.id,
+    checkout_session_id: facts.session.id,
     customer_id: facts.f.alice,
     state: "succeeded",
     amount: "29970000",
     currency: "USD",
-    payment_id: paid.invoice.payment.payment_id,
+    payment_id: invoice.payment.payment_id,
   })
+  expect(receipt.invoice_id).toBeUndefined()
   expect(receipt.payment_method_id).toBeTruthy()
   await page.evaluate(
-    (id) => window.billing.reportPayURLFailure(id),
-    facts.invoice.id
+    (id) => window.billing.reportCheckoutPayURLFailure(id),
+    facts.session.id
   )
   const after = await page.evaluate(() =>
     window.billing.getEntitlements({ prefix: "library:" })
@@ -227,18 +242,19 @@ test("OR-UI-05: a real expired-token refusal refreshes once before one accepted 
 }) => {
   const accepted = await page.evaluate(async () => {
     const client = window.makeRefreshingBilling()
-    const created = await client.createInvoice({
+    const created = await client.createCheckoutSession({
       lines: [{ price_id: window.fixture.price, quantity: 2 }],
+      idempotencyKey: "sdk-prepare-after-refresh",
     })
-    const read = await client.getInvoice(created.invoice.id)
+    const read = await client.getCheckoutSession(created.id)
     return { created, read, refreshes: window.refreshes }
   })
   expect(accepted.refreshes).toBe(2)
-  expect(accepted.created.invoice).toMatchObject({
+  expect(accepted.created).toMatchObject({
     status: "open",
     total: "19980000",
   })
-  expect(accepted.read.id).toBe(accepted.created.invoice.id)
+  expect(accepted.read.id).toBe(accepted.created.id)
   const counts = await page.evaluate(
     async () =>
       (await (await fetch("/__fixture/counts")).json()) as Record<
@@ -246,7 +262,7 @@ test("OR-UI-05: a real expired-token refusal refreshes once before one accepted 
         number
       >
   )
-  expect(counts["POST /v1/me/invoices"]).toBe(2)
+  expect(counts["POST /v1/me/checkout-sessions"]).toBe(2)
 })
 
 test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
@@ -276,26 +292,36 @@ test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
   const account = await page.evaluate(() => window.billing.getAccount())
   expect(account.default_payment_method_id).toBe(saved.id)
   const purchase = await page.evaluate(
-    (id) =>
-      window.billing.createInvoice({
+    async (id) => {
+      const session = await window.billing.createCheckoutSession({
         lines: [{ price_id: window.fixture.subscriptionPrice }],
+        idempotencyKey: "sdk-prepare-enrollment",
+      })
+      return window.billing.payCheckoutSession(session.id, {
         expectedTotal: "10000000",
         payment: { payment_method_id: id },
         idempotencyKey: "sdk-enrollment",
-      }),
+      })
+    },
     saved.id
   )
-  expect(purchase.invoice.payment.status).toBe("requires_action")
+  expect(purchase.session.payment.status).toBe("requires_action")
   await authenticate(
     page,
-    purchase.invoice.payment.next_action!.payload!.client_secret
+    purchase.session.payment.next_action!.payload!.client_secret
   )
   const complete = await page.evaluate(
-    (id) => window.billing.confirmInvoice(id),
-    purchase.invoice.id
+    (id) => window.billing.confirmCheckoutSession(id),
+    purchase.session.id
   )
-  expect(complete.invoice.status).toBe("complete")
-  let subscriptionID = complete.invoice.lines[0].subscription_id!
+  expect(complete.session.status).toBe("complete")
+  expect(complete.session.invoice_id).toMatch(/^in_/)
+  const invoice = await page.evaluate(
+    (id) => window.billing.getInvoice(id!),
+    complete.session.invoice_id
+  )
+  expect(invoice.status).toBe("paid")
+  let subscriptionID = invoice.lines[0].subscription_id!
   const original = await page.evaluate(
     (id) => window.billing.getSubscription(id),
     subscriptionID
@@ -391,6 +417,13 @@ test("OR-UI-03: invalid checkout reporting retains typed errors", async ({
     const out: { method: string; status: number; code: string }[] = []
     for (const [method, call] of [
       [
+        "reportCheckoutPayURLFailure",
+        () =>
+          window.billing.reportCheckoutPayURLFailure(
+            "cs_00000000000040008000000000000001"
+          ),
+      ],
+      [
         "reportPayURLFailure",
         () =>
           window.billing.reportPayURLFailure(
@@ -412,6 +445,7 @@ test("OR-UI-03: invalid checkout reporting retains typed errors", async ({
     return out
   })
   expect(errors).toEqual([
+    { method: "reportCheckoutPayURLFailure", status: 404, code: "resource_not_found" },
     { method: "reportPayURLFailure", status: 404, code: "resource_not_found" },
   ])
   expect((await page.evaluate(() => window.billing.getAccount())).id).toBe(

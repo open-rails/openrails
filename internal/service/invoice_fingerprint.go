@@ -18,7 +18,7 @@ import (
 // reproduces pre-cutover hashes without rewriting durable receipts. Only the
 // known price_id selectors in creation params change; field order, quantities,
 // amounts, purchase/payment details and all other request bytes stay intact.
-func (s *Service) invoiceCreationDigest(ctx context.Context, params any, lines []billing.InvoiceLineParams) ([]byte, error) {
+func (s *Service) invoiceCreationDigest(ctx context.Context, params any, lines []billing.LineParams) ([]byte, error) {
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return nil, err
@@ -52,7 +52,7 @@ func (s *Service) invoiceCreationDigest(ctx context.Context, params any, lines [
 // invoiceLinesDigest names lines for finding the customer's open invoice of the
 // same lines, whatever the spelling of each price; nil when a price is
 // unknown (the invoice's quote refuses it).
-func (s *Service) invoiceLinesDigest(ctx context.Context, lines []billing.InvoiceLineParams) ([]byte, error) {
+func (s *Service) invoiceLinesDigest(ctx context.Context, lines []billing.LineParams) ([]byte, error) {
 	if len(lines) == 0 {
 		return nil, nil
 	}

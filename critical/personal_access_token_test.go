@@ -36,9 +36,9 @@ func TestPersonalAccessTokens(t *testing.T) {
 		path := "/v1/me/invoices/" + invoice.ID.String()
 		status, raw := a.request(t, http.MethodGet, path, pat.Secret, nil)
 		require.Equal(t, http.StatusOK, status, "a personal access token reads as its customer: %s", raw)
-		pay := func() billing.PayInvoiceParams {
+		pay := func() billing.PayParams {
 			token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-			return billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: token}, ExpectedTotal: 30_000_000, Reusable: ptr(true)}
+			return billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: 30_000_000, Reusable: ptr(true)}
 		}
 		status, raw = a.request(t, http.MethodPost, path+"/pay", pat.Secret, pay(), map[string]string{"Idempotency-Key": "pat-pay"})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
@@ -51,7 +51,7 @@ func TestPersonalAccessTokens(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var paid billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &paid))
-		require.Equal(t, billing.InvoiceComplete, paid.Status)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
 		require.Len(t, provider.effects(t), 1)
 
 		status, raw = a.request(t, http.MethodGet, "/v1/merchant/pending-actions/proposals", pat.Secret, nil)

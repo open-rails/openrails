@@ -47,7 +47,7 @@ type PruneResult struct {
 	SubscriptionsSkipped   int // excess but it granted access
 	Payments               int
 	PaymentsSkipped        int // excess but with protected dependents
-	InvoiceAttempts        int // dependents soft-deleted with their subscription
+	CollectionAttempts     int // dependents soft-deleted with their subscription
 	ProductAccess          int
 	SubscriptionIDs        []uuid.UUID
 	SkippedSubscriptionIDs []uuid.UUID
@@ -100,7 +100,7 @@ func (e *ErrPruneCountMismatch) Error() string {
 //   - Applying requires a typed expected row count that must match.
 //   - A subscription that granted access is skipped (removing it would
 //     orphan its access; convergence revokes instead), as is a payment with
-//     protected dependents (access, credit lot, refund, invoice attempt).
+//     protected dependents (access, credit lot, refund, collection attempt).
 //
 // Dry-run writes nothing. Must run merchant-scoped.
 func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, provider Provider, binding PSPBinding, params PruneParams) (PruneResult, error) {
@@ -274,7 +274,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 		// atomically, all at the run's one instant.
 		if err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			tq := gen.New(tx)
-			cs, e := tq.PruneSoftDeleteInvoiceAttemptsBySubscription(ctx, gen.PruneSoftDeleteInvoiceAttemptsBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now})
+			cs, e := tq.PruneSoftDeleteCollectionAttemptsBySubscription(ctx, gen.PruneSoftDeleteCollectionAttemptsBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now})
 			if e != nil {
 				return e
 			}
@@ -290,7 +290,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 			}); e != nil {
 				return e
 			}
-			res.InvoiceAttempts += int(cs)
+			res.CollectionAttempts += int(cs)
 			res.ProductAccess += len(ent)
 			return nil
 		}); err != nil {
@@ -320,10 +320,10 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 
 func affectedJSON(res PruneResult) []byte {
 	affected := map[string]any{
-		"subscriptions":    res.Subscriptions,
-		"payments":         res.Payments,
-		"invoice_attempts": res.InvoiceAttempts,
-		"product_access":   res.ProductAccess,
+		"subscriptions":       res.Subscriptions,
+		"payments":            res.Payments,
+		"collection_attempts": res.CollectionAttempts,
+		"product_access":      res.ProductAccess,
 	}
 	if !res.DeletedAt.IsZero() {
 		affected["deleted_at"] = res.DeletedAt

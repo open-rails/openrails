@@ -51,7 +51,7 @@ const (
 )
 
 // InvoiceSettler is the invoice side of a landed Solana Pay transaction.
-// Implemented by *purchase.InvoiceAttemptService.
+// Implemented by *purchase.CollectionAttemptService.
 type InvoiceSettler interface {
 	// SettleSolanaTransfer records one transfer on a purchase reference
 	// exactly once and credits the purchase when the transfer settles it.
@@ -308,11 +308,11 @@ func (p *SolanaPayPoller) check(ctx context.Context, ledger *PayLedger, ref gen.
 	if err != nil {
 		return 0, err
 	}
-	row, err := p.db.Gen(ctx).GetInvoiceAttemptByID(ctx, gen.GetInvoiceAttemptByIDParams{MerchantID: mid.UUID(), ID: ref.InvoiceAttemptID})
+	row, err := p.db.Gen(ctx).GetCollectionAttemptByID(ctx, gen.GetCollectionAttemptByIDParams{MerchantID: mid.UUID(), ID: ref.CollectionAttemptID})
 	if err != nil {
 		return 0, err
 	}
-	session, err := models.InvoiceAttemptFromGen(row)
+	session, err := models.CollectionAttemptFromGen(row)
 	if err != nil {
 		return 0, err
 	}
@@ -380,7 +380,7 @@ var errHistoryGap = errors.New("solana: node does not hold the reference's histo
 // otherwise newer signatures arrived and the walk goes down again. A short
 // answer is trusted only from a node that holds both its cursor and the
 // newest signature already processed.
-func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPCClient, ledger *PayLedger, ref gen.BillingSolanaPayReference, session *models.InvoiceAttempt) error {
+func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPCClient, ledger *PayLedger, ref gen.BillingSolanaPayReference, session *models.CollectionAttempt) error {
 	known, err := ledger.KnownSignatures(ctx, ref.Reference)
 	if err != nil {
 		return err
@@ -479,7 +479,7 @@ func nonEmptyAll(values ...string) []string {
 // settleSignature reads one transaction and records it through the purchase.
 // Only an error worth retrying is returned: a transaction that is foreign,
 // failed or unreadable is recorded as such.
-func (p *SolanaPayPoller) settleSignature(ctx context.Context, rpc *solanarpc.RPCClient, ref gen.BillingSolanaPayReference, session *models.InvoiceAttempt, signature string) error {
+func (p *SolanaPayPoller) settleSignature(ctx context.Context, rpc *solanarpc.RPCClient, ref gen.BillingSolanaPayReference, session *models.CollectionAttempt, signature string) error {
 	// OpenRails built the transaction and stamped its memo.
 	policy := solanarpc.MemoRequired
 	octx, cancel := context.WithTimeout(ctx, observeTimeout)
@@ -519,7 +519,7 @@ func (p *SolanaPayPoller) confirmMirror(ctx context.Context, ledger *PayLedger, 
 		if sig.HasError {
 			continue
 		}
-		err := p.settler.ConfirmSolanaSubscribeSession(ctx, ref.InvoiceAttemptID, sig.Signature)
+		err := p.settler.ConfirmSolanaSubscribeSession(ctx, ref.CollectionAttemptID, sig.Signature)
 		if errors.Is(err, ErrSolanaSubscribePending) {
 			return true, nil
 		}

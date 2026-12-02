@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -26,17 +25,18 @@ func TestFXRates(t *testing.T) {
 			require.NoError(t, err)
 			price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "EUR", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
 			require.NoError(t, err)
-			return s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": key})
+			return s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": key})
 		}
 
 		rates.Date("eur", s.clock.Now())
 		rates.Rate(fxfake.Primary, "eur", "usd", 1.08)
 		status, raw := buy("euro-first")
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.NotNil(t, invoice.Payment.NextAction)
-		require.Equal(t, "10.800000", invoice.Payment.NextAction.Payload["token_amount"])
+		session := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Nil(t, session.InvoiceID)
+		require.NotNil(t, session.Payment.NextAction)
+		require.Equal(t, "10.800000", session.Payment.NextAction.Payload["token_amount"])
 
 		// Three days on the held rate is stale, and the primary publishes a
 		// euro at a ten-thousandth of a dollar.

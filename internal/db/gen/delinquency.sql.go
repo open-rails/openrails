@@ -18,7 +18,7 @@ SELECT o.id, o.due_at::timestamptz AS due_at, (o.total - o.amount_paid)::bigint 
 FROM billing.invoices o
 WHERE o.merchant_id = $1::uuid AND o.customer_id = $2::uuid
   AND o.currency = $3::text
-  AND o.origin = 'usage' AND o.status IN ('open', 'processing') AND o.amount_paid < o.total
+  AND o.origin = 'usage' AND o.status = 'open' AND o.amount_paid < o.total
   AND o.due_at < $4::timestamptz
 ORDER BY o.due_at, o.id
 `
@@ -129,7 +129,7 @@ func (q *Queries) ListCustomerPolicyInputs(ctx context.Context, arg ListCustomer
 const listDelinquencyCandidates = `-- name: ListDelinquencyCandidates :many
 SELECT DISTINCT o.customer_id, o.currency
 FROM unnest($1::timestamptz[], $2::timestamptz[]) AS w (lo, hi)
-JOIN billing.invoices o ON o.merchant_id = $3::uuid AND o.status = 'open' AND o.due_at IS NOT NULL
+JOIN billing.invoices o ON o.merchant_id = $3::uuid AND o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at IS NOT NULL
   AND o.due_at > w.lo AND o.due_at <= w.hi
 WHERE o.origin = 'usage' AND o.amount_paid < o.total
 ORDER BY o.customer_id, o.currency
@@ -175,7 +175,7 @@ SELECT o.customer_id, o.currency, o.id, o.due_at::timestamptz AS due_at, (o.tota
 FROM billing.invoices o
 WHERE o.merchant_id = $1::uuid
   AND ($2::uuid[] IS NULL OR o.customer_id = ANY($2::uuid[]))
-  AND o.origin = 'usage' AND o.status IN ('open', 'processing') AND o.amount_paid < o.total
+  AND o.origin = 'usage' AND o.status = 'open' AND o.amount_paid < o.total
   AND o.due_at < $3::timestamptz
 ORDER BY o.customer_id, o.currency, o.due_at, o.id
 `
@@ -230,7 +230,7 @@ func (q *Queries) ListOverdueUsageInvoices(ctx context.Context, arg ListOverdueU
 const listOverdueUsageMerchants = `-- name: ListOverdueUsageMerchants :many
 SELECT m.id FROM billing.merchants m
 WHERE EXISTS (SELECT 1 FROM billing.invoices o
-              WHERE o.merchant_id = m.id AND o.status = 'open' AND o.due_at < $1::timestamptz AND o.origin = 'usage')
+              WHERE o.merchant_id = m.id AND o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at < $1::timestamptz AND o.origin = 'usage')
 ORDER BY m.id
 `
 

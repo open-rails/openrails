@@ -88,6 +88,16 @@
       "name": "The payment page reads its invoice once: the payment form shows the invoice the page read, never reading it a second time before it can be paid"
     },
     {
+      "id": "OR-J03-S08",
+      "journey": "J03",
+      "name": "A hosted checkout link opens only its session, returns to the selected site, and expires with the session"
+    },
+    {
+      "id": "OR-J03-S09",
+      "journey": "J03",
+      "name": "An embedded pay link reads its checkout once, discards completion messages for another session, and returns the session and invoice identities"
+    },
+    {
       "id": "OR-J04-S01",
       "journey": "J04",
       "name": "Embedded HTTP and TS critical calls return equal known outcomes"
@@ -4375,7 +4385,7 @@
     {
       "id": "OR-J04-S78",
       "journey": "J04",
-      "name": "InvoicePayment reads back a pay whose answer was lost with getInvoicePaymentAttempt under its key, and retries a pay that never arrived under the same key: one attempt"
+      "name": "InvoicePayment reads back a pay whose answer was lost with getInvoiceCollectionAttempt under its key, and retries a pay that never arrived under the same key: one attempt"
     },
     {
       "id": "OR-J04-S79",
@@ -5020,12 +5030,17 @@
     {
       "id": "OR-J14-S74",
       "journey": "J14",
-      "name": "A per-seat invoice purchase renews at its purchased unit price times its seats: three $10 seats pay $30 at checkout and $30 at each engine renewal"
+      "name": "A per-seat checkout purchase renews at its purchased unit price times its seats: three $10 seats pay $30 at checkout and $30 at each engine renewal"
     },
     {
       "id": "OR-J14-S75",
       "journey": "J14",
       "name": "An engine upgrade of a per-seat membership renews at the new unit price times its seats: three seats moved to $20 renew at $60"
+    },
+    {
+      "id": "OR-J14-S73",
+      "journey": "J14",
+      "name": "An automatic renewal issues one paid invoice with the original checkout's attribution and creates no new checkout session"
     },
     {
       "id": "OR-J04-S90",
@@ -5156,6 +5171,61 @@
       "id": "OR-J08-S73",
       "journey": "J08",
       "name": "A merchant cancels its own invoice well past 30 days: no expiry closed it first"
+    },
+    {
+      "id": "OR-J08-S76",
+      "journey": "J08",
+      "name": "A hosted checkout has no invoice until its provider settles it; it then issues one paid invoice and both host events"
+    },
+    {
+      "id": "OR-J08-S88",
+      "journey": "J08",
+      "name": "Support staff can open a checkout session from its own console list and see its items, state and expiry before an invoice exists"
+    },
+    {
+      "id": "OR-J08-S89",
+      "journey": "J08",
+      "name": "An invoice is only a bill: it reads no expiry, cancel or checkout facts, both invoice lists refuse the canceled and expired statuses and the customer origin, and the schema's status and origin refuse them"
+    },
+    {
+      "id": "OR-J08-S77",
+      "journey": "J08",
+      "name": "A checkout card decline leaves no invoice; a successful retry issues one invoice while retaining both attempt receipts"
+    },
+    {
+      "id": "OR-J08-S78",
+      "journey": "J08",
+      "name": "A late CCBill sale completes a buyable checkout and is held for refund if the customer bought the same membership"
+    },
+    {
+      "id": "OR-J08-S79",
+      "journey": "J08",
+      "name": "The expiry pass closes an overdue unpaid checkout, releases its ownership claims, and records its expiry without an invoice"
+    },
+    {
+      "id": "OR-J08-S80",
+      "journey": "J08",
+      "name": "A verified Solana transfer completes an expired checkout within its quote window or is held for refund when an open bill holds the product"
+    },
+    {
+      "id": "OR-J08-S81",
+      "journey": "J08",
+      "name": "Creating and paying a checkout in one call requires an idempotency key, and a replay returns the same session and invoice"
+    },
+    {
+      "id": "OR-J08-S82",
+      "journey": "J08",
+      "name": "The customer invoice surface reads, pays and confirms issued bills after customer invoice creation, preview and cancellation go away"
+    },
+    {
+      "id": "OR-J08-S83",
+      "journey": "J08",
+      "name": "The Solana poller verifies a checkout's finalized first payment and issues its paid invoice and subscription"
+    },
+    {
+      "id": "OR-J08-S75",
+      "journey": "J08",
+      "name": "A provider payment observed after a merchant bill was voided is recorded and refunded without fulfilling its lines"
     },
     {
       "id": "OR-J08-S74",
@@ -5620,7 +5690,12 @@
     {
       "id": "OR-J04-S99",
       "journey": "J04",
-      "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"
+      "name": "A BuyButton shows the checkout its click created without another checkout or merchant-config read, and creating checkout issues no invoice"
+    },
+    {
+      "id": "OR-J04-S100",
+      "journey": "J04",
+      "name": "A second BuyButton click after its dialog closed sends no Idempotency-Key and reopens the customer's open checkout: one session, answered again with 200"
     },
     {
       "id": "OR-J53-S42",

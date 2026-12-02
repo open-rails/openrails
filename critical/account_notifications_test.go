@@ -276,7 +276,7 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 				require.EqualValues(t, 30_000_000, after.Usage.AmountDue)
 				require.Len(t, accountNotices(t, inbox, a.alice.ID), 1, "stopped collection does not erase debt")
 			} else {
-				expected := billing.InvoiceComplete
+				expected := billing.InvoicePaid
 				if disposition == "waived" {
 					expected = billing.InvoiceVoid
 				}
@@ -315,7 +315,7 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var paid billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &paid))
-		require.Equal(t, billing.InvoiceComplete, paid.Status)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
 		require.Empty(t, accountNotices(t, inbox, a.alice.ID))
 		require.Len(t, p.effects(t), 2, "only enrollment and confirmed renewal charge money")
 	})

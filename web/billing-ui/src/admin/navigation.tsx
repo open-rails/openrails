@@ -73,6 +73,12 @@ const billing: Entry[] = [
     ],
   },
   {
+    title: "Checkout sessions",
+    path: "/checkout-sessions",
+    icon: CreditCardIcon,
+    grant: support,
+  },
+  {
     title: "Invoices",
     path: "/invoices",
     icon: CreditCardIcon,

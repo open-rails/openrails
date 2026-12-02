@@ -219,6 +219,13 @@ func TestPublicSDK(t *testing.T) {
 		t.Log(string(output))
 		a, p := newPaymentWorld(t, func(w *world) { publicPastClock(w, 0) })
 		publicBrowser(t, a, p, "OR-UI-01", "OR-UI-02", "OR-UI-03", "OR-UI-07")
+		checkouts, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{})
+		require.NoError(t, err)
+		require.Len(t, checkouts.Items, 2)
+		for _, checkout := range checkouts.Items {
+			require.Equal(t, billing.CheckoutSessionComplete, checkout.Status)
+			require.NotNil(t, checkout.InvoiceID)
+		}
 		effects := p.effects(t)
 		require.Len(t, effects, 3, "one-off purchase, membership enrollment, and one upgrade")
 		amounts := []int64{}
@@ -285,14 +292,18 @@ func TestPublicSDK(t *testing.T) {
 		}
 		require.Empty(t, p.effects(t))
 	})
-	t.Run("OR-J04-S04/expired-token-retry-commits-only-one-invoice", func(t *testing.T) {
+	t.Run("OR-J04-S04/expired-token-retry-commits-only-one-checkout", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		publicBrowser(t, a, p, "OR-UI-05")
+		checkouts, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{})
+		require.NoError(t, err)
+		require.Len(t, checkouts.Items, 1)
+		require.EqualValues(t, 19_980_000, checkouts.Items[0].Total)
+		require.Equal(t, billing.CheckoutSessionOpen, checkouts.Items[0].Status)
+		require.Nil(t, checkouts.Items[0].InvoiceID)
 		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{})
 		require.NoError(t, err)
-		require.Len(t, invoices.Items, 1)
-		require.EqualValues(t, 19_980_000, invoices.Items[0].Total)
-		require.Equal(t, billing.InvoiceOpen, invoices.Items[0].Status)
+		require.Empty(t, invoices.Items)
 		require.Empty(t, p.effects(t))
 	})
 }

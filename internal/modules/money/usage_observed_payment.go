@@ -204,7 +204,7 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if invoice.Status == string(billing.InvoiceProcessing) && invoice.AttemptID != nil {
+		if invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.AttemptID != nil {
 			return &UsageRecoveryOperationOwned{OperationID: *invoice.AttemptID}
 		}
 		if invoice.Currency != facts.Sale.Currency {
@@ -236,7 +236,7 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			return err
 		}
 		if len(prior) > 0 {
-			if invoice.Status != string(billing.InvoiceComplete) || len(prior) != 1 || prior[0].InvoiceID == nil || *prior[0].InvoiceID != invoiceID || prior[0].CustomerID != invoice.CustomerID || prior[0].Amount != charged || prior[0].Currency != invoice.Currency || prior[0].Status != "succeeded" || prior[0].Channel != string(models.ChannelRail) || prior[0].Rail == nil || *prior[0].Rail != "nmi" {
+			if invoice.Status != string(billing.InvoicePaid) || len(prior) != 1 || prior[0].InvoiceID == nil || *prior[0].InvoiceID != invoiceID || prior[0].CustomerID != invoice.CustomerID || prior[0].Amount != charged || prior[0].Currency != invoice.Currency || prior[0].Status != "succeeded" || prior[0].Channel != string(models.ChannelRail) || prior[0].Rail == nil || *prior[0].Rail != "nmi" {
 				return fmt.Errorf("%w: transaction allocation conflicts", ErrUsageRecoveryHeld)
 			}
 			paid, err := q.GetPaymentOwedPayment(ctx, gen.GetPaymentOwedPaymentParams{MerchantID: mid.UUID(), PaymentID: prior[0].ID})

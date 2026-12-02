@@ -43,15 +43,17 @@ const (
 	// HostEventProductEntitlementsChanged is a product gaining or losing keys:
 	// every holder's access changed with it.
 	HostEventProductEntitlementsChanged HostEventType = "product.entitlements_changed"
-	// Invoice transitions: fulfil on invoice.completed.
-	HostEventInvoiceCompleted      HostEventType = "invoice.completed"
+	// Invoice transitions: fulfil on invoice.paid.
+	HostEventInvoicePaid           HostEventType = "invoice.paid"
 	HostEventInvoiceRequiresAction HostEventType = "invoice.requires_action"
 	HostEventInvoicePaymentFailed  HostEventType = "invoice.payment_failed"
-	HostEventInvoiceCanceled       HostEventType = "invoice.canceled"
-	HostEventInvoiceExpired        HostEventType = "invoice.expired"
-	// HostEventInvoiceVoided: a renewal invoice its subscription's end left
-	// unowed.
+	// HostEventInvoiceVoided: an invoice the merchant voided, or a renewal
+	// invoice its subscription's end left unowed.
 	HostEventInvoiceVoided HostEventType = "invoice.voided"
+	// Checkout session transitions: a completed session names its paid
+	// invoice; an expired one never had one.
+	HostEventCheckoutSessionCompleted HostEventType = "checkout.session.completed"
+	HostEventCheckoutSessionExpired   HostEventType = "checkout.session.expired"
 	// HostEventMandateRevoked: the customer revoked one of its charge
 	// agreements; the merchant charges nothing more under it.
 	HostEventMandateRevoked HostEventType = "mandate.revoked"
@@ -86,16 +88,16 @@ type BalanceHostEvent struct {
 
 // InvoiceHostEvent is one invoice transition: the invoice's status and its
 // payment's as the transition left them. Number and PaymentID are set on
-// invoice.completed.
+// invoice.paid.
 type InvoiceHostEvent struct {
-	InvoiceID     InvoiceID            `json:"invoice_id"`
-	CustomerID    CustomerID           `json:"customer_id"`
-	Status        InvoiceStatus        `json:"status"`
-	PaymentStatus InvoicePaymentStatus `json:"payment_status"`
-	Total         int64                `json:"total,string"`
-	Currency      catalog.Currency     `json:"currency"`
-	Number        *int64               `json:"number"`
-	PaymentID     *PaymentID           `json:"payment_id"`
+	InvoiceID     InvoiceID           `json:"invoice_id"`
+	CustomerID    CustomerID          `json:"customer_id"`
+	Status        InvoiceStatus       `json:"status"`
+	PaymentStatus PaymentIntentStatus `json:"payment_status"`
+	Total         int64               `json:"total,string"`
+	Currency      catalog.Currency    `json:"currency"`
+	Number        *int64              `json:"number"`
+	PaymentID     *PaymentID          `json:"payment_id"`
 }
 
 // ProductEntitlementsChangedEvent is one key edit of a product. Holders is how

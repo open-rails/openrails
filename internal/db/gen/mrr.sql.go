@@ -562,7 +562,7 @@ func (q *Queries) ListMRRRiskNow(ctx context.Context, arg ListMRRRiskNowParams) 
 }
 
 const listMRRSubscriptions = `-- name: ListMRRSubscriptions :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at FROM billing.subscriptions
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_session_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY id
 `
@@ -620,7 +620,7 @@ func (q *Queries) ListMRRSubscriptions(ctx context.Context, arg ListMRRSubscript
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
+			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ResumedAt,
@@ -645,7 +645,7 @@ JOIN LATERAL (SELECT x.price_id, x.quantity, x.amount, x.billing_interval_months
               WHERE x.merchant_id = inv.merchant_id AND x.invoice_id = inv.id AND x.price_id IS NOT NULL
               ORDER BY x.position LIMIT 1) l ON true
 WHERE inv.merchant_id = $1::uuid AND inv.subscription_id = ANY($2::uuid[])
-  AND inv.origin = 'subscription' AND inv.status = 'complete' AND inv.period_starts_at IS NOT NULL
+  AND inv.origin = 'subscription' AND inv.status = 'paid' AND inv.period_starts_at IS NOT NULL
 ORDER BY inv.subscription_id, inv.period_starts_at, inv.id
 `
 
@@ -960,9 +960,9 @@ SELECT EXISTS (
     WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid AND s.deleted_at IS NULL
       AND s.started_at < $3::timestamptz AND s.id <> ALL ($4::uuid[])
       AND (EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription'
-                      AND b.status = 'complete' AND b.total > 0)
-           OR EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.id = s.checkout_invoice_id
-                      AND b.status = 'complete' AND b.total > 0)
+                      AND b.status = 'paid' AND b.total > 0)
+           OR EXISTS (SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id = s.merchant_id AND c.id = s.checkout_session_id
+                      AND c.status = 'complete' AND c.total > 0)
            OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = s.merchant_id AND y.subscription_id = s.id
                       AND y.status IN ('succeeded', 'refunded') AND y.amount > 0)
            OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.outcome = 'approved'))

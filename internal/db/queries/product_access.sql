@@ -429,7 +429,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND NOT (s.current_period_starts_at IS NULL AND s.current_period_ends_at <= sqlc.arg(held_at)::timestamptz
        AND (s.provider_access_default_snapshot OR s.access_duration_hours_snapshot IS NOT NULL)
        AND NOT EXISTS (SELECT 1 FROM billing.invoices b
-                        WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription' AND b.status = 'complete'
+                        WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription' AND b.status = 'paid'
                           AND b.period_starts_at < s.current_period_ends_at AND b.period_ends_at >= s.current_period_ends_at))
   AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= sqlc.arg(scan_since)::timestamptz
        OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
@@ -517,7 +517,7 @@ WHERE g.merchant_id=sqlc.arg(merchant_id)::uuid AND g.source_type='subscription'
 SELECT b.period_starts_at::timestamptz AS period_starts_at
 FROM billing.invoices b
 WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.subscription_id = sqlc.arg(subscription_id)::uuid
-  AND b.origin = 'subscription' AND b.status = 'complete'
+  AND b.origin = 'subscription' AND b.status = 'paid'
   AND b.period_starts_at < sqlc.arg(period_ends_at)::timestamptz AND b.period_ends_at >= sqlc.arg(period_ends_at)::timestamptz
 ORDER BY b.period_starts_at DESC
 LIMIT 1;

@@ -56,6 +56,7 @@ var registry = []Spec{
 	{Type: "life.customer.messages_sender_refused", Label: "Mail server refused the sender", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.decline.unmapped", Label: "Decline code without a meaning", Severity: SeverityLow, Class: ClassInfo, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertNone},
 	// A breaker trip, one per trip; it alerts as itself (alertjob.HoldAlert).
+	{Type: "life.checkout_session.late_payment", Label: "Payment after its checkout closed", Severity: SeverityCritical, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.destructive.hold", Label: "Destructive actions tripped their breaker", Severity: SeverityCritical, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertNone},
 	{Type: "life.disputes.customer_review", Label: "Customer with disputes to review", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 	{Type: "life.disputes.response_waiting", Label: "Payment protection waiting", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},

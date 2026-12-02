@@ -740,8 +740,8 @@ products:
 		require.NotNil(t, sub.PriceID)
 		// Bob's card is declined buying the same membership.
 		declined := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{Token: declined}}
-		_, _ = a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, input, map[string]string{"Idempotency-Key": "declined-purchase"})
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{Token: declined}}
+		_, _ = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, input, map[string]string{"Idempotency-Key": "declined-purchase"})
 		attempts := func(query string) []map[string]any {
 			t.Helper()
 			status, raw := a.request(t, http.MethodGet, "/v1/admin/payment-attempts?"+query, a.alphaKey.Secret, nil)

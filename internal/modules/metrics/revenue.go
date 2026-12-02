@@ -66,12 +66,12 @@ const paymentAccount = `CASE WHEN p.fee THEN ''
 // each processor fee a PSP reported, signed as it left the cash (a fee given
 // back adds).
 const paymentsFrom = `(SELECT pm.merchant_id, pm.purchased_at, pm.amount, pm.currency, pm.status, pm.rail, pm.psp_id, pm.subscription_id,
-		pm.invoice_id, pm.refunded_payment_id, pm.reversal_kind, pm.refund_reason, pm.card_brand, pm.token_type, pm.attempt_kind,
+		pm.invoice_id, pm.checkout_session_id, pm.refunded_payment_id, pm.reversal_kind, pm.refund_reason, pm.card_brand, pm.token_type, pm.attempt_kind,
 		pm.discount_code, false AS fee
 	FROM billing.payments pm
 	UNION ALL
 	SELECT pf.merchant_id, pf.occurred_at, -pf.amount, pf.currency, NULL, fp.rail, pf.psp_id, NULL, NULL, NULL, NULL, NULL,
-		NULL, NULL, NULL, NULL, true
+		NULL, NULL, NULL, NULL, NULL, true
 	FROM billing.processor_fees pf
 	LEFT JOIN billing.psps fp ON fp.merchant_id = pf.merchant_id AND fp.id = pf.psp_id) p`
 
@@ -86,7 +86,7 @@ const revenueScope = `WITH scope AS (
     WHERE p.merchant_id = $1 AND p.purchased_at >= $3 AND p.purchased_at < $4
 ), bills AS (
     SELECT i.* FROM scope s JOIN billing.invoices i ON i.merchant_id = $1 AND i.id = s.invoice_id
-    WHERE i.status = 'complete' AND i.completed_at IS NOT NULL AND i.origin <> 'usage' AND i.total > 0
+    WHERE i.status = 'paid' AND i.completed_at IS NOT NULL AND i.origin <> 'usage' AND i.total > 0
 )
 `
 

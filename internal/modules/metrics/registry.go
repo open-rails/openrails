@@ -76,7 +76,7 @@ const (
 	FamPurchases      Family = "purchases"       // flow over purchases, one per purchase_id (first attempt)
 	FamRebillCycles   Family = "rebill_cycles"   // cohort over rebill_cycles (due_at: the period that came due)
 	FamFindings       Family = "findings"        // snapshot over operator_findings: open at t
-	FamCheckouts      Family = "checkouts"       // flow over checkouts: invoices started for a customer to pay (created_at)
+	FamCheckouts      Family = "checkouts"       // flow over checkouts: purchases frozen for a customer (created_at)
 	FamSales          Family = "sales"           // flow over paid checkouts (completed_at)
 	FamDisputes       Family = "disputes"        // flow over disputes but fraud warnings (a chargeback when it became one, else disputed_at)
 	FamFraudWarnings  Family = "fraud_warnings"  // flow over the fraud warnings in disputes (disputed_at)
@@ -276,7 +276,7 @@ var Dimensions = []Dimension{
 	// Checkouts: from a checkout's creation to its payment, and who paid.
 	{Name: "step", Description: "how far a checkout got as of the range end: created | opened (its payment form loaded) | submitted (its customer asked to pay) | paid", Values: checkoutSteps},
 	{Name: "surface", Description: "where a checkout was paid: direct (the merchant's page, billing-ui or its own) | pay_url (the hosted payment page) | embedded (the payment page framed on the merchant's site)", Values: []string{"direct", "pay_url", "embedded"}},
-	{Name: "origin", Description: "who started a checkout: customer (their own invoice) | merchant (an invoice the merchant created for them)", Values: []string{"customer", "merchant"}},
+	{Name: "origin", Description: "who started a checkout: customer | merchant", Values: []string{"customer", "merchant"}},
 	{Name: "purchase_number", Description: "which paid purchase a checkout is for its customer: 1 (their first) | 2 | 3 | 4 | 5+", Values: []string{"1", "2", "3", "4", "5+"}},
 	{Name: "country", Description: "the customer's ISO 3166-1 alpha-2 country: the billing address's, else the card's, else the IP's a Cloudflare proxy reported; empty when none. On cash, the country of the checkout that bought the subscription"},
 	{Name: "country_source", Description: "which evidence gave country: billing_address | card | ip (empty when none)", Values: []string{"", "billing_address", "card", "ip"}},
@@ -336,7 +336,11 @@ var Dimensions = []Dimension{
 // non-catalog bills remain unassigned rather than multiplying payment money.
 const paymentPriceJoin = `LEFT JOIN LATERAL (
   SELECT min(l.price_id::text)::uuid AS price_id
-  FROM billing.invoice_lines l WHERE l.merchant_id=p.merchant_id AND l.invoice_id=p.invoice_id
+  FROM (
+    SELECT il.price_id FROM billing.invoice_lines il WHERE il.merchant_id=p.merchant_id AND il.invoice_id=p.invoice_id
+    UNION ALL
+    SELECT sl.price_id FROM billing.checkout_session_lines sl WHERE sl.merchant_id=p.merchant_id AND sl.checkout_session_id=p.checkout_session_id
+  ) l
   HAVING count(*) = count(l.price_id) AND count(DISTINCT l.price_id)=1
 ) paid_line ON true
 LEFT JOIN billing.prices pr ON pr.merchant_id=p.merchant_id AND pr.id=paid_line.price_id`
@@ -350,7 +354,7 @@ var (
 	disputeReasonValues = []string{"fraud", "unrecognized", "not_received", "canceled_recurring", "not_as_described", "credit_not_processed", "duplicate", "processing_error", "authorization", "other", "unknown"}
 )
 
-// A checkout's facts as dimensions of the invoice aliased o.
+// checkoutFacts projects a checkout's recorded reporting dimensions.
 func checkoutFacts(o string) map[string]string {
 	return map[string]string{
 		"customer_type": `COALESCE(` + o + `.customer_type, '')`,
@@ -366,19 +370,31 @@ func checkoutFacts(o string) map[string]string {
 	}
 }
 
-// checkoutOf is the checkout a payment's money is reported under: its own
-// invoice when that is a checkout, else the checkout that bought the
-// subscription its invoice bills.
+// checkoutRows are the checkout sessions as the funnel reads them: paid once
+// complete, and expiring only while no payment is processing.
+const checkoutRows = `(
+	SELECT id, merchant_id, customer_id, origin, currency, total, created_at, completed_at,
+		expired_at, CASE WHEN payment_status <> 'processing' THEN expires_at END AS expires_at,
+		opened_at, submitted_at, embedded, pay_url_secret_hash, purchase_number, customer_type, billing_country,
+		card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign,
+		attribution_referrer, attribution_affiliate, invoice_id, status = 'complete' AS paid
+	FROM billing.checkout_sessions
+) o`
+
+// checkoutOf selects the checkout a payment is reported under: the session it
+// paid (its invoice, or money held on it), or the one that bought the
+// subscription a renewal's invoice bills.
 const checkoutOf = `LEFT JOIN billing.invoices paid_invoice ON paid_invoice.merchant_id = p.merchant_id AND paid_invoice.id = p.invoice_id
-LEFT JOIN billing.invoices co ON co.merchant_id = p.merchant_id
-	AND co.id = COALESCE(paid_invoice.checkout_invoice_id, CASE WHEN paid_invoice.purchase_number IS NOT NULL THEN paid_invoice.id END)`
+LEFT JOIN billing.checkout_sessions co ON co.merchant_id = p.merchant_id
+	AND co.id = COALESCE(p.checkout_session_id, paid_invoice.checkout_session_id)`
 
 // checkoutPriceJoin attributes a checkout to a price when every line names
 // the same one, as payments do.
 const checkoutPriceJoin = `LEFT JOIN LATERAL (
-  SELECT min(l.price_id::text)::uuid AS price_id
-  FROM billing.invoice_lines l WHERE l.merchant_id=o.merchant_id AND l.invoice_id=o.id
-  HAVING count(*) = count(l.price_id) AND count(DISTINCT l.price_id)=1
+  SELECT min(sl.price_id::text)::uuid AS price_id
+  FROM billing.checkout_session_lines sl
+  WHERE sl.merchant_id=o.merchant_id AND sl.checkout_session_id=o.id
+  HAVING count(DISTINCT sl.price_id)=1
 ) checkout_line ON true
 LEFT JOIN billing.prices opr ON opr.merchant_id=o.merchant_id AND opr.id=checkout_line.price_id`
 
@@ -410,7 +426,7 @@ const (
 	checkoutStep = `CASE WHEN o.completed_at <= @to THEN 'paid' WHEN o.submitted_at <= @to THEN 'submitted'
 		WHEN o.opened_at <= @to THEN 'opened' ELSE 'created' END`
 	checkoutOutcome = `CASE WHEN o.completed_at <= @to THEN 'paid'
-		WHEN COALESCE(o.canceled_at, o.expired_at, o.expires_at) <= @to THEN 'abandoned' ELSE 'open' END`
+		WHEN COALESCE(o.expired_at, o.expires_at) <= @to THEN 'abandoned' ELSE 'open' END`
 )
 
 func checkoutJoins() map[string]string {
@@ -448,7 +464,7 @@ func paymentDimExprs() map[string]string {
 		"network":       disputerules.NetworkSQL("p.card_brand"),
 		"refund_reason": `COALESCE(p.refund_reason, '')`,
 		// A renewal's payment bought nothing new: no customer type.
-		"customer_type": `COALESCE(CASE WHEN co.id = paid_invoice.id THEN co.customer_type END, '')`,
+		"customer_type": `COALESCE(CASE WHEN co.invoice_id = paid_invoice.id OR p.checkout_session_id IS NOT NULL THEN co.customer_type END, '')`,
 	} {
 		out[k] = v
 	}
@@ -662,7 +678,7 @@ var families = map[Family]familySpec{
 	},
 	FamCheckouts: {
 		Kind:     "flow",
-		From:     `billing.invoices o`,
+		From:     checkoutRows,
 		TimeExpr: `o.created_at`,
 		// Checkouts from their instrumentation, with something to pay.
 		BaseWhere: `o.purchase_number IS NOT NULL AND o.total > 0`,
@@ -672,9 +688,9 @@ var families = map[Family]familySpec{
 	},
 	FamSales: {
 		Kind:      "flow",
-		From:      `billing.invoices o`,
+		From:      checkoutRows,
 		TimeExpr:  `o.completed_at`,
-		BaseWhere: `o.purchase_number IS NOT NULL AND o.status = 'complete'`,
+		BaseWhere: `o.paid AND o.purchase_number IS NOT NULL AND o.completed_at IS NOT NULL`,
 		DimJoins:  checkoutJoins(),
 		DimExprs:  checkoutDimExprs(nil),
 	},
@@ -1253,7 +1269,7 @@ var declared = []Measure{
 		Dims:        reversalRateDims},
 	// --- checkouts: from opening a checkout to paying it, and who buys --------------
 	{Name: "checkouts", Class: ClassAdditive, Family: FamCheckouts, Unit: "count", Direction: Neutral,
-		Description: "checkouts (invoices OpenRails started for a customer to pay, with a total) created in the bucket, by the step they reached (created, opened, submitted, paid) and their outcome as of the range end (paid, abandoned, open)",
+		Description: "checkouts with a payable amount created in the bucket, by the step they reached (created, opened, submitted, paid) and their outcome as of the range end (paid, abandoned, open)",
 		Formula:     "COUNT(checkouts)",
 		Agg:         count(""),
 		Dims:        with(checkoutDims, "step", "outcome")},

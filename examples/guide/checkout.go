@@ -7,22 +7,21 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-// Checkout creates the customer's invoice with a pay URL and returns where to
-// send them.
+// Checkout prepares a purchase and returns its hosted payment URL.
 func Checkout(ctx context.Context, shop *openrails.Client, customer billing.CustomerID, price billing.PriceID, key string) (string, error) {
 	// guide:checkout
 	// key is made when the buyer decides, stored, and resent on every retry.
-	invoice, err := shop.CreateInvoice(ctx, key, billing.CreateInvoiceParams{
+	session, err := shop.CreateCheckoutSession(ctx, key, billing.CreateCheckoutSessionParams{
 		CustomerID: customer,
-		Lines:      []billing.InvoiceLineParams{{PriceID: price}},
-		PayURL: &billing.InvoicePayURLParams{
-			SuccessURL: "https://shop.example/thanks?invoice={INVOICE_ID}",
+		Lines:      []billing.LineParams{{PriceID: price}},
+		PayURL: &billing.CheckoutPayURLParams{
+			SuccessURL: "https://shop.example/thanks?checkout={CHECKOUT_SESSION_ID}",
 			CancelURL:  new("https://shop.example/cart"),
 		},
 	})
 	if err != nil {
 		return "", err
 	}
-	return *invoice.PayURL, nil // redirect the buyer there
+	return *session.PayURL, nil // redirect the buyer there
 	// guide:end
 }

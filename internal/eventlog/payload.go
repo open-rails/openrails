@@ -22,7 +22,7 @@ var bareUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 
 // subjectPrefixes prefix an event's subject id by its type; other types are bare.
 var subjectPrefixes = map[string]string{
-	"payment": "pay_", "product": "prod_", "subscription": "sub_", "invoice": "in_",
+	"payment": "pay_", "product": "prod_", "subscription": "sub_", "invoice": "in_", "checkout_session": "cs_",
 	"mandate": "mdt_", "destructive_hold": "dsh_", "psp": "psp_",
 }
 

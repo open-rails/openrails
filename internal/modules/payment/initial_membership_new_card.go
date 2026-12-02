@@ -45,13 +45,13 @@ func declinedCard(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID)
 	return method, nil
 }
 
-// enrollmentCard is declinedCard for an enrollment whose invoice attempt
+// enrollmentCard is declinedCard for an enrollment whose collection attempt
 // vaulted its card from a token; nil for a card the buyer already had.
 func enrollmentCard(ctx context.Context, d *db.DB, merchantID uuid.UUID, p InitialMembershipPayload) (*models.PaymentMethod, error) {
-	if p.InvoiceAttemptID == nil {
+	if p.CollectionAttemptID == nil {
 		return nil, nil
 	}
-	session, err := NewInvoiceAttemptRepo(d).GetByID(ctx, *p.InvoiceAttemptID)
+	session, err := NewCollectionAttemptRepo(d).GetByID(ctx, *p.CollectionAttemptID)
 	if err != nil {
 		return nil, err
 	}

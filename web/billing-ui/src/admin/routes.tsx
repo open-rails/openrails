@@ -43,6 +43,12 @@ const routes = [
   page("/invoices", () =>
     import("./pages/invoices").then((m) => m.InvoicesPage)
   ),
+  page("/checkout-sessions", () =>
+    import("./pages/checkout-sessions").then((m) => m.CheckoutSessionsPage)
+  ),
+  page("/checkout-sessions/:id", () =>
+    import("./pages/checkout-sessions").then((m) => m.CheckoutSessionDetailPage)
+  ),
   page("/data/provider-imports", () =>
     import("./pages/imports").then((m) => m.ImportsPage)
   ),

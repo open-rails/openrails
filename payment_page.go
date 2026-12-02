@@ -13,11 +13,9 @@ import (
 // must be its own, apart from PublicURL and every declared
 // Issuer; Ready reports why).
 //
-// Invoices get their pay URL from CreateInvoiceParams.PayURL or a customer's
-// CreateMyInvoiceParams.PayURL. Only an invoice's pay URL secret opens this
-// surface; host sessions and staff credentials do not. Merchant settings
-// checkout.embed_origins control framing. This enables no customer
-// network or sign-in service.
+// A merchant or customer prepares a pay URL through its invoice or checkout
+// creation endpoint. The URL secret opens its named document on this origin.
+// Merchant checkout.embed_origins settings control framing.
 func (e *Engine) CheckoutPage() (origin string, handler http.Handler) {
 	return e.engine.CheckoutPage()
 }

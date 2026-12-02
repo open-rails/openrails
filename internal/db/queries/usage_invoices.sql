@@ -32,7 +32,7 @@ INSERT INTO billing.invoices (
     collection_failure_count, next_collection_attempt_at, created_at, updated_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, 'usage',
-    CASE WHEN sqlc.narg(number)::bigint IS NULL THEN 'open' ELSE 'complete' END,
+    CASE WHEN sqlc.narg(number)::bigint IS NULL THEN 'open' ELSE 'paid' END,
     CASE WHEN sqlc.narg(number)::bigint IS NULL THEN 'requires_payment_method' ELSE 'succeeded' END,
     sqlc.arg(currency)::text, sqlc.arg(total)::bigint, sqlc.arg(amount_paid)::bigint, sqlc.narg(number)::bigint,
     sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz, sqlc.arg(due_at)::timestamptz,
@@ -94,7 +94,7 @@ ORDER BY 1 ASC;
 -- merchant_id names one merchant (a forecast's). An idle pass reads no row.
 SELECT merchant_id, id, customer_id, next_collection_attempt_at::timestamptz AS next_collection_attempt_at
 FROM billing.invoices
-WHERE origin = 'usage' AND status = 'open' AND collection_method = 'charge_automatically'
+WHERE origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at <= sqlc.arg(now)::timestamptz
   AND (sqlc.narg(merchant_id)::uuid IS NULL OR merchant_id = sqlc.narg(merchant_id)::uuid)
   AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = invoices.merchant_id AND NOT c.rebills_held)
@@ -107,7 +107,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- The customer has no card that can pay the invoice: charging waits until it
 -- designates one.
 UPDATE billing.invoices SET next_collection_attempt_at = NULL, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'open';
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing';
 
 -- name: LockUsageInvoice :one
 SELECT * FROM billing.invoices
@@ -118,11 +118,11 @@ FOR UPDATE;
 -- Points the usage invoice at its one live collection, its attempt. Collecting
 -- an uncollectible invoice reopens it.
 UPDATE billing.invoices
-SET status = 'processing', payment_status = 'processing', attempt_id = sqlc.arg(attempt_id)::uuid,
+SET status = 'open', payment_status = 'processing', attempt_id = sqlc.arg(attempt_id)::uuid,
     payment_method_id = sqlc.arg(payment_method_id)::uuid, psp_id = sqlc.arg(psp_id)::uuid,
     next_collection_attempt_at = NULL, uncollectible_at = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
-  AND status IN ('open', 'uncollectible') AND amount_paid < total;
+  AND status IN ('open', 'uncollectible') AND payment_status <> 'processing' AND amount_paid < total;
 
 -- name: EndUsageCollection :execrows
 -- A collection that moved no money, settled, or was not executed: the invoice
@@ -132,7 +132,7 @@ UPDATE billing.invoices
 SET status = 'open', payment_status = 'requires_payment_method',
     next_collection_attempt_at = sqlc.narg(next_attempt_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
-  AND status = 'processing' AND attempt_id = sqlc.arg(attempt_id)::uuid;
+  AND status = 'open' AND payment_status = 'processing' AND attempt_id = sqlc.arg(attempt_id)::uuid;
 
 -- name: RecordUsageCollectionFailure :execrows
 -- A declined collection, in three dispositions encoded by the arguments:
@@ -150,7 +150,7 @@ SET status = CASE WHEN sqlc.arg(terminal)::boolean THEN 'uncollectible' ELSE 'op
     uncollectible_at = CASE WHEN sqlc.arg(terminal)::boolean THEN sqlc.arg(now)::timestamptz END,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
-  AND status = 'processing' AND attempt_id = sqlc.arg(attempt_id)::uuid;
+  AND status = 'open' AND payment_status = 'processing' AND attempt_id = sqlc.arg(attempt_id)::uuid;
 
 -- name: StopUsageCollection :execrows
 -- The collection card carries no customer agreement for a merchant-initiated
@@ -162,7 +162,7 @@ SET collection_failure_count = collection_failure_count + 1,
     next_collection_attempt_at = NULL,
     last_payment_error = sqlc.arg(last_payment_error)::jsonb,
     updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'open';
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing';
 
 -- name: ResumeStoppedUsageCollection :execrows
 -- A customer designating a collection card did what a stopped or parked
@@ -173,7 +173,7 @@ UPDATE billing.invoices
 SET next_collection_attempt_at = GREATEST(sqlc.arg(now)::timestamptz, due_at),
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND origin = 'usage' AND status = 'open' AND amount_paid < total
+  AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND amount_paid < total
   AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at IS NULL;
 
@@ -190,7 +190,7 @@ LIMIT 1;
 -- each: at most a few, each a closed billing window.
 SELECT * FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND origin = 'usage' AND status = 'open' AND amount_paid < total
+  AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND amount_paid < total
 ORDER BY currency, created_at, id
 LIMIT sqlc.arg(row_limit)::int;
 
@@ -203,7 +203,8 @@ SET amount_paid = amount_paid + sqlc.arg(amount)::bigint,
     last_payment_error = CASE WHEN amount_paid + sqlc.arg(amount)::bigint = total THEN NULL ELSE last_payment_error END,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
-  AND (status IN ('open', 'uncollectible') OR (status = 'processing' AND attempt_id = sqlc.narg(attempt_id)::uuid))
+  AND status IN ('open', 'uncollectible')
+  AND (payment_status <> 'processing' OR attempt_id = sqlc.narg(attempt_id)::uuid)
   AND amount_paid + sqlc.arg(amount)::bigint <= total
 RETURNING *;
 
@@ -211,34 +212,34 @@ RETURNING *;
 -- A usage invoice paid in full: numbered and complete. payment_id is the
 -- payment that completed it, NULL when a funded balance did.
 UPDATE billing.invoices
-SET status = 'complete', payment_status = 'succeeded', number = sqlc.arg(number)::bigint,
+SET status = 'paid', payment_status = 'succeeded', number = sqlc.arg(number)::bigint,
     payment_id = COALESCE(sqlc.narg(payment_id)::uuid, payment_id), completed_at = sqlc.arg(now)::timestamptz,
     uncollectible_at = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
-  AND status IN ('open', 'processing', 'uncollectible') AND amount_paid = total;
+  AND status IN ('open', 'uncollectible') AND amount_paid = total;
 
 -- name: VoidUsageInvoice :execrows
 UPDATE billing.invoices
 SET status = 'void', payment_status = 'requires_payment_method', voided_at = sqlc.arg(now)::timestamptz,
     next_collection_attempt_at = NULL, uncollectible_at = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
-  AND status IN ('open', 'uncollectible');
+  AND status IN ('open', 'uncollectible') AND payment_status <> 'processing';
 
 -- name: MarkUsageInvoiceUncollectible :execrows
 UPDATE billing.invoices
 SET status = 'uncollectible', uncollectible_at = sqlc.arg(now)::timestamptz, next_collection_attempt_at = NULL,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
-  AND status = 'open' AND amount_paid < total;
+  AND status = 'open' AND payment_status <> 'processing' AND amount_paid < total;
 
 -- name: ListOwedInvoiceClaims :many
 -- Usage invoices that still claim a customer's owed money, oldest first, locked
 -- so a collection cannot start on one while funding repays it. A processing
 -- one has a collection in flight.
-SELECT id, total - amount_paid AS amount_due, status
+SELECT id, total - amount_paid AS amount_due, payment_status
 FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND origin = 'usage' AND status IN ('open', 'processing', 'uncollectible') AND amount_paid < total
+  AND origin = 'usage' AND status IN ('open', 'uncollectible') AND amount_paid < total
 ORDER BY due_at, created_at, id
 FOR UPDATE;
 
@@ -246,11 +247,11 @@ FOR UPDATE;
 SELECT COALESCE(SUM(total - amount_paid), 0)::bigint AS amount
 FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND origin = 'usage' AND status IN ('open', 'processing', 'uncollectible') AND amount_paid < total;
+  AND origin = 'usage' AND status IN ('open', 'uncollectible') AND amount_paid < total;
 
--- name: CountInvoiceAttempts :one
+-- name: CountCollectionAttempts :one
 -- An invoice's attempts so far: a scheduled collection's ordinal.
-SELECT count(*)::bigint FROM billing.invoice_attempts
+SELECT count(*)::bigint FROM billing.collection_attempts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid;
 
 -- name: InsertInvoicePayment :exec

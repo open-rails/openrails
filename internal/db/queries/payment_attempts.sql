@@ -6,7 +6,7 @@ INSERT INTO billing.payment_attempts (
     card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target,
     subscription_id, payment_method_id, payment_id, provider_intent_id, step, cycle_id,
     card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id,
-    advice_code, network_advice_code, client_network
+    advice_code, network_advice_code, client_network, checkout_session_id
 ) VALUES (
     sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(psp_id)::uuid,
     sqlc.arg(rail)::text, sqlc.arg(kind)::text, sqlc.arg(owner)::text, sqlc.arg(card_entry)::text,
@@ -21,11 +21,11 @@ INSERT INTO billing.payment_attempts (
     sqlc.narg(card_bin)::text, sqlc.narg(issuer_code)::text, sqlc.narg(issuer_text)::text,
     sqlc.narg(mandate_id)::uuid, sqlc.narg(sent_initial_transaction_id)::text,
     sqlc.narg(invoice_id)::uuid, sqlc.narg(advice_code)::text, sqlc.narg(network_advice_code)::text,
-    sqlc.narg(client_network)::text
+    sqlc.narg(client_network)::text, sqlc.narg(checkout_session_id)::uuid
 )
 ON CONFLICT DO NOTHING;
 
--- name: LatestPaymentInvoiceAttempt :one
+-- name: LatestPaymentCollectionAttempt :one
 -- The buyer's most recent attempt on one purchase target since a moment.
 SELECT purchase_id::uuid AS purchase_id, kind, outcome
 FROM billing.payment_attempts

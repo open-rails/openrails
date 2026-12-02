@@ -6,7 +6,7 @@ import {
 
 declare global {
   interface Window {
-    hostedFixture: { urls: string[]; invoices: string[]; attacker: string }
+    hostedFixture: { urls: string[]; invoices: string[]; attacker: string; checkoutSession?: string }
     completions: EmbeddedPaymentCompletion[]
     messageSeen: number
     showInvoice: (index: number) => void

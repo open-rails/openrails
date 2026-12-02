@@ -7,9 +7,11 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payment"
+	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 )
 
 type SolanaPayGetResponse struct {
@@ -33,7 +35,7 @@ func solanaInvoiceID(r *httprequest.Request) (billing.InvoiceID, bool) {
 		r.ErrorCode(billing.CodeResourceNotFound, "invoice not found")
 		return billing.InvoiceID{}, false
 	}
-	if r.State.InvoiceAttemptService == nil {
+	if r.State.CollectionAttemptService == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "solana pay unavailable")
 		return billing.InvoiceID{}, false
 	}
@@ -47,7 +49,24 @@ func GetInvoiceSolanaPay(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	items, err := r.State.InvoiceAttemptService.InvoiceSolanaLabel(r.Request.Context(), id.UUID())
+	items, err := r.State.CollectionAttemptService.InvoiceSolanaLabel(r.Request.Context(), id.UUID())
+	answerSolanaPayLabel(r, items, err)
+}
+
+func GetCheckoutSolanaPay(r *httprequest.Request) {
+	id, ok := checkoutSessionID(r)
+	if !ok {
+		return
+	}
+	if r.State.CollectionAttemptService == nil {
+		r.ErrorCode(billing.CodeServiceUnavailable, "solana pay unavailable")
+		return
+	}
+	items, err := r.State.CollectionAttemptService.CheckoutSolanaLabel(r.Request.Context(), id)
+	answerSolanaPayLabel(r, items, err)
+}
+
+func answerSolanaPayLabel(r *httprequest.Request, items string, err error) {
 	if err != nil {
 		writeInvoiceSolanaPayError(r, err)
 		return
@@ -70,19 +89,39 @@ func GetInvoiceSolanaPay(r *httprequest.Request) {
 // PostInvoiceSolanaPay handles POST /v1/invoices/{id}/solana-pay: the wallet's
 // account in, the invoice's transaction out.
 func PostInvoiceSolanaPay(r *httprequest.Request) {
-	var req SolanaPayPostRequest
-	if !r.BindJSON(&req) {
-		return
-	}
 	id, ok := solanaInvoiceID(r)
 	if !ok {
+		return
+	}
+	postSolanaPay(r, func(account string) (*solanamodule.PayTransactionResponse, error) {
+		return r.State.CollectionAttemptService.BuildInvoiceSolanaTransaction(r.Request.Context(), id.UUID(), account)
+	})
+}
+
+func PostCheckoutSolanaPay(r *httprequest.Request) {
+	id, ok := checkoutSessionID(r)
+	if !ok {
+		return
+	}
+	if r.State.CollectionAttemptService == nil {
+		r.ErrorCode(billing.CodeServiceUnavailable, "solana pay unavailable")
+		return
+	}
+	postSolanaPay(r, func(account string) (*solanamodule.PayTransactionResponse, error) {
+		return r.State.CollectionAttemptService.BuildCheckoutSolanaTransaction(r.Request.Context(), id, account)
+	})
+}
+
+func postSolanaPay(r *httprequest.Request, build func(string) (*solanamodule.PayTransactionResponse, error)) {
+	var req SolanaPayPostRequest
+	if !r.BindJSON(&req) {
 		return
 	}
 	if strings.TrimSpace(req.Account) == "" {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "account is required").WithParam("account"))
 		return
 	}
-	resp, err := r.State.InvoiceAttemptService.BuildInvoiceSolanaTransaction(r.Request.Context(), id.UUID(), req.Account)
+	resp, err := build(req.Account)
 	if err != nil {
 		writeInvoiceSolanaPayError(r, err)
 		return
@@ -92,13 +131,15 @@ func PostInvoiceSolanaPay(r *httprequest.Request) {
 
 func writeInvoiceSolanaPayError(r *httprequest.Request, err error) {
 	switch {
-	case errors.Is(err, payment.ErrInvoiceAttemptNotFound):
+	case errors.Is(err, payment.ErrCollectionAttemptNotFound):
 		r.ErrorCode(billing.CodeResourceNotFound, "invoice not found")
-	case errors.Is(err, invoices.ErrNotPayable), errors.Is(err, payment.ErrInvoiceAttemptNotSolana):
+	case errors.Is(err, checkout.ErrNotPayable):
+		r.ErrorCode(billing.CodeCheckoutSessionNotPayable, "the checkout takes no Solana payment now")
+	case errors.Is(err, invoices.ErrNotPayable), errors.Is(err, payment.ErrCollectionAttemptNotSolana):
 		r.ErrorCode(billing.CodeInvoiceNotPayable, "the invoice takes no Solana payment now")
-	case errors.Is(err, payment.ErrInvoiceAttemptAlreadyCompleted), errors.Is(err, payment.ErrInvoiceAttemptConflict), errors.Is(err, invoices.ErrInProgress):
+	case errors.Is(err, payment.ErrCollectionAttemptAlreadyCompleted), errors.Is(err, payment.ErrCollectionAttemptConflict), errors.Is(err, invoices.ErrInProgress):
 		r.ErrorCode(billing.CodeResourceConflict, err.Error())
-	case errors.Is(err, payment.ErrInvoiceAttemptValidation):
+	case errors.Is(err, payment.ErrCollectionAttemptValidation):
 		r.APIError(api.Coded(billing.CodeInvalidParam, err.Error()))
 	default:
 		writeRefusal(r, err, "solana pay request failed")

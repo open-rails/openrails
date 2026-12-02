@@ -31,7 +31,7 @@ func refuseUnentitled(ctx context.Context, q *gen.Queries, merchantID, customerI
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	held, err := q.CheckDerivedEntitlements(ctx, gen.CheckDerivedEntitlementsParams{MerchantID: merchantID, CustomerIds: []uuid.UUID{customerID},
-		Entitlements: keys, AtTime: at, RowLimit: int32(len(keys))}) // #nosec G115 -- at most MaxInvoiceLines × syntax.MaxRequiredEntitlements
+		Entitlements: keys, AtTime: at, RowLimit: int32(len(keys))}) // #nosec G115 -- at most billing.MaxLines × syntax.MaxRequiredEntitlements
 	if err != nil {
 		return err
 	}
@@ -51,20 +51,16 @@ func refuseUnentitled(ctx context.Context, q *gen.Queries, merchantID, customerI
 			}
 		}
 		if len(missing) > 0 {
-			l.Refusal = &billing.InvoiceLineRefusal{Code: RefusalEntitlementRequired, Missing: missing,
+			l.Refusal = &billing.LineRefusal{Code: RefusalEntitlementRequired, Missing: missing,
 				Message: "The product sells only to customers who hold " + strings.Join(missing, ", ") + "."}
 		}
 	}
 	return nil
 }
 
-// entitled refuses an invoice line whose product requires keys the customer
-// no longer holds at at. Only purchases are checked: renewals and usage are
-// not new sales.
-func entitled(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, origin string, lines []gen.BillingInvoiceLine, at time.Time) error {
-	if origin != string(billing.InvoiceOriginCustomer) && origin != string(billing.InvoiceOriginMerchant) {
-		return nil
-	}
+// entitled refuses a sale's line whose product requires keys the customer no
+// longer holds at at.
+func entitled(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, lines []gen.BillingInvoiceLine, at time.Time) error {
 	ids := make([]uuid.UUID, 0, len(lines))
 	for _, l := range lines {
 		if l.ProductID != nil {

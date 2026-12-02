@@ -56,16 +56,17 @@ const (
 	// deployment does not have (Deps.ClickHouse).
 	CodeEventStoreRequired ErrorCode = "event_store_required"
 	// Invoices.
-	CodeAlreadyOwned             ErrorCode = "already_owned"
-	CodeEntitlementRequired      ErrorCode = "entitlement_required"
-	CodeInvoiceLineUnavailable   ErrorCode = "invoice_line_unavailable"
-	CodeQuantityNotAllowed       ErrorCode = "quantity_not_allowed"
-	CodeInvoiceTotalChanged      ErrorCode = "invoice_total_changed"
-	CodeInvoicePaymentInProgress ErrorCode = "invoice_payment_in_progress"
-	CodeInvoiceNotPayable        ErrorCode = "invoice_not_payable"
-	CodeInvoiceNotCancelable     ErrorCode = "invoice_not_cancelable"
-	CodeInvoiceActionNotAllowed  ErrorCode = "invoice_action_not_allowed"
-	CodePaymentOptionUnavailable ErrorCode = "payment_option_unavailable"
+	CodeAlreadyOwned                ErrorCode = "already_owned"
+	CodeEntitlementRequired         ErrorCode = "entitlement_required"
+	CodeLineUnavailable             ErrorCode = "line_unavailable"
+	CodeQuantityNotAllowed          ErrorCode = "quantity_not_allowed"
+	CodeTotalChanged                ErrorCode = "total_changed"
+	CodeInvoiceNotPayable           ErrorCode = "invoice_not_payable"
+	CodeInvoiceNotVoidable          ErrorCode = "invoice_not_voidable"
+	CodeCheckoutSessionNotPayable   ErrorCode = "checkout_session_not_payable"
+	CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
+	CodeInvoiceActionNotAllowed     ErrorCode = "invoice_action_not_allowed"
+	CodePaymentOptionUnavailable    ErrorCode = "payment_option_unavailable"
 	// Payments recorded outside OpenRails.
 	CodePaymentExceedsDue       ErrorCode = "payment_exceeds_due"
 	CodeInvoiceHasRecurringLine ErrorCode = "invoice_has_recurring_line"
@@ -203,15 +204,15 @@ const (
 	CodeRefundFailed                   ErrorCode = "refund_failed"
 )
 
-// Pay URL and invoice attempt codes.
+// Pay URL and collection attempt codes.
 const (
-	CodePayURLNotFound          ErrorCode = "pay_url_not_found"
-	CodePayURLExpired           ErrorCode = "pay_url_expired"
-	CodePayURLUnavailable       ErrorCode = "pay_url_unavailable"
-	CodePayURLAttemptsExhausted ErrorCode = "pay_url_attempts_exhausted"
-	CodeEmbedOriginsRequired    ErrorCode = "embed_origins_required"
-	CodeInvoiceAttemptClosed    ErrorCode = "invoice_attempt_closed"
-	CodeInvoiceAttemptExpired   ErrorCode = "invoice_attempt_expired"
+	CodePayURLNotFound           ErrorCode = "pay_url_not_found"
+	CodePayURLExpired            ErrorCode = "pay_url_expired"
+	CodePayURLUnavailable        ErrorCode = "pay_url_unavailable"
+	CodePayURLAttemptsExhausted  ErrorCode = "pay_url_attempts_exhausted"
+	CodeEmbedOriginsRequired     ErrorCode = "embed_origins_required"
+	CodeCollectionAttemptClosed  ErrorCode = "collection_attempt_closed"
+	CodeCollectionAttemptExpired ErrorCode = "collection_attempt_expired"
 )
 
 // Subscription codes.
@@ -398,18 +399,19 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePayURLUnavailable, 400, invalid, "This deployment serves no checkout origin, or the invoice cannot take a pay URL."},
 	{CodePayURLAttemptsExhausted, 409, invalid, "The pay URL took its most card attempts; the merchant creates a new invoice."},
 	{CodeEmbedOriginsRequired, 400, invalid, "An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins."},
-	{CodeInvoiceAttemptClosed, 409, invalid, "The invoice attempt already completed or was canceled."},
-	{CodeInvoiceAttemptExpired, 410, invalid, "The invoice attempt expired before it was paid."},
+	{CodeCollectionAttemptClosed, 409, invalid, "The collection attempt already completed or was canceled."},
+	{CodeCollectionAttemptExpired, 410, invalid, "The collection attempt expired before it was paid."},
 
 	// Invoices.
 	{CodeAlreadyOwned, 409, invalid, "The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume."},
 	{CodeEntitlementRequired, 403, invalid, "A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks."},
-	{CodeInvoiceLineUnavailable, 422, invalid, "A line cannot be bought; param names it and metadata.code says why."},
+	{CodeLineUnavailable, 422, invalid, "A line cannot be bought; param names it and metadata.code says why."},
 	{CodeQuantityNotAllowed, 422, invalid, "A quantity was sent for a price that is not sold per seat."},
-	{CodeInvoiceTotalChanged, 409, invalid, "The invoice's total is not expected_total; preview it again."},
-	{CodeInvoicePaymentInProgress, 409, invalid, "A payment on this invoice is unresolved; read the invoice."},
-	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid, canceled or expired."},
-	{CodeInvoiceNotCancelable, 409, invalid, "Only an open invoice, or one awaiting the customer's action, can be canceled."},
+	{CodeTotalChanged, 409, invalid, "The total changed. Preview it again."},
+	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid or void."},
+	{CodeInvoiceNotVoidable, 409, invalid, "An open merchant invoice can be voided while its payment is idle or awaiting the customer."},
+	{CodeCheckoutSessionNotPayable, 409, invalid, "The checkout is complete or expired."},
+	{CodeCheckoutSessionNotExpirable, 409, invalid, "The checkout is complete or its payment is processing."},
 	{CodeInvoiceActionNotAllowed, 409, invalid, "The invoice's origin or status does not allow this action."},
 	{CodePaymentOptionUnavailable, 422, invalid, "No PSP that can take the invoice's lines accepts this payment."},
 	{CodeInvoiceHasRecurringLine, 409, invalid, "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid."},

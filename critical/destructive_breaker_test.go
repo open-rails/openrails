@@ -49,13 +49,12 @@ func engineMembers(t *testing.T, a *authorityWorld, journal *nmiJournal, n int) 
 	for i := range members {
 		user := authtest.NewUser(t, a.auth)
 		token := signIn(t, a.auth, user).AccessToken
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
-			Payment: &billing.InvoicePaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", token, input, map[string]string{"Idempotency-Key": fmt.Sprintf("breaker-member-%d", i)})
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+			Payment: &billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": fmt.Sprintf("breaker-member-%d", i)})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.Equal(t, billing.InvoiceComplete, invoice.Status)
+		invoice := paidCheckoutInvoice(t, a, raw)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.NotNil(t, invoice.Lines[0].SubscriptionID)
 		members[i] = breakerMember{user: user, token: token, sub: *invoice.Lines[0].SubscriptionID}
 	}
@@ -294,7 +293,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Len(t, bobs.Items, 1)
 		// A one-off purchase of hers is staff's to refund.
 		sale := payNMICheckout(t, a, nmiCheckoutInvoice(t, a, "tripped-sale", false), p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false)
-		require.Equal(t, billing.InvoiceComplete, sale.Status)
+		require.Equal(t, billing.InvoicePaid, sale.Status)
 		require.NotNil(t, sale.Payment.PaymentID)
 		// Alice's own cancel queues NMI's delete for the safety margin before
 		// her period ends.
