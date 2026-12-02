@@ -500,7 +500,7 @@ SELECT m.subscription_id, r.reasons::text[] AS reasons,
        COALESCE(least(CASE WHEN c.expiring THEN s.current_period_starts_at END, d.since), m.risk_changed_at, s.started_at)::timestamptz AS since
 FROM billing.subscription_mrr m
 JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-LEFT JOIN billing.money_settings ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
+LEFT JOIN billing.money_accounts ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
 LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END

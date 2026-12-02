@@ -53,7 +53,6 @@ var excludedTables = map[string]string{
 	"solana_pay_references":      "transient Solana Pay watch state; pending references refuse the archive",
 	"solana_pay_receipts":        "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
-	"customer_tiers":                "derived: evaluated from the payments restored (paymentlog.Rebuild)",
 	"imports":                       "import working state: the destination imports its book and pulls its PSPs again",
 	"import_records":                "import working state: what each source id landed as; the destination imports again",
 	"provider_catalog_objects":      "provider observations; the destination observes again",
@@ -98,7 +97,6 @@ var excludedColumns = map[string]string{
 	"operator_finding_records":     "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
 
 	"price_keys":                    "merchant_id product_id key revision created_at updated_at",
-	"customer_tiers":                "merchant_id customer_id currency earned_tier next_tier_at rules_generation",
 	"provider_listed_rebills":       "merchant_id psp_id transaction_key subscription_key amount listed_at",
 	"provider_catalog_objects":      "merchant_id psp_id kind ref product_ref name active deleted_at amount currency billing_interval_hours billing_interval_months observed_at observed_via created_at updated_at",
 	"parked_provider_subscriptions": "merchant_id id psp_id rail subscription_ref reason price_ref customer_ref import_owned evidence parked_at last_seen_at released_at released_by",
@@ -129,8 +127,9 @@ var omittedColumns = map[string]string{
 	"price_migrations": "destructive_action_id",
 	// Derived from the lines: a restored open invoice is not found by it.
 	"invoices": "lines_digest",
-	// When a usage account is next checked: restore schedules it again.
-	"money_settings": "usage_due_at",
+	// When a usage account is next checked: restore schedules it again. The
+	// earned tier is evaluated from the payments restored (paymentlog.Rebuild).
+	"money_accounts": "usage_due_at earned_tier tier_next_at tier_rules_generation",
 	// The lines the last look stored: a restored watch looks at each change
 	// until its next look stores them again.
 }
@@ -392,7 +391,6 @@ var referenceChecks = []rowCheck{
 	{"subscriptions", `deleted_at IS NULL
 	 AND (status IN ('active','pending','past_due','unknown') OR COALESCE(current_period_ends_at,ended_at)>now())
 	 AND EXISTS(SELECT 1 FROM billing.products p WHERE p.merchant_id=$1 AND p.id=subscriptions.product_id AND p.tier_group IS DISTINCT FROM subscriptions.tier_group)`},
-	{"usage_pending", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_pending.customer_id)`},
 	{"usage_totals", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_totals.customer_id)
 	 OR NOT EXISTS(SELECT 1 FROM billing.usage_card_prints p WHERE p.merchant_id=$1 AND p.print=usage_totals.print)`},
 	{"usage_receipts", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_receipts.customer_id)`},

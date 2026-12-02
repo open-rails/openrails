@@ -36,8 +36,8 @@ func (s *MoneyService) TrustLevel(ctx context.Context, customer identity.Custome
 		return defaultTrust(cur), err
 	}
 	r := rows[0]
-	tier, err := merchantconfig.EffectiveTier(r.ExplicitTier, r.EarnedTier, r.TierWaiting)
-	return effectiveTrust(cur, r.ExplicitTier, tier, 0, nil), err
+	tier, err := merchantconfig.EffectiveTier(r.AssignedTier, r.EarnedTier, r.TierWaiting)
+	return effectiveTrust(cur, r.AssignedTier, tier, 0, nil), err
 }
 
 // CustomersTrustLevels are the customers' effective trust tiers in each
@@ -72,7 +72,7 @@ func (s *MoneyService) CustomersTrustLevels(ctx context.Context, customers []uui
 		return nil, err
 	}
 	for _, r := range rows {
-		tier, err := merchantconfig.EffectiveTier(r.ExplicitTier, r.EarnedTier, r.TierWaiting)
+		tier, err := merchantconfig.EffectiveTier(r.AssignedTier, r.EarnedTier, r.TierWaiting)
 		if errors.Is(err, merchantconfig.ErrTierPending) {
 			tier, err = merchantconfig.DefaultTrustLevel, nil // Shown at the default until its first evaluation.
 		}
@@ -80,7 +80,7 @@ func (s *MoneyService) CustomersTrustLevels(ctx context.Context, customers []uui
 			return nil, err
 		}
 		in := inputs[merchantconfig.TierAccount{CustomerID: r.CustomerID, Currency: r.Currency}]
-		out[r.CustomerID] = append(out[r.CustomerID], effectiveTrust(r.Currency, r.ExplicitTier, tier, in.NetPaidAmount, in.FirstPaidAt))
+		out[r.CustomerID] = append(out[r.CustomerID], effectiveTrust(r.Currency, r.AssignedTier, tier, in.NetPaidAmount, in.FirstPaidAt))
 	}
 	for id, levels := range out {
 		for cur := range settings.TrustRules {
@@ -103,7 +103,7 @@ func trustTier(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UU
 	if err != nil || len(rows) == 0 {
 		return merchantconfig.DefaultTrustLevel, err
 	}
-	tier, err := merchantconfig.EffectiveTier(rows[0].ExplicitTier, rows[0].EarnedTier, rows[0].TierWaiting)
+	tier, err := merchantconfig.EffectiveTier(rows[0].AssignedTier, rows[0].EarnedTier, rows[0].TierWaiting)
 	if errors.Is(err, merchantconfig.ErrTierPending) {
 		return merchantconfig.DefaultTrustLevel, nil
 	}

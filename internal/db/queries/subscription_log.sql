@@ -69,7 +69,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND holder_type = sqlc.arg(holde
 -- engine-collected NMI or Stripe subscription without its own uses.
 SELECT ms.default_payment_method_id
 FROM billing.prices p
-JOIN billing.money_settings ms ON ms.merchant_id = p.merchant_id AND ms.customer_id = sqlc.arg(customer_id)::uuid AND ms.currency = p.currency
+JOIN billing.money_accounts ms ON ms.merchant_id = p.merchant_id AND ms.customer_id = sqlc.arg(customer_id)::uuid AND ms.currency = p.currency
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(price_id)::uuid;
 
 -- name: MarkStoredCardCheck :exec
@@ -126,12 +126,12 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(c
 -- name: ReleaseInactiveDefaults :many
 -- A default card no longer active is no customer's default.
 WITH released AS (
-    SELECT ms.customer_id, ms.currency FROM billing.money_settings ms
+    SELECT ms.customer_id, ms.currency FROM billing.money_accounts ms
     JOIN billing.payment_methods pm ON pm.merchant_id = ms.merchant_id AND pm.id = ms.default_payment_method_id
     WHERE ms.merchant_id = sqlc.arg(merchant_id)::uuid AND ms.default_payment_method_id = sqlc.arg(payment_method_id)::uuid AND pm.status <> 'active'
-    FOR UPDATE OF ms
+    FOR NO KEY UPDATE OF ms
 )
-UPDATE billing.money_settings ms SET default_payment_method_id = NULL, updated_at = now()
+UPDATE billing.money_accounts ms SET default_payment_method_id = NULL, updated_at = now()
 FROM released r
 WHERE ms.merchant_id = sqlc.arg(merchant_id)::uuid AND ms.customer_id = r.customer_id AND ms.currency = r.currency
 RETURNING ms.customer_id, ms.currency;

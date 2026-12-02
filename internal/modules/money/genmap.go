@@ -86,17 +86,35 @@ func balanceTransactionFrom(r gen.BillingBalanceTransaction) billing.BalanceTran
 	return out
 }
 
-func settingsFromGen(r gen.BillingMoneySetting) *models.MoneyAccount {
+func settingsFromGen(r gen.BillingMoneyAccount) *models.MoneyAccount {
 	return &models.MoneyAccount{
 		MerchantID:           r.MerchantID,
 		CustomerID:           r.CustomerID,
 		Currency:             r.Currency,
-		BillingMode:          r.BillingMode,
+		BillingMode:          billingMode(r),
 		DefaultPaymentMethod: r.DefaultPaymentMethodID,
-		CreditLimitAmount:    r.CreditLimitAmount,
-		TrustLevel:           r.Tier,
+		CreditLimitAmount:    ownCreditLimit(r),
+		TrustLevel:           r.AssignedTier,
 		CollectionRevokedAt:  r.CollectionRevokedAt,
 		CreatedAt:            r.CreatedAt,
 		UpdatedAt:            r.UpdatedAt,
 	}
+}
+
+// billingMode is an account's billing mode: prepaid until a settings write
+// chooses one.
+func billingMode(r gen.BillingMoneyAccount) string {
+	if r.BillingMode == nil {
+		return BillingModePrepaid
+	}
+	return *r.BillingMode
+}
+
+// ownCreditLimit is the account's own credit line, 0 when it follows its
+// policy.
+func ownCreditLimit(r gen.BillingMoneyAccount) int64 {
+	if r.CreditLimitAmount == nil {
+		return 0
+	}
+	return *r.CreditLimitAmount
 }

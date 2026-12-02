@@ -98,17 +98,17 @@ func (s *MoneyService) spendBalanceThenOwedTx(
 		} else {
 			// Immediate spend: the remainder can only go to owed when the account
 			// has a credit line, and only up to that line.
-			settingsRow, serr := q.LockMoneyAccountSettings(ctx, gen.LockMoneyAccountSettingsParams{
+			settingsRow, serr := q.LockMoneyAccount(ctx, gen.LockMoneyAccountParams{
 				MerchantID: tenantID, CustomerID: customerID, Currency: cur,
 			})
-			if errors.Is(serr, pgx.ErrNoRows) {
-				// No settings row => prepaid default => no credit line.
+			if errors.Is(serr, pgx.ErrNoRows) || serr == nil && settingsRow.BillingMode == nil {
+				// No billing mode => prepaid default => no credit line.
 				return 0, 0, false, ErrInsufficientCredits
 			}
 			if serr != nil {
 				return 0, 0, false, serr
 			}
-			capacity, err := s.usageAdmissionCapacity(ctx, q, customer, cur, AdmissionCapacity{BillingMode: settingsRow.BillingMode, CreditLimit: settingsRow.CreditLimitAmount})
+			capacity, err := s.usageAdmissionCapacity(ctx, q, customer, cur, AdmissionCapacity{BillingMode: *settingsRow.BillingMode, CreditLimit: ownCreditLimit(settingsRow)})
 			if err != nil {
 				return 0, 0, false, err
 			}

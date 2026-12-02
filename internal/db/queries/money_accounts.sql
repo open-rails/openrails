@@ -1,93 +1,94 @@
--- billing.money_settings: per-(merchant, customer, currency) spend policy and
--- money-in state. Amounts use the currency's registry scale; currency is a
--- system code.
+-- billing.money_accounts: per-(merchant, customer, currency) balance, spend
+-- policy, trust tier and usage schedule. Amounts use the currency's registry
+-- scale; currency is a system code. Any writer opens the row; a NULL
+-- billing_mode is an account no settings write has chosen a mode for, read
+-- as prepaid.
 
--- name: GetMoneyAccountSettings :one
-SELECT * FROM billing.money_settings
+-- name: GetMoneyAccount :one
+SELECT * FROM billing.money_accounts
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency)
 LIMIT 1;
 
--- name: ListMoneyAccountSettingsByCustomer :many
-SELECT * FROM billing.money_settings
-WHERE merchant_id = $1 AND customer_id = $2
+-- name: ListMoneyAccountsByCustomer :many
+-- The customer's accounts a settings write chose a billing mode for.
+SELECT * FROM billing.money_accounts
+WHERE merchant_id = $1 AND customer_id = $2 AND billing_mode IS NOT NULL
 ORDER BY currency;
 
 -- name: GetAdmissionCapacity :one
 -- Affordability snapshot in one point lookup: the customer's balance and
--- what it owes, pending usage, and money_settings (missing = prepaid, no
--- credit line); the running charges' accrual is balance.Accrued's.
+-- what it owes, pending usage, and its settings (no billing mode = prepaid,
+-- no own credit line); the running charges' accrual is balance.Accrued's.
 SELECT
-    b.amount AS balance,
+    a.balance,
     COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
-              WHERE p.merchant_id = b.merchant_id AND p.customer_id = b.customer_id AND p.currency = b.currency), 0)::bigint AS pending,
+              WHERE p.merchant_id = a.merchant_id AND p.customer_id = a.customer_id AND p.currency = a.currency), 0)::bigint AS pending,
     -- A revoked collection agreement leaves only the balance to spend.
-    CASE WHEN s.collection_revoked_at IS NULL THEN COALESCE(s.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
-    COALESCE(s.credit_limit_amount, 0)::bigint AS credit_limit_amount,
-    COALESCE(s.credit_limit_override, false)::boolean AS credit_limit_override,
-    GREATEST(b.owed, 0)::bigint AS outstanding_owed
-FROM billing.balances b
-LEFT JOIN billing.money_settings s
-  ON s.merchant_id = b.merchant_id
- AND s.customer_id = b.customer_id
- AND s.currency = b.currency
-WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND b.customer_id = sqlc.arg(customer_id)::uuid
-  AND b.currency = sqlc.arg(currency)::text;
+    CASE WHEN a.collection_revoked_at IS NULL THEN COALESCE(a.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
+    COALESCE(a.credit_limit_amount, 0)::bigint AS credit_limit_amount,
+    GREATEST(a.owed, 0)::bigint AS outstanding_owed
+FROM billing.money_accounts a
+WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND a.customer_id = sqlc.arg(customer_id)::uuid
+  AND a.currency = sqlc.arg(currency)::text;
 
 -- name: ListViewCapacities :many
 -- GetAdmissionCapacity for many customers in one currency, as gates' views
--- start from. A customer with no balance row has none.
+-- start from. A customer with no account has none.
 SELECT
     c.id::uuid AS customer_id,
-    COALESCE(b.amount, 0)::bigint AS balance,
+    COALESCE(a.balance, 0)::bigint AS balance,
     COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
               WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.customer_id = c.id AND p.currency = sqlc.arg(currency)::text), 0)::bigint AS pending,
-    CASE WHEN s.collection_revoked_at IS NULL THEN COALESCE(s.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
-    COALESCE(s.credit_limit_amount, 0)::bigint AS credit_limit_amount,
-    COALESCE(s.credit_limit_override, false)::boolean AS credit_limit_override,
-    GREATEST(COALESCE(b.owed, 0), 0)::bigint AS outstanding_owed
+    CASE WHEN a.collection_revoked_at IS NULL THEN COALESCE(a.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
+    COALESCE(a.credit_limit_amount, 0)::bigint AS credit_limit_amount,
+    GREATEST(COALESCE(a.owed, 0), 0)::bigint AS outstanding_owed
 FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS c(id)
-LEFT JOIN billing.balances b
-  ON b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.customer_id = c.id AND b.currency = sqlc.arg(currency)::text
-LEFT JOIN billing.money_settings s
-  ON s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = c.id AND s.currency = sqlc.arg(currency)::text;
+LEFT JOIN billing.money_accounts a
+  ON a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = c.id AND a.currency = sqlc.arg(currency)::text;
 
--- name: LockMoneyAccountSettings :one
-SELECT * FROM billing.money_settings
+-- name: LockMoneyAccount :one
+-- Never FOR UPDATE: that would wait on the intakes holding the row by key
+-- share.
+SELECT * FROM billing.money_accounts
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency)
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
--- name: InsertMoneyAccountSettingsIfAbsent :execrows
--- Default settings row in the given billing mode; no-op when the row exists.
-INSERT INTO billing.money_settings (
+-- name: ChooseMoneyAccountBillingMode :execrows
+-- Opens the account in the given billing mode, or gives an open one without
+-- a mode that mode; no-op when it has one.
+INSERT INTO billing.money_accounts AS a (
     merchant_id, customer_id, currency, billing_mode, created_at, updated_at
-) VALUES ($1, $2, sqlc.arg(currency), $3, sqlc.arg(now), sqlc.arg(now))
-ON CONFLICT (merchant_id, customer_id, currency) DO NOTHING;
+) VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, sqlc.arg(billing_mode)::text,
+    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz)
+ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
+    billing_mode = EXCLUDED.billing_mode, updated_at = EXCLUDED.updated_at
+WHERE a.billing_mode IS NULL;
 
--- name: UpsertMoneyAccountSettings :exec
-INSERT INTO billing.money_settings (
-    merchant_id, customer_id, currency, billing_mode,
-    created_at, updated_at
-) VALUES ($1, $2, sqlc.arg(currency), $3, $4, $5)
+-- name: SetMoneyAccountBillingMode :exec
+INSERT INTO billing.money_accounts AS a (
+    merchant_id, customer_id, currency, billing_mode, created_at, updated_at
+) VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, sqlc.arg(billing_mode)::text,
+    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz)
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
     billing_mode = EXCLUDED.billing_mode,
     updated_at = EXCLUDED.updated_at;
 
 -- name: SetMoneyAccountCreditLimit :exec
--- Admin-only credit-line setter, not part of UpsertMoneyAccountSettings. The
--- settings row must already exist.
-UPDATE billing.money_settings
-SET credit_limit_amount = sqlc.arg(credit_limit)::bigint, credit_limit_override = true, updated_at = sqlc.arg(now)
+-- Admin-only credit-line setter, not part of SetMoneyAccountBillingMode.
+-- The account must already exist.
+UPDATE billing.money_accounts
+SET credit_limit_amount = sqlc.arg(credit_limit)::bigint, updated_at = sqlc.arg(now)
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency);
 
 -- name: SetMoneyAccountDefaultPaymentMethod :many
 -- The customer's default card in the currency; returns the one it replaced.
 WITH prior AS (
-    SELECT default_payment_method_id FROM billing.money_settings
+    SELECT default_payment_method_id FROM billing.money_accounts
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-    FOR UPDATE
+    FOR NO KEY UPDATE
 )
-UPDATE billing.money_settings ms
+UPDATE billing.money_accounts ms
 SET default_payment_method_id = sqlc.narg(payment_method_id)::uuid,
     updated_at = sqlc.arg(now)
 FROM prior
@@ -98,22 +99,23 @@ RETURNING prior.default_payment_method_id AS prior_payment_method_id;
 
 -- name: RevokeMoneyCollection :exec
 -- The customer revoked its collection agreement in the currency.
-UPDATE billing.money_settings
+UPDATE billing.money_accounts
 SET collection_revoked_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
+  AND billing_mode IS NOT NULL;
 
 -- name: RestoreMoneyCollection :execrows
 -- A new collection agreement in the currency: the merchant's billing mode
 -- applies again.
-UPDATE billing.money_settings
+UPDATE billing.money_accounts
 SET collection_revoked_at = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
   AND collection_revoked_at IS NOT NULL;
 
--- name: SetMoneyAccountTier :exec
--- Sets the host-assigned account tier.
-UPDATE billing.money_settings
-SET tier = NULLIF(sqlc.arg(tier)::text, ''), updated_at = sqlc.arg(now)
+-- name: SetMoneyAccountAssignedTier :exec
+-- Sets or, with '', clears the tier staff assigned.
+UPDATE billing.money_accounts
+SET assigned_tier = NULLIF(sqlc.arg(tier)::text, ''), updated_at = sqlc.arg(now)
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency);
 
 
@@ -123,11 +125,9 @@ WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency);
 -- currency, which bounds row_limit.
 SELECT DISTINCT customer_id::uuid AS customer_id, currency::text AS currency
 FROM (
-    SELECT customer_id, currency FROM billing.balances
+    SELECT customer_id, currency FROM billing.money_accounts
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-    UNION ALL
-    SELECT customer_id, currency FROM billing.money_settings
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+      AND (balance_opened_at IS NOT NULL OR billing_mode IS NOT NULL)
     UNION ALL
     SELECT customer_id, currency FROM billing.owed_items
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
@@ -140,35 +140,37 @@ FROM (
 ORDER BY customer_id, currency
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: ListCustomersMoneyAccounts :many
--- The named customers' balances and what they owe, one row per customer and
--- currency.
-SELECT b.customer_id::uuid AS customer_id, b.currency, b.amount, b.owed
-FROM billing.balances b
-WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-ORDER BY b.customer_id, b.currency
+-- name: ListCustomersBalances :many
+-- The named customers' opened balances and what they owe, one row per
+-- customer and currency.
+SELECT a.customer_id::uuid AS customer_id, a.currency, a.balance, a.owed
+FROM billing.money_accounts a
+WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND a.balance_opened_at IS NOT NULL
+ORDER BY a.customer_id, a.currency
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: ListCustomersMoneySettings :many
+-- name: ListCustomersMoneyAccounts :many
 -- At most one row per customer and registered currency.
-SELECT * FROM billing.money_settings
+SELECT * FROM billing.money_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
 ORDER BY customer_id, currency
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListCustomerSettingsAccounts :many
--- The customers' credit limits and trust levels, by currency. A customer has
--- at most one row per registered currency, which bounds row_limit.
-SELECT customer_id, currency, credit_limit_amount, credit_limit_override, tier FROM billing.money_settings
+-- The customers' own credit limits and assigned tiers, by currency. A
+-- customer has at most one row per registered currency, which bounds
+-- row_limit.
+SELECT customer_id, currency, credit_limit_amount, assigned_tier FROM billing.money_accounts
 WHERE merchant_id = sqlc.arg(merchant_id) AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-  AND (credit_limit_override OR tier IS NOT NULL)
+  AND (credit_limit_amount IS NOT NULL OR assigned_tier IS NOT NULL)
 ORDER BY customer_id, currency
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListDefaultPaymentMethodsByCustomers :many
 -- Each customer's default card per currency.
 SELECT customer_id, currency, default_payment_method_id::uuid AS default_payment_method_id
-FROM billing.money_settings
+FROM billing.money_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
   AND default_payment_method_id IS NOT NULL;
 

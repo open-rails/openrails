@@ -308,7 +308,7 @@ func (b *Book) settleUsage(ctx context.Context, customer uuid.UUID, currency str
 	if usage := db.UsageLedgerOf(b.q); usage != nil {
 		return usage.PostUsage(ctx, b.q, b.merchant, customer, currency, cut, through, b.now(), "credit")
 	}
-	_, err := b.q.GetUsagePending(ctx, gen.GetUsagePendingParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency})
+	_, err := b.q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

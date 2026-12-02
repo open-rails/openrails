@@ -23,8 +23,8 @@ type CustomerMoney struct {
 	Defaults []billing.DefaultPaymentMethod
 }
 
-// CustomersMoney reads the named customers' money: the balances rows and
-// settings in one read each, then each balance's pending usage and
+// CustomersMoney reads the named customers' money: their balances and
+// accounts in one read each, then each balance's pending usage and
 // accrual, and the run-out of each that a running charge draws.
 func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID) (map[uuid.UUID]*CustomerMoney, error) {
 	if s == nil || s.db == nil {
@@ -52,20 +52,20 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 		if err != nil {
 			return err
 		}
-		accounts, err := q.ListCustomersMoneyAccounts(ctx, gen.ListCustomersMoneyAccountsParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
+		accounts, err := q.ListCustomersBalances(ctx, gen.ListCustomersBalancesParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
 		if err != nil {
 			return err
 		}
 		held, owed, hasBalance := map[key]int64{}, map[key]int64{}, map[key]bool{}
 		for _, a := range accounts {
 			k := key{a.CustomerID, a.Currency}
-			held[k], owed[k], hasBalance[k] = a.Amount, max(a.Owed, 0), true
+			held[k], owed[k], hasBalance[k] = a.Balance, max(a.Owed, 0), true
 		}
-		settings, err := q.ListCustomersMoneySettings(ctx, gen.ListCustomersMoneySettingsParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
+		settings, err := q.ListCustomersMoneyAccounts(ctx, gen.ListCustomersMoneyAccountsParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
 		if err != nil {
 			return err
 		}
-		settingsByKey := map[key]gen.BillingMoneySetting{}
+		settingsByKey := map[key]gen.BillingMoneyAccount{}
 		for _, row := range settings {
 			settingsByKey[key{row.CustomerID, row.Currency}] = row
 			if row.DefaultPaymentMethodID != nil {
@@ -88,7 +88,7 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 			if !IsMerchantUnit(k.currency) {
 				row, ok := settingsByKey[k]
 				if !ok {
-					row = gen.BillingMoneySetting{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, BillingMode: BillingModePrepaid}
+					row = gen.BillingMoneyAccount{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency}
 				}
 				billingMode, err = s.usageAdmissionBillingMode(ctx, row)
 				if err != nil {
@@ -117,7 +117,7 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 	if err != nil {
 		return nil, err
 	}
-	accounts, err := q.ListCustomersMoneyAccounts(ctx, gen.ListCustomersMoneyAccountsParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, RowLimit: int32(len(catalog.Currencies()))}) // #nosec G115 -- the currency registry
+	accounts, err := q.ListCustomersBalances(ctx, gen.ListCustomersBalancesParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, RowLimit: int32(len(catalog.Currencies()))}) // #nosec G115 -- the currency registry
 	if err != nil {
 		return nil, err
 	}

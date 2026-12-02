@@ -13,7 +13,7 @@ import (
 )
 
 const getCustomerPeriodAnchor = `-- name: GetCustomerPeriodAnchor :one
-SELECT COALESCE((SELECT b.created_at FROM billing.balances b
+SELECT COALESCE((SELECT b.balance_opened_at FROM billing.money_accounts b
     WHERE b.merchant_id = $1::uuid AND b.customer_id = $2::uuid
       AND b.currency = $3::text),
     (SELECT c.created_at FROM billing.customers c
@@ -26,8 +26,6 @@ type GetCustomerPeriodAnchorParams struct {
 	Currency   string
 }
 
-// A customer's first recorded activity in a currency: its first units-book transfer or
-// the opening of its balance account. Anniversary periods are anchored on it.
 // The anchor of a customer's anniversary usage periods: when its balance in
 // the currency opened, else when it was created.
 func (q *Queries) GetCustomerPeriodAnchor(ctx context.Context, arg GetCustomerPeriodAnchorParams) (time.Time, error) {
@@ -38,9 +36,9 @@ func (q *Queries) GetCustomerPeriodAnchor(ctx context.Context, arg GetCustomerPe
 }
 
 const listCustomerPeriodAnchors = `-- name: ListCustomerPeriodAnchors :many
-SELECT c.customer_id::uuid AS customer_id, COALESCE(b.created_at, k.created_at)::timestamptz AS period_anchor
+SELECT c.customer_id::uuid AS customer_id, COALESCE(b.balance_opened_at, k.created_at)::timestamptz AS period_anchor
 FROM unnest($1::uuid[]) AS c(customer_id)
-LEFT JOIN billing.balances b
+LEFT JOIN billing.money_accounts b
   ON b.merchant_id = $2::uuid AND b.customer_id = c.customer_id AND b.currency = $3::text
 LEFT JOIN billing.customers k ON k.merchant_id = $2::uuid AND k.id = c.customer_id
 `

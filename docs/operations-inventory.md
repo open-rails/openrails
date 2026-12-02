@@ -161,7 +161,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | Query source | Statements with explicit writes | Targets |
 | --- | ---: | --- |
 | [admission_support.sql](../internal/db/queries/admission_support.sql) | 1 | `customers` |
-| [balance.sql](../internal/db/queries/balance.sql) | 4 | `balance_transactions`, `balances`, `credit_lots` |
+| [balance.sql](../internal/db/queries/balance.sql) | 5 | `balance_transactions`, `credit_lots`, `money_accounts` |
 | [balance_alerts.sql](../internal/db/queries/balance_alerts.sql) | 2 | `notification_issue_revisions` |
 | [carts.sql](../internal/db/queries/carts.sql) | 3 | `carts` |
 | [catalog_applications.sql](../internal/db/queries/catalog_applications.sql) | 2 | `catalog_applications`, `merchants` |
@@ -178,7 +178,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [customer_messages.sql](../internal/db/queries/customer_messages.sql) | 1 | `psps`, `payments`, `invoices`, `subscriptions` |
 | [customers.sql](../internal/db/queries/customers.sql) | 5 | `customers` |
 | [dashboard_configs.sql](../internal/db/queries/dashboard_configs.sql) | 1 | `dashboard_configs` |
-| [delinquency.sql](../internal/db/queries/delinquency.sql) | 5 | `customer_tiers`, `customers`, `invoices`, `merchants`, `money_settings` |
+| [delinquency.sql](../internal/db/queries/delinquency.sql) | 5 | `customers`, `invoices`, `merchants`, `money_accounts` |
 | [destructive_actions.sql](../internal/db/queries/destructive_actions.sql) | 6 | `destructive_actions`, `destructive_holds`, `operator_findings` |
 | [destructive_breaker.sql](../internal/db/queries/destructive_breaker.sql) | 1 | `destructive_holds` |
 | [disputes.sql](../internal/db/queries/disputes.sql) | 12 | `disputes`, `payment_methods` |
@@ -200,12 +200,12 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [merchant_config.sql](../internal/db/queries/merchant_config.sql) | 1 | `operator_findings` |
 | [merchant_controls.sql](../internal/db/queries/merchant_controls.sql) | 3 | `book_identity`, `merchants` |
 | [merchant_deletion.sql](../internal/db/queries/merchant_deletion.sql) | 1 | `merchants` |
-| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 20 | `customer_tiers`, `customers`, `disputes`, `invoice_attempts`, `mandates`, `money_settings`, `operation_log`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `provisioning_tokens`, `psp_customers`, `rebill_cycles`, `solana_pay_receipts`, `solana_pay_references`, `stripe_fee_reads`, `subscriptions` |
+| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 19 | `customers`, `disputes`, `invoice_attempts`, `mandates`, `money_accounts`, `operation_log`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `provisioning_tokens`, `psp_customers`, `rebill_cycles`, `solana_pay_receipts`, `solana_pay_references`, `stripe_fee_reads`, `subscriptions` |
 | [merchant_secret_cleanup.sql](../internal/db/queries/merchant_secret_cleanup.sql) | 2 | `maintenance_runs` |
 | [merchants.sql](../internal/db/queries/merchants.sql) | 4 | `maintenance_runs`, `merchants` |
 | [merchants_platform.sql](../internal/db/queries/merchants_platform.sql) | 2 | `merchants` |
 | [metering_catalog.sql](../internal/db/queries/metering_catalog.sql) | 3 | `catalog_meters`, `prices` |
-| [money_accounts.sql](../internal/db/queries/money_accounts.sql) | 7 | `money_settings` |
+| [money_accounts.sql](../internal/db/queries/money_accounts.sql) | 7 | `money_accounts` |
 | [mrr.sql](../internal/db/queries/mrr.sql) | 12 | `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`, `mrr_risk_episodes`, `subscription_mrr` |
 | [notifications.sql](../internal/db/queries/notifications.sql) | 15 | `eventlog_events`, `merchants`, `notification_issue_revisions`, `product_access`, `subscriptions` |
 | [operation_log.sql](../internal/db/queries/operation_log.sql) | 2 | `operation_log` |
@@ -250,24 +250,24 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [solana_subscriptions.sql](../internal/db/queries/solana_subscriptions.sql) | 4 | `solana_subscriptions` |
 | [stored_card_refresh.sql](../internal/db/queries/stored_card_refresh.sql) | 4 | `payment_methods`, `operator_findings`, `stored_card_checks` |
 | [stripe_fees.sql](../internal/db/queries/stripe_fees.sql) | 6 | `processor_fees`, `stripe_fee_reads` |
-| [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 13 | `operator_finding_records`, `money_settings`, `ownership_claims`, `parked_provider_subscriptions`, `stored_card_checks`, `subscription_cancellations`, `subscription_changes`, `subscription_verifications` |
+| [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 13 | `money_accounts`, `operator_finding_records`, `ownership_claims`, `parked_provider_subscriptions`, `stored_card_checks`, `subscription_cancellations`, `subscription_changes`, `subscription_verifications` |
 | [subscriptions.sql](../internal/db/queries/subscriptions.sql) | 10 | `subscriptions` |
-| [usage_billing.sql](../internal/db/queries/usage_billing.sql) | 7 | `money_settings` |
+| [usage_billing.sql](../internal/db/queries/usage_billing.sql) | 7 | `money_accounts` |
 | [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 15 | `invoice_lines`, `invoices`, `owed_items`, `payments` |
-| [usage_posting.sql](../internal/db/queries/usage_posting.sql) | 7 | `usage_card_prints`, `usage_pending`, `usage_receipts`, `usage_totals` |
+| [usage_posting.sql](../internal/db/queries/usage_posting.sql) | 6 | `money_accounts`, `usage_card_prints`, `usage_receipts`, `usage_totals` |
 | [webhook_events.sql](../internal/db/queries/webhook_events.sql) | 2 | `webhook_events` |
 | [webhook_health.sql](../internal/db/queries/webhook_health.sql) | 5 | `psp_refresh_watermarks`, `psp_sync_state`, `webhook_health_daily` |
 
 The list covers the billing tables declared by the migrations. Usage events live in ClickHouse. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
-- `balance_transactions`, `balances`, `book_identity`, `carts`, `catalog_applications`
+- `balance_transactions`, `book_identity`, `carts`, `catalog_applications`
 - `catalog_meters`, `catalog_limits`, `merchant_config_changes`, `credit_lots`
-- `customer_tiers`, `customers`, `dashboard_configs`, `delivery_receipts`, `destructive_actions`, `destructive_holds`
+- `customers`, `dashboard_configs`, `delivery_receipts`, `destructive_actions`, `destructive_holds`
 - `disputes`, `eventlog_events`, `eventlog_streams`, `operator_finding_records`
 - `idempotency_keys`, `import_records`, `imports`, `invoice_attempts`
 - `invoice_lines`, `invoices`, `lease_in_flight`, `leases`
 - `limit_windows`, `maintenance_runs`, `mandates`
-- `merchants`, `money_settings`, `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`
+- `merchants`, `money_accounts`, `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`
 - `mrr_risk_episodes`, `notification_issue_revisions`, `operation_log`, `owed_items`
 - `ownership_claims`, `parked_provider_subscriptions`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`
 - `price_keys`, `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `product_entitlements`, `products`
@@ -275,7 +275,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`, `rebill_cycles`, `operator_findings`
 - `run_leases`, `running_charges`, `scheduled_changes`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
 - `stored_card_checks`, `stripe_fee_reads`, `subscription_cancellations`, `subscription_changes`, `subscription_mrr`
-- `subscription_verifications`, `subscriptions`, `usage_card_prints`, `usage_pending`, `usage_receipts`, `usage_totals`, `webhook_events`
+- `subscription_verifications`, `subscriptions`, `usage_card_prints`, `usage_receipts`, `usage_totals`, `webhook_events`
 - `webhook_health_daily`
 
 </details>

@@ -144,7 +144,7 @@ func memberSegments(edges, asOf string, sc productScope, delinquent, since strin
          CASE WHEN x.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(x.payment_method_id, ms.default_payment_method_id) END AS method
   FROM billing.subscriptions x
   LEFT JOIN billing.prices pr ON pr.merchant_id = x.merchant_id AND pr.id = x.price_id
-  LEFT JOIN billing.money_settings ms ON ms.merchant_id = x.merchant_id AND ms.customer_id = x.customer_id AND ms.currency = pr.currency
+  LEFT JOIN billing.money_accounts ms ON ms.merchant_id = x.merchant_id AND ms.customer_id = x.customer_id AND ms.currency = pr.currency
    AND x.collection_policy = 'engine' AND x.payment_method_id IS NULL AND x.rail IN ('nmi', 'stripe')
   WHERE x.merchant_id = @m AND x.id IN (SELECT w.subscription_id FROM w)
 ), ` + subscriptionHistory + `, cards AS MATERIALIZED (

@@ -9,7 +9,7 @@ import (
 
 // Money domain types. Amount precision is implied by Currency.
 
-// MoneyBalance is a customer's balance in a currency: its balances row, less
+// MoneyBalance is a customer's balance in a currency: its money account's, less
 // what the balance has not taken yet.
 type MoneyBalance struct {
 	ID         uuid.UUID `json:"id"`

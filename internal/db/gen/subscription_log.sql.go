@@ -48,7 +48,7 @@ func (q *Queries) ForgetSubscriptionUnverified(ctx context.Context, arg ForgetSu
 const getSubscriptionDefaultCard = `-- name: GetSubscriptionDefaultCard :one
 SELECT ms.default_payment_method_id
 FROM billing.prices p
-JOIN billing.money_settings ms ON ms.merchant_id = p.merchant_id AND ms.customer_id = $1::uuid AND ms.currency = p.currency
+JOIN billing.money_accounts ms ON ms.merchant_id = p.merchant_id AND ms.customer_id = $1::uuid AND ms.currency = p.currency
 WHERE p.merchant_id = $2::uuid AND p.id = $3::uuid
 `
 
@@ -453,12 +453,12 @@ func (q *Queries) ReleaseEndedAccessClaims(ctx context.Context, arg ReleaseEnded
 
 const releaseInactiveDefaults = `-- name: ReleaseInactiveDefaults :many
 WITH released AS (
-    SELECT ms.customer_id, ms.currency FROM billing.money_settings ms
+    SELECT ms.customer_id, ms.currency FROM billing.money_accounts ms
     JOIN billing.payment_methods pm ON pm.merchant_id = ms.merchant_id AND pm.id = ms.default_payment_method_id
     WHERE ms.merchant_id = $1::uuid AND ms.default_payment_method_id = $2::uuid AND pm.status <> 'active'
-    FOR UPDATE OF ms
+    FOR NO KEY UPDATE OF ms
 )
-UPDATE billing.money_settings ms SET default_payment_method_id = NULL, updated_at = now()
+UPDATE billing.money_accounts ms SET default_payment_method_id = NULL, updated_at = now()
 FROM released r
 WHERE ms.merchant_id = $1::uuid AND ms.customer_id = r.customer_id AND ms.currency = r.currency
 RETURNING ms.customer_id, ms.currency

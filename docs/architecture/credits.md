@@ -115,7 +115,7 @@ Checks:
 - OR-J22-S62 verifies the current staff grant and read routes and the removal of the manual lot actions.
 
 ### 6. Data lifecycle
-`credit_lots` and `usage_receipts` are permanent. `usage_totals` are deleted after their late usage window closes. Low-balance thresholds live on `customers`, which is state alongside `notification_issue_revisions` and `usage_pending`.
+`credit_lots` and `usage_receipts` are permanent. `usage_totals` are deleted after their late usage window closes. Low-balance thresholds live on `customers`, which is state alongside `notification_issue_revisions` and `money_accounts`.
 
 Checks:
 - Those classes are in `internal/retention/tables.go` and the table comments.
@@ -123,7 +123,7 @@ Checks:
 - A restore proves each lot's `units_remaining` and each balance against the restored transactions at commit. Export and restore use the same fresh RC schema. Archives containing the retired manual lot fields or event table fail validation. Import credits through current grants or purchases and record provider reversals against the original payment.
 
 ### 7. Work scales with activity
-The credit expiry pass uses `credit_lots_expiry_due_idx`; daily usage postings use `usage_pending_due_at_idx`. Running accrual schedules checks only for affected balances. A balance reads its `balances` row, its pending amounts and its running charges' rows. Lot reads are per customer and currency, and read a lot's columns, not its transactions: exhausted lots leave `credit_lots_live_idx`.
+The credit expiry pass uses `credit_lots_expiry_due_idx`; daily usage postings use `money_accounts_usage_post_due_at_idx`. Running accrual schedules checks only for affected balances. A balance reads its `money_accounts` row, its pending amounts and its running charges' rows. Lot reads are per customer and currency, and read a lot's columns, not its transactions: exhausted lots leave `credit_lots_live_idx`.
 
 Checks:
 - `ListDueCreditExpiries` and `ListDueUsagePending` filter on the due instant and page in key order.

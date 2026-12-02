@@ -615,7 +615,7 @@ func mrrOnFacts(t *testing.T) {
 	// scheduled changes are read from now; checkouts and card testing read
 	// the attempts in their window.
 	readable := []string{"mrr_movements", "mrr_movement_lines", "mrr_risk_cases", "mrr_risk_episodes", "subscription_mrr", "subscriptions",
-		"money_settings", "payment_methods", "scheduled_changes", "prices", "subscription_cancellations", "products",
+		"money_accounts", "payment_methods", "scheduled_changes", "prices", "subscription_cancellations", "products",
 		"payment_attempts", "invoice_lines"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",

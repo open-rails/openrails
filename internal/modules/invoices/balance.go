@@ -70,5 +70,5 @@ func availableUnits(ctx context.Context, q *gen.Queries, invoice *Invoice, now t
 	if err != nil {
 		return 0, err
 	}
-	return row.Amount - unposted.Pending - unposted.Accrued, nil
+	return row.Balance - unposted.Pending - unposted.Accrued, nil
 }

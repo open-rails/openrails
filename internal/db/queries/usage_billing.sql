@@ -1,18 +1,20 @@
 -- name: EnsureUsageBillingAccount :one
--- The account bills at its next bill date and is due no later.
-INSERT INTO billing.money_settings (merchant_id, customer_id, currency, billing_mode,
+-- The account bills at its next bill date and is due no later. One without
+-- a billing mode is billed in arrears.
+INSERT INTO billing.money_accounts AS a (merchant_id, customer_id, currency, billing_mode,
     usage_billing_anchor, usage_next_bill_at, usage_due_at, created_at, updated_at)
 VALUES (sqlc.arg(merchant_id), sqlc.arg(customer_id), sqlc.arg(currency), 'arrears',
     sqlc.arg(anchor)::timestamptz, sqlc.arg(next_bill_at)::timestamptz, sqlc.arg(next_bill_at)::timestamptz,
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz)
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
-    usage_billing_anchor = COALESCE(billing.money_settings.usage_billing_anchor, EXCLUDED.usage_billing_anchor),
-    usage_next_bill_at = COALESCE(billing.money_settings.usage_next_bill_at, EXCLUDED.usage_next_bill_at),
-    usage_due_at = LEAST(billing.money_settings.usage_due_at, COALESCE(billing.money_settings.usage_next_bill_at, EXCLUDED.usage_next_bill_at))
+    billing_mode = COALESCE(a.billing_mode, EXCLUDED.billing_mode),
+    usage_billing_anchor = COALESCE(a.usage_billing_anchor, EXCLUDED.usage_billing_anchor),
+    usage_next_bill_at = COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at),
+    usage_due_at = LEAST(a.usage_due_at, COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at))
 RETURNING *;
 
 -- name: UpdateUsageBillingAccount :exec
-UPDATE billing.money_settings SET
+UPDATE billing.money_accounts SET
     usage_billing_anchor = CASE WHEN sqlc.arg(set_anchor)::boolean THEN sqlc.narg(anchor)::timestamptz ELSE usage_billing_anchor END,
     usage_next_bill_at = CASE WHEN sqlc.arg(set_anchor)::boolean THEN sqlc.narg(next_bill_at)::timestamptz ELSE usage_next_bill_at END,
     usage_due_at = CASE WHEN sqlc.arg(set_anchor)::boolean THEN LEAST(usage_due_at, sqlc.narg(next_bill_at)::timestamptz) ELSE usage_due_at END,
@@ -21,19 +23,19 @@ UPDATE billing.money_settings SET
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
 
 -- name: InheritMoneyAccountCreditLimit :exec
-UPDATE billing.money_settings SET credit_limit_override = false, updated_at = sqlc.arg(now)::timestamptz
+UPDATE billing.money_accounts SET credit_limit_amount = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
 
 -- name: FlagUsageCollectionDue :exec
 -- Bill the period so far at once, whatever the threshold.
-UPDATE billing.money_settings SET usage_collection_due = true, usage_due_at = LEAST(usage_due_at, sqlc.arg(now)::timestamptz)
+UPDATE billing.money_accounts SET usage_collection_due = true, usage_due_at = LEAST(usage_due_at, sqlc.arg(now)::timestamptz)
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
 
 -- name: ListDueUsageAccounts :many
 -- CROSS-MERCHANT: the usage accounts due now, in due order. An idle pass reads
 -- no row.
 SELECT merchant_id, customer_id, currency, usage_due_at::timestamptz AS usage_due_at
-FROM billing.money_settings
+FROM billing.money_accounts
 WHERE usage_due_at <= sqlc.arg(now)::timestamptz
   AND (sqlc.narg(after_at)::timestamptz IS NULL
        OR (usage_due_at, merchant_id, customer_id, currency)
@@ -50,16 +52,14 @@ LIMIT sqlc.arg(row_limit)::int;
 WITH s AS (
     SELECT m.merchant_id, m.customer_id, m.currency, m.usage_next_bill_at, m.usage_minimum_invoice_amount, a.effective_threshold
     FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS a(customer_id uuid, currency text, effective_threshold bigint)
-    JOIN billing.money_settings m ON m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.customer_id = a.customer_id AND m.currency = a.currency
+    JOIN billing.money_accounts m ON m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.customer_id = a.customer_id AND m.currency = a.currency
 )
-UPDATE billing.money_settings m SET usage_due_at = LEAST(m.usage_due_at, sqlc.arg(now)::timestamptz)
+UPDATE billing.money_accounts m SET usage_due_at = LEAST(m.usage_due_at, sqlc.arg(now)::timestamptz)
 FROM s
 WHERE m.merchant_id = s.merchant_id AND m.customer_id = s.customer_id AND m.currency = s.currency AND (
-    EXISTS (SELECT 1 FROM billing.balances ar
-        WHERE ar.merchant_id=s.merchant_id AND ar.customer_id=s.customer_id AND ar.currency=s.currency
-        AND ar.owed >= s.effective_threshold
-        AND ar.owed > 0
-        AND ar.owed >= COALESCE(s.usage_minimum_invoice_amount,(sqlc.arg(minimums)::jsonb->>s.currency)::bigint,0)
+    (m.owed >= s.effective_threshold
+        AND m.owed > 0
+        AND m.owed >= COALESCE(s.usage_minimum_invoice_amount,(sqlc.arg(minimums)::jsonb->>s.currency)::bigint,0)
         AND EXISTS (SELECT 1 FROM billing.owed_items oi WHERE oi.merchant_id=s.merchant_id AND oi.customer_id=s.customer_id AND oi.currency=s.currency AND oi.invoice_id IS NULL
             HAVING COALESCE(SUM(oi.amount),0) >= GREATEST(1,COALESCE(s.usage_minimum_invoice_amount,(sqlc.arg(minimums)::jsonb->>s.currency)::bigint,0)))) OR
     (s.usage_next_bill_at IS NULL AND EXISTS (SELECT 1 FROM billing.owed_items oi
@@ -69,7 +69,7 @@ WHERE m.merchant_id = s.merchant_id AND m.customer_id = s.customer_id AND m.curr
 -- name: RebuildUsageDue :exec
 -- A restored merchant's usage accounts are due again: at their bill date, or
 -- at once when they were due to bill or have unbilled charges and no date.
-UPDATE billing.money_settings s SET usage_due_at = CASE
+UPDATE billing.money_accounts s SET usage_due_at = CASE
     WHEN s.usage_collection_due THEN sqlc.arg(now)::timestamptz
     WHEN s.usage_next_bill_at IS NOT NULL THEN s.usage_next_bill_at
     ELSE sqlc.arg(now)::timestamptz END
@@ -81,14 +81,14 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 -- name: CompleteUsageBillingCheck :exec
 -- A check done: the account is next due at its bill date, null with nothing
 -- pending.
-UPDATE billing.money_settings SET usage_collection_due = false,
+UPDATE billing.money_accounts SET usage_collection_due = false,
     usage_next_bill_at = sqlc.narg(next_bill_at)::timestamptz, usage_due_at = sqlc.narg(next_bill_at)::timestamptz,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
 
 -- name: ListCustomerUsageBilling :many
 SELECT customer_id, currency, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount
-FROM billing.money_settings
+FROM billing.money_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
     AND (usage_billing_anchor IS NOT NULL OR usage_minimum_invoice_amount IS NOT NULL)
 ORDER BY customer_id, currency;

@@ -70,7 +70,7 @@ func (s *MoneyService) DefaultPaymentMethodCurrencies(ctx context.Context, custo
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Gen(ctx).ListMoneyAccountSettingsByCustomer(ctx, gen.ListMoneyAccountSettingsByCustomerParams{MerchantID: mid.UUID(), CustomerID: customer.UUID()})
+	rows, err := s.db.Gen(ctx).ListMoneyAccountsByCustomer(ctx, gen.ListMoneyAccountsByCustomerParams{MerchantID: mid.UUID(), CustomerID: customer.UUID()})
 	if err != nil {
 		return nil, err
 	}
@@ -475,7 +475,7 @@ func (s *MoneyService) QuoteDueUsageCollection(ctx context.Context, d *db.DB, cu
 func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, opts usageCollectionEnqueue) (*gen.BillingPaymentMethod, error) {
 	id := opts.paymentMethodID
 	if id == nil {
-		settingsRow, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: merchantID, CustomerID: customerID, Currency: currency})
+		settingsRow, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: merchantID, CustomerID: customerID, Currency: currency})
 		if errors.Is(err, pgx.ErrNoRows) {
 			if opts.manual {
 				return nil, ErrDefaultPaymentMethodRequired

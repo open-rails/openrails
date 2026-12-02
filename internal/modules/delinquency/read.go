@@ -92,7 +92,7 @@ func settings(ctx context.Context, d *db.DB) (merchantconfig.Settings, error) {
 }
 
 func storedTier(in gen.ListCustomerPolicyInputsRow) (string, error) {
-	return merchantconfig.EffectiveTier(in.Tier, in.EarnedTier, in.TierWaiting)
+	return merchantconfig.EffectiveTier(in.AssignedTier, in.EarnedTier, in.TierWaiting)
 }
 
 // withPolicies binds each account's policy. An account whose first tier is

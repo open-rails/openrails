@@ -195,7 +195,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				require.NoError(t, err)
 				require.Eventually(t, func() bool {
 					var due bool
-					err := a.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM `+pgx.Identifier{a.schema, "money_settings"}.Sanitize()+`
+					err := a.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM `+pgx.Identifier{a.schema, "money_accounts"}.Sanitize()+`
 					WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD' AND usage_due_at <= $3)`,
 						a.alpha.MerchantID().UUID(), customer.UUID(), a.clock.Now()).Scan(&due)
 					return err == nil && due
@@ -389,7 +389,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		mid := a.alpha.MerchantID().UUID()
 		_, err := a.pool.Exec(t.Context(), `WITH c AS (INSERT INTO `+pgx.Identifier{a.schema, "customers"}.Sanitize()+` (id, merchant_id)
 			SELECT ('00000000-0000-0000-0000-' || lpad(to_hex(g), 12, '0'))::uuid, $1 FROM generate_series(1, 200) g RETURNING id)
-			INSERT INTO `+pgx.Identifier{a.schema, "money_settings"}.Sanitize()+` (merchant_id, customer_id, billing_mode, currency, usage_collection_due, usage_due_at)
+			INSERT INTO `+pgx.Identifier{a.schema, "money_accounts"}.Sanitize()+` (merchant_id, customer_id, billing_mode, currency, usage_collection_due, usage_due_at)
 			SELECT $1, id, 'arrears', 'USD', true, to_timestamp(0) FROM c`, mid)
 		require.NoError(t, err)
 		oneUsage(t, a.alpha, usageInput(customer, "past-the-first-page", 3))
@@ -688,7 +688,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		})
 		require.NoError(t, err)
 		var settings int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "money_settings")+" WHERE merchant_id=$1 AND customer_id=$2",
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "money_accounts")+" WHERE merchant_id=$1 AND customer_id=$2 AND billing_mode IS NOT NULL",
 			a.alpha.MerchantID().UUID(), bob.UUID()).Scan(&settings))
 		require.Zero(t, settings)
 		for _, customer := range []struct {

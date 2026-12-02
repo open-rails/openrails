@@ -157,7 +157,7 @@ func (u TierUpdate) Refresh(ctx context.Context, accounts []TierAccount) error {
 		if err != nil {
 			return err
 		}
-		if err := u.q.LockCustomerTierAccounts(ctx, gen.LockCustomerTierAccountsParams{MerchantID: u.merchant, Accounts: raw}); err != nil {
+		if err := u.q.LockTierAccounts(ctx, gen.LockTierAccountsParams{MerchantID: u.merchant, Accounts: raw}); err != nil {
 			return err
 		}
 		if err := u.evaluate(ctx, page); err != nil {
@@ -176,7 +176,7 @@ func (u TierUpdate) evaluate(ctx context.Context, accounts []TierAccount) error 
 		if err != nil {
 			return err
 		}
-		if err := u.q.MarkCustomerTiersDue(ctx, gen.MarkCustomerTiersDueParams{MerchantID: u.merchant, Accounts: raw, At: u.now}); err != nil {
+		if err := u.q.MarkEarnedTiersDue(ctx, gen.MarkEarnedTiersDueParams{MerchantID: u.merchant, Accounts: raw, At: u.now}); err != nil {
 			return err
 		}
 		return QueueTierRefresh(ctx, u.q, u.merchant)
@@ -214,7 +214,7 @@ func (u TierUpdate) write(ctx context.Context, tiers []earnedTierRow) error {
 	if err != nil {
 		return err
 	}
-	return u.q.SetCustomerEarnedTiers(ctx, gen.SetCustomerEarnedTiersParams{MerchantID: u.merchant, Tiers: raw, Generation: u.generation})
+	return u.q.SetEarnedTiers(ctx, gen.SetEarnedTiersParams{MerchantID: u.merchant, Tiers: raw, Generation: u.generation})
 }
 
 const tierPage = 128
@@ -245,7 +245,7 @@ func (s Settings) PublishTierRules(ctx context.Context, q *gen.Queries, merchant
 	if active.Digest == digest {
 		return nil
 	}
-	if has, err := q.MerchantHasCustomerTiers(ctx, merchant); err != nil || !has {
+	if has, err := q.MerchantHasEarnedTiers(ctx, merchant); err != nil || !has {
 		return err
 	}
 	return QueueTierRefresh(ctx, q, merchant)

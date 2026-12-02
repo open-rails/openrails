@@ -134,11 +134,11 @@ func (s Settings) BoundAccountPolicy(assigned *string, tier string) (models.Bill
 }
 
 // UsageCreditLimit is a usage account's credit line in currency: its own when
-// overridden, else its bound policy's cap in its currency, else terms.
-func UsageCreditLimit(currency string, p models.BillingPolicy, bound, override bool, own, terms int64) int64 {
+// it has one, else its bound policy's cap in its currency, else terms.
+func UsageCreditLimit(currency string, p models.BillingPolicy, bound bool, own *int64, terms int64) int64 {
 	switch {
-	case override:
-		return own
+	case own != nil:
+		return *own
 	case bound && (p.PolicyCurrency == "" || p.PolicyCurrency == currency) && p.OutstandingCapAmount != 0:
 		return p.OutstandingCapAmount
 	}

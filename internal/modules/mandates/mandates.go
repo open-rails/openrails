@@ -396,7 +396,7 @@ func RecordStored(ctx context.Context, q *gen.Queries, s Stored) error {
 	if currency == "" {
 		return nil
 	}
-	settings, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID, Currency: currency})
+	settings, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID, Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
