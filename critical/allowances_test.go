@@ -1,0 +1,351 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/stretchr/testify/require"
+)
+
+// votesCatalog is a weekly vote every customer holds, ten for premium, and
+// translation requests premium alone holds: allowances on meters no price
+// prices.
+const votesCatalog = `schema_version: 1
+meters:
+  translation-votes: {event_type: translation-vote, aggregation: count}
+  translation-requests: {event_type: translation-request, aggregation: count}
+limits:
+  votes-free: {meter: translation-votes, capacity: 1, reset: {kind: week}}
+  votes-premium: {meter: translation-votes, capacity: 10, reset: {kind: week}}
+  requests-premium: {meter: translation-requests, capacity: 4, reset: {kind: week}}
+default_entitlements: [votes-free]
+products:
+  premium: {display_name: Premium, entitlements: [votes-premium, requests-premium]}
+`
+
+// vote consumes one vote of customer's under key.
+func vote(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string) *billing.Consumption {
+	t.Helper()
+	out, err := client.Consume(t.Context(), key, billing.ConsumeParams{CustomerID: customer, Meter: "translation-votes"})
+	require.NoError(t, err)
+	require.Equal(t, customer, out.CustomerID)
+	require.EqualValues(t, 1, out.Quantity, "a consumption takes one unit unless it names more")
+	return out
+}
+
+// voteLine is the customer's one line on the votes meter.
+func voteLine(t *testing.T, client *openrails.Client, customer billing.CustomerID) billing.CustomerLimit {
+	t.Helper()
+	var out []billing.CustomerLimit
+	for _, line := range mustLimits(t, client, customer) {
+		if line.Meter == "translation-votes" {
+			out = append(out, line)
+		}
+	}
+	require.Len(t, out, 1, "one line per meter and window")
+	return out[0]
+}
+
+// mondayAfter is the UTC Monday midnight after at.
+func mondayAfter(at time.Time) time.Time {
+	day := at.UTC().Truncate(24 * time.Hour)
+	return day.AddDate(0, 0, 7-(int(day.Weekday())+6)%7)
+}
+
+func TestAllowances(t *testing.T) {
+	t.Run("OR-J23-S60/every-customer-holds-the-default-allowance-and-a-second-vote-is-refused-until-monday", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		applyLimits(t, a.alphaRemote, votesCatalog)
+		// A customer OpenRails has never seen holds the default grant.
+		customer := billing.CustomerID(uuid.New())
+		line := voteLine(t, a.alphaRemote, customer)
+		reset := mondayAfter(a.clock.Now())
+		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: "votes-free", Meter: "translation-votes", Unit: "translation_votes",
+			Capacity: 1, Remaining: 1, WindowStartsAt: ptr(reset.AddDate(0, 0, -7)), ResetsAt: ptr(reset)}, line)
+
+		first := vote(t, a.alphaRemote, customer, "vote-1")
+		require.Nil(t, first.Refusal)
+		require.False(t, first.ID.IsZero())
+		require.NotNil(t, first.ConsumedAt)
+		require.Len(t, first.Limits, 1)
+		require.EqualValues(t, 1, first.Limits[0].Used)
+		require.Zero(t, first.Limits[0].Remaining)
+
+		second := vote(t, a.alphaRemote, customer, "vote-2")
+		require.NotNil(t, second.Refusal, "the second vote of the week")
+		require.Equal(t, billing.DenyLimitReached, second.Refusal.DenyCode)
+		require.Equal(t, ptr("votes-free"), second.Refusal.Limit)
+		require.Equal(t, ptr(reset), second.Refusal.ResetsAt)
+		require.NotNil(t, second.Refusal.RetryAfterSeconds)
+		require.Positive(t, *second.Refusal.RetryAfterSeconds)
+		require.True(t, second.ID.IsZero(), "a refusal records nothing")
+		require.Nil(t, second.ConsumedAt)
+		require.EqualValues(t, 1, voteLine(t, a.alphaRemote, customer).Used, "a refusal takes nothing")
+
+		// Premium alone grants translation requests.
+		requests, err := a.alphaRemote.Consume(t.Context(), "request-1", billing.ConsumeParams{CustomerID: customer, Meter: "translation-requests"})
+		require.NoError(t, err)
+		require.Equal(t, billing.DenyAllowanceNotGranted, requests.Refusal.DenyCode)
+		require.Empty(t, requests.Limits)
+
+		// The signed-in customer reads its own line.
+		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		status, raw := a.request(t, http.MethodGet, "/v1/me/limits", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Contains(t, string(raw), `"limit":"votes-free"`)
+		require.Contains(t, string(raw), `"meter":"translation-votes"`)
+		require.Equal(t, "votes-free", voteLine(t, a.alphaRemote, alice).Limit)
+	})
+
+	t.Run("OR-J23-S61/a-products-larger-grant-replaces-the-default-and-both-read-one-used-count", func(t *testing.T) {
+		w := newWorld(t)
+		applyLimits(t, w.alpha, votesCatalog)
+		customer := billing.CustomerID(uuid.New())
+		require.Nil(t, vote(t, w.alpha, customer, "free-vote").Refusal)
+		grant := grantLimitProduct(t, w.alpha, customer, "premium", 24*30)
+		lines := mustLimits(t, w.alpha, customer)
+		require.Equal(t, []string{"requests-premium", "votes-premium"}, limitKeys(lines), "the larger grant replaces votes-free")
+		premium := voteLine(t, w.alpha, customer)
+		require.EqualValues(t, 10, premium.Capacity)
+		require.EqualValues(t, 1, premium.Used, "the vote cast before the upgrade counts")
+		require.EqualValues(t, 9, premium.Remaining)
+		for i := range 9 {
+			out := vote(t, w.alpha, customer, fmt.Sprintf("premium-vote-%d", i))
+			require.Nil(t, out.Refusal, "vote %d", i)
+		}
+		require.Equal(t, ptr("votes-premium"), vote(t, w.alpha, customer, "eleventh").Refusal.Limit)
+
+		// Losing premium reads the same week's count against the default.
+		require.NoError(t, w.alpha.RevokeProductAccess(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
+		free := voteLine(t, w.alpha, customer)
+		require.Equal(t, "votes-free", free.Limit)
+		require.EqualValues(t, 10, free.Used)
+		require.EqualValues(t, -9, free.Remaining)
+		require.Equal(t, billing.DenyLimitReached, vote(t, w.alpha, customer, "after-downgrade").Refusal.DenyCode)
+	})
+
+	t.Run("OR-J23-S62/a-weekly-allowance-resets-at-monday-midnight-utc", func(t *testing.T) {
+		w := newWorld(t)
+		applyLimits(t, w.alpha, votesCatalog)
+		monday := mondayAfter(w.clock.Now())
+		advanceTo(w, monday.Add(-time.Second))
+		customer := billing.CustomerID(uuid.New())
+		require.Nil(t, vote(t, w.alpha, customer, "sunday").Refusal)
+		refused := vote(t, w.alpha, customer, "sunday-again")
+		require.Equal(t, ptr(monday), refused.Refusal.ResetsAt)
+		require.EqualValues(t, 1, *refused.Refusal.RetryAfterSeconds)
+
+		advanceTo(w, monday)
+		line := voteLine(t, w.alpha, customer)
+		require.Equal(t, ptr(monday), line.WindowStartsAt)
+		require.Zero(t, line.Used)
+		require.Nil(t, vote(t, w.alpha, customer, "monday").Refusal, "the week turned at Monday 00:00 UTC")
+		require.Equal(t, ptr(monday.AddDate(0, 0, 7)), vote(t, w.alpha, customer, "monday-again").Refusal.ResetsAt)
+	})
+
+	t.Run("OR-J23-S63/forty-concurrent-votes-take-exactly-ten", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		applyLimits(t, a.alphaRemote, votesCatalog)
+		customer := billing.CustomerID(uuid.New())
+		grantLimitProduct(t, a.alphaRemote, customer, "premium", 24*30)
+		var mu sync.Mutex
+		taken, refused := 0, 0
+		var wg sync.WaitGroup
+		for i := range 40 {
+			client := a.alpha
+			if i%2 == 1 {
+				client = a.alphaRemote
+			}
+			wg.Go(func() {
+				out, err := client.Consume(t.Context(), fmt.Sprintf("race-%d", i), billing.ConsumeParams{CustomerID: customer, Meter: "translation-votes"})
+				if err != nil {
+					t.Errorf("consume %d: %v", i, err)
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if out.Refusal == nil {
+					taken++
+				} else if out.Refusal.DenyCode == billing.DenyLimitReached {
+					refused++
+				}
+			})
+		}
+		wg.Wait()
+		require.Equal(t, 10, taken, "exactly the allowance, in process and over HTTP alike")
+		require.Equal(t, 30, refused)
+		line := voteLine(t, a.alphaRemote, customer)
+		require.EqualValues(t, 10, line.Used)
+		require.Zero(t, line.Remaining)
+	})
+
+	t.Run("OR-J23-S64/a-released-vote-comes-back-and-a-retry-replays-its-consumption", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		applyLimits(t, a.alphaRemote, votesCatalog)
+		customer := billing.CustomerID(uuid.New())
+		body := billing.ConsumeParams{CustomerID: customer, Meter: "translation-votes"}
+		consume := func(key string) (int, billing.Consumption) {
+			status, raw := a.request(t, http.MethodPost, "/v1/app/consumptions", a.alphaKey.Secret, body, map[string]string{"Idempotency-Key": key})
+			var out billing.Consumption
+			if status < 300 {
+				require.NoError(t, json.Unmarshal(raw, &out), string(raw))
+			}
+			return status, out
+		}
+		status, first := consume("vote")
+		require.Equal(t, http.StatusCreated, status)
+		status, again := consume("vote")
+		require.Equal(t, http.StatusOK, status, "a retry answers the consumption it took")
+		require.Equal(t, first.ID, again.ID)
+		require.Equal(t, first.ConsumedAt, again.ConsumedAt)
+		require.EqualValues(t, 1, voteLine(t, a.alphaRemote, customer).Used, "once")
+		status, _ = a.request(t, http.MethodPost, "/v1/app/consumptions", a.alphaKey.Secret, body)
+		require.Equal(t, http.StatusBadRequest, status, "the Idempotency-Key is required")
+		_, err := a.alphaRemote.Consume(t.Context(), "vote", billing.ConsumeParams{CustomerID: customer, Meter: "translation-votes", Quantity: 2})
+		requireCode(t, err, billing.CodeIdempotencyKeyReused)
+		refused, err := a.alphaRemote.Consume(t.Context(), "second", body)
+		require.NoError(t, err)
+		require.Equal(t, billing.DenyLimitReached, refused.Refusal.DenyCode)
+
+		// The action failed: the vote comes back, and the next takes it.
+		released, err := a.alphaRemote.ReleaseConsumption(t.Context(), first.ID)
+		require.NoError(t, err)
+		require.Equal(t, first.ID, released.ID)
+		require.NotNil(t, released.ReleasedAt)
+		require.Zero(t, released.Limits[0].Used)
+		again2, err := a.alphaRemote.ReleaseConsumption(t.Context(), first.ID)
+		require.NoError(t, err)
+		require.Equal(t, released.ReleasedAt, again2.ReleasedAt, "releasing again answers it released")
+		retried, err := a.alphaRemote.Consume(t.Context(), "vote", body)
+		require.NoError(t, err)
+		require.Equal(t, first.ID, retried.ID, "a released consumption still replays")
+		require.NotNil(t, retried.ReleasedAt)
+		require.Nil(t, vote(t, a.alphaRemote, customer, "third").Refusal)
+		require.EqualValues(t, 1, voteLine(t, a.alphaRemote, customer).Used)
+
+		_, err = a.alphaRemote.ReleaseConsumption(t.Context(), billing.ConsumptionID(uuid.Must(uuid.NewV7())))
+		requireCode(t, err, billing.CodeConsumptionNotFound)
+		_, err = a.betaRemote.ReleaseConsumption(t.Context(), first.ID)
+		requireCode(t, err, billing.CodeConsumptionNotFound)
+		_, err = a.alphaRemote.Consume(t.Context(), "unknown", billing.ConsumeParams{CustomerID: customer, Meter: "undeclared"})
+		requireCode(t, err, billing.CodeInvalidParam)
+	})
+
+	t.Run("OR-J23-S65/unpriced-usage-is-admitted-at-zero-and-billed-nothing-and-a-priced-meter-is-not-consumed", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		applyLimits(t, a.alphaRemote, votesCatalog)
+		meterForCapture(t, a.world)
+		customer := billing.CustomerID(uuid.New())
+		// No balance: a priced request is refused it; a vote, which no
+		// metered price prices, costs nothing and spends no balance.
+		g := newGate(t, a.alpha, openrails.GateDeps{})
+		priced, err := g.Admit(t.Context(), computeSpend(customer, "priced", 1_000_000))
+		require.NoError(t, err)
+		require.False(t, priced.Allowed())
+		voteRequest := billing.AdmitParams{RequestID: "gate-vote", CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+			Currency: "USD", Usage: &billing.UsageEstimate{EventType: "translation-vote"}}
+		ticket := gateAdmit(t, g, voteRequest)
+		require.NoError(t, ticket.Capture(t.Context(), billing.CaptureUsage{}))
+		gateFlush(t, g)
+		require.EqualValues(t, 1, voteLine(t, a.alpha, customer).Used, "the gate's vote counts in the allowance")
+		voteRequest.RequestID = "gate-vote-2"
+		refused, err := g.Admit(t.Context(), voteRequest)
+		require.NoError(t, err)
+		require.Equal(t, billing.DenyLimitReached, refused.Refusal().DenyCode)
+		voteRequest.RequestID, voteRequest.Usage.EventType = "gate-request", "translation-request"
+		ungranted, err := g.Admit(t.Context(), voteRequest)
+		require.NoError(t, err)
+		require.Equal(t, billing.DenyAllowanceNotGranted, ungranted.Refusal().DenyCode)
+		balance(t, a.alpha, customer, 0, 0, 0)
+		report, err := a.alpha.GetUsage(t.Context(), customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByEventType,
+			From: a.clock.Now().Add(-time.Hour), To: a.clock.Now().Add(time.Hour)})
+		require.NoError(t, err)
+		require.Equal(t, []billing.UsageRow{{Key: "translation-vote", EventCount: 1}}, report.Rows, "shown at amount 0")
+
+		_, err = a.alpha.Consume(t.Context(), "compute", billing.ConsumeParams{CustomerID: customer, Meter: "compute"})
+		requireCode(t, err, billing.CodeMeterPriced)
+	})
+
+	t.Run("OR-J23-S66/restrictions-stack-and-a-meters-windows-both-bind", func(t *testing.T) {
+		w := newWorld(t, goldTrust)
+		advanceTo(w, nextWeekday(w, time.Monday))
+		applyLimits(t, w.alpha, `schema_version: 1
+meters:
+  translation-votes: {event_type: translation-vote, aggregation: count}
+limits:
+  votes-daily: {meter: translation-votes, capacity: 2, reset: {kind: fixed, window_seconds: 86400, anchor: first_use}}
+  votes-weekly: {meter: translation-votes, capacity: 3, reset: {kind: week}}
+  spend-everyone: {meter: rated-spend, unit: USD, capacity: 3000, reset: {kind: month}}
+  spend-gold: {meter: rated-spend, unit: USD, capacity: 1000, reset: {kind: month}}
+default_entitlements: [votes-daily, votes-weekly, spend-everyone]
+tier_entitlements: {gold: [spend-gold]}
+`)
+		meterForCapture(t, w)
+		customer := billing.CustomerID(uuid.New())
+		// Two windows on one meter: the day's two, then the week's third.
+		require.Equal(t, []string{"spend-everyone", "votes-daily", "votes-weekly"}, limitKeys(mustLimits(t, w.alpha, customer)))
+		require.Nil(t, vote(t, w.alpha, customer, "one").Refusal)
+		require.Nil(t, vote(t, w.alpha, customer, "two").Refusal)
+		require.Equal(t, ptr("votes-daily"), vote(t, w.alpha, customer, "three").Refusal.Limit)
+		advanceTo(w, w.clock.Now().Add(24*time.Hour+time.Second))
+		require.Nil(t, vote(t, w.alpha, customer, "next-day").Refusal, "Tuesday opens another day")
+		require.Equal(t, ptr("votes-weekly"), vote(t, w.alpha, customer, "fourth").Refusal.Limit, "the week binds too")
+
+		// Rated-spend restrictions all apply: the gold tier's smaller one binds
+		// beside every customer's.
+		fund(t, w.alpha, customer, "funded", 10_000)
+		setCustomerTier(t, w, customer, "USD", "gold")
+		require.Equal(t, []string{"spend-everyone", "spend-gold"}, func() []string {
+			var out []string
+			for _, key := range limitKeys(mustLimits(t, w.alpha, customer)) {
+				if key == "spend-everyone" || key == "spend-gold" {
+					out = append(out, key)
+				}
+			}
+			return out
+		}())
+		requireLimitReached(t, admitOne(t, w.alpha, computeSpend(customer, "past-gold", 2000)), "spend-gold")
+		require.True(t, admitOne(t, w.alpha, computeSpend(customer, "within", 900)).Allowed())
+	})
+
+	t.Run("OR-J23-S67/allowances-need-no-event-store", func(t *testing.T) {
+		a := newAuthorityWorld(t, withoutEventStore)
+		require.False(t, usageFlag(t, a))
+		applyLimits(t, a.alphaRemote, votesCatalog)
+		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		require.Nil(t, vote(t, a.alphaRemote, alice, "no-store").Refusal)
+		require.Equal(t, billing.DenyLimitReached, vote(t, a.alpha, alice, "no-store-again").Refusal.DenyCode)
+		line := voteLine(t, a.alphaRemote, alice)
+		require.EqualValues(t, 1, line.Used)
+		status, raw := a.request(t, http.MethodGet, "/v1/me/limits", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Contains(t, string(raw), `"used":"1"`)
+
+		// Staff restart the week; meters and limits are edited without one.
+		reset, err := a.alphaRemote.ResetCustomerLimit(t.Context(), alice, billing.ResetCustomerLimitParams{Limit: "votes-free", SourceID: "no-store", Reason: "support ticket"})
+		require.NoError(t, err)
+		require.Zero(t, reset.Used)
+		require.Nil(t, vote(t, a.alphaRemote, alice, "after-reset").Refusal)
+		_, err = a.alphaRemote.SetMeter(t.Context(), "translation-votes", billing.SetMeterParams{EventType: "translation-vote", Aggregation: catalog.AggregationCount})
+		require.NoError(t, err)
+		weekly, err := a.alphaRemote.GetLimit(t.Context(), "votes-premium")
+		require.NoError(t, err)
+		_, err = a.alphaRemote.SetLimit(t.Context(), "votes-premium", billing.SetLimitParams{Meter: weekly.Meter, Unit: weekly.Unit, Capacity: 12,
+			Reset: weekly.Reset, ExpectedRevision: &weekly.Revision})
+		require.NoError(t, err)
+
+		// Usage reporting and metered prices still need one.
+		_, err = a.alphaRemote.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: newLease()})
+		requireNoStore(t, err)
+	})
+}

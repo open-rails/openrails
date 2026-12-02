@@ -300,6 +300,60 @@ func TestPublicEntitlements(t *testing.T) {
 		_, err := a.alphaRemote.GetAccessTenure(t.Context(), grant.CustomerID, billing.GetAccessTenureParams{Entitlements: []string{"library:read"}, At: a.clock.Now().Add(time.Hour)})
 		require.ErrorIs(t, err, billing.ErrInvalid)
 	})
+	t.Run("OR-J27-S23/checks-answer-keys-granted-every-customer-and-a-trust-tier", func(t *testing.T) {
+		w := newWorld(t, goldTrust)
+		applyLimits(t, w.alpha, "schema_version: 1\ndefault_entitlements: [site:read]\ntier_entitlements: {gold: [site:priority]}\nproducts:\n  plus: {display_name: Plus, entitlements: [site:plus]}\n")
+		customer := billing.CustomerID(uuid.New())
+		keys := []string{"site:plus", "site:priority", "site:read"}
+		check := func(validity bool) *billing.EntitlementCheck {
+			t.Helper()
+			out, err := w.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: keys, IncludeValidity: validity})
+			require.NoError(t, err)
+			return out
+		}
+		held := func() []string {
+			t.Helper()
+			out, err := w.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Prefixes: []string{"site:"}})
+			require.NoError(t, err)
+			return out.Held["site:"].Keys
+		}
+		// A customer OpenRails has never seen holds every customer's key.
+		for _, validity := range []bool{false, true} {
+			got := check(validity)
+			require.Equal(t, map[string]bool{"site:plus": false, "site:priority": false, "site:read": true}, got.Entitlements)
+			require.Nil(t, got.Quantities["site:read"], "a granted key has no seats")
+			require.Nil(t, got.ValidUntil, "nor a scheduled end")
+		}
+		require.Equal(t, []string{"site:read"}, held())
+
+		// Its trust tier's keys, then a product's beside them.
+		setCustomerTier(t, w, customer, "USD", "gold")
+		require.True(t, check(false).Entitlements["site:priority"])
+		grantLimitProduct(t, w.alpha, customer, "plus", 24)
+		require.Equal(t, map[string]bool{"site:plus": true, "site:priority": true, "site:read": true}, check(true).Entitlements)
+		require.Equal(t, keys, held(), "in byte order")
+		page, err := w.alpha.ListEntitlements(t.Context(), billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}})
+		require.NoError(t, err)
+		require.Len(t, page.Items, 3)
+
+		// A changed grant needs the catalog revision; then it leaves everyone.
+		stale, err := w.alpha.ApplyCatalog(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, DefaultEntitlements: catalog.Value([]string{})})
+		require.NoError(t, err)
+		require.Len(t, stale.Conflicts, 1)
+		require.Equal(t, billing.CatalogObjectGrant, stale.Conflicts[0].Object)
+		require.True(t, check(false).Entitlements["site:read"], "a conflicting grant changes nothing")
+		doc, err := w.alpha.GetCatalogDocument(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, catalog.Value([]string{"site:read"}), doc.DefaultEntitlements)
+		require.Equal(t, map[string][]string{"gold": {"site:priority"}}, doc.TierEntitlements)
+		applied, err := w.alpha.ApplyCatalog(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+			ExpectedCatalogRevision: doc.ExpectedCatalogRevision, DefaultEntitlements: catalog.Value([]string{})})
+		require.NoError(t, err)
+		require.Empty(t, applied.Conflicts)
+		require.False(t, check(false).Entitlements["site:read"])
+		require.Equal(t, []string{"site:plus", "site:priority"}, held())
+	})
+
 	t.Run("OR-J27-S22/a-products-keys-follow-it-through-every-window", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) { publicPastClock(w, 48*time.Hour) })
 		grant := publicGrant(t, a, "keyed-pass", 6)

@@ -58,6 +58,8 @@ func TestPublicCatalog(t *testing.T) {
 		ctx, api := t.Context(), iw.alphaRemote
 		flex := "681cb38f-afb9-4665-931f-2b896072178a"
 		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
+default_entitlements: [member:basic]
+tier_entitlements: {builder: [member:builder]}
 products:
   gold:
     display_name: Gold
@@ -217,7 +219,7 @@ products:
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(jsonb_agg(jsonb_build_object('xmin', r.xmin::text, 'row', to_jsonb(r)) ORDER BY to_jsonb(r)::text), '[]')::text FROM "+table(name)+" r").Scan(&value))
 			return value
 		}
-		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","prices":{"once":{"kind":"fixed","fixed":{"amount":"1 USD"}}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"limits":{"cap":{"product":"measured","meter":"events","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}}}`))
+		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","entitlements":["cap"],"prices":{"once":{"kind":"fixed","fixed":{"amount":"1 USD"}}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"limits":{"cap":{"meter":"events","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}},"default_entitlements":["cap"]}`))
 		require.NoError(t, err)
 		apply := func() *billing.CatalogApplicationReceipt {
 			receipt, err := a.alphaRemote.ApplyCatalog(t.Context(), document)
@@ -257,7 +259,7 @@ products:
 		prices, err := a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductID: product.ID})
 		require.NoError(t, err)
 		require.Len(t, prices.Items, 1)
-		for _, name := range []string{"products", "prices", "catalog_meters", "catalog_limits"} {
+		for _, name := range []string{"products", "prices", "catalog_meters", "catalog_limits", "catalog_grants"} {
 			before := snapshot(name)
 			switch name {
 			case "products":
@@ -275,8 +277,12 @@ products:
 				_, err := a.alphaRemote.SetMeter(t.Context(), "events", billing.SetMeterParams{EventType: "events", Aggregation: catalog.AggregationCount})
 				require.NoError(t, err)
 			case "catalog_limits":
-				_, err := a.alphaRemote.SetLimit(t.Context(), "cap", billing.SetLimitParams{Product: "measured", Meter: "events", Capacity: 100, Unit: "usage_units", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
+				_, err := a.alphaRemote.SetLimit(t.Context(), "cap", billing.SetLimitParams{Meter: "events", Capacity: 100, Unit: "usage_units", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
 				require.NoError(t, err)
+			case "catalog_grants":
+				repeat, err := a.alphaRemote.ApplyCatalog(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, DefaultEntitlements: catalog.Value([]string{"cap"})})
+				require.NoError(t, err)
+				require.Empty(t, repeat.Changes)
 			}
 			require.Equal(t, before, snapshot(name), name)
 			require.Equal(t, beforeRevision, revision(), name)

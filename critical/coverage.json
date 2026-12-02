@@ -1570,7 +1570,7 @@
     {
       "id": "OR-J23-S08",
       "journey": "J23",
-      "name": "Each live product gives its own allowance and losing the product ends that allowance"
+      "name": "On one meter and window the largest limit a customer is granted is its line, each window binding beside it, and losing the product ends it"
     },
     {
       "id": "OR-J23-S09",
@@ -1736,6 +1736,46 @@
       "id": "OR-J23-S55",
       "journey": "J23",
       "name": "Publishing changed trust rules waits on no customer's tier row and recomputes none: the tiers computed before serve until the queued refresh recomputes them under the new rules"
+    },
+    {
+      "id": "OR-J23-S60",
+      "journey": "J23",
+      "name": "Every customer, one OpenRails has never seen included, holds the default allowance: one vote a week is taken exactly and the second is refused limit_reached until Monday; a meter only premium grants is refused allowance_not_granted"
+    },
+    {
+      "id": "OR-J23-S61",
+      "journey": "J23",
+      "name": "A product's larger grant on the same meter and window replaces the default as the customer's line, both read one used count, and losing the product reads the same week's count against the default"
+    },
+    {
+      "id": "OR-J23-S62",
+      "journey": "J23",
+      "name": "A weekly allowance refused on Sunday's last second says it resets at Monday 00:00 UTC, one second later, and takes the next vote then"
+    },
+    {
+      "id": "OR-J23-S63",
+      "journey": "J23",
+      "name": "Forty concurrent consumptions, in process and over HTTP, take exactly the ten votes an allowance grants and refuse the other thirty"
+    },
+    {
+      "id": "OR-J23-S64",
+      "journey": "J23",
+      "name": "A retry with the Idempotency-Key replays the consumption (201, then 200) and another quantity is idempotency_key_reused; a release gives the vote back, again answers it released, and an unknown or another merchant's consumption is consumption_not_found"
+    },
+    {
+      "id": "OR-J23-S65",
+      "journey": "J23",
+      "name": "A gate admits usage no metered price prices at zero, past an empty balance, counts it in the allowance and bills nothing (the usage report shows it at amount 0); an ungranted meter is refused allowance_not_granted and consuming a priced meter is meter_priced"
+    },
+    {
+      "id": "OR-J23-S66",
+      "journey": "J23",
+      "name": "A meter's limits of different windows all bind, a day's then a week's, and rated-spend restrictions all apply: a trust tier's smaller spend cap refuses beside every customer's"
+    },
+    {
+      "id": "OR-J23-S67",
+      "journey": "J23",
+      "name": "Without an event store a catalog of meters, limits and grants applies, consumptions decide exactly, customer limits read and reset, and meters and limits are edited; usage reporting still answers event_store_required"
     },
     {
       "id": "OR-J29-S07",
@@ -2796,6 +2836,11 @@
       "id": "OR-J27-S22",
       "journey": "J27",
       "name": "A product's keys follow it through every window: a key added later counts from each holder's window start, and a removed or replaced key is gone from past and present checks, holders, prefix pages and tenure"
+    },
+    {
+      "id": "OR-J27-S23",
+      "journey": "J27",
+      "name": "Entitlement checks, with and without validity, prefix reads and lists answer keys granted every customer and a trust tier beside a product's; changing a grant needs the catalog revision and then leaves every holder"
     },
     {
       "id": "OR-J27-S20",
