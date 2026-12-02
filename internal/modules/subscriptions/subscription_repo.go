@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -157,8 +158,8 @@ func (r *SubscriptionRepo) ReplaceForTierChange(ctx context.Context, oldSub, new
 	})
 }
 
-// UpdateAt saves s; a change that clears the state a notice follows
-// withdraws it in the same transaction.
+// UpdateAt saves s; a change that clears the state a notice follows records
+// the notice's resolution in the same transaction.
 func (r *SubscriptionRepo) UpdateAt(ctx context.Context, s *models.Subscription, now time.Time) error {
 	cleared, err := subscriptionNoticesCleared(ctx, r.db, s)
 	if err != nil {
@@ -172,7 +173,7 @@ func (r *SubscriptionRepo) UpdateAt(ctx context.Context, s *models.Subscription,
 		if err := NewSubscriptionRepo(txdb).updateAt(ctx, s, now); err != nil {
 			return err
 		}
-		return WithdrawSubscriptionPaymentNotices(ctx, txdb, s.CustomerID, cleared)
+		return notificationinbox.Resolve(ctx, txdb.Gen(ctx), s.CustomerID, s.UpdatedAt, cleared...)
 	})
 }
 

@@ -244,6 +244,16 @@ psps:
     treasury: 9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu # where every payment lands
 ```
 
+A document may also name where its customers' account-inbox notices go: a User Intelligence inbox's producer route, each delivery signed per [Standard Webhooks](https://www.standardwebhooks.com) with the secret both sides hold. Every customer is addressed by its customer ID; the inbox delivers to the users it knows.
+
+```yaml guide:notifications
+notifications:
+  url: https://accounts.example/api/inbox # where the inbox handler is mounted; https, or http on loopback
+  producer: billing # OpenRails' producer name there
+  secrets:
+    signing_secret: whsec_eW91ci0yNC10by02NC1yYW5kb20tYnl0ZXM= # whsec_ and the base64 of 24-64 random bytes
+```
+
 `openrails.ParseMerchantDocument` reads one, with its required `slug`. Unknown or duplicate fields, several documents, anchors and tags are refused. Keep secrets out of the committed file: Vault, or a file mounted from a secret, supplies them ([standalone.md](standalone.md#configuration-reference)).
 
 **Environments.** Each PSP declares whether it moves real money; omitted, it is the rail's real-money one, so production declares none. NMI: `live`, `test` (an account in test mode), `sandbox` (sandbox.nmi.com). Stripe: `live`, `test` (key prefixes must agree). CCBill: `live`, `sandbox`. Solana: `mainnet`, `devnet`, `testnet`. A merchant may mix them. OpenRails asks the provider when a PSP's credentials are given or change and when it is armed: NMI's `test_mode_status`, Solana's genesis hash on every RPC endpoint, and Stripe's `api.stripe.com/v1/account` against `account_id`, plus `api.stripe.com/v1/balance` for a test key. The answer stands until then, so an account switched to another environment afterwards keeps its old verdict: give test and live their own accounts. A PSP whose answer disagrees stays disarmed: reads work, writes fail before any byte is sent, and the `openrails_psp_posture` probe reports it. CCBill's sandbox has no signal, so its writes are always refused.
@@ -1021,7 +1031,8 @@ the invoice's number `number`, a customer notice `invoice_number`.
   retry decision and a `recovery_action` you map to a page. Re-read before
   acting.
 - `MerchantProfile.NotificationURL(type)` picks the profile URL for a notice.
-- Embedded, `Deps.Notifications` publishes selected notices to the host's inbox (User Intelligence) in the billing transaction ([embedded.md](embedded.md#account-inbox)).
+- `notice_updated` and `notice_resolved` change a customer's account-inbox notice: an ongoing one's new content (a declined retry's `retries_left`) and its resolution, naming it by `notice_kind` and its `subscription_id` or `invoice_id`. Neither sends an email.
+- Selected notices go to the merchant's inbox: embedded, `Deps.Notifications` ([embedded.md](embedded.md#account-inbox)); otherwise where its document's `notifications` names.
 
 ## Customer messages
 

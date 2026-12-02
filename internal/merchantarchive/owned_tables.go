@@ -38,7 +38,6 @@ var ownedTables = []string{
 	"merchants",
 	"money_accounts",
 	"mrr_log",
-	"notification_versions",
 	"invoice_lines",
 	"invoices",
 	"parked_provider_subscriptions",

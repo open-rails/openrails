@@ -24,8 +24,11 @@ type Merchant struct {
 	DisplayName string `json:"display_name,omitempty"`
 	// MerchantSettings are the merchant's settings, beside display_name.
 	billing.MerchantSettings
-	AlertWebhooks []AlertWebhook  `json:"alert_webhooks,omitempty"`
-	Secrets       MerchantSecrets `json:"secrets,omitzero"`
+	AlertWebhooks []AlertWebhook `json:"alert_webhooks,omitempty"`
+	// Notifications is where its customers' notices go; its signing secret
+	// is a credential.
+	Notifications *billing.NotificationsConfig `json:"notifications,omitempty"`
+	Secrets       MerchantSecrets              `json:"secrets,omitzero"`
 }
 
 // MerchantSecrets are the merchant's own credentials.

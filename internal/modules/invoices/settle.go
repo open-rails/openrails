@@ -253,7 +253,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	}
 	before := invoice.BillingInvoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded)
-	if err := subscriptions.WithdrawInvoicePaymentNotices(ctx, d, before); err != nil {
+	if err := subscriptions.ResolveInvoicePaymentNotices(ctx, d, before); err != nil {
 		return "", err
 	}
 	services := map[uuid.UUID]revenue.Service{}
@@ -315,7 +315,7 @@ func (s *Service) closeOwned(ctx context.Context, d *db.DB, invoice *Invoice, pa
 	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, billing.InvoiceHostEvent{PaymentID: (*billing.PaymentID)(&payment.ID)}); err != nil {
 		return "", err
 	}
-	if err := notificationinbox.WithdrawInvoice(ctx, d, before); err != nil {
+	if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {
 		return "", err
 	}
 	return OutcomeRefunded, intents.RefundLatePayment(ctx, d, payment, s.Clock)

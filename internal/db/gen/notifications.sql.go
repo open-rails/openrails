@@ -31,6 +31,40 @@ func (q *Queries) ActiveCustomerSubscriptionExists(ctx context.Context, arg Acti
 	return active, err
 }
 
+const getNoticeFact = `-- name: GetNoticeFact :one
+SELECT event_type, occurred_at, recorded_at, subject_id::text AS customer_id, data FROM billing.eventlog_events
+WHERE merchant_id = $1::uuid AND id = $2::text
+  AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL
+`
+
+type GetNoticeFactParams struct {
+	MerchantID uuid.UUID
+	ID         string
+}
+
+type GetNoticeFactRow struct {
+	EventType  string
+	OccurredAt time.Time
+	RecordedAt time.Time
+	CustomerID string
+	Data       []byte
+}
+
+// A customer fact as its notice job delivers it: recorded_at is the notice's
+// sequence. An erased or pruned fact delivers nothing.
+func (q *Queries) GetNoticeFact(ctx context.Context, arg GetNoticeFactParams) (GetNoticeFactRow, error) {
+	row := q.db.QueryRow(ctx, getNoticeFact, arg.MerchantID, arg.ID)
+	var i GetNoticeFactRow
+	err := row.Scan(
+		&i.EventType,
+		&i.OccurredAt,
+		&i.RecordedAt,
+		&i.CustomerID,
+		&i.Data,
+	)
+	return i, err
+}
+
 const getNotificationFactForDelivery = `-- name: GetNotificationFactForDelivery :one
 SELECT data, occurred_at FROM billing.eventlog_events
 WHERE merchant_id=$1::uuid AND id=$2::text AND erased_at IS NULL

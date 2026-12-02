@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/disputejob"
+	"github.com/open-rails/openrails/internal/notice"
 
 	"github.com/riverqueue/river"
 
@@ -52,6 +53,7 @@ var kinds = map[string]time.Duration{
 	merchantconfig.TierRefreshKind:       DefaultTimeout,
 	alerting.DeliveryKind:                DefaultTimeout,
 	billingfact.SendKind:                 DefaultTimeout,
+	notice.JobKind:                       DefaultTimeout,
 	wake.Kind:                            DefaultTimeout,
 	paymentmethods.KindStoredCardRefresh: DefaultTimeout,
 	webhooks.KindNMICardUpdate:           DefaultTimeout,

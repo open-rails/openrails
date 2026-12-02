@@ -16,6 +16,9 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/open-rails/user-intelligence/notify"
+	"github.com/open-rails/user-intelligence/notify/webhook"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
@@ -171,6 +174,9 @@ func ParseMerchantDocument(raw []byte) (billing.MerchantDocument, error) {
 		}
 		m.PSPs[key] = p
 	}
+	if err := ValidateNotifications(m.Notifications); err != nil {
+		return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: %w", err)
+	}
 	m.Slug = billing.NormalizeMerchantSlug(m.Slug)
 	return m, nil
 }
@@ -197,6 +203,9 @@ func ConfigurationFields(m billing.MerchantDocument) []string {
 	}
 	if len(m.AlertWebhooks) > 0 {
 		out = append(out, "alert_webhooks")
+	}
+	if m.Notifications != nil {
+		out = append(out, "notifications")
 	}
 	if strings.TrimSpace(m.Secrets.SCIMToken) != "" {
 		out = append(out, "secrets")
@@ -287,6 +296,25 @@ func DeclaredMerchants(cfg *billing.Config) (out []billing.MerchantDeclaration, 
 // validateIssuer accepts an issuer identifier as tokens carry it (RFC 8414
 // §2): an absolute https URL without query or fragment, or http on a
 // loopback host.
+// ValidateNotifications checks a merchant's notice destination: an https
+// inbox URL (http on a loopback host), a producer name the inbox takes and a
+// signing secret Standard Webhooks takes. Nil is none.
+func ValidateNotifications(n *billing.NotificationsConfig) error {
+	if n == nil {
+		return nil
+	}
+	if err := validateIssuer(n.URL); err != nil {
+		return fmt.Errorf("notifications.url: %w", err)
+	}
+	if !notify.ValidProducerName(n.Producer) {
+		return fmt.Errorf("notifications.producer %q: 1-64 of a-z, 0-9, '-' and '_', starting with a letter", n.Producer)
+	}
+	if _, err := webhook.ParseSecret(n.Secrets.SigningSecret); err != nil {
+		return fmt.Errorf("notifications.secrets.signing_secret: %w", err)
+	}
+	return nil
+}
+
 func validateIssuer(issuer string) error {
 	u, err := url.Parse(issuer)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(issuer, "#") {

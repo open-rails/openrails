@@ -3,6 +3,13 @@
 SELECT EXISTS (SELECT 1 FROM billing.eventlog_events
                WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::text)::boolean AS found;
 
+-- name: GetNoticeFact :one
+-- A customer fact as its notice job delivers it: recorded_at is the notice's
+-- sequence. An erased or pruned fact delivers nothing.
+SELECT event_type, occurred_at, recorded_at, subject_id::text AS customer_id, data FROM billing.eventlog_events
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::text
+  AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL;
+
 -- name: GetNotificationFactForDelivery :one
 -- An erased or pruned fact has no customer-visible payload to send.
 SELECT data, occurred_at FROM billing.eventlog_events

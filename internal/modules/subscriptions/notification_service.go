@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -20,8 +21,8 @@ import (
 // stale news, never told.
 const AccessEndedLookback = 30 * 24 * time.Hour
 
-// NotificationService records source facts and optional account-inbox mutations
-// in its database transaction. Recipient inbox state belongs to the destination.
+// NotificationService records customer facts in its database transaction;
+// the facts' jobs send their email and deliver their account-inbox notices.
 type NotificationService struct {
 	db *db.DB
 }
@@ -31,8 +32,10 @@ func NewNotificationService(d *db.DB) *NotificationService { return &Notificatio
 // CreateIfAbsent records notification once by its caller-supplied ID, with its
 // customer message (billingfact.Record). An existing ID is success, which lets
 // retrying fan-out jobs converge without duplicating deliveries that already
-// succeeded. Its inbox notice is published with the fact, and again with each
-// call while it is Ongoing.
+// succeeded. An Ongoing one recorded before updates its notice instead: a
+// notice_updated fact with its content now, while the email stays one a case.
+// A start or a renewal that restores a product resolves the access-ended
+// notices of the subscriptions that lost it.
 func (r *NotificationService) CreateIfAbsent(ctx context.Context, notification *models.NotificationEvent) error {
 	return r.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := r.db.NewWithPgxTx(tx)
@@ -40,30 +43,30 @@ func (r *NotificationService) CreateIfAbsent(ctx context.Context, notification *
 		if err != nil {
 			return err
 		}
-		at, err := billingfact.Record(ctx, txdb.Gen(ctx), fact)
+		q := txdb.Gen(ctx)
+		at, err := billingfact.Record(ctx, q, fact)
 		if err != nil {
 			return err
 		}
-		if at.IsZero() {
-			if !notification.Ongoing {
-				return nil // An old fact is no news.
-			}
-			// The notice keeps its fact's time; one erased or pruned is gone.
-			mid, err := merchant.Require(ctx)
-			if err != nil {
-				return err
-			}
-			first, err := txdb.Gen(ctx).GetNotificationFactForDelivery(ctx, gen.GetNotificationFactForDeliveryParams{MerchantID: mid.UUID(), ID: "ntf_" + notification.ID.String()})
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			at = first.OccurredAt
+		if !at.IsZero() {
+			notification.CreatedAt = at
+			return resolveRestored(ctx, txdb, notification)
 		}
-		notification.CreatedAt = at
-		return publishInbox(ctx, txdb, tx, notification)
+		if !notification.Ongoing {
+			return nil // An old fact is no news.
+		}
+		// The case's notice stays while its fact does; one erased or pruned
+		// is gone.
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := q.GetNotificationFactForDelivery(ctx, gen.GetNotificationFactForDeliveryParams{MerchantID: mid.UUID(), ID: "ntf_" + notification.ID.String()}); errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		return notificationinbox.Update(ctx, q, notification.CustomerID, string(notification.EventType), notification.Data, notification.CreatedAt)
 	})
 }
 

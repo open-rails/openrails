@@ -196,7 +196,7 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	if err := invoiceEvent(ctx, q, &invoice, "invoice.paid", now, billing.InvoiceHostEvent{Number: &number, PaymentID: (*billing.PaymentID)(payment)}); err != nil {
 		return err
 	}
-	return notificationinbox.WithdrawInvoice(ctx, d, before)
+	return notificationinbox.ResolveInvoice(ctx, d, before)
 }
 
 // RenewalUnpaid ends a collection attempt that moved no money: the renewal
@@ -257,7 +257,7 @@ func voidRenewal(ctx context.Context, d *db.DB, invoice *gen.BillingInvoice, pay
 	if err := invoiceEvent(ctx, q, invoice, "invoice.voided", now, data); err != nil {
 		return err
 	}
-	return notificationinbox.WithdrawInvoice(ctx, d, before)
+	return notificationinbox.ResolveInvoice(ctx, d, before)
 }
 
 // RenewalAwaitsCustomer marks the renewal invoice's payment as waiting for the

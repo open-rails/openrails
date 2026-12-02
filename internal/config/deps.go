@@ -8,21 +8,20 @@ import (
 	"github.com/open-rails/user-intelligence/notify"
 )
 
-// NotificationRecipient is a source identity, not proof that the account may
-// receive a notice. The host maps the exact issuer and customer UUID.
-type NotificationRecipient struct {
-	MerchantID billing.MerchantID
-	CustomerID billing.CustomerID
-	Issuer     string
+// NotificationChannels are the embedded host's notice channels, by merchant.
+type NotificationChannels interface {
+	// Channel is merchant's channel; nil when the host takes none of its
+	// notices.
+	Channel(merchant billing.MerchantID) *NotificationChannel
 }
 
-// NotificationChannel connects billing to the host's inbox. Recipient returns
-// false for identities intentionally outside the destination's namespace. An
-// error leaves the billing transaction retryable. The sink must not perform
-// network delivery inside ApplyTx: a remote implementation enqueues locally.
+// NotificationChannel is where one merchant's customer notices go. Publisher
+// is called by the notice job, after the fact commits, in no transaction.
+// Addresses reports whether a customer of issuer ("" for the host's own
+// users) is an inbox user under its customer ID.
 type NotificationChannel struct {
-	Sink      notify.Publisher
-	Recipient func(context.Context, NotificationRecipient) (accountID string, deliver bool, err error)
+	Publisher notify.Publisher
+	Addresses func(issuer string) bool
 }
 
 // ErrNoFromAddress is a send refused because neither the message nor the

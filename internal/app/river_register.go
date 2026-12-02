@@ -218,6 +218,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.CustomerMessageWorker{Messages: r.Messages}); err != nil {
 		return fmt.Errorf("add customer message worker: %w", err)
 	}
+	if err := addWorker(workers, &riverjobs.CustomerNoticeWorker{DB: r.DB, Channels: r.NoticeChannels}); err != nil {
+		return fmt.Errorf("add customer notice worker: %w", err)
+	}
 	if err := addWorker(workers, &riverjobs.ContactErasureWorker{DB: r.DB, Admissions: r.DestructiveAdmissions}); err != nil {
 		return fmt.Errorf("add contact erasure worker: %w", err)
 	}

@@ -5578,6 +5578,31 @@
       "name": "A renewal declined as expired while a refresh of its card runs queues its own refresh after it, which finds no new card and asks for one within the case, emailing nothing more"
     },
     {
+      "id": "OR-J39-S55",
+      "journey": "J39",
+      "name": "A failed renewal's notice delivered over a merchant's signed HTTP inbox destination cannot reach it; the paid renewal's resolution arrives first, and the failure's retried delivery, older by its sequence, leaves the notice withdrawn"
+    },
+    {
+      "id": "OR-J39-S56",
+      "journey": "J39",
+      "name": "A failed renewal and two declined retries record one payment fact and two notice updates; delivered newest first, the inbox shows the last update's retries left and ignores the older ones, and the paid retry withdraws the notice"
+    },
+    {
+      "id": "OR-J39-S57",
+      "journey": "J39",
+      "name": "A merchant whose document names an inbox destination delivers a failed renewal's payment notice to it, signed; a merchant without one records the same fact and queues no notice delivery"
+    },
+    {
+      "id": "OR-J39-S58",
+      "journey": "J39",
+      "name": "A declined retry is a notice_updated fact carrying the notice's kind and retries left, and the paid renewal records a notice_resolved fact for each notice of its case; neither sends an email"
+    },
+    {
+      "id": "OR-J39-S59",
+      "journey": "J39",
+      "name": "A provider-collected renewal in dunning that asked for a card withdraws the card notice when the provider reports it active again"
+    },
+    {
       "id": "OR-J37-S76",
       "journey": "J37",
       "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"

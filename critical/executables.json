@@ -3559,6 +3559,21 @@
     "OR-J39-S54": [
       "TestNoticesFollowState/OR-J39-S54/a-decline-while-its-cards-refresh-runs-is-asked-for-a-card-by-a-refresh-of-its-own"
     ],
+    "OR-J39-S55": [
+      "TestNoticesFollowState/OR-J39-S55/a-resolution-delivered-before-an-older-failures-retry-leaves-the-notice-withdrawn"
+    ],
+    "OR-J39-S56": [
+      "TestNoticesFollowState/OR-J39-S56/a-failure-two-retries-and-a-recovery-delivered-out-of-order-end-withdrawn"
+    ],
+    "OR-J39-S57": [
+      "TestNoticesFollowState/OR-J39-S57/a-merchant-whose-document-names-an-inbox-delivers-its-notices-and-one-without-none"
+    ],
+    "OR-J39-S58": [
+      "TestNoticesFollowState/OR-J39-S58/the-event-log-lists-a-notices-updates-and-resolutions"
+    ],
+    "OR-J39-S59": [
+      "TestNoticesFollowState/OR-J39-S59/a-provider-renewal-leaving-dunning-withdraws-its-card-notice"
+    ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
     ],

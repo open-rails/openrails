@@ -61,7 +61,7 @@ func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Inv
 		if err := repo.UpdateAt(ctx, sub, now); err != nil {
 			return err
 		}
-		if err := subscriptions.WithdrawMethodNotice(ctx, d, sub); err != nil {
+		if err := subscriptions.ResolveMethodNotice(ctx, d, sub, now); err != nil {
 			return err
 		}
 		if err := s.Memberships.EnsureRenewalGrace(ctx, d, sub); err != nil {

@@ -282,5 +282,5 @@ func (s *SubscriptionLifecycleService) moveRecurring(ctx context.Context, d *db.
 	if err := NewSubscriptionRepo(d).UpdateAt(ctx, sub, now); err != nil {
 		return err
 	}
-	return WithdrawMethodNotice(ctx, d, sub)
+	return ResolveMethodNotice(ctx, d, sub, now)
 }

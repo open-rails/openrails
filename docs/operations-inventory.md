@@ -263,7 +263,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `invoice_lines`, `invoices`, `leases`
 - `limit_windows`, `maintenance_runs`, `mandates`
 - `merchants`, `money_accounts`, `mrr_log`
-- `notification_versions`, `operation_log`
+- `operation_log`
 - `parked_provider_subscriptions`, `payment_attempts`, `payment_methods`, `payments`
 - `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `products`
 - `provider_bills`, `provider_catalog_objects`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`, `provider_schedules`, `provisioning_tokens`

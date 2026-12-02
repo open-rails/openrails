@@ -167,6 +167,7 @@
       "func (c *LocalClient) Client() *Client",
       "func (c *LocalClient) StartRunningChargeTx(ctx context.Context, tx pgx.Tx, params billing.StartRunningChargeParams) (*billing.RunningCharge, error)",
       "func (c *LocalClient) StopRunningChargeTx(ctx context.Context, tx pgx.Tx, reference string, params billing.StopRunningChargeParams) (*billing.RunningCharge, error)",
+      "func (c *NotificationChannel) Channel(merchant billing.MerchantID) *NotificationChannel",
       "func (e *BoundMerchantError) Error() string",
       "func (e *Engine) CheckoutPage() (origin string, handler http.Handler)",
       "func (e *Engine) Close(ctx context.Context) error",
@@ -216,7 +217,7 @@
       "type CustomerBinding struct {\n\tMerchantID billing.MerchantID\n\tCustomerID billing.CustomerID\n}",
       "type CustomerProof struct {\n\tMerchantID billing.MerchantID\n\tCustomerID billing.CustomerID\n\n\tIssuer *string\n}",
       "type CustomerRoutes struct {\n\tPrefix string\n\n\tAuth auth.Authenticator\n\n\tResolve func(*http.Request, auth.Verified) (CustomerBinding, error)\n}",
-      "type Deps struct {\n\tPostgres *pgxpool.Pool\n\n\tPostgresSession *pgxpool.Config\n\n\tMerchantGroups billing.MerchantGroupReader\n\n\tRedis redis.UniversalClient\n\n\tVault *vaultapi.Client\n\n\tClickHouse driver.Conn\n\n\tEmail EmailSender\n\n\tMessageRenderer func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)\n\n\tLogger *slog.Logger\n\n\tUserInfo userinfo.Lookup\n\n\tNotifications *NotificationChannel\n\n\tCheckoutAssets fs.FS\n\n\tStripeTransport http.RoundTripper\n\n\tBasisTheoryTransport http.RoundTripper\n\tNMITransport         http.RoundTripper\n\tFXTransport          http.RoundTripper\n\tClock                clockwork.Clock\n\tProviderEndpoints    ProviderEndpoints\n}",
+      "type Deps struct {\n\tPostgres *pgxpool.Pool\n\n\tPostgresSession *pgxpool.Config\n\n\tMerchantGroups billing.MerchantGroupReader\n\n\tRedis redis.UniversalClient\n\n\tVault *vaultapi.Client\n\n\tClickHouse driver.Conn\n\n\tEmail EmailSender\n\n\tMessageRenderer func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)\n\n\tLogger *slog.Logger\n\n\tUserInfo userinfo.Lookup\n\n\tNotifications NotificationChannels\n\n\tCheckoutAssets fs.FS\n\n\tStripeTransport http.RoundTripper\n\n\tBasisTheoryTransport http.RoundTripper\n\tNMITransport         http.RoundTripper\n\tFXTransport          http.RoundTripper\n\tClock                clockwork.Clock\n\tProviderEndpoints    ProviderEndpoints\n}",
       "type Email struct {\n\tFrom    EmailAddress\n\tTo      string\n\tSubject string\n\tText    string\n\tHTML    string\n}",
       "type EmailAddress struct {\n\tName    string\n\tAddress string\n}",
       "type EmailSender interface {\n\tSend(context.Context, Email) error\n\tCheckHealth(context.Context) error\n}",
@@ -226,8 +227,8 @@
       "type GateDeps struct {\n\tOutbox UsageOutbox\n}",
       "type LocalClient struct{}",
       "type NMIPSP struct {\n\tGatewayID string `psp:\"gateway_id\"`\n\n\tEnvironment billing.Environment `psp:\"environment\"`\n\n\tArchived bool `psp:\"archived\"`\n\n\tTakesNewPayments *bool `psp:\"takes_new_payments\"`\n\n\tCustodian string `psp:\"custodian\"`\n\n\tSecurityKey string `psp:\"secrets.security_key,required\"`\n\n\tWebhookSigningSecret string `psp:\"secrets.webhook_signing_secret,required\"`\n\n\tWebhookSigningSecretPrevious string `psp:\"secrets.webhook_signing_secret_previous\"`\n\n\tWebhookOverlapExpiresAt time.Time `psp:\"webhook_overlap_expires_at\"`\n\n\tTokenizationKey string `psp:\"tokenization_key\"`\n\n\tTokenizationURL string `psp:\"tokenization_url\"`\n\n\tCardEntry string `psp:\"card_entry\"`\n\n\tDisputeRatioLimit string `psp:\"dispute_ratio_limit\"`\n}",
-      "type NotificationChannel struct {\n\tSink      notify.Publisher\n\tRecipient func(context.Context, NotificationRecipient) (accountID string, deliver bool, err error)\n}",
-      "type NotificationRecipient struct {\n\tMerchantID billing.MerchantID\n\tCustomerID billing.CustomerID\n\tIssuer     string\n}",
+      "type NotificationChannel struct {\n\tMerchant  billing.MerchantID\n\tPublisher notify.Publisher\n\tIssuers   []string\n}",
+      "type NotificationChannels interface {\n\tChannel(merchant billing.MerchantID) *NotificationChannel\n}",
       "type Probe struct {\n\tName string\n\n\tCheck func(context.Context) error\n}",
       "type ProviderEndpoints struct {\n\tNMIGatewayURL string\n\n\tStripeAPIURL string\n\n\tSolanaRPCURL string\n\n\tCCBillDataLinkURL string\n\n\tCCBillWebhookSources []string\n}",
       "type Remote struct {\n}",
@@ -1006,7 +1007,7 @@
       "type MerchantControls struct {\n\tWrites ProviderWrites `json:\"writes\"`\n\n\tRebillsHeld bool `json:\"rebills_held\"`\n\n\tDestructiveArmed bool `json:\"destructive_armed\"`\n\n\tBookArmed bool `json:\"book_armed\"`\n\n\tFirstPullCompletedAt *time.Time `json:\"first_pull_completed_at\"`\n\n\tChangedBy *string    `json:\"changed_by\"`\n\tReason    *string    `json:\"reason\"`\n\tChangedAt *time.Time `json:\"changed_at\"`\n}",
       "type MerchantCurrency struct {\n\tCode catalog.Currency `json:\"code\"`\n\n\tName string `json:\"name\"`\n\n\tSymbol string `json:\"symbol,omitempty\"`\n\n\tScale int `json:\"scale\"`\n}",
       "type MerchantDeclaration struct {\n\tMerchantDocument `yaml:\",inline\"`\n\n\tIssuer string `yaml:\"-\"`\n\n\tBinding *MerchantBinding `yaml:\"-\"`\n}",
-      "type MerchantDocument struct {\n\tSlug string `yaml:\"slug,omitempty\"`\n\n\tDisplayName string `yaml:\"display_name\"`\n\n\tPSPs PSPs `yaml:\"psps,omitempty\"`\n\n\tCustodians Custodians `yaml:\"custodians,omitempty\"`\n\n\tMerchantSettings `yaml:\",inline\"`\n\n\tAlertWebhooks []AlertWebhookConfig `yaml:\"alert_webhooks,omitempty\"`\n\n\tMessages *MessageSettings `yaml:\"messages,omitempty\"`\n\n\tSecrets MerchantSecrets `yaml:\"secrets,omitempty\"`\n}",
+      "type MerchantDocument struct {\n\tSlug string `yaml:\"slug,omitempty\"`\n\n\tDisplayName string `yaml:\"display_name\"`\n\n\tPSPs PSPs `yaml:\"psps,omitempty\"`\n\n\tCustodians Custodians `yaml:\"custodians,omitempty\"`\n\n\tMerchantSettings `yaml:\",inline\"`\n\n\tAlertWebhooks []AlertWebhookConfig `yaml:\"alert_webhooks,omitempty\"`\n\n\tMessages *MessageSettings `yaml:\"messages,omitempty\"`\n\n\tNotifications *NotificationsConfig `yaml:\"notifications,omitempty\"`\n\n\tSecrets MerchantSecrets `yaml:\"secrets,omitempty\"`\n}",
       "type MerchantGroup struct {\n\tID       string\n\tTenantID string\n\tPersona  string\n\tDeleted  bool\n}",
       "type MerchantGroupReader interface {\n\tLookupMerchantGroup(context.Context, MerchantBinding) (MerchantGroup, error)\n}",
       "type MerchantID uuid.UUID",
@@ -1056,11 +1057,13 @@
       "type MyCheckoutPayURLParams struct {\n\tEmbedded bool `json:\"embedded\"`\n}",
       "type NamingConfig struct {\n\tEnabled *bool `yaml:\"enabled\"`\n}",
       "type NextAction struct {\n\tType         string            `json:\"type\"`\n\tURL          *string           `json:\"url\"`\n\tTransactions []string          `json:\"transactions\"`\n\tPSPID        *PSPID            `json:\"psp_id\"`\n\tPayload      map[string]string `json:\"payload\"`\n}",
-      "type NotificationData struct {\n\tReason  string `json:\"reason,omitempty\"`\n\tMessage string `json:\"message,omitempty\"`\n\n\tSource    string     `json:\"source,omitempty\"`\n\tProductID ProductID  `json:\"product_id,omitzero\"`\n\tEndedAt   *time.Time `json:\"ended_at,omitempty\"`\n\n\tAccessEnded bool             `json:\"access_ended,omitempty\"`\n\tCurrency    catalog.Currency `json:\"currency,omitempty\"`\n\n\tSubscriptionID   SubscriptionID   `json:\"subscription_id,omitzero\"`\n\tPriceMigrationID PriceMigrationID `json:\"price_migration_id,omitzero\"`\n\tFromPriceID      PriceID          `json:\"from_price_id,omitzero\"`\n\tFromProductID    ProductID        `json:\"from_product_id,omitzero\"`\n\tFromProductName  string           `json:\"from_product_name,omitempty\"`\n\tToPriceID        PriceID          `json:\"to_price_id,omitzero\"`\n\tToProductID      ProductID        `json:\"to_product_id,omitzero\"`\n\tToProductName    string           `json:\"to_product_name,omitempty\"`\n\tOldAmount        *int64           `json:\"old_amount,omitempty,string\"`\n\tNewAmount        *int64           `json:\"new_amount,omitempty,string\"`\n\tEffectiveAt      *time.Time       `json:\"effective_at,omitempty\"`\n\n\tPeriodStartsAt   *time.Time `json:\"period_starts_at,omitempty\"`\n\tPeriodEndsAt     *time.Time `json:\"period_ends_at,omitempty\"`\n\tDowngradeApplied bool       `json:\"downgrade_applied,omitempty\"`\n\tNewProduct       string     `json:\"new_product,omitempty\"`\n\n\tOverdueAmount    *int64     `json:\"overdue_amount,omitempty,string\"`\n\tOverdueInvoices  int        `json:\"overdue_invoices,omitempty\"`\n\tOverdueStartedAt *time.Time `json:\"overdue_started_at,omitempty\"`\n\tFromState        string     `json:\"from_state,omitempty\"`\n\tToState          string     `json:\"to_state,omitempty\"`\n\n\tAmountDue        *int64                     `json:\"amount_due,omitempty,string\"`\n\tDueAt            *time.Time                 `json:\"due_at,omitempty\"`\n\tCollectionMethod InvoiceCollectionMethod    `json:\"collection_method,omitempty\"`\n\tFailureCode      string                     `json:\"failure_code,omitempty\"`\n\tFailureReason    string                     `json:\"failure_reason,omitempty\"`\n\tDeclineOutcome   string                     `json:\"decline_outcome,omitempty\"`\n\tNextAttemptAt    *time.Time                 `json:\"next_attempt_at,omitempty\"`\n\tRetriesLeft      *int                       `json:\"retries_left,omitempty\"`\n\tRetryStatus      NotificationRetryStatus    `json:\"retry_status,omitempty\"`\n\tRecoveryAction   NotificationRecoveryAction `json:\"recovery_action,omitempty\"`\n\n\tAvailableAmount  *int64 `json:\"available_amount,omitempty,string\"`\n\tOwedAmount       *int64 `json:\"owed_amount,omitempty,string\"`\n\tLowBalanceAmount *int64 `json:\"low_balance_amount,omitempty,string\"`\n\n\tPSPID              PSPID  `json:\"psp_id,omitzero\"`\n\tRail               Rail   `json:\"rail,omitempty\"`\n\tRailSubscriptionID string `json:\"rail_subscription_id,omitempty\"`\n\tTransactionID      string `json:\"transaction_id,omitempty\"`\n\n\tQuantity *int `json:\"quantity,omitempty\"`\n\n\tAmount            *int64    `json:\"amount,omitempty,string\"`\n\tProductName       string    `json:\"product_name,omitempty\"`\n\tPaymentMethod     string    `json:\"payment_method,omitempty\"`\n\tPaymentID         PaymentID `json:\"payment_id,omitzero\"`\n\tRefundedPaymentID PaymentID `json:\"refunded_payment_id,omitzero\"`\n\tVoided            bool      `json:\"voided,omitempty\"`\n\tInvoiceID         InvoiceID `json:\"invoice_id,omitzero\"`\n\tInvoiceNumber     int64     `json:\"invoice_number,omitempty\"`\n}",
+      "type NotificationData struct {\n\tReason  string `json:\"reason,omitempty\"`\n\tMessage string `json:\"message,omitempty\"`\n\n\tSource    string     `json:\"source,omitempty\"`\n\tProductID ProductID  `json:\"product_id,omitzero\"`\n\tEndedAt   *time.Time `json:\"ended_at,omitempty\"`\n\n\tAccessEnded bool             `json:\"access_ended,omitempty\"`\n\tCurrency    catalog.Currency `json:\"currency,omitempty\"`\n\n\tSubscriptionID   SubscriptionID   `json:\"subscription_id,omitzero\"`\n\tPriceMigrationID PriceMigrationID `json:\"price_migration_id,omitzero\"`\n\tFromPriceID      PriceID          `json:\"from_price_id,omitzero\"`\n\tFromProductID    ProductID        `json:\"from_product_id,omitzero\"`\n\tFromProductName  string           `json:\"from_product_name,omitempty\"`\n\tToPriceID        PriceID          `json:\"to_price_id,omitzero\"`\n\tToProductID      ProductID        `json:\"to_product_id,omitzero\"`\n\tToProductName    string           `json:\"to_product_name,omitempty\"`\n\tOldAmount        *int64           `json:\"old_amount,omitempty,string\"`\n\tNewAmount        *int64           `json:\"new_amount,omitempty,string\"`\n\tEffectiveAt      *time.Time       `json:\"effective_at,omitempty\"`\n\n\tPeriodStartsAt   *time.Time `json:\"period_starts_at,omitempty\"`\n\tPeriodEndsAt     *time.Time `json:\"period_ends_at,omitempty\"`\n\tDowngradeApplied bool       `json:\"downgrade_applied,omitempty\"`\n\tNewProduct       string     `json:\"new_product,omitempty\"`\n\n\tOverdueAmount    *int64     `json:\"overdue_amount,omitempty,string\"`\n\tOverdueInvoices  int        `json:\"overdue_invoices,omitempty\"`\n\tOverdueStartedAt *time.Time `json:\"overdue_started_at,omitempty\"`\n\tFromState        string     `json:\"from_state,omitempty\"`\n\tToState          string     `json:\"to_state,omitempty\"`\n\n\tAmountDue        *int64                     `json:\"amount_due,omitempty,string\"`\n\tDueAt            *time.Time                 `json:\"due_at,omitempty\"`\n\tCollectionMethod InvoiceCollectionMethod    `json:\"collection_method,omitempty\"`\n\tFailureCode      string                     `json:\"failure_code,omitempty\"`\n\tFailureReason    string                     `json:\"failure_reason,omitempty\"`\n\tDeclineOutcome   string                     `json:\"decline_outcome,omitempty\"`\n\tNextAttemptAt    *time.Time                 `json:\"next_attempt_at,omitempty\"`\n\tRetriesLeft      *int                       `json:\"retries_left,omitempty\"`\n\tRetryStatus      NotificationRetryStatus    `json:\"retry_status,omitempty\"`\n\tRecoveryAction   NotificationRecoveryAction `json:\"recovery_action,omitempty\"`\n\n\tAvailableAmount  *int64 `json:\"available_amount,omitempty,string\"`\n\tOwedAmount       *int64 `json:\"owed_amount,omitempty,string\"`\n\tLowBalanceAmount *int64 `json:\"low_balance_amount,omitempty,string\"`\n\n\tPSPID              PSPID  `json:\"psp_id,omitzero\"`\n\tRail               Rail   `json:\"rail,omitempty\"`\n\tRailSubscriptionID string `json:\"rail_subscription_id,omitempty\"`\n\tTransactionID      string `json:\"transaction_id,omitempty\"`\n\n\tQuantity *int `json:\"quantity,omitempty\"`\n\n\tAmount            *int64    `json:\"amount,omitempty,string\"`\n\tProductName       string    `json:\"product_name,omitempty\"`\n\tPaymentMethod     string    `json:\"payment_method,omitempty\"`\n\tPaymentID         PaymentID `json:\"payment_id,omitzero\"`\n\tRefundedPaymentID PaymentID `json:\"refunded_payment_id,omitzero\"`\n\tVoided            bool      `json:\"voided,omitempty\"`\n\tInvoiceID         InvoiceID `json:\"invoice_id,omitzero\"`\n\tInvoiceNumber     int64     `json:\"invoice_number,omitempty\"`\n\n\tNoticeKind string `json:\"notice_kind,omitempty\"`\n}",
       "type NotificationEvent struct {\n\tID         NotificationID  `json:\"id\"`\n\tMerchantID MerchantID      `json:\"merchant_id\"`\n\tCustomerID CustomerID      `json:\"customer_id\"`\n\tEventType  string          `json:\"event_type\"`\n\tData       json.RawMessage `json:\"data\"`\n\tCreatedAt  time.Time       `json:\"created_at\"`\n\n\tActionRequested bool `json:\"action_requested,omitempty\"`\n\n\tOptional bool `json:\"optional,omitempty\"`\n}",
       "type NotificationID uuid.UUID",
       "type NotificationRecoveryAction string",
       "type NotificationRetryStatus string",
+      "type NotificationsConfig struct {\n\tURL string `yaml:\"url\" json:\"url\"`\n\n\tProducer string               `yaml:\"producer\" json:\"producer\"`\n\tSecrets  NotificationsSecrets `yaml:\"secrets\" json:\"secrets\"`\n}",
+      "type NotificationsSecrets struct {\n\tSigningSecret string `yaml:\"signing_secret\" json:\"signing_secret\"`\n}",
       "type OutboxItem struct {\n\tLeaseID LeaseID    `json:\"lease_id\"`\n\tUsage   LeaseUsage `json:\"usage\"`\n}",
       "type PSP struct {\n\tID PSPID `json:\"id\"`\n\n\tKey  string `json:\"key\"`\n\tRail Rail   `json:\"rail\"`\n\n\tEnvironment Environment `json:\"environment\"`\n\n\tArchived bool `json:\"archived\"`\n\n\tTakesNewPayments bool `json:\"takes_new_payments\"`\n\n\tOpenObligations int64 `json:\"open_obligations\"`\n\n\tArmed bool `json:\"armed\"`\n\n\tStatus       PSPStatus `json:\"status\"`\n\tStatusReason *string   `json:\"status_reason\"`\n\n\tFreshness PSPFreshness `json:\"freshness\"`\n\tPSPFields\n\n\tCardStorageOptions []string                 `json:\"card_storage_options\"`\n\tCredentials        map[string]PSPCredential `json:\"credentials\"`\n\n\tRevision  int64     `json:\"revision\"`\n\tCreatedAt time.Time `json:\"created_at\"`\n\tUpdatedAt time.Time `json:\"updated_at\"`\n}",
       "type PSPAccount struct {\n\tGatewayID string `json:\"gateway_id,omitempty\"`\n\n\tAccountID string `json:\"account_id,omitempty\"`\n\n\tClientAccnum string `json:\"client_accnum,omitempty\"`\n\tClientSubacc string `json:\"client_subacc,omitempty\"`\n\n\tTreasury string `json:\"treasury,omitempty\"`\n}",
@@ -1888,7 +1891,7 @@
       "func (p *PSP) UnmarshalJSON(raw []byte) error {\n\tvar fields map[string]any\n\tif err := json.Unmarshal(raw, \u0026fields); err != nil {\n\t\treturn err\n\t}\n\td, err := config.DecodePSPDocument(fields)\n\tif err != nil {\n\t\treturn err\n\t}\n\t*p = PSP(d)\n\treturn nil\n}",
       "func (p PSP) MarshalJSON() ([]byte, error) {\n\treturn json.Marshal(config.PSPDocument(p).Fields())\n}",
       "type AlertWebhook struct {\n\tID        billing.AlertWebhookID     `json:\"id\"`\n\tName      string                     `json:\"name,omitempty\"`\n\tURL       string                     `json:\"url\"`\n\tFormat    billing.AlertWebhookFormat `json:\"format\"`\n\tEnabled   bool                       `json:\"enabled\"`\n\tCreatedAt time.Time                  `json:\"created_at\"`\n\tUpdatedAt time.Time                  `json:\"updated_at\"`\n}",
-      "type Merchant struct {\n\tDisplayName string `json:\"display_name,omitempty\"`\n\n\tbilling.MerchantSettings\n\tAlertWebhooks []AlertWebhook  `json:\"alert_webhooks,omitempty\"`\n\tSecrets       MerchantSecrets `json:\"secrets,omitzero\"`\n}",
+      "type Merchant struct {\n\tDisplayName string `json:\"display_name,omitempty\"`\n\n\tbilling.MerchantSettings\n\tAlertWebhooks []AlertWebhook `json:\"alert_webhooks,omitempty\"`\n\n\tNotifications *billing.NotificationsConfig `json:\"notifications,omitempty\"`\n\tSecrets       MerchantSecrets              `json:\"secrets,omitzero\"`\n}",
       "type MerchantSecrets struct {\n\tSCIMToken string `json:\"scim_token,omitempty\"`\n}",
       "type configurationChange struct {\n\tTarget string `json:\"target\"`\n\tBefore string `json:\"before\"`\n\tAfter  string `json:\"after\"`\n}"
     ],
@@ -2068,6 +2071,9 @@
     ],
     "internal/nmimock": [
       "type paymentDetails struct {\n\tPaymentDetails struct {\n\t\tPaymentToken string `json:\"payment_token\"`\n\t\tCardExp      string `json:\"card_exp\"`\n\t} `json:\"payment_details\"`\n}"
+    ],
+    "internal/notice": [
+      "type Args struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\"`\n\tEventID    string    `json:\"event_id\"`\n}"
     ],
     "internal/pagination": [
       "type SortedTimeID struct {\n\tSort string    `json:\"s\"`\n\tAt   time.Time `json:\"t\"`\n\tID   uuid.UUID `json:\"i\"`\n}",
@@ -2656,6 +2662,7 @@
       "engine": "github.com/open-rails/openrails/internal/engine",
       "fs": "io/fs",
       "http": "net/http",
+      "notificationinbox": "github.com/open-rails/openrails/internal/notificationinbox",
       "notify": "github.com/open-rails/user-intelligence/notify",
       "pgxpool": "github.com/jackc/pgx/v5/pgxpool",
       "slog": "log/slog",
@@ -2734,6 +2741,7 @@
       "uuid": "github.com/google/uuid"
     },
     "internal/billingfact/billingfact.go": {
+      "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
       "controls": "github.com/open-rails/openrails/internal/controls",
       "db": "github.com/open-rails/openrails/internal/db",
@@ -2742,6 +2750,8 @@
       "eventlog": "github.com/open-rails/openrails/internal/eventlog",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "notice": "github.com/open-rails/openrails/internal/notice",
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
       "time": "time",
@@ -4875,6 +4885,14 @@
       "time": "time",
       "url": "net/url"
     },
+    "internal/notice/notice.go": {
+      "billing": "github.com/open-rails/openrails/billing",
+      "river": "github.com/riverqueue/river",
+      "rivertype": "github.com/riverqueue/river/rivertype",
+      "slices": "slices",
+      "strings": "strings",
+      "uuid": "github.com/google/uuid"
+    },
     "internal/pagination/pagination.go": {
       "apperr": "github.com/open-rails/openrails/internal/shared/apperr",
       "base64": "encoding/base64",
@@ -5618,8 +5636,6 @@
     },
     "notifications.go": {
       "billing": "github.com/open-rails/openrails/billing",
-      "context": "context",
-      "fmt": "fmt",
       "notify": "github.com/open-rails/user-intelligence/notify",
       "slices": "slices"
     },

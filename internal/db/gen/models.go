@@ -473,7 +473,7 @@ type BillingEventlogStream struct {
 	HeadID        *string
 	PrunedThrough int64
 	PrunedID      *string
-	// When its last fact was recorded; a later one is recorded no earlier.
+	// When its last fact was recorded; the next is recorded at least a microsecond later, so recorded_at orders a merchant's facts in commit order.
 	RecordedAt *time.Time
 }
 
@@ -867,13 +867,6 @@ type BillingMrrLog struct {
 	Origin *string
 	// Why its MRR is at risk from its status from now on: past_due, needs_payment_method or unverified (unconfirmed by a read); NULL when healthy. Canceled at its period end it keeps the reason until its MRR ends.
 	RiskReason *string
-}
-
-// User Intelligence's inbox queue (notify/river): the last version it numbered for each customer notice OpenRails publishes or withdraws, by inbox recipient. Written only by the queue in the billing transaction; erased with its recipient.
-type BillingNotificationVersion struct {
-	Recipient uuid.UUID
-	ID        string
-	Version   int64
 }
 
 // History of every write OpenRails sends to a PSP or card vault: one row per phase (attempting, succeeded, failed...), the first written before the call. Retention: rows are deleted 25 months (761 days) after occurred_at.
