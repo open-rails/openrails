@@ -81,6 +81,29 @@ func (r *Request) Budget(d time.Duration) (context.Context, context.CancelFunc) 
 	return context.WithTimeout(r.Request.Context(), d)
 }
 
+// BodyWithIdleTimeout lets active uploads outlive the listener's whole-request
+// read timeout while keeping that timeout for a peer that stops sending.
+func (r *Request) BodyWithIdleTimeout() io.Reader {
+	server, ok := r.Request.Context().Value(http.ServerContextKey).(*http.Server)
+	if !ok || server.ReadTimeout <= 0 {
+		return r.Request.Body
+	}
+	return bodyIdleReader{request: r, timeout: server.ReadTimeout}
+}
+
+type bodyIdleReader struct {
+	request *Request
+	timeout time.Duration
+}
+
+func (b bodyIdleReader) Read(p []byte) (int, error) {
+	r := b.request
+	if err := http.NewResponseController(r.w).SetReadDeadline(time.Now().Add(b.timeout)); err != nil {
+		r.Log.DebugContext(r.Request.Context(), "body read: connection read deadline could not be extended", logx.Err(err), "request_id", r.RequestID())
+	}
+	return r.Request.Body.Read(p)
+}
+
 // logRefusal records a response the handler itself chose. A 4xx is the
 // contract answering as designed and logs at info; only a 5xx is an error an
 // operator must act on.
