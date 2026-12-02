@@ -161,14 +161,13 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		MoneyService:                 r.MoneyService,
 		RailCustomerService:          r.RailCustomerService,
 		CollectionAttemptService:     r.CollectionAttemptService,
-		Objects:                      r.ProviderObjects,
 		Importer:                     r.PSPImporter,
 		Log:                          r.Log,
 	}); err != nil {
 		return fmt.Errorf("add subscription converge worker: %w", err)
 	}
 	// Catalog objects a Stripe event announced, read by id.
-	if err := addWorker(workers, &riverjobs.ProviderObjectObserveWorker{Objects: r.ProviderObjects, Log: r.Log}); err != nil {
+	if err := addWorker(workers, &riverjobs.ProviderObjectObserveWorker{Catalogs: r.ProviderCatalogs, Log: r.Log}); err != nil {
 		return fmt.Errorf("add provider object observe worker: %w", err)
 	}
 	// PSP imports: a read-only pull of a PSP, then its landing.

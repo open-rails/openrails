@@ -77,7 +77,7 @@ func (d *DB) LoadPricePSPBindings(ctx context.Context, prices []*models.Price, p
 			}
 		}
 		price := byID[row.PriceID]
-		if row.ProviderRetired && price.ProviderOwned {
+		if row.ProviderRetiredAt != nil && price.ProviderOwned {
 			price.ProviderRetired = true
 		}
 		if price.PSPLinks == nil {

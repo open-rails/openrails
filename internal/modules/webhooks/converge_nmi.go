@@ -17,10 +17,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
+	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -47,8 +46,6 @@ type NMIConvergeService struct {
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
-	// Objects records the plans the subscriptions converge reads name.
-	Objects *providerobjects.Observer
 	// Adopter lands a live subscription OpenRails does not hold.
 	Adopter *pspimport.Importer
 	Log     *slog.Logger
@@ -102,12 +99,6 @@ func (s *NMIConvergeService) convergeHeld(ctx context.Context, rail string, sub 
 		// Provider API down: the queued job IS the dirty mark — retry later.
 		return sub.CustomerID, fmt.Errorf("nmi converge: probe %s: %w", sub.RailSubscriptionID, err)
 	}
-	for _, remote := range snap.Subscriptions {
-		if err := observePrice(ctx, s.Objects, remote.PlanID, nil); err != nil {
-			s.Log.WarnContext(ctx, "nmi converge: recording an unseen plan failed; the next read records it", logx.Err(err), "plan", remote.PlanID)
-		}
-	}
-
 	periodEnd, fetched := sub.CurrentPeriodEndsAt, len(snap.Transactions)
 	res, err := reconcile.ConvergeSubscriptionFromSnapshot(ctx, s.Log, s.DB, s.SubscriptionLifecycleService, sub, snap, now, 0)
 	if err != nil {
@@ -147,21 +138,19 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 	if err != nil {
 		return uuid.Nil, err
 	}
-	var plan string
-	var stated *providerobjects.Object
+	vault := strings.TrimSpace(remote.CustomerVaultID)
+	u := unplaced{psp: pspID, rail: rail, ref: reference, customer: vault, unheld: true,
+		facts: map[string]any{"amount": remote.Amount, "next_billing_date": remote.NextBillingDate}}
+	// The schedule's copy of its plan states the plan's terms: its record
+	// keeps them, and no plan is read.
 	if remote.Plan != nil {
-		if obj := providerobjects.NMIPlan(*remote.Plan); obj.Ref != "" {
-			plan, stated = obj.Ref, &obj
+		if terms := providercatalog.NMIPlan(*remote.Plan); terms.Ref != "" {
+			u.price, u.facts["terms"] = terms.Ref, terms
 		}
 	}
-	vault := strings.TrimSpace(remote.CustomerVaultID)
-	u := unplaced{psp: pspID, rail: rail, ref: reference, price: plan, customer: vault, unheld: true,
-		facts: map[string]any{"amount": remote.Amount, "next_billing_date": remote.NextBillingDate}}
+	plan := u.price
 	if plan == "" {
 		return uuid.Nil, u.unattributed(ctx, s.DB, "plan_missing")
-	}
-	if err := observePrice(ctx, s.Objects, plan, stated); err != nil {
-		return uuid.Nil, fmt.Errorf("nmi converge: observe plan %s: %w", plan, err)
 	}
 	price, err := s.PriceService.GetByNMIPlan(ctx, rail, plan)
 	if db.IsNotFound(err) {

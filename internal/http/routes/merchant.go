@@ -97,10 +97,10 @@ var merchantRoutes = []Route{
 	// PSP imports: pull a PSP's subscribers read-only, link them to customers
 	// by the merchant's rules, and land the linked ones through the book.
 	{Method: POST, Path: "/v1/merchant/psp-imports", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreatePSPImport",
-		Doc: "CreatePSPImport pulls a PSP: OpenRails observes its catalog, pulls its customers, saved cards, live " +
-			"subscriptions and transaction history (reads only), and links them to customers by the import's rules. " +
-			"One import per PSP pulls or applies at a time. The pull runs in the background; GetPSPImport reports it. " +
-			"ListProviderCatalog with Import then lists the plans to map.",
+		Doc: "CreatePSPImport pulls a PSP: OpenRails pulls its customers, saved cards, live subscriptions and " +
+			"transaction history (reads only), reads again each plan or price its provider prices bind, and links " +
+			"what it pulled to customers by the import's rules. One import per PSP pulls or applies at a time. The " +
+			"pull runs in the background; GetPSPImport reports it. ListPSPImportPlans then lists the plans to map.",
 		Request: billing.CreatePSPImportParams{}, Responses: []Reply{{202, billing.PSPImport{}}}, Errors: codes("invalid_param", "psp_import_in_progress", "psp_not_found", "service_unavailable"), Handler: h(handlers.CreatePSPImport)},
 	{Method: GET, Path: "/v1/merchant/psp-imports", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListPSPImports",
 		Doc:   "ListPSPImports lists the merchant's PSP imports, newest first: one PSP's when set.",
@@ -122,6 +122,12 @@ var merchantRoutes = []Route{
 		Doc: "ListPSPImportRecords lists an import's staged provider objects, by state or kind: the unmatched ones " +
 			"are what no rule linked.",
 		Query: billing.PSPImportRecordListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PSPImportRecord]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "resource_not_found", "service_unavailable"), Handler: h(handlers.ListPSPImportRecords)},
+	{Method: GET, Path: "/v1/merchant/psp-imports/{id}/plans", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListPSPImportPlans",
+		Args: []any{billing.PSPImportID{}},
+		Doc: "ListPSPImportPlans lists the plans an import's subscriptions name, from what it staged: each with the " +
+			"terms they state, how many name it and the provider price mapping it. Map each unmapped one by creating " +
+			"a provider price; a plan its provider no longer has maps on these terms.",
+		Query: billing.PSPImportPlanListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PSPImportPlan]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "resource_not_found", "service_unavailable"), Handler: h(handlers.ListPSPImportPlans)},
 	{Method: POST, Path: "/v1/merchant/psp-imports/{id}/link", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "LinkPSPImport",
 		Args: []any{billing.PSPImportID{}},
 		Doc: "LinkPSPImport stores manual links and price picks, then relinks the import in the background: every " +
@@ -136,11 +142,12 @@ var merchantRoutes = []Route{
 			"background. A subscription lands on the provider price mapping its plan; one whose plan is unmapped " +
 			"stays blocked until it is mapped (CreateProviderPrice), linked and applied again.",
 		Responses: []Reply{{202, billing.PSPImport{}}}, Errors: codes("invalid_param", "person_required", "psp_import_in_progress", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.ApplyPSPImport)},
-	// What each PSP's own catalog says, as last observed: the import's plans
-	// to map, and which provider price maps each.
-	{Method: GET, Path: "/v1/merchant/provider-catalog", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListProviderCatalog",
-		Doc: "ListProviderCatalog lists one PSP's own catalog (Stripe products and prices, NMI plans) as OpenRails " +
-			"last observed it, each price with the provider price mapping it. With Import it lists the plans that " +
-			"import's subscriptions name: map each by creating a provider price.",
-		Query: billing.ProviderCatalogListParams{}, Responses: []Reply{{200, billing.ListPage[billing.ProviderCatalogObject]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "psp_not_found", "resource_not_found", "service_unavailable"), Handler: h(handlers.ListProviderCatalog)},
+	// A PSP's own prices, read from the provider when asked, and which
+	// provider price maps each.
+	// A provider read pins no database connection while it waits.
+	{Method: GET, Path: "/v1/merchant/provider-catalog", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListProviderCatalog", NoConn: true,
+		Doc: "ListProviderCatalog reads one PSP's prices (Stripe prices, NMI plans) from the provider on each call, " +
+			"each with the provider price mapping it: map one by creating a provider price. A provider that does not " +
+			"answer is provider_price_unreadable; retry.",
+		Query: billing.ProviderCatalogListParams{}, Responses: []Reply{{200, billing.ListPage[billing.ProviderCatalogPrice]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "provider_price_unreadable", "psp_not_found", "service_unavailable"), Handler: h(handlers.ListProviderCatalog)},
 }

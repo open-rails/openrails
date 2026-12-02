@@ -87,7 +87,7 @@ test("console-pull-link-map-apply-lands-once", async ({ page }) => {
   const row = page.locator("tr[data-import]")
   await expect(row).toHaveCount(1)
   await expect(row).toContainText("Pulling")
-  await expect(row).toContainText("Reading catalog and roster")
+  await expect(row).toContainText("Reading roster")
   await act(page, "start")
   // The list polls while the pull runs.
   await expect(row).toContainText("Pulled: ready to apply")

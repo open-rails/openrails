@@ -7,6 +7,7 @@ package gen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -27,9 +28,10 @@ func (q *Queries) CountPriceEdit(ctx context.Context, arg CountPriceEditParams) 
 	return err
 }
 
-const deletePricePSPBindings = `-- name: DeletePricePSPBindings :execrows
+const deletePricePSPBindings = `-- name: DeletePricePSPBindings :many
 DELETE FROM billing.price_psp_bindings
 WHERE merchant_id = $1::uuid AND price_id = $2::uuid
+RETURNING psp_id, COALESCE(plan_id, price_ref, '')::text AS ref, provider_retired_at
 `
 
 type DeletePricePSPBindingsParams struct {
@@ -37,21 +39,41 @@ type DeletePricePSPBindingsParams struct {
 	PriceID    uuid.UUID
 }
 
-func (q *Queries) DeletePricePSPBindings(ctx context.Context, arg DeletePricePSPBindingsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deletePricePSPBindings, arg.MerchantID, arg.PriceID)
+type DeletePricePSPBindingsRow struct {
+	PspID             uuid.UUID
+	Ref               string
+	ProviderRetiredAt *time.Time
+}
+
+// A link rewrite: what each removed link's provider read last saw.
+func (q *Queries) DeletePricePSPBindings(ctx context.Context, arg DeletePricePSPBindingsParams) ([]DeletePricePSPBindingsRow, error) {
+	rows, err := q.db.Query(ctx, deletePricePSPBindings, arg.MerchantID, arg.PriceID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []DeletePricePSPBindingsRow
+	for rows.Next() {
+		var i DeletePricePSPBindingsRow
+		if err := rows.Scan(&i.PspID, &i.Ref, &i.ProviderRetiredAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const insertPricePSPBinding = `-- name: InsertPricePSPBinding :execrows
 INSERT INTO billing.price_psp_bindings
-(merchant_id, price_id, psp_id, rail, plan_id, price_ref, recurring_billing_option_id, plan_pda, flex_id, configuration)
+(merchant_id, price_id, psp_id, rail, plan_id, price_ref, recurring_billing_option_id, plan_pda, flex_id, configuration, provider_retired_at)
 SELECT $1::uuid, $2::uuid, psp.id, psp.rail,
-    $3, $4, $5, $6, $7, $8::jsonb
+    $3, $4, $5, $6, $7, $8::jsonb,
+    $9::timestamptz
 FROM billing.prices owned_price
-JOIN billing.psps psp ON psp.merchant_id = owned_price.merchant_id AND psp.id = $9::uuid
+JOIN billing.psps psp ON psp.merchant_id = owned_price.merchant_id AND psp.id = $10::uuid
 WHERE owned_price.merchant_id=$1::uuid AND owned_price.id=$2::uuid
 `
 
@@ -64,6 +86,7 @@ type InsertPricePSPBindingParams struct {
 	PlanPda                  *string
 	FlexID                   *string
 	Configuration            []byte
+	ProviderRetiredAt        *time.Time
 	PspID                    uuid.UUID
 }
 
@@ -78,6 +101,7 @@ func (q *Queries) InsertPricePSPBinding(ctx context.Context, arg InsertPricePSPB
 		arg.PlanPda,
 		arg.FlexID,
 		arg.Configuration,
+		arg.ProviderRetiredAt,
 		arg.PspID,
 	)
 	if err != nil {
@@ -87,14 +111,9 @@ func (q *Queries) InsertPricePSPBinding(ctx context.Context, arg InsertPricePSPB
 }
 
 const listPricePSPBindings = `-- name: ListPricePSPBindings :many
-SELECT b.merchant_id, b.price_id, b.psp_id, b.rail, b.plan_id, b.price_ref, b.recurring_billing_option_id, b.plan_pda, b.flex_id, b.configuration, p.key AS psp_key, (p.superseded_at IS NOT NULL)::boolean AS superseded,
-    COALESCE(NOT o.active OR o.deleted_at IS NOT NULL OR COALESCE(NOT product.active OR product.deleted_at IS NOT NULL, false), false)::boolean AS provider_retired
+SELECT b.merchant_id, b.price_id, b.psp_id, b.rail, b.plan_id, b.price_ref, b.recurring_billing_option_id, b.plan_pda, b.flex_id, b.configuration, b.provider_retired_at, p.key AS psp_key, (p.superseded_at IS NOT NULL)::boolean AS superseded
 FROM billing.price_psp_bindings b
 JOIN billing.psps p ON p.id = b.psp_id AND p.merchant_id = b.merchant_id
-LEFT JOIN billing.provider_catalog_objects o ON o.merchant_id = b.merchant_id AND o.psp_id = b.psp_id AND o.kind = 'price'
-    AND o.ref = COALESCE(b.plan_id, b.price_ref)
-LEFT JOIN billing.provider_catalog_objects product ON product.merchant_id = o.merchant_id AND product.psp_id = o.psp_id
-    AND product.kind = 'product' AND product.ref = o.product_ref
 WHERE b.merchant_id = $1::uuid AND (cardinality($2::uuid[]) = 0 OR b.price_id = ANY($2::uuid[]))
   AND ($3::uuid IS NULL OR b.psp_id = $3::uuid)
 ORDER BY b.price_id, b.psp_id
@@ -117,13 +136,11 @@ type ListPricePSPBindingsRow struct {
 	PlanPda                  *string
 	FlexID                   *string
 	Configuration            []byte
+	ProviderRetiredAt        *time.Time
 	PspKey                   string
 	Superseded               bool
-	ProviderRetired          bool
 }
 
-// provider_retired: the provider's catalog, as last observed, no longer sells
-// the bound plan or price (inactive, deleted, or its product is).
 func (q *Queries) ListPricePSPBindings(ctx context.Context, arg ListPricePSPBindingsParams) ([]ListPricePSPBindingsRow, error) {
 	rows, err := q.db.Query(ctx, listPricePSPBindings, arg.MerchantID, arg.PriceIds, arg.PspID)
 	if err != nil {
@@ -144,9 +161,9 @@ func (q *Queries) ListPricePSPBindings(ctx context.Context, arg ListPricePSPBind
 			&i.PlanPda,
 			&i.FlexID,
 			&i.Configuration,
+			&i.ProviderRetiredAt,
 			&i.PspKey,
 			&i.Superseded,
-			&i.ProviderRetired,
 		); err != nil {
 			return nil, err
 		}

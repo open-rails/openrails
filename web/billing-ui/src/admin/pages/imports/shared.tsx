@@ -111,7 +111,7 @@ export function ProgressText({ imp }: { imp: PSPImport }) {
   const p = importProgress(imp)
   switch (p.phase) {
     case "reading":
-      return <>{text("Reading catalog and roster")}</>
+      return <>{text("Reading roster")}</>
     case "history":
       return (
         <>

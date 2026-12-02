@@ -121,7 +121,7 @@ func (im *Importer) providerPrices(ctx context.Context, row gen.BillingImport) (
 		return nil, recurring, nil
 	}
 	out := map[string]priceTerms{}
-	plans, err := im.DB.Gen(ctx).ListPSPImportPlans(ctx, gen.ListPSPImportPlansParams{MerchantID: row.MerchantID, ImportID: row.ID})
+	plans, err := im.DB.Gen(ctx).ListPSPImportLinkedPlans(ctx, gen.ListPSPImportLinkedPlansParams{MerchantID: row.MerchantID, ImportID: row.ID})
 	if err != nil {
 		return nil, nil, err
 	}

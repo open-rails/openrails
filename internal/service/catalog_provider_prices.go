@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
@@ -19,7 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
+	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -42,6 +44,9 @@ type providerPrice struct {
 	notice        string
 	months        *int
 	accessDefault bool
+	// seen is what a read of the provider saw of the bound object; nil when
+	// none answered (CCBill, or terms kept or declared meanwhile).
+	seen *providercatalog.Price
 }
 
 // providerPriceTerms are a provider price's money terms.
@@ -94,39 +99,77 @@ func checkProviderPriceRail(pspKey, rail string, decl catalogwire.ApplyProviderP
 	return nil
 }
 
-// readProviderPriceTerms reads a provider price's terms from the observed
-// catalog (the NMI plan, the Stripe price), reading the object by id when none
-// is stored, or CCBill's declared terms. ids are the provider identifiers the
-// price binds.
-func (s *Service) readProviderPriceTerms(ctx context.Context, account merchants.PSPScope, decl catalogwire.ApplyProviderPrice) (providerPriceTerms, map[string]string, error) {
+// errProviderObjectGone is an NMI plan or Stripe price its provider answers
+// it no longer has, and whose terms nothing OpenRails read states.
+var errProviderObjectGone = errors.New("the provider no longer has it")
+
+// readProviderPriceTerms reads a provider price's terms from its provider (the
+// NMI plan, the Stripe price) by id, or CCBill's declared terms. A plan NMI no
+// longer has takes the terms the PSP's staged subscriptions state for it, and
+// is retired. ids are the provider identifiers the price binds; seen is what
+// the read saw, nil for CCBill.
+func (s *Service) readProviderPriceTerms(ctx context.Context, account merchants.PSPScope, decl catalogwire.ApplyProviderPrice) (providerPriceTerms, map[string]string, *providercatalog.Price, error) {
 	var ref string
 	switch models.Rail(account.Rail) {
 	case models.RailCCBill:
-		return declaredTerms(decl), decl.References(), nil
+		return declaredTerms(decl), decl.References(), nil, nil
 	case models.RailNMI:
 		ref = decl.PlanID
 	case models.RailStripe:
 		ref = decl.PriceID
 	default:
-		return providerPriceTerms{}, nil, apperr.Invalidf("PSP %q runs no provider prices", account.Key)
+		return providerPriceTerms{}, nil, nil, apperr.Invalidf("PSP %q runs no provider prices", account.Key)
 	}
-	objects := s.providerObjects()
-	if objects == nil {
-		return providerPriceTerms{}, nil, fmt.Errorf("the provider catalog is not wired: %w", ErrProviderPriceUnreadable)
+	catalogs := s.providerCatalogs()
+	if catalogs == nil {
+		return providerPriceTerms{}, nil, nil, fmt.Errorf("the provider catalog is not wired: %w", ErrProviderPriceUnreadable)
 	}
-	obj, err := objects.Get(ctx, account, providerobjects.Price, ref)
+	reader, err := catalogs.Reader(ctx, account)
 	if err != nil {
-		return providerPriceTerms{}, nil, err
+		return providerPriceTerms{}, nil, nil, fmt.Errorf("read %s %q at %s: %v: %w", account.Rail, ref, account.Key, err, ErrProviderPriceUnreadable)
 	}
-	if obj == nil {
-		if obj, err = objects.ObserveByID(ctx, account, providerobjects.Price, ref, nil, providerobjects.ViaRead); err != nil {
-			return providerPriceTerms{}, nil, fmt.Errorf("read %s %q at %s: %v: %w", account.Rail, ref, account.Key, err, ErrProviderPriceUnreadable)
+	price, found, err := reader.Price(ctx, ref)
+	if err != nil {
+		return providerPriceTerms{}, nil, nil, fmt.Errorf("read %s %q at %s: %v: %w", account.Rail, ref, account.Key, err, ErrProviderPriceUnreadable)
+	}
+	if !found && models.Rail(account.Rail) == models.RailNMI {
+		staged, err := s.stagedPlanTerms(ctx, account, ref)
+		if err != nil {
+			return providerPriceTerms{}, nil, nil, err
 		}
+		if staged != nil {
+			price, found = *staged, true
+		}
+		price.Ref, price.Retired = ref, true
 	}
-	if obj == nil {
-		return providerPriceTerms{}, nil, apperr.Invalidf("%s %q does not exist at %s: a provider price names an existing one", providerObjectNoun(account.Rail), ref, account.Key)
+	if !found {
+		gone := &providercatalog.Price{Ref: ref, Retired: true}
+		return providerPriceTerms{}, nil, gone, fmt.Errorf("%w: %w", errProviderObjectGone,
+			apperr.Invalidf("%s %q does not exist at %s: a provider price names an existing one, or one its imported subscriptions state", providerObjectNoun(account.Rail), ref, account.Key))
 	}
-	return observedTerms(account, decl, obj)
+	terms, ids, err := observedTerms(account, decl, price)
+	return terms, ids, &price, err
+}
+
+// stagedPlanTerms are the terms the PSP's newest staged subscription naming
+// plan states for it; nil when none does.
+func (s *Service) stagedPlanTerms(ctx context.Context, account merchants.PSPScope, plan string) (*providercatalog.Price, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.catalogDatabase().Gen(ctx).GetStagedPlanTerms(ctx, gen.GetStagedPlanTermsParams{MerchantID: mid.UUID(), PspID: account.ID, Plan: plan})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && len(raw) == 0 {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out providercatalog.Price
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("staged terms of plan %s: %w", plan, err)
+	}
+	return &out, nil
 }
 
 // declaredTerms are the terms a declaration states.
@@ -159,10 +202,10 @@ func providerObjectNoun(rail string) string {
 	return "Stripe price"
 }
 
-// observedTerms are the terms an observed NMI plan or Stripe price states.
-// NMI names no currency: the declaration's, else USD, prices it. A deleted
-// object's last stated terms still map: its grandfathered subscriptions land.
-func observedTerms(account merchants.PSPScope, decl catalogwire.ApplyProviderPrice, obj *providerobjects.Object) (providerPriceTerms, map[string]string, error) {
+// observedTerms are the terms an NMI plan or Stripe price states. NMI names
+// no currency: the declaration's, else USD, prices it. A gone plan's last
+// stated terms still map: its grandfathered subscriptions land.
+func observedTerms(account merchants.PSPScope, decl catalogwire.ApplyProviderPrice, obj providercatalog.Price) (providerPriceTerms, map[string]string, error) {
 	noun := providerObjectNoun(account.Rail)
 	terms := providerPriceTerms{currency: obj.Currency}
 	ids := map[string]string{models.RailKeyStripePriceID: obj.Ref}
@@ -196,11 +239,11 @@ func observedTerms(account merchants.PSPScope, decl catalogwire.ApplyProviderPri
 	return terms, ids, nil
 }
 
-func (s *Service) providerObjects() *providerobjects.Observer {
+func (s *Service) providerCatalogs() *providercatalog.Catalogs {
 	if s == nil || s.rt == nil {
 		return nil
 	}
-	return s.rt.ProviderObjects()
+	return s.rt.ProviderCatalogs()
 }
 
 // providerPriceRequest is the price a provider price is stored as: the
@@ -252,10 +295,15 @@ func (s *Service) prepareProviderPrice(ctx context.Context, accounts []merchants
 		archived = current.Archived
 	}
 	out := &providerPrice{productKey: product.Key, key: key, account: account}
-	terms, ids, err := s.readProviderPriceTerms(ctx, account, decl)
+	terms, ids, seen, err := s.readProviderPriceTerms(ctx, account, decl)
 	// NMI states an NMI plan's terms: declared ones stand in until it answers,
-	// and are only compared when it does.
+	// or when it no longer has the plan, and are only compared when it does.
 	declaresNMI := models.Rail(account.Rail) == models.RailNMI && decl.UnitAmount != nil
+	if errors.Is(err, errProviderObjectGone) && declaresNMI {
+		out.notice = "takes its declared terms: NMI no longer has the plan"
+		terms, ids, err = declaredTerms(decl), decl.References(), nil
+	}
+	out.seen = seen
 	if errors.Is(err, ErrProviderPriceUnreadable) && current != nil {
 		if _, link, ok := current.ProviderLink(); ok && link[models.RailKeyPSPID] == account.ID.String() && sameProviderRefs(link, decl.References()) {
 			out.notice = "keeps its cached terms: " + err.Error()
@@ -347,7 +395,7 @@ func (s *Service) writeProviderPrice(ctx context.Context, product *models.Produc
 	}
 	for _, version := range chain {
 		if version.ID == id && version.Archived == p.request.Archived && sameCatalogLinks(version.PSPLinks, links) {
-			return version, false, nil
+			return version, false, s.flagProviderPrice(ctx, p)
 		}
 	}
 	released, err := s.providerObjectHolders(ctx, product.Key, p, chain, id)
@@ -377,8 +425,24 @@ func (s *Service) writeProviderPrice(ctx context.Context, product *models.Produc
 			return nil, false, err
 		}
 	}
+	if err := s.flagProviderPrice(ctx, p); err != nil {
+		return nil, false, err
+	}
 	price, err = prices.GetByID(ctx, price.ID)
 	return price, true, err
+}
+
+// flagProviderPrice flags the binding of a prepared provider price with what
+// its provider was seen saying of the bound object, when it was read.
+func (s *Service) flagProviderPrice(ctx context.Context, p *providerPrice) error {
+	if p.seen == nil {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	return providercatalog.Flag(ctx, s.catalogDatabase().Gen(ctx), mid.UUID(), p.account.ID, *p.seen, s.now())
 }
 
 // providerObjectHolders are the prices outside the key's chain still bound to
@@ -517,8 +581,9 @@ func (s *Service) currentPriceVersion(ctx context.Context, prices interface {
 }
 
 // verifyProviderPrice reads a provider price's object at its provider again,
-// records it, and reports whether its terms still match the stored ones: an
-// unreachable provider is unknown, a gone object missing and retired.
+// flags its binding with what it saw, and reports whether its terms still
+// match the stored ones: an unreachable provider is unknown, a gone object
+// missing and retired.
 func (s *Service) verifyProviderPrice(ctx context.Context, price *models.Price, out *billing.PriceProvider) {
 	if out == nil {
 		return
@@ -539,25 +604,27 @@ func (s *Service) verifyProviderPrice(ctx context.Context, price *models.Price, 
 	}
 	decl := catalogwire.ApplyProviderPrice{PSP: key, PlanID: link[models.RailKeyPlanID], PriceID: link[models.RailKeyStripePriceID], Currency: catalogwire.Currency(price.Currency)}
 	ref := cmp.Or(decl.PlanID, decl.PriceID)
-	objects := s.providerObjects()
-	if objects == nil {
+	catalogs := s.providerCatalogs()
+	if catalogs == nil {
 		out.SyncStatus = billing.SyncStatusUnknown
 		return
 	}
-	// The price's stored terms record a gone object OpenRails never observed
-	// (a price mapped before the catalog was observed), so it retires.
-	stated := providerobjects.Stated(ref, price.Amount, price.Currency, models.Rail(account.Rail) == models.RailStripe, price.ProviderBillingInterval(), price.ProviderBillingMonths())
-	obj, err := objects.ObserveByID(ctx, account, providerobjects.Price, ref, stated, providerobjects.ViaRead)
+	reader, err := catalogs.Reader(ctx, account)
 	if err != nil {
 		out.SyncStatus = billing.SyncStatusUnknown
 		return
 	}
-	if obj == nil || obj.DeletedAt != nil {
-		out.SyncStatus, out.Retired = billing.SyncStatusMissing, true
+	seen, found, err := catalogs.Read(ctx, reader, account, ref)
+	if err != nil {
+		out.SyncStatus = billing.SyncStatusUnknown
 		return
 	}
-	out.Retired = obj.Retired
-	terms, _, err := observedTerms(account, decl, obj)
+	out.Retired = seen.Retired
+	if !found {
+		out.SyncStatus = billing.SyncStatusMissing
+		return
+	}
+	terms, _, err := observedTerms(account, decl, seen)
 	if err != nil {
 		out.SyncStatus = billing.SyncStatusMissing
 		return

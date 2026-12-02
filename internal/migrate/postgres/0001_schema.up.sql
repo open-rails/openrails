@@ -398,38 +398,6 @@ COMMENT ON COLUMN billing.psp_sync_state.last_pull_at IS 'The last completed ref
 CREATE INDEX psp_sync_state_stale_idx ON billing.psp_sync_state (merchant_id, psp_id)
     WHERE stale_since IS NOT NULL;
 
-CREATE TABLE billing.provider_catalog_objects (
-    merchant_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    kind text NOT NULL CHECK (kind IN ('product', 'price')),
-    ref text NOT NULL CHECK (ref <> '' AND octet_length(ref) <= 256),
-    product_ref text,
-    name text,
-    active boolean NOT NULL,
-    deleted_at timestamptz,
-    amount text CHECK (amount ~ '^[0-9]+(\.[0-9]+)?$'),
-    currency text CHECK (currency ~ '^[A-Z][A-Z0-9]{2,9}$'),
-    billing_interval_hours integer,
-    billing_interval_months integer,
-    observed_at timestamptz NOT NULL,
-    observed_via text NOT NULL CHECK (observed_via IN ('pull', 'webhook', 'read')),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, psp_id, kind, ref),
-    CONSTRAINT provider_catalog_objects_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT provider_catalog_objects_terms_check CHECK (
-        kind = 'price'
-        OR (product_ref IS NULL AND amount IS NULL AND currency IS NULL AND billing_interval_hours IS NULL AND billing_interval_months IS NULL)
-    ),
-    CONSTRAINT provider_catalog_objects_text_check CHECK (product_ref <> '' AND name <> ''),
-    CONSTRAINT provider_catalog_objects_interval_check CHECK (billing_interval_hours IS NULL OR billing_interval_months IS NULL),
-    CONSTRAINT provider_catalog_objects_interval_positive_check CHECK (
-        (billing_interval_hours IS NULL OR billing_interval_hours > 0)
-        AND (billing_interval_months IS NULL OR billing_interval_months > 0)
-    )
-);
-COMMENT ON TABLE billing.provider_catalog_objects IS 'Products and prices as they exist at a PSP (Stripe products and prices, NMI plans), as OpenRails last saw them.';
-
 -- ---------------------------------------------------------------------------
 -- Maintenance runs and destructive controls
 -- ---------------------------------------------------------------------------
@@ -924,6 +892,7 @@ CREATE TABLE billing.price_psp_bindings (
     plan_pda text CHECK (btrim(plan_pda) <> ''),
     flex_id text CHECK (btrim(flex_id) <> ''),
     configuration jsonb NOT NULL,
+    provider_retired_at timestamptz,
     PRIMARY KEY (merchant_id, price_id, psp_id),
     CONSTRAINT price_psp_bindings_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT price_psp_bindings_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
@@ -937,6 +906,7 @@ CREATE TABLE billing.price_psp_bindings (
 COMMENT ON TABLE billing.price_psp_bindings IS 'Links a price to its objects at each PSP: the provider object it mirrors (NMI plan, Stripe price, CCBill FlexForm) or the Solana plan published for it.';
 COMMENT ON COLUMN billing.price_psp_bindings.plan_id IS 'The NMI plan, or a Solana plan''s on-chain id beside its plan_pda.';
 COMMENT ON COLUMN billing.price_psp_bindings.recurring_billing_option_id IS 'CCBill''s billing option; a CCBill link names it, its FlexForm (flex_id), or both.';
+COMMENT ON COLUMN billing.price_psp_bindings.provider_retired_at IS 'When a read of the provider first saw the bound plan or price no longer sold (inactive, gone, or its Stripe product is); cleared when one sees it sold again. The price keeps resolving and billing.';
 
 CREATE UNIQUE INDEX price_psp_bindings_psp_id_plan_id_key ON billing.price_psp_bindings (merchant_id, psp_id, plan_id)
     WHERE plan_id IS NOT NULL;
@@ -3030,9 +3000,10 @@ CREATE INDEX import_records_psp_read_idx ON billing.import_records (merchant_id,
     WHERE kind = 'subscription' AND state IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved');
 CREATE INDEX import_records_import_state_idx ON billing.import_records (merchant_id, import_id, state, kind, id);
 CREATE INDEX import_records_object_id_idx ON billing.import_records (merchant_id, object_id) WHERE object_id IS NOT NULL;
--- Mapping a plan clears what waited on it.
-CREATE INDEX import_records_blocked_plan_idx ON billing.import_records (merchant_id, psp_id, (data->>'plan'))
-    WHERE kind = 'subscription' AND state = 'blocked';
+-- A plan's staged subscriptions: mapping it clears what waited on it, and
+-- states its terms where its provider no longer has it.
+CREATE INDEX import_records_plan_idx ON billing.import_records (merchant_id, psp_id, (data->>'plan'))
+    WHERE kind = 'subscription';
 
 -- ---------------------------------------------------------------------------
 -- Usage, balances and admission

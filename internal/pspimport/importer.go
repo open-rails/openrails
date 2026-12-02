@@ -25,7 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
+	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -43,8 +43,8 @@ type Importer struct {
 	NMI *railresolve.NMIFactory
 	// Stripe builds the import's write-blocked Stripe clients.
 	Stripe *stripeapi.Factory
-	// Objects records the PSP's catalog the pull observes.
-	Objects *providerobjects.Observer
+	// Catalogs reads the plans and prices the PSP's provider prices bind.
+	Catalogs *providercatalog.Catalogs
 	// CCBillDataLinkURL points DataLink at a loopback fake (Deps.ProviderEndpoints).
 	CCBillDataLinkURL string
 	// DataLinkPacing paces live CCBill accounts' DataLink requests.
@@ -390,6 +390,53 @@ func (im *Importer) ListRecords(ctx context.Context, id billing.PSPImportID, p b
 		return out, err
 	}
 	return pagination.Cut(items, limit, func(v billing.PSPImportRecord) any { return recordPosition{ID: v.ID.UUID()} }), nil
+}
+
+// ListPlans reads the plans an import's staged subscriptions name, in ref
+// order, from what it staged: no provider is read.
+func (im *Importer) ListPlans(ctx context.Context, id billing.PSPImportID, p billing.PSPImportPlanListParams) (billing.ListPage[billing.PSPImportPlan], error) {
+	var out billing.ListPage[billing.PSPImportPlan]
+	row, err := im.row(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	limit, err := pagination.Limit(p.PageRequest)
+	if err != nil {
+		return out, err
+	}
+	var after planPosition
+	if _, err := pagination.Decode(p.Cursor, &after); err != nil {
+		return out, err
+	}
+	rows, err := im.DB.Gen(ctx).ListPSPImportPlans(ctx, gen.ListPSPImportPlansParams{MerchantID: row.MerchantID, ImportID: row.ID, PspID: pspOf(row),
+		After: after.Ref, Mapped: p.Mapped, RowLimit: pagination.Fetch(limit)})
+	if err != nil {
+		return out, err
+	}
+	items := make([]billing.PSPImportPlan, 0, len(rows))
+	for _, r := range rows {
+		item := billing.PSPImportPlan{Ref: r.Plan, Subscriptions: int(r.Subscriptions)}
+		if len(r.Terms) > 0 {
+			var terms providercatalog.Price
+			if err := json.Unmarshal(r.Terms, &terms); err != nil {
+				return out, fmt.Errorf("plan %s terms: %w", r.Plan, err)
+			}
+			item.Terms = terms.Terms()
+			if terms.Name != "" {
+				item.Name = new(terms.Name)
+			}
+		}
+		if r.Price != "" {
+			item.Price = new(billing.PriceID(r.Price))
+		}
+		items = append(items, item)
+	}
+	return pagination.Cut(items, limit, func(v billing.PSPImportPlan) any { return planPosition{Ref: v.Ref} }), nil
+}
+
+// planPosition is a plan list's keyset position.
+type planPosition struct {
+	Ref string `json:"r"`
 }
 
 // recordPosition is a record list's keyset position: records list in id order.

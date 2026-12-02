@@ -436,21 +436,21 @@ func (q *Queries) ListPSPImportLinkedCustomers(ctx context.Context, arg ListPSPI
 	return items, nil
 }
 
-const listPSPImportPlans = `-- name: ListPSPImportPlans :many
+const listPSPImportLinkedPlans = `-- name: ListPSPImportLinkedPlans :many
 SELECT DISTINCT data->>'plan' AS plan FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND kind = 'subscription' AND state = 'linked'
   AND COALESCE(data->>'plan', '') <> ''
 ORDER BY 1
 `
 
-type ListPSPImportPlansParams struct {
+type ListPSPImportLinkedPlansParams struct {
 	MerchantID uuid.UUID
 	ImportID   uuid.UUID
 }
 
 // The provider plans the linked subscriptions name.
-func (q *Queries) ListPSPImportPlans(ctx context.Context, arg ListPSPImportPlansParams) ([]*string, error) {
-	rows, err := q.db.Query(ctx, listPSPImportPlans, arg.MerchantID, arg.ImportID)
+func (q *Queries) ListPSPImportLinkedPlans(ctx context.Context, arg ListPSPImportLinkedPlansParams) ([]*string, error) {
+	rows, err := q.db.Query(ctx, listPSPImportLinkedPlans, arg.MerchantID, arg.ImportID)
 	if err != nil {
 		return nil, err
 	}

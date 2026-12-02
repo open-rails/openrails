@@ -21,7 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
+	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -53,9 +53,7 @@ type StripeConvergeService struct {
 	MoneyService                 *money.MoneyService
 	RailCustomerService          *payments.RailCustomerService
 	CollectionAttemptService     *payment.CollectionAttemptService
-	// Objects records the Stripe price an orphaned subscription bills.
-	Objects *providerobjects.Observer
-	Log     *slog.Logger
+	Log                          *slog.Logger
 }
 
 func (s *StripeConvergeService) now() time.Time {
@@ -161,8 +159,9 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		return uuid.Nil, fmt.Errorf("stripe converge: %s: %w", railSubID, err)
 	}
 	if unmapped {
-		if err := observePrice(ctx, s.Objects, rec.PriceID, nil); err != nil {
-			return uuid.Nil, fmt.Errorf("stripe converge: observe price %s: %w", rec.PriceID, err)
+		// The subscription's item states its price: its record keeps it.
+		if terms, err := providercatalog.StripePrice(rec.Price); err == nil {
+			u.facts["terms"] = terms.Stated()
 		}
 		return uuid.Nil, u.keep(ctx, s.DB, blocks.PriceUnmapped(pspID, rec.PriceID))
 	}
@@ -320,9 +319,6 @@ func firstDeferred(deferred map[string][]string) string {
 // keepDeferred keeps a held subscription as an orphan of the unmapped price
 // its deferred bills name.
 func (s *StripeConvergeService) keepDeferred(ctx context.Context, sub *models.Subscription, rec subscriptions.StripeLivenessRecord, price string, invoices []string, now time.Time) error {
-	if err := observePrice(ctx, s.Objects, price, nil); err != nil {
-		return fmt.Errorf("stripe converge: observe price %s: %w", price, err)
-	}
 	u := unplaced{psp: sub.PspID, rail: string(models.RailStripe), ref: sub.RailSubscriptionID, price: price, customer: rec.CustomerID,
 		facts: map[string]any{"subscription_id": sub.ID, "held_price_id": sub.PriceID, "deferred_invoices": invoices}}
 	return u.keep(ctx, s.DB, blocks.PriceUnmapped(sub.PspID, price))

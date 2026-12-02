@@ -1866,6 +1866,14 @@ export type PSPImportLink = {
   customer?: string | null
 }
 
+export type PSPImportPlan = {
+  ref: string
+  name: string | null
+  terms: ProviderCatalogTerms | null
+  subscriptions: number
+  price: string | null
+}
+
 export type PSPImportPriceLink = {
   record?: string
   price?: string | null
@@ -2372,21 +2380,15 @@ export type ProposalResults = {
   data: ProposalResult[]
 }
 
-export type ProviderCatalogObject = {
-  kind: "price" | "product"
+export type ProviderCatalogPrice = {
   ref: string
   product_ref: string | null
   name: string | null
-  active: boolean
-  deleted_at: string | null
   retired: boolean
   terms: ProviderCatalogTerms | null
-  observed_at: string
-  observed_via: string
   price: string | null
-  subscriptions: number | null
-  waiting: number | null
   finding: string | null
+  waiting: number
 }
 
 export type ProviderCatalogTerms = {

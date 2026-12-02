@@ -98,9 +98,9 @@ type Price struct {
 	ProviderSnapshot      map[string]string `json:"provider_snapshot,omitempty"`
 	BillingIntervalMonths *int              `json:"billing_interval_months,omitempty"`
 	ProviderAccessDefault bool              `json:"provider_access_default"`
-	// ProviderRetired: the provider's catalog, as last observed, no longer
-	// sells the bound object (LoadPricePSPBindings). Not for sale; it still
-	// resolves and bills.
+	// ProviderRetired: the last read of the provider saw the bound object no
+	// longer sold (LoadPricePSPBindings). Not for sale; it still resolves and
+	// bills.
 	ProviderRetired bool `json:"-"`
 	// SellVia are the methods one of ours sells through; nil is every method
 	// the merchant has.

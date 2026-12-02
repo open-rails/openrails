@@ -103,6 +103,7 @@
       "func (c *Client) ListInvoices(ctx context.Context, params billing.InvoiceListParams) (*billing.ListPage[billing.Invoice], error)",
       "func (c *Client) ListLimits(ctx context.Context, params billing.PageRequest) (*billing.ListPage[billing.Limit], error)",
       "func (c *Client) ListMeters(ctx context.Context, params billing.PageRequest) (*billing.ListPage[billing.Meter], error)",
+      "func (c *Client) ListPSPImportPlans(ctx context.Context, id billing.PSPImportID, params billing.PSPImportPlanListParams) (*billing.ListPage[billing.PSPImportPlan], error)",
       "func (c *Client) ListPSPImportRecords(ctx context.Context, id billing.PSPImportID, params billing.PSPImportRecordListParams) (*billing.ListPage[billing.PSPImportRecord], error)",
       "func (c *Client) ListPSPImports(ctx context.Context, params billing.PSPImportListParams) (*billing.ListPage[billing.PSPImport], error)",
       "func (c *Client) ListPSPs(ctx context.Context, params billing.PSPListParams) (*billing.ListPage[billing.PSP], error)",
@@ -116,7 +117,7 @@
       "func (c *Client) ListProductAccess(ctx context.Context, params billing.ProductAccessListParams) (*billing.ListPage[billing.ProductAccessGrant], error)",
       "func (c *Client) ListProducts(ctx context.Context, params billing.ProductListParams) (*billing.ListPage[billing.Product], error)",
       "func (c *Client) ListProposals(ctx context.Context, params billing.ProposalListParams) (*billing.ListPage[billing.Finding], error)",
-      "func (c *Client) ListProviderCatalog(ctx context.Context, params billing.ProviderCatalogListParams) (*billing.ListPage[billing.ProviderCatalogObject], error)",
+      "func (c *Client) ListProviderCatalog(ctx context.Context, params billing.ProviderCatalogListParams) (*billing.ListPage[billing.ProviderCatalogPrice], error)",
       "func (c *Client) ListProviderReads(ctx context.Context) (*billing.ListPage[billing.ProviderRead], error)",
       "func (c *Client) ListProvisioningTokens(ctx context.Context, params billing.ProvisioningTokenListParams) (*billing.ListPage[billing.ProvisioningToken], error)",
       "func (c *Client) ListRenewals(ctx context.Context, params billing.RenewalListParams) (*billing.ListPage[billing.Renewal], error)",
@@ -376,7 +377,6 @@
       "const (\n\tProgramVisaVAMP DisputeProgram = \"visa_vamp\"\n\n\tProgramMastercardECP DisputeProgram = \"mastercard_ecp\"\n\n\tProgramMastercardEFM DisputeProgram = \"mastercard_efm\"\n\n\tProgramStripe DisputeProgram = \"stripe\"\n\n\tProgramAcquirer DisputeProgram = \"acquirer\"\n)",
       "const (\n\tProposalApproved ProposalOutcome = \"approved\"\n\n\tProposalDismissed ProposalOutcome = \"dismissed\"\n\n\tProposalForeign ProposalOutcome = \"foreign\"\n\n\tProposalAlreadyResolved ProposalOutcome = \"already_resolved\"\n\n\tProposalSuperseded ProposalOutcome = \"superseded\"\n\n\tProposalHeld ProposalOutcome = \"held\"\n\n\tProposalFailed ProposalOutcome = \"failed\"\n)",
       "const (\n\tProposalSourcePull         ProposalSource = \"pull\"\n\tProposalSourceVerification ProposalSource = \"verification\"\n)",
-      "const (\n\tProviderCatalogProduct ProviderCatalogKind = \"product\"\n\tProviderCatalogPrice   ProviderCatalogKind = \"price\"\n)",
       "const (\n\tProviderIntentOriginUser     ProviderIntentOrigin = \"user\"\n\tProviderIntentOriginAdmin    ProviderIntentOrigin = \"admin\"\n\tProviderIntentOriginSystem   ProviderIntentOrigin = \"system\"\n\tProviderIntentOriginProvider ProviderIntentOrigin = \"provider\"\n)",
       "const (\n\tProviderIntentPending         ProviderIntentStatus = \"pending\"\n\tProviderIntentInFlight        ProviderIntentStatus = \"in_flight\"\n\tProviderIntentSucceeded       ProviderIntentStatus = \"succeeded\"\n\tProviderIntentUnknown         ProviderIntentStatus = \"unknown_needs_verify\"\n\tProviderIntentFailedRetryable ProviderIntentStatus = \"failed_retryable\"\n\tProviderIntentFailed          ProviderIntentStatus = \"failed_terminal\"\n\n\tProviderIntentSuperseded ProviderIntentStatus = \"superseded\"\n\tProviderIntentExpired    ProviderIntentStatus = \"expired\"\n)",
       "const (\n\tProviderRefundRevokeOnFull ProviderRefundAccess = \"revoke_on_full\"\n\tProviderRefundRevokeOnAny  ProviderRefundAccess = \"revoke_on_any\"\n\tProviderRefundKeep         ProviderRefundAccess = \"keep\"\n)",
@@ -1074,6 +1074,8 @@
       "type PSPImportID uuid.UUID",
       "type PSPImportLink struct {\n\tRecord   PSPImportRecordID `json:\"record\"`\n\tCustomer *CustomerID       `json:\"customer\"`\n}",
       "type PSPImportListParams struct {\n\tPageRequest\n\n\tIDs []PSPImportID `form:\"ids,comma\"`\n\n\tPSP string `form:\"psp\"`\n}",
+      "type PSPImportPlan struct {\n\tRef           string                `json:\"ref\"`\n\tName          *string               `json:\"name\"`\n\tTerms         *ProviderCatalogTerms `json:\"terms\"`\n\tSubscriptions int                   `json:\"subscriptions\"`\n\tPrice         *PriceID              `json:\"price\"`\n}",
+      "type PSPImportPlanListParams struct {\n\tPageRequest\n\tMapped *bool `form:\"mapped\"`\n}",
       "type PSPImportPriceLink struct {\n\tRecord PSPImportRecordID `json:\"record\"`\n\tPrice  *PriceID          `json:\"price\"`\n}",
       "type PSPImportRecord struct {\n\tID              PSPImportRecordID    `json:\"id\"`\n\tImport          PSPImportID          `json:\"import\"`\n\tKind            PSPImportRecordKind  `json:\"kind\"`\n\tRef             string               `json:\"ref\"`\n\tCustomerRef     *string              `json:\"customer_ref\"`\n\tSubscriptionRef *string              `json:\"subscription_ref\"`\n\tOccurredAt      *time.Time           `json:\"occurred_at\"`\n\tFacts           []PSPImportFact      `json:\"facts\"`\n\tState           PSPImportRecordState `json:\"state\"`\n\tCustomer        *CustomerID          `json:\"customer\"`\n\n\tLinkedVia *string `json:\"linked_via\"`\n\n\tManualPrice *PriceID  `json:\"manual_price\"`\n\tReason      *string   `json:\"reason\"`\n\tUpdatedAt   time.Time `json:\"updated_at\"`\n}",
       "type PSPImportRecordID uuid.UUID",
@@ -1164,9 +1166,8 @@
       "type ProposalResult struct {\n\tID        FindingID       `json:\"id\"`\n\tOutcome   ProposalOutcome `json:\"outcome\"`\n\tFinding   *Finding        `json:\"finding\"`\n\tExecution map[string]any  `json:\"execution\"`\n\tError     *ProposalError  `json:\"error\"`\n}",
       "type ProposalResults struct {\n\tRunID *RunID           `json:\"run_id\"`\n\tData  []ProposalResult `json:\"data\"`\n}",
       "type ProposalSource string",
-      "type ProviderCatalogKind string",
-      "type ProviderCatalogListParams struct {\n\tPageRequest\n\n\tPSP     string              `form:\"psp\"`\n\tKind    ProviderCatalogKind `form:\"kind\"`\n\tMapped  *bool               `form:\"mapped\"`\n\tRetired *bool               `form:\"retired\"`\n\tImport  *PSPImportID        `form:\"import\"`\n}",
-      "type ProviderCatalogObject struct {\n\tKind          ProviderCatalogKind   `json:\"kind\"`\n\tRef           string                `json:\"ref\"`\n\tProductRef    *string               `json:\"product_ref\"`\n\tName          *string               `json:\"name\"`\n\tActive        bool                  `json:\"active\"`\n\tDeletedAt     *time.Time            `json:\"deleted_at\"`\n\tRetired       bool                  `json:\"retired\"`\n\tTerms         *ProviderCatalogTerms `json:\"terms\"`\n\tObservedAt    time.Time             `json:\"observed_at\"`\n\tObservedVia   string                `json:\"observed_via\"`\n\tPrice         *PriceID              `json:\"price\"`\n\tSubscriptions *int                  `json:\"subscriptions\"`\n\tWaiting       *int                  `json:\"waiting\"`\n\tFinding       *FindingID            `json:\"finding\"`\n}",
+      "type ProviderCatalogListParams struct {\n\tPageRequest\n\n\tPSP    string `form:\"psp\"`\n\tMapped *bool  `form:\"mapped\"`\n}",
+      "type ProviderCatalogPrice struct {\n\tRef        string                `json:\"ref\"`\n\tProductRef *string               `json:\"product_ref\"`\n\tName       *string               `json:\"name\"`\n\tRetired    bool                  `json:\"retired\"`\n\tTerms      *ProviderCatalogTerms `json:\"terms\"`\n\tPrice      *PriceID              `json:\"price\"`\n\tFinding    *FindingID            `json:\"finding\"`\n\tWaiting    int                   `json:\"waiting\"`\n}",
       "type ProviderCatalogTerms struct {\n\tStatedAmount          *string           `json:\"stated_amount\"`\n\tCurrency              *catalog.Currency `json:\"currency\"`\n\tBillingIntervalHours  *int              `json:\"billing_interval_hours\"`\n\tBillingIntervalMonths *int              `json:\"billing_interval_months\"`\n}",
       "type ProviderCatchUp struct {\n\tRead  int64 `json:\"read\"`\n\tTotal int64 `json:\"total\"`\n\n\tQueued int64      `json:\"queued\"`\n\tNextAt *time.Time `json:\"next_at\"`\n\n\tFinishesAt *time.Time `json:\"finishes_at\"`\n}",
       "type ProviderDailyRead struct {\n\tThrough *time.Time `json:\"through\"`\n\n\tTransactions *int64 `json:\"transactions\"`\n\n\tNextAt *time.Time `json:\"next_at\"`\n}",
@@ -1901,9 +1902,10 @@
     "internal/modules/catalog": [
       "type StripeWebhookEndpoint struct {\n\tID            string            `json:\"id\"`\n\tURL           string            `json:\"url\"`\n\tStatus        string            `json:\"status\"`\n\tAPIVersion    string            `json:\"api_version\"`\n\tCreated       int64             `json:\"created\"`\n\tEnabledEvents []string          `json:\"enabled_events\"`\n\tMetadata      map[string]string `json:\"metadata\"`\n}"
     ],
-    "internal/modules/catalog/providerobjects": [
-      "type position struct {\n\tKind string `json:\"k\"`\n\tRef  string `json:\"r\"`\n}",
-      "type stripeJSON struct {\n\tObject     string          `json:\"object\"`\n\tID         string          `json:\"id\"`\n\tName       string          `json:\"name\"`\n\tNickname   string          `json:\"nickname\"`\n\tActive     bool            `json:\"active\"`\n\tDeleted    bool            `json:\"deleted\"`\n\tProduct    json.RawMessage `json:\"product\"`\n\tCurrency   string          `json:\"currency\"`\n\tUnitAmount *int64          `json:\"unit_amount\"`\n\tRecurring  *struct {\n\t\tInterval      string `json:\"interval\"`\n\t\tIntervalCount int    `json:\"interval_count\"`\n\t} `json:\"recurring\"`\n}"
+    "internal/modules/catalog/providercatalog": [
+      "type Price struct {\n\tRef string `json:\"ref\"`\n\n\tProductRef string `json:\"product_ref,omitempty\"`\n\tName       string `json:\"name,omitempty\"`\n\n\tAmount   string `json:\"amount,omitempty\"`\n\tCurrency string `json:\"currency,omitempty\"`\n\n\tIntervalHours  int `json:\"interval_hours,omitempty\"`\n\tIntervalMonths int `json:\"interval_months,omitempty\"`\n\n\tRetired bool `json:\"retired,omitempty\"`\n}",
+      "type position struct {\n\tRef string `json:\"r\"`\n}",
+      "type stripeJSON struct {\n\tObject     string          `json:\"object\"`\n\tID         string          `json:\"id\"`\n\tNickname   string          `json:\"nickname\"`\n\tActive     bool            `json:\"active\"`\n\tDeleted    bool            `json:\"deleted\"`\n\tProduct    json.RawMessage `json:\"product\"`\n\tCurrency   string          `json:\"currency\"`\n\tUnitAmount *int64          `json:\"unit_amount\"`\n\tRecurring  *struct {\n\t\tInterval      string `json:\"interval\"`\n\t\tIntervalCount int    `json:\"interval_count\"`\n\t} `json:\"recurring\"`\n}"
     ],
     "internal/modules/disputes": [
       "type StripeDispute struct {\n\tID                   string `json:\"id\"`\n\tCharge               string `json:\"charge\"`\n\tPaymentIntent        string `json:\"payment_intent\"`\n\tAmount               int64  `json:\"amount\"`\n\tCurrency             string `json:\"currency\"`\n\tStatus               string `json:\"status\"`\n\tReason               string `json:\"reason\"`\n\tCreated              int64  `json:\"created\"`\n\tPaymentMethodDetails struct {\n\t\tCard struct {\n\t\t\tBrand             string `json:\"brand\"`\n\t\t\tCaseType          string `json:\"case_type\"`\n\t\t\tNetworkReasonCode string `json:\"network_reason_code\"`\n\t\t} `json:\"card\"`\n\t} `json:\"payment_method_details\"`\n}"
@@ -2010,7 +2012,7 @@
       "type stripeBillEnvelope struct {\n\tID           string          `json:\"id\"`\n\tSubscription json.RawMessage `json:\"subscription\"`\n\tCustomer     json.RawMessage `json:\"customer\"`\n\tParent       struct {\n\t\tSubscriptionDetails struct {\n\t\t\tSubscription json.RawMessage `json:\"subscription\"`\n\t\t} `json:\"subscription_details\"`\n\t} `json:\"parent\"`\n\tMetadata          map[string]string `json:\"metadata\"`\n\tCurrency          string            `json:\"currency\"`\n\tStatus            string            `json:\"status\"`\n\tReason            string            `json:\"billing_reason\"`\n\tTotal             int64             `json:\"total\"`\n\tAmountDue         int64             `json:\"amount_due\"`\n\tAmountPaid        int64             `json:\"amount_paid\"`\n\tAmountRemaining   int64             `json:\"amount_remaining\"`\n\tAmountOffStripe   int64             `json:\"amount_paid_off_stripe\"`\n\tStartingBalance   int64             `json:\"starting_balance\"`\n\tPrePaymentCredit  int64             `json:\"pre_payment_credit_notes_amount\"`\n\tPostPaymentCredit int64             `json:\"post_payment_credit_notes_amount\"`\n\tCreated           int64             `json:\"created\"`\n\tDueAt             int64             `json:\"due_date\"`\n\tTransitions       struct {\n\t\tFinalizedAt int64 `json:\"finalized_at\"`\n\t\tPaidAt      int64 `json:\"paid_at\"`\n\t} `json:\"status_transitions\"`\n\tLines    stripeBillList `json:\"lines\"`\n\tPayments stripeBillList `json:\"payments\"`\n}",
       "type stripeBillList struct {\n\tData    []json.RawMessage `json:\"data\"`\n\tHasMore bool              `json:\"has_more\"`\n}",
       "type stripeEngineIntent struct {\n\tObject             string            `json:\"object\"`\n\tLiveMode           *bool             `json:\"livemode\"`\n\tID                 string            `json:\"id\"`\n\tStatus             string            `json:\"status\"`\n\tCustomer           json.RawMessage   `json:\"customer\"`\n\tPaymentMethod      json.RawMessage   `json:\"payment_method\"`\n\tAmount             int64             `json:\"amount\"`\n\tAmountReceived     int64             `json:\"amount_received\"`\n\tCurrency           string            `json:\"currency\"`\n\tSetupFutureUsage   string            `json:\"setup_future_usage\"`\n\tCaptureMethod      string            `json:\"capture_method\"`\n\tConfirmationMethod string            `json:\"confirmation_method\"`\n\tLatestCharge       json.RawMessage   `json:\"latest_charge\"`\n\tMetadata           map[string]string `json:\"metadata\"`\n\tClientSecret       string            `json:\"client_secret\"`\n\tCancellationReason string            `json:\"cancellation_reason\"`\n\tLastPaymentError   *struct {\n\t\tCode               string          `json:\"code\"`\n\t\tDeclineCode        string          `json:\"decline_code\"`\n\t\tAdviceCode         string          `json:\"advice_code\"`\n\t\tNetworkAdviceCode  string          `json:\"network_advice_code\"`\n\t\tNetworkDeclineCode string          `json:\"network_decline_code\"`\n\t\tPaymentMethod      json.RawMessage `json:\"payment_method\"`\n\t} `json:\"last_payment_error\"`\n}",
-      "type stripeLivenessSubscriptionEnvelope struct {\n\tID                  string `json:\"id\"`\n\tStatus              string `json:\"status\"`\n\tCancelAtPeriodEnd   bool   `json:\"cancel_at_period_end\"`\n\tCanceledAt          int64  `json:\"canceled_at\"`\n\tCancellationDetails struct {\n\t\tReason string `json:\"reason\"`\n\t} `json:\"cancellation_details\"`\n\tCurrentPeriodStart int64             `json:\"current_period_start\"`\n\tCurrentPeriodEnd   int64             `json:\"current_period_end\"`\n\tStartDate          int64             `json:\"start_date\"`\n\tCustomer           string            `json:\"customer\"`\n\tMetadata           map[string]string `json:\"metadata\"`\n\n\tItems struct {\n\t\tData []struct {\n\t\t\tCurrentPeriodStart int64 `json:\"current_period_start\"`\n\t\t\tCurrentPeriodEnd   int64 `json:\"current_period_end\"`\n\t\t\tPrice              struct {\n\t\t\t\tID string `json:\"id\"`\n\t\t\t} `json:\"price\"`\n\t\t} `json:\"data\"`\n\t} `json:\"items\"`\n\tLatestInvoice struct {\n\t\tID            string `json:\"id\"`\n\t\tStatus        string `json:\"status\"`\n\t\tPaid          bool   `json:\"paid\"`\n\t\tCharge        string `json:\"charge\"`\n\t\tPaymentIntent string `json:\"payment_intent\"`\n\n\t\tPayments struct {\n\t\t\tData []struct {\n\t\t\t\tStatus  string `json:\"status\"`\n\t\t\t\tPayment struct {\n\t\t\t\t\tCharge        string `json:\"charge\"`\n\t\t\t\t\tPaymentIntent string `json:\"payment_intent\"`\n\t\t\t\t} `json:\"payment\"`\n\t\t\t} `json:\"data\"`\n\t\t} `json:\"payments\"`\n\t\tAttemptCount       int64  `json:\"attempt_count\"`\n\t\tNextPaymentAttempt int64  `json:\"next_payment_attempt\"`\n\t\tAmountPaid         int64  `json:\"amount_paid\"`\n\t\tAmountDue          int64  `json:\"amount_due\"`\n\t\tCurrency           string `json:\"currency\"`\n\t\tCreated            int64  `json:\"created\"`\n\t\tBillingReason      string `json:\"billing_reason\"`\n\n\t\tLines struct {\n\t\t\tData []struct {\n\t\t\t\tPricing struct {\n\t\t\t\t\tPriceDetails struct {\n\t\t\t\t\t\tPrice string `json:\"price\"`\n\t\t\t\t\t} `json:\"price_details\"`\n\t\t\t\t} `json:\"pricing\"`\n\t\t\t} `json:\"data\"`\n\t\t} `json:\"lines\"`\n\t} `json:\"latest_invoice\"`\n}"
+      "type stripeLivenessSubscriptionEnvelope struct {\n\tID                  string `json:\"id\"`\n\tStatus              string `json:\"status\"`\n\tCancelAtPeriodEnd   bool   `json:\"cancel_at_period_end\"`\n\tCanceledAt          int64  `json:\"canceled_at\"`\n\tCancellationDetails struct {\n\t\tReason string `json:\"reason\"`\n\t} `json:\"cancellation_details\"`\n\tCurrentPeriodStart int64             `json:\"current_period_start\"`\n\tCurrentPeriodEnd   int64             `json:\"current_period_end\"`\n\tStartDate          int64             `json:\"start_date\"`\n\tCustomer           string            `json:\"customer\"`\n\tMetadata           map[string]string `json:\"metadata\"`\n\n\tItems struct {\n\t\tData []struct {\n\t\t\tCurrentPeriodStart int64           `json:\"current_period_start\"`\n\t\t\tCurrentPeriodEnd   int64           `json:\"current_period_end\"`\n\t\t\tPrice              json.RawMessage `json:\"price\"`\n\t\t} `json:\"data\"`\n\t} `json:\"items\"`\n\tLatestInvoice struct {\n\t\tID            string `json:\"id\"`\n\t\tStatus        string `json:\"status\"`\n\t\tPaid          bool   `json:\"paid\"`\n\t\tCharge        string `json:\"charge\"`\n\t\tPaymentIntent string `json:\"payment_intent\"`\n\n\t\tPayments struct {\n\t\t\tData []struct {\n\t\t\t\tStatus  string `json:\"status\"`\n\t\t\t\tPayment struct {\n\t\t\t\t\tCharge        string `json:\"charge\"`\n\t\t\t\t\tPaymentIntent string `json:\"payment_intent\"`\n\t\t\t\t} `json:\"payment\"`\n\t\t\t} `json:\"data\"`\n\t\t} `json:\"payments\"`\n\t\tAttemptCount       int64  `json:\"attempt_count\"`\n\t\tNextPaymentAttempt int64  `json:\"next_payment_attempt\"`\n\t\tAmountPaid         int64  `json:\"amount_paid\"`\n\t\tAmountDue          int64  `json:\"amount_due\"`\n\t\tCurrency           string `json:\"currency\"`\n\t\tCreated            int64  `json:\"created\"`\n\t\tBillingReason      string `json:\"billing_reason\"`\n\n\t\tLines struct {\n\t\t\tData []struct {\n\t\t\t\tPricing struct {\n\t\t\t\t\tPriceDetails struct {\n\t\t\t\t\t\tPrice string `json:\"price\"`\n\t\t\t\t\t} `json:\"price_details\"`\n\t\t\t\t} `json:\"pricing\"`\n\t\t\t} `json:\"data\"`\n\t\t} `json:\"lines\"`\n\t} `json:\"latest_invoice\"`\n}"
     ],
     "internal/modules/webhooks": [
       "func (s *Stringish) UnmarshalJSON(data []byte) error {\n\tif len(data) == 0 {\n\t\treturn nil\n\t}\n\tif string(data) == \"null\" {\n\t\t*s = \"\"\n\t\treturn nil\n\t}\n\tif data[0] == '\"' {\n\t\tvar str string\n\t\tif err := json.Unmarshal(data, \u0026str); err != nil {\n\t\t\treturn err\n\t\t}\n\t\t*s = Stringish(str)\n\t\treturn nil\n\t}\n\n\tdec := json.NewDecoder(strings.NewReader(string(data)))\n\tdec.UseNumber()\n\tvar raw any\n\tif err := dec.Decode(\u0026raw); err != nil {\n\t\treturn err\n\t}\n\tswitch v := raw.(type) {\n\tcase json.Number:\n\t\t*s = Stringish(trimTrailingZeroFraction(v.String()))\n\tcase bool:\n\t\t*s = Stringish(strconv.FormatBool(v))\n\tdefault:\n\t\t*s = Stringish(fmt.Sprint(v))\n\t}\n\treturn nil\n}",
@@ -2076,12 +2078,13 @@
       "type JobArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\"`\n\tImportID   uuid.UUID `json:\"import_id\"`\n\tStep       Step      `json:\"step\"`\n}",
       "type cardData struct {\n\tMethodRef string `json:\"method_ref\"`\n\tPrimary   bool   `json:\"primary,omitempty\"`\n\tBrand     string `json:\"brand,omitempty\"`\n\tLast4     string `json:\"last4,omitempty\"`\n\tExpMonth  int    `json:\"exp_month,omitempty\"`\n\tExpYear   int    `json:\"exp_year,omitempty\"`\n}",
       "type customerData struct {\n\tCards  []cardData                      `json:\"cards\"`\n\tRemote []reconcile.RemotePaymentMethod `json:\"remote,omitempty\"`\n}",
+      "type planPosition struct {\n\tRef string `json:\"r\"`\n}",
       "type recordPosition struct {\n\tID uuid.UUID `json:\"i\"`\n}",
       "type statedTerms struct {\n\tDecimal       string `json:\"decimal\"`\n\tIntervalHours int    `json:\"interval_hours\"`\n}",
       "type stripeCardJSON struct {\n\tID   string `json:\"id\"`\n\tCard struct {\n\t\tBrand    string `json:\"brand\"`\n\t\tLast4    string `json:\"last4\"`\n\t\tExpMonth int    `json:\"exp_month\"`\n\t\tExpYear  int    `json:\"exp_year\"`\n\t} `json:\"card\"`\n}",
       "type stripeCustomerJSON struct {\n\tID              string            `json:\"id\"`\n\tEmail           string            `json:\"email\"`\n\tName            string            `json:\"name\"`\n\tCreated         int64             `json:\"created\"`\n\tMetadata        map[string]string `json:\"metadata\"`\n\tInvoiceSettings struct {\n\t\tDefaultPaymentMethod json.RawMessage `json:\"default_payment_method\"`\n\t} `json:\"invoice_settings\"`\n}",
-      "type stripeSubscriptionExtra struct {\n\tStatus              string `json:\"status\"`\n\tStartDate           int64  `json:\"start_date\"`\n\tCanceledAt          int64  `json:\"canceled_at\"`\n\tEndedAt             int64  `json:\"ended_at\"`\n\tCancellationDetails struct {\n\t\tReason string `json:\"reason\"`\n\t} `json:\"cancellation_details\"`\n\tMetadata             map[string]string `json:\"metadata\"`\n\tDefaultPaymentMethod json.RawMessage   `json:\"default_payment_method\"`\n\tItems                struct {\n\t\tData []struct {\n\t\t\tPrice struct {\n\t\t\t\tRecurring *struct {\n\t\t\t\t\tInterval      string `json:\"interval\"`\n\t\t\t\t\tIntervalCount int    `json:\"interval_count\"`\n\t\t\t\t} `json:\"recurring\"`\n\t\t\t} `json:\"price\"`\n\t\t} `json:\"data\"`\n\t} `json:\"items\"`\n}",
-      "type subscriptionData struct {\n\tPlan     string `json:\"plan,omitempty\"`\n\tAmount   int64  `json:\"amount,string\"`\n\tCurrency string `json:\"currency\"`\n\n\tDecimal        string     `json:\"decimal,omitempty\"`\n\tIntervalHours  int        `json:\"interval_hours,omitempty\"`\n\tIntervalMonths int        `json:\"interval_months,omitempty\"`\n\tStartedAt      time.Time  `json:\"started_at\"`\n\tNextBillingAt  *time.Time `json:\"next_billing_at,omitempty\"`\n\n\tEnded      bool       `json:\"ended,omitempty\"`\n\tEndedAt    *time.Time `json:\"ended_at,omitempty\"`\n\tCanceledAt *time.Time `json:\"canceled_at,omitempty\"`\n\tEndKind    string     `json:\"end_kind,omitempty\"`\n\n\tStated *statedTerms `json:\"stated,omitempty\"`\n\n\tInferred   bool       `json:\"inferred,omitempty\"`\n\tLastPaidAt *time.Time `json:\"last_paid_at,omitempty\"`\n\n\tMethodRef string          `json:\"method_ref,omitempty\"`\n\tEvidence  json.RawMessage `json:\"evidence,omitempty\"`\n\n\tRemote *reconcile.RemoteSubscription `json:\"remote,omitempty\"`\n}",
+      "type stripeSubscriptionExtra struct {\n\tStatus              string `json:\"status\"`\n\tStartDate           int64  `json:\"start_date\"`\n\tCanceledAt          int64  `json:\"canceled_at\"`\n\tEndedAt             int64  `json:\"ended_at\"`\n\tCancellationDetails struct {\n\t\tReason string `json:\"reason\"`\n\t} `json:\"cancellation_details\"`\n\tMetadata             map[string]string `json:\"metadata\"`\n\tDefaultPaymentMethod json.RawMessage   `json:\"default_payment_method\"`\n\tItems                struct {\n\t\tData []struct {\n\t\t\tPrice json.RawMessage `json:\"price\"`\n\t\t} `json:\"data\"`\n\t} `json:\"items\"`\n}",
+      "type subscriptionData struct {\n\tPlan string `json:\"plan,omitempty\"`\n\n\tPlanTerms *providercatalog.Price `json:\"plan_terms,omitempty\"`\n\tAmount    int64                  `json:\"amount,string\"`\n\tCurrency  string                 `json:\"currency\"`\n\n\tDecimal        string     `json:\"decimal,omitempty\"`\n\tIntervalHours  int        `json:\"interval_hours,omitempty\"`\n\tIntervalMonths int        `json:\"interval_months,omitempty\"`\n\tStartedAt      time.Time  `json:\"started_at\"`\n\tNextBillingAt  *time.Time `json:\"next_billing_at,omitempty\"`\n\n\tEnded      bool       `json:\"ended,omitempty\"`\n\tEndedAt    *time.Time `json:\"ended_at,omitempty\"`\n\tCanceledAt *time.Time `json:\"canceled_at,omitempty\"`\n\tEndKind    string     `json:\"end_kind,omitempty\"`\n\n\tStated *statedTerms `json:\"stated,omitempty\"`\n\n\tInferred   bool       `json:\"inferred,omitempty\"`\n\tLastPaidAt *time.Time `json:\"last_paid_at,omitempty\"`\n\n\tMethodRef string          `json:\"method_ref,omitempty\"`\n\tEvidence  json.RawMessage `json:\"evidence,omitempty\"`\n\n\tRemote *reconcile.RemoteSubscription `json:\"remote,omitempty\"`\n}",
       "type transactionData struct {\n\tTransactionID         string    `json:\"transaction_id\"`\n\tOriginalTransactionID string    `json:\"original_transaction_id,omitempty\"`\n\tType                  string    `json:\"type\"`\n\tSuccess               bool      `json:\"success\"`\n\tAmount                int64     `json:\"amount,string\"`\n\tCurrency              string    `json:\"currency\"`\n\tOccurredAt            time.Time `json:\"occurred_at\"`\n\n\tDecimal string `json:\"decimal,omitempty\"`\n\n\tRecurring bool `json:\"recurring,omitempty\"`\n\n\tRemote *reconcile.RemoteTransaction `json:\"remote,omitempty\"`\n}"
     ],
     "internal/pspreads": [
@@ -2480,8 +2483,7 @@
       "uuid": "github.com/google/uuid"
     },
     "billing/provider_catalog.go": {
-      "catalog": "github.com/open-rails/openrails/catalog",
-      "time": "time"
+      "catalog": "github.com/open-rails/openrails/catalog"
     },
     "billing/provider_intents.go": {
       "time": "time",
@@ -3896,22 +3898,43 @@
       "time": "time",
       "uuid": "github.com/google/uuid"
     },
-    "internal/modules/catalog/providerobjects/list.go": {
-      "apperr": "github.com/open-rails/openrails/internal/shared/apperr",
+    "internal/modules/catalog/providercatalog/catalog.go": {
       "billing": "github.com/open-rails/openrails/billing",
       "catalog": "github.com/open-rails/openrails/catalog",
+      "clockwork": "github.com/jonboulle/clockwork",
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "failures": "github.com/open-rails/openrails/internal/failures",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "logx": "github.com/open-rails/openrails/internal/logx",
+      "merchant": "github.com/open-rails/openrails/internal/merchant",
+      "merchants": "github.com/open-rails/openrails/internal/merchants",
+      "railresolve": "github.com/open-rails/openrails/internal/railresolve",
+      "slog": "log/slog",
+      "strings": "strings",
+      "stripeapi": "github.com/open-rails/openrails/internal/integrations/stripeapi",
+      "time": "time",
+      "timeutil": "github.com/open-rails/openrails/internal/shared/timeutil",
+      "uuid": "github.com/google/uuid"
+    },
+    "internal/modules/catalog/providercatalog/list.go": {
+      "apperr": "github.com/open-rails/openrails/internal/shared/apperr",
+      "billing": "github.com/open-rails/openrails/billing",
+      "blocks": "github.com/open-rails/openrails/internal/blocks",
       "context": "context",
       "errors": "errors",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "http": "net/http",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "merchants": "github.com/open-rails/openrails/internal/merchants",
       "pagination": "github.com/open-rails/openrails/internal/pagination",
-      "strings": "strings",
-      "uuid": "github.com/google/uuid",
-      "v5": "github.com/jackc/pgx/v5"
+      "slices": "slices",
+      "strings": "strings"
     },
-    "internal/modules/catalog/providerobjects/readers.go": {
+    "internal/modules/catalog/providercatalog/readers.go": {
       "context": "context",
       "fmt": "fmt",
       "http": "net/http",
@@ -4972,7 +4995,7 @@
       "merchants": "github.com/open-rails/openrails/internal/merchants",
       "pagination": "github.com/open-rails/openrails/internal/pagination",
       "pgconn": "github.com/jackc/pgx/v5/pgconn",
-      "providerobjects": "github.com/open-rails/openrails/internal/modules/catalog/providerobjects",
+      "providercatalog": "github.com/open-rails/openrails/internal/modules/catalog/providercatalog",
       "railresolve": "github.com/open-rails/openrails/internal/railresolve",
       "reconcile": "github.com/open-rails/openrails/internal/reconcile",
       "river": "github.com/riverqueue/river",
@@ -4991,7 +5014,7 @@
       "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
       "json": "encoding/json",
-      "providerobjects": "github.com/open-rails/openrails/internal/modules/catalog/providerobjects",
+      "providercatalog": "github.com/open-rails/openrails/internal/modules/catalog/providercatalog",
       "reconcile": "github.com/open-rails/openrails/internal/reconcile",
       "time": "time"
     },
@@ -5001,6 +5024,7 @@
       "fmt": "fmt",
       "json": "encoding/json",
       "moneyutil": "github.com/open-rails/openrails/internal/shared/moneyutil",
+      "providercatalog": "github.com/open-rails/openrails/internal/modules/catalog/providercatalog",
       "reconcile": "github.com/open-rails/openrails/internal/reconcile",
       "strings": "strings",
       "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",

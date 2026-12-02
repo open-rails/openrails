@@ -123,6 +123,17 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load import records" },
       }),
+    // The plans an import's subscriptions name, from what it staged.
+    plans: (id: string, limit: number, cursor?: string) =>
+      queryOptions({
+        queryKey: [...importKeys.import(id), "plans", limit, cursor],
+        queryFn: ({ signal }) =>
+          api.listPSPImportPlans(id, { limit, cursor }, signal),
+        enabled: Boolean(id),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load plans" },
+      }),
+    // The PSP's prices, read from its provider on each load.
     providerCatalog: (
       filters: ProviderCatalogFilters,
       limit: number,
@@ -136,8 +147,8 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load provider prices" },
       }),
-    // One observed price by its ref; the route has no ref filter and a PSP
-    // has few prices.
+    // One price by its ref, read from the provider; the route has no ref
+    // filter and a PSP has few prices.
     providerPrice: (psp: string, ref: string) =>
       queryOptions({
         queryKey: [...importKeys.providerCatalog(), "price", psp, ref],
@@ -146,7 +157,7 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
             await collectCursorPages(
               (cursor) =>
                 api.listProviderCatalog(
-                  { psp, kind: "price" },
+                  { psp },
                   { limit: 500, cursor },
                   signal
                 ),

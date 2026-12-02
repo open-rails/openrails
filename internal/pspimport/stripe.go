@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -56,12 +57,7 @@ type stripeSubscriptionExtra struct {
 	DefaultPaymentMethod json.RawMessage   `json:"default_payment_method"`
 	Items                struct {
 		Data []struct {
-			Price struct {
-				Recurring *struct {
-					Interval      string `json:"interval"`
-					IntervalCount int    `json:"interval_count"`
-				} `json:"recurring"`
-			} `json:"price"`
+			Price json.RawMessage `json:"price"`
 		} `json:"data"`
 	} `json:"items"`
 }
@@ -177,17 +173,12 @@ func stripeSubscription(sub reconcile.RemoteSubscription, raw json.RawMessage) (
 		return staged{}, fmt.Errorf("stripe subscription %s amount: %w", sub.RailSubscriptionID, err)
 	}
 	data.Amount = native
-	if len(x.Items.Data) > 0 && x.Items.Data[0].Price.Recurring != nil {
-		r := x.Items.Data[0].Price.Recurring
-		switch r.Interval {
-		case "day":
-			data.IntervalHours = r.IntervalCount * 24
-		case "week":
-			data.IntervalHours = r.IntervalCount * 7 * 24
-		case "month":
-			data.IntervalMonths = r.IntervalCount
-		case "year":
-			data.IntervalMonths = r.IntervalCount * 12
+	if len(x.Items.Data) > 0 {
+		if price, err := providercatalog.StripePrice(x.Items.Data[0].Price); err == nil {
+			data.IntervalHours, data.IntervalMonths = price.IntervalHours, price.IntervalMonths
+			if stated := price.Stated(); stated.Ref == sub.PlanID {
+				data.PlanTerms = &stated
+			}
 		}
 	}
 	switch x.Status {
