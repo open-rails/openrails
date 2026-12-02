@@ -819,7 +819,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.subscription.conflict' AND cause_key = 'live_at_provider'"), "an operator is told")
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
-			return c.count(t, "psp_reads", "true") == 0
+			return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the conflicts' reads settle")
 		for _, held := range members {
 			require.Equal(t, "unverified", c.stored(t, held).Status, "the book's end cancels nothing")
@@ -834,7 +834,10 @@ func TestImportBook(t *testing.T) {
 		armDestructive(t, c.a, true)
 		c.a.clock.Advance(time.Hour + time.Minute)
 		require.False(t, runPass(t, fleet), "the billing pass queues the due verification")
-		require.Eventually(t, func() bool { return c.stored(t, m).Status == "canceled" }, time.Minute, 100*time.Millisecond, "the due retry applies the provider's end")
+		require.Eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			return c.stored(t, m).Status == "canceled"
+		}, time.Minute, 100*time.Millisecond, "the due retry applies the provider's end")
 		s := c.stored(t, m)
 		require.NotNil(t, s.Ended, "the read dates the end")
 		require.True(t, end.Equal(*s.Ended), "the read's end, its paid-through: got %s, want %s", *s.Ended, end)
@@ -888,7 +891,10 @@ func TestImportBook(t *testing.T) {
 		armDestructive(t, c.a, true)
 		c.a.clock.Advance(time.Hour + time.Minute)
 		require.False(t, runPass(t, fleet), "the billing pass queues the due verification")
-		require.Eventually(t, func() bool { return c.stored(t, m).Status == "canceled" }, time.Minute, 100*time.Millisecond, "the due retry applies the provider's end")
+		require.Eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_reads")
+			return c.stored(t, m).Status == "canceled"
+		}, time.Minute, 100*time.Millisecond, "the due retry applies the provider's end")
 		s := c.stored(t, m)
 		require.NotNil(t, s.Ended, "the retry dates the end")
 		require.True(t, end.Equal(*s.Ended), "the cancel ends at the paid-through instant: got %s, want %s", *s.Ended, end)
@@ -1158,14 +1164,14 @@ func (c *claimWorld) heldCancel(t *testing.T, n int) ([]claimed, []billing.Subsc
 	require.NoError(t, err, "request the deleted schedules' reads")
 	require.Eventually(t, func() bool {
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		return c.count(t, "psp_reads", "true") == 0
+		return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 	}, 3*time.Minute, 100*time.Millisecond, "the deleted schedules' reads finish")
 	require.Zero(t, c.count(t, "merchant_controls", "destructive_armed"), "nothing armed destructive actions")
 	for _, m := range members {
 		require.Equal(t, "unverified", c.stored(t, m).Status, "the switch holds the cancel")
 		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "a held cancel keeps access")
 	}
-	settle(t, fleet, "openrails.psp_reads")
+	require.Equal(t, n, c.count(t, "psp_reads", "reason = 'unverified'"), "held cancels remain queued for verification")
 	return members, subs, ends, fleet
 }
 

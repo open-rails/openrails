@@ -146,7 +146,7 @@ func settleOffScheduleNMICharge(ctx context.Context, database *db.DB, lc *subscr
 			continue
 		}
 		txns := normalizeNMITransaction(txn)
-		charges[id] = &nmiCharge{raw: txn, txns: txns, at: cycle.At}
+		charges[id] = &nmiCharge{raw: txn, txns: txns}
 		order = append(order, id)
 	}
 	if len(order) == 0 {

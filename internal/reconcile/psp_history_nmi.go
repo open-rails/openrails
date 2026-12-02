@@ -109,7 +109,6 @@ func nmiHistoryStep(ctx context.Context, d *db.DB, client *nmi.NMIClient, mercha
 type nmiCharge struct {
 	raw      nmi.QueryTransaction
 	txns     []RemoteTransaction
-	at       time.Time
 	customer uuid.UUID
 	sub      uuid.UUID
 	// candidates are the customer's subscriptions whose lives span it.
@@ -140,9 +139,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merc
 		if _, seen := byID[id]; !seen {
 			order = append(order, id)
 		}
-		at, _ := t.Authorization()
-		when, _ := at.At()
-		byID[id] = &nmiCharge{raw: t, txns: txns, at: when}
+		byID[id] = &nmiCharge{raw: t, txns: txns}
 	}
 	// The history skips what is recorded; the daily read places it again, as
 	// a void or refund changes a recorded transaction (recording is
@@ -297,8 +294,10 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmi.NMIClient,
 		case schedule != "" && c.customer != uuid.Nil:
 			unknown[schedule], unknownCustomer[schedule] = append(unknown[schedule], id), c.customer
 		case c.customer != uuid.Nil:
+			action, _ := c.raw.Authorization()
+			chargedAt, _ := action.At()
 			for _, s := range subsOf[c.customer] {
-				if spans(s, c.at) {
+				if spans(s, chargedAt) {
 					c.candidates = append(c.candidates, s)
 				}
 			}

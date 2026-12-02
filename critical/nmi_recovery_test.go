@@ -588,7 +588,11 @@ func TestNMIRecovery(t *testing.T) {
 					// A failed read waits for the hourly verification retry, which
 					// reads the charge.
 					a.clock.Advance(time.Hour)
-					wakeJobs(t, fleet, "openrails.psp_reads")
+					require.Eventually(t, func() bool {
+						wakeJobs(t, fleet, "openrails.psp_reads")
+						current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+						return err == nil && current.CurrentPeriodEndsAt.Equal(due.Add(7*24*time.Hour))
+					}, 20*time.Second, 100*time.Millisecond, "the due job reads the revealed charge")
 				} else {
 					// NMI's notice of the moved schedule is what reads the charge again.
 					nmiScheduleNotice(t, a, "evt_lagging_index", *sub.RailSubscriptionID)
@@ -633,6 +637,7 @@ func TestNMIRecovery(t *testing.T) {
 					net = 1000
 				} else {
 					schedule := p.core.Schedule(*sub.RailSubscriptionID)
+					p.core.NameSchedules()
 					p.core.AddSale(nmimock.Sale{Vault: schedule.Vault, ScheduleID: "unrecorded-schedule", OrderID: "external-unrecorded-payment", Amount: "10.00", At: due.Add(time.Hour)})
 				}
 				require.NoError(t, p.persist(t.Context()))
