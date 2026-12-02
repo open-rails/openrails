@@ -30,7 +30,7 @@ func TestCheckout(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var invoice billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.Equal(t, billing.InvoiceComplete, invoice.Status)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.Equal(t, billing.InvoicePaymentSucceeded, invoice.Payment.Status)
 		require.EqualValues(t, 29_970_000, invoice.Total)
 		require.Equal(t, catalog.Currency("USD"), invoice.Currency)
@@ -66,7 +66,7 @@ func TestCheckout(t *testing.T) {
 				settled++
 				require.Contains(t, string(event.Data), money.ID.String())
 			}
-			if event.Type == "invoice.completed" {
+			if event.Type == "invoice.paid" {
 				completed++
 				require.Contains(t, string(event.Data), invoice.ID.String())
 			}
@@ -80,7 +80,7 @@ func TestCheckout(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var unkept billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &unkept))
-		require.Equal(t, billing.InvoiceComplete, unkept.Status)
+		require.Equal(t, billing.InvoicePaid, unkept.Status)
 		money, err = a.alpha.GetPayment(t.Context(), *unkept.Payment.PaymentID)
 		require.NoError(t, err)
 		require.NotNil(t, money.Card, "the payment names the card it charged")
@@ -99,7 +99,7 @@ func TestCheckout(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var nmiInvoice billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &nmiInvoice))
-		require.Equal(t, billing.InvoiceComplete, nmiInvoice.Status, string(raw))
+		require.Equal(t, billing.InvoicePaid, nmiInvoice.Status, string(raw))
 		money, err = nmi.alpha.GetPayment(t.Context(), *nmiInvoice.Payment.PaymentID)
 		require.NoError(t, err)
 		require.NotNil(t, money.Card, "the NMI payment names the card it charged")

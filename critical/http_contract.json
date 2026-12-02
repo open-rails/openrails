@@ -279,7 +279,7 @@
     },
     {
       "method": "POST",
-      "path": "/v1/app/invoices/{id}/cancel",
+      "path": "/v1/app/invoices/{id}/void",
       "auth": "application",
       "feature": ""
     },

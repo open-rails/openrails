@@ -176,7 +176,7 @@ func refundedPackRaisesNoGrantFinding(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	refund, err := a.alpha.RefundPayment(t.Context(), "pack-return", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Return the pack"})
 	require.NoError(t, err)
@@ -303,7 +303,7 @@ func usageInvoiceChangeIsBought(t *testing.T) {
 	runUsageDue(t, fleet)
 	require.Eventually(t, func() bool {
 		rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
+		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
 	require.EqualValues(t, 3_703_701, invoice.Total)

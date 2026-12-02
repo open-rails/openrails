@@ -2205,7 +2205,7 @@ CREATE TABLE billing.invoices (
     CONSTRAINT invoices_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id),
     CONSTRAINT invoices_checkout_invoice_id_fkey FOREIGN KEY (merchant_id, checkout_invoice_id) REFERENCES billing.invoices (merchant_id, id) ON DELETE SET NULL (checkout_invoice_id) DEFERRABLE INITIALLY DEFERRED,
     -- The registry's currencies (internal/currency); every other code is a merchant's unit.
-    CONSTRAINT invoices_complete_payment_check CHECK (status <> 'complete' OR total = 0 OR payment_id IS NOT NULL OR origin = 'usage' OR collection_owner <> 'engine'
+    CONSTRAINT invoices_paid_payment_check CHECK (status <> 'paid' OR total = 0 OR payment_id IS NOT NULL OR origin = 'usage' OR collection_owner <> 'engine'
         OR currency NOT IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR')),
     CONSTRAINT invoices_lines_digest_check CHECK (lines_digest IS NULL OR (origin = 'customer' AND octet_length(lines_digest) = 32)),
     CONSTRAINT invoices_pay_url_check CHECK (
@@ -2235,17 +2235,17 @@ CREATE TABLE billing.invoices (
     CONSTRAINT invoices_usage_check CHECK (
         (origin = 'usage') = (amount_paid IS NOT NULL AND collection_method IS NOT NULL AND tax IS NOT NULL AND billing_contacts IS NOT NULL AND collection_failure_count IS NOT NULL)
         AND (amount_paid IS NULL OR amount_paid BETWEEN 0 AND total)
-        AND (status <> 'complete' OR amount_paid IS NULL OR amount_paid = total)
+        AND (status <> 'paid' OR amount_paid IS NULL OR amount_paid = total)
         AND collection_failure_count >= 0
         AND (next_collection_attempt_at IS NULL OR origin = 'usage')
         AND (collection_failed_at IS NULL OR origin = 'usage')
     ),
     CONSTRAINT invoices_canceled_check CHECK (status <> 'canceled' OR canceled_at IS NOT NULL),
-    CONSTRAINT invoices_complete_check CHECK ((status = 'complete') = (number IS NOT NULL AND completed_at IS NOT NULL)),
+    CONSTRAINT invoices_paid_check CHECK ((status = 'paid') = (number IS NOT NULL AND completed_at IS NOT NULL)),
     CONSTRAINT invoices_expired_check CHECK (status <> 'expired' OR expired_at IS NOT NULL),
-    CONSTRAINT invoices_payment_status_check CHECK (CASE status WHEN 'open' THEN (payment_status IN ('requires_payment_method', 'requires_action')) WHEN 'processing' THEN (payment_status = 'processing') WHEN 'complete' THEN (payment_status = 'succeeded') ELSE (payment_status IN ('requires_payment_method', 'succeeded')) END),
-    CHECK (status IN ('open', 'processing', 'complete', 'canceled', 'expired', 'void', 'uncollectible')),
-    CONSTRAINT invoices_succeeded_check CHECK ((payment_status = 'succeeded') = (status = 'complete' OR payment_id IS NOT NULL)),
+    CONSTRAINT invoices_payment_status_check CHECK (CASE status WHEN 'open' THEN (payment_status IN ('requires_payment_method', 'requires_action', 'processing')) WHEN 'paid' THEN (payment_status = 'succeeded') ELSE (payment_status IN ('requires_payment_method', 'succeeded')) END),
+    CHECK (status IN ('open', 'paid', 'canceled', 'expired', 'void', 'uncollectible')),
+    CONSTRAINT invoices_succeeded_check CHECK ((payment_status = 'succeeded') = (status = 'paid' OR payment_id IS NOT NULL)),
     CONSTRAINT invoices_void_check CHECK ((status = 'void') = (voided_at IS NOT NULL)),
     CONSTRAINT invoices_request_digest_check CHECK (
         (idempotency_key IS NULL) = (request_digest IS NULL)
@@ -2278,7 +2278,7 @@ CREATE TABLE billing.invoices (
 );
 COMMENT ON TABLE billing.invoices IS 'Every bill a customer pays or owes (purchase, merchant invoice, renewal whoever collects it, usage bill): its frozen total in one currency and its payment state. Retention: unpaid canceled and expired invoices that never started a payment attempt are deleted 397 days after they closed; every other invoice is permanent.';
 COMMENT ON COLUMN billing.invoices.origin IS 'customer (the customer''s own purchase), merchant (an unpaid invoice the merchant created for them), subscription (a renewal of an engine-owned subscription) or usage (owed charges billed in arrears for a period).';
-COMMENT ON COLUMN billing.invoices.status IS 'open (takes payment, or awaits the customer''s action on it), processing (the provider has its payment), complete (paid and fulfilled), canceled or expired (a purchase closed unpaid), void (a renewal its subscription''s end left unowed, or a usage invoice the merchant voided), uncollectible (a usage invoice the merchant wrote off; collecting it reopens it).';
+COMMENT ON COLUMN billing.invoices.status IS 'open (the bill awaits payment or its payment is in progress), paid (paid and fulfilled), canceled or expired (a purchase closed unpaid), void (a renewal its subscription''s end left unowed, or a usage invoice the merchant voided), uncollectible (a usage invoice the merchant wrote off; collecting it reopens it).';
 COMMENT ON COLUMN billing.invoices.number IS 'The invoice number, taken from invoice_number_seq when the invoice completes; unique per merchant, not consecutive.';
 COMMENT ON COLUMN billing.invoices.payment_method_id IS 'The card the latest attempt charged; a card the attempt saved from the customer''s token stays as evidence after it is removed.';
 COMMENT ON COLUMN billing.invoices.attempt_id IS 'The collection attempt last started for the invoice.';
@@ -2306,7 +2306,7 @@ COMMENT ON COLUMN billing.invoices.ip_country IS 'ISO 3166-1 alpha-2 country a C
 COMMENT ON COLUMN billing.invoices.language IS 'The language the customer''s first request in person preferred (Accept-Language), as language[-region].';
 COMMENT ON COLUMN billing.invoices.attribution_referrer IS 'The host of the referrer the merchant reported; never its path or query.';
 COMMENT ON COLUMN billing.invoices.checkout_invoice_id IS 'On a subscription''s bill: the checkout that bought the subscription, whose facts its money is reported under.';
-COMMENT ON CONSTRAINT invoices_complete_payment_check ON billing.invoices IS 'A complete invoice was paid by its payment, unless it was free, is a usage invoice, is collected by a provider, or is in a merchant''s unit: the customer''s balance paid it, in credit_spend legs naming the invoice.';
+COMMENT ON CONSTRAINT invoices_paid_payment_check ON billing.invoices IS 'A paid invoice was paid by its payment, unless it was free, is a usage invoice, is collected by a provider, or is in a merchant''s unit: the customer''s balance paid it, in credit_spend legs naming the invoice.';
 
 -- Checkout measures read checkouts by creation and sales by payment.
 CREATE INDEX invoices_checkout_created_at_idx ON billing.invoices (merchant_id, created_at)
@@ -2318,16 +2318,16 @@ CREATE INDEX invoices_closed_at_unpaid_idx ON billing.invoices (merchant_id, COA
 CREATE INDEX invoices_created_at_id_idx ON billing.invoices (merchant_id, created_at DESC, id DESC);
 CREATE INDEX invoices_customer_id_created_at_id_idx ON billing.invoices (merchant_id, customer_id, created_at DESC, id DESC);
 CREATE INDEX invoices_customer_purchases_idx ON billing.invoices (merchant_id, customer_id)
-    WHERE status = 'complete' AND (origin IN ('customer', 'merchant') OR subscription_bill_kind = 'initial');
+    WHERE status = 'paid' AND (origin IN ('customer', 'merchant') OR subscription_bill_kind = 'initial');
 CREATE INDEX invoices_due_at_open_idx ON billing.invoices (merchant_id, due_at)
-    WHERE status = 'open' AND due_at IS NOT NULL;
-CREATE INDEX invoices_expires_at_live_idx ON billing.invoices (merchant_id, expires_at) WHERE status = 'open';
+    WHERE status = 'open' AND payment_status <> 'processing' AND due_at IS NOT NULL;
+CREATE INDEX invoices_expires_at_live_idx ON billing.invoices (merchant_id, expires_at) WHERE status = 'open' AND payment_status <> 'processing';
 CREATE INDEX invoices_id_idx ON billing.invoices (id);
 CREATE UNIQUE INDEX invoices_idempotency_key_key ON billing.invoices (merchant_id, idempotency_key)
     WHERE idempotency_key IS NOT NULL;
 CREATE UNIQUE INDEX invoices_number_key ON billing.invoices (merchant_id, number) WHERE number IS NOT NULL;
 CREATE UNIQUE INDEX invoices_open_lines_key ON billing.invoices (merchant_id, customer_id, lines_digest)
-    WHERE status = 'open' AND lines_digest IS NOT NULL;
+    WHERE status = 'open' AND payment_status <> 'processing' AND lines_digest IS NOT NULL;
 CREATE UNIQUE INDEX invoices_pay_url_secret_hash_key ON billing.invoices (pay_url_secret_hash)
     WHERE pay_url_secret_hash IS NOT NULL;
 CREATE INDEX invoices_payment_method_id_idx ON billing.invoices (merchant_id, payment_method_id)
@@ -2335,13 +2335,13 @@ CREATE INDEX invoices_payment_method_id_idx ON billing.invoices (merchant_id, pa
 CREATE UNIQUE INDEX invoices_renewal_key ON billing.invoices (merchant_id, subscription_id, period_starts_at)
     WHERE origin = 'subscription' AND collection_owner = 'engine' AND subscription_bill_kind = 'renewal';
 CREATE INDEX invoices_sale_completed_at_idx ON billing.invoices (merchant_id, completed_at)
-    WHERE purchase_number IS NOT NULL AND status = 'complete';
+    WHERE purchase_number IS NOT NULL AND status = 'paid';
 CREATE INDEX invoices_subscription_period_idx ON billing.invoices (merchant_id, subscription_id, period_starts_at)
     WHERE origin = 'subscription';
 CREATE INDEX invoices_usage_collection_due_idx ON billing.invoices (next_collection_attempt_at, merchant_id, id)
-    WHERE origin = 'usage' AND status = 'open' AND collection_method = 'charge_automatically' AND next_collection_attempt_at IS NOT NULL;
+    WHERE origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND collection_method = 'charge_automatically' AND next_collection_attempt_at IS NOT NULL;
 CREATE INDEX invoices_usage_open_idx ON billing.invoices (merchant_id, customer_id, currency, due_at)
-    WHERE origin = 'usage' AND status IN ('open', 'processing', 'uncollectible');
+    WHERE origin = 'usage' AND status IN ('open', 'uncollectible');
 CREATE UNIQUE INDEX invoices_usage_period_key ON billing.invoices (merchant_id, customer_id, currency, period_starts_at, period_ends_at)
     WHERE origin = 'usage';
 

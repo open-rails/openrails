@@ -647,7 +647,7 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id IN (
     JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
     JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.payload->>'order_id' = o.id::text
     WHERE l.merchant_id=sqlc.arg(merchant_id)::uuid AND l.subscription_id=sqlc.arg(subscription_id)::uuid
-      AND o.status='complete'
+      AND o.status='paid'
       AND (o.completed_at + make_interval(hours => l.billing_interval_hours)=sqlc.arg(period_end)::timestamptz
         OR ((o.completed_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC'=sqlc.arg(period_end)::timestamptz)
       AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'order_id')

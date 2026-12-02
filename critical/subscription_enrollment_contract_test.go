@@ -51,7 +51,7 @@ func TestEnrollmentContracts(t *testing.T) {
 			require.Equal(t, http.StatusCreated, r.status, string(r.raw))
 			var invoice billing.Invoice
 			require.NoError(t, json.Unmarshal(r.raw, &invoice))
-			require.Equal(t, billing.InvoiceComplete, invoice.Status)
+			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			ids = append(ids, invoice.ID)
 		}
 		require.NotEmpty(t, ids)
@@ -62,14 +62,14 @@ func TestEnrollmentContracts(t *testing.T) {
 		for _, id := range ids {
 			require.Equal(t, id, replay.ID)
 		}
-		require.Equal(t, billing.InvoiceComplete, replay.Status)
+		require.Equal(t, billing.InvoicePaid, replay.Status)
 		subscriptions, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Len(t, subscriptions.Items, 1)
 		require.Equal(t, billing.SubscriptionActive, subscriptions.Items[0].Status)
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 1000, p.effects(t)[0].Amount)
-		events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+		events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, events.Events, 2)
 	})
@@ -165,7 +165,7 @@ func TestEnrollmentContracts(t *testing.T) {
 		subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, subs.Items)
-		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, facts.Events)
 	})

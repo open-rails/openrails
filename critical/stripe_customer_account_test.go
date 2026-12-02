@@ -52,7 +52,7 @@ func TestStripeCustomerPerAccount(t *testing.T) {
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			var invoice billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &invoice))
-			require.Equal(t, billing.InvoiceComplete, invoice.Status)
+			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			charges := p.core.Submitted("/v1/payment_intents")
 			require.NotEmpty(t, charges)
 			return charges[len(charges)-1].Form.Get("customer")

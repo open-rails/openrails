@@ -59,7 +59,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Len(t, invoices.Items, 1)
-		require.NotEqual(t, billing.InvoiceComplete, invoices.Items[0].Status)
+		require.NotEqual(t, billing.InvoicePaid, invoices.Items[0].Status)
 		jobs, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
 		require.NotEmpty(t, jobs.Jobs, "accepted checkout must have a durable recovery job before the external request")

@@ -413,7 +413,7 @@ const (
 	checkoutStep = `CASE WHEN o.completed_at <= @to THEN 'paid' WHEN o.submitted_at <= @to THEN 'submitted'
 		WHEN o.opened_at <= @to THEN 'opened' ELSE 'created' END`
 	checkoutOutcome = `CASE WHEN o.completed_at <= @to THEN 'paid'
-		WHEN COALESCE(o.canceled_at, o.expired_at, o.expires_at) <= @to THEN 'abandoned' ELSE 'open' END`
+		WHEN COALESCE(o.voided_at, o.canceled_at, o.expired_at, o.expires_at) <= @to THEN 'abandoned' ELSE 'open' END`
 )
 
 func checkoutJoins() map[string]string {
@@ -659,7 +659,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      `billing.invoices o`,
 		TimeExpr:  `o.completed_at`,
-		BaseWhere: `o.purchase_number IS NOT NULL AND o.status = 'complete'`,
+		BaseWhere: `o.purchase_number IS NOT NULL AND o.status = 'paid'`,
 		DimJoins:  checkoutJoins(),
 		DimExprs:  checkoutDimExprs(nil),
 	},

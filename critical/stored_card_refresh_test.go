@@ -133,7 +133,7 @@ func (v *vaultCards) subscribe(t *testing.T, bearer, key string, hours int, amou
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status, string(raw))
+	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
 	sub, err := v.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)

@@ -205,15 +205,15 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	if err != nil {
 		return result, err
 	}
-	n, err := q.SetInvoiceComplete(ctx, gen.SetInvoiceCompleteParams{MerchantID: mid.UUID(), ID: result.Invoice.ID, Number: number, PaymentID: paymentID, Now: now})
+	n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: mid.UUID(), ID: result.Invoice.ID, Number: number, PaymentID: paymentID, Now: now})
 	if err != nil {
 		return result, err
 	}
 	result.Completed = n == 1
 	if result.Completed {
-		result.Invoice.Status, result.Invoice.PaymentStatus = "complete", "succeeded"
+		result.Invoice.Status, result.Invoice.PaymentStatus = "paid", "succeeded"
 		result.Invoice.PaymentID = paymentID
-		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.completed", now, map[string]any{"number": number, "settlement_source": bill.SettlementSource}); err != nil {
+		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.paid", now, map[string]any{"number": number, "settlement_source": bill.SettlementSource}); err != nil {
 			return result, err
 		}
 		if err := notificationinbox.WithdrawInvoice(ctx, d, result.Invoice.CustomerID, result.Invoice.ID); err != nil {

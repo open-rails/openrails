@@ -78,6 +78,10 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.Equal(t, billing.InvoiceOpen, pending.Status)
 		require.Equal(t, billing.InvoicePaymentProcessing, pending.Payment.Status)
 		require.Nil(t, pending.Payment.PaymentID)
+		_, err = a.alphaRemote.VoidInvoice(t.Context(), invoice.ID)
+		var refusing *billing.StatusError
+		require.ErrorAs(t, err, &refusing)
+		require.Equal(t, billing.CodeInvoiceNotVoidable, refusing.Code)
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, key)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var pendingReceipt billing.CollectionAttempt
@@ -92,7 +96,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var completed billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &completed))
-		require.Equal(t, billing.InvoiceComplete, completed.Status)
+		require.Equal(t, billing.InvoicePaid, completed.Status)
 		require.NotNil(t, completed.Payment.PaymentID)
 		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, pay, key)
 		require.Equal(t, http.StatusOK, status, string(raw))

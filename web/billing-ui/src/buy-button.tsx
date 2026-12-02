@@ -101,7 +101,7 @@ export function BuyButton({
   const [starting, setStarting] = React.useState(false)
   const [failure, setFailure] = React.useState<string>()
   const paid = (invoice: Invoice) => {
-    if (invoice.status !== "complete") return
+    if (invoice.status !== "paid") return
     setPaying(undefined)
     onPaid(invoice)
   }
@@ -129,7 +129,7 @@ export function BuyButton({
         setPaying({ kind: "inline", invoiceId: held })
         return
       }
-      if (invoice.status === "complete") return paid(invoice)
+      if (invoice.status === "paid") return paid(invoice)
       if (!embedded) {
         setPaying({ kind: "inline", invoiceId: invoice.id, invoice })
         return

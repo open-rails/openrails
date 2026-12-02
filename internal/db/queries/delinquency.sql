@@ -9,7 +9,7 @@ SELECT o.id, o.due_at::timestamptz AS due_at, (o.total - o.amount_paid)::bigint 
 FROM billing.invoices o
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.customer_id = sqlc.arg(customer_id)::uuid
   AND o.currency = sqlc.arg(currency)::text
-  AND o.origin = 'usage' AND o.status IN ('open', 'processing') AND o.amount_paid < o.total
+  AND o.origin = 'usage' AND o.status = 'open' AND o.amount_paid < o.total
   AND o.due_at < sqlc.arg(at)::timestamptz
 ORDER BY o.due_at, o.id;
 
@@ -21,7 +21,7 @@ SELECT o.customer_id, o.currency, o.id, o.due_at::timestamptz AS due_at, (o.tota
 FROM billing.invoices o
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_ids)::uuid[] IS NULL OR o.customer_id = ANY(sqlc.narg(customer_ids)::uuid[]))
-  AND o.origin = 'usage' AND o.status IN ('open', 'processing') AND o.amount_paid < o.total
+  AND o.origin = 'usage' AND o.status = 'open' AND o.amount_paid < o.total
   AND o.due_at < sqlc.arg(at)::timestamptz
 ORDER BY o.customer_id, o.currency, o.due_at, o.id;
 
@@ -38,7 +38,7 @@ LEFT JOIN billing.customer_paid_totals pt ON pt.merchant_id = c.merchant_id AND 
 -- CROSS-MERCHANT: the merchants owed an open usage invoice past its due date.
 SELECT m.id FROM billing.merchants m
 WHERE EXISTS (SELECT 1 FROM billing.invoices o
-              WHERE o.merchant_id = m.id AND o.status = 'open' AND o.due_at < sqlc.arg(now)::timestamptz AND o.origin = 'usage')
+              WHERE o.merchant_id = m.id AND o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at < sqlc.arg(now)::timestamptz AND o.origin = 'usage')
 ORDER BY m.id;
 
 -- name: ListDelinquencyCandidates :many
@@ -48,7 +48,7 @@ ORDER BY m.id;
 -- (invoices_due_at_open_idx).
 SELECT DISTINCT o.customer_id, o.currency
 FROM unnest(sqlc.arg(lo)::timestamptz[], sqlc.arg(hi)::timestamptz[]) AS w (lo, hi)
-JOIN billing.invoices o ON o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.status = 'open' AND o.due_at IS NOT NULL
+JOIN billing.invoices o ON o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at IS NOT NULL
   AND o.due_at > w.lo AND o.due_at <= w.hi
 WHERE o.origin = 'usage' AND o.amount_paid < o.total
 ORDER BY o.customer_id, o.currency;

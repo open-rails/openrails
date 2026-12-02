@@ -123,9 +123,9 @@ func (s *CollectionAttemptService) openInvoiceSolana(ctx context.Context, invoic
 		switch {
 		case current.CollectionOwner != string(billing.InvoiceCollectionEngine):
 			return invoices.ErrNotPayable
-		case current.Status != string(billing.InvoiceOpen) && current.Status != string(billing.InvoiceProcessing), current.ExpiresAt != nil && !current.ExpiresAt.After(now):
+		case current.Status != string(billing.InvoiceOpen), current.ExpiresAt != nil && !current.ExpiresAt.After(now):
 			return invoices.ErrNotPayable
-		case replaces == uuid.Nil && (current.Status == string(billing.InvoiceProcessing) || awaiting):
+		case replaces == uuid.Nil && (current.PaymentStatus == string(billing.InvoicePaymentProcessing) || awaiting):
 			return invoices.ErrInProgress
 		case replaces != uuid.Nil && (!awaiting || current.AttemptID == nil || *current.AttemptID != replaces):
 			return invoices.ErrInProgress
@@ -321,7 +321,7 @@ func (s *CollectionAttemptService) solanaCollectionAttempt(ctx context.Context, 
 	if err != nil {
 		return nil, gen.BillingCollectionAttempt{}, err
 	}
-	if invoice.Status == string(billing.InvoiceComplete) {
+	if invoice.Status == string(billing.InvoicePaid) {
 		return nil, gen.BillingCollectionAttempt{}, ErrCollectionAttemptAlreadyCompleted
 	}
 	if !invoice.AwaitsCustomer() || invoice.AttemptID == nil || invoices.Expired(invoice.BillingInvoice, s.now().UTC()) {
@@ -349,7 +349,7 @@ func solanaInvoiceLive(ctx context.Context, d *db.DB, session *models.Collection
 	if err != nil {
 		return false, err
 	}
-	live := invoice.Status == string(billing.InvoiceOpen) && !invoices.Expired(invoice, now) || invoice.Status == string(billing.InvoiceProcessing)
+	live := invoice.Status == string(billing.InvoiceOpen) && !invoices.Expired(invoice, now)
 	return live && invoice.AttemptID != nil && *invoice.AttemptID == session.ID, nil
 }
 
@@ -370,7 +370,7 @@ func (s *CollectionAttemptService) creditSolanaInvoice(ctx context.Context, d *d
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if outcome != invoices.OutcomeComplete {
+	if outcome != invoices.OutcomePaid {
 		return uuid.Nil, fmt.Errorf("invoice %s did not complete from its Solana transfer: %s", *session.InvoiceID, outcome)
 	}
 	return payment, nil

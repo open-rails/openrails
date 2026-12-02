@@ -3,7 +3,7 @@
 // iframe the checkout origin allows only on the merchant's registered origins.
 // The framed page reports its height and the invoice's completion, and only
 // messages from the pay URL's origin and this iframe are heard. Fulfil
-// on invoice.completed, never on the completion message. Fallbacks reach the
+// on invoice.paid, never on the completion message. Fallbacks reach the
 // framed page in the URL fragment, never through the server.
 import * as React from "react"
 

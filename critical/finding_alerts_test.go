@@ -397,7 +397,7 @@ func TestFindingAlerts(t *testing.T) {
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			var invoice billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &invoice))
-			require.Equal(t, billing.InvoiceComplete, invoice.Status)
+			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			require.NotNil(t, invoice.Lines[0].SubscriptionID)
 			sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
 			require.NoError(t, err)

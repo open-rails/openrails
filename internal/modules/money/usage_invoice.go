@@ -234,7 +234,8 @@ func (s *MoneyService) destructiveUsageInvoice(ctx context.Context, id uuid.UUID
 	if observed.Status == final {
 		return nil
 	}
-	if observed.Status != string(billing.InvoiceOpen) && !(kind == destructive.WaiveInvoice && observed.Status == string(billing.InvoiceUncollectible)) {
+	if observed.PaymentStatus == string(billing.InvoicePaymentProcessing) ||
+		observed.Status != string(billing.InvoiceOpen) && !(kind == destructive.WaiveInvoice && observed.Status == string(billing.InvoiceUncollectible)) {
 		return ErrUsageActionNotAllowed
 	}
 	if kind == destructive.MarkUncollectible && usage.Due(observed) <= 0 {
@@ -253,7 +254,7 @@ func (s *MoneyService) destructiveUsageInvoice(ctx context.Context, id uuid.UUID
 		if invoice.Status == final {
 			return false, nil
 		}
-		if invoice.Total != observed.Total || usage.Due(invoice) != usage.Due(observed) || invoice.Status != observed.Status {
+		if invoice.Total != observed.Total || usage.Due(invoice) != usage.Due(observed) || invoice.Status != observed.Status || invoice.PaymentStatus != observed.PaymentStatus {
 			return false, ErrUsageActionNotAllowed
 		}
 		if (invoice.AttemptID == nil) != (observed.AttemptID == nil) || invoice.AttemptID != nil && *invoice.AttemptID != *observed.AttemptID {
@@ -330,7 +331,8 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 		case !errors.Is(e, pgx.ErrNoRows):
 			return e
 		}
-		if invoice.Status != string(billing.InvoiceOpen) && invoice.Status != string(billing.InvoiceUncollectible) {
+		if invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) ||
+			invoice.Status != string(billing.InvoiceOpen) && invoice.Status != string(billing.InvoiceUncollectible) {
 			return ErrUsageActionNotAllowed
 		}
 		if in.Amount > usage.Due(invoice) {

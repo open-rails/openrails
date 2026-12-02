@@ -114,7 +114,7 @@ func (s *unitShop) buy(t *testing.T, price billing.PriceID, total int64, key str
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return invoice
 }
@@ -375,7 +375,7 @@ func unitPricedProduct(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status, "the balance paid it as it was created")
+	require.Equal(t, billing.InvoicePaid, invoice.Status, "the balance paid it as it was created")
 	require.Equal(t, billing.InvoicePaymentSucceeded, invoice.Payment.Status)
 	require.Nil(t, invoice.Payment.PaymentID, "no payment moved money")
 	require.Equal(t, catalog.Currency("GOLD"), invoice.Currency)
@@ -427,7 +427,7 @@ func unitPricedProduct(t *testing.T) {
 	// The merchant's backend buys in units for the customer.
 	bought, err := a.alpha.CreateInvoice(t.Context(), "potion-by-backend", billing.CreateInvoiceParams{CustomerID: s.alice, Lines: []billing.InvoiceLineParams{{PriceID: potion}}})
 	require.NoError(t, err)
-	require.Equal(t, billing.InvoiceComplete, bought.Status)
+	require.Equal(t, billing.InvoicePaid, bought.Status)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 345, 0, 345)
 
 	// A unit price is a one-off the balance pays: it bills no cycle and
@@ -804,7 +804,7 @@ func unitReversalsAsSettled(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	payment := *invoice.Payment.PaymentID
 	unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
 
@@ -1110,7 +1110,7 @@ func unitInvoiceRevenue(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var o billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &o))
-		require.Equal(t, billing.InvoiceComplete, o.Status)
+		require.Equal(t, billing.InvoicePaid, o.Status)
 		return o
 	}
 
@@ -1404,7 +1404,7 @@ func unitGiftInvoice(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	var schedules int
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "revenue_schedules"}.Sanitize()+" WHERE merchant_id = $1 AND invoice_id = $2",
 		a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&schedules))

@@ -172,7 +172,7 @@ func (s *CollectionAttemptService) payInvoiceCCBill(ctx context.Context, in Invo
 			return err
 		}
 		switch {
-		case current.Status == string(billing.InvoiceProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
+		case current.PaymentStatus == string(billing.InvoicePaymentProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
 			return invoices.ErrInProgress
 		case !invoices.Payable(current, now):
 			return invoices.ErrNotPayable
@@ -319,7 +319,7 @@ func (s *CollectionAttemptService) SettleInvoiceCCBill(ctx context.Context, atte
 			Rail: string(models.RailCCBill), TransactionID: sale.TransactionID, Amount: invoice.Total, Currency: invoice.Currency, PurchasedAt: start, Card: sale.Card,
 			Metadata: map[string]any{"ccbill_subscription_id": sale.SubscriptionID, "ccbill_flex_id": sale.FlexID, "collection_attempt_id": billing.CollectionAttemptID(attemptID).String()}}
 		switch {
-		case invoice.Status == string(billing.InvoiceComplete):
+		case invoice.Status == string(billing.InvoicePaid):
 			if ours && current.TransactionID != nil && *current.TransactionID == sale.TransactionID {
 				return nil
 			}
@@ -330,7 +330,7 @@ func (s *CollectionAttemptService) SettleInvoiceCCBill(ctx context.Context, atte
 				return err
 			}
 			return ccbillCancelRepair(ctx, d, now, "ccbill_sale_invoice_paid", attempt, invoice.ID, paymentID, sale)
-		case (invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired)) && invoice.PaymentID != nil && *invoice.PaymentID != paymentID:
+		case (invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired) || invoice.Status == string(billing.InvoiceVoid)) && invoice.PaymentID != nil && *invoice.PaymentID != paymentID:
 			// An earlier sale already landed on the closed invoice and is held
 			// for refund: this one is held beside it.
 			recorded, err := s.invoices.PaidAgain(ctx, d, invoice.ID, charge)
@@ -338,7 +338,7 @@ func (s *CollectionAttemptService) SettleInvoiceCCBill(ctx context.Context, atte
 				return err
 			}
 			return ccbillCancelRepair(ctx, d, now, "ccbill_sale_after_close", attempt, invoice.ID, paymentID, sale)
-		case !ours && (invoice.Status == string(billing.InvoiceProcessing) || invoice.PaymentStatus == string(billing.InvoicePaymentRequiresAction)):
+		case !ours && (invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) || invoice.PaymentStatus == string(billing.InvoicePaymentRequiresAction)):
 			return errCCBillSaleWaits
 		case !ours && invoice.Status == string(billing.InvoiceOpen) && !invoices.Expired(invoice, now):
 			// The page lapsed or was declined, and nothing else is in flight:

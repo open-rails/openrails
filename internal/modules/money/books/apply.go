@@ -57,7 +57,7 @@ func apply(ctx context.Context, d *db.DB, invoiceID uuid.UUID, services map[uuid
 	if err != nil {
 		return err
 	}
-	if invoice.Status != "complete" || invoice.CompletedAt == nil || invoice.Origin == "usage" || invoice.Total <= 0 {
+	if invoice.Status != "paid" || invoice.CompletedAt == nil || invoice.Origin == "usage" || invoice.Total <= 0 {
 		return nil
 	}
 	if CheckCurrency(invoice.Currency) != nil {

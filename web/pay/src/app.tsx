@@ -12,7 +12,7 @@ import { isBillingError, type CustomerConfig, type Invoice, type PublicConfig } 
 import { paymentPageFetch } from "./api"
 import { CaptchaPrompt, captchaFetch } from "./captcha"
 
-type Ended = "not_found" | "expired" | "canceled" | "unavailable"
+type Ended = "not_found" | "expired" | "canceled" | "void" | "unavailable"
 
 type State =
   | { kind: "loading" }
@@ -21,8 +21,8 @@ type State =
 
 // Paid, or with the provider (Stripe redirects on a complete session even
 // while an asynchronous payment settles): the customer goes back to the
-// merchant, who fulfils on invoice.completed, never on this redirect.
-const settled = (status: string) => status === "complete" || status === "processing"
+// merchant, who fulfils on invoice.paid, never on this redirect.
+const settled = (invoice: Invoice) => invoice.status === "paid" || invoice.payment.status === "processing"
 
 // An embedded payment page runs in the merchant's frame; opened on its own it
 // behaves as a hosted one.
@@ -85,7 +85,7 @@ export function App({ invoiceId, secret, fallbacks }: { invoiceId: string; secre
     else setFinished(invoice)
   }
   useEffect(() => {
-    if (state.kind === "ready" && settled(state.invoice.status)) done(state.invoice)
+    if (state.kind === "ready" && settled(state.invoice)) done(state.invoice)
   }, [state])
   // The frame follows the page's height.
   useEffect(() => {
@@ -109,13 +109,13 @@ export function App({ invoiceId, secret, fallbacks }: { invoiceId: string; secre
       logo={merchant.logo_url ?? undefined}
       back={embedded ? undefined : (invoice.cancel_url ?? undefined)}
     >
-      {invoice.status === "canceled" || invoice.status === "expired" ? (
-        <Notice reason={invoice.status === "expired" ? "expired" : "canceled"} />
-      ) : settled(invoice.status) || finished ? (
+      {invoice.status === "canceled" || invoice.status === "void" || invoice.status === "expired" ? (
+        <Notice reason={invoice.status} />
+      ) : settled(invoice) || finished ? (
         <p className="muted" role="status">
           {leaving
             ? `Returning you to ${merchant.display_name || "the merchant"}…`
-            : (finished ?? invoice).status === "processing"
+            : (finished ?? invoice).payment.status === "processing"
               ? "Your payment is processing."
               : "Payment complete."}
         </p>
@@ -143,6 +143,7 @@ function Notice({ reason }: { reason: Ended }) {
     not_found: "This payment link is not valid.",
     expired: "This payment link has expired. Return to the store to start again.",
     canceled: "This invoice was canceled.",
+    void: "The merchant voided this invoice.",
     unavailable: "Payment is unavailable right now. Try again in a moment.",
   }[reason]
   return (

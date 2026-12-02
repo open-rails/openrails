@@ -57,6 +57,6 @@ SELECT
   EXISTS (SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid
           AND source_type IN ('subscription', 'grace') AND revoked_at IS NULL AND deleted_at IS NULL
           AND (ends_at IS NULL OR ends_at > sqlc.arg(now)::timestamptz))::boolean AS paid_access,
-  EXISTS (SELECT 1 FROM billing.invoices WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status IN ('open', 'processing'))::boolean AS invoices,
+  EXISTS (SELECT 1 FROM billing.invoices WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'open')::boolean AS invoices,
   EXISTS (SELECT 1 FROM billing.provider_intents WHERE merchant_id = sqlc.arg(merchant_id)::uuid
           AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS operations;

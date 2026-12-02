@@ -306,7 +306,7 @@ func (s *Service) createClaimed(ctx context.Context, rt *invoiceRuntime, actor I
 		return uuid.Nil, false, payment.InvoiceCharge{}, err
 	}
 	var charged payment.InvoiceCharge
-	if invoice.Status == string(billing.InvoiceOpen) {
+	if invoice.Status == string(billing.InvoiceOpen) && invoice.PaymentStatus != string(billing.InvoicePaymentProcessing) {
 		charged, err = s.payInvoice(ctx, rt, actor, invoice, pay, "create:"+key)
 	}
 	return invoice.ID, found, charged, err
@@ -742,7 +742,7 @@ func (s *Service) openInvoiceOptions(ctx context.Context, invoice *invoices.Invo
 	switch {
 	case invoice.CollectionOwner != string(billing.InvoiceCollectionEngine):
 		return nil, nil
-	case invoice.Status != string(billing.InvoiceOpen):
+	case invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.InvoicePaymentProcessing):
 		return nil, nil
 	case invoice.Origin == string(billing.InvoiceOriginSubscription):
 		options, err = s.renewalOptions(ctx, invoice)
@@ -1190,8 +1190,8 @@ func (s *Service) attachPayURL(ctx context.Context, rt *invoiceRuntime, actor In
 	return answer, nil
 }
 
-// CancelMerchantInvoice withdraws an open invoice the merchant created.
-func (s *Service) CancelMerchantInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
+// VoidMerchantInvoice withdraws an open invoice the merchant created.
+func (s *Service) VoidMerchantInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -1201,7 +1201,7 @@ func (s *Service) CancelMerchantInvoice(ctx context.Context, id billing.InvoiceI
 	if err != nil {
 		return nil, err
 	}
-	invoice, err := rt.Invoices.CancelMerchantInvoice(ctx, id.UUID())
+	invoice, err := rt.Invoices.VoidMerchantInvoice(ctx, id.UUID())
 	if err != nil {
 		return nil, err
 	}

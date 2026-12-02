@@ -5128,6 +5128,11 @@
       "name": "A merchant cancels its own invoice well past 30 days: no expiry closed it first"
     },
     {
+      "id": "OR-J08-S75",
+      "journey": "J08",
+      "name": "A provider payment observed after a merchant bill was voided is recorded and refunded without fulfilling its lines"
+    },
+    {
       "id": "OR-J08-S74",
       "journey": "J08",
       "name": "A purchase that expired unpaid leaves the customer's own invoice list, before and after the pass writes it; read by its id it answers, and the merchant's list keeps it"

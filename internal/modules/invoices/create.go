@@ -202,7 +202,8 @@ func (s *Service) replaceable(ctx context.Context, customerID, held uuid.UUID) (
 		return false, err
 	}
 	return invoice.Origin == string(billing.InvoiceOriginCustomer) && len(invoice.Lines) == 1 &&
-		invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) && invoice.Status == string(billing.InvoiceOpen), nil
+		invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) && invoice.Status == string(billing.InvoiceOpen) &&
+		invoice.PaymentStatus != string(billing.InvoicePaymentProcessing), nil
 }
 
 var errOpenInvoiceClosing = apperr.New(http.StatusConflict, billing.CodeResourceConflict, "The customer's open invoice of these lines is closing; try again.")
@@ -571,16 +572,16 @@ func (s *Service) withLines(ctx context.Context, q *gen.Queries, merchantID uuid
 	return invoices[0], nil
 }
 
-// CancelMerchantInvoice withdraws an open invoice the merchant created.
-func (s *Service) CancelMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoice, error) {
+// VoidMerchantInvoice voids an open invoice the merchant created.
+func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoice, error) {
 	invoice, err := s.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if invoice.Origin != string(billing.InvoiceOriginMerchant) {
-		return nil, ErrNotCancelable
+		return nil, ErrNotVoidable
 	}
-	if err := s.close(ctx, uuid.Nil, id, billing.InvoiceCanceled); err != nil {
+	if err := s.close(ctx, uuid.Nil, id, billing.InvoiceVoid); err != nil {
 		return nil, err
 	}
 	return s.Get(ctx, id)
@@ -608,7 +609,7 @@ func (s *Service) ExpireIfDue(ctx context.Context, invoice *Invoice) (*Invoice, 
 	return s.GetForCustomer(ctx, invoice.CustomerID, invoice.ID)
 }
 
-// close moves a live invoice to canceled or expired. A zero customerID is the
+// close moves a live invoice to canceled, expired or void. A zero customerID is the
 // system (expiry) or the merchant.
 func (s *Service) close(ctx context.Context, customerID, id uuid.UUID, status billing.InvoiceStatus) error {
 	mid, err := merchant.Require(ctx)
@@ -617,6 +618,10 @@ func (s *Service) close(ctx context.Context, customerID, id uuid.UUID, status bi
 	}
 	var awaiting *uuid.UUID
 	var refused error
+	closeRefusal := ErrNotCancelable
+	if status == billing.InvoiceVoid {
+		closeRefusal = ErrNotVoidable
+	}
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.DB.NewWithPgxTx(tx)
 		invoice, err := s.load(ctx, d.Gen(ctx), mid.UUID(), id, true)
@@ -630,22 +635,25 @@ func (s *Service) close(ctx context.Context, customerID, id uuid.UUID, status bi
 			if status == billing.InvoiceExpired {
 				return nil
 			}
-			return ErrNotCancelable
+			return closeRefusal
 		}
 		if invoice.Origin == string(billing.InvoiceOriginSubscription) {
 			if status == billing.InvoiceExpired {
 				return nil
 			}
+			if status == billing.InvoiceVoid {
+				return closeRefusal
+			}
 			return ErrRenewalCancel
 		}
 		if status == billing.InvoiceCanceled && customerID != uuid.Nil && invoice.Origin != string(billing.InvoiceOriginCustomer) {
-			return ErrNotCancelable
+			return closeRefusal
 		}
-		if invoice.Status != string(billing.InvoiceOpen) {
+		if invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) {
 			if status == billing.InvoiceExpired {
 				return nil
 			}
-			return ErrNotCancelable
+			return closeRefusal
 		}
 		now := s.now()
 		if status == billing.InvoiceExpired && !Expired(invoice.BillingInvoice, now) {
@@ -689,7 +697,11 @@ func (s *Service) closeLocked(ctx context.Context, d *db.DB, invoice *Invoice, s
 		return nil, err
 	}
 	invoice.Status, invoice.PaymentStatus = string(status), string(billing.InvoicePaymentRequiresPaymentMethod)
-	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice."+string(status), now, nil); err != nil {
+	kind := "invoice." + string(status)
+	if status == billing.InvoiceVoid {
+		kind = "invoice.voided"
+	}
+	if err := s.event(ctx, q, &invoice.BillingInvoice, kind, now, nil); err != nil {
 		return nil, err
 	}
 	return awaiting, notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID)

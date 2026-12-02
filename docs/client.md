@@ -460,7 +460,7 @@ A price id is `product-key:price-key:v1` (`billing.ParsePriceID`). Edits are mer
 
 ## Invoices and checkout
 
-Every bill is an invoice: a purchase, a renewal OpenRails or a provider runs, a usage bill. An invoice's lines are priced and frozen; its payments are the money that moved. `status` is `open`, `processing`, `complete`, `canceled`, `expired`, `void` (a renewal left unowed, or a voided usage invoice) or `uncollectible` (a usage invoice written off); `collection_owner` says who collects (`engine`, `nmi_schedule`, `provider`). Only a customer's own purchase (`origin: customer`) expires, a day after it is made, as a Stripe Checkout session does; a merchant invoice, a renewal and a usage bill never do. The customer's `GET /v1/me/invoices` leaves out purchases that expired unpaid; the merchant's list keeps them.
+Every bill is an invoice: a purchase, a renewal OpenRails or a provider runs, a usage bill. An invoice's lines are priced and frozen; its payments are the money that moved. `status` is `open`, `paid`, `canceled`, `expired`, `void` or `uncollectible`. An invoice stays open while its payment is processing; `collection_owner` says who collects (`engine`, `nmi_schedule`, `provider`). Only a customer's own purchase (`origin: customer`) expires, a day after it is made, as a Stripe Checkout session does; a merchant invoice, a renewal and a usage bill never do. The customer's `GET /v1/me/invoices` leaves out purchases that expired unpaid; the merchant's list keeps them.
 
 **In the browser** the signed-in customer buys with billing-ui. Your server reads
 the products it sells (`ListProducts`, `billing.BuyerPrices`) into its page:
@@ -518,7 +518,7 @@ return *invoice.PayURL, nil // redirect the buyer there
 Generate the idempotency key when the buyer decides to buy, store it with the
 cart, and resend it on every retry: the same key recovers the same invoice and URL;
 a new key is a new purchase (a duplicate subscription or permanent product is
-refused, a timed pass or credit pack sells again). Fulfil on the `invoice.completed`
+refused, a timed pass or credit pack sells again). Fulfil on the `invoice.paid`
 event ([events](#events)) or a read of the invoice, never on billing-ui's `onPaid`
 or the redirect to `success_url`.
 
@@ -546,7 +546,7 @@ Paying in the customer's own API (`POST /v1/me/invoices` with `payment`, or `/{i
 | `CreateInvoice` | a bill for a customer: open until paid or canceled, it never expires; only that customer pays it, signed in or through `pay_url`; takes `idempotencyKey` |
 | `GetInvoice`, `ListInvoices` | read invoices: filter by customer, price, subscription, `origin` (`customer`, `merchant`, `subscription`, `usage`), status, overdue |
 | `GetInvoiceCollectionAttempt` | the outcome of one pay attempt by its idempotency key, after a lost response |
-| `CancelInvoice` | withdraw an open invoice `CreateInvoice` made (settle an unresolved payment first) |
+| `VoidInvoice` | void an open merchant invoice while its payment is idle or waiting for the customer |
 | `WaiveInvoiceBalance` | void a usage invoice and write off what it owes |
 | `MarkInvoiceUncollectible` | stop collecting and keep the debt |
 | `ListRenewals`, `GetRenewal` | renewal bills OpenRails runs |
@@ -952,7 +952,7 @@ for {
 		return err
 	}
 	page, err := shop.ListEvents(ctx, billing.EventListParams{After: cursor, Limit: 100,
-		Types: []string{string(billing.HostEventInvoiceCompleted)}})
+		Types: []string{string(billing.HostEventInvoicePaid)}})
 	var status *billing.StatusError
 	if errors.As(err, &status) && status.Code == billing.CodeEventCursorExpired {
 		return rebuild(ctx, db) // 410: re-derive your state, then start a new cursor
@@ -991,7 +991,7 @@ cursor. `EventReader()` adapts the client to the helpers module's
 
 The envelope: `id`, `merchant_id`, `source`, `type`, `version`, `occurred_at`,
 `recorded_at`, `subject` and `data`, money as decimal strings. Host events are
-the `billing.HostEventType` constants: `invoice.completed`, `invoice.expired`,
+the `billing.HostEventType` constants: `invoice.paid`, `invoice.expired`,
 `invoice.payment_failed`, `mandate.revoked`, `delinquency.*`, `balance.low`,
 `balance.depleted`, `product.entitlements_changed`, `destructive.hold_opened`
 and `destructive.hold_cleared`, among others. Customer notices
@@ -1277,7 +1277,7 @@ curl --fail-with-body -X POST "$OPENRAILS_API_URL/v1/app/invoices" \
   -H 'Content-Type: application/json' \
   -d '{"customer_id":"4d1c5f2e-…","lines":[{"price_id":"course-101:purchase:v1"}],
        "pay_url":{"success_url":"https://shop.example/thanks?invoice={INVOICE_ID}"}}'
-curl --fail-with-body "$OPENRAILS_API_URL/v1/app/events?type=invoice.completed&after=$CURSOR" \
+curl --fail-with-body "$OPENRAILS_API_URL/v1/app/events?type=invoice.paid&after=$CURSOR" \
   -H "Authorization: Bearer $OPENRAILS_API_KEY"
 curl --fail-with-body -X POST "$OPENRAILS_API_URL/v1/app/entitlements/check" \
   -H "Authorization: Bearer $OPENRAILS_API_KEY" -H 'Content-Type: application/json' \

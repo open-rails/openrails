@@ -64,7 +64,7 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			var invoice billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &invoice))
-			require.Equal(t, billing.InvoiceComplete, invoice.Status)
+			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			return invoice
 		}
 		first := buy(price.ID, "consumable-first")
@@ -326,7 +326,7 @@ func TestPublicEntitlements(t *testing.T) {
 				}
 				retained, err := a.alphaRemote.GetInvoice(t.Context(), invoice.ID)
 				require.NoError(t, err)
-				require.Equal(t, billing.InvoiceComplete, retained.Status)
+				require.Equal(t, billing.InvoicePaid, retained.Status)
 				require.Equal(t, invoice.Payment.PaymentID, retained.Payment.PaymentID)
 				payment, err := a.alphaRemote.GetPayment(t.Context(), *invoice.Payment.PaymentID)
 				require.NoError(t, err)
@@ -379,7 +379,7 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			var invoice billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &invoice))
-			require.Equal(t, billing.InvoiceComplete, invoice.Status)
+			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			require.True(t, member(t, a, sub))
 		})
 		t.Run("membership-full-refund-of-an-earlier-period-ends-it-at-period-end", func(t *testing.T) {

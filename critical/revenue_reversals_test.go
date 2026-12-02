@@ -274,7 +274,7 @@ func TestRevenueReversals(t *testing.T) {
 		a.clock.Advance(time.Second)
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
-		require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoiceComplete }, 15*time.Second, 20*time.Millisecond)
+		require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 		invoice := oneUsageInvoice(t, a, customer)
 		var paid uuid.UUID
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND invoice_id=$2",
@@ -563,7 +563,7 @@ func TestRevenueReversals(t *testing.T) {
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			var invoice billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &invoice))
-			require.Equal(t, billing.InvoiceComplete, invoice.Status)
+			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			payment := *invoice.Payment.PaymentID
 			unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
 
@@ -637,7 +637,7 @@ func TestRevenueReversals(t *testing.T) {
 		a.clock.Advance(time.Second)
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
-		require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoiceComplete }, 15*time.Second, 20*time.Millisecond)
+		require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 		invoice := oneUsageInvoice(t, a, customer)
 		var paid uuid.UUID
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND invoice_id=$2",

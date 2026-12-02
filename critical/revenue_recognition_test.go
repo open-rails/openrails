@@ -473,7 +473,7 @@ func TestRevenueRecognition(t *testing.T) {
 					_, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-usage-receipt"})
 					require.NoError(t, err)
 				} else {
-					require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoiceComplete }, 15*time.Second, 20*time.Millisecond)
+					require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 				}
 				var payment uuid.UUID
 				var psp *uuid.UUID
@@ -1028,7 +1028,7 @@ func buy(t *testing.T, a *authorityWorld, provider *providerLedger, key string, 
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status, string(raw))
+	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return invoice
 }

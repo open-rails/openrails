@@ -186,7 +186,7 @@ func noStorePurchases(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	b, err := a.alpha.GetBalance(ctx, customer, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.EqualValues(t, 25_000_000, b.AvailableAmount)
@@ -219,7 +219,7 @@ func noStoreUsageInvoices(t *testing.T) {
 	runUsageDue(t, fleet)
 	require.Eventually(t, func() bool {
 		rows, err := a.alpha.ListInvoices(ctx, billing.InvoiceListParams{CustomerID: customer})
-		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
+		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
 	require.EqualValues(t, 20_000_000, invoice.Total)

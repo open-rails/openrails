@@ -239,7 +239,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var bought billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &bought))
-		require.Equal(t, billing.InvoiceComplete, bought.Status, string(raw))
+		require.Equal(t, billing.InvoicePaid, bought.Status, string(raw))
 		team := *bought.Lines[0].SubscriptionID
 		w.clock.Advance(12 * time.Hour)
 		status, raw = w.request(t, http.MethodPost, "/v1/me/subscriptions/"+team.String()+"/change", w.aliceToken, map[string]any{"quantity": 5}, map[string]string{"Idempotency-Key": "more-seats"})

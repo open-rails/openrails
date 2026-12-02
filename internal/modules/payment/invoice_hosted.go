@@ -113,7 +113,7 @@ func (s *CollectionAttemptService) payInvoiceHosted(ctx context.Context, in Invo
 			return err
 		}
 		switch {
-		case current.Status == string(billing.InvoiceProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
+		case current.PaymentStatus == string(billing.InvoicePaymentProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
 			return invoices.ErrInProgress
 		case current.CollectionOwner != string(billing.InvoiceCollectionEngine):
 			return invoices.ErrNotPayable

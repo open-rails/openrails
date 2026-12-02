@@ -179,7 +179,7 @@ func (s *CollectionAttemptService) enrollSolanaInvoice(ctx context.Context, atte
 		if err != nil {
 			return err
 		}
-		if invoice.Status == string(billing.InvoiceComplete) && invoice.AttemptID != nil && *invoice.AttemptID == attempt.ID {
+		if invoice.Status == string(billing.InvoicePaid) && invoice.AttemptID != nil && *invoice.AttemptID == attempt.ID {
 			return nil
 		}
 		if live, err := solanaInvoiceLive(ctx, d, attempt, s.now().UTC()); err != nil || !live {
@@ -204,7 +204,7 @@ func (s *CollectionAttemptService) enrollSolanaInvoice(ctx context.Context, atte
 		if err != nil {
 			return err
 		}
-		if outcome != invoices.OutcomeComplete {
+		if outcome != invoices.OutcomePaid {
 			return fmt.Errorf("invoice %s did not complete from its Solana subscription: %s", invoice.ID, outcome)
 		}
 		paid, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid.UUID(), ID: payment})

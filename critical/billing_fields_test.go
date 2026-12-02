@@ -158,7 +158,7 @@ func TestBillingFields(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var invoice billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.Equal(t, billing.InvoiceComplete, invoice.Status)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.Equal(t, "add_customer", s.sold(t).Get("customer_vault"))
 		require.Equal(t, "DE", s.sold(t).Get("country"))
 		require.False(t, s.sold(t).Has("zip"))

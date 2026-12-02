@@ -46,9 +46,9 @@ func TestPublicLifecycle(t *testing.T) {
 		require.Positive(t, count)
 		require.EqualValues(t, 30_000_000, owed)
 		owedIsReceivable(t, a, customer, owed)
-		canceled, err := a.alphaRemote.CancelInvoice(t.Context(), created.ID)
+		voided, err := a.alphaRemote.VoidInvoice(t.Context(), created.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceCanceled, canceled.Status)
+		require.Equal(t, billing.InvoiceVoid, voided.Status)
 	})
 
 	t.Run("OR-J04-S02/cached-catalog-and-credentials-remain-merchant-bound", func(t *testing.T) {

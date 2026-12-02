@@ -519,7 +519,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.ErrorAs(t, err, &refusal)
 		require.Equal(t, billing.CodeMessageTemplateInvalid, refusal.Code)
 		require.Contains(t, refusal.Message, "lt cannot order a bool", "a comparison it cannot make is named as one")
-		_, err = a.alpha.PreviewMessage(t.Context(), billing.PreviewMessageParams{EventType: "invoice.completed"})
+		_, err = a.alpha.PreviewMessage(t.Context(), billing.PreviewMessageParams{EventType: "invoice.paid"})
 		require.ErrorAs(t, err, &refusal)
 		require.Equal(t, billing.CodeInvalidParam, refusal.Code)
 		require.Equal(t, "event_type", deref(refusal.Param))
@@ -1093,11 +1093,11 @@ func factEmitted(t *testing.T, client *openrails.Client, eventType string, custo
 	return false
 }
 
-// invoiceCompletedFor is whether client's log holds an invoice.completed
+// invoiceCompletedFor is whether client's log holds an invoice.paid
 // fact naming customer.
 func invoiceCompletedFor(t *testing.T, client *openrails.Client, customer billing.CustomerID) bool {
 	t.Helper()
-	page, err := client.ListEvents(t.Context(), billing.EventListParams{Types: []string{string(billing.HostEventInvoiceCompleted)}, Limit: 100})
+	page, err := client.ListEvents(t.Context(), billing.EventListParams{Types: []string{string(billing.HostEventInvoicePaid)}, Limit: 100})
 	require.NoError(t, err)
 	for _, e := range page.Events {
 		var data struct {

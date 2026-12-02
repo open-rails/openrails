@@ -14,8 +14,7 @@ and collecting what is unpaid [collection and dunning](dunning.md).
 
 - **Invoice** (`in_`, `invoices`): frozen lines and a total in one currency for one
   customer; `origin` `customer`, `merchant`, `subscription` (a renewal) or `usage`.
-  Status `open`, `processing`, `complete`, or closed unpaid as `canceled` or
-  `expired`; a renewal or usage invoice can also end `void` or `uncollectible`.
+  Status `open` or `paid`. A checkout can end `canceled` or `expired`, and a bill can end `void` or `uncollectible`. An invoice stays open while its payment is processing.
   Only `collection_owner = engine` invoices are charged here
   ([provider-managed invoices](../client.md#invoices-and-checkout)).
 - **Line** (`invoice_lines`): price, product, quantity, amounts, ownership rule and
@@ -47,7 +46,7 @@ customer asking again for the same lines (not from a cart) gets the open invoice
 back (`FindOrCreate`, `lines_digest`, `invoices_open_lines_key`); their own unpaid
 one-line invoice of another price of the product is canceled for the new one. A
 cart invoice empties the cart in the same transaction (`takeCart`). A zero total
-completes at once. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (`payFromBalance`): each line draws the live lots, soonest expiry first, one `credit_spend` per lot at (`invoice`, `invoice_line`, line) naming the invoice, after the customer's pending usage and running charges posted (lots are spent in time order), and a balance short of the total is `insufficient_credits` with nothing written. It has no payment (`invoices_complete_payment_check`), takes no `payment` or pay URL, and keeps the request's `Idempotency-Key`, which is required, so a retry answers it. Lifetimes: a customer's purchase expires after `invoices.CustomerTTL` (24 h, Stripe Checkout's); a merchant invoice is a bill and never expires, though its pay URL does (`paymentpage.Plan`: an hour, 30 minutes to 24 hours).
+completes at once. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (`payFromBalance`): each line draws the live lots, soonest expiry first, one `credit_spend` per lot at (`invoice`, `invoice_line`, line) naming the invoice, after the customer's pending usage and running charges posted (lots are spent in time order), and a balance short of the total is `insufficient_credits` with nothing written. It has no payment (`invoices_paid_payment_check`), takes no `payment` or pay URL, and keeps the request's `Idempotency-Key`, which is required, so a retry answers it. Lifetimes: a customer's purchase expires after `invoices.CustomerTTL` (24 h, Stripe Checkout's); a merchant invoice is a bill and never expires, though its pay URL does (`paymentpage.Plan`: an hour, 30 minutes to 24 hours).
 
 **Pay.** `payment.CollectionAttemptService.PayInvoice` (`internal/modules/payment/invoice_pay.go`)
 takes exactly one payment:
@@ -68,15 +67,14 @@ takes exactly one payment:
 **Settle.** A qualified receipt completes the intent and, in that transaction,
 `invoices.Service.Paid` (`settle.go`): the payment, a number from `invoice_number_seq`,
 each line fulfilled (product access, a credit lot or a subscription), claims
-handed to what they produced, the receipt notice and `invoice.completed`. A definite
+handed to what they produced, the receipt notice and `invoice.paid`. A definite
 decline (`Declined`) reopens the invoice with `last_payment_error`; a challenge
 (`Pending`) waits for `POST …/confirm`, which reads the provider (`ConfirmInvoice`).
 
 **Books.** Storing a payment books its money in the general ledger (`cash_received` into `unapplied_cash`). When an invoice completes, by `Paid`, `RecordRemittance`, a renewal (`RenewalPaid`) or a provider's bill (`observed.Record`), `books.ApplyInvoice` applies its money to its lines (`cash_applied`, and `revenue_adjusted` for a provider's non-cash settlement) and gives each line a revenue schedule over the service it sells: a subscription's period, an access window, or delivery at once. A late or second payment stays unapplied. An invoice in a merchant's own unit has no payment: its lines' spends released each lot's money into `deferred_revenue` in the lot's paid currency, naming the schedule `books.CreditLineSchedule(line, currency)`, and applying it creates one schedule per currency, funded with exactly that (`applyUnitInvoice`); money released into it later adds to its funding, and `ledger-audit` fails a release with no schedule. See [books](books.md#cash-and-revenue-recognition).
 
 **Close.** A customer can cancel only an invoice with origin `customer`; usage
-invoices cannot be canceled by customers, and merchant-created invoices can be
-canceled only through the merchant route. Subscription invoices keep their
+invoices belong to the merchant. An issued bill can be voided through the merchant route while its payment is idle or waiting for the customer. Subscription invoices keep their
 refusal: cancel the subscription instead. `close` cancels or expires an open
 invoice, releases its claims and
 abandons a challenged attempt at the provider (`AbandonCollectionAttempt`). Only a
@@ -84,10 +82,10 @@ customer's purchase has `expires_at`: one past it reads expired at once
 (`Invoice.AsOf`), the `openrails.invoice_expiry` scan of the hourly billing pass
 (`InvoiceExpiryWorker`) writes it, and the customer's own list leaves it out
 (`ListFilter.OmitExpiredPurchases`). Money landing on
-a closed invoice revives it while its claims are free; otherwise it is recorded,
+a canceled or expired purchase revives it while its claims are free; otherwise it is recorded,
 its full refund is queued (`intents.RefundLateInvoicePayment`; CCBill's is left to a
-person) and a critical `life.invoice.late_payment` is raised, as for a second
-payment of a complete invoice (`PaidAgain`). `RecordExternalPayment`
+person) and a critical `life.invoice.late_payment` is raised. The same refund path holds money received for a void invoice and a second
+payment of a paid invoice (`PaidAgain`). `RecordExternalPayment`
 (`RecordRemittance`) pays an open invoice with money received elsewhere: exactly the
 total, no recurring line, replayed by `transaction_id`.
 
@@ -118,14 +116,14 @@ pins `{id}` to the secret's invoice. Framing follows `checkout.embed_origins`.
 | Caller | Routes |
 |---|---|
 | Customer (`/v1/me`) | `GET/DELETE /v1/me/cart`, `PUT /v1/me/cart/lines/{price_id}`, `POST /v1/me/invoices/preview`, `POST/GET /v1/me/invoices`, `GET /v1/me/invoices/{id}`, `GET …/collection-attempt`, `POST …/pay`, `…/confirm`, `…/cancel`, `…/pay-url-failure` |
-| Merchant backend | `POST /v1/app/invoices/preview`, `POST /v1/app/invoices`, `POST /v1/app/invoices/{id}/cancel`, `GET /v1/app/invoices/{id}/collection-attempt` |
+| Merchant backend | `POST /v1/app/invoices/preview`, `POST /v1/app/invoices`, `POST /v1/app/invoices/{id}/void`, `GET /v1/app/invoices/{id}/collection-attempt` |
 | Staff | `GET /v1/admin/invoices`, `GET /v1/admin/invoices/{id}`, `POST /v1/admin/payments` |
 | Wallet | `GET/POST /v1/invoices/{id}/solana-pay` |
 
-- Go: `Client.PreviewInvoice`, `CreateInvoice`, `CancelInvoice`, `GetInvoiceCollectionAttempt`,
+- Go: `Client.PreviewInvoice`, `CreateInvoice`, `VoidInvoice`, `GetInvoiceCollectionAttempt`,
   `ListInvoices`, `GetInvoice`, `RecordExternalPayment`; `Engine.CheckoutPage`.
 - Configuration: `checkout_origin` (`openrails.Config.CheckoutOrigin`); merchant settings `checkout.embed_origins`.
-- Events: `invoice.completed` (fulfil on it), `invoice.payment_failed`,
+- Events: `invoice.paid` (fulfil on it), `invoice.payment_failed`,
   `invoice.requires_action`, `invoice.canceled`, `invoice.expired`.
 - Guides: [payment page](../client.md#invoices-and-checkout), [provider intents](../standalone.md#provider-intents).
 
@@ -151,7 +149,7 @@ Checks:
 ### 2. Agreement with providers
 `ConfirmInvoice` reads the provider, never trusting the browser. A lost sale answer
 is settled by reads (`collect`, `absentSale`). NMI's definitive decline under
-its order ends it unpaid. An empty order search keeps it `processing` with a
+its order ends it unpaid. An empty order search keeps its payment `processing` with a
 high `life.sale.unresolved` finding until 24 hours after `submitted_at`, then
 releases it unpaid. A retained payment receipt prevents release. An operator may
 release an empty order earlier with

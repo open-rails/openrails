@@ -1260,7 +1260,7 @@ func disputeOtherCardCredits(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var invoice billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.Equal(t, billing.InvoiceComplete, invoice.Status)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.NotNil(t, invoice.Payment)
 		require.Equal(t, &card, invoice.Payment.PaymentMethodID)
 		require.NotNil(t, invoice.Payment.PaymentID)
@@ -1496,7 +1496,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	otherPayment := *invoice.Payment.PaymentID
 	otherSubscription := *invoice.Lines[0].SubscriptionID
 	startFleet(t, a.world)
@@ -1668,7 +1668,7 @@ func disputeNMIClosest(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	otherPayment := *invoice.Payment.PaymentID
 	require.NotEqual(t, payment.ID, otherPayment)
@@ -1731,7 +1731,7 @@ func disputeNMISameDay(t *testing.T) {
 				require.Equal(t, http.StatusCreated, status, string(raw))
 				var invoice billing.Invoice
 				require.NoError(t, json.Unmarshal(raw, &invoice))
-				require.Equal(t, billing.InvoiceComplete, invoice.Status)
+				require.Equal(t, billing.InvoicePaid, invoice.Status)
 				require.NotNil(t, invoice.Payment.PaymentID)
 				payments[i] = *invoice.Payment.PaymentID
 			}
@@ -1812,7 +1812,7 @@ func nmiTwoCharges(t *testing.T) (*authorityWorld, billing.Payment, billing.Paym
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return a, paid.Items[0], *invoice.Payment.PaymentID
 }

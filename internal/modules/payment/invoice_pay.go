@@ -435,7 +435,7 @@ func (s *CollectionAttemptService) invoiceComplete(ctx context.Context, id uuid.
 		current, err = s.db.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: id})
 		return err
 	})
-	return err == nil && current.Status == string(billing.InvoiceComplete)
+	return err == nil && current.Status == string(billing.InvoicePaid)
 }
 
 // newCard is a card just entered, as the invoice's charge saves it.
@@ -594,7 +594,7 @@ func (s *CollectionAttemptService) payInvoice(ctx context.Context, in InvoicePay
 		switch {
 		case current.CollectionOwner != string(billing.InvoiceCollectionEngine):
 			return invoices.ErrNotPayable
-		case current.Status == string(billing.InvoiceProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
+		case current.PaymentStatus == string(billing.InvoicePaymentProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
 			return invoices.ErrInProgress
 		case !invoices.Payable(current, now):
 			return invoices.ErrNotPayable
@@ -987,7 +987,7 @@ func (s *CollectionAttemptService) ConfirmInvoice(ctx context.Context, invoice *
 	// A settled invoice answers as it stands, whoever collects it now (a
 	// settled enrollment hands its invoice to the provider). Any other invoice
 	// is confirmed only while the engine collects it.
-	if invoice.Status == string(billing.InvoiceComplete) {
+	if invoice.Status == string(billing.InvoicePaid) {
 		return InvoiceCharge{}, nil
 	}
 	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) {
@@ -1001,7 +1001,7 @@ func (s *CollectionAttemptService) ConfirmInvoice(ctx context.Context, invoice *
 		}
 		return InvoiceCharge{}, err
 	}
-	if invoice.AttemptID == nil || (!invoice.AwaitsCustomer() && invoice.Status != string(billing.InvoiceProcessing)) {
+	if invoice.AttemptID == nil || (!invoice.AwaitsCustomer() && invoice.PaymentStatus != string(billing.InvoicePaymentProcessing)) {
 		return InvoiceCharge{}, nil
 	}
 	attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.AttemptID)

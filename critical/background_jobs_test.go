@@ -360,15 +360,13 @@ func TestBackgroundJobs(t *testing.T) {
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
-		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		_, price := publicSale(t, a, "retained-invoice", 9_990_000, nil)
-		unpaid, err := a.alphaRemote.CreateInvoice(t.Context(), "closed-unpaid", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
-		require.NoError(t, err)
-		_, err = a.alphaRemote.CancelInvoice(t.Context(), unpaid.ID)
-		require.NoError(t, err)
+		unpaid := openPurchase(t, a, price.ID, 1)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+unpaid.ID.String()+"/cancel", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
 		challenged := saleInput(t, a, p)
 		p.core.SetDecline("4242", "auth")
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, challenged, map[string]string{"Idempotency-Key": "abandoned-challenge"})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, challenged, map[string]string{"Idempotency-Key": "abandoned-challenge"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var waiting billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &waiting))
@@ -381,7 +379,7 @@ func TestBackgroundJobs(t *testing.T) {
 		require.Contains(t, []string{"created", "requires_action"}, attempt())
 		// A gate lease that stopped syncing; it is kept 61 days past its last sync.
 		leases := pgx.Identifier{w.schema, "leases"}.Sanitize()
-		_, err = w.pool.Exec(t.Context(), "INSERT INTO "+leases+" (merchant_id, id, created_at, last_sync_at, settled_through_n, receipts) VALUES ($1, $2, $3, $3, 0, '[]')",
+		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+leases+" (merchant_id, id, created_at, last_sync_at, settled_through_n, receipts) VALUES ($1, $2, $3, $3, 0, '[]')",
 			w.alpha.MerchantID().UUID(), uuid.New(), w.clock.Now())
 		require.NoError(t, err)
 		leaseCount := func() int {

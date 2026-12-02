@@ -218,13 +218,13 @@ func TestMerchantControls(t *testing.T) {
 		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, invoices.Items, 1, "the usage is billed")
-		require.NotEqual(t, billing.InvoiceComplete, invoices.Items[0].Status, "and its collection waits")
+		require.NotEqual(t, billing.InvoicePaid, invoices.Items[0].Status, "and its collection waits")
 		p.money(t, 0, 0)
 		operator(t, a.world, "rebills", "release", "alpha", "incident resolved")
 		runUsageDue(t, fleet)
 		require.Eventually(t, func() bool {
 			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
+			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		p.money(t, 1, 3000)
 	})

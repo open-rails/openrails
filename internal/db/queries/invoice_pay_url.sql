@@ -9,7 +9,7 @@ SET pay_url_secret_hash = sqlc.arg(secret_hash)::bytea,
     embedded = sqlc.arg(embedded)::boolean,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND origin = 'merchant' AND status = 'open' AND pay_url_secret_hash IS NULL;
+  AND origin = 'merchant' AND status = 'open' AND payment_status <> 'processing' AND pay_url_secret_hash IS NULL;
 
 -- Credential directory: resolve only a complete secret's hash before any
 -- merchant connection is pinned. Two rows reveal ambiguity, never a choice.
@@ -77,5 +77,5 @@ SET pay_url_secret_hash = sqlc.arg(secret_hash)::bytea,
     embedded = true,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND origin = 'customer' AND status = 'open' AND collection_owner = 'engine'
+  AND origin = 'customer' AND status = 'open' AND payment_status <> 'processing' AND collection_owner = 'engine'
   AND expires_at > sqlc.arg(now)::timestamptz;

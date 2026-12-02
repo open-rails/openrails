@@ -70,7 +70,7 @@ func unknownSale(t *testing.T, a *authorityWorld, p *providerLedger) (*river.Cli
 	require.Len(t, invoices.Items, 1)
 	invoice := invoices.Items[0]
 	require.Equal(t, billing.InvoicePaymentProcessing, invoice.Payment.Status)
-	require.NotEqual(t, billing.InvoiceComplete, invoice.Status)
+	require.NotEqual(t, billing.InvoicePaid, invoice.Status)
 	effects := p.effects(t)
 	require.Len(t, effects, 1)
 	require.EqualValues(t, 3000, effects[0].Amount)
@@ -101,14 +101,14 @@ func settledSale(t *testing.T, a *authorityWorld, p *providerLedger, id billing.
 	require.Eventually(t, func() bool {
 		var err error
 		invoice, err = a.alpha.GetInvoice(t.Context(), id)
-		return err == nil && invoice.Status == billing.InvoiceComplete
+		return err == nil && invoice.Status == billing.InvoicePaid
 	}, 20*time.Second, 20*time.Millisecond)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	payment, err := a.alpha.GetPayment(t.Context(), *invoice.Payment.PaymentID)
 	require.NoError(t, err)
 	require.EqualValues(t, 30_000_000, payment.Amount)
 	require.Equal(t, billing.PaymentSucceeded, payment.Status)
-	events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+	events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 	require.NoError(t, err)
 	require.Len(t, events.Events, 2)
 	require.Len(t, p.effects(t), 1)
@@ -269,7 +269,7 @@ func TestCallbackContracts(t *testing.T) {
 				current, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
 				require.NoError(t, err)
 				require.Equal(t, billing.InvoicePaymentProcessing, current.Payment.Status)
-				facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+				facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 				require.NoError(t, err)
 				require.Empty(t, facts.Events)
 				require.Len(t, p.effects(t), 1)
@@ -351,7 +351,7 @@ func TestCallbackContracts(t *testing.T) {
 		var settled *billing.Invoice
 		require.Eventually(t, func() bool {
 			settled, err = a.alpha.GetInvoice(t.Context(), invoice.ID)
-			return err == nil && settled.Status == billing.InvoiceComplete
+			return err == nil && settled.Status == billing.InvoicePaid
 		}, 20*time.Second, 20*time.Millisecond)
 		require.NotNil(t, settled.Payment.PaymentID)
 		payment, err := a.alpha.GetPayment(t.Context(), *settled.Payment.PaymentID)
@@ -392,7 +392,7 @@ func TestCallbackContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, response)
 		settled, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceComplete, settled.Status)
+		require.Equal(t, billing.InvoicePaid, settled.Status)
 		require.NotNil(t, settled.Payment.PaymentID)
 		require.Len(t, p.effects(t), 1, "the provider charged once")
 	})

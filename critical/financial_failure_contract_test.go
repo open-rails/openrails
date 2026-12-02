@@ -51,20 +51,20 @@ func TestFinancialFailures(t *testing.T) {
 		if status < 400 {
 			var response billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &response))
-			require.NotEqual(t, billing.InvoiceComplete, response.Status, "a processing receipt cannot report rolled-back settlement as complete")
+			require.NotEqual(t, billing.InvoicePaid, response.Status, "a processing receipt cannot report rolled-back settlement as complete")
 			require.NotEqual(t, billing.InvoicePaymentSucceeded, response.Payment.Status)
 		}
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, invoices.Items, 1)
-		require.NotEqual(t, billing.InvoiceComplete, invoices.Items[0].Status)
+		require.NotEqual(t, billing.InvoicePaid, invoices.Items[0].Status)
 		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
 		for _, payment := range payments.Items {
 			require.NotEqual(t, billing.PaymentSucceeded, payment.Status)
 		}
-		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, facts.Events)
 		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})

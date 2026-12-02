@@ -124,7 +124,7 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 		require.Equal(t, 1, collectionAttempts(t, s.world, invoice))
 		current, err := s.alpha.GetInvoice(t.Context(), invoice)
 		require.NoError(t, err)
-		require.NotEqual(t, billing.InvoiceComplete, current.Status, "no wallet paid")
+		require.NotEqual(t, billing.InvoicePaid, current.Status, "no wallet paid")
 	})
 	t.Run("OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-04", "given")
@@ -142,6 +142,6 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 		require.Equal(t, 1, collectionAttempts(t, s.world, invoice))
 		current, err := s.alpha.GetInvoice(t.Context(), invoice)
 		require.NoError(t, err)
-		require.NotEqual(t, billing.InvoiceComplete, current.Status, "no wallet paid")
+		require.NotEqual(t, billing.InvoicePaid, current.Status, "no wallet paid")
 	})
 }

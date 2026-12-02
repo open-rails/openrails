@@ -225,7 +225,7 @@ func consolidatedMeasures(t *testing.T) {
 	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
 	paid, err := a.alpha.GetInvoice(t.Context(), recovered)
 	require.NoError(t, err)
-	require.Equal(t, billing.InvoiceComplete, paid.Status)
+	require.Equal(t, billing.InvoicePaid, paid.Status)
 	m.decline(t, "j53-failed")
 
 	from := a.clock.Now().Add(-time.Hour)
@@ -459,7 +459,7 @@ func sellOnce(t *testing.T, a *authorityWorld, p *providerLedger, key string, cu
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 }
 
 // A USD membership and a EUR sale, and prepaid credit held in both.

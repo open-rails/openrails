@@ -45,7 +45,7 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 		return payment.InvoiceCharge{}, false, errors.New("renewal invoice has no subscription")
 	}
 	switch {
-	case invoice.Status == string(billing.InvoiceProcessing) || invoice.AwaitsCustomer():
+	case invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) || invoice.AwaitsCustomer():
 		return payment.InvoiceCharge{}, false, invoices.ErrInProgress
 	case invoice.Status != string(billing.InvoiceOpen):
 		return payment.InvoiceCharge{}, false, invoices.ErrNotPayable

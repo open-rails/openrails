@@ -261,7 +261,7 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
             </p>
           )}
           {invoice.usage && <UsageActions invoice={invoice} />}
-          {!invoice.usage && invoice.status === "processing" && (
+          {!invoice.usage && invoice.payment.status === "processing" && (
             <p role="status">
               <AdminMessage
                 id={
@@ -474,7 +474,7 @@ function UsageActions({ invoice }: { invoice: Invoice }) {
   }
   return (
     <>
-      {invoice.status === "processing" && (
+      {invoice.payment.status === "processing" && (
         <p role="status">
           <AdminMessage
             id={
@@ -497,7 +497,7 @@ function UsageActions({ invoice }: { invoice: Invoice }) {
           </Button>
         ))}
       </div>
-      {!actions.length && invoice.status !== "processing" && (
+      {!actions.length && invoice.payment.status !== "processing" && (
         <p className="text-muted-foreground">
           <AdminMessage
             id={

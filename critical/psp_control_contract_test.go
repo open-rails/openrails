@@ -249,7 +249,7 @@ func TestPSPControls(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var invoice billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.Equal(t, billing.InvoiceComplete, invoice.Status)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		payment, err := a.alpha.GetPayment(t.Context(), *invoice.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, catalog.Currency("USD"), payment.Currency)

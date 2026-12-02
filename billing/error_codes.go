@@ -64,6 +64,7 @@ const (
 	CodeInvoicePaymentInProgress ErrorCode = "invoice_payment_in_progress"
 	CodeInvoiceNotPayable        ErrorCode = "invoice_not_payable"
 	CodeInvoiceNotCancelable     ErrorCode = "invoice_not_cancelable"
+	CodeInvoiceNotVoidable       ErrorCode = "invoice_not_voidable"
 	CodeInvoiceActionNotAllowed  ErrorCode = "invoice_action_not_allowed"
 	CodePaymentOptionUnavailable ErrorCode = "payment_option_unavailable"
 	// Payments recorded outside OpenRails.
@@ -404,8 +405,9 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeQuantityNotAllowed, 422, invalid, "A quantity was sent for a price that is not sold per seat."},
 	{CodeInvoiceTotalChanged, 409, invalid, "The invoice's total is not expected_total; preview it again."},
 	{CodeInvoicePaymentInProgress, 409, invalid, "A payment on this invoice is unresolved; read the invoice."},
-	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid, canceled or expired."},
-	{CodeInvoiceNotCancelable, 409, invalid, "Only an open invoice, or one awaiting the customer's action, can be canceled."},
+	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid, void, canceled or expired."},
+	{CodeInvoiceNotCancelable, 409, invalid, "Only an open checkout, or one awaiting the customer's action, can be canceled."},
+	{CodeInvoiceNotVoidable, 409, invalid, "An open merchant invoice can be voided while its payment is idle or awaiting the customer."},
 	{CodeInvoiceActionNotAllowed, 409, invalid, "The invoice's origin or status does not allow this action."},
 	{CodePaymentOptionUnavailable, 422, invalid, "No PSP that can take the invoice's lines accepts this payment."},
 	{CodeInvoiceHasRecurringLine, 409, invalid, "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid."},

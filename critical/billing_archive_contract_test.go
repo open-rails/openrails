@@ -334,7 +334,7 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, 200, status, string(raw))
 		var completed billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &completed))
-		require.Equal(t, billing.InvoiceComplete, completed.Status)
+		require.Equal(t, billing.InvoicePaid, completed.Status)
 		require.Len(t, provider.effects(t), 2)
 		require.EqualValues(t, 3000, provider.effects(t)[1].Amount)
 	})
@@ -371,13 +371,13 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var paid billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &paid))
-		require.Equal(t, billing.InvoiceComplete, paid.Status, string(raw))
+		require.Equal(t, billing.InvoicePaid, paid.Status, string(raw))
 		oneUsage(t, source.alpha, usageInput(customer, "archived-work", 3))
 		source.clock.Advance(time.Second)
 		runUsageDue(t, startFleet(t, source.world))
 		require.Eventually(t, func() bool {
 			rows, err := source.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
-			return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoiceComplete && rows.Items[1].Status == billing.InvoiceComplete
+			return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoicePaid && rows.Items[1].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		cards := func(w *world) map[string]string {
 			rows, err := w.pool.Query(t.Context(), "SELECT intent_type, result_evidence#>>'{qualified_receipt,nmi,card_brand}', result_evidence#>>'{qualified_receipt,nmi,card_last4}' FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE status = 'succeeded' AND result_evidence ? 'qualified_receipt'")
@@ -420,7 +420,7 @@ func TestBillingArchive(t *testing.T) {
 		var paid *billing.Invoice
 		require.Eventually(t, func() bool {
 			paid, err = source.alpha.GetInvoice(t.Context(), invoice.ID)
-			return err == nil && paid.Status == billing.InvoiceComplete
+			return err == nil && paid.Status == billing.InvoicePaid
 		}, 20*time.Second, 20*time.Millisecond)
 		require.NotNil(t, paid.Payment.PaymentID)
 		archive := archiveBytes(t, source.alpha)
@@ -429,7 +429,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		restored, err := client.GetInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceComplete, restored.Status)
+		require.Equal(t, billing.InvoicePaid, restored.Status)
 		require.Equal(t, paid.Payment.PaymentID, restored.Payment.PaymentID)
 	})
 	t.Run("OR-J31-S10/a-restored-solana-pull-runs-at-its-due-time", func(t *testing.T) {

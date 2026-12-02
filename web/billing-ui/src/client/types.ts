@@ -402,8 +402,7 @@ export type InvoiceLine = z.infer<typeof invoiceLineSchema>
 /**
  * A purchase, a subscription's renewal (`origin: subscription`) or usage
  * billed in arrears (`origin: usage`): frozen lines and total, read and paid
- * by its own customer. `status` is the invoice's (`open | processing |
- * complete | canceled | expired | void | uncollectible`); `payment.status`
+ * by its own customer. `status` is the invoice's (`open | paid | canceled | expired | void | uncollectible`); `payment.status`
  * its payment's (`requires_payment_method | requires_action | processing |
  * succeeded`).
  */

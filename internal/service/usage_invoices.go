@@ -110,9 +110,9 @@ func (s *Service) usageOptions(ctx context.Context, invoice *invoices.Invoice) (
 	return out, nil
 }
 
-// VoidMerchantInvoice voids an unpaid usage invoice: what it still owes is
+// VoidUsageInvoice voids an unpaid usage invoice: what it still owes is
 // written off and no longer collected.
-func (s *Service) VoidMerchantInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
+func (s *Service) VoidUsageInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
 	return s.usageAction(ctx, id, s.moneyService().VoidUsageInvoice)
 }
 

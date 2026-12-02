@@ -114,7 +114,7 @@ func TestRenewalAgreements(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var bought billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &bought))
-		require.Equal(t, billing.InvoiceComplete, bought.Status, string(raw))
+		require.Equal(t, billing.InvoicePaid, bought.Status, string(raw))
 		member, err := w.alpha.GetSubscription(t.Context(), *bought.Lines[0].SubscriptionID)
 		require.NoError(t, err)
 		w.clock.Advance(12 * time.Hour)

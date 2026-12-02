@@ -39,7 +39,7 @@ func TestCustomerAddress(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var invoice billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.Equal(t, billing.InvoiceComplete, invoice.Status, string(raw))
+		require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 		sales := sent("sale", false)
 		require.Len(t, sales, 1)
 		require.Equal(t, "customer", sales[0].Get("initiated_by"))

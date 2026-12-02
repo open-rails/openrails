@@ -124,7 +124,7 @@ test("OR-UI-01: exact cart, invoice ownership, account and customer policy", asy
   expect(paid.error).toBeUndefined()
   expect(paid.invoice).toMatchObject({
     id: facts.invoice.id,
-    status: "complete",
+    status: "paid",
     total: "29970000",
   })
   const receipt = await page.evaluate(
@@ -301,7 +301,7 @@ test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
     (id) => window.billing.confirmInvoice(id),
     purchase.invoice.id
   )
-  expect(complete.invoice.status).toBe("complete")
+  expect(complete.invoice.status).toBe("paid")
   let subscriptionID = complete.invoice.lines[0].subscription_id!
   const original = await page.evaluate(
     (id) => window.billing.getSubscription(id),

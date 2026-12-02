@@ -78,7 +78,7 @@ products:
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var invoice billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.Equal(t, billing.InvoiceComplete, invoice.Status)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.Nil(t, invoice.Lines[0].BillingIntervalHours)
 		require.Equal(t, 1, *invoice.Lines[0].BillingIntervalMonths)
 		subID := *invoice.Lines[0].SubscriptionID

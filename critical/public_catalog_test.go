@@ -45,7 +45,7 @@ func publicPurchase(t *testing.T, a *authorityWorld, p *providerLedger, price bi
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.Equal(t, billing.CustomerID(uuid.MustParse(a.alice.ID)), invoice.CustomerID)
 	require.Equal(t, total, invoice.Total)
 	require.NotNil(t, invoice.Payment.PaymentID)
@@ -908,7 +908,7 @@ products:
 		require.True(t, archived.Archived)
 		kept, err := a.alphaRemote.GetInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceComplete, kept.Status)
+		require.Equal(t, billing.InvoicePaid, kept.Status)
 		require.EqualValues(t, 9_990_000, kept.Total)
 		require.Equal(t, product.ID, *kept.Lines[0].ProductID)
 		payment, err := a.alphaRemote.GetPayment(t.Context(), *invoice.Payment.PaymentID)
@@ -964,7 +964,7 @@ products:
 		var paid billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &paid))
 		require.Equal(t, invoice.ID, paid.ID)
-		require.Equal(t, billing.InvoiceComplete, paid.Status)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
 		require.EqualValues(t, 29_970_000, paid.Total)
 		effects := p.effects(t)
 		require.Len(t, effects, 1)

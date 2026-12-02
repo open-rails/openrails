@@ -3260,7 +3260,10 @@
       "TestMerchantInvoicesStayOpen/OR-J08-S72/a-merchant-invoice-is-open-and-payable-well-past-30-days"
     ],
     "OR-J08-S73": [
-      "TestMerchantInvoicesStayOpen/OR-J08-S73/a-merchant-cancels-its-invoice-well-past-30-days"
+      "TestMerchantInvoicesStayOpen/OR-J08-S73/a-merchant-voids-its-invoice-well-past-30-days"
+    ],
+    "OR-J08-S75": [
+      "TestMerchantInvoicesStayOpen/OR-J08-S75/money-on-a-void-bill-is-refunded"
     ],
     "OR-J08-S74": [
       "TestMerchantInvoicesStayOpen/OR-J08-S74/the-customer-list-omits-an-expired-purchase-the-merchant-list-keeps-it"

@@ -125,7 +125,7 @@ func TestUnresolvedRouting(t *testing.T) {
 		}
 		require.Eventually(t, func() bool {
 			out, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
-			return err == nil && out.Status == billing.InvoiceComplete
+			return err == nil && out.Status == billing.InvoicePaid
 		}, 20*time.Second, 20*time.Millisecond)
 		retained, err = a.alpha.GetInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)

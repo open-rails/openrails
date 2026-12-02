@@ -54,7 +54,7 @@ func engineMembers(t *testing.T, a *authorityWorld, journal *nmiJournal, n int) 
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var invoice billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.Equal(t, billing.InvoiceComplete, invoice.Status)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.NotNil(t, invoice.Lines[0].SubscriptionID)
 		members[i] = breakerMember{user: user, token: token, sub: *invoice.Lines[0].SubscriptionID}
 	}
@@ -293,7 +293,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Len(t, bobs.Items, 1)
 		// A one-off purchase of hers is staff's to refund.
 		sale := payNMICheckout(t, a, nmiCheckoutInvoice(t, a, "tripped-sale", false), p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false)
-		require.Equal(t, billing.InvoiceComplete, sale.Status)
+		require.Equal(t, billing.InvoicePaid, sale.Status)
 		require.NotNil(t, sale.Payment.PaymentID)
 		// Alice's own cancel queues NMI's delete for the safety margin before
 		// her period ends.

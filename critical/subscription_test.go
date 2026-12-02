@@ -54,7 +54,7 @@ func buyMembership(t *testing.T, a *authorityWorld, client *openrails.Client, pr
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.Len(t, invoice.Lines, 1)
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
 	require.NotNil(t, invoice.Payment.PaymentID)
@@ -79,14 +79,14 @@ func TestSubscriptions(t *testing.T) {
 		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["membership:paid"])
-		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		settled, completed := 0, 0
 		for _, event := range facts.Events {
 			if event.Type == "payment.settled" {
 				settled++
 			}
-			if event.Type == "invoice.completed" {
+			if event.Type == "invoice.paid" {
 				completed++
 			}
 		}

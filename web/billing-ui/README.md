@@ -69,7 +69,7 @@ The browser never reads the catalog: your server reads the products it sells
   invoice of the same lines, so a second click, a reopened dialog or a reload pays
   one invoice.
 - `onPaid` is a hint. Grant access from your server's own check, or from the
-  `invoice.completed` event, never from the browser.
+  `invoice.paid` event, never from the browser.
 - `<InvoicePayment invoiceId>` pays an invoice your server created (`CreateInvoice`): saved cards, a new card, a hosted page, a Solana wallet, Apple and Google Pay through Stripe. `onSettled` follows completion. `returnUrl` must be on one of your app's return origins. Pass `invoice` when your page already read it: the form shows at once instead of reading it again.
 - A rail's own step is the invoice's `payment.next_action`: `redirect_to_url`
   (top window), `solana_pay` (a QR code or wallet link) or `authenticate` (the

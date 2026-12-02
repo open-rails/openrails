@@ -389,7 +389,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Equal(t, a.clock.Now().Before(accessEnd), access.Entitlements["nmi:engine"])
 				invoice, err := a.alpha.GetInvoice(t.Context(), billing.InvoiceID(accepted.InvoiceID))
 				require.NoError(t, err)
-				require.Equal(t, billing.InvoiceComplete, invoice.Status)
+				require.Equal(t, billing.InvoicePaid, invoice.Status)
 				require.Equal(t, billing.InvoicePaymentSucceeded, invoice.Payment.Status)
 				for _, at := range []time.Time{accepted.Renewal.PeriodEnd.Add(-time.Microsecond), accepted.Renewal.PeriodEnd, accepted.Renewal.PeriodEnd.Add(time.Hour), accessEnd.Add(-time.Microsecond), accessEnd, accessEnd.Add(time.Hour)} {
 					access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}, At: at})
@@ -449,7 +449,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Equal(t, http.StatusCreated, status, string(raw))
 				var invoice billing.Invoice
 				require.NoError(t, json.Unmarshal(raw, &invoice))
-				require.Equal(t, billing.InvoiceComplete, invoice.Status)
+				require.Equal(t, billing.InvoicePaid, invoice.Status)
 				require.NotEqual(t, billing.InvoiceID(accepted.InvoiceID), invoice.ID)
 				require.NotNil(t, invoice.Lines[0].SubscriptionID)
 				replacement := subscriptionState(t, a, *invoice.Lines[0].SubscriptionID, "active")
@@ -495,7 +495,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Equal(t, replacement, unchanged)
 				paidInvoice, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
 				require.NoError(t, err)
-				require.Equal(t, billing.InvoiceComplete, paidInvoice.Status)
+				require.Equal(t, billing.InvoicePaid, paidInvoice.Status)
 				require.Equal(t, billing.InvoicePaymentSucceeded, paidInvoice.Payment.Status)
 				access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{entitlement}, At: accepted.Renewal.PeriodEnd})
 				require.NoError(t, err)
@@ -519,7 +519,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			var invoice billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &invoice))
-			require.NotEqual(t, billing.InvoiceComplete, invoice.Status)
+			require.NotEqual(t, billing.InvoicePaid, invoice.Status)
 			p.core.Reveal()
 			rt := embedded.Graph(a.engine).Runtime
 			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {

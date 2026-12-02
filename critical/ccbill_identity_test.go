@@ -778,7 +778,7 @@ func TestCCBillIdentity(t *testing.T) {
 			Payment: billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "card-after-page"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.Equal(t, billing.InvoiceComplete, invoice.Status, string(raw))
+		require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 		card := *invoice.Payment.PaymentID
 
 		// The page is completed after all: CCBill charged her twice and bills a
@@ -794,7 +794,7 @@ func TestCCBillIdentity(t *testing.T) {
 		}
 		paid, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceComplete, paid.Status)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
 		require.Equal(t, card, *paid.Payment.PaymentID, "the card still pays the invoice")
 		listed, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: alice})
 		require.NoError(t, err)
@@ -929,7 +929,7 @@ func secondLateSale(t *testing.T, closing billing.InvoiceStatus) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var bought billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &bought))
-	require.Equal(t, billing.InvoiceComplete, bought.Status, string(raw))
+	require.Equal(t, billing.InvoicePaid, bought.Status, string(raw))
 
 	// Both pages are completed after all. Each sale is held for refund
 	// with its repair; the second is not refused as a duplicate.
@@ -1060,7 +1060,7 @@ func lateChallengeBesideSale(t *testing.T, elsewhere bool) {
 		require.Equal(t, billing.InvoiceCanceled, closed.Status)
 		membership = billing.RailStripe
 	} else {
-		require.Equal(t, billing.InvoiceComplete, closed.Status)
+		require.Equal(t, billing.InvoicePaid, closed.Status)
 	}
 	require.Equal(t, membership, onlySubscription(t, a.alpha, alice).Rail, "one membership, never the held charge's")
 	late, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.invoice.late_payment"})

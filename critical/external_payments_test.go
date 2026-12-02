@@ -34,7 +34,7 @@ func TestExternalPayments(t *testing.T) {
 		require.Equal(t, customer, payment.CustomerID)
 		after, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceComplete, after.Status)
+		require.Equal(t, billing.InvoicePaid, after.Status)
 		require.Equal(t, payment.ID, *after.Payment.PaymentID)
 		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)

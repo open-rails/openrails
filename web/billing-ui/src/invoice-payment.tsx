@@ -90,7 +90,7 @@ const platformCard = (psp: PspConfig) =>
   psp.flow === "tokenize" && !psp.status && !!psp.config?.public_api_key
 
 const settled = (invoice: Invoice) =>
-  invoice.status === "complete" || invoice.status === "processing"
+  invoice.status === "paid" || invoice.payment.status === "processing"
 
 // pageURL is where a hosted payment page returns the customer: this page,
 // without its query or fragment, which may hold what a URL must not carry.
@@ -232,7 +232,7 @@ export function InvoicePayment({
   // A processing invoice is confirmed later: show the decline or the receipt
   // once OpenRails has it.
   const confirming =
-    invoice?.collection_owner === "engine" && invoice.status === "processing"
+    invoice?.collection_owner === "engine" && invoice.payment.status === "processing"
   React.useEffect(() => {
     if (!confirming) return
     const abort = new AbortController()
@@ -247,7 +247,7 @@ export function InvoicePayment({
           if (signal.aborted) return
           continue
         }
-        if (next.status === "processing") continue
+        if (next.payment.status === "processing") continue
         setInvoice(next)
         // Declined after all: say why, and pay again under a new key.
         if (next.status === "open") {
@@ -597,7 +597,7 @@ export function InvoicePayment({
           payload={invoice.payment.next_action?.url ?? undefined}
           statusLine="Waiting for your wallet's payment"
         />
-      ) : invoice.status === "complete" ? (
+      ) : invoice.status === "paid" ? (
         <p role="status" className="text-sm font-semibold">
           Payment complete
         </p>
@@ -605,7 +605,7 @@ export function InvoicePayment({
         <p role="status" className="text-sm text-muted-foreground">
           This bill is collected by the payment provider. No payment is needed here.
         </p>
-      ) : invoice.status === "processing" ? (
+      ) : invoice.payment.status === "processing" ? (
         <p role="status" className="text-sm text-muted-foreground">
           We're confirming this payment with the payment provider. You won't be
           charged twice, and this page updates once the provider answers.

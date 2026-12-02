@@ -329,7 +329,7 @@ func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.NotEqual(t, billing.InvoiceComplete, invoice.Status)
+	require.NotEqual(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.NextAction)
 	require.Equal(t, "solana_pay", invoice.Payment.NextAction.Type)
 	return invoice
@@ -349,11 +349,11 @@ func (s *solanaWorld) noAccess(t *testing.T, invoice billing.Invoice) {
 	t.Helper()
 	current, err := s.alpha.GetInvoice(t.Context(), invoice.ID)
 	require.NoError(t, err)
-	require.NotEqual(t, billing.InvoiceComplete, current.Status)
+	require.NotEqual(t, billing.InvoicePaid, current.Status)
 	access, err := s.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"chain:paid"}})
 	require.NoError(t, err)
 	require.False(t, access.Entitlements["chain:paid"])
-	events, err := s.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+	events, err := s.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 	require.NoError(t, err)
 	require.Empty(t, events.Events)
 }
@@ -362,7 +362,7 @@ func (s *solanaWorld) paid(t *testing.T, invoice billing.Invoice, signature stri
 	t.Helper()
 	require.Eventually(t, func() bool {
 		current, err := s.alpha.GetInvoice(t.Context(), invoice.ID)
-		return err == nil && current.Status == billing.InvoiceComplete
+		return err == nil && current.Status == billing.InvoicePaid
 	}, 20*time.Second, 20*time.Millisecond)
 	payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID))})
 	require.NoError(t, err)
@@ -373,7 +373,7 @@ func (s *solanaWorld) paid(t *testing.T, invoice billing.Invoice, signature stri
 	access, err := s.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"chain:paid"}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements["chain:paid"])
-	events, err := s.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.completed"}, Limit: 100})
+	events, err := s.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 	require.NoError(t, err)
 	require.Len(t, events.Events, 2)
 }
@@ -753,7 +753,7 @@ func TestSolanaContracts(t *testing.T) {
 		require.Eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			current, err := s.alpha.GetInvoice(t.Context(), invoice.ID)
-			return err == nil && current.Status == billing.InvoiceComplete
+			return err == nil && current.Status == billing.InvoicePaid
 		}, 20*time.Second, 100*time.Millisecond)
 		s.paid(t, invoice, sig)
 	})
@@ -779,7 +779,7 @@ func TestSolanaContracts(t *testing.T) {
 		require.Eventually(t, func() bool { return s.wire.historyReads(transfer.Reference) > beforeReads }, 10*time.Second, 20*time.Millisecond)
 		require.Never(t, func() bool {
 			current, err := s.alpha.GetInvoice(t.Context(), invoice.ID)
-			return err == nil && current.Status == billing.InvoiceComplete
+			return err == nil && current.Status == billing.InvoicePaid
 		}, 1200*time.Millisecond, 30*time.Millisecond, "a merely confirmed transfer must not settle before finality")
 		s.noAccess(t, invoice)
 		s.node.Finalize(sig)
@@ -797,7 +797,7 @@ func TestSolanaContracts(t *testing.T) {
 		require.NoError(t, err)
 		sends := s.wire.sends()
 		pending := s.confirm(t, invoice, sig.String())
-		require.NotEqual(t, billing.InvoiceComplete, pending.Status, "a confirmed transaction is landed, its settlement pending")
+		require.NotEqual(t, billing.InvoicePaid, pending.Status, "a confirmed transaction is landed, its settlement pending")
 		s.noAccess(t, invoice)
 		subs, err := s.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: invoice.CustomerID})
 		require.NoError(t, err)

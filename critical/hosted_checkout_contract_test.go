@@ -98,7 +98,7 @@ func TestHostedCheckout(t *testing.T) {
 		status, _, raw = hostPageRequest(t, page, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", secret, billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: token}, ExpectedTotal: 10_000_000}, map[string]string{"Idempotency-Key": "hosted-pay"})
 		require.Equal(t, 200, status, string(raw))
 		require.NoError(t, json.Unmarshal(raw, &found))
-		require.Equal(t, billing.InvoiceComplete, found.Status)
+		require.Equal(t, billing.InvoicePaid, found.Status)
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 1000, p.effects(t)[0].Amount)
 		canonical, err := a.alpha.GetInvoice(t.Context(), invoice.ID)

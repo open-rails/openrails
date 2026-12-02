@@ -82,8 +82,8 @@ func (c *Charge) lineage() *paycharge.Mandate {
 type Outcome string
 
 const (
-	// OutcomeComplete: the invoice is complete (now, or by an earlier delivery).
-	OutcomeComplete Outcome = "complete"
+	// OutcomePaid: the invoice is complete (now, or by an earlier delivery).
+	OutcomePaid Outcome = "paid"
 	// OutcomeRefunded: the invoice had closed and what it bought is owned
 	// meanwhile, or another payment holds it; the payment is recorded and its
 	// refund queued.
@@ -92,7 +92,7 @@ const (
 
 // Paid settles an invoice a charge paid, in d's transaction (the caller's
 // provider-intent completion): the payment, the number, the claims handed
-// to what the lines produce, fulfilment and the invoice.completed event. A charge
+// to what the lines produce, fulfilment and the invoice.paid event. A charge
 // on a canceled or expired invoice, or one past its expiry, revives it while its
 // claims are free; otherwise the payment is refunded with a finding, as is one
 // on an invoice another payment holds.
@@ -131,7 +131,7 @@ func (s *Service) PaidAgain(ctx context.Context, d *db.DB, invoiceID uuid.UUID, 
 	if err != nil {
 		return false, err
 	}
-	held := invoice.Status == string(billing.InvoiceComplete) || invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired)
+	held := invoice.Status == string(billing.InvoicePaid) || invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired) || invoice.Status == string(billing.InvoiceVoid)
 	if !held || invoice.PaymentID == nil || *invoice.PaymentID == charge.PaymentID {
 		return false, fmt.Errorf("invoice %s is not paid by another payment", invoiceID)
 	}
@@ -164,7 +164,7 @@ func (s *Service) holdBeside(ctx context.Context, d *db.DB, invoice *Invoice, ch
 func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge *Charge) (Outcome, error) {
 	q := d.Gen(ctx)
 	now := s.now()
-	if invoice.Status == string(billing.InvoiceComplete) {
+	if invoice.Status == string(billing.InvoicePaid) {
 		if charge != nil && uuidOf(invoice.PaymentID) != charge.PaymentID {
 			// Another payment completed it: this one is held for refund.
 			_, err := s.holdBeside(ctx, d, invoice, charge)
@@ -175,7 +175,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 				return "", err
 			}
 		}
-		return OutcomeComplete, nil
+		return OutcomePaid, nil
 	}
 	if Expired(invoice.BillingInvoice, now) {
 		// Its expiry closed it before the money landed; the money moved, so
@@ -200,10 +200,14 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 			return "", err
 		}
 	}
-	if invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired) {
-		free, err := s.reclaim(ctx, q, invoice, now)
-		if err != nil {
-			return "", err
+	if invoice.Status == string(billing.InvoiceVoid) || invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired) {
+		var free bool
+		if invoice.Status != string(billing.InvoiceVoid) {
+			var err error
+			free, err = s.reclaim(ctx, q, invoice, now)
+			if err != nil {
+				return "", err
+			}
 		}
 		if !free {
 			if payment == nil {
@@ -226,13 +230,13 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	if payment != nil {
 		paymentID = &payment.ID
 	}
-	if n, err := q.SetInvoiceComplete(ctx, gen.SetInvoiceCompleteParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Number: number, PaymentID: paymentID, Now: now}); err != nil || n != 1 {
+	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Number: number, PaymentID: paymentID, Now: now}); err != nil || n != 1 {
 		if err == nil {
 			err = fmt.Errorf("invoice %s did not complete", invoice.ID)
 		}
 		return "", err
 	}
-	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceComplete), string(billing.InvoicePaymentSucceeded)
+	invoice.Status, invoice.PaymentStatus = string(billing.InvoicePaid), string(billing.InvoicePaymentSucceeded)
 	if err := subscriptions.WithdrawInvoicePaymentNotices(ctx, d, invoice.CustomerID, invoice.ID); err != nil {
 		return "", err
 	}
@@ -267,7 +271,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	if paymentID != nil {
 		extra["payment_id"] = paymentID.String()
 	}
-	return OutcomeComplete, s.event(ctx, q, &invoice.BillingInvoice, "invoice.completed", now, extra)
+	return OutcomePaid, s.event(ctx, q, &invoice.BillingInvoice, "invoice.paid", now, extra)
 }
 
 // reclaim takes a closed invoice's claims again: it reports false when what a
@@ -658,7 +662,7 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 		switch {
 		case invoice.HasRecurring():
 			return ErrRecurringLine
-		case invoice.AwaitsCustomer() || invoice.Status == string(billing.InvoiceProcessing):
+		case invoice.AwaitsCustomer() || invoice.PaymentStatus == string(billing.InvoicePaymentProcessing):
 			return ErrInProgress
 		case !Payable(invoice.BillingInvoice, now):
 			return ErrNotPayable

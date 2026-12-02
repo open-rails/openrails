@@ -476,15 +476,15 @@ func CreateMerchantInvoice(r *httprequest.Request) {
 	r.JSON(status, invoice)
 }
 
-// CancelMerchantInvoice handles POST /v1/app/invoices/{id}/cancel: withdraws an
+// VoidMerchantInvoice handles POST /v1/app/invoices/{id}/void: withdraws an
 // open invoice the merchant created.
-func CancelMerchantInvoice(r *httprequest.Request) {
+func VoidMerchantInvoice(r *httprequest.Request) {
 	id, ok := invoiceID(r)
 	svc := invoiceService(r)
 	if !ok || svc == nil {
 		return
 	}
-	invoice, err := svc.CancelMerchantInvoice(r.Request.Context(), id)
+	invoice, err := svc.VoidMerchantInvoice(r.Request.Context(), id)
 	if err != nil {
 		writeInvoiceError(r, err)
 		return
@@ -561,7 +561,7 @@ func invoiceListQuery(r *httprequest.Request, merchant bool) (billing.InvoiceLis
 			Status: query.Status, Origin: query.Origin, Overdue: query.Overdue}
 	}
 	switch params.Status {
-	case "", billing.InvoiceOpen, billing.InvoiceProcessing, billing.InvoiceComplete, billing.InvoiceCanceled, billing.InvoiceExpired, billing.InvoiceVoid, billing.InvoiceUncollectible:
+	case "", billing.InvoiceOpen, billing.InvoicePaid, billing.InvoiceCanceled, billing.InvoiceExpired, billing.InvoiceVoid, billing.InvoiceUncollectible:
 	default:
 		r.APIError(api.Coded(billing.CodeInvalidQuery, "status is invalid").WithParam("status"))
 		return params, false
@@ -582,7 +582,7 @@ func invoiceListQuery(r *httprequest.Request, merchant bool) (billing.InvoiceLis
 // WaiveInvoiceBalance handles POST /v1/admin/invoices/{id}/waive-balance: voids an unpaid usage
 // invoice.
 func WaiveInvoiceBalance(r *httprequest.Request) {
-	usageInvoiceAction(r, (*billingservice.Service).VoidMerchantInvoice)
+	usageInvoiceAction(r, (*billingservice.Service).VoidUsageInvoice)
 }
 
 // MarkInvoiceUncollectible handles POST /v1/admin/invoices/{id}/mark-uncollectible:

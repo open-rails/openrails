@@ -245,8 +245,7 @@ function InvoiceFiltersForm({
           </option>
           {[
             "open",
-            "processing",
-            "complete",
+            "paid",
             "canceled",
             "expired",
             "void",

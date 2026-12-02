@@ -172,7 +172,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		var settled *billing.Invoice
 		require.Eventually(t, func() bool {
 			settled, err = a.alpha.GetInvoice(t.Context(), paidLate.ID)
-			return err == nil && settled.Status == billing.InvoiceComplete
+			return err == nil && settled.Status == billing.InvoicePaid
 		}, 20*time.Second, 50*time.Millisecond)
 		require.NotNil(t, settled.ExpiredAt)
 		require.True(t, settled.ExpiredAt.Equal(*settled.ExpiresAt))
@@ -181,7 +181,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
 		require.EqualValues(t, 90_000_000, payment.Amount)
-		events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"invoice.expired", "invoice.completed"}, Limit: 100})
+		events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"invoice.expired", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		var trail []string
 		for _, e := range events.Events {
@@ -189,7 +189,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 				trail = append(trail, e.Type)
 			}
 		}
-		require.Equal(t, []string{"invoice.expired", "invoice.completed"}, trail)
+		require.Equal(t, []string{"invoice.expired", "invoice.paid"}, trail)
 	})
 
 	t.Run("OR-J08-S70/expired-open-invoice-claims-nothing-before-the-pass", func(t *testing.T) {

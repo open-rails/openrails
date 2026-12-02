@@ -32,7 +32,7 @@ func purchasedSale(t *testing.T, configure ...func(*world)) (*authorityWorld, *p
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return a, p, invoice
 }
@@ -42,7 +42,7 @@ func purchasedNMISale(t *testing.T) (*authorityWorld, *nmiJournal, billing.Payme
 	a, p := newNMIWorld(t)
 	invoice := nmiCheckoutInvoice(t, a, "refund-sale", false)
 	invoice = payNMICheckout(t, a, invoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), true)
-	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return a, p, *invoice.Payment.PaymentID
 }

@@ -52,9 +52,9 @@ func TestProviderRecovery(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, invoices.Items, 1)
 		invoice := invoices.Items[0]
-		require.NotEqual(t, billing.InvoiceComplete, invoice.Status, "the network cut must actually leave an unresolved accepted payment")
+		require.NotEqual(t, billing.InvoicePaid, invoice.Status, "the network cut must actually leave an unresolved accepted payment")
 		p.restorePaymentResponses()
-		if invoice.Status != billing.InvoiceComplete {
+		if invoice.Status != billing.InvoicePaid {
 			require.Equal(t, billing.InvoicePaymentProcessing, invoice.Payment.Status, "an ambiguous accepted debit is not a card decline")
 			access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 			require.NoError(t, err)
@@ -93,7 +93,7 @@ func TestProviderRecovery(t *testing.T) {
 		}
 		recovered, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceComplete, recovered.Status)
+		require.Equal(t, billing.InvoicePaid, recovered.Status)
 		require.NotNil(t, recovered.Payment.PaymentID)
 		payment, err := a.alpha.GetPayment(t.Context(), *recovered.Payment.PaymentID)
 		require.NoError(t, err)
@@ -155,7 +155,7 @@ func TestProviderRecovery(t *testing.T) {
 		held, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaymentProcessing, held.Payment.Status)
-		require.NotEqual(t, billing.InvoiceComplete, held.Status)
+		require.NotEqual(t, billing.InvoicePaid, held.Status)
 		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["sale:owned"])
@@ -176,7 +176,7 @@ func TestProviderRecovery(t *testing.T) {
 		for {
 			read, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
 			require.NoError(t, err)
-			if read.Status == billing.InvoiceComplete {
+			if read.Status == billing.InvoicePaid {
 				break
 			}
 			select {

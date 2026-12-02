@@ -391,7 +391,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			require.Eventually(t, func() bool {
 				current, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
-				return err == nil && current.Status == billing.InvoiceComplete
+				return err == nil && current.Status == billing.InvoicePaid
 			}, 15*time.Second, 20*time.Millisecond, "lost proxy response is recovered through exact gateway evidence")
 			journal.money(t, 1, 2300)
 			subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: method.CustomerID})

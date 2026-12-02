@@ -15,12 +15,11 @@ import (
 type InvoiceStatus string
 
 const (
-	InvoiceOpen       InvoiceStatus = "open"
-	InvoiceProcessing InvoiceStatus = "processing"
-	InvoiceComplete   InvoiceStatus = "complete"
-	InvoiceCanceled   InvoiceStatus = "canceled"
-	InvoiceExpired    InvoiceStatus = "expired"
-	InvoiceVoid       InvoiceStatus = "void"
+	InvoiceOpen     InvoiceStatus = "open"
+	InvoicePaid     InvoiceStatus = "paid"
+	InvoiceCanceled InvoiceStatus = "canceled"
+	InvoiceExpired  InvoiceStatus = "expired"
+	InvoiceVoid     InvoiceStatus = "void"
 	// InvoiceUncollectible is a usage invoice written off.
 	InvoiceUncollectible InvoiceStatus = "uncollectible"
 )

@@ -35,7 +35,7 @@ func TestCheck(t *testing.T) {
 		{receipt(billing.MessageTemplate{Subject: "x", HTML: "{{money .Event.Amount}}"}), `events.one_off_purchase_completed: html: template: body:1: function "money" not defined`},
 		{receipt(billing.MessageTemplate{Subject: "x"}), "events.one_off_purchase_completed: a text or html body is required"},
 		{receipt(billing.MessageTemplate{Text: "x"}), "events.one_off_purchase_completed: subject is required"},
-		{billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"invoice.completed": {Enabled: &on}}}, "events.invoice.completed: not an event type"},
+		{billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"invoice.paid": {Enabled: &on}}}, "events.invoice.paid: not an event type"},
 		{billing.MessageSettings{DefaultLanguage: "French"}, "default_language"},
 		{billing.MessageSettings{Layouts: map[string]billing.MessageLayout{"en": {HTML: "<p>no body</p>"}}}, `layouts.en: html: layout: it never runs {{template "body" .}}`},
 		{billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"refund_completed": {Templates: map[string]billing.MessageTemplate{"de": {Subject: "{{.Nope}}", Text: "x"}}}}},

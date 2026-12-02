@@ -191,7 +191,7 @@ func TestSolanaEndpoints(t *testing.T) {
 		require.Eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			current, err := s.alpha.GetInvoice(t.Context(), invoice.ID)
-			return err == nil && current.Status == billing.InvoiceComplete
+			return err == nil && current.Status == billing.InvoicePaid
 		}, 20*time.Second, 100*time.Millisecond)
 		s.paid(t, invoice, sig)
 		require.Equal(t, []string{"getTransaction"}, front.methods("/"), "the public endpoint answers only the read the merchant's node could not")

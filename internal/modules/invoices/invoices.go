@@ -41,6 +41,7 @@ var (
 	ErrNotFound       = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Invoice not found.")
 	ErrNotPayable     = apperr.New(http.StatusConflict, billing.CodeInvoiceNotPayable, "The invoice takes no payment.")
 	ErrNotCancelable  = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "The invoice cannot be canceled.")
+	ErrNotVoidable    = apperr.New(http.StatusConflict, billing.CodeInvoiceNotVoidable, "The invoice cannot be voided.")
 	ErrRenewalCancel  = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "A renewal is not canceled; cancel its subscription.")
 	ErrInProgress     = apperr.New(http.StatusConflict, billing.CodeInvoicePaymentInProgress, "A payment on this invoice is unresolved.")
 	ErrTotalChanged   = apperr.New(http.StatusConflict, billing.CodeInvoiceTotalChanged, "The invoice's total is not expected_total.")
@@ -127,15 +128,15 @@ type Invoice struct {
 	ProviderBills   []billing.InvoiceProviderBill
 }
 
-// Payable reports an engine-collected open invoice not past its expiry.
+// Payable reports an engine-collected invoice available to pay.
 func Payable(o gen.BillingInvoice, now time.Time) bool {
-	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && !Expired(o, now)
+	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.InvoicePaymentProcessing) && !Expired(o, now)
 }
 
-// Expired reports an engine-collected open invoice past its expiry: closed,
-// whether or not the expiry pass has written it yet.
+// Expired reports a customer purchase past its expiry whose payment is idle
+// or awaiting the customer.
 func Expired(o gen.BillingInvoice, now time.Time) bool {
-	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.ExpiresAt != nil && !o.ExpiresAt.After(now)
+	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.InvoicePaymentProcessing) && o.ExpiresAt != nil && !o.ExpiresAt.After(now)
 }
 
 // AsOf is the invoice as read at now: one past its expiry reads as the expiry
@@ -150,7 +151,7 @@ func (o *Invoice) AsOf(now time.Time) *Invoice {
 
 // Live reports an invoice that may still take payment.
 func (o *Invoice) Live() bool {
-	return o.Status == string(billing.InvoiceOpen) || o.Status == string(billing.InvoiceProcessing)
+	return o.Status == string(billing.InvoiceOpen)
 }
 
 // AwaitsCustomer reports an open invoice whose payment waits for the customer's
@@ -219,7 +220,7 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Invoice
 		out.PayURLExpiresAt, out.Embedded, out.SavedPaymentMethods = &expires, *o.Embedded, *o.SavedPaymentMethods
 		out.SuccessURL, out.CancelURL = o.SuccessUrl, o.CancelUrl
 	}
-	if o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && options != nil {
+	if o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.InvoicePaymentProcessing) && options != nil {
 		out.PaymentOptions = options
 	}
 	if len(o.LastPaymentError) > 0 {

@@ -33,7 +33,7 @@ func TestPaymentReplay(t *testing.T) {
 		for _, key := range []string{"first-independent-invoice", "second-independent-invoice"} {
 			invoice, err := a.alpha.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines})
 			require.NoError(t, err)
-			require.NotEqual(t, billing.InvoiceComplete, invoice.Status)
+			require.NotEqual(t, billing.InvoicePaid, invoice.Status)
 			accepted = append(accepted, *invoice)
 		}
 		require.NotEqual(t, accepted[0].ID, accepted[1].ID)
@@ -47,7 +47,7 @@ func TestPaymentReplay(t *testing.T) {
 			var complete billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &complete))
 			require.Equal(t, invoice.ID, complete.ID)
-			require.Equal(t, billing.InvoiceComplete, complete.Status)
+			require.Equal(t, billing.InvoicePaid, complete.Status)
 			require.NotNil(t, complete.Payment.PaymentID)
 			payments = append(payments, *complete.Payment.PaymentID)
 		}
@@ -102,7 +102,7 @@ func TestPaymentReplay(t *testing.T) {
 		var replay billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &replay))
 		require.Equal(t, accepted[0].ID, replay.ID)
-		require.Equal(t, billing.InvoiceComplete, replay.Status)
+		require.Equal(t, billing.InvoicePaid, replay.Status)
 		effects := p.effects(t)
 		require.Len(t, effects, 1)
 		require.EqualValues(t, 3000, effects[0].Amount)
@@ -118,7 +118,7 @@ func TestPaymentReplay(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var first billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &first))
-		require.Equal(t, billing.InvoiceComplete, first.Status)
+		require.Equal(t, billing.InvoicePaid, first.Status)
 		input.Lines[0].Quantity = ptr(2)
 		input.ExpectedTotal = ptr(int64(60_000_000))
 		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "meaning-of-purchase"})
