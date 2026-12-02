@@ -308,7 +308,7 @@ func (a *Access) GrantSubscriptionWindow(ctx context.Context, customer, subscrip
 }
 
 // DeriveWalletGrant grants a Solana wallet payment that has no access
-// [purchased_at, expiration_rfc3339), source purchase, payment-linked so the
+// [occurred_at, expiration_rfc3339), source purchase, payment-linked so the
 // refund check sees it.
 func (a *Access) DeriveWalletGrant(ctx context.Context, pay gen.ListUngrantedWalletPaymentsRow) error {
 	if pay.ProductID == nil || !pay.ExpiresAt.After(pay.OccurredAt) {
