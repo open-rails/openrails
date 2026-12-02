@@ -20232,6 +20232,7 @@
               "subscription_resumable",
               "too_many_buckets",
               "trial_unsupported_on_rail",
+              "trust_tier_pending",
               "unknown_field",
               "unsupported_media_type",
               "usage_events_expired",
@@ -27717,6 +27718,7 @@
               "subscription_resumable",
               "too_many_buckets",
               "trial_unsupported_on_rail",
+              "trust_tier_pending",
               "unknown_field",
               "unsupported_media_type",
               "usage_events_expired",
@@ -33359,6 +33361,11 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "This rail cannot run a trial first phase."
+    },
+    "trust_tier_pending": {
+      "status": 503,
+      "type": "api_error",
+      "meaning": "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly."
     },
     "unknown_field": {
       "status": 400,
