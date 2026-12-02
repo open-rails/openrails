@@ -602,7 +602,7 @@ func asserted(v billingauth.Verified) bool {
 func bindCustomer(r *httprequest.Request, c billingauth.Identity, id billing.CustomerID, target billingauth.Target) {
 	pin(r, target)
 	ctx := history.WithRequestID(billingauth.BindIdentity(r.Request.Context(), c), httprequest.EnsureRequestID(r.Request))
-	r.Request = r.Request.WithContext(customerscope.Bind(ctx, target.MerchantID, id, billingauth.InvokerKey(c), billingauth.Interactive(c)))
+	r.Request = r.Request.WithContext(customerscope.Bind(ctx, target.MerchantID, id, billingauth.InvokerKey(c), billingauth.Interactive(c), r.ClientIP()))
 }
 
 // staffGates gates a merchant-tier route: a person or an application holding

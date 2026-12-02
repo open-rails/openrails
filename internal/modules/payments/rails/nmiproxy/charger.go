@@ -155,7 +155,7 @@ func (c *Charger) chargeThroughProxy(ctx context.Context, req charge.Request, sr
 // proxySale sends one sale through the proxy; refusal is the gateway's hard
 // decline.
 func (c *Charger) proxySale(ctx context.Context, req charge.Request, src Source, cryptogram *basistheory.Cryptogram) (charge.Result, *nmi.CustomerVaultError, error) {
-	form, err := SaleForm(req, src, c.Gateway, cryptogram)
+	form, err := SaleForm(ctx, req, src, c.Gateway, cryptogram)
 	if err != nil {
 		return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, err)
 	}

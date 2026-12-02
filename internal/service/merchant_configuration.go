@@ -63,13 +63,19 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 	if err != nil {
 		return nil, err
 	}
-	return &billing.MerchantConfigurationState{
+	state := &billing.MerchantConfigurationState{
 		Revision: set.Merchant.Revision, DisplayName: set.Merchant.Value.DisplayName, MerchantSettings: set.Merchant.Value.MerchantSettings,
-	}, nil
+	}
+	if refused, ok := set.RefusedRevisions[merchantdocs.MerchantDoc]; ok {
+		state.RefusedRevision = &refused
+	}
+	return state, nil
 }
 
 // UpdateMerchantConfiguration merges params into the merchant document at the
-// revision it names; without one, a concurrent edit is merged over.
+// revision it names; without one, a concurrent edit is merged over. While the
+// document's newest revision is refused, only an update naming that revision
+// is written: it replaces it with the served document and params.
 func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billing.UpdateMerchantConfigurationParams) (*billing.MerchantConfigurationState, error) {
 	if params.DisplayName != nil && strings.TrimSpace(*params.DisplayName) == "" {
 		return nil, apperr.Invalidf("display_name must not be empty").WithParam("display_name")
@@ -114,6 +120,9 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		set, err := cache.Reload(ctx, mid)
 		if err != nil {
 			return nil, err
+		}
+		if refused, ok := set.RefusedRevisions[merchantdocs.MerchantDoc]; ok && (params.ExpectedRevision == nil || *params.ExpectedRevision != refused) {
+			return nil, merchants.MerchantDocumentRefused(refused)
 		}
 		held := set.Merchant
 		cas := held.Revision

@@ -29,8 +29,6 @@ const (
 	maxTrustTiers = 32
 	// maxTrustTierBytes bounds a tier's name, as a customer's trust level is.
 	maxTrustTierBytes = 64
-	// maxTrustTierDays bounds days_since_first_payment: ten years.
-	maxTrustTierDays = 3650
 )
 
 // NormalizeTrustTiers validates the merchant's trust tiers against its
@@ -72,8 +70,8 @@ func NormalizeTrustTiers(in []billing.TrustTier, bound map[string]string) (map[s
 				return nil, fmt.Errorf("%s (%s) names %s twice", field, name, code)
 			}
 			seen[code] = true
-			if req.NetPaidAmount < 0 || req.DaysSinceFirstPayment < 0 || req.DaysSinceFirstPayment > maxTrustTierDays {
-				return nil, fmt.Errorf("%s: net_paid_amount must be >= 0 and days_since_first_payment 0 to %d", at, maxTrustTierDays)
+			if req.NetPaidAmount < 0 || req.DaysSinceFirstPayment < 0 || req.DaysSinceFirstPayment > maxSettingDays {
+				return nil, fmt.Errorf("%s: net_paid_amount must be >= 0 and days_since_first_payment 0 to %d", at, maxSettingDays)
 			}
 			if req.NetPaidAmount == 0 && req.DaysSinceFirstPayment == 0 {
 				return nil, fmt.Errorf("%s asks nothing: name net_paid_amount or days_since_first_payment", at)

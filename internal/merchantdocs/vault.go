@@ -58,7 +58,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		return Set{}, fmt.Errorf("merchantdocs: a merchant is required")
 	}
 	set := Set{}.Clone()
-	set.Rejected = map[string]string{}
+	set.Rejected, set.RefusedRevisions = map[string]string{}, map[string]int64{}
 	base := v.MerchantPath(id) + "/"
 	doc, err := v.kv.ReadDocument(ctx, base+merchantDoc)
 	if err != nil {
@@ -68,6 +68,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		var m Merchant
 		if err := decodeStrict(doc.Data, &m); err != nil {
 			set.Rejected[merchantDoc] = err.Error()
+			set.RefusedRevisions[merchantDoc] = doc.Version
 		} else {
 			set.Merchant, set.HasMerchant = Doc[Merchant]{Value: m, Revision: doc.Version, UpdatedAt: doc.Updated}, true
 		}
@@ -80,6 +81,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		var m billing.MessageSettings
 		if err := decodeStrict(doc.Data, &m); err != nil {
 			set.Rejected[messagesDoc] = err.Error()
+			set.RefusedRevisions[messagesDoc] = doc.Version
 		} else {
 			set.Messages, set.HasMessages = Doc[billing.MessageSettings]{Value: m, Revision: doc.Version, UpdatedAt: doc.Updated}, true
 		}
@@ -99,6 +101,7 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		var p PSP
 		if err := decodeStrict(doc.Data, &p); err != nil {
 			set.Rejected[pspDir+key] = err.Error()
+			set.RefusedRevisions[pspDir+key] = doc.Version
 			continue
 		}
 		p.Environment = DefaultEnvironment(p.Rail, p.Environment)
@@ -119,12 +122,13 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		var c Custodian
 		if err := decodeStrict(doc.Data, &c); err != nil {
 			set.Rejected[custodianDir+key] = err.Error()
+			set.RefusedRevisions[custodianDir+key] = doc.Version
 			continue
 		}
 		set.Custodians[key] = Doc[Custodian]{Value: c, Revision: doc.Version, UpdatedAt: doc.Updated}
 	}
 	if len(set.Rejected) == 0 {
-		set.Rejected = nil
+		set.Rejected, set.RefusedRevisions = nil, nil
 	}
 	return set, nil
 }

@@ -20,7 +20,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   (KV v2, check-and-set).
 - **PSP and custodian identities**: `billing.psps` and `billing.custodians` rows;
   their settings and credentials are their documents.
-- **Controls**: `billing.merchant_controls`, the merchant's operator controls (`internal/controls`): `writes` (`full`, `limited`, `readonly`), `rebills_held` and `destructive_armed`, with the last change; no row is full, released and disarmed. Each change is a `controls` entry of `merchant_config_changes`.
+- **Controls**: `billing.merchant_controls`, the merchant's operator controls (`internal/controls`): `writes` (`full`, `limited`, `readonly`), `rebills_held` and `destructive_armed`, with the last change; no row is readonly, rebills held and disarmed. Each change is a `controls` entry of `merchant_config_changes`.
 
 ## How it works
 
@@ -66,14 +66,17 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   Vault is refused (`config.RefuseDeclarationBesideVault`).
 - **Cache.** A merchant loads on first use (`Cache.Get`); a Vault set reloads when an
   access finds it older than `merchantdocs.Recheck` (30 s) or a replica announces an
-  edit (`announceMerchantConfig`, `Cache.Listen`). A failed reload keeps serving; with
+  edit (`merchantdocs.Announcer`, `Cache.Listen`). A failed reload keeps serving; with
   Vault down at start the cache is held (`Cache.Hold`, `ServeMerchantsService`).
 - **Reconciliation.** Each load runs `merchants.Service.SyncConfig` in one merchant
   transaction: validate each document, refuse another merchant's account
   (`AssertPSPUnowned`, `AssertCustodianUnowned`), register identities, refuse a changed
   one, and fingerprint credentials (`CredentialFingerprinter`) to catch one gateway
   account declared twice. A refused document keeps its previous version serving
-  (`keepServed`) and opens `consistency.merchant_config.not_served`.
+  (`keepServed`) and opens `consistency.merchant_config.not_served`; a load that
+  changes no served revision skips the work but still reports what the source
+  refused, and drops a refusal of a document the source no longer holds
+  (`stillRefused`).
 - **Currencies.** `merchantconfig.NormalizeCurrencies` checks `settings.currencies` (`currency.Unit`) into the merchant's `currency.Registry` (`merchantconfig.Settings.Currencies`): OpenRails' registry and the merchant's own units. `Registry.Money` refuses a unit where money is taken; `refuseUnits` refuses one in a money setting with `merchant_unit_unsupported`. Balances, lots, lease syncs, prices and credit grants take the merchant's units ([credits](credits.md)); a unit the merchant does not declare is `currency_unsupported` there (`balanceCurrency`, `ownUnit`, `checkCatalogUnits`). The units book records each unit, with the scale its document in the file or Vault declares then, when a catalog write first names it or a deposit first holds it, under the lock every catalog write and settings edit takes, taken before any customer lock (`ledger_units`, `Ledger.CountUnits`, `ledger.UnitsLock`). An edit that removes or rescales a unit something counts (`UnitsInUse`) is refused; a document loaded from a file or Vault that does so, at start-up too, keeps serving the unit at its recorded scale, or else its previous declaration, with a finding (`KeepCountedUnits`). Configuration is authored in a file or Vault, never Postgres, but a unit's scale is what its stored amounts mean: the ledger supplies it, and a unit the document dropped keeps serving at it, named by its code.
 - **Follow-ups.** `syncMerchantConfig` normalizes settings (`merchantconfig.Normalize`)
   and applies `secrets.scim_token` (`scim.Declare`); `followPSPPosture`,
@@ -83,12 +86,19 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   access, routing or security field is a destructive `configuration_change`
   (`destructive.ConfigurationChange`), compared by keyed HMAC fingerprints, never
   values. A write of unknown outcome must be reconciled first (`ErrWriteUncertain`).
+  Check-and-set is against the source's newest revision, a refused one included
+  (`Set.RefusedRevisions`): an edit merging into the served revision, as OpenRails'
+  own writes do, cannot replace a refused document. While the merchant document's
+  newest revision is refused, `GET /v1/merchant/configuration` names it
+  (`refused_revision`), and every other edit of it is `409 revision_mismatch`
+  (`merchants.MerchantDocumentRefused`) until an update names it as
+  `expected_revision`, replacing it with the served document and that update.
 
 ### History
 
 Every change to a merchant, messages, PSP or custodian document is appended to `merchant_config_changes` ([history](history.md), `internal/merchants/config_history.go`), one entry per document, with each changed field before and after and the document's revision (its Vault version; 0 from a file). A credential (`secrets.<name>`, an alert webhook's URL) is never recorded: its field reads `"changed"`, and the document's `secrets` field lists the names it holds.
 
-- **Through OpenRails.** `Cache.PutMerchant`, `PutPSP` and `PutCustodian` write through `RecordConfigWrite`, which takes the merchant's history lock (`LockConfigurationHistory`), writes the document and records it as the route gate's invoker (`staff:<id>`, source `console` or `api`), or `system` and `job` for OpenRails' own writes. A load waits for the lock, so it never records that write first. If recording fails, the write stands and a later load records it.
+- **Through OpenRails.** `Cache.PutMerchant`, `PutPSP` and `PutCustodian` write through `RecordConfigWrite`, which takes the merchant's history lock (`LockConfigurationHistory`), writes the document and records it as the route gate's invoker (`staff:<id>`, source `console` or `api`), or `system` and `job` for OpenRails' own writes. A one-off process (the `openrails` CLI, a host's tools) records source `cli` and announces the edit, so running engines serve it at once. A load waits for the lock, so it never records that write first. If recording fails, the write stands and a later load records it.
 - **Outside OpenRails.** Each load (`RecordConfigLoad`, after reconciliation) compares what it serves with what the history last recorded of each document, folded from `merchant_config_changes` and compared as JSON values, and records the difference with source `reload` and actor `vault` or `file`. A Vault document is recorded once per new version; a version older than the recorded one is a load that started first and is skipped; a missing document is read from Vault again under the lock before it is recorded deleted. A file's document is recorded when its fields differ. Several replicas loading one change record it once. A credential changed outside OpenRails is marked `"changed"` only when the replica held the version the history last recorded; one changed in a file while no process ran is not seen, since nothing outside the file keeps its value.
 
 ### PSPs, custodians and card vaults
@@ -264,7 +274,7 @@ Checks:
 - **J06** (PSP configuration): OR-J06-S01 to S06 and S08; S07 is in
   [imports](imports.md); S30, S31 and S60 to S65 are in
   [payment providers](payment-providers.md).
-- Gaps: nothing covers a refused Vault document (previous version serving, its
-  finding), a declaration beside Vault, the cross-replica reload, Vault down at start,
+- **J06** (configuration edits, `critical/merchant_config_edits_test.go`): OR-J06-S143 day settings past 3650 days refused; S144 a local CLI write recorded as the CLI's and served at once; S145 edits answer 503 with `Retry-After` within `sourceWait` while Vault is out of reach; S146 a new document that does not decode reported until fixed or deleted; S147 a refused merchant document keeps its served revision and is replaced only by an update naming `refused_revision`.
+- Gaps: nothing covers a declaration beside Vault, the cross-replica reload, Vault down at start,
   the `configuration_change` admission or `ErrWriteUncertain`. These packages have no
   tests of their own.

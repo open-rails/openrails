@@ -275,6 +275,7 @@ func (c *NMIClient) AttemptManualRebill(ctx context.Context, params ManualRebill
 		values.Set("ponumber", trimmed)
 	}
 	params.StoredCredential.ApplyToForm(values)
+	ApplyCustomerAddress(ctx, values, params.StoredCredential)
 	SettleOnlyInFull(values)
 
 	response, err := c.sendDirectRequest(ctx, values)

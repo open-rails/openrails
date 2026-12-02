@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
+	"github.com/open-rails/openrails/internal/presence"
 )
 
 // Scope is one customer route's customer: the admitted subject, and the
@@ -24,10 +25,17 @@ type contextKey struct{}
 
 // Bind attaches the scope the route gate admitted: customer is the subject,
 // invoker the party acting (the customer's own id when it acts itself),
-// present whether the subject acts in person. The route gate is its only call site
+// present whether the subject acts in person, and clientIP the request's
+// resolved client address, attached as the customer's presence only when it
+// acts in person. The route gate is its only call site
 // (TestBindersHaveOneSite).
-func Bind(ctx context.Context, merchant billing.MerchantID, customer billing.CustomerID, invoker string, present bool) context.Context {
-	return context.WithValue(ctx, contextKey{}, Scope{merchant: merchant, customer: customer, invoker: invoker, present: present})
+func Bind(ctx context.Context, merchant billing.MerchantID, customer billing.CustomerID, invoker string, present bool, clientIP string) context.Context {
+	scope := Scope{merchant: merchant, customer: customer, invoker: invoker, present: present}
+	ctx = context.WithValue(ctx, contextKey{}, scope)
+	if scope.Valid() && scope.Present() {
+		ctx = presence.With(ctx, clientIP)
+	}
+	return ctx
 }
 
 // From is the request's scope; false off customer routes.

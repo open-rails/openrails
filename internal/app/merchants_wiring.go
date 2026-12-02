@@ -81,7 +81,7 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 		return set, err
 	})
 	cache.SetRecord(svc.RecordConfigWrite)
-	cache.SetAnnounce(r.announceMerchantConfig)
+	cache.SetAnnounce(merchantdocs.Announcer(r.DB))
 	r.DB.SetMerchantConfig(svc)
 	r.ArmMerchantsService(svc)
 	r.ArmSolanaRecurringServices(conn.SolanaTransit)
@@ -185,13 +185,6 @@ func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 		})
 	}
 	return nil
-}
-
-// announceMerchantConfig tells every replica to reload a merchant.
-func (r *Runtime) announceMerchantConfig(ctx context.Context, id billing.MerchantID) error {
-	return gen.New(r.DB.Pool()).Notify(ctx, gen.NotifyParams{
-		Channel: merchantdocs.Channel(r.DB.DataPool().Schema()), Payload: id.UUID().String(),
-	})
 }
 
 // syncMerchantConfig is the cache's reconciliation: identities first, then the

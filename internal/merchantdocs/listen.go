@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
 )
 
@@ -25,6 +26,17 @@ func Channel(schema string) string {
 	// Keep existing short names for replicas spanning a version update.
 	sum := sha256.Sum256([]byte(schema))
 	return prefix + hex.EncodeToString(sum[:16])
+}
+
+// Announcer announces an edit on database's schema, where every replica's
+// Listen reloads the merchant from.
+func Announcer(database *db.DB) func(context.Context, billing.MerchantID) error {
+	return func(ctx context.Context, id billing.MerchantID) error {
+		if database.Pool() == nil {
+			return nil
+		}
+		return gen.New(database.Pool()).Notify(ctx, gen.NotifyParams{Channel: Channel(database.DataPool().Schema()), Payload: id.UUID().String()})
+	}
 }
 
 // Listen reloads each merchant another replica announces until ctx ends, on

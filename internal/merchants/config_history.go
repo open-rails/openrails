@@ -52,9 +52,12 @@ func (s *Service) RecordConfigWrite(ctx context.Context, id billing.MerchantID, 
 		}
 		prior := before.Documents()
 		// A change made outside OpenRails that history has not seen yet is
-		// recorded first, as the source's.
-		if err := s.recordDocuments(ctx, q, id, recorded, nil, prior, []string{name}, s.reloadProvenance()); err != nil {
-			return err
+		// recorded first, as the source's. One that does not decode is not
+		// read, so not recorded, and never as a deletion.
+		if _, unread := before.Rejected[name]; !unread {
+			if err := s.recordDocuments(ctx, q, id, recorded, nil, prior, []string{name}, s.reloadProvenance()); err != nil {
+				return err
+			}
 		}
 		written := map[string]merchantdocs.Document{name: merchantdocs.DocumentOf(name, next, revision)}
 		return s.recordDocuments(ctx, q, id, recorded, prior, written, []string{name}, history.ProvenanceAt(ctx, s.now()))

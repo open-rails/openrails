@@ -200,12 +200,15 @@ Checks:
 
 `/v1/me/payment-methods*` is in the `payment` rate-limit bucket (40 a minute) with captcha escalation. Every card save, whatever its PSP or custodian, and every invoice payment checks the card-testing ledger (`refuseBlockedCardAttempt`, `card_attempts_blocked`) before any provider call ([limits](../standalone.md#abuse-limits)). A saved-card payment by a customer with no declines in either ledger window is not refused for its address, including in attack mode; card saves and new-card payments still consult both subjects. The firewall above refuses card numbers.
 
+An NMI sale, card verification or rebill the customer starts (`initiated_by=customer`, or a purchase that stores nothing) carries the customer's address as `ipaddress` for NMI's fraud screening and dispute evidence (`nmi.ApplyCustomerAddress`, on the direct rail and through the Basis Theory and HyperSwitch proxies). The customer route gate attaches it (`presence`) from the resolved client IP only when the customer acts in person, and only a public address; NMI documents IPv4, so an IPv6 customer sends none. It rides the request's context into the work that request runs inline and is never stored: a merchant-initiated charge, a worker's retry and a staff action send none.
+
 Checks:
 - OR-J12-S12 and OR-J38-S36: the detector's ranges, and numeric references that are not cards.
 - OR-J12-S05: no card number, security code or secret in outputs or logs.
 - OR-J12-S14: a card number in any billing detail of a token save or an invoice payment, in a token, a return URL or a token symbol is refused, and NMI sees nothing.
 - OR-J12-S15: a customer the ledger blocks is refused before HyperSwitch is asked; `CreatePaymentMethod` checks the ledger once, before choosing a branch.
 - OR-J12-S16: an E.164 phone, a UUID, a Solana address and a numeric order id pass on card saves, edits, confirmations and invoice pays, each of which refuses a card number; no request header is stored on a card.
+- OR-J12-S83: a customer's purchase and card save reach NMI with its forwarded address; a save relayed from a private network or made over IPv6, and the engine's renewal, with none.
 
 ### 9. Destructive-action safeguards
 

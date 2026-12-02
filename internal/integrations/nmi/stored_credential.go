@@ -1,9 +1,12 @@
 package nmi
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"strings"
+
+	"github.com/open-rails/openrails/internal/presence"
 )
 
 // StoredCredential carries NMI's credential-on-file (CIT/MIT) wire fields, as
@@ -70,6 +73,20 @@ func (sc *StoredCredential) Validate() error {
 		}
 	}
 	return nil
+}
+
+// ApplyCustomerAddress sets ipaddress, the cardholder IP NMI's fraud screening
+// and dispute evidence read, on a transaction the customer starts (sc nil, a
+// purchase that stores nothing, or initiated_by=customer): the address of the
+// customer acting in person in ctx's request. A merchant-initiated form, or
+// work no customer attends, carries none. NMI documents IPv4 only.
+func ApplyCustomerAddress(ctx context.Context, values url.Values, sc *StoredCredential) {
+	if sc != nil && sc.InitiatedBy != InitiatedByCustomer {
+		return
+	}
+	if addr, ok := presence.Address(ctx); ok && addr.Is4() {
+		values.Set("ipaddress", addr.String())
+	}
 }
 
 // ApplyToForm stamps the credential-on-file fields onto a classic Direct Post

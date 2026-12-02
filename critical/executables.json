@@ -1003,6 +1003,21 @@
     "OR-J06-S130": [
       "TestFindingAlerts/OR-J06-S130/a-delivery-whose-retries-run-out-raises-a-finding-and-waits-for-the-channel"
     ],
+    "OR-J06-S143": [
+      "TestMerchantConfigEdits/OR-J06-S143/day-settings-past-3650-days-are-refused-and-3650-is-accepted"
+    ],
+    "OR-J06-S144": [
+      "TestMerchantConfigEdits/OR-J06-S144/a-local-cli-configuration-write-is-the-clis-and-a-running-engine-serves-it-at-once"
+    ],
+    "OR-J06-S145": [
+      "TestMerchantConfigEdits/OR-J06-S145/with-vault-out-of-reach-reads-answer-from-memory-and-edits-answer-503-with-retry-after-within-the-bound"
+    ],
+    "OR-J06-S146": [
+      "TestMerchantConfigEdits/OR-J06-S146/a-new-vault-document-that-does-not-decode-is-reported-until-fixed-or-deleted"
+    ],
+    "OR-J06-S147": [
+      "TestMerchantConfigEdits/OR-J06-S147/a-refused-merchant-document-is-replaced-only-by-an-edit-naming-its-revision"
+    ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
     ],
@@ -3711,6 +3726,9 @@
     ],
     "OR-J12-S82": [
       "TestMerchantCardRemoval/OR-J12-S82/a-stuck-removal-nmi-cannot-confirm-names-the-command-that-finishes-it"
+    ],
+    "OR-J12-S83": [
+      "TestCustomerAddress/OR-J12-S83/a-customers-own-card-payment-reaches-nmi-with-its-address-and-a-renewal-without"
     ],
     "OR-J07-S18": [
       "TestDirectoryAuthority/OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log"
