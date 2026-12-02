@@ -14,28 +14,28 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-type CollectionAttemptRepo struct {
+type CollectionRepo struct {
 	db *db.DB
 }
 
-func NewCollectionAttemptRepo(d *db.DB) *CollectionAttemptRepo {
-	return &CollectionAttemptRepo{db: d}
+func NewCollectionRepo(d *db.DB) *CollectionRepo {
+	return &CollectionRepo{db: d}
 }
 
-func (r *CollectionAttemptRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.CollectionAttempt, error) {
+func (r *CollectionRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.Collection, error) {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return nil, queryScopeErr
 	}
 
-	row, err := r.db.Gen(ctx).GetCollectionAttemptByID(ctx, gen.GetCollectionAttemptByIDParams{MerchantID: queryMerchant.UUID(), ID: id})
+	row, err := r.db.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: queryMerchant.UUID(), ID: id})
 	if err != nil {
 		return nil, err
 	}
-	return models.CollectionAttemptFromGen(row)
+	return models.CollectionFromGen(row)
 }
 
-func (r *CollectionAttemptRepo) SaveSolanaSubscriptionPDA(ctx context.Context, id uuid.UUID, reference, wallet, pda string, now time.Time) error {
+func (r *CollectionRepo) SaveSolanaSubscriptionPDA(ctx context.Context, id uuid.UUID, reference, wallet, pda string, now time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -44,25 +44,25 @@ func (r *CollectionAttemptRepo) SaveSolanaSubscriptionPDA(ctx context.Context, i
 		MerchantID: mid.UUID(), ID: id, Reference: reference, Wallet: wallet, SubscriptionPda: pda, UpdatedAt: now,
 	})
 	if err == nil && n != 1 {
-		return ErrCollectionAttemptConflict
+		return ErrCollectionConflict
 	}
 	return err
 }
 
-func (r *CollectionAttemptRepo) BindSolanaTransactionRequest(ctx context.Context, session *models.CollectionAttempt, payer string, now time.Time) error {
+func (r *CollectionRepo) BindSolanaTransactionRequest(ctx context.Context, session *models.Collection, payer string, now time.Time) error {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return queryScopeErr
 	}
 
 	if session == nil {
-		return errors.New("collection attempt is nil")
+		return errors.New("collection is nil")
 	}
 	if session.Reference == nil || strings.TrimSpace(*session.Reference) == "" {
-		return errors.New("collection attempt reference is required")
+		return errors.New("collection reference is required")
 	}
 	if session.RailState == nil {
-		return errors.New("collection attempt rail state is required")
+		return errors.New("collection rail state is required")
 	}
 	ref := strings.TrimSpace(*session.Reference)
 	payer = strings.TrimSpace(payer)
@@ -77,7 +77,7 @@ func (r *CollectionAttemptRepo) BindSolanaTransactionRequest(ctx context.Context
 	if err != nil {
 		return err
 	}
-	rows, err := r.db.Gen(ctx).BindSolanaCollectionAttempt(ctx, gen.BindSolanaCollectionAttemptParams{MerchantID: queryMerchant.UUID(),
+	rows, err := r.db.Gen(ctx).BindSolanaCollection(ctx, gen.BindSolanaCollectionParams{MerchantID: queryMerchant.UUID(),
 		ID:        session.ID,
 		Reference: &ref,
 		RailState: state,
@@ -88,7 +88,7 @@ func (r *CollectionAttemptRepo) BindSolanaTransactionRequest(ctx context.Context
 		return err
 	}
 	if rows < 1 {
-		return fmt.Errorf("solana collection attempt binding conflict")
+		return fmt.Errorf("solana collection binding conflict")
 	}
 	return nil
 }

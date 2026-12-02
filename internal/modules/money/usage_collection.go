@@ -100,7 +100,7 @@ func cardCurrency(currency string) bool {
 }
 
 // CollectDueUsageInvoice queues the scheduled collection of a usage invoice whose
-// next charge is due: one order_collection operation, which its own job
+// next charge is due: one invoice_collection operation, which its own job
 // charges. An invoice whose customer has no card that can pay it waits until a
 // card is designated; one of a merchant whose rebills are held waits for
 // their release.
@@ -247,8 +247,8 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer iden
 			if !opts.manual {
 				return nil
 			}
-			if invoice.AttemptID != nil {
-				live, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: tid.UUID(), ID: *invoice.AttemptID})
+			if invoice.OperationID != nil {
+				live, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: tid.UUID(), ID: *invoice.OperationID})
 				if err == nil && live.Status == intents.StatusUnknownNeedsVerify {
 					return ErrCollectionOutcomeUnknown
 				}
@@ -276,7 +276,7 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer iden
 		method, psp, custody, instrument, due, amountMinor, providerCustomerRef := next.method, next.psp, next.custody, next.instrument, next.due, next.amountMinor, next.providerCustomerRef
 		key := opts.operationKey
 		if key == "" {
-			ordinal, err := q.CountCollectionAttempts(ctx, gen.CountCollectionAttemptsParams{MerchantID: tid.UUID(), InvoiceID: invoiceID})
+			ordinal, err := q.CountInvoiceCollections(ctx, gen.CountInvoiceCollectionsParams{MerchantID: tid.UUID(), InvoiceID: invoiceID})
 			if err != nil {
 				return err
 			}
@@ -320,7 +320,7 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer iden
 			intentID, replayed = intent.ID, true
 			return nil
 		}
-		if err := usage.StartCollection(ctx, s.db.NewWithPgxTx(tx), invoice, intent.ID, psp, normalizeRail(method.Rail), method.ID, due, now); err != nil {
+		if err := usage.StartCollection(ctx, s.db.NewWithPgxTx(tx), invoice, intent.ID, psp, method.ID, due, now); err != nil {
 			return err
 		}
 		intentID = intent.ID

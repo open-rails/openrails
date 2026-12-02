@@ -1120,14 +1120,20 @@ func authenticationNoticeClosed(t *testing.T, operator bool) {
 	// attempt, which leaves the invoice processing with no error.
 	var awaited, psp uuid.UUID
 	var rail string
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.attempt_id, i.psp_id, x.rail FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" i JOIN "+
-		pgx.Identifier{a.schema, "collection_attempts"}.Sanitize()+" x ON x.merchant_id = i.merchant_id AND x.id = i.attempt_id WHERE i.id = $1", invoiceID).Scan(&awaited, &psp, &rail))
+	operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.operation_id, i.psp_id, x.rail FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" i JOIN "+
+		operations+" x ON x.merchant_id = i.merchant_id AND x.id = i.operation_id WHERE i.id = $1", invoiceID).Scan(&awaited, &psp, &rail))
 	rt := embedded.Graph(a.engine).Runtime
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	mid, retry := a.alpha.MerchantID().UUID(), uuid.New()
 	abandoned := billing.PaymentFailure{Reason: "authentication_abandoned", Message: "The customer never authenticated the renewal."}
 	require.NoError(t, rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := rt.DB.NewWithPgxTx(tx)
+		// The awaited collection's runner completes it unpaid, in the
+		// transaction that returns its invoice.
+		if _, err := tx.Exec(ctx, "UPDATE "+operations+" SET status = 'failed_terminal', updated_at = now() WHERE merchant_id = $1 AND id = $2", mid, awaited); err != nil {
+			return err
+		}
 		if err := invoices.RenewalUnpaid(ctx, d, mid, invoiceID, awaited, abandoned, a.clock.Now()); err != nil {
 			return err
 		}
@@ -1135,7 +1141,12 @@ func authenticationNoticeClosed(t *testing.T, operator bool) {
 		if err != nil {
 			return err
 		}
-		return invoices.StartRenewalAttempt(ctx, d.Gen(ctx), invoice, retry, psp, rail, nil, a.clock.Now())
+		// The retry: a running collection operation, as the due pass admits one.
+		if _, err := tx.Exec(ctx, "INSERT INTO "+operations+" (id, merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, lease_expires_at, origin, psp_id)"+
+			" VALUES ($1, $2, $3, 'subscription_collection', $4, 'in_flight', now(), now() + interval '1 day', 'system', $5)", retry, mid, rail, "critical-retry:"+retry.String(), psp); err != nil {
+			return err
+		}
+		return invoices.StartRenewalCollection(ctx, d.Gen(ctx), invoice, retry, psp, nil, a.clock.Now())
 	}))
 	noticesDelivered(t, a.world)
 	require.Contains(t, noticeIDs(t, inbox, a.alice.ID), key, "a retry resolves nothing")

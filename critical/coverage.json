@@ -6671,6 +6671,31 @@
       "id": "OR-J15-S132",
       "journey": "J15",
       "name": "A Stripe price made since the PSP's last pull is raised whichever of its events the coalesced read follows, and one the pull saw is not raised even announced as created"
+    },
+    {
+      "id": "OR-J10-S08",
+      "journey": "J10",
+      "name": "Two tabs paying one invoice hold one live collection: the second key is refused payment_in_progress, the schema refuses a second live collection, and the first key's replay joins its collection with one debit"
+    },
+    {
+      "id": "OR-J08-S99",
+      "journey": "J08",
+      "name": "A conflicting checkout waits while another purchase's collection is live, goes ahead at once when that collection ends, and past the in-progress window while it stalls"
+    },
+    {
+      "id": "OR-J09-S86",
+      "journey": "J09",
+      "name": "A 3-D Secure payment is one collection that waits on the customer (requires_action on its receipt) and completes as the same operation, its approval the operation's attempt"
+    },
+    {
+      "id": "OR-J16-S87",
+      "journey": "J16",
+      "name": "A declined engine renewal and its retry are two collections of one renewal invoice, each with its attempt, and only the paid one has a payment"
+    },
+    {
+      "id": "OR-J29-S79",
+      "journey": "J29",
+      "name": "An expired payment page collection is deleted 90 days after it expired, its session kept, while a settled collection is permanent"
     }
   ]
 }

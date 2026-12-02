@@ -221,7 +221,10 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Every table has a retention class (`internal/retention`: permanent, rows, state),
   stated in its table comment; the `retention` package doc lists the periods.
 - An external write is a `provider_intents` row, its whole record: what was sent and where,
-  who asked, approved or canceled it, its claim (committed before the call) and outcome.
+  who asked, approved or canceled it, its claim (committed before the call) and outcome. A
+  collection (card sale, renewal or usage charge, payment page, wallet) is the row naming the
+  invoice or checkout session it pays; a page or wallet waits in `requires_action`, which only
+  its settlement or expiry moves, and the runner owns every other unfinished status.
   Per-PSP state is `psp_customers` and `psp_refresh_watermarks`. Every bill is an `invoices`
   row (`in_`) with its `invoice_lines` (`il_`), provider-run renewals included; a renewal's
   tries are its `payment_attempts` (`renewal_due_at`); a host charges its own metered price
@@ -231,8 +234,10 @@ through `host-four`; these are placeholders, not customer or repository names.
   Nothing acts on an unplaced fact.
 - A `payments` row is money that moved: a charge is written in the transaction that learns it
   settled, never before its provider call, and has no status; a reversal's status is `pending`,
-  `succeeded` or `failed`. Trying to charge and declines are attempts (`collection_attempts`,
-  `payment_attempts`); what a charge bought is its invoice's lines.
+  `succeeded` or `failed`. Trying to charge is an operation and declines are its attempts: a
+  collection is the `provider_intents` row naming the invoice or checkout session it pays (one
+  live per payable), and each PSP answer a `payment_attempts` row; what a charge bought is its
+  invoice's lines.
 - Spellings matched against stored or provider records keep their old words: NMI's `orderid` and order references, Stripe metadata `order_id`/`order_attempt_id`, intent payload keys, the `waive_order` destructive kind, idempotency and derived-id namespaces, balance transaction sources (`order`, `order_line`), and the spend scope value `payer` (hashed into spend window keys). Never rename them; River kinds and Go names are free to rename.
 - A new table also goes in the merchant archive's `ownedTables` (the restore reads its emptiness from it).
 - Usage events live in ClickHouse (`Deps.ClickHouse`, `internal/eventstore`, its own embedded migrations): raw events for 90 days, the 15-minute history and limit counters. Money stays in PostgreSQL: intake prices each item once into `usage_totals`, which is the balance's pending; a posting (daily at midnight in `accounting.timezone`, and before any other movement of the balance) posts usage and running charges together: each period's total price less what it already posted (its posted `usage_totals` row), as balance transactions and one immutable `usage_receipts` row per posting. A running charge's stop posts nothing; the next posting takes it. No posting reads ClickHouse. Whether `Deps.ClickHouse` is set decides usage: without it the event-backed routes (`Route.EventStore`), catalog declarations and settings answer 409 `event_store_required`.

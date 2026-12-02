@@ -28,7 +28,7 @@ const usagePage = 200
 // UsageInvoiceWorker is the usage pass across merchants: it bills the usage
 // accounts that are due (money_accounts.usage_due_at), then queues the usage
 // invoices whose next charge is due (invoices.next_collection_attempt_at) as
-// order_collection operations, which their own jobs charge. Both reads are
+// invoice_collection operations, which their own jobs charge. Both reads are
 // indexed on the due instant, so an idle pass reads no row. A merchant's
 // collection waits while its write posture is below full. A failed account or invoice stays due and fails the
 // job once the others are done.

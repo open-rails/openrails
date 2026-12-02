@@ -54,9 +54,9 @@ Each write type is a `Handler` (`Execute`, `Verify`, `CheckRelevance`,
 
 A payment is money that moved. A charge's `payments` row is written in the
 transaction that learns it settled (the intent's completion, a verified receipt
-or callback), never before the provider call: until then the attempt
-(`collection_attempts`, `payment_attempts`) is the only record, and a decline
-stays there. A crash between the call and the record leaves the operation
+or callback), never before the provider call: until then the collection (the
+`provider_intents` row naming the invoice or checkout session) and its
+`payment_attempts` are the only record, and a decline stays there. A crash between the call and the record leaves the operation
 unknown; `Verify` reads the provider and lands the one payment its pre-minted id
 names. A charge has no status; a reversal's is `pending`, `succeeded` or
 `failed`, and a charge reads refunded from its reversals. `payment.settled`
@@ -104,7 +104,7 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
 - **Solana RPC.** A PSP's `rpc_url` is tried before the network's public endpoint. Each chain is built once per process and shared (`RPCClientFor`), so every read reuses its connections and sees its cooldowns. A not-found answer, such as a transaction the node has not finalized, is the node answering: it cools nothing, and the next endpoint is asked. Any other failed read cools its endpoint for 30 seconds (a 429 for two minutes) and goes to the next.
 
 Money-moving types include `nmi_sale`, `subscription_collection`,
-`manual_rebill`, `order_collection`, `stripe_tier_change`, `nmi_refund` and
+`manual_rebill`, `invoice_collection`, `stripe_tier_change`, `nmi_refund` and
 `solana_pull`. Provider-run renewals are invoices with `collection_owner`
 `nmi_schedule` or `provider`, matched to the subscription's terms and
 keyed by the provider bill they record (`invoices.source_kind`,

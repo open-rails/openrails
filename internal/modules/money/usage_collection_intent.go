@@ -79,7 +79,7 @@ const (
 // expired would create a second Stripe invoice.
 const stripeReplayWindow = 23 * time.Hour
 
-// InvoiceCollectionHandler executes and reconciles order_collection intents.
+// InvoiceCollectionHandler executes and reconciles invoice_collection intents.
 type InvoiceCollectionHandler struct {
 	DB       *db.DB
 	Charger  *ScopedCharger
@@ -551,6 +551,9 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			}
 		}
 		attempt := intent.ID
+		if _, err := q.SettleCollection(ctx, gen.SettleCollectionParams{MerchantID: intent.MerchantID, ID: intent.ID, PaymentID: p.PaymentID, TransactionID: &transactionID, Now: now}); err != nil {
+			return err
+		}
 		paid, err := usage.Pay(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, p.Amount, &p.PaymentID, &attempt, now)
 		if err != nil {
 			// The invoice changed under its own live collection (only raw
@@ -563,7 +566,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 				return err
 			}
 		}
-		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, true, nil, now); err != nil {
+		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, nil, now); err != nil {
 			return err
 		}
 		return complete()
@@ -628,7 +631,7 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 		if err := usage.DeclineCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, failure, action.Terminal, action.NextAttemptAt, now); err != nil {
 			return err
 		}
-		// The collection attempt names its outcome: a replay records it once.
+		// The collection names its outcome: a replay records it once.
 		if err := queueCollectionOutcome(ctx, h.DB.NewWithPgxTx(tx), uuidutil.ChildV7(intent.ID, "collection_outcome"), row, action, failureCode, now); err != nil {
 			return err
 		}
@@ -684,7 +687,7 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 		} else if !owned {
 			return complete()
 		}
-		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, false, &now, now); err != nil {
+		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, &now, now); err != nil {
 			return err
 		}
 		return complete()
@@ -810,7 +813,7 @@ func collectionOwned(ctx context.Context, q *gen.Queries, in gen.BillingProvider
 // collectionLive reports whether operation is the invoice's live collection.
 func collectionLive(invoice gen.BillingInvoice, operation uuid.UUID) bool {
 	return invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) && invoice.Origin == string(billing.InvoiceOriginUsage) &&
-		invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.AttemptID != nil && *invoice.AttemptID == operation
+		invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.OperationID != nil && *invoice.OperationID == operation
 }
 
 func derefInt32(v *int32) int32 {

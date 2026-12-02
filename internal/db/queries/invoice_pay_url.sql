@@ -17,10 +17,9 @@ FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND pay_url_secret_hash = sqlc.arg(secret_hash)::bytea;
 
 -- name: CountInvoiceDeclines :one
--- Card attempts on an invoice the provider declined.
-SELECT count(*) FROM billing.collection_attempts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid AND status = 'failed'
-  AND deleted_at IS NULL;
+-- Collections of an invoice that failed.
+SELECT count(*) FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid AND status = 'failed_terminal';
 
 -- Credential directory: the merchant whose embedded pay URL an invoice
 -- id names, to frame it by that merchant's origins. The id is not a
@@ -105,6 +104,6 @@ VALUES (sqlc.arg(merchant_id)::uuid, 'checkout_pay_url_creation', sqlc.arg(check
     sqlc.arg(now)::timestamptz, sqlc.arg(expires_at)::timestamptz);
 
 -- name: CountCheckoutDeclines :one
-SELECT count(*) FROM billing.collection_attempts
+SELECT count(*) FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
-  AND status = 'failed' AND deleted_at IS NULL;
+  AND status = 'failed_terminal';

@@ -52,7 +52,7 @@ type StripeConvergeService struct {
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
 	RailCustomerService          *payments.RailCustomerService
-	CollectionAttemptService     *payment.CollectionAttemptService
+	CollectionService            *payment.CollectionService
 	Log                          *slog.Logger
 }
 

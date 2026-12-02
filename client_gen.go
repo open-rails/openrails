@@ -33,13 +33,13 @@ func (c *Client) PreviewInvoice(ctx context.Context, params billing.PreviewParam
 	return &out, nil
 }
 
-// GetInvoiceCollectionAttempt reads one retained purchase payment attempt by
-// idempotencyKey, its original POST /me/invoices/{id}/pay Idempotency-Key.
-// It does not look up create-invoice-with-payment or renewal/usage keys,
-// retry or perform a provider write.
-func (c *Client) GetInvoiceCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.CollectionAttempt, error) {
-	var out billing.CollectionAttempt
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/invoices/{id}/collection-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
+// GetInvoiceCollection reads the collection one payment request made on the
+// invoice, by idempotencyKey, its original POST /me/invoices/{id}/pay
+// Idempotency-Key. It does not look up renewal or usage collections, retry
+// or perform a provider write.
+func (c *Client) GetInvoiceCollection(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.Collection, error) {
+	var out billing.Collection
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/invoices/{id}/collection", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -126,11 +126,11 @@ func (c *Client) PreviewCheckoutSession(ctx context.Context, params billing.Prev
 	return &out, nil
 }
 
-// GetCheckoutSessionCollectionAttempt reads the attempt for the original
-// checkout payment key.
-func (c *Client) GetCheckoutSessionCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.CheckoutSessionID) (*billing.CollectionAttempt, error) {
-	var out billing.CollectionAttempt
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/checkout-sessions/{id}/collection-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
+// GetCheckoutSessionCollection reads the collection the original checkout
+// payment key made.
+func (c *Client) GetCheckoutSessionCollection(ctx context.Context, idempotencyKey string, id billing.CheckoutSessionID) (*billing.Collection, error) {
+	var out billing.Collection
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/checkout-sessions/{id}/collection", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -18,7 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 )
 
-// InProgress is how long an unsettled collection attempt counts as a payment
+// InProgress is how long an unsettled collection counts as a payment
 // in progress, refusing another payment of what it buys: a card settles in
 // seconds, a hosted page or wallet within it. Money an older one brings is
 // refunded where the customer owns what it bought by then.

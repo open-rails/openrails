@@ -212,11 +212,11 @@ func parseResolvedPlanTerms(cfg map[string]string) (solanaResolvedPlanTerms, boo
 	return t, true
 }
 
-// nowOrDefault reads the clock the collection attempt service uses (so tests can
+// nowOrDefault reads the clock the collection service uses (so tests can
 // pin time), falling back to wall-clock.
 func nowOrDefault(r *httprequest.Request) time.Time {
-	if r.State != nil && r.State.CollectionAttemptService != nil {
-		if c := r.State.CollectionAttemptService.Clock(); c != nil {
+	if r.State != nil && r.State.CollectionService != nil {
+		if c := r.State.CollectionService.Clock(); c != nil {
 			return c.Now()
 		}
 	}

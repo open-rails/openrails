@@ -218,7 +218,7 @@ func writePruneLog(logDir string, started time.Time, merchantID billing.Merchant
 		}
 		writeLogLine(f, now, append([]logField{lf("event", "psp"), lf("account_id", t.Binding.AccountID), run,
 			lf("subscriptions", strconv.Itoa(r.Subscriptions)), lf("payments", strconv.Itoa(r.Payments)),
-			lf("collection_attempts", strconv.Itoa(r.CollectionAttempts)), lf("product_access", strconv.Itoa(r.ProductAccess)),
+			lf("product_access", strconv.Itoa(r.ProductAccess)),
 			lf("subscriptions_skipped", strconv.Itoa(r.SubscriptionsSkipped)), lf("payments_skipped", strconv.Itoa(r.PaymentsSkipped))}, psp...)...)
 		for _, rows := range []struct {
 			table string
@@ -326,7 +326,6 @@ func summarizePrune(targets []pruneTarget, apply bool) pruneCounts {
 		add("subscriptions", "skipped", r.SubscriptionsSkipped)
 		add("payments", key, r.Payments)
 		add("payments", "skipped", r.PaymentsSkipped)
-		add("collection_attempts", key, r.CollectionAttempts)
 		add("product_access", key, r.ProductAccess)
 	}
 	return out

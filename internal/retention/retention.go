@@ -31,11 +31,12 @@ const (
 	// PaymentAttempts keeps payment attempts, and so the renewals they make,
 	// and NMI history months 25 months.
 	PaymentAttempts = 761 * Day
-	// ExpiredCollectionAttempts keeps a collection attempt that expired without
-	// reaching a provider 90 days past its expiry.
-	ExpiredCollectionAttempts = 90 * Day
+	// AbandonedCollections keeps a payment page or wallet collection
+	// (AbandonedCollectionTypes) that expired without reaching a provider 90
+	// days past its expiry.
+	AbandonedCollections = 90 * Day
 	// AbandonedCheckouts keeps an expired checkout session with no payment and
-	// no collection attempt 397 days past its expiry: the checkout funnel
+	// no collection 397 days past its expiry: the checkout funnel
 	// compares a month with the same month a year before.
 	AbandonedCheckouts = 397 * Day
 	// MetricCounters keeps a daily webhook-health count 13 months: a month is
@@ -84,6 +85,12 @@ func Days(period time.Duration) int32 {
 	}
 	return int32(days)
 }
+
+// AbandonedCollectionTypes are the collections no runner executes: a payment
+// page or wallet, which one that expired with nothing paid leaves no record
+// of money. provider_intents_abandoned_idx and DeleteAbandonedCollectionsBefore
+// list the same types.
+var AbandonedCollectionTypes = []string{"stripe_checkout", "ccbill_flexform", "solana_pay"}
 
 // OutboxIntentTypes are the provider intents that only carried an instruction
 // to a provider: once finished, nothing reads them back, and they are deleted

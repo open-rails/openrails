@@ -337,32 +337,27 @@ func PaymentMethodsFromGen(rows []gen.BillingPaymentMethod) ([]*PaymentMethod, e
 	return out, nil
 }
 
-func CollectionAttemptFromGen(c gen.BillingCollectionAttempt) (*CollectionAttempt, error) {
-	m := &CollectionAttempt{
+// CollectionFromGen is an operation as the collection it is.
+func CollectionFromGen(c gen.BillingProviderIntent) (*Collection, error) {
+	m := &Collection{
 		ID:                c.ID,
-		CustomerID:        c.CustomerID,
+		CustomerID:        DerefUUID(c.CustomerID),
 		InvoiceID:         c.InvoiceID,
 		CheckoutSessionID: c.CheckoutSessionID,
+		IntentType:        c.IntentType,
 		Rail:              Rail(c.Rail),
-		Status:            CollectionAttemptStatus(c.Status),
+		Status:            c.Status,
 		Amount:            c.Amount,
 		Currency:          c.Currency,
 		ExpiresAt:         c.ExpiresAt,
 		Reference:         c.Reference,
 		TransactionID:     c.TransactionID,
 		PaymentID:         c.PaymentID,
-		SubscriptionID:    c.SubscriptionID,
-		PspID:             c.PspID,
+		PspID:             DerefUUID(c.PspID),
 		CreatedAt:         c.CreatedAt,
 		UpdatedAt:         c.UpdatedAt,
 	}
-	if err := FromJSONB(c.Metadata, &m.Metadata, "collection_attempts.metadata"); err != nil {
-		return nil, err
-	}
-	if err := FromJSONB(c.RailFields, &m.RailFields, "collection_attempts.rail_fields"); err != nil {
-		return nil, err
-	}
-	if err := FromJSONB(c.RailState, &m.RailState, "collection_attempts.rail_state"); err != nil {
+	if err := FromJSONB(c.RailState, &m.RailState, "provider_intents.rail_state"); err != nil {
 		return nil, err
 	}
 	if err := m.ValidateTerms(); err != nil {

@@ -25,23 +25,22 @@ FROM (
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT ca.merchant_id AS mid
-       FROM billing.collection_attempts ca
+       FROM billing.provider_intents ca
       WHERE (sqlc.narg(after)::uuid IS NULL OR ca.merchant_id > sqlc.narg(after)::uuid)
-        AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
-        AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
-        AND ca.expires_at < sqlc.arg(collection_attempt_cutoff)::timestamptz
-        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
-        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.collection_attempt_id = ca.id)
-        AND NOT EXISTS (SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = ca.merchant_id AND pi.payload ? 'order_attempt_id' AND pi.payload->>'order_attempt_id' = ca.id::text)
+        AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay')
+        AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
+        AND ca.expires_at < sqlc.arg(abandoned_collection_cutoff)::timestamptz
+        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.operation_id = ca.id)
+        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.operation_id = ca.id)
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT c.merchant_id AS mid
        FROM billing.checkout_sessions c
       WHERE (sqlc.narg(after)::uuid IS NULL OR c.merchant_id > sqlc.narg(after)::uuid)
-        AND c.status = 'expired' AND c.payment_id IS NULL AND c.attempt_id IS NULL
+        AND c.status = 'expired' AND c.payment_id IS NULL AND c.operation_id IS NULL
         AND c.expired_at < sqlc.arg(abandoned_checkout_cutoff)::timestamptz
         AND NOT EXISTS (
-            SELECT 1 FROM billing.collection_attempts ca
+            SELECT 1 FROM billing.provider_intents ca
             WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
         )
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
@@ -142,24 +141,20 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     LIMIT sqlc.arg(row_limit)::int
 );
 
--- An attempt that expired without reaching a provider: no payment,
--- subscription or provider transaction, and no provider intent, Solana Pay
--- reference or receipt names it. Its checkout session, if one still exists,
--- goes with it. A soft-deleted attempt belongs to a destructive run that can
--- still be undone, and is left to it.
--- name: DeleteAbandonedCollectionAttemptsBefore :execrows
-DELETE FROM billing.collection_attempts
+-- A payment page or wallet collection that expired without reaching a
+-- provider: no payment or provider transaction, and no Solana Pay reference
+-- or receipt names it. Its invoice or checkout session stays and forgets it.
+-- name: DeleteAbandonedCollectionsBefore :execrows
+DELETE FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND deleted_at IS NULL
   AND id IN (
-    SELECT ca.id FROM billing.collection_attempts ca
+    SELECT ca.id FROM billing.provider_intents ca
     WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
-      AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
+      AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay')
+      AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
       AND ca.expires_at < sqlc.arg(cutoff)::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
-      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.collection_attempt_id = ca.id)
-      AND NOT EXISTS (SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = ca.merchant_id AND pi.payload ? 'order_attempt_id' AND pi.payload->>'order_attempt_id' = ca.id::text)
+      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.operation_id = ca.id)
+      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.operation_id = ca.id)
     ORDER BY ca.expires_at
     LIMIT sqlc.arg(row_limit)::int
 );

@@ -71,7 +71,7 @@ func captureMethodID(owner billing.MerchantID, customer uuid.UUID, key string) u
 func captureCustomerReference(owner billing.MerchantID, customer uuid.UUID) string {
 	return uuid.NewHash(sha256.New(), uuid.NameSpaceURL, captureScopedName("openrails/custody-customer/v1", owner, customer, ""), 8).String()
 }
-func (s *CollectionAttemptService) captureBinding(owner billing.MerchantID, psp merchants.PSPScope, custodian merchants.CustodianScope) (models.CardCapture, error) {
+func (s *CollectionService) captureBinding(owner billing.MerchantID, psp merchants.PSPScope, custodian merchants.CustodianScope) (models.CardCapture, error) {
 	var empty models.CardCapture
 	if s.config == nil || s.config.HyperSwitch == (billing.HyperSwitchConfig{}) || psp.Archived || psp.Rail != "nmi" || psp.CustodianID == nil || *psp.CustodianID != custodian.ID || custodian.Archived || custodian.Kind != models.CustodianHyperSwitch || custodian.Environment != config.EnvironmentClass(psp.Rail, psp.Environment) {
 		return empty, ErrCardCaptureUnavailable
@@ -85,7 +85,7 @@ func (s *CollectionAttemptService) captureBinding(owner billing.MerchantID, psp 
 
 // captureAccounts is the PSP and the custodian holding its cards, as the
 // merchant's configuration has them.
-func (s *CollectionAttemptService) captureAccounts(ctx context.Context, owner billing.MerchantID, pspID uuid.UUID) (merchants.PSPScope, merchants.CustodianScope, error) {
+func (s *CollectionService) captureAccounts(ctx context.Context, owner billing.MerchantID, pspID uuid.UUID) (merchants.PSPScope, merchants.CustodianScope, error) {
 	svc := merchants.Of(s.db)
 	if svc == nil {
 		return merchants.PSPScope{}, merchants.CustodianScope{}, ErrCardCaptureUnavailable
@@ -100,7 +100,7 @@ func (s *CollectionAttemptService) captureAccounts(ctx context.Context, owner bi
 	}
 	return psp, custodian, nil
 }
-func (s *CollectionAttemptService) resolveCapture(ctx context.Context, pspID uuid.UUID) (models.CardCapture, *hyperswitch.Client, *crypto.Sealer, error) {
+func (s *CollectionService) resolveCapture(ctx context.Context, pspID uuid.UUID) (models.CardCapture, *hyperswitch.Client, *crypto.Sealer, error) {
 	var state models.CardCapture
 	owner, err := merchant.Require(ctx)
 	if err != nil {
@@ -144,7 +144,7 @@ func captureContact(details *billing.BillingDetails, user *CustomerIdentity) (st
 	}
 	address, err := mail.ParseAddress(email)
 	if name == "" || len(name) > 200 || strings.IndexFunc(name, unicode.IsControl) >= 0 || len(email) > 320 || err != nil || address.Name != "" || address.Address != email || cardguard.ContainsPAN(name) || cardguard.ContainsPAN(email) {
-		return "", "", fmt.Errorf("%w: capture requires a valid contact email and name", ErrCollectionAttemptValidation)
+		return "", "", fmt.Errorf("%w: capture requires a valid contact email and name", ErrCollectionValidation)
 	}
 	return name, email, nil
 }
@@ -154,12 +154,12 @@ func captureFromMethod(owner billing.MerchantID, method *models.PaymentMethod) (
 	if err := json.Unmarshal(method.Capture, &state); err != nil {
 		return state, err
 	}
-	status := models.CollectionAttemptStatusRequiresAction
+	status := models.CardCaptureRequiresAction
 	switch {
 	case state.PaymentMethodID != uuid.Nil:
-		status = models.CollectionAttemptStatusSucceeded
+		status = models.CardCaptureSucceeded
 	case method.Status == "removed":
-		status = models.CollectionAttemptStatusExpired
+		status = models.CardCaptureExpired
 	}
 	decoded, err := models.DecodeCardCapture(method.Capture, owner.UUID(), method.CustomerID, state.PSPID, status, &state.ExpiresAt)
 	if err != nil {
@@ -174,9 +174,9 @@ func captureFromMethod(owner billing.MerchantID, method *models.PaymentMethod) (
 // SaveCustodianCard opens hosted card fields for this customer's pending
 // payment method. Only the first accepted vendor session is exposed. Competing
 // vendor preparations may expire unused; none can charge a card.
-func (s *CollectionAttemptService) SaveCustodianCard(ctx context.Context, req billing.CreatePaymentMethodParams, key string, user *CustomerIdentity, billingDetails *billing.BillingDetails) (SavedCard, error) {
+func (s *CollectionService) SaveCustodianCard(ctx context.Context, req billing.CreatePaymentMethodParams, key string, user *CustomerIdentity, billingDetails *billing.BillingDetails) (SavedCard, error) {
 	if strings.TrimSpace(key) == "" || cardguard.ContainsPAN(key) || req.Token != "" || req.Card != nil || req.PSPID.IsZero() {
-		return SavedCard{}, fmt.Errorf("%w: custodian capture requires PSP id and Idempotency-Key, without a token or card", ErrCollectionAttemptValidation)
+		return SavedCard{}, fmt.Errorf("%w: custodian capture requires PSP id and Idempotency-Key, without a token or card", ErrCollectionValidation)
 	}
 	name, email, err := captureContact(req.BillingDetails, user)
 	if err != nil {
@@ -200,7 +200,7 @@ func (s *CollectionAttemptService) SaveCustodianCard(ctx context.Context, req bi
 			return SavedCard{}, err
 		}
 		if method.CustomerID != customer || state.RequestFingerprint != fingerprint {
-			return SavedCard{}, ErrCollectionAttemptConflict
+			return SavedCard{}, ErrCollectionConflict
 		}
 		return s.renderCapturedCard(ctx, method)
 	} else if !errors.Is(err, paymentmethods.ErrPaymentMethodNotFound) {
@@ -226,7 +226,7 @@ func (s *CollectionAttemptService) SaveCustodianCard(ctx context.Context, req bi
 	}
 	now := s.now().UTC().Truncate(time.Microsecond)
 	state.CustomerID, state.RequestFingerprint = customer, fingerprint
-	state.ExpiresAt = now.Add(defaultCollectionAttemptTTL)
+	state.ExpiresAt = now.Add(defaultCollectionTTL)
 	if vendorSession.ExpiresAt.Before(state.ExpiresAt) {
 		state.ExpiresAt = vendorSession.ExpiresAt.UTC().Truncate(time.Microsecond)
 	}
@@ -256,12 +256,12 @@ func (s *CollectionAttemptService) SaveCustodianCard(ctx context.Context, req bi
 		return SavedCard{}, err
 	}
 	if method.CustomerID != customer || accepted.RequestFingerprint != fingerprint {
-		return SavedCard{}, ErrCollectionAttemptConflict
+		return SavedCard{}, ErrCollectionConflict
 	}
 	return s.renderCapturedCard(ctx, method)
 }
 
-func (s *CollectionAttemptService) renderCapturedCard(ctx context.Context, method *models.PaymentMethod) (SavedCard, error) {
+func (s *CollectionService) renderCapturedCard(ctx context.Context, method *models.PaymentMethod) (SavedCard, error) {
 	owner, err := merchant.Require(ctx)
 	if err != nil {
 		return SavedCard{}, err
@@ -284,7 +284,7 @@ func (s *CollectionAttemptService) renderCapturedCard(ctx context.Context, metho
 		if err != nil {
 			return SavedCard{}, err
 		}
-		return SavedCard{}, ErrCollectionAttemptExpired
+		return SavedCard{}, ErrCollectionExpired
 	}
 	current, client, sealer, err := s.resolveCapture(ctx, state.PSPID)
 	if err != nil || !sameCaptureAccount(state, current) {
@@ -307,9 +307,9 @@ func (s *CollectionAttemptService) renderCapturedCard(ctx context.Context, metho
 // ConfirmCustodianCard reads the token back from its exact vendor session,
 // then attaches the instrument under the customer and custodian handle locks.
 // It never charges or creates a card-on-file mandate.
-func (s *CollectionAttemptService) ConfirmCustodianCard(ctx context.Context, id uuid.UUID, user *CustomerIdentity, reference *billing.CustodianCaptureReference) (SavedCard, error) {
+func (s *CollectionService) ConfirmCustodianCard(ctx context.Context, id uuid.UUID, user *CustomerIdentity, reference *billing.CustodianCaptureReference) (SavedCard, error) {
 	if reference == nil {
-		return SavedCard{}, fmt.Errorf("%w: capture reference required", ErrCollectionAttemptValidation)
+		return SavedCard{}, fmt.Errorf("%w: capture reference required", ErrCollectionValidation)
 	}
 	owner, err := merchant.Require(ctx)
 	if err != nil {
@@ -328,12 +328,12 @@ func (s *CollectionAttemptService) ConfirmCustodianCard(ctx context.Context, id 
 		return SavedCard{}, err
 	}
 	if reference.CustodianID != state.CustodianID.String() || reference.SessionID != state.VendorSessionID || reference.Token == "" || cardguard.ContainsPAN(reference.Token) {
-		return SavedCard{}, ErrCollectionAttemptConflict
+		return SavedCard{}, ErrCollectionConflict
 	}
 	tokenHash := captureTokenHash(reference.Token)
 	if state.PaymentMethodID != uuid.Nil {
 		if state.AcceptedTokenHash != tokenHash {
-			return SavedCard{}, ErrCollectionAttemptConflict
+			return SavedCard{}, ErrCollectionConflict
 		}
 		return s.renderCapturedCard(ctx, method)
 	}
@@ -345,18 +345,18 @@ func (s *CollectionAttemptService) ConfirmCustodianCard(ctx context.Context, id 
 		return SavedCard{}, err
 	}
 	if !sameCaptureAccount(state, current) {
-		return SavedCard{}, ErrCollectionAttemptConflict
+		return SavedCard{}, ErrCollectionConflict
 	}
 	if err = client.CheckCaptureContract(ctx); err != nil {
 		return SavedCard{}, ErrCardCaptureUnavailable
 	}
 	vendorSession, err := client.GetSession(ctx, state.VendorSessionID, state.VendorCustomerID)
 	if err != nil || !vendorSession.OwnsToken(reference.Token) || !s.now().Before(vendorSession.ExpiresAt.Time) {
-		return SavedCard{}, ErrCollectionAttemptConflict
+		return SavedCard{}, ErrCollectionConflict
 	}
 	instrument, err := client.GetMethod(ctx, reference.Token, state.VendorCustomerID)
 	if err != nil {
-		return SavedCard{}, ErrCollectionAttemptConflict
+		return SavedCard{}, ErrCollectionConflict
 	}
 	err = s.db.MerchantTx(ctx, func(c context.Context, tx pgx.Tx) error {
 		q := s.db.NewWithPgxTx(tx).Gen(c)
@@ -369,7 +369,7 @@ func (s *CollectionAttemptService) ConfirmCustodianCard(ctx context.Context, id 
 		}
 		if err := paymentmethods.RequireCustodianHandleAvailable(c, q, owner.UUID(), handle); err != nil {
 			if errors.Is(err, paymentmethods.ErrPaymentMethodDeleteProcessing) || errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe) {
-				return ErrCollectionAttemptConflict
+				return ErrCollectionConflict
 			}
 			return err
 		}
@@ -386,34 +386,34 @@ func (s *CollectionAttemptService) ConfirmCustodianCard(ctx context.Context, id 
 			return err
 		}
 		if canonical.VendorSessionID != state.VendorSessionID || !sameCaptureAccount(canonical, state) {
-			return ErrCollectionAttemptConflict
+			return ErrCollectionConflict
 		}
 		if canonical.PaymentMethodID != uuid.Nil {
 			if canonical.AcceptedTokenHash == tokenHash {
 				return nil
 			}
-			return ErrCollectionAttemptConflict
+			return ErrCollectionConflict
 		}
 		if locked.Status != "requires_action" || !s.now().Before(canonical.ExpiresAt) {
-			return ErrCollectionAttemptExpired
+			return ErrCollectionExpired
 		}
 		if _, err = q.GetCardCaptureAccountsForShare(c, gen.GetCardCaptureAccountsForShareParams{MerchantID: owner.UUID(), PspID: canonical.PSPID, CustodianID: canonical.CustodianID}); err != nil {
 			return err
 		}
 		psp, custodian, err := s.captureAccounts(c, owner, canonical.PSPID)
 		if err != nil {
-			return ErrCollectionAttemptConflict
+			return ErrCollectionConflict
 		}
 		current, err := s.captureBinding(owner, psp, custodian)
 		if err != nil || !sameCaptureAccount(canonical, current) {
-			return ErrCollectionAttemptConflict
+			return ErrCollectionConflict
 		}
 		canonical.PaymentMethodID = id
 		var replacement *uuid.UUID
 		existing, err := q.GetCapturedInstrument(c, gen.GetCapturedInstrumentParams{MerchantID: owner.UUID(), CustodianID: canonical.CustodianID, VendorCustomerID: canonical.VendorCustomerID, VendorMethodID: instrument.ID})
 		if err == nil {
 			if existing.CustomerID != method.CustomerID {
-				return ErrCollectionAttemptConflict
+				return ErrCollectionConflict
 			}
 			if existing.Status != "active" {
 				return ErrPaymentMethodStale
@@ -431,7 +431,7 @@ func (s *CollectionAttemptService) ConfirmCustodianCard(ctx context.Context, id 
 			return err
 		}
 		if changed != 1 {
-			return ErrCollectionAttemptConflict
+			return ErrCollectionConflict
 		}
 		return nil
 	})

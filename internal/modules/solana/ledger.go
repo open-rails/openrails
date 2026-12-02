@@ -139,7 +139,7 @@ type PayLedger struct{ db *db.DB }
 
 func NewPayLedger(d *db.DB) *PayLedger { return &PayLedger{db: d} }
 
-// Register gives a collection attempt its reference. A second call for the same
+// Register gives a collection its reference. A second call for the same
 // attempt returns the existing row; a different reference is refused.
 func (l *PayLedger) Register(ctx context.Context, kind ReferenceKind, sessionID uuid.UUID, reference string, quoteExpiresAt, now time.Time) (gen.BillingSolanaPayReference, error) {
 	mid, err := merchant.Require(ctx)
@@ -154,14 +154,14 @@ func (l *PayLedger) Register(ctx context.Context, kind ReferenceKind, sessionID 
 		watch = settle.Add(watchWindow)
 	}
 	row, err := l.db.Gen(ctx).RegisterSolanaPayReference(ctx, gen.RegisterSolanaPayReferenceParams{
-		MerchantID: mid.UUID(), Reference: reference, CollectionAttemptID: sessionID, Kind: string(kind),
+		MerchantID: mid.UUID(), Reference: reference, OperationID: sessionID, Kind: string(kind),
 		ExpiresAt: settle, WatchEndsAt: watch, Now: now,
 	})
 	if err != nil {
 		return row, err
 	}
 	if row.Reference != reference {
-		return row, fmt.Errorf("collection attempt %s already has Solana Pay reference %s", sessionID, row.Reference)
+		return row, fmt.Errorf("collection %s already has Solana Pay reference %s", sessionID, row.Reference)
 	}
 	// The poller sleeps until its next due reference: a new one wakes it.
 	return row, db.Notify(ctx, l.db.Gen(ctx), wakeChannel, "")
@@ -307,7 +307,7 @@ func (l *PayLedger) Record(ctx context.Context, r Receipt, now time.Time) error 
 		return err
 	}
 	n, err := l.db.Gen(ctx).InsertSolanaPayReceipt(ctx, gen.InsertSolanaPayReceiptParams{
-		MerchantID: mid.UUID(), Reference: r.Reference, Signature: r.Signature, CollectionAttemptID: r.SessionID,
+		MerchantID: mid.UUID(), Reference: r.Reference, Signature: r.Signature, OperationID: r.SessionID,
 		Disposition: string(r.Disposition), ReviewReason: optional(r.ReviewReason), Recipient: r.Recipient, TokenMint: r.TokenMint,
 		ExpectedAmount: expected, ReceivedAmount: received, Payer: optional(r.Payer), LandedAt: r.LandedAt,
 		PaymentID: r.PaymentID, Now: now,
@@ -410,7 +410,7 @@ func DeleteSettled(ctx context.Context, d *db.DB, now time.Time, batch int32) (i
 
 func receiptFromRow(r gen.BillingSolanaPayReceipt) *Receipt {
 	out := &Receipt{
-		Reference: r.Reference, Signature: r.Signature, SessionID: r.CollectionAttemptID,
+		Reference: r.Reference, Signature: r.Signature, SessionID: r.OperationID,
 		Disposition: Disposition(r.Disposition), Recipient: r.Recipient, TokenMint: r.TokenMint,
 		ExpectedAmount: uint64(max(r.ExpectedAmount, 0)), ReceivedAmount: uint64(max(r.ReceivedAmount, 0)),
 		LandedAt: r.LandedAt, PaymentID: r.PaymentID,

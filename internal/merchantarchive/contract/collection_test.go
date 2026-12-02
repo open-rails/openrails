@@ -6,11 +6,11 @@ import (
 	"testing"
 )
 
-// A CCBill FlexForm attempt keeps the page it opened, the FlexForm and
+// A CCBill FlexForm collection keeps the page it opened, the FlexForm and
 // customer it named, its billing interval and the provider price it sold.
-func TestCCBillAttemptState(t *testing.T) {
-	page := map[string]any{"flow": "ccbill_flexform", "return_url": "https://alpha.example/paid",
-		"checkout_url":                "https://sandbox-api.ccbill.com/wap-frontflex/flexforms/critical-flex?clientAccnum=999999&reservationId=cat_01a211d7-a76c-7291-9740-dfd33f683597",
+func TestCCBillCollectionState(t *testing.T) {
+	page := map[string]any{"return_url": "https://alpha.example/paid",
+		"checkout_url":                "https://sandbox-api.ccbill.com/wap-frontflex/flexforms/critical-flex?clientAccnum=999999&reservationId=pin_01a211d7-a76c-7291-9740-dfd33f683597",
 		"flex_id":                     "critical-flex",
 		"recurring_billing_option_id": "",
 		"username":                    "alice",
@@ -28,11 +28,12 @@ func TestCCBillAttemptState(t *testing.T) {
 		return string(raw)
 	}
 	attempt := func(raw string) []*string {
-		return row(t, "collection_attempts", map[string]string{"checkout_session_id": "01a211d7-a76c-7291-9740-dfd33f683596", "amount": "10000000", "currency": "USD",
-			"rail": "ccbill", "status": "succeeded", "rail_state": raw})
+		return row(t, "provider_intents", map[string]string{"checkout_session_id": "01a211d7-a76c-7291-9740-dfd33f683596", "amount": "10000000", "currency": "USD",
+			"customer_id": "01a211d7-a76c-7291-9740-dfd33f683598", "psp_id": "01a211d7-a76c-7291-9740-dfd33f683599",
+			"rail": "ccbill", "intent_type": "ccbill_flexform", "status": "succeeded", "rail_state": raw})
 	}
 	for _, set := range []map[string]any{nil, {"recurring_billing_option_id": "8765"}, {"interval_hours": "1"}} {
-		if err := ValidateValues(profile(t, "collection_attempts"), attempt(state(set))); err != nil {
+		if err := ValidateValues(profile(t, "provider_intents"), attempt(state(set))); err != nil {
 			t.Errorf("%v: %v", set, err)
 		}
 	}
@@ -44,7 +45,7 @@ func TestCCBillAttemptState(t *testing.T) {
 		{"interval_hours": "720.5"},
 		{"interval_hours": ""},
 		{"interval_hours": "99999999999"},
-		// The attempt names the price row it sold, not its catalog spelling.
+		// The collection names the price row it sold, not its catalog spelling.
 		{"price_id": "ccbill-member:ccbill-monthly:v1"},
 		{"price_id": "critical-flex"},
 		{"flex_id": 42},
@@ -52,7 +53,7 @@ func TestCCBillAttemptState(t *testing.T) {
 		{"recurring_billing_option_id": "sk_live_example"},
 		{"email": "alice@example.com"},
 	} {
-		if ValidateValues(profile(t, "collection_attempts"), attempt(state(set))) == nil {
+		if ValidateValues(profile(t, "provider_intents"), attempt(state(set))) == nil {
 			t.Errorf("accepted %v", set)
 		}
 	}

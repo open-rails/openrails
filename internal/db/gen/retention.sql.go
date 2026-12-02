@@ -28,37 +28,33 @@ func (q *Queries) DeclareRetentionSweep(ctx context.Context, tableName string) e
 	return err
 }
 
-const deleteAbandonedCollectionAttemptsBefore = `-- name: DeleteAbandonedCollectionAttemptsBefore :execrows
-DELETE FROM billing.collection_attempts
+const deleteAbandonedCollectionsBefore = `-- name: DeleteAbandonedCollectionsBefore :execrows
+DELETE FROM billing.provider_intents
 WHERE merchant_id = $1::uuid
-  AND deleted_at IS NULL
   AND id IN (
-    SELECT ca.id FROM billing.collection_attempts ca
+    SELECT ca.id FROM billing.provider_intents ca
     WHERE ca.merchant_id = $1::uuid
-      AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
-      AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
+      AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay')
+      AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
       AND ca.expires_at < $2::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
-      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.collection_attempt_id = ca.id)
-      AND NOT EXISTS (SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = ca.merchant_id AND pi.payload ? 'order_attempt_id' AND pi.payload->>'order_attempt_id' = ca.id::text)
+      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.operation_id = ca.id)
+      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.operation_id = ca.id)
     ORDER BY ca.expires_at
     LIMIT $3::int
 )
 `
 
-type DeleteAbandonedCollectionAttemptsBeforeParams struct {
+type DeleteAbandonedCollectionsBeforeParams struct {
 	MerchantID uuid.UUID
 	Cutoff     time.Time
 	RowLimit   int32
 }
 
-// An attempt that expired without reaching a provider: no payment,
-// subscription or provider transaction, and no provider intent, Solana Pay
-// reference or receipt names it. Its checkout session, if one still exists,
-// goes with it. A soft-deleted attempt belongs to a destructive run that can
-// still be undone, and is left to it.
-func (q *Queries) DeleteAbandonedCollectionAttemptsBefore(ctx context.Context, arg DeleteAbandonedCollectionAttemptsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteAbandonedCollectionAttemptsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+// A payment page or wallet collection that expired without reaching a
+// provider: no payment or provider transaction, and no Solana Pay reference
+// or receipt names it. Its invoice or checkout session stays and forgets it.
+func (q *Queries) DeleteAbandonedCollectionsBefore(ctx context.Context, arg DeleteAbandonedCollectionsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAbandonedCollectionsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -413,23 +409,22 @@ FROM (
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT ca.merchant_id AS mid
-       FROM billing.collection_attempts ca
+       FROM billing.provider_intents ca
       WHERE ($1::uuid IS NULL OR ca.merchant_id > $1::uuid)
-        AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
-        AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
+        AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay')
+        AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
         AND ca.expires_at < $6::timestamptz
-        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
-        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.collection_attempt_id = ca.id)
-        AND NOT EXISTS (SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = ca.merchant_id AND pi.payload ? 'order_attempt_id' AND pi.payload->>'order_attempt_id' = ca.id::text)
+        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.operation_id = ca.id)
+        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.operation_id = ca.id)
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT c.merchant_id AS mid
        FROM billing.checkout_sessions c
       WHERE ($1::uuid IS NULL OR c.merchant_id > $1::uuid)
-        AND c.status = 'expired' AND c.payment_id IS NULL AND c.attempt_id IS NULL
+        AND c.status = 'expired' AND c.payment_id IS NULL AND c.operation_id IS NULL
         AND c.expired_at < $7::timestamptz
         AND NOT EXISTS (
-            SELECT 1 FROM billing.collection_attempts ca
+            SELECT 1 FROM billing.provider_intents ca
             WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
         )
       ORDER BY 1 LIMIT $3::int)
@@ -497,20 +492,20 @@ LIMIT $3::int
 `
 
 type ListRetentionWorkMerchantsParams struct {
-	After                    *uuid.UUID
-	WebhookCutoff            time.Time
-	MerchantLimit            int32
-	AttemptCutoff            time.Time
-	SubscriptionChangeCutoff time.Time
-	CollectionAttemptCutoff  time.Time
-	AbandonedCheckoutCutoff  time.Time
-	CounterCutoff            time.Time
-	FindingCutoff            time.Time
-	ProviderWriteCutoff      time.Time
-	KeptCutoff               time.Time
-	LimitWindowCutoff        time.Time
-	ReplayCutoff             time.Time
-	UsageTotalsCutoff        time.Time
+	After                     *uuid.UUID
+	WebhookCutoff             time.Time
+	MerchantLimit             int32
+	AttemptCutoff             time.Time
+	SubscriptionChangeCutoff  time.Time
+	AbandonedCollectionCutoff time.Time
+	AbandonedCheckoutCutoff   time.Time
+	CounterCutoff             time.Time
+	FindingCutoff             time.Time
+	ProviderWriteCutoff       time.Time
+	KeptCutoff                time.Time
+	LimitWindowCutoff         time.Time
+	ReplayCutoff              time.Time
+	UsageTotalsCutoff         time.Time
 }
 
 // Retention sweep: due-work discovery.
@@ -524,7 +519,7 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.MerchantLimit,
 		arg.AttemptCutoff,
 		arg.SubscriptionChangeCutoff,
-		arg.CollectionAttemptCutoff,
+		arg.AbandonedCollectionCutoff,
 		arg.AbandonedCheckoutCutoff,
 		arg.CounterCutoff,
 		arg.FindingCutoff,

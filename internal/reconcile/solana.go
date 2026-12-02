@@ -63,15 +63,15 @@ type SolanaDueSubscriptionSource func(ctx context.Context, before time.Time) (ma
 
 // SolanaLocalRecord kinds: the two record types a memo is stamped for.
 const (
-	SolanaLocalKindCollectionAttempt = "collection_attempt"
-	SolanaLocalKindPullIntent        = "pull_intent"
+	SolanaLocalKindCollection = "collection_attempt"
+	SolanaLocalKindPullIntent = "pull_intent"
 )
 
 // SolanaLocalRecord is what a memo local-id resolves to locally. The
-// expected* fields are the collection attempt's bound quote, which the wallet
+// expected* fields are the collection's bound quote, which the wallet
 // scan verifies the on-chain transfer against (a mismatch parks the finding).
 type SolanaLocalRecord struct {
-	Kind string // SolanaLocalKindCollectionAttempt | SolanaLocalKindPullIntent
+	Kind string // SolanaLocalKindCollection | SolanaLocalKindPullIntent
 	Rail string
 
 	// collection_attempt fields.
@@ -728,7 +728,7 @@ func classifySolanaTx(tx *solanago.Transaction) (solanaTxClass, bool) {
 	return class, class.Kind != ""
 }
 
-// wrappedSOLMint is the canonical wrapped-SOL mint; collection attempts bind
+// wrappedSOLMint is the canonical wrapped-SOL mint; collections bind
 // native-SOL quotes as "" or this mint.
 const wrappedSOLMint = "So11111111111111111111111111111111111111112"
 
@@ -1062,25 +1062,25 @@ func (f *SolanaFetcher) verifyWalletDiscovery(ctx context.Context, c *walletScan
 	}
 
 	switch rec.Kind {
-	case SolanaLocalKindCollectionAttempt:
+	case SolanaLocalKindCollection:
 		d.LocalKind = rec.Kind
 		switch {
 		case c.kind != solanaDiscoveryKindOneOff:
-			park("memo resolves to a collection attempt but the transaction is a subscription pull")
+			park("memo resolves to a collection but the transaction is a subscription pull")
 		case rec.Rail != "" && rec.Rail != string(ProviderSolana):
-			park(fmt.Sprintf("memo resolves to a %s collection attempt, not a solana one", rec.Rail))
+			park(fmt.Sprintf("memo resolves to a %s collection, not a solana one", rec.Rail))
 		case rec.ExpectedRecipient != "" && rec.ExpectedRecipient != wallet:
-			park("collection attempt expects a different recipient wallet than the scanned merchant wallet")
+			park("collection expects a different recipient wallet than the scanned merchant wallet")
 		case !c.hasMoney:
-			park("memo claims a collection attempt but the transaction moved no money into the wallet: " + c.moneyNote)
+			park("memo claims a collection but the transaction moved no money into the wallet: " + c.moneyNote)
 		case rec.ExpectedTokenAmount == 0:
-			park("collection attempt carries no bound solana token quote to verify against")
+			park("collection carries no bound solana token quote to verify against")
 		case !sameSolanaAsset(rec.ExpectedMint, c.transfer.Mint):
 			park(fmt.Sprintf("transfer asset %s disagrees with the session's quoted mint %s", assetName(c.transfer.Mint), assetName(rec.ExpectedMint)))
 		case rec.ExpectedTokenAmount != c.transfer.BaseUnits:
 			park(fmt.Sprintf("transfer of %d base units disagrees with the session's quoted %d", c.transfer.BaseUnits, rec.ExpectedTokenAmount))
 		case rec.SettledTransactionID != "" && rec.SettledTransactionID != c.txn.TransactionID:
-			park("collection attempt already settled by a different signature: " + rec.SettledTransactionID)
+			park("collection already settled by a different signature: " + rec.SettledTransactionID)
 		default:
 			d.CustomerID = rec.CustomerID.String()
 			d.PriceID = rec.PriceID.String()

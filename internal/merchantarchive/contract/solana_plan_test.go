@@ -21,7 +21,8 @@ func TestSolanaPlanIDIsNotACardNumber(t *testing.T) {
 	}{
 		{"merchant_config_changes", map[string]string{"changes": `{"version": 1, "revision": 1, "fields": {"plans": {"after": {"solana": {"rail": "solana", "plan_id": "` + plan + `", "token": "USDC", ` + owner + `}}}}}`}},
 		{"price_psp_bindings", map[string]string{"plan_id": plan, "configuration": `{"token": "USDC", ` + owner + `}`}},
-		{"collection_attempts", map[string]string{"invoice_id": "01a211d7-a76c-7291-9740-dfd33f683595", "amount": "10000000", "currency": "USD", "rail": "solana",
+		{"provider_intents", map[string]string{"invoice_id": "01a211d7-a76c-7291-9740-dfd33f683595", "amount": "10000000", "currency": "USD", "rail": "solana",
+			"customer_id": "01a211d7-a76c-7291-9740-dfd33f683596", "psp_id": "01a211d7-a76c-7291-9740-dfd33f683597", "intent_type": "solana_pay", "status": "expired",
 			"rail_state": `{"flow": "subscribe", "plan_id": "` + plan + `"}`}},
 	}
 	for _, c := range accepted {

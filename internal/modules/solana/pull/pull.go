@@ -28,7 +28,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 // Payload is the stored payload of a solana_pull operation: the episode it was scheduled with,
@@ -224,7 +223,7 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 			if err := pullEpisodeState(sub, current, p.NextPullAt, p.Agreement); err != nil {
 				return err
 			}
-			execution = &observed.Execution{IntentID: intent.ID, AttemptID: uuidutil.NewV7(), ClaimAttempt: intent.Attempts, Signature: sig, SubmittedAt: h.now().Truncate(time.Microsecond),
+			execution = &observed.Execution{IntentID: intent.ID, ClaimAttempt: intent.Attempts, Signature: sig, SubmittedAt: h.now().Truncate(time.Microsecond),
 				LastValidBlockHeight: terminal.LastValidBlockHeight}
 			encoded, err := json.Marshal(execution)
 			if err != nil {

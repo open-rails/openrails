@@ -19,7 +19,6 @@ var ownedTables = []string{
 	"merchant_config_changes",
 	"credit_lots",
 	"balance_transactions",
-	"collection_attempts",
 	"custodians",
 	delivery.Table,
 	"customers",

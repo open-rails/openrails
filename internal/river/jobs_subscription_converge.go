@@ -104,7 +104,7 @@ type SubscriptionConvergeWorker struct {
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
 	RailCustomerService          *payments.RailCustomerService
-	CollectionAttemptService     *payment.CollectionAttemptService
+	CollectionService            *payment.CollectionService
 	// Importer adopts live NMI subscriptions OpenRails does not hold.
 	Importer func() *pspimport.Importer
 	Log      *slog.Logger
@@ -170,9 +170,9 @@ func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args Subsc
 			PaymentService:               w.PaymentService,
 			MoneyService:                 w.MoneyService,
 
-			RailCustomerService:      w.RailCustomerService,
-			CollectionAttemptService: w.CollectionAttemptService,
-			Log:                      w.Log,
+			RailCustomerService: w.RailCustomerService,
+			CollectionService:   w.CollectionService,
+			Log:                 w.Log,
 		}
 		return svc.Converge(ctx, args.SubscriptionReference)
 

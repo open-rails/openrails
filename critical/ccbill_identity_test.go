@@ -300,11 +300,11 @@ func TestCCBillIdentity(t *testing.T) {
 			require.NotNil(t, invoice.Payment.NextAction, string(raw))
 			page, err := url.Parse(*invoice.Payment.NextAction.URL)
 			require.NoError(t, err)
-			attempt, ok := strings.CutPrefix(page.Query().Get("reservationId"), "cat_")
-			require.True(t, ok, "new CCBill pages name a collection attempt")
+			attempt, ok := strings.CutPrefix(page.Query().Get("reservationId"), "pin_")
+			require.True(t, ok, "a CCBill page names its collection")
 			next := a.clock.Now().UTC().Add(720 * time.Hour)
 			status, body := ccbillNotice(t, a, "NewSaleSuccess", map[string]any{"subscriptionId": "0556677889900112233", "transactionId": "0812233445566778809",
-				"reservationId": "cat_" + attempt, "flexId": "critical-flex", "username": erin.Username,
+				"reservationId": "pin_" + attempt, "flexId": "critical-flex", "username": erin.Username,
 				"billedInitialPrice": "10.00", "billedRecurringPrice": "10.00", "billedCurrencyCode": "840", "nextRenewalDate": next.Format(time.DateOnly),
 				"cardType": "MASTERCARD", "last4": "5100"})
 			require.Equal(t, http.StatusOK, status, body)

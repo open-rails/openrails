@@ -5,19 +5,18 @@
 //   - permanent: balance transactions (owed usage included), credit lots,
 //     payments, usage receipts
 //     and card prints, receipts, operation authorizations, refusals, running charges,
-//     maintenance runs; also a collection attempt
-//     that reached a provider, and a cost observation while its operation is
-//     open;
+//     maintenance runs; also a collection that reached a provider, and a cost
+//     observation while its operation is open;
 //   - rows: deleted by the hourly cleanup;
 //   - state: one row per thing that exists.
 //
 // Row periods: subscription_changes (but terms changes) and payment_attempts 25 months;
 // instruction-only
-// provider_intents 25 months after they last changed (the rest are
-// permanent); resolved operator_findings 12 months, a kept provider fact's
-// body in an orphan record 540 days past its last sighting; collection_attempts that
-// never reached a provider 90 days, and expired checkout sessions with none
-// 397 days;
+// provider_intents 25 months after they last changed, and payment page or
+// wallet collections that never reached a provider 90 days past expiry (the
+// rest are permanent); resolved operator_findings 12 months, a kept provider
+// fact's body in an orphan record 540 days past its last sighting; expired
+// checkout sessions with no collection 397 days;
 // carts 30 days idle;
 // the event log 90 days; webhook_events
 // 90 days after completion; idempotency_keys and

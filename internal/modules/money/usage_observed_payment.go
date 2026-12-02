@@ -204,8 +204,8 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.AttemptID != nil {
-			return &UsageRecoveryOperationOwned{OperationID: *invoice.AttemptID}
+		if invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.OperationID != nil {
+			return &UsageRecoveryOperationOwned{OperationID: *invoice.OperationID}
 		}
 		if invoice.Currency != facts.Sale.Currency {
 			return fmt.Errorf("%w: invoice currency contradicts provider", ErrUsageRecoveryHeld)

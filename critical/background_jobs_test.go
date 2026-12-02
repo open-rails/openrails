@@ -370,12 +370,14 @@ func TestBackgroundJobs(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		waiting := readCheckout(t, raw)
 		require.Equal(t, billing.PaymentIntentRequiresAction, waiting.Payment.Status)
+		// The challenged card sale is the session's collection, waiting on its
+		// verifier while the customer authenticates.
 		attempt := func() string {
 			var state string
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "collection_attempts"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&state))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&state))
 			return state
 		}
-		require.Contains(t, []string{"created", "requires_action"}, attempt())
+		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt())
 		// A gate lease that stopped syncing; it is kept 61 days past its last sync.
 		leases := pgx.Identifier{w.schema, "leases"}.Sanitize()
 		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+leases+" (merchant_id, id, created_at, last_sync_at, settled_through_n, receipts) VALUES ($1, $2, $3, $3, 0, '[]')",
@@ -399,10 +401,10 @@ func TestBackgroundJobs(t *testing.T) {
 		w.clock.Advance(25 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		require.Equal(t, 1, leaseCount(), "a lease is kept through the replay horizon")
-		require.Contains(t, []string{"created", "requires_action"}, attempt(), "only the invoice expiry expires an attempt")
+		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt(), "only the checkout expiry closes a collection")
 		require.Zero(t, orphans())
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Equal(t, "expired", attempt())
+		require.Contains(t, []string{"failed_retryable", "failed_terminal"}, attempt(), "the expired session's challenged sale is canceled at its provider")
 
 		w.clock.Advance(91 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)

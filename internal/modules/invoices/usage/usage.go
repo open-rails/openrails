@@ -151,7 +151,7 @@ func nonNilMap(m map[string]any) map[string]any {
 // other payment, which a live collection's claim refuses.
 func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount int64, payment, attempt *uuid.UUID, now time.Time) (gen.BillingInvoice, error) {
 	q := d.Gen(ctx)
-	invoice, err := q.PayUsageInvoice(ctx, gen.PayUsageInvoiceParams{MerchantID: merchantID, ID: invoiceID, Amount: amount, AttemptID: attempt, Now: now})
+	invoice, err := q.PayUsageInvoice(ctx, gen.PayUsageInvoiceParams{MerchantID: merchantID, ID: invoiceID, Amount: amount, OperationID: attempt, Now: now})
 	if err != nil {
 		return invoice, err
 	}
@@ -185,19 +185,16 @@ func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount 
 	return invoice, changed(ctx, d, before, invoice, now)
 }
 
-// StartCollection puts one collection operation on an open (or
-// uncollectible) usage invoice: its attempt, live until the operation ends.
-func StartCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, operation, psp uuid.UUID, rail string, method uuid.UUID, amount int64, now time.Time) error {
+// StartCollection makes the operation the collection of an open (or
+// uncollectible) usage invoice, live until the operation ends.
+func StartCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, operation, psp uuid.UUID, method uuid.UUID, amount int64, now time.Time) error {
 	q := d.Gen(ctx)
-	state, err := json.Marshal(map[string]any{"operation_id": operation.String()})
-	if err != nil {
-		return err
+	bound, err := q.BindCollection(ctx, gen.BindCollectionParams{MerchantID: invoice.MerchantID, ID: operation, CustomerID: invoice.CustomerID, InvoiceID: &invoice.ID,
+		Amount: amount, Currency: invoice.Currency, Now: now})
+	if err != nil || bound != 1 {
+		return errors.Join(err, fmt.Errorf("usage invoice %s took no collection", invoice.ID))
 	}
-	if err := q.CreateCollectionAttempt(ctx, gen.CreateCollectionAttemptParams{ID: operation, MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, InvoiceID: invoice.ID,
-		Rail: rail, Status: "processing", Amount: amount, Currency: invoice.Currency, ExpiresAt: now.AddDate(1, 0, 0), RailState: state, PspID: psp, Now: now}); err != nil {
-		return err
-	}
-	n, err := q.StartUsageCollection(ctx, gen.StartUsageCollectionParams{MerchantID: invoice.MerchantID, ID: invoice.ID, AttemptID: operation, PaymentMethodID: method, PspID: psp, Now: now})
+	n, err := q.StartUsageCollection(ctx, gen.StartUsageCollectionParams{MerchantID: invoice.MerchantID, ID: invoice.ID, OperationID: operation, PaymentMethodID: method, PspID: psp, Now: now})
 	if err != nil || n != 1 {
 		return errors.Join(err, fmt.Errorf("usage invoice %s took no collection", invoice.ID))
 	}
@@ -206,23 +203,17 @@ func StartCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, 
 	}
 	// Collecting an uncollectible invoice reopens it.
 	after := invoice
-	after.Status, after.AttemptID = string(billing.InvoiceOpen), &operation
+	after.Status, after.OperationID = string(billing.InvoiceOpen), &operation
 	return changed(ctx, d, invoice, after, now)
 }
 
 // EndCollection ends a collection that moved no money (not executed) or
-// whose payment Pay already applied: the attempt is closed, and an
-// invoice still owed takes payment again, next scheduled at next (nil: none).
-func EndCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt uuid.UUID, succeeded bool, next *time.Time, now time.Time) error {
+// whose payment Pay already applied: an invoice still owed takes payment
+// again, next scheduled at next (nil: none). The operation's completion
+// closes the operation.
+func EndCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, operation uuid.UUID, next *time.Time, now time.Time) error {
 	q := d.Gen(ctx)
-	status := "failed"
-	if succeeded {
-		status = "succeeded"
-	}
-	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: merchantID, ID: attempt, Status: status, Now: now}); err != nil {
-		return err
-	}
-	n, err := q.EndUsageCollection(ctx, gen.EndUsageCollectionParams{MerchantID: merchantID, ID: invoiceID, AttemptID: attempt, NextAttemptAt: next, Now: now})
+	n, err := q.EndUsageCollection(ctx, gen.EndUsageCollectionParams{MerchantID: merchantID, ID: invoiceID, OperationID: operation, NextAttemptAt: next, Now: now})
 	if err != nil || n == 0 {
 		return err
 	}
@@ -236,16 +227,13 @@ func EndCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt
 // DeclineCollection records a declined collection: the invoice is open
 // again with why, its next try at next (nil: charging stops until the
 // customer acts), or uncollectible when terminal.
-func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt uuid.UUID, failure billing.PaymentFailure, terminal bool, next *time.Time, now time.Time) error {
+func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, operation uuid.UUID, failure billing.PaymentFailure, terminal bool, next *time.Time, now time.Time) error {
 	q := d.Gen(ctx)
-	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: merchantID, ID: attempt, Status: "failed", Now: now}); err != nil {
-		return err
-	}
 	raw, err := json.Marshal(failure)
 	if err != nil {
 		return err
 	}
-	n, err := q.RecordUsageCollectionFailure(ctx, gen.RecordUsageCollectionFailureParams{MerchantID: merchantID, ID: invoiceID, AttemptID: attempt,
+	n, err := q.RecordUsageCollectionFailure(ctx, gen.RecordUsageCollectionFailureParams{MerchantID: merchantID, ID: invoiceID, OperationID: operation,
 		Terminal: terminal, NextAttemptAt: next, LastPaymentError: raw, Now: now})
 	if err != nil || n == 0 {
 		return err

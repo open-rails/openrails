@@ -26,8 +26,8 @@ func ResolveSolanaPayReview(ctx context.Context, a *app.App, merchantID billing.
 	if err := initialized(a); err != nil {
 		return err
 	}
-	if a.Runtime.CollectionAttemptService == nil {
-		return fmt.Errorf("openrails: this engine has no collection attempts")
+	if a.Runtime.CollectionService == nil {
+		return fmt.Errorf("openrails: this engine has no collections")
 	}
-	return a.Runtime.CollectionAttemptService.ResolveSolanaPayReview(merchant.WithID(ctx, merchantID), signature, resolution)
+	return a.Runtime.CollectionService.ResolveSolanaPayReview(merchant.WithID(ctx, merchantID), signature, resolution)
 }

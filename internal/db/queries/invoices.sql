@@ -179,24 +179,24 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 UPDATE billing.payments SET subscription_id = sqlc.arg(subscription_id)::uuid
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND subscription_id IS NULL AND deleted_at IS NULL;
 
--- An attempt starts on an open invoice: one that takes payment, or awaits the
--- customer's action on an attempt that has since ended.
+-- A collection starts on an open invoice: one that takes payment, or awaits
+-- the customer's action on a collection that has since ended.
 -- Admission is durable before provider execution: a lost process must not make
 -- potentially billable work look like a cart that still needs a payment method.
--- name: StartCollectionAttempt :execrows
+-- name: StartInvoiceCollection :execrows
 UPDATE billing.invoices
-SET payment_status = 'processing', attempt_id = sqlc.arg(attempt_id)::uuid, payment_method_id = sqlc.narg(payment_method_id)::uuid,
+SET payment_status = 'processing', operation_id = sqlc.arg(operation_id)::uuid, payment_method_id = sqlc.narg(payment_method_id)::uuid,
     psp_id = sqlc.arg(psp_id)::uuid, last_payment_error = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'open' AND payment_status <> 'processing';
 
 -- name: SetInvoicePending :execrows
--- The live attempt awaits the customer (the invoice stays open) or the
+-- The live collection awaits the customer (the invoice stays open) or the
 -- provider (the payment is processing).
 UPDATE billing.invoices
 SET payment_status = sqlc.arg(payment_status)::text,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND attempt_id = sqlc.arg(attempt_id)::uuid AND status = 'open'
+  AND operation_id = sqlc.arg(operation_id)::uuid AND status = 'open'
   AND sqlc.arg(payment_status)::text IN ('requires_action', 'processing');
 
 -- name: SetInvoiceDeclined :execrows
@@ -204,7 +204,7 @@ UPDATE billing.invoices
 SET status = 'open', payment_status = 'requires_payment_method', last_payment_error = sqlc.arg(last_payment_error)::jsonb,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND attempt_id = sqlc.arg(attempt_id)::uuid AND status = 'open';
+  AND operation_id = sqlc.arg(operation_id)::uuid AND status = 'open';
 
 -- name: SetInvoicePaymentMethod :execrows
 -- The card a new card's charge saved, once it exists.
@@ -244,16 +244,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 
 -- name: ListCheckoutExpiryMerchants :many
 -- The expiry's work queue: merchants with an open checkout session, or an
--- invoice's collection attempt waiting on its customer, past its expiry, in
--- id order after a cursor.
+-- invoice's collection waiting on its customer, past its expiry, in id order
+-- after a cursor.
 SELECT merchant_id FROM (
     SELECT merchant_id FROM billing.checkout_sessions
     WHERE status = 'open' AND payment_status <> 'processing' AND expires_at <= sqlc.arg(now)::timestamptz
       AND merchant_id > sqlc.arg(after_merchant_id)::uuid
     UNION
-    SELECT merchant_id FROM billing.collection_attempts
-    WHERE expires_at IS NOT NULL AND expires_at < sqlc.arg(now)::timestamptz
-      AND deleted_at IS NULL AND status IN ('created', 'requires_action') AND checkout_session_id IS NULL
+    SELECT merchant_id FROM billing.provider_intents
+    WHERE status = 'requires_action' AND expires_at < sqlc.arg(now)::timestamptz AND checkout_session_id IS NULL
       AND merchant_id > sqlc.arg(after_merchant_id)::uuid
 ) due
 ORDER BY merchant_id
@@ -266,7 +265,7 @@ SELECT nextval('billing.invoice_number_seq'::regclass)::bigint AS number;
 -- What holds the given products or tier groups for a customer: a live
 -- subscription (a canceled one while paid through or while its provider may
 -- still bill), purchased access until it ends, a grant that never ends, and a
--- payment in progress (an unsettled attempt started after since) of another
+-- payment in progress (a live collection started after since) of another
 -- checkout session or bill buying one of the claim keys. Under the customer
 -- lock it is current.
 SELECT 'subscription'::text AS holder_type, s.id AS holder_id, s.product_id, s.tier_group,
@@ -287,50 +286,21 @@ WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = sqlc.arg(c
        OR a.source_type = 'grant' AND a.ends_at IS NULL AND a.starts_at <= sqlc.arg(now)::timestamptz)
 UNION ALL
 SELECT 'checkout_session'::text, ca.checkout_session_id, l.product_id, NULL::text, l.claim_key, ca.status
-FROM billing.collection_attempts ca
+FROM billing.provider_intents ca
 JOIN billing.checkout_session_lines l ON l.merchant_id = ca.merchant_id AND l.checkout_session_id = ca.checkout_session_id
 WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid AND ca.customer_id = sqlc.arg(customer_id)::uuid
-  AND ca.status IN ('created', 'requires_action', 'processing') AND ca.deleted_at IS NULL
+  AND ca.status IN ('pending', 'in_flight', 'requires_action', 'unknown_needs_verify', 'failed_retryable')
   AND ca.created_at > sqlc.arg(since)::timestamptz AND ca.checkout_session_id <> sqlc.arg(except_id)::uuid
   AND l.claim_key = ANY(sqlc.arg(claim_keys)::text[])
 UNION ALL
 SELECT 'invoice'::text, ca.invoice_id, l.product_id, NULL::text, l.claim_key, ca.status
-FROM billing.collection_attempts ca
+FROM billing.provider_intents ca
 JOIN billing.invoices i ON i.merchant_id = ca.merchant_id AND i.id = ca.invoice_id AND i.origin = 'merchant'
 JOIN billing.invoice_lines l ON l.merchant_id = ca.merchant_id AND l.invoice_id = ca.invoice_id
 WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid AND ca.customer_id = sqlc.arg(customer_id)::uuid
-  AND ca.status IN ('created', 'requires_action', 'processing') AND ca.deleted_at IS NULL
+  AND ca.status IN ('pending', 'in_flight', 'requires_action', 'unknown_needs_verify', 'failed_retryable')
   AND ca.created_at > sqlc.arg(since)::timestamptz AND ca.invoice_id <> sqlc.arg(except_id)::uuid
   AND l.claim_key = ANY(sqlc.arg(claim_keys)::text[]);
-
--- name: CreateCollectionAttempt :exec
--- A card attempt starts created; a Solana one requires_action, with its
--- reference.
-INSERT INTO billing.collection_attempts (
-    id, merchant_id, customer_id, invoice_id, checkout_session_id, rail, status, reference, amount, currency,
-    expires_at, rail_state, psp_id, created_at, updated_at
-) VALUES (
-    sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid,
-    NULLIF(sqlc.arg(invoice_id)::uuid, '00000000-0000-0000-0000-000000000000'::uuid), sqlc.narg(checkout_session_id)::uuid,
-    sqlc.arg(rail)::text, sqlc.arg(status)::text, sqlc.narg(reference)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency)::text,
-    sqlc.arg(expires_at)::timestamptz, sqlc.arg(rail_state)::jsonb, sqlc.arg(psp_id)::uuid,
-    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
-);
-
--- name: GetCollectionAttempt :one
-SELECT * FROM billing.collection_attempts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL;
-
--- name: SetCollectionAttemptStatus :execrows
--- A terminal attempt never moves again.
-UPDATE billing.collection_attempts
-SET status = sqlc.arg(status)::text,
-    payment_id = COALESCE(sqlc.narg(payment_id)::uuid, payment_id),
-    transaction_id = COALESCE(sqlc.narg(transaction_id)::text, transaction_id),
-    rail_state = COALESCE(rail_state, '{}'::jsonb) || COALESCE(sqlc.narg(rail_state)::jsonb, '{}'::jsonb),
-    updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND status IN ('created', 'requires_action', 'processing') AND deleted_at IS NULL;
 
 -- name: VoidPassedOverRenewals :execrows
 -- A subscription's open renewal bills of cycles before due, which collection

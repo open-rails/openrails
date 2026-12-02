@@ -33,8 +33,11 @@ func (id *ProviderIntentID) UnmarshalText(b []byte) error {
 type ProviderIntentStatus string
 
 const (
-	ProviderIntentPending         ProviderIntentStatus = "pending"
-	ProviderIntentInFlight        ProviderIntentStatus = "in_flight"
+	ProviderIntentPending  ProviderIntentStatus = "pending"
+	ProviderIntentInFlight ProviderIntentStatus = "in_flight"
+	// ProviderIntentRequiresAction waits on the customer: a payment page or
+	// wallet collection until it expires.
+	ProviderIntentRequiresAction  ProviderIntentStatus = "requires_action"
 	ProviderIntentSucceeded       ProviderIntentStatus = "succeeded"
 	ProviderIntentUnknown         ProviderIntentStatus = "unknown_needs_verify"
 	ProviderIntentFailedRetryable ProviderIntentStatus = "failed_retryable"

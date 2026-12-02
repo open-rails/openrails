@@ -263,13 +263,13 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 			custodianKind = custodian.Kind
 		}
 		if custodianKind == models.CustodianHyperSwitch {
-			if r.State.CollectionAttemptService == nil {
+			if r.State.CollectionService == nil {
 				r.ErrorCode(billing.CodeServiceUnavailable, "card capture unavailable")
 				return
 			}
 			ctx, cancel := r.Budget(createPaymentMethodTimeout)
 			defer cancel()
-			saved, err := r.State.CollectionAttemptService.SaveCustodianCard(ctx, req, r.Header("Idempotency-Key"), user, billingDetailsInput(req.BillingDetails).stored())
+			saved, err := r.State.CollectionService.SaveCustodianCard(ctx, req, r.Header("Idempotency-Key"), user, billingDetailsInput(req.BillingDetails).stored())
 			writeSavedCard(r, user, http.StatusCreated, saved, err)
 			return
 		}
@@ -403,13 +403,13 @@ func ConfirmPaymentMethod(r *httprequest.Request) {
 		return
 	}
 	if method.Custodian == models.CustodianHyperSwitch {
-		if r.State.CollectionAttemptService == nil {
+		if r.State.CollectionService == nil {
 			r.ErrorCode(billing.CodeServiceUnavailable, "card capture unavailable")
 			return
 		}
 		ctx, cancel := r.Budget(createPaymentMethodTimeout)
 		defer cancel()
-		saved, err := r.State.CollectionAttemptService.ConfirmCustodianCard(ctx, id.UUID(), user, req.Capture)
+		saved, err := r.State.CollectionService.ConfirmCustodianCard(ctx, id.UUID(), user, req.Capture)
 		writeSavedCard(r, user, http.StatusOK, saved, err)
 		return
 	}
@@ -439,16 +439,16 @@ func writeSavedCard(r *httprequest.Request, user *payment.CustomerIdentity, stat
 	case errors.Is(err, payment.ErrPaymentMethodStale):
 		writePaymentMethodStale(r)
 		return
-	case errors.Is(err, payment.ErrCollectionAttemptValidation):
+	case errors.Is(err, payment.ErrCollectionValidation):
 		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid card save request").WithParam("psp_id"))
 		return
 	case errors.Is(err, payment.ErrCardCaptureUnavailable):
 		r.ErrorCode(billing.CodeServiceUnavailable, "card capture unavailable")
 		return
-	case errors.Is(err, payment.ErrCollectionAttemptConflict):
+	case errors.Is(err, payment.ErrCollectionConflict):
 		r.ErrorCode(billing.CodeResourceConflict, "card save conflicts with its accepted request")
 		return
-	case errors.Is(err, payment.ErrCollectionAttemptExpired):
+	case errors.Is(err, payment.ErrCollectionExpired):
 		r.ErrorCode(billing.CodePaymentMethodStale, "card save expired")
 		return
 	case err != nil:

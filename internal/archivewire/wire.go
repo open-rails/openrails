@@ -18,7 +18,7 @@ import (
 
 const (
 	// Version is the merchant export format, the only one import reads.
-	Version              = 8
+	Version              = 9
 	MaxBytes       int64 = 1 << 30
 	MaxRecordBytes       = 8 << 20
 )

@@ -53,7 +53,7 @@ type StripeWebhookService struct {
 	MoneyService                 *money.MoneyService
 	DeduplicationService         *DeduplicationService
 	RailCustomerService          *payments.RailCustomerService
-	CollectionAttemptService     *payment.CollectionAttemptService
+	CollectionService            *payment.CollectionService
 	Clock                        clockwork.Clock
 	// ConvergeEnqueuer: subscription-state events are wake-up signals; the
 	// handler marks the subscription dirty and the coalesced River job fetches
@@ -734,7 +734,7 @@ func zeroTimePtr(t time.Time) *time.Time {
 }
 
 func (s *StripeWebhookService) handleCheckoutSessionExpired(ctx context.Context, obj json.RawMessage) error {
-	if s.CollectionAttemptService == nil {
+	if s.CollectionService == nil {
 		return nil
 	}
 
@@ -743,7 +743,7 @@ func (s *StripeWebhookService) handleCheckoutSessionExpired(ctx context.Context,
 		return fmt.Errorf("parse checkout session: %w", err)
 	}
 	if invoicePayment(sess) {
-		return s.CollectionAttemptService.CloseInvoiceHosted(ctx, parseCollectionAttemptID(sess.Metadata), false)
+		return s.CollectionService.CloseInvoiceHosted(ctx, parseOperationID(sess.Metadata), false)
 	}
 
 	return nil
@@ -780,10 +780,10 @@ func (s *StripeWebhookService) handleCheckoutSessionCompleted(ctx context.Contex
 		return nil
 	}
 	if invoicePayment(sess) {
-		if s.CollectionAttemptService == nil {
+		if s.CollectionService == nil {
 			return errors.New("invoice purchase settlement unavailable")
 		}
-		return s.CollectionAttemptService.SettleInvoiceHosted(ctx, parseCollectionAttemptID(sess.Metadata), sess.ID, sess.PaymentIntent, sess.Currency, sess.AmountTotal)
+		return s.CollectionService.SettleInvoiceHosted(ctx, parseOperationID(sess.Metadata), sess.ID, sess.PaymentIntent, sess.Currency, sess.AmountTotal)
 	}
 	return nil
 }
@@ -793,29 +793,29 @@ func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx conte
 	if err := json.Unmarshal(obj, &sess); err != nil {
 		return fmt.Errorf("parse checkout session: %w", err)
 	}
-	if s.CollectionAttemptService == nil {
+	if s.CollectionService == nil {
 		return nil
 	}
-	sessionID := parseCollectionAttemptID(sess.Metadata)
+	sessionID := parseOperationID(sess.Metadata)
 	if sessionID == uuid.Nil {
 		return nil
 	}
 	if invoicePayment(sess) {
-		return s.CollectionAttemptService.CloseInvoiceHosted(ctx, sessionID, true)
+		return s.CollectionService.CloseInvoiceHosted(ctx, sessionID, true)
 	}
 	return nil
 }
 
-// invoicePayment reports a Checkout Session that pays an invoice's attempt.
+// invoicePayment reports a Checkout Session that pays a collection.
 func invoicePayment(sess stripeCheckoutSession) bool {
-	return strings.TrimSpace(sess.Metadata["order_id"]) != "" && parseCollectionAttemptID(sess.Metadata) != uuid.Nil
+	return strings.TrimSpace(sess.Metadata["order_id"]) != "" && parseOperationID(sess.Metadata) != uuid.Nil
 }
 
-func parseCollectionAttemptID(metadata map[string]string) uuid.UUID {
+func parseOperationID(metadata map[string]string) uuid.UUID {
 	if metadata == nil {
 		return uuid.Nil
 	}
-	id, _ := providerAttemptID(metadata["order_attempt_id"])
+	id, _ := providerOperationID(metadata["order_attempt_id"])
 	return id
 }
 

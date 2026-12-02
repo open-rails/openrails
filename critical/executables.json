@@ -4279,6 +4279,21 @@
     ],
     "OR-J15-S132": [
       "TestProviderTrailing/OR-J15-S132/a-stripe-price-made-since-the-pull-is-raised-whichever-event-its-read-follows"
+    ],
+    "OR-J10-S08": [
+      "TestOneOperationsTable/OR-J10-S08/two-tabs-paying-one-invoice-hold-one-live-collection"
+    ],
+    "OR-J08-S99": [
+      "TestOneOperationsTable/OR-J08-S99/a-conflicting-checkout-waits-for-a-live-collection-and-goes-ahead-once-it-ends"
+    ],
+    "OR-J09-S86": [
+      "TestOneOperationsTable/OR-J09-S86/a-3ds-payment-waits-on-the-customer-as-one-collection-then-completes"
+    ],
+    "OR-J16-S87": [
+      "TestOneOperationsTable/OR-J16-S87/a-declined-renewal-and-its-retry-are-collections-of-one-invoice-with-a-payment-only-on-success"
+    ],
+    "OR-J29-S79": [
+      "TestOneOperationsTable/OR-J29-S79/an-expired-payment-page-is-deleted-after-90-days-and-a-settled-one-is-kept"
     ]
   }
 }

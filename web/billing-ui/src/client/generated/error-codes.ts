@@ -28,8 +28,8 @@ export type OpenRailsErrorCode =
   | "catalog_revision_conflict"
   | "checkout_session_not_expirable"
   | "checkout_session_not_payable"
-  | "collection_attempt_closed"
-  | "collection_attempt_expired"
+  | "collection_closed"
+  | "collection_expired"
   | "consumption_not_found"
   | "credential_expired"
   | "credential_revoked"
@@ -233,8 +233,8 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
   checkout_session_not_expirable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or its payment is processing." },
   checkout_session_not_payable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or expired." },
-  collection_attempt_closed: { status: 409, type: "invalid_request_error", meaning: "The collection attempt already completed or was canceled." },
-  collection_attempt_expired: { status: 410, type: "invalid_request_error", meaning: "The collection attempt expired before it was paid." },
+  collection_closed: { status: 409, type: "invalid_request_error", meaning: "The collection already completed or was canceled." },
+  collection_expired: { status: 410, type: "invalid_request_error", meaning: "The collection expired before it was paid." },
   consumption_not_found: { status: 404, type: "invalid_request_error", meaning: "No consumption has this id." },
   credential_expired: { status: 401, type: "authentication_error", meaning: "The credential has expired." },
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },

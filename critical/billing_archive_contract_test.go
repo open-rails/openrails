@@ -445,26 +445,23 @@ func TestBillingArchive(t *testing.T) {
 		member := onlySubscription(t, a.alpha, customerOf(a.alice))
 		require.Equal(t, billing.RailCCBill, member.Rail)
 
-		// The attempt holds the FlexForm it opened and what it sold.
+		// The collection holds the FlexForm it opened and what it sold.
 		attempt := func(w *world) map[string]any {
 			t.Helper()
-			var row map[string]any
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT to_jsonb(c) FROM "+pgx.Identifier{w.schema, "collection_attempts"}.Sanitize()+" c WHERE merchant_id = $1 AND checkout_session_id = $2",
-				a.alpha.MerchantID().UUID(), session.ID.UUID()).Scan(&row))
-			return row
+			return archivedRow(t, w, a.alpha.MerchantID(), "provider_intents", "checkout_session_id = $2", session.ID.UUID())
 		}
 		paid := attempt(a.world)
 		require.Equal(t, "succeeded", paid["status"])
+		require.Equal(t, "ccbill_flexform", paid["intent_type"])
 		state, ok := paid["rail_state"].(map[string]any)
 		require.True(t, ok, "%v", paid)
-		require.Equal(t, "ccbill_flexform", state["flow"])
 		require.Equal(t, "critical-flex", state["flex_id"])
 		require.Equal(t, a.alice.Username, state["username"])
 		require.Equal(t, "720", state["interval_hours"])
 		require.Contains(t, state, "recurring_billing_option_id")
 		require.Contains(t, state, "price_id")
 
-		// The book exports and restores with the attempt as it stood.
+		// The book exports and restores with the collection as it stood.
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world)
 		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
@@ -584,7 +581,7 @@ func TestBillingArchive(t *testing.T) {
 			require.NoError(t, rows.Err())
 			return out
 		}
-		held := map[string]string{"nmi_sale": "mastercard 5454", "order_collection": "visa 4242"}
+		held := map[string]string{"nmi_sale": "mastercard 5454", "invoice_collection": "visa 4242"}
 		require.Equal(t, held, cards(source.world))
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source.world, func(w *world) { w.deps.NMITransport = source.deps.NMITransport })
@@ -713,15 +710,14 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, fleet.Stop(t.Context()))
 
 		// The pull froze its agreement, fenced its signed execution and
-		// settled its receipt; its attempt names that execution and its bill.
-		var pull, attempt string
-		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id::text, result_evidence->'execution'->>'attempt_id' FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
-			" WHERE merchant_id = $1 AND intent_type = 'solana_pull' AND status = 'succeeded'", merchant.UUID()).Scan(&pull, &attempt))
+		// settled its receipt; it is the collection of its bill.
+		var pull string
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id::text FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND intent_type = 'solana_pull' AND status = 'succeeded'", merchant.UUID()).Scan(&pull))
 		book := func(w *world) map[string]map[string]any {
 			return map[string]map[string]any{
 				"pull":               archivedRow(t, w, merchant, "provider_intents", "id = $2", pull),
 				"next pull":          archivedRow(t, w, merchant, "provider_intents", "intent_type = 'solana_pull' AND status = 'pending'"),
-				"attempt":            archivedRow(t, w, merchant, "collection_attempts", "id = $2", attempt),
 				"bill":               archivedRow(t, w, merchant, "invoices", "source_kind = 'solana_pull' AND source_key = $2", pull),
 				"subscription":       archivedRow(t, w, merchant, "subscriptions", "id = $2", sub.ID.UUID()),
 				"chain subscription": archivedRow(t, w, merchant, "solana_subscriptions", "subscription_id = $2", sub.ID.UUID()),
@@ -733,11 +729,12 @@ func TestBillingArchive(t *testing.T) {
 		require.Contains(t, renewed["pull"]["payload"], "agreement")
 		require.Contains(t, evidence, "solana_receipt")
 		require.NotEmpty(t, evidence["execution"])
-		require.Equal(t, evidence["execution"], renewed["attempt"]["rail_state"].(map[string]any)["solana_execution"])
-		require.Equal(t, renewed["bill"]["id"], renewed["attempt"]["invoice_id"])
+		require.Equal(t, renewed["bill"]["id"], renewed["pull"]["invoice_id"])
+		require.Equal(t, evidence["transaction_id"], renewed["pull"]["transaction_id"])
+		require.NotEmpty(t, renewed["pull"]["payment_id"])
 
-		// The merchant exports its book and restores it: the pull, its
-		// attempt and bill, and the subscription come through exactly.
+		// The merchant exports its book and restores it: the pull, its bill
+		// and the subscription come through exactly.
 		target, client := restoreSolanaBook(t, s, archiveBytes(t, s.alpha))
 		require.Equal(t, renewed, book(target))
 

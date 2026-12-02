@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -494,14 +495,17 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, now); err != nil {
 		return nil, err
 	}
-	if row.AttemptID != nil {
-		if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{
-			MerchantID: row.MerchantID, ID: *row.AttemptID, Status: "expired", Now: now,
+	if row.OperationID != nil {
+		// A page or wallet closes with the session; a challenged card
+		// payment is closed by its verifier (abandonAttempt).
+		reason := "the checkout session expired"
+		if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{
+			MerchantID: row.MerchantID, ID: *row.OperationID, Status: models.OperationExpired, Reason: &reason, Now: now,
 		}); err != nil {
 			return nil, err
 		}
 		if row.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
-			return row.AttemptID, nil
+			return row.OperationID, nil
 		}
 	}
 	return nil, nil
@@ -584,8 +588,13 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, session, attempt uuid.
 	if err != nil {
 		return err
 	}
-	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{
-		MerchantID: mid.UUID(), ID: attempt, Status: "failed", Now: now,
+	var reason *string
+	if failure != nil && failure.Reason != "" {
+		text := string(failure.Reason)
+		reason = &text
+	}
+	if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{
+		MerchantID: mid.UUID(), ID: attempt, Status: models.OperationFailed, Reason: reason, Now: now,
 	}); err != nil {
 		return err
 	}
@@ -594,7 +603,7 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, session, attempt uuid.
 		return err
 	}
 	n, err := q.SetCheckoutPaymentFailed(ctx, gen.SetCheckoutPaymentFailedParams{
-		MerchantID: mid.UUID(), ID: session, AttemptID: attempt, LastPaymentError: raw, Now: now,
+		MerchantID: mid.UUID(), ID: session, OperationID: attempt, LastPaymentError: raw, Now: now,
 	})
 	if err != nil || n == 0 || row.ExpiresAt.After(now) {
 		return err

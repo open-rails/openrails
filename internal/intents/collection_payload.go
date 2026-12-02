@@ -16,7 +16,7 @@ import (
 
 // TypeInvoiceCollection is one charge of a usage invoice: scheduled, a
 // merchant's retry or the customer's payment.
-const TypeInvoiceCollection = "order_collection"
+const TypeInvoiceCollection = "invoice_collection"
 
 // InvoiceCollectionPayload freezes the charge before submission. The amount is
 // what the usage invoice had due at enqueue, in native precision and rail minor

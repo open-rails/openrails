@@ -126,7 +126,7 @@ type BillingCatalogMeter struct {
 	Revision int64
 }
 
-// Frozen terms for a purchase in progress. Settlement makes a paid invoice. Retention: an expired session with no collection attempt or payment is deleted 397 days after expiry; all other sessions are permanent.
+// Frozen terms for a purchase in progress. Settlement makes a paid invoice. Retention: an expired session with no collection or payment is deleted 397 days after expiry; all other sessions are permanent.
 type BillingCheckoutSession struct {
 	MerchantID           uuid.UUID
 	ID                   uuid.UUID
@@ -139,7 +139,7 @@ type BillingCheckoutSession struct {
 	RequestDigest        []byte
 	LinesDigest          []byte
 	InvoiceID            *uuid.UUID
-	AttemptID            *uuid.UUID
+	OperationID          *uuid.UUID
 	PaymentID            *uuid.UUID
 	PaymentMethodID      *uuid.UUID
 	PspID                *uuid.UUID
@@ -189,32 +189,6 @@ type BillingCheckoutSessionLine struct {
 	AccessDurationHours   *int32
 	CreditGrant           []byte
 	ProviderAccessDefault bool
-}
-
-// One attempt to pay an invoice or checkout session through one PSP. Each invoice or session has at most one live attempt. Retention: invoice attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.
-type BillingCollectionAttempt struct {
-	ID             uuid.UUID
-	Rail           string
-	Status         string
-	Amount         *int64
-	Currency       *string
-	ExpiresAt      *time.Time
-	Reference      *string
-	TransactionID  *string
-	PaymentID      *uuid.UUID
-	SubscriptionID *uuid.UUID
-	RailFields     []byte
-	RailState      []byte
-	Metadata       []byte
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	MerchantID     uuid.UUID
-	CustomerID     uuid.UUID
-	PspID          uuid.UUID
-	// Set by openrails prune.
-	DeletedAt         *time.Time
-	InvoiceID         *uuid.UUID
-	CheckoutSessionID *uuid.UUID
 }
 
 // Units an exact Consume took of a customer's limits: one row per limit counting it, sharing the consumption's id. Retention: rows are deleted a day after window_ends_at; a lifetime limit's go with the customer.
@@ -569,8 +543,8 @@ type BillingInvoice struct {
 	// The card the latest attempt charged; a card the attempt saved from the customer's token stays as evidence after it is removed.
 	PaymentMethodID *uuid.UUID
 	PspID           *uuid.UUID
-	// The collection attempt last started for the invoice.
-	AttemptID        *uuid.UUID
+	// The collection last started for the invoice.
+	OperationID      *uuid.UUID
 	PaymentID        *uuid.UUID
 	LastPaymentError []byte
 	CompletedAt      *time.Time
@@ -952,7 +926,7 @@ type BillingOperatorFindingRecord struct {
 	DismissedBy *string
 }
 
-// Money that moved: one row per charge, refund, chargeback or won dispute at a PSP, or a payment the merchant recorded by hand, each tied to its invoice or checkout session. A charge is written when it settled, never before its provider call: the collection attempt or payment attempt is the record of trying, and of a decline. What a payment bought is its invoice's lines. Retention: permanent, never pruned.
+// Money that moved: one row per charge, refund, chargeback or won dispute at a PSP, or a payment the merchant recorded by hand, each tied to its invoice or checkout session. A charge is written when it settled, never before its provider call: its collection and payment attempts are the record of trying, and of a decline. What a payment bought is its invoice's lines. Retention: permanent, never pruned.
 type BillingPayment struct {
 	ID uuid.UUID
 	// How the money arrived: rail (through a PSP) or manual (recorded by the merchant). Manual rows have no rail and no PSP.
@@ -1251,7 +1225,7 @@ type BillingProductAccess struct {
 	Provisional bool
 }
 
-// Queue of writes OpenRails must make at a PSP or card vault (cancel, refund, update a card...), each run once per idempotency key and tracked to a verified result; a row is the record of its write: what, where, who asked, when it ran and its outcome. Retention: finished intents that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an intent that moved or refused money, enrolled a membership or erased a card is permanent.
+// Operations OpenRails asks a PSP or card vault to take (charge, open a payment page, refund, cancel, update a card...), each written before it is tried, run once per idempotency key and tracked to a verified result; a row is the record of its operation: what, where, who asked, when it ran and its outcome. A collection pays one invoice or checkout session, and each has at most one live collection. Retention: a payment page or wallet collection that expired without reaching a provider is deleted 90 days after expires_at; finished operations that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an operation that moved or refused money, enrolled a membership or erased a card is permanent.
 type BillingProviderIntent struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -1259,14 +1233,16 @@ type BillingProviderIntent struct {
 	// Registry key of the type's executor, verifier, relevance and backoff.
 	IntentType     string
 	SubscriptionID *uuid.UUID
-	PaymentID      *uuid.UUID
-	PriceID        *uuid.UUID
-	Payload        []byte
+	// The payment it concerns: the one a refund reverses, or the one a collection settled.
+	PaymentID *uuid.UUID
+	PriceID   *uuid.UUID
+	Payload   []byte
 	// The logical intent: a re-enqueue refreshes a pending one, revives a superseded or expired one, and leaves any other.
 	IdempotencyKey string
-	Status         string
-	Attempts       int32
-	NextAttemptAt  time.Time
+	// requires_action waits on the customer (a payment page or wallet) until expires_at and is settled by the provider's answer or expired; the runner owns every other unfinished status.
+	Status        string
+	Attempts      int32
+	NextAttemptAt time.Time
 	// An in_flight intent, claimed in a commit before its provider call, becomes unknown_needs_verify past its lease; a provider read settles it before any retry.
 	LeaseExpiresAt *time.Time
 	// user and admin intents run under limited writes; system intents need full.
@@ -1276,7 +1252,7 @@ type BillingProviderIntent struct {
 	Actor *string
 	// Why the latest attempt did not succeed.
 	LastFailureReason *string
-	// Past it the intent expires with a finding instead of firing stale; NULL leaves relevance to the type.
+	// Past it an operation that has not reached its provider expires instead of firing stale: a collection waiting on its customer, or a relevance window; NULL leaves relevance to the type.
 	ExpiresAt *time.Time
 	// How the terminal status was established. Success slims it to the provider's pointers and an operator's resolution unless its handler keeps it.
 	ResultEvidence []byte
@@ -1308,6 +1284,19 @@ type BillingProviderIntent struct {
 	AdmittedAt *time.Time
 	// The cause the operation waits on (blocks.Cause: merchant.readonly, breaker:<scope>, psp.credentials:<psp>...): it has no next attempt of its own until the cause's release wakes it.
 	BlockedBy *string
+	// The customer whose invoice or checkout session a collection pays.
+	CustomerID        *uuid.UUID
+	InvoiceID         *uuid.UUID
+	CheckoutSessionID *uuid.UUID
+	// What a collection collects, in native units of currency, frozen when written.
+	Amount   *int64
+	Currency *string
+	// A Solana Pay collection's reference, which the buyer's transfer carries.
+	Reference *string
+	// The provider transaction that settled a collection.
+	TransactionID *string
+	// A payment page or wallet collection's state: its return URL, the page and its URL, a FlexForm's terms, a Solana quote and payer.
+	RailState []byte
 }
 
 // Tokens a merchant's user directory uses to push customer contacts to /scim/v2; only each token's SHA-256 is stored, and revoking deletes the row.
@@ -1476,42 +1465,42 @@ type BillingSolanaCranker struct {
 
 // Every Solana transaction seen carrying a Solana Pay reference and what OpenRails did with it: credited as a payment, held for review, a duplicate, or ignored. Retention: permanent for credited and review receipts; an ignored receipt goes with its settled reference.
 type BillingSolanaPayReceipt struct {
-	MerchantID          uuid.UUID
-	Reference           string
-	Signature           string
-	CollectionAttemptID uuid.UUID
-	Disposition         string
-	ReviewReason        *string
-	Recipient           string
-	TokenMint           string
-	ExpectedAmount      int64
-	ReceivedAmount      int64
-	Payer               *string
-	LandedAt            *time.Time
-	PaymentID           *uuid.UUID
-	ResolvedAt          *time.Time
-	Resolution          *string
-	CreatedAt           time.Time
+	MerchantID     uuid.UUID
+	Reference      string
+	Signature      string
+	OperationID    uuid.UUID
+	Disposition    string
+	ReviewReason   *string
+	Recipient      string
+	TokenMint      string
+	ExpectedAmount int64
+	ReceivedAmount int64
+	Payer          *string
+	LandedAt       *time.Time
+	PaymentID      *uuid.UUID
+	ResolvedAt     *time.Time
+	Resolution     *string
+	CreatedAt      time.Time
 }
 
-// One Solana Pay payment request per collection attempt: the reference a buyer's on-chain transfer must carry, and OpenRails' watch of the chain for it. Retention: settled references are deleted after their 7-day watch window.
+// One Solana Pay payment request per collection: the reference a buyer's on-chain transfer must carry, and OpenRails' watch of the chain for it. Retention: settled references are deleted after their 7-day watch window.
 type BillingSolanaPayReference struct {
-	MerchantID          uuid.UUID
-	Reference           string
-	CollectionAttemptID uuid.UUID
-	Kind                string
-	Status              string
-	ExpiresAt           time.Time
-	WatchEndsAt         time.Time
-	NextPollAt          time.Time
-	Signature           *string
-	SeenUntil           *string
-	ScanStack           []string
-	ScanBelow           *string
-	BuiltTransaction    *string
-	BuiltValidHeight    *int64
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	MerchantID       uuid.UUID
+	Reference        string
+	OperationID      uuid.UUID
+	Kind             string
+	Status           string
+	ExpiresAt        time.Time
+	WatchEndsAt      time.Time
+	NextPollAt       time.Time
+	Signature        *string
+	SeenUntil        *string
+	ScanStack        []string
+	ScanBelow        *string
+	BuiltTransaction *string
+	BuiltValidHeight *int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // On-chain state of each Solana subscription: its program accounts, subscriber wallet, token mint, treasury and when its next renewal pull is due.
