@@ -3521,6 +3521,9 @@
     "OR-J39-S53": [
       "TestNoticesFollowState/OR-J39-S53/a-restored-subscription-withdraws-its-access-ended-notice"
     ],
+    "OR-J39-S54": [
+      "TestNoticesFollowState/OR-J39-S54/a-decline-while-its-cards-refresh-runs-is-asked-for-a-card-by-a-refresh-of-its-own"
+    ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
     ],

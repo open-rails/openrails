@@ -44,6 +44,18 @@ func (s *SubscriptionLifecycleService) FollowCardChange(ctx context.Context, d *
 // AskForCard queues the update-your-card notice for each live subscription
 // the card pays, once per paid period.
 func (s *SubscriptionLifecycleService) AskForCard(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID, now time.Time) ([]*models.NotificationEvent, error) {
+	return s.askForCard(ctx, d, merchantID, methodID, now, false)
+}
+
+// AskForDeclinedCard is AskForCard after a decline its holder had no new card
+// for: only the subscriptions in dunning on the card are asked, within their
+// case. One the card still pays is asked when its own renewal declines, so
+// its customer hears once, in that case.
+func (s *SubscriptionLifecycleService) AskForDeclinedCard(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID, now time.Time) ([]*models.NotificationEvent, error) {
+	return s.askForCard(ctx, d, merchantID, methodID, now, true)
+}
+
+func (s *SubscriptionLifecycleService) askForCard(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID, now time.Time, dunningOnly bool) ([]*models.NotificationEvent, error) {
 	ids, err := d.Gen(ctx).ListLiveSubscriptionsOnMethod(ctx, gen.ListLiveSubscriptionsOnMethodParams{MerchantID: merchantID, PaymentMethodID: methodID})
 	if err != nil {
 		return nil, err
@@ -54,6 +66,9 @@ func (s *SubscriptionLifecycleService) AskForCard(ctx context.Context, d *db.DB,
 		sub, err := repo.GetByID(ctx, id)
 		if err != nil {
 			return nil, fmt.Errorf("ask for a card on %s: %w", id, err)
+		}
+		if dunningOnly && !inDunningStatus(sub.Status) {
+			continue
 		}
 		queued, err := s.ApplyEffects(ctx, d, sub, []lifecycle.Effect{lifecycle.Notify{Kind: lifecycle.NoticeUpdateMethod}}, now, EffectOptions{})
 		if err != nil {

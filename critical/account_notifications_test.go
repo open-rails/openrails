@@ -25,6 +25,8 @@ import (
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/user-intelligence/notify"
 	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
@@ -395,6 +397,49 @@ func TestNoticesFollowState(t *testing.T) {
 		for _, item := range accountNotices(t, inbox, v.alice.ID) {
 			require.Nil(t, item.ReadAt)
 		}
+	})
+
+	t.Run("OR-J39-S54/a-decline-while-its-cards-refresh-runs-is-asked-for-a-card-by-a-refresh-of-its-own", func(t *testing.T) {
+		var inbox *notifypg.Store
+		v := newVaultCards(t, false, true, accountInbox(t, &inbox))
+		method := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
+		sub := v.subscribe(t, v.aliceToken, "card-a", 24, 23_000_000, method)
+		fleet := startVaultFleet(t, v)
+		checkAhead(t, v, fleet, 1)
+
+		// A refresh of the card for another decline is running, and may have
+		// asked before this renewal declines.
+		args := paymentmethods.StoredCardRefreshArgs{MerchantID: v.alpha.MerchantID().UUID(), PaymentMethodID: method.ID.UUID(), Declined: true}
+		opts := args.InsertOpts()
+		opts.ScheduledAt = time.Now().Add(time.Hour)
+		running, err := fleet.Insert(t.Context(), args, &opts)
+		require.NoError(t, err)
+		_, err = v.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{v.schema + "_river", "river_job"}.Sanitize()+
+			" SET state = 'running', attempt = 1, attempted_at = now(), attempted_by = ARRAY['another-worker'] WHERE id = $1", running.Job.ID)
+		require.NoError(t, err)
+
+		// The renewal declines as expired: its own refresh, queued after the
+		// running one, finds no new card and asks for one, in the case.
+		v.journal.core.SetDecline("1111", "223")
+		v.clock.Advance(sub.CurrentPeriodEndsAt.Sub(v.clock.Now()))
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		subscriptionState(t, v.authorityWorld, sub.ID, "awaiting_method")
+		require.Eventually(t, func() bool {
+			return slices.Equal(noticeIDs(t, inbox, v.alice.ID), subscriptionNotices([]billing.Subscription{sub}, "payment_method_failed", "payment_method_update_required"))
+		}, 20*time.Second, 20*time.Millisecond, "the decline's own refresh asks for a card")
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(storedCardRefresh).States(rivertype.JobStateCompleted).First(100))
+		require.NoError(t, err)
+		after := 0
+		for _, job := range jobs.Jobs {
+			var queued paymentmethods.StoredCardRefreshArgs
+			require.NoError(t, json.Unmarshal(job.EncodedArgs, &queued))
+			if queued.Declined && queued.After == running.Job.ID {
+				after++
+			}
+		}
+		require.Equal(t, 1, after, "one refresh queued after the running one")
+		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_failed"), "the case emails once")
+		require.Zero(t, noticeCount(t, v.authorityWorld, "payment_method_update_required"), "the ask is inbox state only")
 	})
 
 	t.Run("OR-J39-S50/a-payment-notices-retry-count-updates-in-place-under-one-id", func(t *testing.T) {

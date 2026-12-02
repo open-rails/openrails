@@ -5518,6 +5518,11 @@
       "name": "A canceled subscription whose access ended shows its access-ended notice; restored by the provider's rebill, the notice is withdrawn"
     },
     {
+      "id": "OR-J39-S54",
+      "journey": "J39",
+      "name": "A renewal declined as expired while a refresh of its card runs queues its own refresh after it, which finds no new card and asks for one within the case, emailing nothing more"
+    },
+    {
       "id": "OR-J37-S76",
       "journey": "J37",
       "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"
