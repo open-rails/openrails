@@ -656,7 +656,7 @@ FROM billing.invoices
 WHERE origin = 'usage' AND status = 'open' AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at <= $1::timestamptz
   AND ($2::uuid IS NULL OR merchant_id = $2::uuid)
-  AND EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = invoices.merchant_id AND NOT c.rebills_held)
+  AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = invoices.merchant_id AND NOT c.rebills_held)
   AND ($3::timestamptz IS NULL
        OR (next_collection_attempt_at, merchant_id, id) > ($3::timestamptz, $4::uuid, $5::uuid))
 ORDER BY next_collection_attempt_at, merchant_id, id

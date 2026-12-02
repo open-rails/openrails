@@ -169,7 +169,6 @@ func TestServerFixture(t *testing.T) {
 			return nil
 		}
 	}
-	renameInterval := 72 * time.Hour
 	// Authenticator apps need a TOTP key.
 	totpKey := make([]byte, 32)
 	_, err = rand.Read(totpKey)
@@ -191,7 +190,6 @@ func TestServerFixture(t *testing.T) {
 				c.HTTP = &authkit.HTTPConfig{Groups: []iam.RouteGroup{iam.RouteAuth, iam.RouteAccount, iam.RouteAuthorizationServer, iam.RouteSCIM}}
 			}
 		},
-		Naming:       billing.NamingConfig{RenameInterval: &renameInterval},
 		AdminConsole: server.AdminConsole{Disabled: !cfg.Console},
 	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: openrails.Deps{Postgres: pool, Redis: shared, Clock: clock, FXTransport: wire{fx, transport}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}, TOTP: totpKey}}})
 	require.NoError(t, err)

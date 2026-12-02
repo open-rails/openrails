@@ -57,18 +57,16 @@ func TestMerchantHost(t *testing.T) {
 		var renamed billing.MerchantName
 		w.command(t, map[string]any{"Op": "host-rename", "Merchant": m.MerchantID, "Body": billing.RenameMerchantParams{Name: "host-renamed"}}, &renamed)
 		require.Equal(t, m.MerchantID, renamed.ID)
-		for _, name := range []string{"host-shop", "host-renamed"} {
-			var found billing.MerchantName
-			w.command(t, map[string]any{"Op": "host-find", "ID": name}, &found)
-			require.Equal(t, m.MerchantID, found.ID)
-			require.Equal(t, "host-renamed", found.Name)
-		}
+		var found billing.MerchantName
+		w.command(t, map[string]any{"Op": "host-find", "ID": "host-renamed"}, &found)
+		require.Equal(t, m.MerchantID, found.ID)
+		require.Equal(t, "host-renamed", found.Name)
 		var page billing.ListPage[billing.Merchant]
 		w.command(t, map[string]any{"Op": "host-list", "Body": billing.MerchantListParams{Query: "host-renamed"}}, &page)
 		require.Len(t, page.Items, 1)
 		require.Equal(t, m.MerchantID, page.Items[0].ID)
 	})
-	t.Run("OR-J32-S02/concurrent-name-claim-and-cooldown", func(t *testing.T) {
+	t.Run("OR-J32-S02/concurrent-name-claim-has-one-winner-and-renames-again-at-once", func(t *testing.T) {
 		w := newStandaloneWorld(t)
 		first := hostProvision(t, w, "first-shop")
 		second := hostProvision(t, w, "second-shop")
@@ -93,26 +91,26 @@ func TestMerchantHost(t *testing.T) {
 		var found billing.MerchantName
 		w.command(t, map[string]any{"Op": "host-find", "ID": "single-owner"}, &found)
 		require.Equal(t, winner, found.ID)
-		err := w.hostResult(t, map[string]any{"Op": "host-rename", "Merchant": winner, "Account": w.AliceID, "Body": billing.RenameMerchantParams{Name: "too-soon"}}, nil)
-		require.Contains(t, err, "next rename")
-		w.command(t, map[string]any{"Op": "host-find", "ID": "single-owner"}, &found)
+		var again billing.MerchantName
+		w.command(t, map[string]any{"Op": "host-rename", "Merchant": winner, "Account": w.AliceID, "Body": billing.RenameMerchantParams{Name: "renamed-again"}}, &again)
+		require.Equal(t, winner, again.ID, "no interval holds a second rename")
+		w.command(t, map[string]any{"Op": "host-find", "ID": "renamed-again"}, &found)
 		require.Equal(t, winner, found.ID)
-		require.NotEmpty(t, w.hostResult(t, map[string]any{"Op": "host-find", "ID": "too-soon"}, nil))
 	})
-	t.Run("OR-J32-S03/used-retirement-refused-and-deletion-closes-authority", func(t *testing.T) {
+	t.Run("OR-J32-S03/used-merchant-deletion-refused-and-deletion-closes-authority", func(t *testing.T) {
 		w := newStandaloneWorld(t)
 		alpha := w.Merchants["alpha"]
 		beta := w.Merchants["beta"]
 		price := hostProduct(t, w.alpha, "retained-catalog")
-		var retirement billing.MerchantRetirement
-		w.command(t, map[string]any{"Op": "host-retire", "Merchant": alpha.ID, "ID": alpha.ID.String()}, &retirement)
-		require.False(t, retirement.Retired)
-		require.Equal(t, billing.MerchantRetirementRefusedActive, retirement.Refusal)
+		var deletion billing.UnusedMerchantDeletion
+		w.command(t, map[string]any{"Op": "host-delete-unused", "Merchant": alpha.ID, "ID": alpha.ID.String()}, &deletion)
+		require.False(t, deletion.Deleted)
+		require.Equal(t, billing.UnusedMerchantRefusedUsed, deletion.Refusal)
 		before, err := w.alpha.GetPrice(t.Context(), price.ID)
 		require.NoError(t, err)
 		require.EqualValues(t, 10_000_000, before.UnitAmount)
-		w.command(t, map[string]any{"Op": "host-retire", "Merchant": beta.ID, "ID": alpha.ID.String()}, &retirement)
-		require.Equal(t, billing.MerchantRetirementRefusedGroupMismatch, retirement.Refusal)
+		w.command(t, map[string]any{"Op": "host-delete-unused", "Merchant": beta.ID, "ID": alpha.ID.String()}, &deletion)
+		require.Equal(t, billing.UnusedMerchantRefusedGroupMismatch, deletion.Refusal)
 		var deleted billing.Merchant
 		w.command(t, map[string]any{"Op": "host-delete", "Merchant": alpha.ID}, &deleted)
 		require.Equal(t, billing.MerchantDeleted, deleted.Status)
@@ -167,23 +165,23 @@ func TestMerchantHost(t *testing.T) {
 		status, raw = a.request(t, http.MethodGet, "/v1/me/subscriptions", a.aliceToken, nil)
 		require.Contains(t, []int{401, 403, 404}, status, string(raw))
 	})
-	t.Run("OR-J32-S04/retirement-retry-preserves-reclaimed-name-owner", func(t *testing.T) {
+	t.Run("OR-J32-S04/unused-deletion-retry-preserves-reclaimed-name-owner", func(t *testing.T) {
 		w := newStandaloneWorld(t)
-		old := hostProvision(t, w, "retirable")
+		old := hostProvision(t, w, "unused-shop")
 		var key iam.APIKeyCreated
 		w.command(t, map[string]any{"Op": "host-key", "Merchant": old.MerchantID}, &key)
-		var retirement billing.MerchantRetirement
-		w.command(t, map[string]any{"Op": "host-retire", "Merchant": old.MerchantID, "ID": old.GroupID}, &retirement)
-		require.True(t, retirement.Retired)
+		var deletion billing.UnusedMerchantDeletion
+		w.command(t, map[string]any{"Op": "host-delete-unused", "Merchant": old.MerchantID, "ID": old.GroupID}, &deletion)
+		require.True(t, deletion.Deleted)
 		require.NotEmpty(t, w.hostResult(t, map[string]any{"Op": "host-restore", "Merchant": old.MerchantID}, nil))
-		fresh := hostProvision(t, w, "retirable")
+		fresh := hostProvision(t, w, "unused-shop")
 		require.True(t, fresh.Created)
 		require.NotEqual(t, old.MerchantID, fresh.MerchantID)
 		var freshKey iam.APIKeyCreated
 		w.command(t, map[string]any{"Op": "host-key", "Merchant": fresh.MerchantID}, &freshKey)
 		for range 2 {
 			var completed int
-			w.command(t, map[string]any{"Op": "host-complete-retirements"}, &completed)
+			w.command(t, map[string]any{"Op": "host-complete-group-deletions"}, &completed)
 			require.Zero(t, completed)
 		}
 		status, raw := w.request(t, "GET", "/v1/admin/customers", key.Secret, nil)
@@ -191,11 +189,93 @@ func TestMerchantHost(t *testing.T) {
 		status, raw = w.request(t, "GET", "/v1/admin/customers", freshKey.Secret, nil)
 		require.Equal(t, 200, status, string(raw))
 		var found billing.MerchantName
-		w.command(t, map[string]any{"Op": "host-find", "ID": "retirable"}, &found)
+		w.command(t, map[string]any{"Op": "host-find", "ID": "unused-shop"}, &found)
 		require.Equal(t, fresh.MerchantID, found.ID)
-		w.command(t, map[string]any{"Op": "host-retire", "Merchant": old.MerchantID, "ID": old.GroupID}, &retirement)
-		require.False(t, retirement.Retired)
-		require.Equal(t, billing.MerchantRetirementRefusedNotLive, retirement.Refusal)
+		w.command(t, map[string]any{"Op": "host-delete-unused", "Merchant": old.MerchantID, "ID": old.GroupID}, &deletion)
+		require.False(t, deletion.Deleted)
+		require.Equal(t, billing.UnusedMerchantRefusedNotLive, deletion.Refusal)
+	})
+	t.Run("OR-J32-S10/a-renamed-merchant-answers-only-at-its-new-name", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		m := hostProvision(t, w, "first-name")
+		var renamed billing.MerchantName
+		w.command(t, map[string]any{"Op": "host-rename", "Merchant": m.MerchantID, "Body": billing.RenameMerchantParams{Name: "second-name"}}, &renamed)
+		require.Equal(t, "second-name", renamed.Name)
+		var found billing.MerchantName
+		w.command(t, map[string]any{"Op": "host-find", "ID": "second-name"}, &found)
+		require.Equal(t, m.MerchantID, found.ID)
+		require.Contains(t, w.hostResult(t, map[string]any{"Op": "host-find", "ID": "first-name"}, nil), "unresolved", "the former name resolves nothing")
+		claimed := hostProvision(t, w, "first-name")
+		require.True(t, claimed.Created, "the former name is free to claim")
+		require.NotEqual(t, m.MerchantID, claimed.MerchantID)
+		w.command(t, map[string]any{"Op": "host-find", "ID": "second-name"}, &found)
+		require.Equal(t, m.MerchantID, found.ID, "the renamed merchant keeps its new name")
+	})
+	t.Run("OR-J32-S11/deleting-a-merchant-deletes-its-permission-group", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		merchants := pgx.Identifier{w.schema, "merchants"}.Sanitize()
+		groupDeletedAt := func(id billing.MerchantID) *time.Time {
+			t.Helper()
+			var deletedAt, groupDeletedAt *time.Time
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT deleted_at, permission_group_deleted_at FROM "+merchants+" WHERE id = $1", id.UUID()).Scan(&deletedAt, &groupDeletedAt))
+			require.NotNil(t, deletedAt, "the merchant is deleted")
+			return groupDeletedAt
+		}
+		group := func(id billing.MerchantID) iam.Group {
+			t.Helper()
+			var g iam.Group
+			w.command(t, map[string]any{"Op": "host-group", "Merchant": id}, &g)
+			require.Equal(t, id.String(), g.ID)
+			return g
+		}
+		completed := func() int {
+			t.Helper()
+			var n int
+			w.command(t, map[string]any{"Op": "host-complete-group-deletions"}, &n)
+			return n
+		}
+
+		// An unused merchant's deletion deletes its group at once.
+		hostProduct(t, w.alpha, "used-catalog")
+		unused := hostProvision(t, w, "never-used")
+		var key iam.APIKeyCreated
+		w.command(t, map[string]any{"Op": "host-key", "Merchant": unused.MerchantID}, &key)
+		var page billing.UnusedMerchantPage
+		w.command(t, map[string]any{"Op": "host-unused", "Body": billing.UnusedMerchantListParams{CreatedBefore: time.Now().Add(time.Hour), Limit: 500}}, &page)
+		var listed []billing.MerchantID
+		for _, m := range page.Merchants {
+			listed = append(listed, m.MerchantID)
+		}
+		require.Contains(t, listed, unused.MerchantID, "a merchant that never used OpenRails is listed")
+		require.NotContains(t, listed, w.Merchants["alpha"].ID, "one with a catalog is not")
+		var deletion billing.UnusedMerchantDeletion
+		w.command(t, map[string]any{"Op": "host-delete-unused", "Merchant": unused.MerchantID, "ID": unused.GroupID}, &deletion)
+		require.True(t, deletion.Deleted)
+		require.NotNil(t, groupDeletedAt(unused.MerchantID), "its group's deletion is recorded")
+		require.NotNil(t, group(unused.MerchantID).DeletedAt, "its AuthKit group is deleted")
+		status, raw := w.request(t, "GET", "/v1/admin/customers", key.Secret, nil)
+		require.Contains(t, []int{401, 403}, status, string(raw))
+
+		// A merchant staff delete queues its group's deletion; restored
+		// before it runs, a merchant keeps its group.
+		staff := hostProvision(t, w, "staff-deleted")
+		kept := hostProvision(t, w, "restored-in-time")
+		for _, m := range []billing.ProvisionMerchantResult{staff, kept} {
+			var deleted billing.Merchant
+			w.command(t, map[string]any{"Op": "host-delete", "Merchant": m.MerchantID}, &deleted)
+			require.Equal(t, billing.MerchantDeleted, deleted.Status)
+			require.Nil(t, groupDeletedAt(m.MerchantID), "its group's deletion is pending")
+			require.Nil(t, group(m.MerchantID).DeletedAt)
+		}
+		var restored billing.Merchant
+		w.command(t, map[string]any{"Op": "host-restore", "Merchant": kept.MerchantID}, &restored)
+		require.Equal(t, billing.MerchantActive, restored.Status)
+		require.Equal(t, 1, completed(), "only the merchant still deleted loses its group")
+		require.NotNil(t, groupDeletedAt(staff.MerchantID))
+		require.NotNil(t, group(staff.MerchantID).DeletedAt, "the staff-deleted merchant's AuthKit group is deleted")
+		require.Nil(t, group(kept.MerchantID).DeletedAt, "the restored merchant keeps its group")
+		require.Contains(t, w.hostResult(t, map[string]any{"Op": "host-restore", "Merchant": staff.MerchantID}, nil), "permission group is deleted", "a merchant whose group is gone stays deleted")
+		require.Zero(t, completed(), "nothing is left pending")
 	})
 	t.Run("OR-J32-S05/cli-purge-queues-its-vault-cleanup", func(t *testing.T) {
 		a, _ := newPSPWorld(t)

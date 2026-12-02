@@ -1,10 +1,10 @@
-// Package controls is each merchant's operator controls, one row of
-// billing.merchant_controls: how much OpenRails writes to its providers, the
+// Package controls is each merchant's operator controls, columns of its
+// billing.merchants row: how much OpenRails writes to its providers, the
 // rebill brake on the charges OpenRails initiates for it, and whether its
-// destructive convergence runs. A merchant with no row, as every new one, is
-// readonly, rebills held and disarmed until an operator changes them. A
-// database the billing book was never armed in writes nothing: two live copies
-// of one book would bill its customers twice.
+// destructive convergence runs. A new merchant is readonly, rebills held and
+// disarmed until an operator changes them; each change is in the merchant's
+// configuration history. A database the billing book was never armed in
+// writes nothing: two live copies of one book would bill its customers twice.
 package controls
 
 import (
@@ -100,7 +100,8 @@ type Controls struct {
 	// FirstPullCompletedAt is when a completed pull first surveyed the
 	// merchant; nil before.
 	FirstPullCompletedAt *time.Time
-	// ChangedBy, Reason and ChangedAt are the last change; empty before one.
+	// ChangedBy, Reason and ChangedAt are the last change the history
+	// records; empty before one.
 	ChangedBy string
 	Reason    string
 	ChangedAt time.Time
@@ -250,7 +251,6 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 	}
 	if err := q.SetMerchantControls(ctx, gen.SetMerchantControlsParams{
 		MerchantID: merchantID, Writes: after.Writes.String(), RebillsHeld: after.RebillsHeld, DestructiveArmed: after.DestructiveArmed,
-		ChangedBy: by, Reason: reason, ChangedAt: after.ChangedAt,
 	}); err != nil {
 		return Controls{}, false, err
 	}

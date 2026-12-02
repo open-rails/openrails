@@ -260,7 +260,7 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 		return !c.p.core.ScheduleLive(ann.schedule) && c.count(t, "provider_intents", "subscription_id = $2 AND intent_type = 'nmi_delete_subscription' AND status = 'succeeded' AND origin = 'provider' AND strpos(origin_reason, $3) > 0 AND sent_attempt IS NOT NULL",
 			charged.ID.UUID(), cases.Items[0].ID.String()) == 1
 	}, time.Minute, 200*time.Millisecond, "the notice deletes the charged schedule at NMI, disarmed and through the breaker, and the stop names the case")
-	require.Zero(t, c.count(t, "merchant_controls", "destructive_armed"), "nothing armed destructive actions")
+	require.False(t, destructiveArmed(t, c.a.world, c.a.alpha.MerchantID()), "nothing armed destructive actions")
 
 	// Stopping the other schedule waits for arming.
 	require.NotNil(t, waiting(t, c.a), "the other schedule's cancel waits for arming")

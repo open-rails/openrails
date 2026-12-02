@@ -79,7 +79,7 @@ func (f *Forecaster) dry(ctx context.Context, fn func(context.Context, *db.DB) e
 			return err
 		}
 		if err := q.SetMerchantControls(ctx, gen.SetMerchantControlsParams{MerchantID: mid.UUID(), Writes: assumed.Writes.String(), RebillsHeld: assumed.RebillsHeld,
-			DestructiveArmed: assumed.DestructiveArmed, ChangedBy: "forecast", Reason: "assumed by a forecast; never committed", ChangedAt: f.now()}); err != nil {
+			DestructiveArmed: assumed.DestructiveArmed}); err != nil {
 			return err
 		}
 		if err := fn(ctx, f.DB.NewWithPgxTx(tx)); err != nil {

@@ -76,7 +76,7 @@ WHERE p.rail = 'ccbill'
   AND p.merchant_id <> sqlc.arg(merchant_id)::uuid
   AND split_part(p.account_id, '-', 1) = sqlc.arg(client_accnum)::text
   AND p.superseded_at IS NULL
-  AND m.deleted_at IS NULL AND m.retired_at IS NULL
+  AND m.deleted_at IS NULL
 ORDER BY p.merchant_id, p.id;
 
 -- CROSS-MERCHANT: an ordered page of merchants after the cursor holding a

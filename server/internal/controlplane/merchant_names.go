@@ -10,23 +10,21 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 )
 
-// RenameMerchant renames an active merchant; its former name forwards to it
-// under the naming policy. A merchant rename (operator=false) is subject to the
-// reserved names, the creation pattern and the rename interval; actorUserID may
-// hold the reserved-name escalation role. An operator rename is subject only to
-// the former-name policy.
+// RenameMerchant renames an active merchant; its former name resolves
+// nothing. A merchant rename (operator=false) is subject to the reserved names
+// and the creation pattern; actorUserID may hold the reserved-name escalation
+// role.
 func (c *ControlPlane) RenameMerchant(ctx context.Context, mid billing.MerchantID, name, actorUserID string, operator bool) (*merchants.Merchant, error) {
 	directory, err := c.directory()
 	if err != nil {
 		return nil, err
 	}
-	policy := c.naming
-	if operator {
-		policy.RenameInterval = 0
-	} else if err := c.authorizeNameClaim(ctx, name, actorUserID); err != nil {
-		return nil, err
+	if !operator {
+		if err := c.authorizeNameClaim(ctx, name, actorUserID); err != nil {
+			return nil, err
+		}
 	}
-	return directory.Rename(ctx, mid, name, policy)
+	return directory.Rename(ctx, mid, name, c.naming)
 }
 
 // SetMerchantDisplayName sets an active merchant's display name; an empty name

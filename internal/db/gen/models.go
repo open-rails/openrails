@@ -780,30 +780,38 @@ type BillingMandate struct {
 	UpdatedAt  time.Time
 }
 
-// The businesses OpenRails bills for, one row per merchant: its public name (slug), status and the AuthKit group that holds its staff permissions.
+// The businesses OpenRails bills for, one row per merchant: its public name (slug), status, the AuthKit group that holds its staff permissions and its operator safety switches. A new merchant is readonly, its rebills held and its destructive actions disarmed until an operator changes them; each change is in merchant_config_changes.
 type BillingMerchant struct {
 	ID uuid.UUID
-	// Public name, unique among live merchants and unexpired former names (merchant_slug_aliases).
+	// Public name, unique among live merchants; a renamed merchant answers only at its new name.
 	Slug   string
 	Status string
 	// The merchant's AuthKit permission group, with no foreign key into the auth schema; NULL for a host-owned merchant without a control plane.
-	PermissionGroupID       *string
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
-	DeletedAt               *time.Time
-	RetiredAt               *time.Time
-	GroupReleaseCompletedAt *time.Time
-	CatalogRevision         int64
+	PermissionGroupID *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	DeletedAt         *time.Time
+	// When a deleted merchant's permission group was deleted; a deleted merchant with its group and no time here has that deletion pending, and cannot be restored once it is set.
+	PermissionGroupDeletedAt *time.Time
+	CatalogRevision          int64
 	// The configuration revision whose trust rules are active: an older load cannot publish over them.
 	TierRulesRevision int64
 	// The digest of the active trust rules; NULL when there are none.
 	TierRulesDigest *string
 	// Counts the changes of the active trust rules: a customer tier computed under an earlier generation awaits recomputation.
 	TierRulesGeneration int64
-	// Last rename; the rename interval counts from it.
-	SlugChangedAt *time.Time
 	// The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.
 	TenantID *uuid.UUID
+	// Provider writes: limited holds what the system initiates; readonly sends nothing.
+	Writes string
+	// While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.
+	RebillsHeld bool
+	// Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.
+	DestructiveArmed bool
+	// When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.
+	FirstPullCompletedAt *time.Time
+	// Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.
+	InboxRestoreRequired bool
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
@@ -823,32 +831,6 @@ type BillingMerchantConfigChange struct {
 	Reason      *string
 	RequestID   *string
 	OperationID *uuid.UUID
-}
-
-// A merchant's three operator safety switches: how much OpenRails may write to its PSPs, whether its automatic charges are held, and whether destructive actions run. No row means all off: readonly, rebills held, destructive disarmed.
-type BillingMerchantControl struct {
-	MerchantID uuid.UUID
-	// Provider writes: limited holds what the system initiates; readonly sends nothing.
-	Writes string
-	// While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.
-	RebillsHeld bool
-	// Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.
-	DestructiveArmed bool
-	// When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.
-	FirstPullCompletedAt *time.Time
-	// Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.
-	InboxRestoreRequired bool
-	ChangedBy            *string
-	Reason               *string
-	ChangedAt            *time.Time
-}
-
-// A merchant's former public names (slugs) after a rename: each still leads to the merchant and stays reserved until it expires.
-type BillingMerchantSlugAlias struct {
-	Slug       string
-	MerchantID uuid.UUID
-	ExpiresAt  *time.Time
-	CreatedAt  time.Time
 }
 
 // A customer's billing settings per currency: prepaid or billed in arrears, credit limit, default card, trust tier, and when its usage is next billed.

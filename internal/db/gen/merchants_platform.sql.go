@@ -207,7 +207,7 @@ UPDATE billing.merchants m
    SET status     = 'active',
        deleted_at = NULL,
        updated_at = current_timestamp
- WHERE m.id = $1 AND m.retired_at IS NULL
+ WHERE m.id = $1 AND m.permission_group_deleted_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM billing.maintenance_runs r
                    WHERE r.merchant_id = m.id AND r.kind = 'merchant_purge' AND r.affected->>'database_purged' = 'true')
 RETURNING m.id, m.slug, m.status, m.created_at, m.updated_at, m.deleted_at
@@ -222,7 +222,8 @@ type RestorePlatformMerchantRow struct {
 	DeletedAt *time.Time
 }
 
-// A retired merchant, or one whose rows a purge removed, stays deleted.
+// A merchant whose permission group is deleted, or whose rows a purge
+// removed, stays deleted.
 func (q *Queries) RestorePlatformMerchant(ctx context.Context, id uuid.UUID) (RestorePlatformMerchantRow, error) {
 	row := q.db.QueryRow(ctx, restorePlatformMerchant, id)
 	var i RestorePlatformMerchantRow
