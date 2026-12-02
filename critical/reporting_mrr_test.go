@@ -611,11 +611,12 @@ func mrrOnFacts(t *testing.T) {
 		require.NoError(t, err)
 	}
 	byTime := map[string]string{"subscription_cancellations": "decided_at", "payment_attempts": "attempted_at"}
-	// What MRR is read from: the facts, and the state at-risk MRR and
-	// scheduled changes are read from now; checkouts and card testing read
+	// What MRR is read from: the facts, and the state at-risk MRR, scheduled
+	// changes and price migrations' moves (their rules, and the pushes a
+	// provider refused) are read from now; checkouts and card testing read
 	// the attempts in their window.
 	readable := []string{"mrr_movements", "mrr_movement_lines", "mrr_risk_cases", "mrr_risk_episodes", "subscription_mrr", "subscriptions",
-		"money_settings", "payment_methods", "scheduled_changes", "prices", "subscription_cancellations", "products",
+		"money_settings", "payment_methods", "scheduled_changes", "price_migrations", "provider_intents", "prices", "subscription_cancellations", "products",
 		"payment_attempts", "invoice_lines"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",
