@@ -750,50 +750,9 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     },
 
     /**
-     * Creates an invoice from `lines` or the cart (`cart: true`), and with
-     * `payment` pays it in the same call; `expectedTotal` is the total the
-     * customer saw; `idempotencyKey`, required with `payment`, names the
-     * payment attempt. A failed payment resolves as payInvoice's does. Without
-     * `payment` the customer's open invoice of the same lines is answered when
-     * there is one. With `payUrl` the invoice answers its embedded pay URL,
-     * `invoice.pay_url` on the checkout origin, for `<EmbeddedPayment>`, fresh
-     * on every answer: the merchant's own signed-in person only.
-     */
-    createInvoice(input: {
-      lines?: { price_id: string; quantity?: number; amount?: string }[]
-      cart?: boolean
-      expectedTotal?: string
-      payment?: InvoicePaymentInput
-      reusable?: boolean
-      payUrl?: wire.MyInvoicePayURLParams
-      /** Where the host's page says the customer came from. */
-      attribution?: Partial<wire.InvoiceAttribution>
-      idempotencyKey?: string
-    }): Promise<InvoiceResult> {
-      return invoiceResult("/me/invoices", {
-        method: "POST",
-        body: {
-          ...(input.cart ? { cart: true } : { lines: input.lines ?? [] }),
-          ...(input.expectedTotal === undefined
-            ? {}
-            : { expected_total: input.expectedTotal }),
-          ...(input.payment === undefined ? {} : { payment: input.payment }),
-          ...(input.reusable === undefined ? {} : { reusable: input.reusable }),
-          ...(input.payUrl === undefined ? {} : { pay_url: input.payUrl }),
-          ...(input.attribution === undefined
-            ? {}
-            : { attribution: input.attribution }),
-        },
-        headers: input.idempotencyKey
-          ? { "Idempotency-Key": input.idempotencyKey }
-          : undefined,
-      })
-    },
-
-    /**
      * The customer's invoices, newest first: `origin: "usage"` their usage
-     * invoices, `overdue` those still owed past their due date. A page leaves
-     * out purchases that expired unpaid; `ids` answers each as it is.
+     * invoices, `overdue` those still owed past their due date. Use `ids` to
+     * read the invoices linked from completed checkouts or payments.
      */
     listInvoices(
       opts: CursorOptions & {
@@ -823,13 +782,12 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       })
     },
 
-    /** One of the customer's invoices: the resumable handle of a purchase. */
+    /** A bill or a paid receipt belonging to the customer. */
     getInvoice(invoiceId: string, signal?: AbortSignal): Promise<Invoice> {
       return json(invoiceSchema, `/me/invoices/${id(invoiceId)}`, { signal })
     },
 
-    /** Read the exact original payInvoice key, without retrying payment. This
-     * does not look up createInvoice payment keys or renewal/usage collections. */
+    /** Reads the attempt from the original payInvoice key. */
     getInvoiceCollectionAttempt(
       invoiceId: string,
       idempotencyKey: string,

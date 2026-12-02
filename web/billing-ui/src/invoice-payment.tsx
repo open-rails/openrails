@@ -160,7 +160,7 @@ const SOLANA_CONFIRM_MS = 30000
 const SOLANA_WAIT_MS = 20 * 60_000
 // A pay whose answer never arrived may still have been taken: these answers
 // and a lost one are read back under the same key.
-const UNANSWERED = new Set(["idempotency_key_in_use", "idempotency_key_reused", "invoice_payment_in_progress"])
+const UNANSWERED = new Set(["idempotency_key_in_use", "idempotency_key_reused", "payment_in_progress"])
 const unanswered = (cause: unknown) =>
   !isBillingError(cause) || cause.type === "local" || cause.status >= 500 || UNANSWERED.has(cause.code)
 // An attempt that ended without the payment: the next one takes a new key.
