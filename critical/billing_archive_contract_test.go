@@ -24,6 +24,7 @@ import (
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/merchantarchive/contract"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/solanafake"
@@ -50,6 +51,49 @@ func archiveBytes(t *testing.T, client *openrails.Client) []byte {
 	require.NoError(t, client.ExportBillingArchive(t.Context(), &out))
 	require.NotEmpty(t, out.Bytes())
 	return out.Bytes()
+}
+
+// restoreSolanaBook imports a Solana merchant's archive where the clock,
+// chain and crankers are the source's, declares the merchant there with the
+// same treasury, and closes the source.
+func restoreSolanaBook(t *testing.T, s *solanaWorld, archive []byte) (*world, *openrails.Client) {
+	t.Helper()
+	target, client := archiveTarget(t, s.world, func(w *world) {
+		w.clock.Advance(s.clock.Now().Sub(w.clock.Now()))
+		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
+		w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
+	})
+	s.node.SetClock(target.clock.Now)
+	_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+	require.NoError(t, err)
+	// The merchant's configuration names the same treasury.
+	require.NoError(t, target.engine.Close(t.Context()))
+	cfg := target.cfg
+	cfg.Merchants = slices.Clone(target.cfg.Merchants)
+	// The restored merchant keeps its issuer: its return URLs' origin.
+	setCfgMerchant(&cfg, "restored-source", billing.MerchantDeclaration{Issuer: alphaSite, MerchantDocument: billing.MerchantDocument{DisplayName: "Restored", PSPs: billing.PSPs{"solana": openrails.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}}})
+	target.engine, err = openrails.New(t.Context(), cfg, target.deps)
+	require.NoError(t, err)
+	client, err = target.engine.Merchant(s.alpha.MerchantID())
+	require.NoError(t, err)
+	require.NoError(t, s.engine.Close(context.Background()))
+	return target, client
+}
+
+// archivedRow is one of the merchant's rows as the archive carries it: the
+// columns its profile names.
+func archivedRow(t *testing.T, w *world, merchant billing.MerchantID, table, where string, args ...any) map[string]any {
+	t.Helper()
+	i := slices.IndexFunc(contract.Profiles, func(p contract.Profile) bool { return p.Name == table })
+	require.GreaterOrEqual(t, i, 0, table)
+	var row map[string]any
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT to_jsonb(t) FROM "+pgx.Identifier{w.schema, table}.Sanitize()+" t WHERE merchant_id = $1 AND "+where,
+		append([]any{merchant.UUID()}, args...)...).Scan(&row), table)
+	kept := make(map[string]any, len(contract.Profiles[i].Columns))
+	for _, c := range contract.Profiles[i].Columns {
+		kept[c.Name] = row[c.Name]
+	}
+	return kept
 }
 
 func TestBillingArchive(t *testing.T) {
@@ -605,26 +649,7 @@ func TestBillingArchive(t *testing.T) {
 			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "solana_pay_references"}.Sanitize()+" WHERE status = 'pending'").Scan(&pending)
 			return err == nil && pending == 0
 		}, 20*time.Second, 100*time.Millisecond, "the poller confirms the landed subscribe")
-		archive := archiveBytes(t, s.alpha)
-		target, client := archiveTarget(t, s.world, func(w *world) {
-			w.clock.Advance(s.clock.Now().Sub(w.clock.Now()))
-			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
-			w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
-		})
-		s.node.SetClock(target.clock.Now)
-		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
-		require.NoError(t, err)
-		// The merchant's configuration names the same treasury.
-		require.NoError(t, target.engine.Close(t.Context()))
-		cfg := target.cfg
-		cfg.Merchants = slices.Clone(target.cfg.Merchants)
-		// The restored merchant keeps its issuer: its return URLs' origin.
-		setCfgMerchant(&cfg, "restored-source", billing.MerchantDeclaration{Issuer: alphaSite, MerchantDocument: billing.MerchantDocument{DisplayName: "Restored", PSPs: billing.PSPs{"solana": openrails.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}}})
-		target.engine, err = openrails.New(t.Context(), cfg, target.deps)
-		require.NoError(t, err)
-		client, err = target.engine.Merchant(s.alpha.MerchantID())
-		require.NoError(t, err)
-		require.NoError(t, s.engine.Close(context.Background()))
+		target, client := restoreSolanaBook(t, s, archiveBytes(t, s.alpha))
 		fleet := quietFleet(t, target)
 		require.NotEmpty(t, operationJobs(t, fleet), "the restore queues the pull's wake")
 		// Pause the workers at each clock advance. River's JobRetry leaves a
@@ -660,5 +685,83 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 2, "the restored subscribe payment and one renewal")
 		require.EqualValues(t, 20_000_000, s.node.Balance(s.treasury.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
+	})
+	t.Run("OR-J31-S21/a-renewed-solana-subscription-moves-with-its-pull-and-keeps-renewing", func(t *testing.T) {
+		// Alice subscribes from her wallet, and the subscribe settles.
+		s := newSolanaWorld(t, true)
+		_, sub := s.subscribe(t)
+		merchant := s.alpha.MerchantID()
+		fleet := quietFleet(t, s.world)
+		require.Eventually(t, func() bool {
+			s.clock.Advance(time.Second)
+			var pending int
+			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "solana_pay_references"}.Sanitize()+" WHERE status = 'pending'").Scan(&pending)
+			return err == nil && pending == 0
+		}, 20*time.Second, 100*time.Millisecond, "the poller confirms the landed subscribe")
+
+		// The cranker pulls her first renewal.
+		require.NoError(t, fleet.Stop(t.Context()))
+		sends := s.wire.sends()
+		advanceTo(s.world, sub.CurrentPeriodEndsAt.Add(pullMargin))
+		renewedAt := s.clock.Now()
+		wakeOperations(t, fleet)
+		require.NoError(t, fleet.Start(t.Context()))
+		s.renewed(t, sub, renewedAt.Add(168*time.Hour))
+		require.Equal(t, sends+1, s.wire.sends())
+		settleOperations(t, fleet)
+		require.NoError(t, fleet.Stop(t.Context()))
+
+		// The pull froze its agreement, fenced its signed execution and
+		// settled its receipt; its attempt and its bill name that execution.
+		var pull, attempt string
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id::text, result_evidence->'execution'->>'attempt_id' FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND intent_type = 'solana_pull' AND status = 'succeeded'", merchant.UUID()).Scan(&pull, &attempt))
+		book := func(w *world) map[string]map[string]any {
+			return map[string]map[string]any{
+				"pull":               archivedRow(t, w, merchant, "provider_intents", "id = $2", pull),
+				"next pull":          archivedRow(t, w, merchant, "provider_intents", "intent_type = 'solana_pull' AND status = 'pending'"),
+				"attempt":            archivedRow(t, w, merchant, "collection_attempts", "id = $2", attempt),
+				"bill":               archivedRow(t, w, merchant, "provider_bills", "source_kind = 'solana_pull' AND source_key = $2", pull),
+				"subscription":       archivedRow(t, w, merchant, "subscriptions", "id = $2", sub.ID.UUID()),
+				"chain subscription": archivedRow(t, w, merchant, "solana_subscriptions", "subscription_id = $2", sub.ID.UUID()),
+			}
+		}
+		renewed := book(s.world)
+		evidence, ok := renewed["pull"]["result_evidence"].(map[string]any)
+		require.True(t, ok, "%v", renewed["pull"])
+		require.Contains(t, renewed["pull"]["payload"], "agreement")
+		require.Contains(t, evidence, "solana_receipt")
+		require.NotEmpty(t, evidence["execution"])
+		require.Equal(t, evidence["execution"], renewed["attempt"]["rail_state"].(map[string]any)["solana_execution"])
+		require.Equal(t, evidence["execution"], renewed["bill"]["snapshot"].(map[string]any)["execution"])
+
+		// The merchant exports its book and restores it: the pull, its
+		// attempt and bill, and the subscription come through exactly.
+		target, client := restoreSolanaBook(t, s, archiveBytes(t, s.alpha))
+		require.Equal(t, renewed, book(target))
+
+		// Once the operator arms it, the restored subscription renews again
+		// from its scheduled pull.
+		fleet = quietFleet(t, target)
+		require.NoError(t, fleet.Stop(t.Context()))
+		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
+		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
+		sends = s.wire.sends()
+		advanceTo(target, renewedAt.Add(168*time.Hour+pullMargin))
+		nextAt := target.clock.Now()
+		wakeOperations(t, fleet)
+		require.NoError(t, fleet.Start(t.Context()))
+		require.Eventually(t, func() bool {
+			current, err := client.GetSubscription(t.Context(), sub.ID)
+			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(nextAt.Add(168*time.Hour))
+		}, 20*time.Second, 20*time.Millisecond, "the restored subscription's next pull renews it")
+		require.Equal(t, sends+1, s.wire.sends())
+		payments, err := client.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		require.NoError(t, err)
+		require.Len(t, payments.Items, 3, "the subscribe, the source's renewal and the destination's")
+		require.EqualValues(t, 30_000_000, s.node.Balance(s.treasury.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
+		settleOperations(t, fleet)
+		// Both renewals' records move again.
+		archiveBytes(t, client)
 	})
 }

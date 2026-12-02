@@ -421,6 +421,15 @@ var referenceChecks = []rowCheck{
 	 AND a.id=balance_transactions.payment_id
 	 AND a.customer_id=balance_transactions.customer_id AND a.invoice_id=balance_transactions.invoice_id
 	 AND a.currency=balance_transactions.currency AND a.reversal_kind IS NULL))`},
+	// A settled Solana pull is one signed transaction: its bill, its
+	// operation and its attempt hold the same fenced execution.
+	{"provider_bills", `snapshot ? 'execution' AND NOT EXISTS (
+ SELECT 1 FROM billing.provider_intents i JOIN billing.collection_attempts a ON a.merchant_id=i.merchant_id
+ AND a.id::text=i.result_evidence->'execution'->>'attempt_id'
+ WHERE i.merchant_id=$1 AND i.id::text=provider_bills.source_key AND i.intent_type='solana_pull' AND i.psp_id=provider_bills.psp_id
+ AND i.result_evidence->'execution'=provider_bills.snapshot->'execution'
+ AND a.rail_state->'solana_execution'=provider_bills.snapshot->'execution'
+ AND a.invoice_id=provider_bills.invoice_id AND a.psp_id=provider_bills.psp_id)`},
 	{"provider_intents", `(subscription_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id=$1 AND s.id=provider_intents.subscription_id))
 	 OR (payment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=provider_intents.payment_id))
 	 OR (price_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=provider_intents.price_id))`},
