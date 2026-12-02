@@ -83,6 +83,11 @@ func (r *PGDestructiveRunRecorder) RecordProviderIntents(ctx context.Context, ru
 	return int(n), nil
 }
 
+// ProviderIntentStart reads the database clock that stamps queued intents.
+func (r *PGDestructiveRunRecorder) ProviderIntentStart(ctx context.Context) (time.Time, error) {
+	return r.DB.Gen(ctx).ConvergeObservedFrom(ctx)
+}
+
 func (r *PGDestructiveRunRecorder) Finish(ctx context.Context, runID uuid.UUID, status string, affected map[string]int) error {
 	mid, err := requireMerchantUUID(ctx)
 	if err != nil {

@@ -672,7 +672,16 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 			if !ok {
 				continue
 			}
-			writeStartedAt := time.Now().UTC()
+			var writeStartedAt time.Time
+			if destRunID != uuid.Nil && f.Apply.Decide != nil {
+				var err error
+				writeStartedAt, err = e.Runs.ProviderIntentStart(ctx)
+				if err != nil {
+					rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("%s/%s: read provider intent audit clock: %v", f.Type, f.SubjectKey, err))
+					rep.ApplySkipped++
+					continue
+				}
+			}
 			evidence, didApply, err := e.applyFinding(ctx, f)
 			if err != nil {
 				rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("%s/%s: %v", f.Type, f.SubjectKey, err))

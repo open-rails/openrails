@@ -131,12 +131,15 @@ func (x *execution) lifecycle() *subscriptions.SubscriptionLifecycleService {
 
 // recordSubscriptionEffects links a proposal's provider operations to its run.
 func (x *execution) recordSubscriptionEffects(ctx context.Context, subID uuid.UUID, write func() (map[string]any, error)) (map[string]any, error) {
-	writeStartedAt := time.Now().UTC()
+	recorder := &reconcile.PGDestructiveRunRecorder{DB: x.d}
+	writeStartedAt, err := recorder.ProviderIntentStart(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read provider intent audit clock: %w", err)
+	}
 	out, err := write()
 	if err != nil {
 		return nil, err
 	}
-	recorder := &reconcile.PGDestructiveRunRecorder{DB: x.d}
 	intents, err := recorder.RecordProviderIntents(ctx, x.run, subID, writeStartedAt)
 	if err != nil {
 		return nil, err
