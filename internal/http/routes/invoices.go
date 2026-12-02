@@ -29,9 +29,9 @@ var invoicesRoutes = []Route{
 	{Method: GET, Path: "/v1/me/invoices/{id}/collection-attempt", Group: Customer, Auth: AuthCustomer, IdempotencyKey: true,
 		Responses: []Reply{{200, billing.CollectionAttempt{}}}, Errors: codes("idempotency_key_required", "invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetMyInvoiceCollectionAttempt)},
 	{Method: POST, Path: "/v1/me/invoices/{id}/pay", Group: Customer, Auth: AuthCustomer, PayURL: PayURLInvoice, IdempotencyKey: true,
-		Request: billing.PayInvoiceParams{}, Responses: []Reply{{200, billing.Invoice{}}}, Errors: invoicePayErrors, Handler: h(handlers.PayMyInvoice)},
+		Request: billing.PayParams{}, Responses: []Reply{{200, billing.Invoice{}}}, Errors: invoicePayErrors, Handler: h(handlers.PayMyInvoice)},
 	{Method: POST, Path: "/v1/me/invoices/{id}/confirm", Group: Customer, Auth: AuthCustomer, PayURL: PayURLInvoice,
-		Request: billing.ConfirmInvoiceParams{}, Responses: []Reply{{200, billing.Invoice{}}}, Errors: codes("card_declined", "customer_action_required", "customer_session_required", "invalid_param", "payment_failed", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.ConfirmMyInvoice)},
+		Request: billing.ConfirmParams{}, Responses: []Reply{{200, billing.Invoice{}}}, Errors: codes("card_declined", "customer_action_required", "customer_session_required", "invalid_param", "payment_failed", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.ConfirmMyInvoice)},
 	// The customer's page could not frame the invoice's pay URL: the operator is
 	// alerted, once per episode.
 	{Method: POST, Path: "/v1/me/invoices/{id}/pay-url-failure", Group: Customer, Auth: AuthCustomer,
@@ -47,7 +47,7 @@ var invoicesRoutes = []Route{
 	{Method: POST, Path: "/v1/app/invoices/preview", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "PreviewInvoice", Level: LevelRead,
 		Doc: "PreviewInvoice prices lines for one customer, as a merchant invoice would freeze them: per-line " +
 			"refusals, the total and what can pay it.",
-		Request: billing.PreviewInvoiceParams{}, Responses: []Reply{{200, billing.InvoicePreview{}}}, Errors: invoiceLineErrors, Handler: h(handlers.PreviewMerchantInvoice)},
+		Request: billing.PreviewParams{}, Responses: []Reply{{200, billing.Preview{}}}, Errors: invoiceLineErrors, Handler: h(handlers.PreviewMerchantInvoice)},
 	{Method: GET, Path: "/v1/app/invoices/{id}/collection-attempt", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "GetInvoiceCollectionAttempt", IdempotencyKey: true,
 		Args: []any{billing.InvoiceID{}},
 		Doc: "GetInvoiceCollectionAttempt reads one retained purchase payment attempt by idempotencyKey, its original " +

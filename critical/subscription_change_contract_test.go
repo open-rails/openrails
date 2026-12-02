@@ -233,8 +233,8 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.NoError(t, err)
 		seat, err := w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: seats.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 		require.NoError(t, err)
-		invoice := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: seat.ID, Quantity: ptr(3)}}, ExpectedTotal: ptr(int64(30_000_000)), Reusable: ptr(true),
-			Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+		invoice := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: seat.ID, Quantity: ptr(3)}}, ExpectedTotal: ptr(int64(30_000_000)), Reusable: ptr(true),
+			Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw = w.request(t, http.MethodPost, "/v1/me/checkout-sessions", w.aliceToken, invoice, map[string]string{"Idempotency-Key": "team-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		bought := paidCheckoutInvoice(t, w, raw)

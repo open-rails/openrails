@@ -390,7 +390,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				invoice, err := a.alpha.GetInvoice(t.Context(), billing.InvoiceID(accepted.InvoiceID))
 				require.NoError(t, err)
 				require.Equal(t, billing.InvoicePaid, invoice.Status)
-				require.Equal(t, billing.InvoicePaymentSucceeded, invoice.Payment.Status)
+				require.Equal(t, billing.PaymentIntentSucceeded, invoice.Payment.Status)
 				for _, at := range []time.Time{accepted.Renewal.PeriodEnd.Add(-time.Microsecond), accepted.Renewal.PeriodEnd, accepted.Renewal.PeriodEnd.Add(time.Hour), accessEnd.Add(-time.Microsecond), accessEnd, accessEnd.Add(time.Hour)} {
 					access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}, At: at})
 					require.NoError(t, err)
@@ -444,7 +444,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Equal(t, http.StatusOK, status, string(raw))
 				canceled := subscriptionState(t, a, sub.ID, "canceled")
 				a.clock.Advance(time.Hour)
-				input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: priceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
+				input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: priceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 				status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "replacement-membership"})
 				require.Equal(t, http.StatusCreated, status, string(raw))
 				invoice := paidCheckoutInvoice(t, a, raw)
@@ -495,7 +495,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				paidInvoice, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
 				require.NoError(t, err)
 				require.Equal(t, billing.InvoicePaid, paidInvoice.Status)
-				require.Equal(t, billing.InvoicePaymentSucceeded, paidInvoice.Payment.Status)
+				require.Equal(t, billing.PaymentIntentSucceeded, paidInvoice.Payment.Status)
 				access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{entitlement}, At: accepted.Renewal.PeriodEnd})
 				require.NoError(t, err)
 				require.True(t, access.Entitlements[entitlement])
@@ -513,7 +513,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, string(raw))
 			canceled := subscriptionState(t, a, sub.ID, "canceled")
 			// An unpaid invoice for the same product claims the slot.
-			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000))}
+			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000))}
 			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "unpaid-replacement"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			invoice := readCheckout(t, raw)

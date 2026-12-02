@@ -24,7 +24,7 @@ func checkoutSessionID(r *httprequest.Request) (billing.CheckoutSessionID, bool)
 }
 
 func PreviewMyCheckoutSession(r *httprequest.Request) {
-	var p billing.PreviewMyInvoiceParams
+	var p billing.PreviewMyCheckoutSessionParams
 	if !r.BindJSON(&p) {
 		return
 	}
@@ -37,7 +37,7 @@ func PreviewMyCheckoutSession(r *httprequest.Request) {
 }
 
 func PreviewMerchantCheckoutSession(r *httprequest.Request) {
-	var p billing.PreviewInvoiceParams
+	var p billing.PreviewParams
 	if !r.BindJSON(&p) {
 		return
 	}
@@ -49,7 +49,7 @@ func PreviewMerchantCheckoutSession(r *httprequest.Request) {
 	writeCheckoutPreview(r, preview, err)
 }
 
-func writeCheckoutPreview(r *httprequest.Request, view *billing.InvoicePreview, err error) {
+func writeCheckoutPreview(r *httprequest.Request, view *billing.Preview, err error) {
 	if err != nil {
 		writeInvoiceError(r, err)
 		return
@@ -257,7 +257,7 @@ func ConfirmMyCheckoutSession(r *httprequest.Request) {
 	if actor == nil || svc == nil {
 		return
 	}
-	var p billing.ConfirmInvoiceParams
+	var p billing.ConfirmParams
 	if !r.BindOptionalJSON(&p) {
 		return
 	}

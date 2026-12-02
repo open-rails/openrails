@@ -228,7 +228,7 @@ func (h *harness) newInvoice(w http.ResponseWriter, r *http.Request) {
 	if in.CancelURL != "" {
 		payURL.CancelURL = &in.CancelURL
 	}
-	invoice, err := h.shop.CreateInvoice(ctx, uuid.Must(uuid.NewV7()).String(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, PayURL: payURL})
+	invoice, err := h.shop.CreateInvoice(ctx, uuid.Must(uuid.NewV7()).String(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: payURL})
 	if err != nil {
 		reply(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

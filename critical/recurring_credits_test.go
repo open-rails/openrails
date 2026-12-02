@@ -32,7 +32,7 @@ func recurringCredits(t *testing.T) {
 	})
 	require.NoError(t, err)
 	token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(20_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(20_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "monthly-credit-purchase"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)

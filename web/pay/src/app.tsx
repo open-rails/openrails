@@ -13,7 +13,7 @@ import { isBillingError, type CheckoutSession, type CustomerConfig, type Invoice
 import { paymentPageFetch } from "./api"
 import { CaptchaPrompt, captchaFetch } from "./captcha"
 
-type Ended = "not_found" | "expired" | "canceled" | "void" | "unavailable"
+type Ended = "not_found" | "expired" | "void" | "unavailable"
 type Payable = Invoice | CheckoutSession
 
 type State =
@@ -127,7 +127,7 @@ export function App({ payableId, secret, fallbacks }: { payableId: string; secre
       logo={merchant.logo_url ?? undefined}
       back={embedded ? undefined : (payable.cancel_url ?? undefined)}
     >
-      {payable.status === "canceled" || payable.status === "void" || payable.status === "expired" ? (
+      {payable.status === "void" || payable.status === "expired" ? (
         <Notice reason={payable.status} />
       ) : settled(payable) || finished ? (
         <p className="muted" role="status">
@@ -155,7 +155,6 @@ function Notice({ reason }: { reason: Ended }) {
   const text = {
     not_found: "This payment link is not valid.",
     expired: "This payment link has expired. Return to the store to start again.",
-    canceled: "This invoice was canceled.",
     void: "The merchant voided this invoice.",
     unavailable: "Payment is unavailable right now. Try again in a moment.",
   }[reason]

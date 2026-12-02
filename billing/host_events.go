@@ -90,14 +90,14 @@ type BalanceHostEvent struct {
 // payment's as the transition left them. Number and PaymentID are set on
 // invoice.paid.
 type InvoiceHostEvent struct {
-	InvoiceID     InvoiceID            `json:"invoice_id"`
-	CustomerID    CustomerID           `json:"customer_id"`
-	Status        InvoiceStatus        `json:"status"`
-	PaymentStatus InvoicePaymentStatus `json:"payment_status"`
-	Total         int64                `json:"total,string"`
-	Currency      catalog.Currency     `json:"currency"`
-	Number        *int64               `json:"number"`
-	PaymentID     *PaymentID           `json:"payment_id"`
+	InvoiceID     InvoiceID           `json:"invoice_id"`
+	CustomerID    CustomerID          `json:"customer_id"`
+	Status        InvoiceStatus       `json:"status"`
+	PaymentStatus PaymentIntentStatus `json:"payment_status"`
+	Total         int64               `json:"total,string"`
+	Currency      catalog.Currency    `json:"currency"`
+	Number        *int64              `json:"number"`
+	PaymentID     *PaymentID          `json:"payment_id"`
 }
 
 // ProductEntitlementsChangedEvent is one key edit of a product. Holders is how

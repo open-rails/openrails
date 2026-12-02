@@ -128,13 +128,13 @@ func (s *CollectionAttemptService) openSolana(ctx context.Context, target payabl
 				return err
 			}
 		}
-		awaiting := current.PaymentStatus == string(billing.InvoicePaymentRequiresAction)
+		awaiting := current.PaymentStatus == string(billing.PaymentIntentRequiresAction)
 		switch {
 		case current.CollectionOwner != string(billing.InvoiceCollectionEngine):
 			return invoices.ErrNotPayable
 		case current.Status != string(billing.InvoiceOpen):
 			return invoices.ErrNotPayable
-		case replaces == uuid.Nil && (current.PaymentStatus == string(billing.InvoicePaymentProcessing) || awaiting):
+		case replaces == uuid.Nil && (current.PaymentStatus == string(billing.PaymentIntentProcessing) || awaiting):
 			return invoices.ErrInProgress
 		case replaces != uuid.Nil && (!awaiting || current.AttemptID == nil || *current.AttemptID != replaces):
 			return invoices.ErrInProgress
@@ -156,7 +156,7 @@ func (s *CollectionAttemptService) openSolana(ctx context.Context, target payabl
 		if n, err := q.StartCollectionAttempt(ctx, gen.StartCollectionAttemptParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PspID: psp, Now: now}); err != nil || n != 1 {
 			return errors.Join(err, invoices.ErrNotPayable)
 		}
-		n, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PaymentStatus: string(billing.InvoicePaymentRequiresAction), Now: now})
+		n, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PaymentStatus: string(billing.PaymentIntentRequiresAction), Now: now})
 		if err == nil && n != 1 {
 			err = invoices.ErrNotPayable
 		}
@@ -178,7 +178,7 @@ func (s *CollectionAttemptService) openCheckoutSolana(ctx context.Context, d *db
 		if current.Status != string(billing.CheckoutSessionOpen) || !current.ExpiresAt.After(now) {
 			return checkout.ErrNotPayable
 		}
-		if current.AttemptID == nil || *current.AttemptID != replaces || current.PaymentStatus != string(billing.InvoicePaymentRequiresAction) {
+		if current.AttemptID == nil || *current.AttemptID != replaces || current.PaymentStatus != string(billing.PaymentIntentRequiresAction) {
 			return invoices.ErrInProgress
 		}
 		if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{
@@ -201,7 +201,7 @@ func (s *CollectionAttemptService) openCheckoutSolana(ctx context.Context, d *db
 	if err := startCollectionAttempt(ctx, q, p, target, nil); err != nil {
 		return err
 	}
-	return s.setPayablePending(ctx, d, merchantID, target, attemptID, billing.InvoicePaymentRequiresAction, now)
+	return s.setPayablePending(ctx, d, merchantID, target, attemptID, billing.PaymentIntentRequiresAction, now)
 }
 
 // quoteSolana prices total in token: what the wallet sends and to whom, until
@@ -353,7 +353,7 @@ func (s *CollectionAttemptService) checkoutSolanaCollectionAttempt(ctx context.C
 	if session.Status == string(billing.CheckoutSessionComplete) {
 		return payable{}, gen.BillingCollectionAttempt{}, ErrCollectionAttemptAlreadyCompleted
 	}
-	if session.Status != string(billing.CheckoutSessionOpen) || session.PaymentStatus != string(billing.InvoicePaymentRequiresAction) {
+	if session.Status != string(billing.CheckoutSessionOpen) || session.PaymentStatus != string(billing.PaymentIntentRequiresAction) {
 		return payable{}, gen.BillingCollectionAttempt{}, checkout.ErrNotPayable
 	}
 	attempt, err := s.checkoutAttempt(ctx, session)

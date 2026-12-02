@@ -68,8 +68,8 @@ func (s *creditShop) pack(t *testing.T, key string, credits, price int64, days i
 // buy pays for one pack by card and returns its payment and its lot.
 func (s *creditShop) buy(t *testing.T, price billing.PriceID, total int64, key string) (billing.PaymentID, billing.CreditGrantID) {
 	t.Helper()
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(total), Reusable: ptr(true),
-		Payment: &billing.InvoicePaymentParams{Token: s.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(total), Reusable: ptr(true),
+		Payment: &billing.PaymentParams{Token: s.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := s.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, s.a, raw)

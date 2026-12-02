@@ -51,8 +51,8 @@ func providerVariants(t *testing.T) {
 	require.False(t, plans(), "one plan sold three ways: no Plans section")
 
 	// Bob joins on the first FlexForm; six days on he still holds it.
-	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: flex}},
-		ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: flex}},
+		ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	session := readCheckout(t, raw)
 	require.Nil(t, session.InvoiceID)

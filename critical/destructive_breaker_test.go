@@ -49,8 +49,8 @@ func engineMembers(t *testing.T, a *authorityWorld, journal *nmiJournal, n int) 
 	for i := range members {
 		user := authtest.NewUser(t, a.auth)
 		token := signIn(t, a.auth, user).AccessToken
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
-			Payment: &billing.InvoicePaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+			Payment: &billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": fmt.Sprintf("breaker-member-%d", i)})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		invoice := paidCheckoutInvoice(t, a, raw)

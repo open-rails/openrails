@@ -47,14 +47,14 @@ func New(database *db.DB, invoices *invoices.Service, clock clockwork.Clock, aba
 type CreateInput struct {
 	CustomerID    uuid.UUID
 	Origin        billing.CheckoutSessionOrigin
-	Lines         []billing.InvoiceLineParams
+	Lines         []billing.LineParams
 	FromCart      bool
 	ExpectedTotal *int64
 	CheckPayment  func(context.Context, *invoices.Quote) error
 	Key           string
 	Digest        []byte
 	LinesDigest   []byte
-	Facts         invoices.CheckoutFacts
+	Facts         invoices.RequestFacts
 	Attach        func(context.Context, *gen.Queries, gen.BillingCheckoutSession, bool, time.Time) error
 }
 
@@ -66,7 +66,7 @@ type Session struct {
 }
 
 // Preview prices the same lines as Create without taking any claims.
-func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.InvoiceLineParams, digest []byte) (*invoices.Quote, error) {
+func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, digest []byte) (*invoices.Quote, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -142,7 +142,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 				MerchantID: merchantID, CustomerID: in.CustomerID, LinesDigest: in.LinesDigest,
 			})
 			switch {
-			case err == nil && (prior.ExpiresAt.After(now) || prior.PaymentStatus == string(billing.InvoicePaymentProcessing)):
+			case err == nil && (prior.ExpiresAt.After(now) || prior.PaymentStatus == string(billing.PaymentIntentProcessing)):
 				if in.ExpectedTotal != nil && *in.ExpectedTotal != prior.Total {
 					return invoices.ErrTotalChanged
 				}
@@ -268,7 +268,7 @@ func replaceableCheckout(ctx context.Context, q *gen.Queries, merchantID, custom
 		return nil, err
 	}
 	if row.CustomerID != customerID || row.Origin != string(billing.CheckoutSessionOriginCustomer) ||
-		row.Status != string(billing.CheckoutSessionOpen) || row.PaymentStatus == string(billing.InvoicePaymentProcessing) {
+		row.Status != string(billing.CheckoutSessionOpen) || row.PaymentStatus == string(billing.PaymentIntentProcessing) {
 		return nil, nil
 	}
 	prior, err := q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{MerchantID: merchantID, CheckoutSessionID: row.ID})
@@ -337,7 +337,7 @@ func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSess
 			return err
 		}
 		if n == 0 {
-			return &invoices.LineError{Index: i, Refusal: billing.InvoiceLineRefusal{
+			return &invoices.LineError{Index: i, Refusal: billing.LineRefusal{
 				Code: invoices.RefusalAlreadyOwned, Message: "The customer already holds the product.",
 			}}
 		}
@@ -375,8 +375,8 @@ func (s *Service) Get(ctx context.Context, id billing.CheckoutSessionID, custome
 }
 
 func asOf(row gen.BillingCheckoutSession, now time.Time) gen.BillingCheckoutSession {
-	if row.Status == string(billing.CheckoutSessionOpen) && row.PaymentStatus != string(billing.InvoicePaymentProcessing) && !row.ExpiresAt.After(now) {
-		row.Status, row.PaymentStatus, row.ExpiredAt = string(billing.CheckoutSessionExpired), string(billing.InvoicePaymentRequiresPaymentMethod), &row.ExpiresAt
+	if row.Status == string(billing.CheckoutSessionOpen) && row.PaymentStatus != string(billing.PaymentIntentProcessing) && !row.ExpiresAt.After(now) {
+		row.Status, row.PaymentStatus, row.ExpiredAt = string(billing.CheckoutSessionExpired), string(billing.PaymentIntentRequiresPaymentMethod), &row.ExpiresAt
 	}
 	return row
 }
@@ -536,7 +536,7 @@ func (s *Service) close(ctx context.Context, id, customer uuid.UUID, due *time.T
 			return nil
 		}
 		if due != nil && (row.Status != string(billing.CheckoutSessionOpen) ||
-			row.PaymentStatus == string(billing.InvoicePaymentProcessing) || row.ExpiresAt.After(*due)) {
+			row.PaymentStatus == string(billing.PaymentIntentProcessing) || row.ExpiresAt.After(*due)) {
 			return nil
 		}
 		abandoning, err = expire(ctx, q, row, s.now())
@@ -570,7 +570,7 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 		}); err != nil {
 			return nil, err
 		}
-		if row.PaymentStatus == string(billing.InvoicePaymentRequiresAction) {
+		if row.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
 			return row.AttemptID, nil
 		}
 	}
@@ -584,8 +584,8 @@ func (s *Session) View() billing.CheckoutSession {
 		Origin: billing.CheckoutSessionOrigin(s.Origin), Status: billing.CheckoutSessionStatus(s.Status),
 		Currency: catalog.Currency(s.Currency), Total: s.Total,
 		CreatedAt: s.CreatedAt, ExpiresAt: s.ExpiresAt, CompletedAt: s.CompletedAt, ExpiredAt: s.ExpiredAt,
-		Payment:        billing.InvoicePayment{Status: billing.InvoicePaymentStatus(s.PaymentStatus)},
-		PaymentOptions: []billing.InvoicePaymentOption{}, Lines: make([]billing.CheckoutSessionLine, 0, len(s.Lines)),
+		Payment:        billing.PaymentState{Status: billing.PaymentIntentStatus(s.PaymentStatus)},
+		PaymentOptions: []billing.PaymentOption{}, Lines: make([]billing.CheckoutSessionLine, 0, len(s.Lines)),
 	}
 	if len(s.PayUrlSecretHash) > 0 {
 		out.SuccessURL, out.CancelURL = s.SuccessUrl, s.CancelUrl
@@ -669,7 +669,7 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, session, attempt uuid.
 	if err != nil || n == 0 || row.ExpiresAt.After(now) {
 		return err
 	}
-	row.PaymentStatus = string(billing.InvoicePaymentRequiresPaymentMethod)
+	row.PaymentStatus = string(billing.PaymentIntentRequiresPaymentMethod)
 	_, err = expire(ctx, q, row, now)
 	return err
 }
@@ -677,7 +677,7 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, session, attempt uuid.
 // MarkSubmitted records when the customer tried to pay and fills missing
 // request facts from that first submission.
 
-func (s *Service) MarkSubmitted(ctx context.Context, customer billing.CustomerID, id billing.CheckoutSessionID, facts invoices.CheckoutFacts, country string, method uuid.UUID, now time.Time) error {
+func (s *Service) MarkSubmitted(ctx context.Context, customer billing.CustomerID, id billing.CheckoutSessionID, facts invoices.RequestFacts, country string, method uuid.UUID, now time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -694,7 +694,7 @@ func (s *Service) MarkSubmitted(ctx context.Context, customer billing.CustomerID
 }
 
 // MarkOpened records the buyer's first authenticated view of an open checkout.
-func (s *Service) MarkOpened(ctx context.Context, session *Session, facts invoices.CheckoutFacts) error {
+func (s *Service) MarkOpened(ctx context.Context, session *Session, facts invoices.RequestFacts) error {
 	country, language := invoices.CheckoutRequestLocation(facts)
 	return s.database.Gen(ctx).MarkCheckoutSessionOpened(ctx, gen.MarkCheckoutSessionOpenedParams{
 		MerchantID: session.MerchantID, ID: session.ID, CustomerID: session.CustomerID,
@@ -703,14 +703,14 @@ func (s *Service) MarkOpened(ctx context.Context, session *Session, facts invoic
 }
 
 // Facts reads the location and progress recorded for staff's checkout reports.
-func (s *Session) Facts() *billing.InvoiceCheckout {
+func (s *Session) Facts() *billing.CheckoutFacts {
 	if s.PurchaseNumber == nil || s.CustomerType == nil {
 		return nil
 	}
-	out := &billing.InvoiceCheckout{CustomerType: billing.CustomerType(*s.CustomerType), PurchaseNumber: int(*s.PurchaseNumber),
+	out := &billing.CheckoutFacts{CustomerType: billing.CustomerType(*s.CustomerType), PurchaseNumber: int(*s.PurchaseNumber),
 		OpenedAt: s.OpenedAt, SubmittedAt: s.SubmittedAt, BillingCountry: s.BillingCountry, CardCountry: s.CardCountry,
 		IPCountry: s.IpCountry, Language: s.Language,
-		Attribution: billing.InvoiceAttribution{Source: s.AttributionSource, Medium: s.AttributionMedium, Campaign: s.AttributionCampaign,
+		Attribution: billing.Attribution{Source: s.AttributionSource, Medium: s.AttributionMedium, Campaign: s.AttributionCampaign,
 			Term: s.AttributionTerm, Content: s.AttributionContent, Referrer: s.AttributionReferrer, Affiliate: s.AttributionAffiliate}}
 	for _, evidence := range []struct {
 		country *string

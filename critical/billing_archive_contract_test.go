@@ -379,7 +379,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NotNil(t, session.PayURL)
 		address, err := url.Parse(*session.PayURL)
 		require.NoError(t, err)
-		payment := billing.PayInvoiceParams{ExpectedTotal: 30_000_000, Payment: billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+		payment := billing.PayParams{ExpectedTotal: 30_000_000, Payment: billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, _, raw = hostPageRequest(t, page, "POST", "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", address.Fragment, payment, map[string]string{"Idempotency-Key": "after-arm"})
 		require.Equal(t, 200, status, string(raw))
 		completed := readCheckout(t, raw)
@@ -415,8 +415,8 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		price, err := source.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "archived-download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
 		require.NoError(t, err)
-		sale := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(false),
-			Payment: &billing.InvoicePaymentParams{Token: provider.core.Tokenize(nmimock.Card{Brand: "mastercard", Last4: "5454", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
+		sale := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(false),
+			Payment: &billing.PaymentParams{Token: provider.core.Tokenize(nmimock.Card{Brand: "mastercard", Last4: "5454", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
 		status, raw := source.request(t, http.MethodPost, "/v1/me/checkout-sessions", source.aliceToken, sale, map[string]string{"Idempotency-Key": "archived-nmi-sale"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		paid := paidCheckoutInvoice(t, source, raw)
@@ -456,7 +456,7 @@ func TestBillingArchive(t *testing.T) {
 		source, provider := newPaymentWorld(t)
 		provider.core.SendWebhooksTo(source.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 		sale := saleInput(t, source, provider)
-		hosted := billing.CreateMyCheckoutSessionParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal, Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}
+		hosted := billing.CreateMyCheckoutSessionParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal, Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}
 		status, raw := source.request(t, http.MethodPost, "/v1/me/checkout-sessions", source.aliceToken, hosted, map[string]string{"Idempotency-Key": "archived-hosted"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		session := readCheckout(t, raw)

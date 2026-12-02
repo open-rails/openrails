@@ -170,7 +170,7 @@ func (s *CollectionAttemptService) payCCBill(ctx context.Context, in InvoicePayI
 			return err
 		}
 		now := s.now().UTC().Truncate(time.Microsecond)
-		if current.PaymentStatus == string(billing.InvoicePaymentRequiresAction) && current.AttemptID != nil {
+		if current.PaymentStatus == string(billing.PaymentIntentRequiresAction) && current.AttemptID != nil {
 			live, err := q.GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: *current.AttemptID})
 			if err != nil {
 				return err
@@ -183,7 +183,7 @@ func (s *CollectionAttemptService) payCCBill(ctx context.Context, in InvoicePayI
 			return err
 		}
 		switch {
-		case current.PaymentStatus == string(billing.InvoicePaymentProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
+		case current.PaymentStatus == string(billing.PaymentIntentProcessing) || current.PaymentStatus == string(billing.PaymentIntentRequiresAction):
 			return invoices.ErrInProgress
 		case !invoices.Payable(current):
 			return invoices.ErrNotPayable
@@ -200,7 +200,7 @@ func (s *CollectionAttemptService) payCCBill(ctx context.Context, in InvoicePayI
 		if n, err := q.StartCollectionAttempt(ctx, gen.StartCollectionAttemptParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PspID: option.PSPID, Now: now}); err != nil || n != 1 {
 			return errors.Join(err, invoices.ErrNotPayable)
 		}
-		n, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PaymentStatus: string(billing.InvoicePaymentRequiresAction), Now: now})
+		n, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PaymentStatus: string(billing.PaymentIntentRequiresAction), Now: now})
 		if err == nil && n != 1 {
 			err = invoices.ErrNotPayable
 		}
@@ -213,7 +213,7 @@ func (s *CollectionAttemptService) payCCBill(ctx context.Context, in InvoicePayI
 // the invoice takes another payment. A sale CCBill reports for it later
 // settles as a late sale.
 func (s *CollectionAttemptService) releaseLapsedCCBill(ctx context.Context, d *db.DB, current *gen.BillingInvoice, now time.Time) error {
-	if s.invoices == nil || current.Status != string(billing.InvoiceOpen) || current.PaymentStatus != string(billing.InvoicePaymentRequiresAction) || current.AttemptID == nil {
+	if s.invoices == nil || current.Status != string(billing.InvoiceOpen) || current.PaymentStatus != string(billing.PaymentIntentRequiresAction) || current.AttemptID == nil {
 		return nil
 	}
 	q := d.Gen(ctx)
@@ -238,7 +238,7 @@ func (s *CollectionAttemptService) releaseLapsedCCBill(ctx context.Context, d *d
 // releaseLapsedCheckoutCCBill frees a session whose provider page lapsed.
 func (s *CollectionAttemptService) releaseLapsedCheckoutCCBill(ctx context.Context, d *db.DB, current *gen.BillingCheckoutSession, now time.Time) error {
 	if s.checkouts == nil || current.Status != string(billing.CheckoutSessionOpen) ||
-		current.PaymentStatus != string(billing.InvoicePaymentRequiresAction) || current.AttemptID == nil {
+		current.PaymentStatus != string(billing.PaymentIntentRequiresAction) || current.AttemptID == nil {
 		return nil
 	}
 	q := d.Gen(ctx)
@@ -364,7 +364,7 @@ func (s *CollectionAttemptService) SettleInvoiceCCBill(ctx context.Context, atte
 			}
 			if checkoutRow.Status == string(billing.CheckoutSessionOpen) &&
 				(checkoutRow.AttemptID == nil || *checkoutRow.AttemptID != attemptID) &&
-				(checkoutRow.PaymentStatus == string(billing.InvoicePaymentProcessing) || checkoutRow.PaymentStatus == string(billing.InvoicePaymentRequiresAction)) {
+				(checkoutRow.PaymentStatus == string(billing.PaymentIntentProcessing) || checkoutRow.PaymentStatus == string(billing.PaymentIntentRequiresAction)) {
 				return errCCBillSaleWaits
 			}
 			charge := invoices.Charge{PaymentID: paymentID, AttemptID: attemptID, PSPID: attempt.PspID,
@@ -410,7 +410,7 @@ func (s *CollectionAttemptService) SettleInvoiceCCBill(ctx context.Context, atte
 				return err
 			}
 			return ccbillCancelRepair(ctx, d, now, "ccbill_sale_after_close", attempt, invoice.ID, paymentID, sale)
-		case !ours && (invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) || invoice.PaymentStatus == string(billing.InvoicePaymentRequiresAction)):
+		case !ours && (invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.PaymentStatus == string(billing.PaymentIntentRequiresAction)):
 			return errCCBillSaleWaits
 		case !ours && invoice.Status == string(billing.InvoiceOpen):
 			// The page lapsed or was declined, and nothing else is in flight:

@@ -72,7 +72,7 @@ func TestUnresolvedRouting(t *testing.T) {
 		var saved billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &saved))
 		control := input
-		control.Payment = &billing.InvoicePaymentParams{PaymentMethodID: &saved.ID}
+		control.Payment = &billing.PaymentParams{PaymentMethodID: &saved.ID}
 		control.Reusable = nil
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, control, map[string]string{"Idempotency-Key": "alternate-positive-control"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -87,21 +87,21 @@ func TestUnresolvedRouting(t *testing.T) {
 		require.Len(t, sessions.Items, 2)
 		var session billing.CheckoutSession
 		for _, item := range sessions.Items {
-			if item.Payment.Status == billing.InvoicePaymentProcessing {
+			if item.Payment.Status == billing.PaymentIntentProcessing {
 				session = item
 			}
 		}
 		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
-		require.Equal(t, billing.InvoicePaymentProcessing, session.Payment.Status)
+		require.Equal(t, billing.PaymentIntentProcessing, session.Payment.Status)
 		require.Nil(t, session.InvoiceID)
 		for _, change := range []struct {
 			key    string
-			method billing.InvoicePaymentParams
+			method billing.PaymentParams
 		}{
-			{"replacement", billing.InvoicePaymentParams{PSPID: &primaryID, Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}},
+			{"replacement", billing.PaymentParams{PSPID: &primaryID, Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}},
 			{"alternate", *control.Payment},
 		} {
-			pay := billing.PayInvoiceParams{ExpectedTotal: 30_000_000, Payment: change.method}
+			pay := billing.PayParams{ExpectedTotal: 30_000_000, Payment: change.method}
 			if change.method.Token != "" {
 				pay.Reusable = ptr(true)
 			}
@@ -112,7 +112,7 @@ func TestUnresolvedRouting(t *testing.T) {
 		require.Len(t, alternate.effects(t), 1, "only the independent positive control may debit the alternate account")
 		retained, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoicePaymentProcessing, retained.Payment.Status)
+		require.Equal(t, billing.PaymentIntentProcessing, retained.Payment.Status)
 		p.restorePaymentResponses()
 		p.unavailableEvidence(false)
 		a.clock.Advance(20 * time.Minute)

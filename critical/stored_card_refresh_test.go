@@ -128,7 +128,7 @@ func (v *vaultCards) subscribe(t *testing.T, bearer, key string, hours int, amou
 	require.NoError(t, err)
 	price, err := v.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(hours)}})
 	require.NoError(t, err)
-	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method.ID}}
+	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Payment: &billing.PaymentParams{PaymentMethodID: &method.ID}}
 	status, raw := v.request(t, http.MethodPost, "/v1/me/checkout-sessions", bearer, buy, map[string]string{"Idempotency-Key": "buy-" + key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, v.authorityWorld, raw)

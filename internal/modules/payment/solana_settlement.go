@@ -123,7 +123,7 @@ func checkoutTakesSolana(ctx context.Context, d *db.DB, attempt *models.Collecti
 	}
 	if row.Status == string(billing.CheckoutSessionOpen) &&
 		(row.AttemptID == nil || *row.AttemptID != attempt.ID) &&
-		(row.PaymentStatus == string(billing.InvoicePaymentProcessing) || row.PaymentStatus == string(billing.InvoicePaymentRequiresAction)) {
+		(row.PaymentStatus == string(billing.PaymentIntentProcessing) || row.PaymentStatus == string(billing.PaymentIntentRequiresAction)) {
 		return false, invoices.ErrInProgress
 	}
 	return true, nil

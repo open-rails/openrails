@@ -264,7 +264,7 @@ func (e *Env) checkoutSubmission(route Route) []router.Middleware {
 				if e.Runtime.Clock != nil {
 					now = e.Runtime.Clock.Now()
 				}
-				facts := invoices.CheckoutFacts{IPCountry: r.ClientCountry(), Language: r.ClientLanguage()}
+				facts := invoices.RequestFacts{IPCountry: r.ClientCountry(), Language: r.ClientLanguage()}
 				if err := e.Runtime.Checkouts.MarkSubmitted(ctx, scope.Customer(), id, facts, "", uuid.Nil, now); err != nil {
 					r.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "checkout_session_id", id.String())
 				}

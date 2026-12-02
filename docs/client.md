@@ -493,7 +493,7 @@ A button opens the customer's checkout session (`POST /v1/me/checkout-sessions`)
 // key is made when the buyer decides, stored, and resent on every retry.
 session, err := shop.CreateCheckoutSession(ctx, key, billing.CreateCheckoutSessionParams{
 	CustomerID: customer,
-	Lines:      []billing.InvoiceLineParams{{PriceID: price}},
+	Lines:      []billing.LineParams{{PriceID: price}},
 	PayURL: &billing.CheckoutPayURLParams{
 		SuccessURL: "https://shop.example/thanks?checkout={CHECKOUT_SESSION_ID}",
 		CancelURL:  new("https://shop.example/cart"),
@@ -520,7 +520,7 @@ Keep the creation key with the purchase and resend it on retry to recover the sa
 | `PreviewCheckoutSession` | Price the purchase and see line refusals and available payment options |
 | `CreateCheckoutSession` | Freeze a customer's purchase, optionally with a hosted link |
 | `GetCheckoutSession`, `ListCheckoutSessions` | Read customer purchases as merchant staff |
-| `GetCheckoutCollectionAttempt` | Recover the outcome of a checkout payment by its original key |
+| `GetCheckoutSessionCollectionAttempt` | Recover the outcome of a checkout payment by its original key |
 | `ExpireCheckoutSession` | Abandon an open checkout |
 | `PreviewInvoice`, `CreateInvoice` | Price and issue a bill for separate collection |
 | `GetInvoice`, `ListInvoices` | Read bills and the paid invoices produced by checkout |

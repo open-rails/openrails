@@ -54,7 +54,7 @@ func TestProviderRecovery(t *testing.T) {
 		session := sessions.Items[0]
 		require.Equal(t, billing.CheckoutSessionOpen, session.Status, "the network cut must actually leave an unresolved accepted payment")
 		require.Nil(t, session.InvoiceID)
-		require.Equal(t, billing.InvoicePaymentProcessing, session.Payment.Status, "an ambiguous accepted debit is not a card decline")
+		require.Equal(t, billing.PaymentIntentProcessing, session.Payment.Status, "an ambiguous accepted debit is not a card decline")
 		p.restorePaymentResponses()
 		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
@@ -128,7 +128,7 @@ func TestProviderRecovery(t *testing.T) {
 		require.Len(t, sessions.Items, 1)
 		session := sessions.Items[0]
 		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
-		require.Equal(t, billing.InvoicePaymentProcessing, session.Payment.Status)
+		require.Equal(t, billing.PaymentIntentProcessing, session.Payment.Status)
 		require.Nil(t, session.InvoiceID)
 		require.Len(t, p.effects(t), 1)
 		a.clock.Advance(20 * time.Minute)
@@ -160,7 +160,7 @@ func TestProviderRecovery(t *testing.T) {
 		}
 		held, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoicePaymentProcessing, held.Payment.Status)
+		require.Equal(t, billing.PaymentIntentProcessing, held.Payment.Status)
 		require.Equal(t, billing.CheckoutSessionOpen, held.Status)
 		require.Nil(t, held.InvoiceID)
 		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})

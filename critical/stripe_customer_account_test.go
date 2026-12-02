@@ -46,7 +46,7 @@ func TestStripeCustomerPerAccount(t *testing.T) {
 		buy := func(p *providerLedger, psp billing.PSPID, key, last4 string) string {
 			t.Helper()
 			input := sale
-			input.Payment = &billing.InvoicePaymentParams{PSPID: &psp, Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: last4})}
+			input.Payment = &billing.PaymentParams{PSPID: &psp, Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: last4})}
 			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			invoice := paidCheckoutInvoice(t, a, raw)

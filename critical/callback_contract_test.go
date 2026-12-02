@@ -70,7 +70,7 @@ func unknownSale(t *testing.T, a *authorityWorld, p *providerLedger) (*river.Cli
 	require.Len(t, sessions.Items, 1)
 	session := sessions.Items[0]
 	require.Equal(t, billing.CheckoutSessionOpen, session.Status)
-	require.Equal(t, billing.InvoicePaymentProcessing, session.Payment.Status)
+	require.Equal(t, billing.PaymentIntentProcessing, session.Payment.Status)
 	require.Nil(t, session.InvoiceID)
 	effects := p.effects(t)
 	require.Len(t, effects, 1)
@@ -279,7 +279,7 @@ func TestCallbackContracts(t *testing.T) {
 				require.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, status, raw)
 				current, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
 				require.NoError(t, err)
-				require.Equal(t, billing.InvoicePaymentProcessing, current.Payment.Status)
+				require.Equal(t, billing.PaymentIntentProcessing, current.Payment.Status)
 				require.Nil(t, current.InvoiceID)
 				facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 				require.NoError(t, err)
@@ -347,7 +347,7 @@ func TestCallbackContracts(t *testing.T) {
 		passlessFleet(t, a.world)
 		p.core.SendThinEventsTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_thin")
 		sale := saleInput(t, a, p)
-		hosted := billing.CreateMyCheckoutSessionParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal, Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}
+		hosted := billing.CreateMyCheckoutSessionParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal, Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, hosted, map[string]string{"Idempotency-Key": "thin-hosted"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		checkout := readCheckout(t, raw)

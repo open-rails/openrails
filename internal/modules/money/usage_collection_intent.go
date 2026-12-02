@@ -810,7 +810,7 @@ func collectionOwned(ctx context.Context, q *gen.Queries, in gen.BillingProvider
 // collectionLive reports whether operation is the invoice's live collection.
 func collectionLive(invoice gen.BillingInvoice, operation uuid.UUID) bool {
 	return invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) && invoice.Origin == string(billing.InvoiceOriginUsage) &&
-		invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) && invoice.AttemptID != nil && *invoice.AttemptID == operation
+		invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.AttemptID != nil && *invoice.AttemptID == operation
 }
 
 func derefInt32(v *int32) int32 {

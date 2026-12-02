@@ -27,19 +27,19 @@ import (
 )
 
 // PreviewCheckoutSession prices the customer's cart or the given lines.
-func (s *Service) PreviewCheckoutSession(ctx context.Context, actor InvoiceActor, p billing.PreviewMyInvoiceParams) (*billing.InvoicePreview, error) {
+func (s *Service) PreviewCheckoutSession(ctx context.Context, actor InvoiceActor, p billing.PreviewMyCheckoutSessionParams) (*billing.Preview, error) {
 	return s.previewCheckout(ctx, actor.Customer, &actor, p)
 }
 
 // PreviewMerchantCheckoutSession prices a checkout for the merchant's customer.
-func (s *Service) PreviewMerchantCheckoutSession(ctx context.Context, p billing.PreviewInvoiceParams) (*billing.InvoicePreview, error) {
+func (s *Service) PreviewMerchantCheckoutSession(ctx context.Context, p billing.PreviewParams) (*billing.Preview, error) {
 	if p.CustomerID.IsZero() {
 		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
 	}
-	return s.previewCheckout(ctx, p.CustomerID, nil, billing.PreviewMyInvoiceParams{Lines: p.Lines})
+	return s.previewCheckout(ctx, p.CustomerID, nil, billing.PreviewMyCheckoutSessionParams{Lines: p.Lines})
 }
 
-func (s *Service) previewCheckout(ctx context.Context, customer billing.CustomerID, actor *InvoiceActor, p billing.PreviewMyInvoiceParams) (*billing.InvoicePreview, error) {
+func (s *Service) previewCheckout(ctx context.Context, customer billing.CustomerID, actor *InvoiceActor, p billing.PreviewMyCheckoutSessionParams) (*billing.Preview, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -64,7 +64,7 @@ func (s *Service) previewCheckout(ctx context.Context, customer billing.Customer
 	if err != nil {
 		return nil, err
 	}
-	var options []billing.InvoicePaymentOption
+	var options []billing.PaymentOption
 	if quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
 		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products())
 		if err != nil {
@@ -147,7 +147,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 				s.Log.WarnContext(ctx, "checkout: cannot record that its payment page opened", logx.Err(err), "checkout_session_id", session.ID.String())
 			}
 		}
-		view, failed, err := s.PayCheckoutSession(ctx, actor, billing.CheckoutSessionID(session.ID), billing.PayInvoiceParams{
+		view, failed, err := s.PayCheckoutSession(ctx, actor, billing.CheckoutSessionID(session.ID), billing.PayParams{
 			Payment: *p.Payment, ExpectedTotal: *p.ExpectedTotal, Reusable: p.Reusable,
 		}, key)
 		return view, replayed, failed, err
@@ -235,7 +235,7 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 	in := checkout.CreateInput{
 		CustomerID: p.CustomerID.UUID(), Origin: billing.CheckoutSessionOriginMerchant, Lines: p.Lines,
 		ExpectedTotal: p.ExpectedTotal, Key: "merchant:" + key, Digest: digest,
-		Facts: invoices.CheckoutFacts{Attribution: s.attribution(ctx, p.Attribution)},
+		Facts: invoices.RequestFacts{Attribution: s.attribution(ctx, p.Attribution)},
 	}
 	var url string
 	if p.PayURL != nil {
@@ -367,7 +367,7 @@ func (s *Service) ExpireCheckoutSession(ctx context.Context, id billing.Checkout
 	return s.checkoutView(ctx, session, nil)
 }
 
-func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID, p billing.PayInvoiceParams, key string) (*billing.CheckoutSession, bool, error) {
+func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID, p billing.PayParams, key string) (*billing.CheckoutSession, bool, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, false, err
@@ -421,7 +421,7 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	return view, outcome.Failed, err
 }
 
-func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID, p billing.ConfirmInvoiceParams) (*billing.CheckoutSession, bool, error) {
+func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID, p billing.ConfirmParams) (*billing.CheckoutSession, bool, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, false, err
@@ -470,7 +470,7 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 	if view.Status != billing.CheckoutSessionOpen {
 		return &view, nil
 	}
-	if actor != nil && actor.Present && view.Payment.Status == billing.InvoicePaymentRequiresAction {
+	if actor != nil && actor.Present && view.Payment.Status == billing.PaymentIntentRequiresAction {
 		action, err := s.rt.CollectionAttemptService.CheckoutNextAction(ctx, session, actor.Principal, s.rt.StripeEngines())
 		if err != nil {
 			return nil, err
@@ -485,7 +485,7 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 	if err != nil {
 		return nil, err
 	}
-	if view.Payment.Status != billing.InvoicePaymentProcessing {
+	if view.Payment.Status != billing.PaymentIntentProcessing {
 		view.PaymentOptions = append(view.PaymentOptions, options...)
 	}
 	return &view, nil

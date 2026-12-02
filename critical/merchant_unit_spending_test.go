@@ -108,8 +108,8 @@ func (s *unitShop) item(t *testing.T, key string, ownership catalog.Ownership, a
 // buy pays price with a card; it answers the completed invoice.
 func (s *unitShop) buy(t *testing.T, price billing.PriceID, total int64, key string) billing.Invoice {
 	t.Helper()
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(total), Reusable: ptr(true),
-		Payment: &billing.InvoicePaymentParams{Token: s.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(total), Reusable: ptr(true),
+		Payment: &billing.PaymentParams{Token: s.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := s.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, s.a, raw)
@@ -121,7 +121,7 @@ func (s *unitShop) buy(t *testing.T, price billing.PriceID, total int64, key str
 // spend invoices price, which is in a unit, with no payment: the balance pays.
 func (s *unitShop) spend(t *testing.T, price billing.PriceID, key string) (int, []byte) {
 	t.Helper()
-	return s.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}},
+	return s.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}},
 		map[string]string{"Idempotency-Key": key})
 }
 
@@ -286,7 +286,7 @@ func unitPackInEUR(t *testing.T) {
 	s, p := unitPaymentWorld(t, 0)
 	a := s.a
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"}, unitPrice{"eur", 18_000_000, "EUR"})
-	preview, err := a.alpha.PreviewInvoice(t.Context(), billing.PreviewInvoiceParams{CustomerID: s.alice, Lines: []billing.InvoiceLineParams{{PriceID: gold["eur"]}}})
+	preview, err := a.alpha.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: s.alice, Lines: []billing.LineParams{{PriceID: gold["eur"]}}})
 	require.NoError(t, err)
 	require.Equal(t, catalog.Currency("EUR"), preview.Currency)
 	require.NotEmpty(t, preview.PaymentOptions, "a card pays the euro price")
@@ -373,7 +373,7 @@ func unitPricedProduct(t *testing.T) {
 	sword := s.item(t, "sword", catalog.OwnershipUnique, 50, "GOLD", "shop:sword")
 	chest := s.item(t, "chest", catalog.OwnershipConsumable, 1000, "GOLD", "shop:chest")
 
-	preview, err := a.alpha.PreviewInvoice(t.Context(), billing.PreviewInvoiceParams{CustomerID: s.alice, Lines: []billing.InvoiceLineParams{{PriceID: sword}}})
+	preview, err := a.alpha.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: s.alice, Lines: []billing.LineParams{{PriceID: sword}}})
 	require.NoError(t, err)
 	require.Equal(t, catalog.Currency("GOLD"), preview.Currency)
 	require.EqualValues(t, 50, preview.Total)
@@ -391,7 +391,7 @@ func unitPricedProduct(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, s.a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status, "the balance paid it as it was created")
-	require.Equal(t, billing.InvoicePaymentSucceeded, invoice.Payment.Status)
+	require.Equal(t, billing.PaymentIntentSucceeded, invoice.Payment.Status)
 	require.Nil(t, invoice.Payment.PaymentID, "no payment moved money")
 	require.Equal(t, catalog.Currency("GOLD"), invoice.Currency)
 	require.EqualValues(t, 50, invoice.Total)
@@ -429,12 +429,12 @@ func unitPricedProduct(t *testing.T) {
 
 	// No card takes an invoice in a unit.
 	potion := s.item(t, "potion", catalog.OwnershipConsumable, 5, "GOLD")
-	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: potion}}, ExpectedTotal: ptr(int64(5)),
-		Payment: &billing.InvoicePaymentParams{Token: s.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "potion-by-card"})
+	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: potion}}, ExpectedTotal: ptr(int64(5)),
+		Payment: &billing.PaymentParams{Token: s.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "potion-by-card"})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	require.Contains(t, string(raw), `"param":"payment"`)
 	// The merchant's backend buys in units for the customer.
-	bought, err := a.alpha.CreateInvoice(t.Context(), "potion-by-backend", billing.CreateInvoiceParams{CustomerID: s.alice, Lines: []billing.InvoiceLineParams{{PriceID: potion}}})
+	bought, err := a.alpha.CreateInvoice(t.Context(), "potion-by-backend", billing.CreateInvoiceParams{CustomerID: s.alice, Lines: []billing.LineParams{{PriceID: potion}}})
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoicePaid, bought.Status)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 345, 0, 345)
@@ -812,8 +812,8 @@ func unitReversalsAsSettled(t *testing.T) {
 	require.NoError(t, err)
 	toolkitPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: toolkit.ID, Key: "toolkit", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 	require.NoError(t, err)
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: gold["usd"]}, {PriceID: toolkitPrice.ID}}, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
-		Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: gold["usd"]}, {PriceID: toolkitPrice.ID}}, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
+		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "pack-and-toolkit"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)

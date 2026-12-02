@@ -168,7 +168,7 @@ func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount 
 	if c, err := q.CompleteUsageInvoice(ctx, gen.CompleteUsageInvoiceParams{MerchantID: merchantID, ID: invoiceID, Number: number, PaymentID: payment, Now: now}); err != nil || c != 1 {
 		return invoice, errors.Join(err, fmt.Errorf("usage invoice %s did not complete", invoiceID))
 	}
-	invoice.Status, invoice.PaymentStatus, invoice.Number = string(billing.InvoicePaid), string(billing.InvoicePaymentSucceeded), &number
+	invoice.Status, invoice.PaymentStatus, invoice.Number = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded), &number
 	extra := map[string]any{"number": number}
 	if payment != nil {
 		extra["payment_id"] = payment.String()
@@ -286,7 +286,7 @@ func VoidInvoice(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now 
 		return false, err
 	}
 	before := invoice
-	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.InvoicePaymentRequiresPaymentMethod)
+	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
 	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, nil); err != nil {
 		return false, err
 	}

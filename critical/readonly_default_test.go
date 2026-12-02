@@ -99,8 +99,8 @@ func TestReadonlyDefault(t *testing.T) {
 			require.Regexp(t, `alpha\s+readonly\s+held\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", "alpha"))
 			psp := pspArmed(t, a)
 			card := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"})
-			refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: nmiCheckoutPrice(t, a, "readonly-sale", false)}},
-				ExpectedTotal: ptr(int64(5_000_000)), Payment: &billing.InvoicePaymentParams{Token: card, BillingDetails: billedTo("US", "10001")}}, "readonly-nmi-sale")
+			refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: nmiCheckoutPrice(t, a, "readonly-sale", false)}},
+				ExpectedTotal: ptr(int64(5_000_000)), Payment: &billing.PaymentParams{Token: card, BillingDetails: billedTo("US", "10001")}}, "readonly-nmi-sale")
 			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken,
 				billing.CreatePaymentMethodParams{PSPID: psp.ID, Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "1111"}), BillingDetails: billedTo("US", "10001")})
 			require.NotEqual(t, http.StatusCreated, status, string(raw))
@@ -245,7 +245,7 @@ func saleInput2(t *testing.T, a *authorityWorld, p *providerLedger) billing.Crea
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sale-again", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 	require.NoError(t, err)
-	return billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	return billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 }
 
 func TestReadonlyGates(t *testing.T) {

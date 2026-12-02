@@ -16,7 +16,7 @@ import (
 // the original secret for as long as the session is payable.
 func AttachCheckout(ctx context.Context, q *gen.Queries, origin string, session gen.BillingCheckoutSession, c PayURL, replay bool, now time.Time) (string, error) {
 	if session.Status != string(billing.CheckoutSessionOpen) || !session.ExpiresAt.After(now) ||
-		session.PaymentStatus == string(billing.InvoicePaymentProcessing) {
+		session.PaymentStatus == string(billing.PaymentIntentProcessing) {
 		return "", nil
 	}
 	id := billing.CheckoutSessionID(session.ID)

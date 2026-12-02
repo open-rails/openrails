@@ -246,8 +246,6 @@ function InvoiceFiltersForm({
           {[
             "open",
             "paid",
-            "canceled",
-            "expired",
             "void",
             "uncollectible",
           ].map((status) => (

@@ -23,13 +23,3 @@ type InvoicePayURLParams struct {
 	// be shown again. Set it only when your site signed the customer in.
 	SavedPaymentMethods bool `json:"saved_payment_methods,omitempty"`
 }
-
-// MyInvoicePayURLParams asks POST /v1/me/invoices for the invoice's pay URL,
-// embedded (the only kind a customer asks for) and framed by the merchant's
-// registered origins. It returns nowhere: the frame tells its page when the
-// invoice completes, and redirect PSPs come back inside it. Only the
-// merchant's own person, signed in, asks for one: it offers their saved
-// cards. It lasts as long as the invoice is open.
-type MyInvoicePayURLParams struct {
-	Embedded bool `json:"embedded"`
-}

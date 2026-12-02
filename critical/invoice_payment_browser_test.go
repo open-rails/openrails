@@ -42,7 +42,7 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	if !slices.Contains(mode, "buy") {
 		issued, err := s.alpha.CreateInvoice(t.Context(), "browser-issued-invoice", billing.CreateInvoiceParams{
 			CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID)),
-			Lines:      []billing.InvoiceLineParams{{PriceID: price.ID}},
+			Lines:      []billing.LineParams{{PriceID: price.ID}},
 		})
 		require.NoError(t, err)
 		invoice = *issued

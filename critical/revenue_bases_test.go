@@ -40,8 +40,8 @@ func subscriptionsOnBothBases(t *testing.T) {
 	start := time.Date(2026, time.June, 15, 10, 0, 0, 0, time.UTC)
 	m := newDisputedMembership(t, atClock(start), inZone("America/New_York"))
 	a, w := m.a, m.a.world
-	buy(t, a, m.p, "bases-monthly", []billing.InvoiceLineParams{{PriceID: calendarPrice(t, a, "bases-monthly", 10_000_000, 1)}}, 10_000_000)
-	lifetime := buy(t, a, m.p, "bases-lifetime", []billing.InvoiceLineParams{{PriceID: oneOffPrice(t, a, "bases-lifetime", 5_000_000, nil)}}, 5_000_000)
+	buy(t, a, m.p, "bases-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "bases-monthly", 10_000_000, 1)}}, 10_000_000)
+	lifetime := buy(t, a, m.p, "bases-lifetime", []billing.LineParams{{PriceID: oneOffPrice(t, a, "bases-lifetime", 5_000_000, nil)}}, 5_000_000)
 	fleet := quietFleet(t, w)
 	require.False(t, runPass(t, fleet))
 
@@ -304,8 +304,8 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	start := time.Date(2026, time.June, 15, 10, 0, 0, 0, time.UTC)
 	s := newCreditShop(t, atClock(start))
 	a, w := s.a, s.a.world
-	buy(t, a, s.p, "s19-monthly", []billing.InvoiceLineParams{{PriceID: calendarPrice(t, a, "s19-monthly", 10_000_000, 1)}}, 10_000_000)
-	buy(t, a, s.p, "s19-pass", []billing.InvoiceLineParams{{PriceID: oneOffPrice(t, a, "s19-pass", 6_000_000, ptr(240))}}, 6_000_000)
+	buy(t, a, s.p, "s19-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "s19-monthly", 10_000_000, 1)}}, 10_000_000)
+	buy(t, a, s.p, "s19-pass", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s19-pass", 6_000_000, ptr(240))}}, 6_000_000)
 	s.buy(t, s.pack(t, "s19-pack", 11_000_000, 10_000_000, 30), 10_000_000, "s19-pack")
 	s.spend(t, 2_000_000, "s19-spend")
 	fleet := quietFleet(t, w)

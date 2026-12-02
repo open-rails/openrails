@@ -197,7 +197,6 @@
               "type": "string",
               "enum": [
                 "checkout",
-                "customer",
                 "merchant",
                 "subscription",
                 "usage"
@@ -217,8 +216,6 @@
             "schema": {
               "type": "string",
               "enum": [
-                "canceled",
-                "expired",
                 "open",
                 "paid",
                 "uncollectible",
@@ -409,7 +406,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PayInvoiceParams"
+                "$ref": "#/components/schemas/PayParams"
               }
             }
           }
@@ -482,7 +479,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ConfirmInvoiceParams"
+                "$ref": "#/components/schemas/ConfirmParams"
               }
             }
           }
@@ -681,7 +678,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PreviewInvoiceParams"
+                "$ref": "#/components/schemas/PreviewParams"
               }
             }
           }
@@ -692,7 +689,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvoicePreview"
+                  "$ref": "#/components/schemas/Preview"
                 }
               }
             }
@@ -994,7 +991,6 @@
               "type": "string",
               "enum": [
                 "checkout",
-                "customer",
                 "merchant",
                 "subscription",
                 "usage"
@@ -1021,8 +1017,6 @@
             "schema": {
               "type": "string",
               "enum": [
-                "canceled",
-                "expired",
                 "open",
                 "paid",
                 "uncollectible",
@@ -1481,7 +1475,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PreviewMyInvoiceParams"
+                "$ref": "#/components/schemas/PreviewMyCheckoutSessionParams"
               }
             }
           }
@@ -1492,7 +1486,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvoicePreview"
+                  "$ref": "#/components/schemas/Preview"
                 }
               }
             }
@@ -1646,7 +1640,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PayInvoiceParams"
+                "$ref": "#/components/schemas/PayParams"
               }
             }
           }
@@ -1720,7 +1714,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ConfirmInvoiceParams"
+                "$ref": "#/components/schemas/ConfirmParams"
               }
             }
           }
@@ -2082,7 +2076,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PreviewInvoiceParams"
+                "$ref": "#/components/schemas/PreviewParams"
               }
             }
           }
@@ -2093,7 +2087,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvoicePreview"
+                  "$ref": "#/components/schemas/Preview"
                 }
               }
             }
@@ -2131,8 +2125,8 @@
         "tags": [
           "app"
         ],
-        "operationId": "GetCheckoutCollectionAttempt",
-        "description": "GetCheckoutCollectionAttempt reads the attempt for the original checkout payment key.",
+        "operationId": "GetCheckoutSessionCollectionAttempt",
+        "description": "GetCheckoutSessionCollectionAttempt reads the attempt for the original checkout payment key.",
         "parameters": [
           {
             "name": "id",
@@ -17130,6 +17124,90 @@
           }
         }
       },
+      "Attribution": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "medium": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "campaign": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "term": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "content": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "referrer": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "affiliate": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "medium",
+          "campaign",
+          "term",
+          "content",
+          "referrer",
+          "affiliate"
+        ]
+      },
       "Balance": {
         "type": "object",
         "properties": {
@@ -17924,13 +18002,13 @@
           "lines": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoicePreviewLine"
+              "$ref": "#/components/schemas/PreviewLine"
             }
           },
           "payment_options": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoicePaymentOption"
+              "$ref": "#/components/schemas/PaymentOption"
             }
           },
           "last_changed_at": {
@@ -18287,6 +18365,125 @@
           }
         }
       },
+      "CheckoutFacts": {
+        "type": "object",
+        "properties": {
+          "customer_type": {
+            "type": "string",
+            "enum": [
+              "new",
+              "reactivated",
+              "returning"
+            ]
+          },
+          "purchase_number": {
+            "type": "integer"
+          },
+          "opened_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "submitted_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "country": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "country_source": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "billing_address",
+                  "card",
+                  "ip"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_country": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "card_country": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ip_country": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "language": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attribution": {
+            "$ref": "#/components/schemas/Attribution"
+          }
+        },
+        "required": [
+          "customer_type",
+          "purchase_number",
+          "opened_at",
+          "submitted_at",
+          "country",
+          "country_source",
+          "billing_country",
+          "card_country",
+          "ip_country",
+          "language",
+          "attribution"
+        ]
+      },
       "CheckoutPayURLParams": {
         "type": "object",
         "properties": {
@@ -18345,12 +18542,12 @@
             }
           },
           "payment": {
-            "$ref": "#/components/schemas/InvoicePayment"
+            "$ref": "#/components/schemas/PaymentState"
           },
           "payment_options": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoicePaymentOption"
+              "$ref": "#/components/schemas/PaymentOption"
             }
           },
           "invoice_id": {
@@ -18400,7 +18597,14 @@
             "type": "boolean"
           },
           "facts": {
-            "$ref": "#/components/schemas/InvoiceCheckout"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CheckoutFacts"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "expires_at": {
             "type": "string",
@@ -18449,6 +18653,7 @@
           "cancel_url",
           "saved_payment_methods",
           "embedded",
+          "facts",
           "expires_at",
           "created_at",
           "completed_at",
@@ -18580,7 +18785,7 @@
           "currency"
         ]
       },
-      "ConfirmInvoiceParams": {
+      "ConfirmParams": {
         "type": "object",
         "properties": {
           "signature": {
@@ -18692,7 +18897,7 @@
           "lines": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoiceLineParams"
+              "$ref": "#/components/schemas/LineParams"
             }
           },
           "expected_total": {
@@ -18703,7 +18908,7 @@
             "$ref": "#/components/schemas/CheckoutPayURLParams"
           },
           "attribution": {
-            "$ref": "#/components/schemas/InvoiceAttribution"
+            "$ref": "#/components/schemas/Attribution"
           }
         }
       },
@@ -18780,7 +18985,7 @@
           "lines": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoiceLineParams"
+              "$ref": "#/components/schemas/LineParams"
             }
           },
           "pay_url": {
@@ -18794,7 +18999,7 @@
           "lines": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoiceLineParams"
+              "$ref": "#/components/schemas/LineParams"
             }
           },
           "cart": {
@@ -18805,16 +19010,16 @@
             "description": "A number as a decimal string."
           },
           "payment": {
-            "$ref": "#/components/schemas/InvoicePaymentParams"
+            "$ref": "#/components/schemas/PaymentParams"
           },
           "reusable": {
             "type": "boolean"
           },
           "pay_url": {
-            "$ref": "#/components/schemas/MyInvoicePayURLParams"
+            "$ref": "#/components/schemas/MyCheckoutPayURLParams"
           },
           "attribution": {
-            "$ref": "#/components/schemas/InvoiceAttribution"
+            "$ref": "#/components/schemas/Attribution"
           }
         }
       },
@@ -22592,13 +22797,19 @@
             "$ref": "#/components/schemas/CustomerContact"
           },
           "checkout_session_id": {
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "origin": {
             "type": "string",
             "enum": [
               "checkout",
-              "customer",
               "merchant",
               "subscription",
               "usage"
@@ -22607,8 +22818,6 @@
           "status": {
             "type": "string",
             "enum": [
-              "canceled",
-              "expired",
               "open",
               "paid",
               "uncollectible",
@@ -22663,12 +22872,12 @@
             }
           },
           "payment": {
-            "$ref": "#/components/schemas/InvoicePayment"
+            "$ref": "#/components/schemas/PaymentState"
           },
           "payment_options": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoicePaymentOption"
+              "$ref": "#/components/schemas/PaymentOption"
             }
           },
           "pay_url": {
@@ -22738,40 +22947,7 @@
               }
             ]
           },
-          "expires_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "completed_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "canceled_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "expired_at": {
             "oneOf": [
               {
                 "type": "string",
@@ -22807,21 +22983,12 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
-          },
-          "checkout": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/InvoiceCheckout"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [
           "id",
           "customer_id",
+          "checkout_session_id",
           "origin",
           "status",
           "collection_owner",
@@ -22841,217 +23008,10 @@
           "saved_payment_methods",
           "renewal",
           "usage",
-          "expires_at",
           "completed_at",
-          "canceled_at",
-          "expired_at",
           "voided_at",
           "uncollectible_at",
-          "created_at",
-          "checkout"
-        ]
-      },
-      "InvoiceAttribution": {
-        "type": "object",
-        "properties": {
-          "source": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "medium": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "campaign": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "term": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "content": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "referrer": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "affiliate": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "source",
-          "medium",
-          "campaign",
-          "term",
-          "content",
-          "referrer",
-          "affiliate"
-        ]
-      },
-      "InvoiceCheckout": {
-        "type": "object",
-        "properties": {
-          "customer_type": {
-            "type": "string",
-            "enum": [
-              "new",
-              "reactivated",
-              "returning"
-            ]
-          },
-          "purchase_number": {
-            "type": "integer"
-          },
-          "opened_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "submitted_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "country": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "country_source": {
-            "oneOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "billing_address",
-                  "card",
-                  "ip"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_country": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "card_country": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "ip_country": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "language": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "attribution": {
-            "$ref": "#/components/schemas/InvoiceAttribution"
-          }
-        },
-        "required": [
-          "customer_type",
-          "purchase_number",
-          "opened_at",
-          "submitted_at",
-          "country",
-          "country_source",
-          "billing_country",
-          "card_country",
-          "ip_country",
-          "language",
-          "attribution"
+          "created_at"
         ]
       },
       "InvoiceContact": {
@@ -23209,64 +23169,6 @@
           "product_access_id"
         ]
       },
-      "InvoiceLineParams": {
-        "type": "object",
-        "properties": {
-          "price_id": {
-            "type": "string"
-          },
-          "quantity": {
-            "type": "integer"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        }
-      },
-      "InvoiceLineRefusal": {
-        "type": "object",
-        "properties": {
-          "code": {
-            "type": "string"
-          },
-          "message": {
-            "type": "string"
-          },
-          "owned_by": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "hint": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "missing": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "code",
-          "message",
-          "owned_by",
-          "hint"
-        ]
-      },
       "InvoicePayURLParams": {
         "type": "object",
         "properties": {
@@ -23287,257 +23189,6 @@
             "type": "boolean"
           }
         }
-      },
-      "InvoicePayment": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "enum": [
-              "processing",
-              "requires_action",
-              "requires_payment_method",
-              "succeeded"
-            ]
-          },
-          "next_action": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/NextAction"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "last_payment_error": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/PaymentFailure"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "payment_method_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "payment_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "status",
-          "next_action",
-          "last_payment_error",
-          "payment_method_id",
-          "payment_id"
-        ]
-      },
-      "InvoicePaymentOption": {
-        "type": "object",
-        "properties": {
-          "saved_payment_method_ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "psp_id": {
-            "type": "string"
-          },
-          "rail": {
-            "type": "string",
-            "enum": [
-              "ccbill",
-              "nmi",
-              "solana",
-              "stripe"
-            ]
-          },
-          "accepts": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "failed_attempts": {
-            "type": "integer"
-          },
-          "requires": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "psp_id",
-          "rail",
-          "accepts",
-          "failed_attempts"
-        ]
-      },
-      "InvoicePaymentParams": {
-        "type": "object",
-        "properties": {
-          "payment_method_id": {
-            "type": "string"
-          },
-          "token": {
-            "type": "string"
-          },
-          "psp_id": {
-            "type": "string"
-          },
-          "billing_details": {
-            "$ref": "#/components/schemas/BillingDetails"
-          },
-          "token_symbol": {
-            "type": "string"
-          },
-          "return_url": {
-            "type": "string"
-          }
-        }
-      },
-      "InvoicePreview": {
-        "type": "object",
-        "properties": {
-          "currency": {
-            "type": "string"
-          },
-          "total": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "lines": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/InvoicePreviewLine"
-            }
-          },
-          "payment_options": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/InvoicePaymentOption"
-            }
-          }
-        },
-        "required": [
-          "currency",
-          "total",
-          "lines",
-          "payment_options"
-        ]
-      },
-      "InvoicePreviewLine": {
-        "type": "object",
-        "properties": {
-          "price_id": {
-            "type": "string"
-          },
-          "product_id": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "quantity": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "unit_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "ownership": {
-            "type": "string",
-            "enum": [
-              "consumable",
-              "extend",
-              "unique"
-            ]
-          },
-          "billing_interval_hours": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_interval_months": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "access_duration_hours": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "refusal": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/InvoiceLineRefusal"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "price_id",
-          "product_id",
-          "description",
-          "quantity",
-          "unit_amount",
-          "amount",
-          "ownership",
-          "billing_interval_hours",
-          "billing_interval_months",
-          "access_duration_hours",
-          "refusal"
-        ]
       },
       "InvoiceProfile": {
         "type": "object",
@@ -23649,24 +23300,13 @@
           "due_at": {
             "type": "string",
             "format": "date-time"
-          },
-          "checkout_invoice_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [
           "subscription_id",
           "period_starts_at",
           "period_ends_at",
-          "due_at",
-          "checkout_invoice_id"
+          "due_at"
         ]
       },
       "InvoiceUsage": {
@@ -24098,6 +23738,64 @@
           "credit_line",
           "balance_deny_code",
           "refusal"
+        ]
+      },
+      "LineParams": {
+        "type": "object",
+        "properties": {
+          "price_id": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          }
+        }
+      },
+      "LineRefusal": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "owned_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hint": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "owned_by",
+          "hint"
         ]
       },
       "LinkPSPImportParams": {
@@ -25447,7 +25145,7 @@
           "label"
         ]
       },
-      "MyInvoicePayURLParams": {
+      "MyCheckoutPayURLParams": {
         "type": "object",
         "properties": {
           "embedded": {
@@ -26693,11 +26391,11 @@
           "subscription_id"
         ]
       },
-      "PayInvoiceParams": {
+      "PayParams": {
         "type": "object",
         "properties": {
           "payment": {
-            "$ref": "#/components/schemas/InvoicePaymentParams"
+            "$ref": "#/components/schemas/PaymentParams"
           },
           "expected_total": {
             "type": "string",
@@ -27517,6 +27215,73 @@
           "created_at"
         ]
       },
+      "PaymentOption": {
+        "type": "object",
+        "properties": {
+          "saved_payment_method_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "psp_id": {
+            "type": "string"
+          },
+          "rail": {
+            "type": "string",
+            "enum": [
+              "ccbill",
+              "nmi",
+              "solana",
+              "stripe"
+            ]
+          },
+          "accepts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failed_attempts": {
+            "type": "integer"
+          },
+          "requires": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "psp_id",
+          "rail",
+          "accepts",
+          "failed_attempts"
+        ]
+      },
+      "PaymentParams": {
+        "type": "object",
+        "properties": {
+          "payment_method_id": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "psp_id": {
+            "type": "string"
+          },
+          "billing_details": {
+            "$ref": "#/components/schemas/BillingDetails"
+          },
+          "token_symbol": {
+            "type": "string"
+          },
+          "return_url": {
+            "type": "string"
+          }
+        }
+      },
       "PaymentRecovery": {
         "type": "object",
         "properties": {
@@ -27578,6 +27343,67 @@
         },
         "required": [
           "retryable"
+        ]
+      },
+      "PaymentState": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "processing",
+              "requires_action",
+              "requires_payment_method",
+              "succeeded"
+            ]
+          },
+          "next_action": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NextAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_payment_error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PaymentFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "payment_method_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "payment_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "next_action",
+          "last_payment_error",
+          "payment_method_id",
+          "payment_id"
         ]
       },
       "PendingAction": {
@@ -27933,19 +27759,128 @@
           }
         }
       },
-      "PreviewInvoiceParams": {
+      "Preview": {
         "type": "object",
         "properties": {
-          "customer_id": {
+          "currency": {
             "type": "string"
+          },
+          "total": {
+            "type": "string",
+            "description": "A number as a decimal string."
           },
           "lines": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoiceLineParams"
+              "$ref": "#/components/schemas/PreviewLine"
+            }
+          },
+          "payment_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaymentOption"
             }
           }
-        }
+        },
+        "required": [
+          "currency",
+          "total",
+          "lines",
+          "payment_options"
+        ]
+      },
+      "PreviewLine": {
+        "type": "object",
+        "properties": {
+          "price_id": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "quantity": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "ownership": {
+            "type": "string",
+            "enum": [
+              "consumable",
+              "extend",
+              "unique"
+            ]
+          },
+          "billing_interval_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billing_interval_months": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "access_duration_hours": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refusal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LineRefusal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "price_id",
+          "product_id",
+          "description",
+          "quantity",
+          "unit_amount",
+          "amount",
+          "ownership",
+          "billing_interval_hours",
+          "billing_interval_months",
+          "access_duration_hours",
+          "refusal"
+        ]
       },
       "PreviewMessageParams": {
         "type": "object",
@@ -27968,13 +27903,13 @@
           }
         }
       },
-      "PreviewMyInvoiceParams": {
+      "PreviewMyCheckoutSessionParams": {
         "type": "object",
         "properties": {
           "lines": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/InvoiceLineParams"
+              "$ref": "#/components/schemas/LineParams"
             }
           },
           "cart": {
@@ -27993,6 +27928,20 @@
           },
           "psp": {
             "type": "string"
+          }
+        }
+      },
+      "PreviewParams": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LineParams"
+            }
           }
         }
       },

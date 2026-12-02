@@ -203,7 +203,7 @@ func expectedRenewals(t *testing.T) {
 func buyCard(t *testing.T, a *authorityWorld, provider *providerLedger, token string, price billing.PriceID, key, last4 string) *billing.Subscription {
 	t.Helper()
 	card := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: last4})
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: card}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)

@@ -204,7 +204,7 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) && invoice.AttemptID != nil {
+		if invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.AttemptID != nil {
 			return &UsageRecoveryOperationOwned{OperationID: *invoice.AttemptID}
 		}
 		if invoice.Currency != facts.Sale.Currency {

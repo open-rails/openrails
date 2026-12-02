@@ -177,19 +177,19 @@ func PayMyInvoice(r *httprequest.Request) {
 	answerInvoice(r, answer)
 }
 
-func readPaymentRequest(r *httprequest.Request) (billing.PayInvoiceParams, bool) {
+func readPaymentRequest(r *httprequest.Request) (billing.PayParams, bool) {
 	var input struct {
-		billing.PayInvoiceParams
+		billing.PayParams
 		ExpectedTotal *int64 `json:"expected_total,string"`
 	}
 	if !r.BindJSON(&input) || refuseCardNumber(r, input) {
-		return billing.PayInvoiceParams{}, false
+		return billing.PayParams{}, false
 	}
 	if input.ExpectedTotal == nil {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "expected_total is required with a payment").WithParam("expected_total"))
-		return billing.PayInvoiceParams{}, false
+		return billing.PayParams{}, false
 	}
-	body := input.PayInvoiceParams
+	body := input.PayParams
 	body.ExpectedTotal = *input.ExpectedTotal
 	return body, true
 }
@@ -206,7 +206,7 @@ func ConfirmMyInvoice(r *httprequest.Request) {
 	if !ok || svc == nil {
 		return
 	}
-	var body billing.ConfirmInvoiceParams
+	var body billing.ConfirmParams
 	if !r.BindOptionalJSON(&body) {
 		return
 	}
@@ -364,7 +364,7 @@ func lineParam(i int) string { return "lines[" + strconv.Itoa(i) + "]" }
 // PreviewMerchantInvoice handles POST /v1/app/invoices/preview: lines priced for
 // one customer.
 func PreviewMerchantInvoice(r *httprequest.Request) {
-	var body billing.PreviewInvoiceParams
+	var body billing.PreviewParams
 	if !r.BindJSON(&body) {
 		return
 	}
@@ -424,7 +424,7 @@ func VoidMerchantInvoice(r *httprequest.Request) {
 // not open: a saved card the pay URL does not offer (the merchant's opt-in,
 // and cards the customer allowed to be shown again), or another attempt once
 // the invoice took its most declines.
-func payURLPayment(r *httprequest.Request, body billing.PayInvoiceParams) bool {
+func payURLPayment(r *httprequest.Request, body billing.PayParams) bool {
 	c, ok := paymentpage.FromContext(r.Request.Context())
 	if !ok {
 		return true

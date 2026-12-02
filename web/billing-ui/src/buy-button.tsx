@@ -8,7 +8,7 @@ import { isBillingError, localError, toBillingError } from "#orck/client/errors"
 import type {
   CheckoutSession,
   FixedPrice,
-  InvoiceAttribution,
+  Attribution,
 } from "#orck/client/types"
 import type { PaymentFallbacks } from "#orck/fallbacks"
 import { Button } from "#orck/components/ui/button"
@@ -39,7 +39,7 @@ export interface BuyButtonProps {
   /** Payment providers kept back until others fail on the checkout. */
   fallbacks?: PaymentFallbacks
   /** Where the host's page says the customer came from (utm_*, referrer). */
-  attribution?: InvoiceAttribution
+  attribution?: Attribution
   /**
    * The checkout completed. The host's own access gate decides entitlement.
    */

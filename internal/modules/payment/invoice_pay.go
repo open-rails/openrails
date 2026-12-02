@@ -929,9 +929,9 @@ func (s *CollectionAttemptService) afterCardCharge(ctx context.Context, target p
 		_ = json.Unmarshal(intent.ResultEvidence, &evidence)
 		return InvoiceCharge{Failed: true, Declined: evidence["declined"] == true}, nil
 	}
-	status := billing.InvoicePaymentProcessing
+	status := billing.PaymentIntentProcessing
 	if intents.EvidenceString(intent, "stripe_payment_intent_id") != "" && authenticationRequired(intent) {
-		status = billing.InvoicePaymentRequiresAction
+		status = billing.PaymentIntentRequiresAction
 	}
 	if target.session == nil {
 		return InvoiceCharge{}, s.invoices.Pending(ctx, target.id, attemptID, status)
@@ -1047,7 +1047,7 @@ func (s *CollectionAttemptService) ConfirmInvoice(ctx context.Context, invoice *
 		}
 		return InvoiceCharge{}, err
 	}
-	if invoice.AttemptID == nil || (!invoice.AwaitsCustomer() && invoice.PaymentStatus != string(billing.InvoicePaymentProcessing)) {
+	if invoice.AttemptID == nil || (!invoice.AwaitsCustomer() && invoice.PaymentStatus != string(billing.PaymentIntentProcessing)) {
 		return InvoiceCharge{}, nil
 	}
 	attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.AttemptID)

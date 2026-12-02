@@ -187,8 +187,8 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.NoError(t, err)
 		pay := func(bearer string, method billing.PaymentMethodID, key string) (int, []byte) {
 			return a.request(t, http.MethodPost, "/v1/me/checkout-sessions", bearer, billing.CreateMyCheckoutSessionParams{
-				Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
-				Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method},
+				Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
+				Payment: &billing.PaymentParams{PaymentMethodID: &method},
 			}, map[string]string{"Idempotency-Key": key})
 		}
 		status, raw = pay(a.bobToken, bobCard.ID, "bob-saved-card")
@@ -253,7 +253,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		setup := p.core.Submitted("/v1/setup_intents")
 		require.Len(t, setup, 1)
 		input := saleInput(t, a, p)
-		input.Payment, input.Reusable = &billing.InvoicePaymentParams{PaymentMethodID: &saved.ID}, nil
+		input.Payment, input.Reusable = &billing.PaymentParams{PaymentMethodID: &saved.ID}, nil
 		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
 		p.mu.Lock()
 		p.responseGate = gate
@@ -353,7 +353,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.NoError(t, err)
 		price, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 		require.NoError(t, err)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &old.ID}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &old.ID}}
 		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, input, map[string]string{"Idempotency-Key": "removed-card-purchase"})
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_stale"`)

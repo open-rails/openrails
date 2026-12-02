@@ -51,7 +51,7 @@ func TestFinancialFailures(t *testing.T) {
 		if status < 400 {
 			response := readCheckout(t, raw)
 			require.Equal(t, billing.CheckoutSessionOpen, response.Status, "a processing receipt cannot report rolled-back settlement as complete")
-			require.NotEqual(t, billing.InvoicePaymentSucceeded, response.Payment.Status)
+			require.NotEqual(t, billing.PaymentIntentSucceeded, response.Payment.Status)
 			require.Nil(t, response.InvoiceID)
 		}
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))

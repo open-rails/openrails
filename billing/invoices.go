@@ -21,19 +21,6 @@ const (
 	InvoiceUncollectible InvoiceStatus = "uncollectible"
 )
 
-// InvoicePaymentStatus is where an invoice's payment stands, as a Stripe
-// PaymentIntent's: a decline returns it to requires_payment_method with
-// LastPaymentError.
-type InvoicePaymentStatus string
-
-const (
-	InvoicePaymentRequiresPaymentMethod InvoicePaymentStatus = "requires_payment_method"
-	// InvoicePaymentRequiresAction waits for the customer: NextAction says how.
-	InvoicePaymentRequiresAction InvoicePaymentStatus = "requires_action"
-	InvoicePaymentProcessing     InvoicePaymentStatus = "processing"
-	InvoicePaymentSucceeded      InvoicePaymentStatus = "succeeded"
-)
-
 // InvoiceOrigin says what issued an invoice.
 type InvoiceOrigin string
 
@@ -54,148 +41,16 @@ const (
 	InvoiceOriginUsage InvoiceOrigin = "usage"
 )
 
-// MaxInvoiceLines bounds one invoice.
-const MaxInvoiceLines = 100
-
-// InvoiceLineParams is one line to buy: a price and how many. Quantity is
-// seats on a per-seat price (omitted: its minimum), units of a consumable
-// product (omitted: 1) and 1 on another one-time price; any other recurring
-// price takes none (quantity_not_allowed). Amount is what the customer
-// chose on a price whose customer picks it (a deposit, a top-up), within
-// its bounds; a fixed price takes none.
-type InvoiceLineParams struct {
-	PriceID  PriceID `json:"price_id"`
-	Quantity *int    `json:"quantity,omitempty"`
-	Amount   *int64  `json:"amount,omitempty,string"`
-}
-
-// InvoicePaymentParams names how to pay: exactly one of a saved card
-// (PaymentMethodID), a card just entered (Token), a Solana wallet
-// (TokenSymbol, the token it pays in) or the PSP's hosted page (ReturnURL).
-type InvoicePaymentParams struct {
-	PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
-	// Token is the single-use output of the PSP's own card fields: a Stripe
-	// pm_ from Elements, an NMI Collect.js payment_token. The card is saved and
-	// charged in the same call; the charge is its storing transaction.
-	Token string `json:"token,omitempty"`
-	// PSPID is the PSP whose fields made Token; optional while one payment
-	// option takes new cards.
-	PSPID          *PSPID          `json:"psp_id,omitempty"`
-	BillingDetails *BillingDetails `json:"billing_details,omitempty"`
-	// TokenSymbol pays from a Solana wallet in this token (one of GET
-	// /v1/me/config's payment.solana.tokens): the invoice answers requires_action
-	// with a solana_pay next_action, a Solana Pay transaction request the
-	// wallet completes.
-	TokenSymbol string `json:"token_symbol,omitempty"`
-	// ReturnURL pays on the PSP's hosted page (Stripe Checkout, an option
-	// that accepts redirect): the invoice answers requires_action with a
-	// redirect_to_url next action, and the customer comes back to ReturnURL.
-	ReturnURL string `json:"return_url,omitempty"`
-}
-
-// PreviewMyInvoiceParams prices lines for the signed-in customer without
-// creating an invoice: Lines, or the customer's cart (Cart true).
-type PreviewMyInvoiceParams struct {
-	Lines []InvoiceLineParams `json:"lines,omitempty"`
-	Cart  bool                `json:"cart,omitempty"`
-}
-
-// InvoiceAttribution is where the merchant says a checkout came from: the
-// marketing source, medium, campaign, term and content (as utm_*), the
-// referrer and an affiliate. Each is optional, 1 to 100 bytes of printable text without
-// "@" or a card number; Referrer is a URL or host, kept as its lowercase
-// host only.
-type InvoiceAttribution struct {
-	Source    *string `json:"source"`
-	Medium    *string `json:"medium"`
-	Campaign  *string `json:"campaign"`
-	Term      *string `json:"term"`
-	Content   *string `json:"content"`
-	Referrer  *string `json:"referrer"`
-	Affiliate *string `json:"affiliate"`
-}
-
-// CountrySource is which evidence an invoice's country came from.
-type CountrySource string
-
-const (
-	// CountrySourceBillingAddress is the billing address the customer gave.
-	CountrySourceBillingAddress CountrySource = "billing_address"
-	// CountrySourceCard is the card's issuing country, as its PSP reports it.
-	CountrySourceCard CountrySource = "card"
-	// CountrySourceIP is the country a trusted proxy reported for the
-	// customer's request; the address itself is never stored.
-	CountrySourceIP CountrySource = "ip"
-)
-
-// CustomerType is who a checkout's customer was when it was created.
-type CustomerType string
-
-const (
-	// CustomerTypeNew is a first purchase by a customer who never
-	// subscribed.
-	CustomerTypeNew CustomerType = "new"
-	// CustomerTypeReturning bought before, or subscribes now.
-	CustomerTypeReturning CustomerType = "returning"
-	// CustomerTypeReactivated subscribed before and subscribes to nothing
-	// now.
-	CustomerTypeReactivated CustomerType = "reactivated"
-)
-
-// InvoiceCheckout is what OpenRails recorded of a checkout (an invoice it
-// started for its customer to pay): which purchase it is for the customer,
-// how far they got, where they are, the language they read and the
-// merchant's attribution. Countries are ISO 3166-1 alpha-2; Country is the
-// billing address's, else the card's, else the IP's, as CountrySource says.
-type InvoiceCheckout struct {
-	CustomerType CustomerType `json:"customer_type"`
-	// PurchaseNumber is 1 + the customer's paid purchases with the merchant
-	// when the checkout was created.
-	PurchaseNumber int `json:"purchase_number"`
-	// OpenedAt is when the customer first read the open checkout in person
-	// (the payment form loaded); SubmittedAt when they first asked to pay it.
-	OpenedAt       *time.Time     `json:"opened_at"`
-	SubmittedAt    *time.Time     `json:"submitted_at"`
-	Country        *string        `json:"country"`
-	CountrySource  *CountrySource `json:"country_source"`
-	BillingCountry *string        `json:"billing_country"`
-	CardCountry    *string        `json:"card_country"`
-	IPCountry      *string        `json:"ip_country"`
-	// Language is what the customer's browser preferred, language[-region].
-	Language    *string            `json:"language"`
-	Attribution InvoiceAttribution `json:"attribution"`
-}
-
-// PreviewInvoiceParams prices lines for one customer, as a merchant invoice
-// would freeze them.
-type PreviewInvoiceParams struct {
-	CustomerID CustomerID          `json:"customer_id"`
-	Lines      []InvoiceLineParams `json:"lines"`
-}
-
 // CreateInvoiceParams creates a merchant invoice: a bill for one customer,
 // which they pay on the merchant's own site (POST /v1/me/invoices/{id}/pay),
 // or, with PayURL, at its pay URL. It never charges and never expires: it
-// stays open until paid or canceled. A pay URL expires on its own.
+// stays open until paid or voided. A pay URL expires on its own.
 type CreateInvoiceParams struct {
-	CustomerID CustomerID          `json:"customer_id"`
-	Lines      []InvoiceLineParams `json:"lines"`
+	CustomerID CustomerID   `json:"customer_id"`
+	Lines      []LineParams `json:"lines"`
 	// PayURL asks for the invoice's pay URL (Invoice.PayURL), where the
 	// customer pays. The deployment must serve a checkout origin.
 	PayURL *InvoicePayURLParams `json:"pay_url,omitempty"`
-}
-
-// PayInvoiceParams pays an open invoice; Reusable sets the customer’s choice to keep a new card.
-type PayInvoiceParams struct {
-	Payment       InvoicePaymentParams `json:"payment"`
-	ExpectedTotal int64                `json:"expected_total,string"`
-	Reusable      *bool                `json:"reusable,omitempty"`
-}
-
-// ConfirmInvoiceParams confirms an invoice awaiting its customer. Signature is
-// the transaction a Solana wallet sent for it: OpenRails reads it at once.
-type ConfirmInvoiceParams struct {
-	Signature *string `json:"signature,omitempty"`
 }
 
 // InvoiceCollectionOwner names the authority allowed to collect an invoice.
@@ -210,8 +65,8 @@ const (
 
 // Invoice is one bill with frozen lines and total. Its collection owner decides
 // how it is paid; its id is not a credential. Payments record money that
-// moved and always name their invoice; a refund or dispute names the original
-// payment and invoice.
+// moved and name their invoice (or the expired checkout session that holds
+// late money); a refund or dispute names the original payment.
 //
 // Provider-run bills are invoices too: an NMI schedule's renewal
 // (CollectionOwner InvoiceCollectionNMISchedule) or a Stripe or CCBill bill
@@ -253,9 +108,9 @@ type Invoice struct {
 	Currency catalog.Currency `json:"currency"`
 	Total    int64            `json:"total,string"`
 	Lines    []InvoiceLine    `json:"lines"`
-	Payment  InvoicePayment   `json:"payment"`
+	Payment  PaymentState     `json:"payment"`
 	// PaymentOptions are the PSPs that can take this invoice while it is open.
-	PaymentOptions []InvoicePaymentOption `json:"payment_options"`
+	PaymentOptions []PaymentOption `json:"payment_options"`
 	// PayURL is where the customer pays a merchant invoice on the checkout
 	// origin, /pay/<invoice>#<secret>; the secret stays in the fragment and is
 	// stored hashed. Its creation and a retry under the same key answer it;
@@ -327,20 +182,6 @@ type InvoiceUsage struct {
 	Delinquent bool `json:"delinquent"`
 }
 
-// InvoicePayment is an invoice's payment, as a Stripe PaymentIntent reads.
-type InvoicePayment struct {
-	Status InvoicePaymentStatus `json:"status"`
-	// NextAction is what the customer completes while Status is
-	// requires_action.
-	NextAction *NextAction `json:"next_action"`
-	// LastPaymentError is why the latest attempt failed.
-	LastPaymentError *PaymentFailure `json:"last_payment_error"`
-	// PaymentMethodID is the card the latest attempt charged.
-	PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
-	// PaymentID is the money that moved.
-	PaymentID *PaymentID `json:"payment_id"`
-}
-
 // InvoiceLine is one line of an invoice, and what paying it produced.
 type InvoiceLine struct {
 	ID InvoiceLineID `json:"id"`
@@ -362,64 +203,6 @@ type InvoiceLine struct {
 	AccessDurationHours   *int             `json:"access_duration_hours"`
 	SubscriptionID        *SubscriptionID  `json:"subscription_id"`
 	ProductAccessID       *ProductAccessID `json:"product_access_id"`
-}
-
-// InvoicePaymentOption is one PSP that can take an invoice's lines, and what it
-// accepts: saved_card and new_card on a card PSP; redirect (its hosted page)
-// on Stripe for one-time lines and on CCBill for one subscription;
-// solana_pay on Solana. FailedAttempts counts the invoice's failed payments
-// through the PSP; 0 before the invoice exists.
-type InvoicePaymentOption struct {
-	// SavedPaymentMethodIDs are platform cards this customer may reuse through
-	// this PSP. PSP-held cards remain identified by their own psp_id.
-	SavedPaymentMethodIDs []PaymentMethodID `json:"saved_payment_method_ids,omitempty"`
-	PSPID                 PSPID             `json:"psp_id"`
-	Rail                  Rail              `json:"rail"`
-	Accepts               []string          `json:"accepts"`
-	FailedAttempts        int               `json:"failed_attempts"`
-	// Requires is what the customer must add before this PSP can take the
-	// invoice: "verified_email" and "username" for a CCBill page. Omitted when
-	// nothing is missing, and on the merchant's reads.
-	Requires []string `json:"requires,omitempty"`
-}
-
-// InvoicePreview prices lines as an invoice would freeze them.
-type InvoicePreview struct {
-	Currency       catalog.Currency       `json:"currency"`
-	Total          int64                  `json:"total,string"`
-	Lines          []InvoicePreviewLine   `json:"lines"`
-	PaymentOptions []InvoicePaymentOption `json:"payment_options"`
-}
-
-// InvoicePreviewLine is one priced line, or why it cannot be bought.
-type InvoicePreviewLine struct {
-	PriceID               PriceID             `json:"price_id"`
-	ProductID             ProductID           `json:"product_id"`
-	Description           string              `json:"description"`
-	Quantity              *int                `json:"quantity"`
-	UnitAmount            int64               `json:"unit_amount,string"`
-	Amount                int64               `json:"amount,string"`
-	Ownership             catalog.Ownership   `json:"ownership"`
-	BillingIntervalHours  *int                `json:"billing_interval_hours"`
-	BillingIntervalMonths *int                `json:"billing_interval_months"`
-	AccessDurationHours   *int                `json:"access_duration_hours"`
-	Refusal               *InvoiceLineRefusal `json:"refusal"`
-}
-
-// InvoiceLineRefusal is why a line cannot be bought. Code is already_owned,
-// entitlement_required, unavailable, currency_mismatch, quantity_invalid,
-// quantity_not_allowed, amount_not_allowed, amount_required or amount_invalid.
-// An already_owned line names its owner (a subscription, product access or an
-// unpaid invoice) and a hint: change (change that subscription instead) or
-// resume (pay that invoice, or resume that subscription). An
-// entitlement_required line lists the product's required entitlements the
-// customer lacks in Missing.
-type InvoiceLineRefusal struct {
-	Code    string   `json:"code"`
-	Message string   `json:"message"`
-	OwnedBy *string  `json:"owned_by"`
-	Hint    *string  `json:"hint"`
-	Missing []string `json:"missing,omitempty"`
 }
 
 // InvoiceListParams selects invoices, newest first; every filter is optional.

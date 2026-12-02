@@ -25,8 +25,8 @@ func (c *Client) GetPublicConfig(ctx context.Context) (*billing.PublicConfig, er
 
 // PreviewInvoice prices lines for one customer, as a merchant invoice would
 // freeze them: per-line refusals, the total and what can pay it.
-func (c *Client) PreviewInvoice(ctx context.Context, params billing.PreviewInvoiceParams) (*billing.InvoicePreview, error) {
-	var out billing.InvoicePreview
+func (c *Client) PreviewInvoice(ctx context.Context, params billing.PreviewParams) (*billing.Preview, error) {
+	var out billing.Preview
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/invoices/preview", body: params}, &out); err != nil {
 		return nil, err
 	}
@@ -118,17 +118,17 @@ func (c *Client) CreateCheckoutSession(ctx context.Context, idempotencyKey strin
 }
 
 // PreviewCheckoutSession prices a customer's purchase before creating it.
-func (c *Client) PreviewCheckoutSession(ctx context.Context, params billing.PreviewInvoiceParams) (*billing.InvoicePreview, error) {
-	var out billing.InvoicePreview
+func (c *Client) PreviewCheckoutSession(ctx context.Context, params billing.PreviewParams) (*billing.Preview, error) {
+	var out billing.Preview
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/checkout-sessions/preview", body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// GetCheckoutCollectionAttempt reads the attempt for the original checkout
-// payment key.
-func (c *Client) GetCheckoutCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.CheckoutSessionID) (*billing.CollectionAttempt, error) {
+// GetCheckoutSessionCollectionAttempt reads the attempt for the original
+// checkout payment key.
+func (c *Client) GetCheckoutSessionCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.CheckoutSessionID) (*billing.CollectionAttempt, error) {
 	var out billing.CollectionAttempt
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/checkout-sessions/{id}/collection-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
 		return nil, err

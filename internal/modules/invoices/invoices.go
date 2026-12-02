@@ -50,7 +50,7 @@ var (
 // (422). Param is lines[i].
 type LineError struct {
 	Index   int
-	Refusal billing.InvoiceLineRefusal
+	Refusal billing.LineRefusal
 }
 
 func (e *LineError) Error() string {
@@ -115,7 +115,7 @@ type Invoice struct {
 
 // Payable reports an engine-collected invoice available to pay.
 func Payable(o gen.BillingInvoice) bool {
-	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.InvoicePaymentProcessing)
+	return o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.PaymentIntentProcessing)
 }
 
 // Live reports an invoice that may still take payment.
@@ -126,7 +126,7 @@ func (o *Invoice) Live() bool {
 // AwaitsCustomer reports an open invoice whose payment waits for the customer's
 // action.
 func (o *Invoice) AwaitsCustomer() bool {
-	return o.Status == string(billing.InvoiceOpen) && o.PaymentStatus == string(billing.InvoicePaymentRequiresAction)
+	return o.Status == string(billing.InvoiceOpen) && o.PaymentStatus == string(billing.PaymentIntentRequiresAction)
 }
 
 // HasRecurring reports a line that renews.
@@ -156,14 +156,14 @@ func (o *Invoice) Items() string { return payments.InvoiceItems(o.Lines) }
 
 // View is the invoice as its customer reads it. nextAction and options are
 // the caller's: they come from the live attempt and the routing.
-func (o *Invoice) View(nextAction *billing.NextAction, options []billing.InvoicePaymentOption) billing.Invoice {
+func (o *Invoice) View(nextAction *billing.NextAction, options []billing.PaymentOption) billing.Invoice {
 	out := billing.Invoice{
 		ID: billing.InvoiceID(o.ID), CustomerID: billing.CustomerID(o.CustomerID), Origin: billing.InvoiceOrigin(o.Origin),
 		Status: billing.InvoiceStatus(o.Status), Number: o.Number, Currency: catalog.Currency(o.Currency), Total: o.Total,
 		CollectionOwner: billing.InvoiceCollectionOwner(o.CollectionOwner),
 		ProviderBills:   append(make([]billing.InvoiceProviderBill, 0, len(o.ProviderBills)), o.ProviderBills...),
-		Lines:           make([]billing.InvoiceLine, 0, len(o.Lines)), PaymentOptions: []billing.InvoicePaymentOption{},
-		Payment:     billing.InvoicePayment{Status: billing.InvoicePaymentStatus(o.PaymentStatus)},
+		Lines:           make([]billing.InvoiceLine, 0, len(o.Lines)), PaymentOptions: []billing.PaymentOption{},
+		Payment:     billing.PaymentState{Status: billing.PaymentIntentStatus(o.PaymentStatus)},
 		CompletedAt: o.CompletedAt, VoidedAt: o.VoidedAt, UncollectibleAt: o.UncollectibleAt, CreatedAt: o.CreatedAt,
 	}
 	if o.CheckoutSessionID != nil {
@@ -188,7 +188,7 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Invoice
 		out.PayURLExpiresAt, out.Embedded, out.SavedPaymentMethods = &expires, *o.Embedded, *o.SavedPaymentMethods
 		out.SuccessURL, out.CancelURL = o.SuccessUrl, o.CancelUrl
 	}
-	if o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.InvoicePaymentProcessing) && options != nil {
+	if o.CollectionOwner == string(billing.InvoiceCollectionEngine) && o.Status == string(billing.InvoiceOpen) && o.PaymentStatus != string(billing.PaymentIntentProcessing) && options != nil {
 		out.PaymentOptions = options
 	}
 	if len(o.LastPaymentError) > 0 {

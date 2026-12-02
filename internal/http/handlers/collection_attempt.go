@@ -46,7 +46,7 @@ func GetMyCheckoutCollectionAttempt(r *httprequest.Request) {
 	}
 }
 
-func GetCheckoutCollectionAttempt(r *httprequest.Request) { readCheckoutCollectionAttempt(r, nil) }
+func GetCheckoutSessionCollectionAttempt(r *httprequest.Request) { readCheckoutCollectionAttempt(r, nil) }
 
 func readCheckoutCollectionAttempt(r *httprequest.Request, actor *billingservice.InvoiceActor) {
 	id, ok := checkoutSessionID(r)
@@ -61,7 +61,7 @@ func readCheckoutCollectionAttempt(r *httprequest.Request, actor *billingservice
 	if svc == nil {
 		return
 	}
-	result, err := svc.GetCheckoutCollectionAttempt(r.Request.Context(), actor, id, key)
+	result, err := svc.GetCheckoutSessionCollectionAttempt(r.Request.Context(), actor, id, key)
 	if err != nil {
 		writeInvoiceError(r, err)
 		return

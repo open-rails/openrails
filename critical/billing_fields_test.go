@@ -66,8 +66,8 @@ func (s *billingShop) save(t *testing.T, details *billing.BillingDetails) (int, 
 // also vaults it with its billing.
 func (s *billingShop) buy(t *testing.T, details *billing.BillingDetails, key string) (int, []byte) {
 	t.Helper()
-	return s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: s.price}}, ExpectedTotal: ptr(int64(10_000_000)),
-		Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: s.token(), BillingDetails: details}}, map[string]string{"Idempotency-Key": key})
+	return s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: s.price}}, ExpectedTotal: ptr(int64(10_000_000)),
+		Reusable: ptr(true), Payment: &billing.PaymentParams{Token: s.token(), BillingDetails: details}}, map[string]string{"Idempotency-Key": key})
 }
 
 // vaulted is the billing NMI was last sent with a new vault customer.
@@ -126,14 +126,14 @@ func TestBillingFields(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, invoices.Items, "a refused one-call buy makes no invoice")
 
-		status, raw = s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: s.price}}})
+		status, raw = s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: s.price}}})
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
 		session := readCheckout(t, raw)
 		pay := "/v1/me/checkout-sessions/" + session.ID.String() + "/pay"
-		status, raw = s.request(t, http.MethodPost, pay, s.aliceToken, billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: s.token(), BillingDetails: billedTo("US", "")}, ExpectedTotal: 10_000_000},
+		status, raw = s.request(t, http.MethodPost, pay, s.aliceToken, billing.PayParams{Payment: billing.PaymentParams{Token: s.token(), BillingDetails: billedTo("US", "")}, ExpectedTotal: 10_000_000},
 			map[string]string{"Idempotency-Key": "pay-us-without-zip"})
 		requireBillingRefusal(t, status, raw, "payment.billing_details.address.postal_code")
-		status, raw = s.request(t, http.MethodPost, pay, s.aliceToken, billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: s.token()}, ExpectedTotal: 10_000_000},
+		status, raw = s.request(t, http.MethodPost, pay, s.aliceToken, billing.PayParams{Payment: billing.PaymentParams{Token: s.token()}, ExpectedTotal: 10_000_000},
 			map[string]string{"Idempotency-Key": "pay-without-country"})
 		requireBillingRefusal(t, status, raw, "payment.billing_details.address.country")
 		require.Len(t, s.nmi.core.Calls(), calls, "nothing reached NMI")
@@ -143,7 +143,7 @@ func TestBillingFields(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Equal(t, "94105", s.vaulted(t)["zip"])
 		require.Equal(t, "US", s.vaulted(t)["country"])
-		status, raw = s.request(t, http.MethodPost, pay, s.aliceToken, billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: s.token(), BillingDetails: billedTo("US", "94105")}, ExpectedTotal: 10_000_000, Reusable: ptr(true)},
+		status, raw = s.request(t, http.MethodPost, pay, s.aliceToken, billing.PayParams{Payment: billing.PaymentParams{Token: s.token(), BillingDetails: billedTo("US", "94105")}, ExpectedTotal: 10_000_000, Reusable: ptr(true)},
 			map[string]string{"Idempotency-Key": "pay-us-with-zip"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		paidCheckoutInvoice(t, s.authorityWorld, raw)

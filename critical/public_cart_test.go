@@ -29,9 +29,9 @@ func TestPublicCart(t *testing.T) {
 		require.Equal(t, 3, *cart.Lines[0].Quantity)
 		require.NotNil(t, cart.ExpiresAt)
 		require.Equal(t, 30*24*time.Hour, cart.ExpiresAt.Sub(*cart.LastChangedAt))
-		status, raw = a.request(t, "POST", "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyInvoiceParams{Cart: true})
+		status, raw = a.request(t, "POST", "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyCheckoutSessionParams{Cart: true})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var preview billing.InvoicePreview
+		var preview billing.Preview
 		require.NoError(t, json.Unmarshal(raw, &preview))
 		require.EqualValues(t, 29_970_000, preview.Total)
 		status, raw = a.request(t, "POST", "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Cart: true})
@@ -54,7 +54,7 @@ func TestPublicCart(t *testing.T) {
 		methods, err := a.alphaRemote.ListPaymentMethods(t.Context(), paid.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, methods.Items, 1)
-		input := billing.CreateInvoiceParams{CustomerID: paid.CustomerID, Lines: []billing.InvoiceLineParams{{PriceID: price.ID, Quantity: ptr(2)}}}
+		input := billing.CreateInvoiceParams{CustomerID: paid.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(2)}}}
 		unpaid, err := a.alphaRemote.CreateInvoice(t.Context(), "unpaid-application", input)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, unpaid.Status)
@@ -82,23 +82,23 @@ func TestPublicCart(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		_, price := publicSale(t, a, "refused-cart", 9_990_000, nil)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		preview, err := a.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID, Quantity: ptr(-1)}}})
+		preview, err := a.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(-1)}}})
 		require.ErrorIs(t, err, billing.ErrInvalid)
 		var badQuantity *billing.StatusError
 		require.ErrorAs(t, err, &badQuantity)
 		require.Equal(t, billing.CodeInvalidParam, badQuantity.Code)
 		require.Nil(t, preview)
-		preview, err = a.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID, Quantity: ptr(10_001)}}})
+		preview, err = a.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(10_001)}}})
 		require.NoError(t, err)
 		require.Equal(t, "quantity_invalid", preview.Lines[0].Refusal.Code)
 		require.Equal(t, "The maximum quantity is 10000.", preview.Lines[0].Refusal.Message)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(1_000_000)), Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(1_000_000)), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw := a.request(t, "POST", "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "stale-total"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"total_changed"`)
 		_, err = a.alphaRemote.UpdatePrice(t.Context(), price.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
-		preview, err = a.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		preview, err = a.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		require.Len(t, preview.Lines, 1)
 		require.NotNil(t, preview.Lines[0].Refusal)
@@ -111,7 +111,7 @@ func TestPublicCart(t *testing.T) {
 		require.Empty(t, sessions.Items)
 		require.Empty(t, p.effects(t))
 		_, payable := publicSale(t, a, "pay-expected-total", 9_990_000, nil)
-		invoice, err := a.alphaRemote.CreateInvoice(t.Context(), "pay-expected-total", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: payable.ID}}})
+		invoice, err := a.alphaRemote.CreateInvoice(t.Context(), "pay-expected-total", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: payable.ID}}})
 		require.NoError(t, err)
 		pay := map[string]any{"payment": input.Payment}
 		status, raw = a.request(t, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "pay-missing-total"})
@@ -138,7 +138,7 @@ func TestPublicCart(t *testing.T) {
 		require.Contains(t, string(raw), `"code":"checkout_session_not_expirable"`)
 		pending := openPurchase(t, a, price.ID, 1)
 		a.clock.Advance(pending.ExpiresAt.Sub(a.clock.Now()))
-		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+pending.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: 9_990_000, Payment: billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "expired-payment"})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+pending.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "expired-payment"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"checkout_session_not_payable"`)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)

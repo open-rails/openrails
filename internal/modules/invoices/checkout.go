@@ -19,13 +19,13 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// CheckoutFacts are what a checkout's request tells of its customer: the
+// RequestFacts are what a checkout's request tells of its customer: the
 // country a Cloudflare proxy reported and the preferred language, both only
 // for the customer in person, and the merchant's attribution.
-type CheckoutFacts struct {
+type RequestFacts struct {
 	IPCountry   string
 	Language    string
-	Attribution billing.InvoiceAttribution
+	Attribution billing.Attribution
 }
 
 const (
@@ -74,9 +74,9 @@ type AttributionDrop struct {
 // lowercase ASCII host. A field that is blank is absent; one that is too
 // long, unprintable, or carries an email address or a card number is left
 // out and reported in drops. Attribution never refuses a sale.
-func CheckAttribution(a *billing.InvoiceAttribution) (kept billing.InvoiceAttribution, drops []AttributionDrop) {
+func CheckAttribution(a *billing.Attribution) (kept billing.Attribution, drops []AttributionDrop) {
 	if a == nil {
-		return billing.InvoiceAttribution{}, nil
+		return billing.Attribution{}, nil
 	}
 	for _, f := range []struct {
 		name string
@@ -202,7 +202,7 @@ func CheckoutCustomerHistory(ctx context.Context, q *gen.Queries, merchantID, cu
 
 // CheckoutRequestLocation gives the normalized, optional location and language
 // fields stored for a customer present on checkout.
-func CheckoutRequestLocation(facts CheckoutFacts) (*string, *string) {
+func CheckoutRequestLocation(facts RequestFacts) (*string, *string) {
 	return optional(Country(facts.IPCountry)), optional(language(facts.Language))
 }
 

@@ -18,7 +18,7 @@ import (
 // checkoutAs opens the buyer's checkout of price from client.
 func checkoutAs(t *testing.T, a *authorityWorld, token string, price billing.PriceID, client string) billing.CheckoutSession {
 	t.Helper()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}},
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}},
 		map[string]string{"X-Forwarded-For": viaCloudflare(client)})
 	require.Contains(t, []int{http.StatusCreated, http.StatusOK}, status, string(raw))
 	return readCheckout(t, raw)
@@ -28,7 +28,7 @@ func checkoutAs(t *testing.T, a *authorityWorld, token string, price billing.Pri
 func payAs(t *testing.T, a *authorityWorld, token string, invoice billing.CheckoutSession, card stripemock.Card, p *providerLedger, key, client string) int {
 	t.Helper()
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", token,
-		billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(card)}, ExpectedTotal: invoice.Total},
+		billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(card)}, ExpectedTotal: invoice.Total},
 		map[string]string{"Idempotency-Key": key, "X-Forwarded-For": viaCloudflare(client)})
 	require.Contains(t, []int{http.StatusOK, http.StatusPaymentRequired}, status, string(raw))
 	return status

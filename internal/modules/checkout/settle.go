@@ -54,7 +54,7 @@ func (s *Service) Settle(ctx context.Context, d *db.DB, id uuid.UUID, charge *in
 		}
 		return outcome, recordAttemptReceipt(ctx, q, row, charge, now)
 	}
-	if row.Status == string(billing.CheckoutSessionOpen) && row.PaymentStatus != string(billing.InvoicePaymentProcessing) && !row.ExpiresAt.After(now) {
+	if row.Status == string(billing.CheckoutSessionOpen) && row.PaymentStatus != string(billing.PaymentIntentProcessing) && !row.ExpiresAt.After(now) {
 		if _, err := expire(ctx, q, row, now); err != nil {
 			return "", err
 		}

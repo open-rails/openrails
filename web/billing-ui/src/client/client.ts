@@ -48,7 +48,7 @@ import {
   type CheckoutSession,
   type Invoice,
   type CollectionAttempt,
-  type InvoicePaymentInput,
+  type PaymentInput,
   type Payment,
   type PaymentMethod,
   type Subscription,
@@ -268,14 +268,14 @@ export interface CheckoutSessionResult {
   error?: BillingError
 }
 
-interface PaymentInput {
-  payment: InvoicePaymentInput
+interface PayInput {
+  payment: PaymentInput
   expectedTotal: string
   reusable?: boolean
   idempotencyKey: string
 }
 
-function paymentRequest(input: PaymentInput): RequestOptions {
+function paymentRequest(input: PayInput): RequestOptions {
   return {
     method: "POST",
     body: {
@@ -457,8 +457,8 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       lines?: { price_id: string; quantity?: number; amount?: string }[]
       cart?: boolean
       expectedTotal?: string
-      payUrl?: wire.MyInvoicePayURLParams
-      attribution?: Partial<wire.InvoiceAttribution>
+      payUrl?: wire.MyCheckoutPayURLParams
+      attribution?: Partial<wire.Attribution>
       idempotencyKey: string
     }): Promise<CheckoutSession> {
       return json(checkoutSessionSchema, "/me/checkout-sessions", {
@@ -511,7 +511,7 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       )
     },
 
-    payCheckoutSession(sessionId: string, input: PaymentInput): Promise<CheckoutSessionResult> {
+    payCheckoutSession(sessionId: string, input: PayInput): Promise<CheckoutSessionResult> {
       return checkoutSessionResult(
         `/me/checkout-sessions/${id(sessionId)}/pay`,
         paymentRequest(input)
@@ -809,7 +809,7 @@ export function createBillingClient(options: BillingClientOptions = {}) {
      * `idempotencyKey` is minted when the pay button renders: a retry with it
      * answers what the first request answered.
      */
-    payInvoice(invoiceId: string, input: PaymentInput): Promise<InvoiceResult> {
+    payInvoice(invoiceId: string, input: PayInput): Promise<InvoiceResult> {
       return invoiceResult(`/me/invoices/${id(invoiceId)}/pay`, paymentRequest(input))
     },
 

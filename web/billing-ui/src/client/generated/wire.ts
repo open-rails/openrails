@@ -163,6 +163,16 @@ export type ApproveProposalsParams = {
   notes?: string
 }
 
+export type Attribution = {
+  source: string | null
+  medium: string | null
+  campaign: string | null
+  term: string | null
+  content: string | null
+  referrer: string | null
+  affiliate: string | null
+}
+
 export type Balance = {
   customer_id: string
   currency: string
@@ -320,8 +330,8 @@ export type CardEntry = {
 export type Cart = {
   currency: string
   total: string
-  lines: InvoicePreviewLine[]
-  payment_options: InvoicePaymentOption[]
+  lines: PreviewLine[]
+  payment_options: PaymentOption[]
   last_changed_at: string | null
   expires_at: string | null
 }
@@ -399,6 +409,20 @@ export type CheckEntitlementsParams = {
   include_validity?: boolean
 }
 
+export type CheckoutFacts = {
+  customer_type: "new" | "reactivated" | "returning"
+  purchase_number: number
+  opened_at: string | null
+  submitted_at: string | null
+  country: string | null
+  country_source: "billing_address" | "card" | "ip" | null
+  billing_country: string | null
+  card_country: string | null
+  ip_country: string | null
+  language: string | null
+  attribution: Attribution
+}
+
 export type CheckoutPayURLParams = {
   embedded?: boolean
   success_url?: string
@@ -415,15 +439,15 @@ export type CheckoutSession = {
   currency: string
   total: string
   lines: CheckoutSessionLine[]
-  payment: InvoicePayment
-  payment_options: InvoicePaymentOption[]
+  payment: PaymentState
+  payment_options: PaymentOption[]
   invoice_id: string | null
   pay_url: string | null
   success_url: string | null
   cancel_url: string | null
   saved_payment_methods: boolean
   embedded: boolean
-  facts?: InvoiceCheckout
+  facts: CheckoutFacts | null
   expires_at: string
   created_at: string
   completed_at: string | null
@@ -459,7 +483,7 @@ export type CollectionAttempt = {
   currency: string
 }
 
-export type ConfirmInvoiceParams = {
+export type ConfirmParams = {
   signature?: string
 }
 
@@ -492,10 +516,10 @@ export type CreateAlertWebhookParams = {
 
 export type CreateCheckoutSessionParams = {
   customer_id?: string
-  lines?: InvoiceLineParams[]
+  lines?: LineParams[]
   expected_total?: string
   pay_url?: CheckoutPayURLParams
-  attribution?: InvoiceAttribution
+  attribution?: Attribution
 }
 
 export type CreateCreditGrantBatchParams = {
@@ -520,18 +544,18 @@ export type CreateCreditGrantParams = {
 
 export type CreateInvoiceParams = {
   customer_id?: string
-  lines?: InvoiceLineParams[]
+  lines?: LineParams[]
   pay_url?: InvoicePayURLParams
 }
 
 export type CreateMyCheckoutSessionParams = {
-  lines?: InvoiceLineParams[]
+  lines?: LineParams[]
   cart?: boolean
   expected_total?: string
-  payment?: InvoicePaymentParams
+  payment?: PaymentParams
   reusable?: boolean
-  pay_url?: MyInvoicePayURLParams
-  attribution?: InvoiceAttribution
+  pay_url?: MyCheckoutPayURLParams
+  attribution?: Attribution
 }
 
 export type CreatePSPImportParams = {
@@ -1276,9 +1300,9 @@ export type Invoice = {
   id: string
   customer_id: string
   customer_contact?: CustomerContact
-  checkout_session_id?: string
-  origin: "checkout" | "customer" | "merchant" | "subscription" | "usage"
-  status: "canceled" | "expired" | "open" | "paid" | "uncollectible" | "void"
+  checkout_session_id: string | null
+  origin: "checkout" | "merchant" | "subscription" | "usage"
+  status: "open" | "paid" | "uncollectible" | "void"
   collection_owner: "engine" | "nmi_schedule" | "provider"
   collection_psp_id: string | null
   provider_bills: InvoiceProviderBill[]
@@ -1286,8 +1310,8 @@ export type Invoice = {
   currency: string
   total: string
   lines: InvoiceLine[]
-  payment: InvoicePayment
-  payment_options: InvoicePaymentOption[]
+  payment: PaymentState
+  payment_options: PaymentOption[]
   pay_url: string | null
   pay_url_expires_at: string | null
   embedded: boolean
@@ -1296,38 +1320,10 @@ export type Invoice = {
   saved_payment_methods: boolean
   renewal: InvoiceRenewal | null
   usage: InvoiceUsage | null
-  expires_at: string | null
   completed_at: string | null
-  canceled_at: string | null
-  expired_at: string | null
   voided_at: string | null
   uncollectible_at: string | null
   created_at: string
-  checkout: InvoiceCheckout | null
-}
-
-export type InvoiceAttribution = {
-  source: string | null
-  medium: string | null
-  campaign: string | null
-  term: string | null
-  content: string | null
-  referrer: string | null
-  affiliate: string | null
-}
-
-export type InvoiceCheckout = {
-  customer_type: "new" | "reactivated" | "returning"
-  purchase_number: number
-  opened_at: string | null
-  submitted_at: string | null
-  country: string | null
-  country_source: "billing_address" | "card" | "ip" | null
-  billing_country: string | null
-  card_country: string | null
-  ip_country: string | null
-  language: string | null
-  attribution: InvoiceAttribution
 }
 
 export type InvoiceContact = {
@@ -1352,73 +1348,12 @@ export type InvoiceLine = {
   product_access_id: string | null
 }
 
-export type InvoiceLineParams = {
-  price_id?: string
-  quantity?: number
-  amount?: string
-}
-
-export type InvoiceLineRefusal = {
-  code: string
-  message: string
-  owned_by: string | null
-  hint: string | null
-  missing?: string[]
-}
-
 export type InvoicePayURLParams = {
   embedded?: boolean
   success_url?: string
   cancel_url?: string
   expires_at?: string
   saved_payment_methods?: boolean
-}
-
-export type InvoicePayment = {
-  status: "processing" | "requires_action" | "requires_payment_method" | "succeeded"
-  next_action: NextAction | null
-  last_payment_error: PaymentFailure | null
-  payment_method_id: string | null
-  payment_id: string | null
-}
-
-export type InvoicePaymentOption = {
-  saved_payment_method_ids?: string[]
-  psp_id: string
-  rail: "ccbill" | "nmi" | "solana" | "stripe"
-  accepts: string[]
-  failed_attempts: number
-  requires?: string[]
-}
-
-export type InvoicePaymentParams = {
-  payment_method_id?: string
-  token?: string
-  psp_id?: string
-  billing_details?: BillingDetails
-  token_symbol?: string
-  return_url?: string
-}
-
-export type InvoicePreview = {
-  currency: string
-  total: string
-  lines: InvoicePreviewLine[]
-  payment_options: InvoicePaymentOption[]
-}
-
-export type InvoicePreviewLine = {
-  price_id: string
-  product_id: string
-  description: string
-  quantity: number | null
-  unit_amount: string
-  amount: string
-  ownership: "consumable" | "extend" | "unique"
-  billing_interval_hours: number | null
-  billing_interval_months: number | null
-  access_duration_hours: number | null
-  refusal: InvoiceLineRefusal | null
 }
 
 export type InvoiceProfile = {
@@ -1444,7 +1379,6 @@ export type InvoiceRenewal = {
   period_starts_at: string
   period_ends_at: string
   due_at: string
-  checkout_invoice_id: string | null
 }
 
 export type InvoiceUsage = {
@@ -1528,6 +1462,20 @@ export type LimitSet = {
   credit_line: string
   balance_deny_code: "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "limit_reached" | "outstanding_cap_reached"
   refusal: Refusal | null
+}
+
+export type LineParams = {
+  price_id?: string
+  quantity?: number
+  amount?: string
+}
+
+export type LineRefusal = {
+  code: string
+  message: string
+  owned_by: string | null
+  hint: string | null
+  missing?: string[]
 }
 
 export type LinkPSPImportParams = {
@@ -1811,7 +1759,7 @@ export type MetricsThreshold = {
   until?: string
 }
 
-export type MyInvoicePayURLParams = {
+export type MyCheckoutPayURLParams = {
   embedded?: boolean
 }
 
@@ -2035,8 +1983,8 @@ export type ParkedSubscription = {
   subscription_id: string | null
 }
 
-export type PayInvoiceParams = {
-  payment?: InvoicePaymentParams
+export type PayParams = {
+  payment?: PaymentParams
   expected_total?: string
   reusable?: boolean
 }
@@ -2156,11 +2104,37 @@ export type PaymentMethodSubscription = {
   created_at: string
 }
 
+export type PaymentOption = {
+  saved_payment_method_ids?: string[]
+  psp_id: string
+  rail: "ccbill" | "nmi" | "solana" | "stripe"
+  accepts: string[]
+  failed_attempts: number
+  requires?: string[]
+}
+
+export type PaymentParams = {
+  payment_method_id?: string
+  token?: string
+  psp_id?: string
+  billing_details?: BillingDetails
+  token_symbol?: string
+  return_url?: string
+}
+
 export type PaymentRecovery = {
   last_failure_reason?: "authentication_required" | "blocked_by_psp" | "brand_not_accepted" | "call_issuer" | "card_not_supported" | "communication_error" | "currency_not_supported" | "do_not_honor" | "duplicate_transaction" | "expired_card" | "fraudulent" | "gateway_rejected" | "generic_decline" | "incorrect_address" | "incorrect_cvc" | "incorrect_number" | "incorrect_zip" | "insufficient_funds" | "invalid_account" | "invalid_expiry" | "invalid_pin" | "invalid_request" | "issuer_unavailable" | "lost_card" | "merchant_config" | "no_such_issuer" | "over_limit" | "payment_page_expired" | "pickup_card" | "processing_error" | "restricted_card" | "retry_later" | "security_violation" | "stolen_card" | "stop_recurring" | "stored_credential_required" | "suspected_fraud" | "transaction_not_allowed" | "try_again_later" | "unknown" | "update_cardholder_data"
   retryable: boolean
   blocked_reason?: string
   invoice_id?: string
+}
+
+export type PaymentState = {
+  status: "processing" | "requires_action" | "requires_payment_method" | "succeeded"
+  next_action: NextAction | null
+  last_payment_error: PaymentFailure | null
+  payment_method_id: string | null
+  payment_id: string | null
 }
 
 export type PendingAction = {
@@ -2220,9 +2194,25 @@ export type PerUnitPrice = {
   matrix?: Matrix
 }
 
-export type PreviewInvoiceParams = {
-  customer_id?: string
-  lines?: InvoiceLineParams[]
+export type Preview = {
+  currency: string
+  total: string
+  lines: PreviewLine[]
+  payment_options: PaymentOption[]
+}
+
+export type PreviewLine = {
+  price_id: string
+  product_id: string
+  description: string
+  quantity: number | null
+  unit_amount: string
+  amount: string
+  ownership: "consumable" | "extend" | "unique"
+  billing_interval_hours: number | null
+  billing_interval_months: number | null
+  access_duration_hours: number | null
+  refusal: LineRefusal | null
 }
 
 export type PreviewMessageParams = {
@@ -2231,8 +2221,8 @@ export type PreviewMessageParams = {
   template?: MessageTemplate | null
 }
 
-export type PreviewMyInvoiceParams = {
-  lines?: InvoiceLineParams[]
+export type PreviewMyCheckoutSessionParams = {
+  lines?: LineParams[]
   cart?: boolean
 }
 
@@ -2240,6 +2230,11 @@ export type PreviewPSPRoutingParams = {
   price_id?: string
   country?: string
   psp?: string
+}
+
+export type PreviewParams = {
+  customer_id?: string
+  lines?: LineParams[]
 }
 
 export type PreviewSubscriptionChangeParams = {

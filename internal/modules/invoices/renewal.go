@@ -117,7 +117,7 @@ func StartRenewalAttempt(ctx context.Context, q *gen.Queries, invoice gen.Billin
 	if invoice.Origin != string(billing.InvoiceOriginSubscription) || invoice.PeriodEndsAt == nil {
 		return errors.New("a renewal attempt pays a renewal invoice")
 	}
-	if invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) {
+	if invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) {
 		return fmt.Errorf("renewal invoice %s is %s", invoice.ID, invoice.Status)
 	}
 	state, err := json.Marshal(map[string]any{"operation_id": operation.String()})
@@ -131,7 +131,7 @@ func StartRenewalAttempt(ctx context.Context, q *gen.Queries, invoice gen.Billin
 	if n, err := q.StartCollectionAttempt(ctx, gen.StartCollectionAttemptParams{MerchantID: invoice.MerchantID, ID: invoice.ID, AttemptID: operation, PaymentMethodID: method, PspID: psp, Now: now}); err != nil || n != 1 {
 		return errors.Join(err, fmt.Errorf("renewal invoice %s took no attempt", invoice.ID))
 	}
-	_, err = q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: invoice.MerchantID, ID: invoice.ID, AttemptID: operation, PaymentStatus: string(billing.InvoicePaymentProcessing), Now: now})
+	_, err = q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: invoice.MerchantID, ID: invoice.ID, AttemptID: operation, PaymentStatus: string(billing.PaymentIntentProcessing), Now: now})
 	return err
 }
 
@@ -179,7 +179,7 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: merchantID, ID: invoiceID, Number: number, PaymentID: payment, Now: now}); err != nil || n != 1 {
 		return errors.Join(err, fmt.Errorf("renewal invoice %s did not complete", invoiceID))
 	}
-	invoice.Status, invoice.PaymentStatus = string(billing.InvoicePaid), string(billing.InvoicePaymentSucceeded)
+	invoice.Status, invoice.PaymentStatus = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded)
 	lines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: merchantID, InvoiceIds: []uuid.UUID{invoiceID}})
 	if err != nil {
 		return err
@@ -226,7 +226,7 @@ func RenewalUnpaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt
 	if _, err := q.SetInvoiceDeclined(ctx, gen.SetInvoiceDeclinedParams{MerchantID: merchantID, ID: invoiceID, AttemptID: attemptID, LastPaymentError: raw, Now: now}); err != nil {
 		return err
 	}
-	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.InvoicePaymentRequiresPaymentMethod)
+	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.PaymentIntentRequiresPaymentMethod)
 	return invoiceEvent(ctx, q, &invoice, "invoice.payment_failed", now, map[string]any{"reason": failure.Reason})
 }
 
@@ -246,10 +246,10 @@ func voidRenewal(ctx context.Context, d *db.DB, invoice *gen.BillingInvoice, pay
 	if err != nil || n == 0 {
 		return err
 	}
-	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.InvoicePaymentRequiresPaymentMethod)
+	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
 	extra := map[string]any{}
 	if payment != nil {
-		invoice.PaymentStatus = string(billing.InvoicePaymentSucceeded)
+		invoice.PaymentStatus = string(billing.PaymentIntentSucceeded)
 		extra["payment_id"] = payment.String()
 	}
 	if err := invoiceEvent(ctx, q, invoice, "invoice.voided", now, extra); err != nil {
@@ -265,16 +265,16 @@ func RenewalAwaitsCustomer(ctx context.Context, q *gen.Queries, merchantID, invo
 	if err != nil {
 		return false, err
 	}
-	if invoice.AttemptID == nil || *invoice.AttemptID != attemptID || invoice.PaymentStatus == string(billing.InvoicePaymentRequiresAction) {
+	if invoice.AttemptID == nil || *invoice.AttemptID != attemptID || invoice.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
 		return false, nil
 	}
 	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: merchantID, ID: attemptID, Status: "requires_action", Now: now}); err != nil {
 		return false, err
 	}
-	n, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: merchantID, ID: invoiceID, AttemptID: attemptID, PaymentStatus: string(billing.InvoicePaymentRequiresAction), Now: now})
+	n, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: merchantID, ID: invoiceID, AttemptID: attemptID, PaymentStatus: string(billing.PaymentIntentRequiresAction), Now: now})
 	if err != nil || n == 0 {
 		return false, err
 	}
-	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.InvoicePaymentRequiresAction)
+	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.PaymentIntentRequiresAction)
 	return true, invoiceEvent(ctx, q, &invoice, "invoice.requires_action", now, nil)
 }

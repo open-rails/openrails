@@ -26,7 +26,7 @@ import (
 )
 
 // Preview prices lines for customer without writing.
-func (s *Service) Preview(ctx context.Context, customerID uuid.UUID, lines []billing.InvoiceLineParams) (*Quote, error) {
+func (s *Service) Preview(ctx context.Context, customerID uuid.UUID, lines []billing.LineParams) (*Quote, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -39,7 +39,7 @@ func (s *Service) Preview(ctx context.Context, customerID uuid.UUID, lines []bil
 type CreateInput struct {
 	CustomerID     uuid.UUID
 	Origin         billing.InvoiceOrigin
-	Lines          []billing.InvoiceLineParams
+	Lines          []billing.LineParams
 	ExpectedTotal  *int64
 	IdempotencyKey string
 	RequestDigest  []byte
@@ -370,7 +370,7 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 			return err
 		}
 		if invoice.Origin != string(billing.InvoiceOriginMerchant) || invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) ||
-			invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) {
+			invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) {
 			return ErrNotVoidable
 		}
 		now := s.now()
@@ -388,7 +388,7 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 		if _, err := q.ReleaseInvoiceClaims(ctx, gen.ReleaseInvoiceClaimsParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, InvoiceID: invoice.ID}); err != nil {
 			return err
 		}
-		invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.InvoicePaymentRequiresPaymentMethod)
+		invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
 		if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, nil); err != nil {
 			return err
 		}

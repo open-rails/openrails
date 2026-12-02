@@ -333,7 +333,7 @@ func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
 	price := s.solanaPrice(t, recurring)
 	bill := billFor(t, s.authorityWorld, "solana-invoice", price)
 	status, raw := s.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", s.aliceToken,
-		billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{TokenSymbol: "USDC"}, ExpectedTotal: bill.Total},
+		billing.PayParams{Payment: billing.PaymentParams{TokenSymbol: "USDC"}, ExpectedTotal: bill.Total},
 		map[string]string{"Idempotency-Key": "solana-invoice"})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var invoice billing.Invoice
@@ -346,7 +346,7 @@ func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
 
 func (s *solanaWorld) confirm(t *testing.T, invoice billing.Invoice, signature string) billing.Invoice {
 	t.Helper()
-	status, raw := s.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/confirm", s.aliceToken, billing.ConfirmInvoiceParams{Signature: ptr(signature)})
+	status, raw := s.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/confirm", s.aliceToken, billing.ConfirmParams{Signature: ptr(signature)})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var result billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &result))
@@ -484,13 +484,13 @@ func TestSolanaContracts(t *testing.T) {
 				})
 				require.NoError(t, err)
 				status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken,
-					billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+					billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}})
 				require.Equal(t, http.StatusCreated, status, string(raw))
 				var session billing.CheckoutSession
 				require.NoError(t, json.Unmarshal(raw, &session))
 				path := "/v1/me/checkout-sessions/" + session.ID.String()
 				status, raw = s.request(t, http.MethodPost, path+"/pay", s.aliceToken,
-					billing.PayInvoiceParams{ExpectedTotal: session.Total, Payment: billing.InvoicePaymentParams{TokenSymbol: "USDC"}},
+					billing.PayParams{ExpectedTotal: session.Total, Payment: billing.PaymentParams{TokenSymbol: "USDC"}},
 					map[string]string{"Idempotency-Key": "solana-checkout"})
 				require.Equal(t, http.StatusOK, status, string(raw))
 				require.NoError(t, json.Unmarshal(raw, &session))
@@ -537,8 +537,8 @@ func TestSolanaContracts(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		price := s.solanaPrice(t, true)
 		status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{
-			Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)),
-			Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"},
+			Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)),
+			Payment: &billing.PaymentParams{TokenSymbol: "USDC"},
 		}, map[string]string{"Idempotency-Key": "solana-membership-checkout"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		session := readCheckout(t, raw)
@@ -757,7 +757,7 @@ func TestSolanaContracts(t *testing.T) {
 			require.NoError(t, err)
 			price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 			require.NoError(t, err)
-			status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "wrong-chain-purchase"})
+			status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "wrong-chain-purchase"})
 			require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 			require.Contains(t, string(raw), `"code":"payment_option_unavailable"`)
 			payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID))})
@@ -776,7 +776,7 @@ func TestSolanaContracts(t *testing.T) {
 			require.Equal(t, http.StatusConflict, status, string(raw))
 			sig, err := s.node.Pay(solanafake.Transfer{Payer: foreign, Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint, Amount: 10_000_000, Reference: invoice.Payment.NextAction.Payload["reference"], BlockTime: s.clock.Now()})
 			require.NoError(t, err)
-			status, raw = s.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/confirm", s.aliceToken, billing.ConfirmInvoiceParams{Signature: ptr(sig)})
+			status, raw = s.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/confirm", s.aliceToken, billing.ConfirmParams{Signature: ptr(sig)})
 			require.Equal(t, http.StatusBadRequest, status, string(raw))
 			s.noAccess(t, invoice)
 			payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: invoice.CustomerID})

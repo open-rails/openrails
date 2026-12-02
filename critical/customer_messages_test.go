@@ -430,7 +430,7 @@ func TestCustomerMessages(t *testing.T) {
 			}
 		})
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		paidExternally(t, a, alice, []billing.InvoiceLineParams{{PriceID: hostProduct(t, a.alpha, "host-item").ID}}, "host-rendered")
+		paidExternally(t, a, alice, []billing.LineParams{{PriceID: hostProduct(t, a.alpha, "host-item").ID}}, "host-rendered")
 		paidExternally(t, a, alice, messageSale(t, a), "template-rendered")
 		startFleet(t, a.world)
 		for _, m := range settledMessages(t, a.world, alice, 2) {
@@ -1038,14 +1038,14 @@ func ended(log []billing.CustomerMessage) bool {
 }
 
 // messageSale is a one-off price alpha sells, as invoice lines.
-func messageSale(t *testing.T, a *authorityWorld) []billing.InvoiceLineParams {
+func messageSale(t *testing.T, a *authorityWorld) []billing.LineParams {
 	t.Helper()
-	return []billing.InvoiceLineParams{{PriceID: hostProduct(t, a.alpha, "receipt-item").ID}}
+	return []billing.LineParams{{PriceID: hostProduct(t, a.alpha, "receipt-item").ID}}
 }
 
 // paidExternally creates an invoice of lines for customer and records its
 // payment outside any PSP.
-func paidExternally(t *testing.T, a *authorityWorld, customer billing.CustomerID, lines []billing.InvoiceLineParams, key string) {
+func paidExternally(t *testing.T, a *authorityWorld, customer billing.CustomerID, lines []billing.LineParams, key string) {
 	t.Helper()
 	invoice, err := a.alpha.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: lines})
 	require.NoError(t, err)

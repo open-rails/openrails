@@ -158,7 +158,7 @@ func scheduledUsageCollectionKey(invoiceID uuid.UUID, ordinal int64) string {
 }
 
 func scheduledUsageCollectionEligible(invoice gen.BillingInvoice, now time.Time) bool {
-	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) || invoice.CollectionMethod == nil || *invoice.CollectionMethod != CollectionChargeAutomatically ||
+	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.CollectionMethod == nil || *invoice.CollectionMethod != CollectionChargeAutomatically ||
 		usage.Due(invoice) <= 0 {
 		return false
 	}
@@ -227,7 +227,7 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer iden
 				return fmt.Errorf("load collection operation: %w", err)
 			}
 		}
-		if invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) {
+		if invoice.PaymentStatus == string(billing.PaymentIntentProcessing) {
 			if !opts.manual {
 				return nil
 			}
@@ -354,7 +354,7 @@ func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchant
 	eligible := scheduledUsageCollectionEligible(invoice, now)
 	if opts.manual {
 		eligible = opts.initiator == charge.InitiatorCustomer && usage.Due(invoice) > 0 &&
-			invoice.PaymentStatus != string(billing.InvoicePaymentProcessing) &&
+			invoice.PaymentStatus != string(billing.PaymentIntentProcessing) &&
 			(invoice.Status == string(billing.InvoiceOpen) || invoice.Status == string(billing.InvoiceUncollectible))
 	}
 	if !eligible {
@@ -444,7 +444,7 @@ func (s *MoneyService) QuoteDueUsageCollection(ctx context.Context, d *db.DB, cu
 	if err != nil {
 		return nil, err
 	}
-	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) {
+	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) {
 		return nil, nil
 	}
 	c, err := s.usageCharge(ctx, q, mid.UUID(), customer, invoice, usageCollectionEnqueue{initiator: charge.InitiatorMerchant, origin: intents.OriginSystem}, now)

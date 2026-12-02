@@ -195,7 +195,7 @@ func (s *CollectionAttemptService) startHostedAttempt(ctx context.Context, d *db
 	if err := startCollectionAttempt(ctx, d.Gen(ctx), p, target, nil); err != nil {
 		return err
 	}
-	return s.setPayablePending(ctx, d, merchantID, target, id, billing.InvoicePaymentRequiresAction, now)
+	return s.setPayablePending(ctx, d, merchantID, target, id, billing.PaymentIntentRequiresAction, now)
 }
 
 // lockPayable verifies the frozen terms and claims in the attempt's admission
@@ -221,7 +221,7 @@ func (s *CollectionAttemptService) lockPayable(ctx context.Context, d *db.DB, me
 		if err := s.releaseLapsedCheckoutCCBill(ctx, d, &current, now); err != nil {
 			return p, err
 		}
-		if current.PaymentStatus == string(billing.InvoicePaymentProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction) {
+		if current.PaymentStatus == string(billing.PaymentIntentProcessing) || current.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
 			return p, invoices.ErrInProgress
 		}
 		if err := s.checkouts.StillBuyable(ctx, q, target.session, now); err != nil {
@@ -243,7 +243,7 @@ func (s *CollectionAttemptService) lockPayable(ctx context.Context, d *db.DB, me
 	switch {
 	case current.CollectionOwner != string(billing.InvoiceCollectionEngine):
 		return p, invoices.ErrNotPayable
-	case current.PaymentStatus == string(billing.InvoicePaymentProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
+	case current.PaymentStatus == string(billing.PaymentIntentProcessing) || current.PaymentStatus == string(billing.PaymentIntentRequiresAction):
 		return p, invoices.ErrInProgress
 	case !invoices.Payable(current), current.CustomerID != target.customer, current.Total != target.total, current.Currency != target.currency:
 		return p, invoices.ErrNotPayable
@@ -279,7 +279,7 @@ func startCollectionAttempt(ctx context.Context, q *gen.Queries, p gen.CreateCol
 
 // setPayablePending also handles a result that settled during a retry by
 // updating only the open document that still owns this attempt.
-func (s *CollectionAttemptService) setPayablePending(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, attemptID uuid.UUID, status billing.InvoicePaymentStatus, now time.Time) error {
+func (s *CollectionAttemptService) setPayablePending(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, attemptID uuid.UUID, status billing.PaymentIntentStatus, now time.Time) error {
 	q := d.Gen(ctx)
 	if target.session != nil {
 		_, err := q.SetCheckoutPaymentPending(ctx, gen.SetCheckoutPaymentPendingParams{
@@ -499,7 +499,7 @@ func (s *CollectionAttemptService) CheckoutNextAction(ctx context.Context, sessi
 
 // ConfirmCheckout verifies the current attempt after the customer acted.
 func (s *CollectionAttemptService) ConfirmCheckout(ctx context.Context, session *checkout.Session, principal billingauth.Payer, signature string) (InvoiceCharge, error) {
-	if session.PaymentStatus != string(billing.InvoicePaymentRequiresAction) && session.PaymentStatus != string(billing.InvoicePaymentProcessing) {
+	if session.PaymentStatus != string(billing.PaymentIntentRequiresAction) && session.PaymentStatus != string(billing.PaymentIntentProcessing) {
 		return InvoiceCharge{}, nil
 	}
 	attempt, err := s.checkoutAttempt(ctx, session)

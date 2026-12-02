@@ -369,7 +369,7 @@ func TestBackgroundJobs(t *testing.T) {
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, challenged, map[string]string{"Idempotency-Key": "abandoned-challenge"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		waiting := readCheckout(t, raw)
-		require.Equal(t, billing.InvoicePaymentRequiresAction, waiting.Payment.Status)
+		require.Equal(t, billing.PaymentIntentRequiresAction, waiting.Payment.Status)
 		attempt := func() string {
 			var state string
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "collection_attempts"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&state))

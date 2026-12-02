@@ -71,7 +71,7 @@ func withChange(a account, before, after gen.BillingInvoice) account {
 	}
 	if counted(before) {
 		b.open = append(b.open, Invoice{ID: before.ID, DueAt: before.DueAt.UTC(), Due: before.Total - *before.AmountPaid,
-			Open: before.Status == string(billing.InvoiceOpen) && before.PaymentStatus != string(billing.InvoicePaymentProcessing), CreatedAt: before.CreatedAt.UTC()})
+			Open: before.Status == string(billing.InvoiceOpen) && before.PaymentStatus != string(billing.PaymentIntentProcessing), CreatedAt: before.CreatedAt.UTC()})
 	}
 	return b
 }

@@ -16,7 +16,7 @@ func TestCheckoutConsole(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		price := hostProduct(t, a.alpha, "console-checkout")
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken,
-			billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}},
+			billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}},
 			map[string]string{"Idempotency-Key": "console-checkout"})
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
 		var checkout billing.CheckoutSession

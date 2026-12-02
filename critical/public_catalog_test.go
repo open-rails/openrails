@@ -60,7 +60,7 @@ func paidCheckoutInvoice(t *testing.T, a *authorityWorld, raw []byte) billing.In
 
 func publicPurchase(t *testing.T, a *authorityWorld, p *providerLedger, price billing.PriceID, quantity int, total int64, key string) billing.Invoice {
 	t.Helper()
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price, Quantity: ptr(quantity)}}, ExpectedTotal: ptr(total), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price, Quantity: ptr(quantity)}}, ExpectedTotal: ptr(total), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
@@ -624,7 +624,7 @@ products:
 		require.Len(t, buyable, 1)
 		require.Equal(t, catalog.PriceFixed, buyable[0].Kind)
 		_, err = a.alphaRemote.CreateInvoice(t.Context(), "metered-is-not-a-checkout-price", billing.CreateInvoiceParams{
-			CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: meteredPrice.ID}},
+			CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: meteredPrice.ID}},
 		})
 		require.Error(t, err)
 		duplicate := price
@@ -712,7 +712,7 @@ products:
 		require.Equal(t, product.ID, read.ProductID)
 		require.EqualValues(t, 9_990_000, read.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), read.Currency)
-		preview, err := a.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
+		preview, err := a.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
 		require.NoError(t, err)
 		require.EqualValues(t, 29_970_000, preview.Total)
 		require.Len(t, preview.Lines, 1)
@@ -799,7 +799,7 @@ products:
 			require.ErrorIs(t, err, billing.ErrInvalid)
 		}
 		for _, quantity := range []int{-1, 0} {
-			_, err := a.alphaRemote.CreateInvoice(t.Context(), fmt.Sprint("invalid-quantity-", quantity), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: price.ID, Quantity: ptr(quantity)}}})
+			_, err := a.alphaRemote.CreateInvoice(t.Context(), fmt.Sprint("invalid-quantity-", quantity), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(quantity)}}})
 			require.Error(t, err)
 		}
 		prices, err := a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductID: product.ID})
@@ -935,14 +935,14 @@ products:
 		access, err := a.alphaRemote.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"library:read"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["library:read"])
-		_, err = a.alphaRemote.CreateInvoice(t.Context(), "after-archive", billing.CreateInvoiceParams{CustomerID: invoice.CustomerID, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		_, err = a.alphaRemote.CreateInvoice(t.Context(), "after-archive", billing.CreateInvoiceParams{CustomerID: invoice.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.Error(t, err)
 		require.Len(t, p.effects(t), 1)
 	})
 	t.Run("OR-J05-S05/accepted-invoice-terms-survive-price-and-PSP-edits", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		product, price := publicSale(t, a, "immutable", 9_990_000, ptr(24))
-		invoice, err := a.alphaRemote.CreateInvoice(t.Context(), "accepted-terms", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
+		invoice, err := a.alphaRemote.CreateInvoice(t.Context(), "accepted-terms", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
 		require.NoError(t, err)
 		next, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: price.Key, Currency: "USD", ExpectedRevision: &price.Revision, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 14_990_000, AccessDurationHours: ptr(48)}})
 		require.NoError(t, err)
@@ -977,7 +977,7 @@ products:
 		require.Equal(t, price.ID, *kept.Lines[0].PriceID)
 		require.EqualValues(t, 9_990_000, kept.Lines[0].UnitAmount)
 		require.Equal(t, 24, *kept.Lines[0].AccessDurationHours)
-		status, raw := a.request(t, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: 29_970_000, Payment: billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "immutable-invoice-pay"})
+		status, raw := a.request(t, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: 29_970_000, Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "immutable-invoice-pay"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var paid billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &paid))

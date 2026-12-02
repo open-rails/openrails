@@ -29,7 +29,7 @@ func TestPublicLifecycle(t *testing.T) {
 	t.Run("OR-J38-S95/customer-cancel-preserves-usage-and-merchant-invoices", func(t *testing.T) {
 		a, customer, usage := openUsageInvoice(t)
 		_, price := publicSale(t, a, "merchant-cancel", 5_000_000, nil)
-		created, err := a.alphaRemote.CreateInvoice(t.Context(), "merchant-cancel", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		created, err := a.alphaRemote.CreateInvoice(t.Context(), "merchant-cancel", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOriginMerchant, created.Origin)
 		for _, id := range []billing.InvoiceID{usage, created.ID} {
@@ -155,7 +155,7 @@ func TestPublicLifecycle(t *testing.T) {
 	t.Run("OR-J04-S06/adapters-preserve-credential-and-encoded-path-boundaries", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		_, price := publicSale(t, a, "adapter-control", 9_990_000, nil)
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "adapter-owned-invoice", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.CreateInvoice(t.Context(), "adapter-owned-invoice", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		selection := openrails.Routes{Prefix: "/billing", Auth: a.auth.Authenticator()}
 		missing := selection

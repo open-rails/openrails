@@ -69,7 +69,7 @@ func hostPageRequest(t *testing.T, server *httptest.Server, method, path, token 
 func hostPayInvoice(t *testing.T, a *authorityWorld, key string, embedded bool) (*billing.Invoice, string) {
 	t.Helper()
 	price := hostProduct(t, a.alpha, key)
-	invoice, err := a.alpha.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, PayURL: &billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done?invoice={INVOICE_ID}", Embedded: embedded}})
+	invoice, err := a.alpha.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: &billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done?invoice={INVOICE_ID}", Embedded: embedded}})
 	require.NoError(t, err)
 	require.NotNil(t, invoice.PayURL)
 	address, err := url.Parse(*invoice.PayURL)
@@ -95,7 +95,7 @@ func TestHostedCheckout(t *testing.T) {
 		status, _, raw = hostPageRequest(t, page, "GET", "/v1/me/payment-methods", secret, nil)
 		require.Equal(t, 404, status, string(raw))
 		token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-		status, _, raw = hostPageRequest(t, page, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", secret, billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: token}, ExpectedTotal: 10_000_000}, map[string]string{"Idempotency-Key": "hosted-pay"})
+		status, _, raw = hostPageRequest(t, page, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", secret, billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: 10_000_000}, map[string]string{"Idempotency-Key": "hosted-pay"})
 		require.Equal(t, 200, status, string(raw))
 		require.NoError(t, json.Unmarshal(raw, &found))
 		require.Equal(t, billing.InvoicePaid, found.Status)
@@ -161,7 +161,7 @@ func TestHostedCheckout(t *testing.T) {
 		serveCheckoutPage(t, page, a.engine)
 		price := hostProduct(t, a.alpha, "checkout-pay-link")
 		create := billing.CreateCheckoutSessionParams{
-			CustomerID: customerOf(a.alice), Lines: []billing.InvoiceLineParams{{PriceID: price.ID}},
+			CustomerID: customerOf(a.alice), Lines: []billing.LineParams{{PriceID: price.ID}},
 			PayURL: &billing.CheckoutPayURLParams{Embedded: true, SuccessURL: alphaSite + "/done?session={CHECKOUT_SESSION_ID}"},
 		}
 		first, err := a.alphaRemote.CreateCheckoutSession(t.Context(), "merchant-checkout-link", create)
@@ -220,7 +220,7 @@ func TestHostedCheckout(t *testing.T) {
 		price := hostProduct(t, a.alpha, "returns")
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		payURL := func(key, success string, cancel *string) error {
-			_, err := a.alphaRemote.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}},
+			_, err := a.alphaRemote.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
 				PayURL: &billing.InvoicePayURLParams{SuccessURL: success, CancelURL: cancel}})
 			return err
 		}
@@ -241,7 +241,7 @@ func TestHostedCheckout(t *testing.T) {
 		sale := saleInput(t, a, p)
 		hosted := func(key, returnURL string) (int, []byte) {
 			return a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal,
-				Payment: &billing.InvoicePaymentParams{ReturnURL: returnURL}}, map[string]string{"Idempotency-Key": key})
+				Payment: &billing.PaymentParams{ReturnURL: returnURL}}, map[string]string{"Idempotency-Key": key})
 		}
 		status, raw := hosted("hosted-beta", betaShop+"/paid")
 		require.Equal(t, http.StatusBadRequest, status, string(raw))

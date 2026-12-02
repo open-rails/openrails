@@ -273,9 +273,9 @@ func TestCCBillIdentity(t *testing.T) {
 			// and paying without it is refused in the customer's words.
 			requires := func(token string) []string {
 				t.Helper()
-				status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", token, billing.PreviewMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}})
+				status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", token, billing.PreviewMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}})
 				require.Equal(t, http.StatusOK, status, string(raw))
-				var preview billing.InvoicePreview
+				var preview billing.Preview
 				require.NoError(t, json.Unmarshal(raw, &preview))
 				require.Len(t, preview.PaymentOptions, 1)
 				require.Equal(t, billing.RailCCBill, preview.PaymentOptions[0].Rail)
@@ -286,14 +286,14 @@ func TestCCBillIdentity(t *testing.T) {
 			require.NoError(t, err)
 			pending := signIn(t, a.auth, authtest.User{User: unverified, Password: authtest.Password}).AccessToken
 			require.Equal(t, []string{"verified_email"}, requires(pending))
-			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", pending, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)),
-				Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}},
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", pending, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)),
+				Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}},
 				map[string]string{"Idempotency-Key": "ccbill-unverified-invoice"})
 			require.Equal(t, http.StatusBadRequest, status, string(raw))
 			require.Contains(t, string(raw), "customer_email_required")
 			require.Contains(t, string(raw), "Verify your email and set a username to pay with CCBill.")
-			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)),
-				Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}},
+			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)),
+				Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}},
 				map[string]string{"Idempotency-Key": "ccbill-card-invoice"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			invoice := readCheckout(t, raw)
@@ -750,10 +750,10 @@ func TestCCBillIdentity(t *testing.T) {
 		_, err = a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "member-ccbill", PSP: "ccbill", FlexID: "critical-flex",
 			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
-		lines := []billing.InvoiceLineParams{{PriceID: price.ID}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyInvoiceParams{Lines: lines})
+		lines := []billing.LineParams{{PriceID: price.ID}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: lines})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var preview billing.InvoicePreview
+		var preview billing.Preview
 		require.NoError(t, json.Unmarshal(raw, &preview))
 		var page billing.PSPID
 		for _, option := range preview.PaymentOptions {
@@ -765,15 +765,15 @@ func TestCCBillIdentity(t *testing.T) {
 
 		// Alice opens the CCBill page and leaves; once it lapses she pays by card.
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
-			Payment: &billing.InvoicePaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page"})
+			Payment: &billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		invoice := readCheckout(t, raw)
 		require.NotNil(t, invoice.Payment.NextAction, string(raw))
 		link, err := url.Parse(*invoice.Payment.NextAction.URL)
 		require.NoError(t, err)
 		a.clock.Advance(61 * time.Minute)
-		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: 10_000_000, Reusable: ptr(true),
-			Payment: billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "card-after-page"})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: 10_000_000, Reusable: ptr(true),
+			Payment: billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "card-after-page"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		invoice = readCheckout(t, raw)
 		require.Equal(t, billing.CheckoutSessionComplete, invoice.Status, string(raw))
@@ -839,7 +839,7 @@ func TestCCBillIdentity(t *testing.T) {
 
 // ccbillMembership is a world whose alpha sells a monthly membership by card
 // or on a CCBill FlexForm: the lines that buy it and the FlexForm's PSP.
-func ccbillMembership(t *testing.T) (*authorityWorld, *providerLedger, []billing.InvoiceLineParams, billing.PSPID) {
+func ccbillMembership(t *testing.T) (*authorityWorld, *providerLedger, []billing.LineParams, billing.PSPID) {
 	t.Helper()
 	// A payment is never recorded in the database's future.
 	a, provider := newPaymentWorld(t, func(w *world) {
@@ -857,10 +857,10 @@ func ccbillMembership(t *testing.T) (*authorityWorld, *providerLedger, []billing
 	_, err = a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "member-ccbill", PSP: "ccbill", FlexID: "critical-flex",
 		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
-	lines := []billing.InvoiceLineParams{{PriceID: price.ID}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyInvoiceParams{Lines: lines})
+	lines := []billing.LineParams{{PriceID: price.ID}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: lines})
 	require.Equal(t, http.StatusOK, status, string(raw))
-	var preview billing.InvoicePreview
+	var preview billing.Preview
 	require.NoError(t, json.Unmarshal(raw, &preview))
 	var page billing.PSPID
 	for _, option := range preview.PaymentOptions {
@@ -876,7 +876,7 @@ func ccbillMembership(t *testing.T) (*authorityWorld, *providerLedger, []billing
 func ccbillReservation(t *testing.T, raw []byte) string {
 	t.Helper()
 	var result struct {
-		Payment billing.InvoicePayment `json:"payment"`
+		Payment billing.PaymentState `json:"payment"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &result))
 	require.NotNil(t, result.Payment.NextAction, string(raw))
@@ -900,13 +900,13 @@ func secondLateSale(t *testing.T, canceled bool) {
 	// Alice opens a CCBill page, lets it lapse and opens another; the invoice
 	// closes, and she buys the membership by card instead.
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
-		Payment: &billing.InvoicePaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page-1"})
+		Payment: &billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page-1"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := readCheckout(t, raw)
 	first := ccbillReservation(t, raw)
 	a.clock.Advance(61 * time.Minute)
-	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: 10_000_000,
-		Payment: billing.InvoicePaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page-2"})
+	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: 10_000_000,
+		Payment: billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page-2"})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	second := ccbillReservation(t, raw)
 	require.NotEqual(t, first, second)
@@ -918,7 +918,7 @@ func secondLateSale(t *testing.T, canceled bool) {
 		advanceTo(a.world, invoice.ExpiresAt.Add(time.Minute))
 	}
 	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
-		Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "card"})
+		Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "card"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	bought := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, bought.Status, string(raw))
@@ -985,16 +985,16 @@ func secondLateSale(t *testing.T, canceled bool) {
 func lateChallengeBesideSale(t *testing.T, elsewhere bool) {
 	a, provider, lines, page := ccbillMembership(t)
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
-		Payment: &billing.InvoicePaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page"})
+		Payment: &billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := readCheckout(t, raw)
 	reservation := ccbillReservation(t, raw)
 	a.clock.Advance(61 * time.Minute)
-	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: 10_000_000, Reusable: ptr(true),
-		Payment: billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242", Decline: "auth"})}}, map[string]string{"Idempotency-Key": "challenged"})
+	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: 10_000_000, Reusable: ptr(true),
+		Payment: billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242", Decline: "auth"})}}, map[string]string{"Idempotency-Key": "challenged"})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	challenged := readCheckout(t, raw)
-	require.Equal(t, billing.InvoicePaymentRequiresAction, challenged.Payment.Status, string(raw))
+	require.Equal(t, billing.PaymentIntentRequiresAction, challenged.Payment.Status, string(raw))
 	require.NotNil(t, challenged.Payment.NextAction, string(raw))
 	intent, _, ok := strings.Cut(challenged.Payment.NextAction.Payload["client_secret"], "_secret_")
 	require.True(t, ok)
@@ -1003,7 +1003,7 @@ func lateChallengeBesideSale(t *testing.T, elsewhere bool) {
 	alice := customerOf(a.alice)
 	if elsewhere {
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
-			Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "mastercard", Last4: "4444"})}}, map[string]string{"Idempotency-Key": "card"})
+			Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "mastercard", Last4: "4444"})}}, map[string]string{"Idempotency-Key": "card"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 	}
 	status, body := ccbillNotice(t, a, "NewSaleSuccess", ccbillLateSale(a, reservation, "0778899001122334471", "0812233445566778841"))

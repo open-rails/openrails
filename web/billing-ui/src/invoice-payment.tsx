@@ -19,7 +19,7 @@ import type {
   Invoice,
   CheckoutSession,
   CollectionAttempt,
-  InvoicePaymentInput,
+  PaymentInput,
   PaymentMethod,
 } from "./client/types"
 import { PayButton, TrustLine } from "./components/pay-button"
@@ -528,7 +528,7 @@ function CollectionPayment<T extends Payable>({
 
   // pay answers whether the payment went through (or awaits its rail).
   const pay = async (
-    payment: () => Promise<InvoicePaymentInput>,
+    payment: () => Promise<PaymentInput>,
     preserveUnconfirmed = false,
     reusable?: boolean
   ): Promise<boolean> => {

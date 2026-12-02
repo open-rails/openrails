@@ -12,7 +12,13 @@ import { errorText } from "#orck/admin/lib/error-text"
 import { formatDate, formatNativeAmount } from "#orck/admin/lib/format"
 import { Link, useParams, useSearchParams } from "#orck/admin/router"
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
-import type { CheckoutSession } from "#orck/client/generated/wire"
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from "#orck/admin/components/ui/card"
+import type { CheckoutFacts, CheckoutSession } from "#orck/client/generated/wire"
 
 const customer = (session: CheckoutSession) => (
   <Link className="underline" to={`/customers/${session.customer_id}`}>
@@ -174,6 +180,50 @@ export function CheckoutSessionDetailPage() {
       {session.payment.last_payment_error && (
         <p className="text-sm text-destructive">{session.payment.last_payment_error.message}</p>
       )}
+      {session.facts && <CheckoutFactsCard checkout={session.facts} />}
     </div>
+  )
+}
+
+// What OpenRails recorded of a checkout: the customer's purchase number,
+// where they are and the merchant's attribution; the dates above say how far
+// they got.
+function CheckoutFactsCard({ checkout }: { checkout: CheckoutFacts }) {
+  const a = checkout.attribution
+  const attribution = [a.source, a.medium, a.campaign, a.term, a.content, a.referrer, a.affiliate]
+    .filter(Boolean)
+    .join(" · ")
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <AdminMessage id={"Checkout"} />
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-3 text-sm @min-[40rem]/page:grid-cols-2">
+        <p>
+          <AdminMessage id={"Customer type: "} />
+          {checkout.customer_type}
+        </p>
+        <p>
+          <AdminMessage id={"Purchase number: "} />
+          {checkout.purchase_number}
+        </p>
+        <p>
+          <AdminMessage id={"Country: "} />
+          {checkout.country
+            ? `${checkout.country} (${checkout.country_source})`
+            : "—"}
+        </p>
+        <p>
+          <AdminMessage id={"Language: "} />
+          {checkout.language ?? "—"}
+        </p>
+        <p>
+          <AdminMessage id={"Attribution: "} />
+          {attribution || "—"}
+        </p>
+      </CardContent>
+    </Card>
   )
 }

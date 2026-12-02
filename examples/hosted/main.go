@@ -138,7 +138,7 @@ func billingRoutes(r *gin.Engine, ak *authkit.Client, bill *openrails.Client, s 
 		}
 		session, err := bill.CreateCheckoutSession(c, key, billing.CreateCheckoutSessionParams{
 			CustomerID: customer,
-			Lines:      []billing.InvoiceLineParams{{PriceID: price}},
+			Lines:      []billing.LineParams{{PriceID: price}},
 			PayURL: &billing.CheckoutPayURLParams{
 				SuccessURL: s.PublicURL + "/?checkout={CHECKOUT_SESSION_ID}",
 				CancelURL:  new(s.PublicURL + "/"),

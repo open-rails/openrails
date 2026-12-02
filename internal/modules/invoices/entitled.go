@@ -31,7 +31,7 @@ func refuseUnentitled(ctx context.Context, q *gen.Queries, merchantID, customerI
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	held, err := q.CheckDerivedEntitlements(ctx, gen.CheckDerivedEntitlementsParams{MerchantID: merchantID, CustomerIds: []uuid.UUID{customerID},
-		Entitlements: keys, AtTime: at, RowLimit: int32(len(keys))}) // #nosec G115 -- at most MaxInvoiceLines × syntax.MaxRequiredEntitlements
+		Entitlements: keys, AtTime: at, RowLimit: int32(len(keys))}) // #nosec G115 -- at most billing.MaxLines × syntax.MaxRequiredEntitlements
 	if err != nil {
 		return err
 	}
@@ -51,7 +51,7 @@ func refuseUnentitled(ctx context.Context, q *gen.Queries, merchantID, customerI
 			}
 		}
 		if len(missing) > 0 {
-			l.Refusal = &billing.InvoiceLineRefusal{Code: RefusalEntitlementRequired, Missing: missing,
+			l.Refusal = &billing.LineRefusal{Code: RefusalEntitlementRequired, Missing: missing,
 				Message: "The product sells only to customers who hold " + strings.Join(missing, ", ") + "."}
 		}
 	}

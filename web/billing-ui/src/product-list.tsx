@@ -12,7 +12,7 @@ import { BuyButton } from "#orck/buy-button"
 import type {
   CheckoutSession,
   FixedPrice,
-  InvoiceAttribution,
+  Attribution,
   Product,
 } from "#orck/client/types"
 import type { PaymentFallbacks } from "#orck/fallbacks"
@@ -47,7 +47,7 @@ export interface ProductListProps {
   /** Payment providers kept back until others fail on the checkout. */
   fallbacks?: PaymentFallbacks
   /** Where the host's page says the customer came from (utm_*, referrer). */
-  attribution?: InvoiceAttribution
+  attribution?: Attribution
   appearance?: BillingAppearance
   className?: string
 }

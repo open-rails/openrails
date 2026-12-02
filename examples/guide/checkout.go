@@ -13,7 +13,7 @@ func Checkout(ctx context.Context, shop *openrails.Client, customer billing.Cust
 	// key is made when the buyer decides, stored, and resent on every retry.
 	session, err := shop.CreateCheckoutSession(ctx, key, billing.CreateCheckoutSessionParams{
 		CustomerID: customer,
-		Lines:      []billing.InvoiceLineParams{{PriceID: price}},
+		Lines:      []billing.LineParams{{PriceID: price}},
 		PayURL: &billing.CheckoutPayURLParams{
 			SuccessURL: "https://shop.example/thanks?checkout={CHECKOUT_SESSION_ID}",
 			CancelURL:  new("https://shop.example/cart"),

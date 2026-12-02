@@ -20,7 +20,7 @@ import (
 // openPurchase prepares the customer's checkout for the requested quantity.
 func openPurchase(t *testing.T, a *authorityWorld, price billing.PriceID, quantity int) billing.CheckoutSession {
 	t.Helper()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price, Quantity: ptr(quantity)}}})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price, Quantity: ptr(quantity)}}})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	session := readCheckout(t, raw)
 	require.Equal(t, billing.CheckoutSessionOriginCustomer, session.Origin)
@@ -31,7 +31,7 @@ func openPurchase(t *testing.T, a *authorityWorld, price billing.PriceID, quanti
 // billFor is the merchant's bill to alice for price.
 func billFor(t *testing.T, a *authorityWorld, key string, price billing.PriceID) *billing.Invoice {
 	t.Helper()
-	bill, err := a.alphaRemote.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: price}}})
+	bill, err := a.alphaRemote.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price}}})
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoiceOriginMerchant, bill.Origin)
 	return bill
@@ -68,7 +68,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, open.Status)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken,
-			billing.PayInvoiceParams{ExpectedTotal: 9_990_000, Payment: billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}},
+			billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}},
 			map[string]string{"Idempotency-Key": "late-bill"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		paid, err := a.alphaRemote.GetInvoice(t.Context(), bill.ID)
@@ -94,7 +94,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		passlessFleet(t, a.world)
 		_, price := publicSale(t, a, "late-void-bill", 9_990_000, nil)
 		bill := billFor(t, a, "late-void-bill", price.ID)
-		pay := billing.PayInvoiceParams{ExpectedTotal: 9_990_000, Payment: billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}
+		pay := billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken, pay,
 			map[string]string{"Idempotency-Key": "late-void-payment"})
 		require.Equal(t, http.StatusOK, status, string(raw))

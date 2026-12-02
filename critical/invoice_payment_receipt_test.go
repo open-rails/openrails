@@ -25,14 +25,14 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		invoice, err := a.alpha.CreateInvoice(t.Context(), "receipt-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines})
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
-		require.Equal(t, billing.InvoicePaymentRequiresPaymentMethod, invoice.Payment.Status, "an untouched cart has no admitted payment")
+		require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, invoice.Payment.Status, "an untouched cart has no admitted payment")
 		path := "/v1/me/invoices/" + invoice.ID.String() + "/collection-attempt"
 		key := map[string]string{"Idempotency-Key": "accepted-payment"}
 		status, raw := a.request(t, http.MethodGet, path, a.aliceToken, nil, key)
 		require.Equal(t, http.StatusNotFound, status, string(raw))
 		declinedKey := map[string]string{"Idempotency-Key": "declined-payment"}
 		declinedToken := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4002", Decline: "insufficient_funds"})
-		declined := billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: declinedToken}, ExpectedTotal: 30_000_000, Reusable: ptr(true)}
+		declined := billing.PayParams{Payment: billing.PaymentParams{Token: declinedToken}, ExpectedTotal: 30_000_000, Reusable: ptr(true)}
 		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, declined, declinedKey)
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, declinedKey)
@@ -45,11 +45,11 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		afterDecline, err := a.alphaRemote.GetInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, afterDecline.Status)
-		require.Equal(t, billing.InvoicePaymentRequiresPaymentMethod, afterDecline.Payment.Status, "a definitive decline clears the admitted processing state")
+		require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, afterDecline.Payment.Status, "a definitive decline clears the admitted processing state")
 		require.NotNil(t, afterDecline.Payment.LastPaymentError)
 		require.Empty(t, provider.effects(t))
 		token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-		pay := billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: token}, ExpectedTotal: 30_000_000, Reusable: ptr(true)}
+		pay := billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: 30_000_000, Reusable: ptr(true)}
 		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
 		provider.mu.Lock()
 		provider.responseGate = gate
@@ -76,7 +76,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		pending, err := a.alphaRemote.GetInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, pending.Status)
-		require.Equal(t, billing.InvoicePaymentProcessing, pending.Payment.Status)
+		require.Equal(t, billing.PaymentIntentProcessing, pending.Payment.Status)
 		require.Nil(t, pending.Payment.PaymentID)
 		_, err = a.alphaRemote.VoidInvoice(t.Context(), invoice.ID)
 		var refusing *billing.StatusError

@@ -60,7 +60,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		require.Len(t, sessions.Items, 1)
 		session := sessions.Items[0]
 		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
-		require.Equal(t, billing.InvoicePaymentProcessing, session.Payment.Status)
+		require.Equal(t, billing.PaymentIntentProcessing, session.Payment.Status)
 		require.Nil(t, session.InvoiceID)
 		jobs, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
@@ -134,7 +134,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		}
 		retained, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoicePaymentProcessing, retained.Payment.Status)
+		require.Equal(t, billing.PaymentIntentProcessing, retained.Payment.Status)
 		require.EqualValues(t, 30_000_000, retained.Total)
 		var archive bytes.Buffer
 		require.Error(t, a.alpha.ExportBillingArchive(t.Context(), &archive), "export cannot turn unresolved money into an apparently complete book")

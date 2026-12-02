@@ -58,9 +58,9 @@ func (s *Service) GetInvoiceCollectionAttempt(ctx context.Context, actor *Invoic
 	return collectionReceipt(ctx, rt.DB.Gen(ctx), attempt)
 }
 
-// GetCheckoutCollectionAttempt reads the checkout's attempt for the original
+// GetCheckoutSessionCollectionAttempt reads the checkout's attempt for the original
 // payment key. It performs no provider read or write.
-func (s *Service) GetCheckoutCollectionAttempt(ctx context.Context, actor *InvoiceActor, id billing.CheckoutSessionID, key string) (*billing.CollectionAttempt, error) {
+func (s *Service) GetCheckoutSessionCollectionAttempt(ctx context.Context, actor *InvoiceActor, id billing.CheckoutSessionID, key string) (*billing.CollectionAttempt, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err

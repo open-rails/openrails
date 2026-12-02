@@ -20,11 +20,11 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 	t.Run("OR-J08-S76/a-hosted-checkout-issues-one-invoice-only-at-settlement", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		price := uniqueSale(t, a, "session-settlement")
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, Attribution: &billing.InvoiceAttribution{Source: ptr("newsletter")}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, Attribution: &billing.Attribution{Source: ptr("newsletter")}}
 		path := "/v1/me/checkout-sessions"
-		status, raw := a.request(t, http.MethodPost, path+"/preview", a.aliceToken, billing.PreviewMyInvoiceParams{Lines: input.Lines})
+		status, raw := a.request(t, http.MethodPost, path+"/preview", a.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: input.Lines})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var preview billing.InvoicePreview
+		var preview billing.Preview
 		require.NoError(t, json.Unmarshal(raw, &preview))
 		require.Len(t, preview.Lines, 1)
 		status, raw = a.request(t, http.MethodPost, path, a.aliceToken, input)
@@ -51,14 +51,14 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.Equal(t, session.ID, replay.ID)
 		require.Zero(t, bills())
 		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
-		pay := billing.PayInvoiceParams{ExpectedTotal: session.Total, Payment: billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}
+		pay := billing.PayParams{ExpectedTotal: session.Total, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}
 		key := map[string]string{"Idempotency-Key": "checkout-session-pay"}
 		payPath := path + "/" + session.ID.String() + "/pay"
 		status, raw = a.request(t, http.MethodPost, payPath, a.aliceToken, pay, key)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var awaiting billing.CheckoutSession
 		require.NoError(t, json.Unmarshal(raw, &awaiting))
-		require.Equal(t, billing.InvoicePaymentRequiresAction, awaiting.Payment.Status)
+		require.Equal(t, billing.PaymentIntentRequiresAction, awaiting.Payment.Status)
 		require.Nil(t, awaiting.InvoiceID)
 		require.Zero(t, bills())
 		require.NotNil(t, awaiting.Payment.NextAction)
@@ -95,7 +95,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 	t.Run("OR-J08-S77/a-card-decline-and-a-later-success-keep-distinct-checkout-receipts", func(t *testing.T) {
 		a, provider := newPaymentWorld(t)
 		price := uniqueSale(t, a, "session-card")
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input)
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var session billing.CheckoutSession
@@ -103,7 +103,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		base := "/v1/me/checkout-sessions/" + session.ID.String()
 		pay := func(key, token string) (int, []byte) {
 			t.Helper()
-			input := billing.PayInvoiceParams{ExpectedTotal: session.Total, Payment: billing.InvoicePaymentParams{Token: token}}
+			input := billing.PayParams{ExpectedTotal: session.Total, Payment: billing.PaymentParams{Token: token}}
 			return a.request(t, http.MethodPost, base+"/pay", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 		}
 		receipt := func(key string) billing.CollectionAttempt {
@@ -143,8 +143,8 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Len(t, provider.effects(t), 1)
 		require.Equal(t, declined, receipt("checkout-declined"))
-		status, raw = a.request(t, http.MethodPost, base+"/pay", a.aliceToken, billing.PayInvoiceParams{
-			ExpectedTotal: session.Total, Payment: billing.InvoicePaymentParams{Token: success}, Reusable: ptr(true),
+		status, raw = a.request(t, http.MethodPost, base+"/pay", a.aliceToken, billing.PayParams{
+			ExpectedTotal: session.Total, Payment: billing.PaymentParams{Token: success}, Reusable: ptr(true),
 		}, map[string]string{"Idempotency-Key": "checkout-succeeded"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), string(billing.CodeIdempotencyKeyReused))
@@ -168,7 +168,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 				var session billing.CheckoutSession
 				require.NoError(t, json.Unmarshal(raw, &session))
 				path := checkoutPath + "/" + session.ID.String()
-				pay := billing.PayInvoiceParams{ExpectedTotal: amount, Payment: billing.InvoicePaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}
+				pay := billing.PayParams{ExpectedTotal: amount, Payment: billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}
 				status, raw = a.request(t, http.MethodPost, path+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "late-ccbill"})
 				require.Equal(t, http.StatusOK, status, string(raw))
 				reservation := ccbillReservation(t, raw)
@@ -181,7 +181,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 				if held {
 					card := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
 					status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
-						Lines: lines, ExpectedTotal: ptr(int64(amount)), Payment: &billing.InvoicePaymentParams{Token: card},
+						Lines: lines, ExpectedTotal: ptr(int64(amount)), Payment: &billing.PaymentParams{Token: card},
 					}, map[string]string{"Idempotency-Key": "replacement-card"})
 					require.Equal(t, http.StatusCreated, status, string(raw))
 				}
@@ -220,7 +220,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
 		price := uniqueSale(t, a, "session-expiry")
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input)
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var session billing.CheckoutSession
@@ -245,8 +245,8 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		_, price := publicSale(t, a, "one-call-checkout", 9_990_000, nil)
 		const path = "/v1/me/checkout-sessions"
 		params := billing.CreateMyCheckoutSessionParams{
-			Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)),
-			Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})},
+			Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)),
+			Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})},
 		}
 		status, raw := a.request(t, http.MethodPost, path, a.aliceToken, params)
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
@@ -271,9 +271,9 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 	t.Run("OR-J08-S82/shoppers-use-checkout-and-can-still-pay-an-issued-bill", func(t *testing.T) {
 		a, provider := newPaymentWorld(t)
 		_, price := publicSale(t, a, "issued-invoice", 9_990_000, nil)
-		lines := []billing.InvoiceLineParams{{PriceID: price.ID}}
+		lines := []billing.LineParams{{PriceID: price.ID}}
 		for _, path := range []string{"/v1/me/invoices", "/v1/me/invoices/preview"} {
-			status, raw := a.request(t, http.MethodPost, path, a.aliceToken, billing.PreviewMyInvoiceParams{Lines: lines})
+			status, raw := a.request(t, http.MethodPost, path, a.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: lines})
 			require.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, status, string(raw))
 		}
 		invoice := billFor(t, a, "issued-invoice", price.ID)
@@ -285,7 +285,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		status, raw = a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, nil)
 		require.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, status, string(raw))
 		card := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-		payment := billing.PayInvoiceParams{ExpectedTotal: invoice.Total, Payment: billing.InvoicePaymentParams{Token: card}}
+		payment := billing.PayParams{ExpectedTotal: invoice.Total, Payment: billing.PaymentParams{Token: card}}
 		status, raw = a.request(t, http.MethodPost, path+"/pay", a.aliceToken, payment, map[string]string{"Idempotency-Key": "pay-issued-invoice"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var paid billing.Invoice
@@ -293,7 +293,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.Equal(t, invoice.ID, paid.ID)
 		require.Equal(t, billing.InvoicePaid, paid.Status)
 		require.Nil(t, paid.CheckoutSessionID)
-		status, raw = a.request(t, http.MethodPost, path+"/confirm", a.aliceToken, billing.ConfirmInvoiceParams{})
+		status, raw = a.request(t, http.MethodPost, path+"/confirm", a.aliceToken, billing.ConfirmParams{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Len(t, provider.effects(t), 1)
 	})

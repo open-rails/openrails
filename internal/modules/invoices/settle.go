@@ -218,7 +218,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 		}
 		return "", err
 	}
-	invoice.Status, invoice.PaymentStatus = string(billing.InvoicePaid), string(billing.InvoicePaymentSucceeded)
+	invoice.Status, invoice.PaymentStatus = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded)
 	if err := subscriptions.WithdrawInvoicePaymentNotices(ctx, d, invoice.CustomerID, invoice.ID); err != nil {
 		return "", err
 	}
@@ -290,7 +290,7 @@ func (s *Service) stillBuyable(ctx context.Context, q *gen.Queries, merchantID, 
 	return entitled(ctx, q, merchantID, customerID, lines, at)
 }
 
-func (s *Service) frozenClaimRefusal(ctx context.Context, q *gen.Queries, merchantID, customerID, holderID uuid.UUID, lines []gen.BillingInvoiceLine, at time.Time) (*billing.InvoiceLineRefusal, error) {
+func (s *Service) frozenClaimRefusal(ctx context.Context, q *gen.Queries, merchantID, customerID, holderID uuid.UUID, lines []gen.BillingInvoiceLine, at time.Time) (*billing.LineRefusal, error) {
 	held := &Quote{Lines: make([]QuotedLine, 0, len(lines))}
 	for _, l := range lines {
 		if l.ClaimKey == nil {
@@ -547,13 +547,13 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, attemptID u
 	if _, err := q.SetInvoiceDeclined(ctx, gen.SetInvoiceDeclinedParams{MerchantID: invoice.MerchantID, ID: invoice.ID, AttemptID: attemptID, LastPaymentError: raw, Now: now}); err != nil {
 		return err
 	}
-	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.InvoicePaymentRequiresPaymentMethod)
+	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.PaymentIntentRequiresPaymentMethod)
 	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.payment_failed", now, map[string]any{"reason": failure.Reason})
 }
 
 // Pending records that the invoice's live attempt waits for the customer
 // (requires_action) or the provider (processing).
-func (s *Service) Pending(ctx context.Context, invoiceID, attemptID uuid.UUID, status billing.InvoicePaymentStatus) error {
+func (s *Service) Pending(ctx context.Context, invoiceID, attemptID uuid.UUID, status billing.PaymentIntentStatus) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -567,7 +567,7 @@ func (s *Service) Pending(ctx context.Context, invoiceID, attemptID uuid.UUID, s
 	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: mid.UUID(), ID: attemptID, Status: string(status), Now: now}); err != nil {
 		return err
 	}
-	if status != billing.InvoicePaymentRequiresAction {
+	if status != billing.PaymentIntentRequiresAction {
 		return nil
 	}
 	invoice, err := s.load(ctx, q, mid.UUID(), invoiceID, false)
@@ -636,7 +636,7 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 		switch {
 		case invoice.HasRecurring():
 			return ErrRecurringLine
-		case invoice.AwaitsCustomer() || invoice.PaymentStatus == string(billing.InvoicePaymentProcessing):
+		case invoice.AwaitsCustomer() || invoice.PaymentStatus == string(billing.PaymentIntentProcessing):
 			return ErrInProgress
 		case !Payable(invoice.BillingInvoice):
 			return ErrNotPayable

@@ -34,11 +34,11 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 		require.NoError(t, err)
 
 		input := billing.CreateMyCheckoutSessionParams{
-			Lines:         []billing.InvoiceLineParams{{PriceID: price.ID, Quantity: ptr(3)}},
+			Lines:         []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}},
 			ExpectedTotal: ptr(int64(30_000_000)),
-			Attribution:   &billing.InvoiceAttribution{Source: ptr("newsletter")},
+			Attribution:   &billing.Attribution{Source: ptr("newsletter")},
 			Reusable:      ptr(true),
-			Payment: &billing.InvoicePaymentParams{
+			Payment: &billing.PaymentParams{
 				Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"}),
 			},
 		}

@@ -35,7 +35,7 @@ type mixedSale struct {
 	a        *authorityWorld
 	p        *providerLedger
 	customer billing.CustomerID
-	lines    []billing.InvoiceLineParams
+	lines    []billing.LineParams
 }
 
 func newMixedSale(t *testing.T, configure ...func(*world)) *mixedSale {
@@ -50,13 +50,13 @@ func newMixedSale(t *testing.T, configure ...func(*world)) *mixedSale {
 	require.NoError(t, err)
 	toolkitPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: toolkit.ID, Key: "toolkit", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 90_000_000}})
 	require.NoError(t, err)
-	return &mixedSale{a: a, p: p, customer: billing.CustomerID(uuid.MustParse(a.alice.ID)), lines: []billing.InvoiceLineParams{{PriceID: packPrice.ID}, {PriceID: toolkitPrice.ID}}}
+	return &mixedSale{a: a, p: p, customer: billing.CustomerID(uuid.MustParse(a.alice.ID)), lines: []billing.LineParams{{PriceID: packPrice.ID}, {PriceID: toolkitPrice.ID}}}
 }
 
 func (m *mixedSale) buy(t *testing.T, key string) billing.PaymentID {
 	t.Helper()
 	input := billing.CreateMyCheckoutSessionParams{Lines: m.lines, ExpectedTotal: ptr(int64(100_000_000)), Reusable: ptr(true),
-		Payment: &billing.InvoicePaymentParams{Token: m.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+		Payment: &billing.PaymentParams{Token: m.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := m.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, m.a, raw)
@@ -337,7 +337,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: pack.ID, Key: "small-pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
-	m.lines = []billing.InvoiceLineParams{{PriceID: price.ID}, m.lines[1]}
+	m.lines = []billing.LineParams{{PriceID: price.ID}, m.lines[1]}
 	payment := m.buy(t, "mixed-excess-across-lapse")
 	lot := paymentLot(t, a.alpha, m.customer, payment)
 	grant, err := a.alpha.GetCreditGrant(t.Context(), lot)
@@ -419,7 +419,7 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: pack.ID, Key: "small-pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
-	m.lines = []billing.InvoiceLineParams{{PriceID: price.ID}, m.lines[1]}
+	m.lines = []billing.LineParams{{PriceID: price.ID}, m.lines[1]}
 	payment := m.buy(t, "mixed-arrears-excess")
 	lot := paymentLot(t, a.alpha, m.customer, payment)
 	grant, err := a.alpha.GetCreditGrant(t.Context(), lot)

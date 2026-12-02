@@ -13,7 +13,7 @@ import type { BillingClient } from "./client/client"
 import type {
   Cart as CartData,
   CheckoutSession,
-  InvoiceAttribution,
+  Attribution,
 } from "./client/types"
 import { PayButton } from "./components/pay-button"
 import type { PaymentFallbacks } from "./fallbacks"
@@ -38,7 +38,7 @@ export interface CartProps {
   /** Payment providers kept back until others fail on the checkout. */
   fallbacks?: PaymentFallbacks
   /** Where the host's page says the customer came from (utm_*, referrer). */
-  attribution?: InvoiceAttribution
+  attribution?: Attribution
   appearance?: BillingAppearance
   className?: string
 }

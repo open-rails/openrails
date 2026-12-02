@@ -63,7 +63,7 @@ func hostedBrowser(t *testing.T, browserCase string) (*authorityWorld, *provider
 	if browserCase == "OR-HOSTED-03" {
 		price := hostProduct(t, a.alpha, "browser-checkout")
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, map[string]any{
-			"lines":   []billing.InvoiceLineParams{{PriceID: price.ID}},
+			"lines":   []billing.LineParams{{PriceID: price.ID}},
 			"pay_url": map[string]bool{"embedded": true},
 		}, map[string]string{"Idempotency-Key": "browser-checkout", "Origin": merchant.URL})
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
