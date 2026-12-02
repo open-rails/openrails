@@ -3858,6 +3858,11 @@
       "name": "A chargeback notice of one of a customer's two NMI schedules on one card ends what the reversed charge bought and deletes the charged schedule at NMI though destructive actions are disarmed, its stop naming the case; the other schedule, whose payment stands, waits for arming, then gets a merchant cancel naming the case, keeps access to the end of its paid period, is deleted at NMI and then ends; NMI's renewal run never bills the card again"
     },
     {
+      "id": "OR-J46-S30",
+      "journey": "J46",
+      "name": "The dispute monitor and the VAMP and ECM ratios read a PSP's payments and cases on read: no table keeps network counts, records written straight to the tables are what they count, and a deleted sale or an inquiry counts in no ratio"
+    },
+    {
       "id": "OR-J43-S08",
       "journey": "J43",
       "name": "An operation's attempting entry is written before its provider call and outlives the process dying mid-call; recovery only appends"

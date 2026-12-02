@@ -60,6 +60,7 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S27/a-failed-nmi-chargeback-match-is-retried-and-books-the-entry-once", disputeNMIMatchFails)
 	t.Run("OR-J46-S28/credits-bought-with-another-card-remain-spendable-after-a-chargeback", disputeOtherCardCredits)
 	t.Run("OR-J46-S29/another-provider-billed-subscription-on-the-card-keeps-its-paid-period", disputeOtherKeepsPaidPeriod)
+	t.Run("OR-J46-S30/the-program-ratios-are-read-from-the-records", disputeRatiosFromRecords)
 }
 
 // finality is what a chargeback-canceled subscription's reads and resumes
@@ -1146,6 +1147,76 @@ func disputeMastercardLag(t *testing.T) {
 	vamp := standing(t, s.a, billing.ProgramVisaVAMP, at)
 	require.EqualValues(t, 4, vamp.Count)
 	require.EqualValues(t, 400, vamp.Denominator, "the month's own sales")
+}
+
+// recordSales writes n settled card sales of brand on day straight to
+// payments, deleted ones when deleted, copying base's customer, invoice and
+// PSP: no writer runs, so nothing could keep a count of them.
+func recordSales(t *testing.T, a *authorityWorld, base billing.PaymentID, day time.Time, brand string, n int, deleted bool) {
+	t.Helper()
+	_, err := a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
+		` (merchant_id, channel, rail, psp_id, transaction_id, amount, list_amount, currency, status, purchased_at, customer_id, invoice_id, money_movement, card_brand, deleted_at)
+		SELECT b.merchant_id, b.channel, b.rail, b.psp_id, 'recorded-' || $3::text || '-' || ($5::boolean)::text || '-' || to_char($4::timestamptz, 'YYYYMMDD') || '-' || g,
+			b.amount, b.list_amount, b.currency, 'succeeded', $4::timestamptz, b.customer_id, b.invoice_id, 'rail', $3::text, CASE WHEN $5::boolean THEN $4::timestamptz END
+		FROM `+pgx.Identifier{a.schema, "payments"}.Sanitize()+` b, generate_series(1, $6::int) g
+		WHERE b.merchant_id = $1 AND b.id = $2`,
+		a.alpha.MerchantID().UUID(), base.UUID(), brand, day, deleted, n)
+	require.NoError(t, err)
+}
+
+// recordCases writes n cases of kind on network on day straight to
+// disputes, on base's PSP. A fraud warning names base's charge; the others
+// name none, as an unmatched NMI entry does.
+func recordCases(t *testing.T, a *authorityWorld, base billing.PaymentID, day time.Time, network string, kind billing.DisputeKind, n int) {
+	t.Helper()
+	_, err := a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "disputes"}.Sanitize()+
+		` (merchant_id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, amount, currency, status, disputed_at, chargeback_at,
+			observed_via, actionable, response)
+		SELECT b.merchant_id, b.psp_id, b.rail, 'recorded-' || $3::text || '-' || $4::text || '-' || to_char($5::timestamptz, 'YYYYMMDD') || '-' || g,
+			CASE WHEN $3::text = 'fraud_warning' THEN b.customer_id END, CASE WHEN $3::text = 'fraud_warning' THEN b.id END, $3::text, $4::text, 'fraud',
+			CASE WHEN $3::text = 'fraud_warning' THEN b.amount END, CASE WHEN $3::text = 'fraud_warning' THEN b.currency END,
+			CASE WHEN $3::text = 'fraud_warning' THEN 'unreported' ELSE 'open' END, $5::timestamptz, CASE WHEN $3::text = 'chargeback' THEN $5::timestamptz END,
+			'notice', CASE WHEN $3::text = 'fraud_warning' THEN false END, CASE WHEN $3::text = 'fraud_warning' THEN 'recorded' END
+		FROM `+pgx.Identifier{a.schema, "payments"}.Sanitize()+` b, generate_series(1, $6::int) g
+		WHERE b.merchant_id = $1 AND b.id = $2`,
+		a.alpha.MerchantID().UUID(), base.UUID(), string(kind), network, day, n)
+	require.NoError(t, err)
+}
+
+// The dispute monitor and the program ratios read a PSP's payments and cases
+// as they are: no table keeps network counts, and records written straight
+// to the tables, by no writer that could keep one, are what they count. A
+// deleted sale and an inquiry count in no ratio.
+func disputeRatiosFromRecords(t *testing.T) {
+	s := newSales(t)
+	base := s.buy(t, "records-sale")
+	var rollup *string
+	require.NoError(t, s.a.pool.QueryRow(t.Context(), "SELECT to_regclass($1)::text", s.a.schema+".network_activity_daily").Scan(&rollup))
+	require.Nil(t, rollup, "no table keeps network counts")
+
+	now := s.a.clock.Now().UTC()
+	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -1, 0)
+	recordSales(t, s.a, base.ID, month.AddDate(0, -1, 4), "mastercard", 100, false)
+	recordSales(t, s.a, base.ID, month.AddDate(0, 0, 2), "visa", 40, false)
+	recordSales(t, s.a, base.ID, month.AddDate(0, 0, 2), "visa", 5, true)
+	recordCases(t, s.a, base.ID, month.AddDate(0, 0, 5), "visa", billing.DisputeChargeback, 2)
+	recordCases(t, s.a, base.ID, month.AddDate(0, 0, 5), "visa", billing.DisputeInquiry, 1)
+	recordCases(t, s.a, base.ID, month.AddDate(0, 0, 6), "visa", billing.DisputeKind("fraud_warning"), 1)
+	recordCases(t, s.a, base.ID, month.AddDate(0, 0, 7), "mastercard", billing.DisputeChargeback, 3)
+
+	at := month.AddDate(0, 0, 10)
+	vamp := standing(t, s.a, billing.ProgramVisaVAMP, at)
+	require.Equal(t, *base.PSPID, vamp.PSPID)
+	require.EqualValues(t, 3, vamp.Count, "two chargebacks and a fraud warning; an inquiry is none")
+	require.EqualValues(t, 40, vamp.Denominator, "the month's settled Visa sales; a deleted one is none")
+	ecp := standing(t, s.a, billing.ProgramMastercardECP, at)
+	require.EqualValues(t, 3, ecp.Count)
+	require.EqualValues(t, 100, ecp.Denominator, "the month before's Mastercard sales")
+
+	window := &billing.MetricsRange{From: month.Format(time.DateOnly), To: month.AddDate(0, 1, -1).Format(time.DateOnly)}
+	ratios := only(t, metricTable(t, s.a.alpha, billing.QueryMetricsParams{Measures: []string{"vamp_ratio", "ecm_ratio"}, Range: window}))
+	require.InDelta(t, 3.0/40, fraction(t, ratios["vamp_ratio"]), 1e-12, "the measure counts as the monitor does")
+	require.InDelta(t, 3.0/100, fraction(t, ratios["ecm_ratio"]), 1e-12)
 }
 
 // The VAMP level in force is the evaluated month's: 2.2% in March 2026,
