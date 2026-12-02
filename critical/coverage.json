@@ -6145,7 +6145,7 @@
     {
       "id": "OR-J38-S125",
       "journey": "J38",
-      "name": "A console refund whose answer is lost keeps its dialog open, and trying again sends the same Idempotency-Key, so the payment is refunded once; another refund of the same payment gets a key of its own"
+      "name": "A console refund whose answer is lost keeps its dialog open, and trying again sends the same Idempotency-Key, so the payment is refunded once; edited after a lost answer, it still sends that key, billing answers idempotency_key_reused, and the console reloads the payment and closes the dialog instead of refunding again; after a real Stripe decline (refund_failed) trying again is a new refund with a new key; Stripe refunds each amount once, in cents"
     },
     {
       "id": "OR-J38-S126",

@@ -297,9 +297,9 @@ function RefundDialog({
     BigInt(payment.amount) - BigInt(payment.amount_refunded)
   ).toString()
   const queryClient = useQueryClient()
-  // One refund keeps one key until it succeeds, so a retry after a lost
-  // answer replays it instead of refunding again. Other terms get a new key.
-  const attempt = React.useRef<{ terms: string; key: string } | null>(null)
+  // One refund keeps one key until billing settles it, whatever is edited
+  // meanwhile: a retry after a lost answer replays it, never refunds again.
+  const attempt = React.useRef<string | null>(null)
   const refund = useMutation(
     adminMutations.refundPayment(
       queryClient,
@@ -322,16 +322,13 @@ function RefundDialog({
         BigInt(amount) > BigInt(remaining)
       )
         return
-      const terms = JSON.stringify([amount, value.reason, value.revokeAccess])
-      if (attempt.current?.terms !== terms) {
-        attempt.current = { terms, key: crypto.randomUUID() }
-      }
+      const key = (attempt.current ??= crypto.randomUUID())
       try {
         const result = await refund.mutateAsync({
           amount,
           reason: value.reason,
           revokeAccess: value.revokeAccess,
-          idempotencyKey: attempt.current.key,
+          idempotencyKey: key,
         })
         attempt.current = null
         toast.success(
@@ -339,14 +336,21 @@ function RefundDialog({
         )
         handleOpenChange(false)
       } catch (err) {
-        // A refusal or a provider decline is final: the next try is a new
-        // refund. A lost answer or an outage keeps the key so a retry replays.
-        if (
-          err instanceof ApiError &&
-          err.code &&
-          (err.status < 500 || err.code === "refund_failed")
-        )
+        const code = err instanceof ApiError ? err.code : undefined
+        if (code === "idempotency_key_reused") {
+          // An earlier try of this refund reached billing with other terms;
+          // the reloaded payment shows what it did.
           attempt.current = null
+          toast.error("This refund was already sent", {
+            description:
+              "The payment is reloaded. Check its refunds before refunding again.",
+          })
+          handleOpenChange(false)
+          return
+        }
+        // Only a decline proves nothing was refunded: the next try is a new
+        // refund. Any other failure keeps the key.
+        if (code === "refund_failed") attempt.current = null
         toastApiError(err, "Refund payment")
       }
     },

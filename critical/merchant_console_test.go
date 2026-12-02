@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -649,21 +650,46 @@ products:
 	})
 
 	t.Run("OR-J38-S125/console-refund-retried-after-a-lost-answer-refunds-once", func(t *testing.T) {
-		a, _, sub := purchasedMembershipWith(t, 24)
+		a, provider, sub := purchasedMembershipWith(t, 24)
 		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
 		id := paid.Items[0].ID
 		staff := consoleStaff(t, a, "console-refunds", billing.MerchantCustomerRead, billing.MerchantCustomerManage)
-		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "payment": id.String()}, nil,
+		// Stripe declines refunds while refusing is on.
+		refuse := func(on bool) consoleAction {
+			return func(context.Context) (any, error) {
+				provider.mu.Lock()
+				provider.refuseRefund = on
+				provider.mu.Unlock()
+				return map[string]bool{"refusing": on}, nil
+			}
+		}
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "payment": id.String()},
+			map[string]consoleAction{"refuse-refunds": refuse(true), "allow-refunds": refuse(false)},
 			"console-refund-retried-after-a-lost-answer-refunds-once")
-		require.Equal(t, 3, counts["POST /v1/admin/payments/"+id.String()+"/refunds"])
-		// The retry after the lost answer replayed the first refund; the
-		// second amount was a refund of its own.
+		require.Equal(t, 6, counts["POST /v1/admin/payments/"+id.String()+"/refunds"])
+		// Each lost answer's retry refunded nothing again, edited or not; the
+		// declined refund moved nothing and its retry was a refund of its own.
 		payment, err := a.alpha.GetPayment(t.Context(), id)
 		require.NoError(t, err)
-		require.EqualValues(t, 3_000_000, payment.AmountRefunded)
-		require.Len(t, payment.Refunds, 2)
+		require.EqualValues(t, 6_000_000, payment.AmountRefunded)
+		var refunded []int64
+		for _, refund := range payment.Refunds {
+			if refund.Status == billing.PaymentSucceeded {
+				refunded = append(refunded, -refund.Amount)
+			}
+		}
+		slices.Sort(refunded)
+		require.Equal(t, []int64{1_000_000, 2_000_000, 3_000_000}, refunded)
+		var cents []int64
+		for _, effect := range provider.effects(t) {
+			if effect.Kind == "refund" {
+				cents = append(cents, effect.Amount)
+			}
+		}
+		slices.Sort(cents)
+		require.Equal(t, []int64{100, 200, 300}, cents, "Stripe refunded each once, in cents")
 	})
 
 	t.Run("OR-J38-S126/console-subscription-dates-filter-the-days-the-list-shows", func(t *testing.T) {

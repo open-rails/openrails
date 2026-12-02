@@ -73,7 +73,7 @@ Checks:
 - `send()` in `src/client/client.ts` sets one retry for GET and none for any other method.
 - The 401 path resends only on `credential_expired`, only once, only with a `tokenSource`.
 - OR-J04-S03 and OR-J04-S04 drive both through a real browser and server.
-- The console's refund keeps one `Idempotency-Key` for its terms until it succeeds (`src/admin/pages/payments/detail.tsx`); OR-J38-S125 retries one whose answer was lost.
+- The console's refund keeps one `Idempotency-Key` until billing settles it, whatever is edited meanwhile, and reloads the payment after every answer (`src/admin/pages/payments/detail.tsx`): `idempotency_key_reused` means an earlier try reached billing, so the dialog closes on the reloaded payment; only a decline (`refund_failed`) starts a new key. OR-J38-S125 retries one whose answer was lost, edits one, and retries a real Stripe decline.
 
 ### 2. Agreement with providers
 Does not apply: the UI renders OpenRails' state; `onPaid` is a hint, and hosts confirm access from their own API.

@@ -1806,19 +1806,11 @@ test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
   page,
 }) => {
   const fx = await fixture<{ payment: string }>(page)
-  // The first refund reaches the server, but its answer is lost.
+  // A lost answer: the refund reaches the server, its answer never the page.
   const keys: string[] = []
-  let lose = true
-  let decline = false
+  let lose = false
   await page.route(/\/v1\/admin\/payments\/[^/]+\/refunds$/, async (route) => {
     keys.push(route.request().headers()["idempotency-key"])
-    if (decline) {
-      decline = false
-      return route.fulfill({
-        status: 502,
-        json: { error: { code: "refund_failed", message: "refund failed" } },
-      })
-    }
     const answer = await route.fetch()
     if (lose) {
       lose = false
@@ -1827,34 +1819,64 @@ test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
     return route.fulfill({ response: answer })
   })
   await open(page, `/payments/${fx.payment}`)
+  const dialog = page.getByRole("dialog")
   const refund = async (amount: string) => {
     await page.getByRole("button", { name: "Refund", exact: true }).click()
-    const dialog = page.getByRole("dialog")
     await dialog.getByLabel(/^Amount/).fill(amount)
     await dialog.getByRole("button", { name: `Refund $${amount}` }).click()
-    return dialog
   }
-  const dialog = await refund("1.00")
-  await expect(
-    page.getByText("Couldn't reach the server").first()
-  ).toBeVisible()
+  // answered waits until the page has sent n refunds and the last one's
+  // answer, or its loss, is handled: the dialog offers amount again.
+  const answered = async (n: number, amount: string) => {
+    await expect.poll(() => keys.length).toBe(n)
+    await expect(
+      dialog.getByRole("button", { name: `Refund $${amount}` })
+    ).toBeEnabled()
+  }
+  const toast = (text: string) =>
+    page.locator("[data-sonner-toast]", { hasText: text })
+
+  lose = true
+  await refund("1.00")
+  await answered(1, "1.00")
+  await expect(toast("Couldn't reach the server").first()).toBeVisible()
   // Its dialog stays open; trying again replays the same refund.
   await dialog.getByRole("button", { name: "Refund $1.00" }).click()
-  await expect(
-    page.locator("[data-sonner-toast]", { hasText: "Refunded" })
-  ).toBeVisible()
+  await expect(toast("Refunded")).toBeVisible()
   await expect(dialog).toBeHidden()
   expect(keys).toHaveLength(2)
   expect(keys[1]).toBe(keys[0])
-  // After the provider declines, trying again is a new refund attempt.
-  decline = true
-  const declined = await refund("2.00")
-  await expect(page.getByText("refund failed").first()).toBeVisible()
-  await declined.getByRole("button", { name: "Refund $2.00" }).click()
-  await expect(declined).toBeHidden()
-  expect(keys).toHaveLength(4)
+
+  // Lost again, then edited: the edit goes with the same key, and billing
+  // answers that it already took that refund; the page reloads instead of
+  // refunding again.
+  lose = true
+  await refund("2.00")
+  await answered(3, "2.00")
   expect(keys[2]).not.toBe(keys[0])
-  expect(keys[3]).not.toBe(keys[2])
+  await dialog.getByLabel("Reason (optional)").fill("Asked twice")
+  await dialog.getByText("Also revoke granted access").click()
+  await dialog.getByRole("button", { name: "Refund $2.00" }).click()
+  await expect(toast("This refund was already sent")).toBeVisible()
+  await expect(dialog).toBeHidden()
+  expect(keys).toHaveLength(4)
+  expect(keys[3]).toBe(keys[2])
+
+  // Stripe declines the next: nothing was refunded, so trying again is a
+  // refund of its own.
+  await act(page, "refuse-refunds")
+  await page.getByRole("button", { name: "Refund", exact: true }).click()
+  await expect(dialog).toContainText("Up to $7.00 can still be refunded")
+  await dialog.getByLabel(/^Amount/).fill("3.00")
+  await dialog.getByRole("button", { name: "Refund $3.00" }).click()
+  await answered(5, "3.00")
+  await expect(toast("Code: refund_failed").first()).toBeVisible()
+  await act(page, "allow-refunds")
+  await dialog.getByRole("button", { name: "Refund $3.00" }).click()
+  await expect(dialog).toBeHidden()
+  expect(keys).toHaveLength(6)
+  expect(keys[4]).not.toBe(keys[2])
+  expect(keys[5]).not.toBe(keys[4])
 })
 
 test.describe(() => {
