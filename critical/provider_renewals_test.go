@@ -230,6 +230,31 @@ func TestProviderRenewals(t *testing.T) {
 		require.Equal(t, int64(1), members["unknown"])
 	})
 
+	t.Run("OR-J60-S45/a-ccbill-decline-delivered-after-its-paid-retry-is-that-renewals-first-attempt", func(t *testing.T) {
+		c := newCCBillRebill(t)
+		declinedAt := c.a.clock.Now().UTC().Truncate(time.Second)
+		// CCBill's retry is delivered first; its decline arrives after.
+		c.a.clock.Advance(72 * time.Hour)
+		c.retry(t, "0912233445566779912")
+		c.decline(t, "0912233445566779911", declinedAt)
+		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, c.a.alpha, c.customer).Status, "the paid retry stands")
+		renewal := c.oneRenewal(t, "0912233445566779911", "0912233445566779912")
+		require.Equal(t, "declined", renewal.FirstOutcome)
+		require.Equal(t, "collected", renewal.Outcome)
+	})
+
+	t.Run("OR-J60-S46/a-ccbill-decline-and-its-paid-retry-are-one-renewal", func(t *testing.T) {
+		c := newCCBillRebill(t)
+		c.decline(t, "0912233445566779921", c.a.clock.Now())
+		require.Equal(t, billing.SubscriptionPastDue, onlySubscription(t, c.a.alpha, c.customer).Status)
+		c.a.clock.Advance(72 * time.Hour)
+		c.retry(t, "0912233445566779922")
+		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, c.a.alpha, c.customer).Status)
+		renewal := c.oneRenewal(t, "0912233445566779921", "0912233445566779922")
+		require.Equal(t, "declined", renewal.FirstOutcome)
+		require.Equal(t, "collected", renewal.Outcome)
+	})
+
 	t.Run("OR-J60-S44/a-renamed-product-keeps-its-accepted-name-on-the-next-provider-renewal", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		schedule, due := *sub.RailSubscriptionID, sub.CurrentPeriodEndsAt.UTC()
@@ -290,6 +315,71 @@ func TestProviderRenewals(t *testing.T) {
 		require.Empty(t, c.unconfirmed(t))
 		require.EqualValues(t, 10_000_000, ccbillPayments(t, c.world, c.alice)[genuine], "recorded once")
 	})
+}
+
+// ccbillRebill is alice's CCBill membership, imported paid through a day
+// past its start, an hour into the day after its paid-through: its rebill is
+// due.
+type ccbillRebill struct {
+	a        *authorityWorld
+	customer billing.CustomerID
+	sub      billing.SubscriptionID
+	start    time.Time
+	paid     time.Time
+}
+
+func newCCBillRebill(t *testing.T) *ccbillRebill {
+	t.Helper()
+	a := ccbillWebhookWorld(t, func(w *world) {
+		now := w.clock.Now().UTC()
+		at := now.Truncate(24 * time.Hour).Add(time.Hour)
+		if at.After(now) {
+			at = at.Add(-24 * time.Hour)
+		}
+		w.clock.Advance(at.Sub(now))
+	})
+	price := ccbillMemberPrice(t, a.alpha)
+	c := &ccbillRebill{a: a, customer: customerOf(a.alice)}
+	c.start = a.clock.Now().UTC().Truncate(time.Second)
+	c.paid = c.start.Add(24 * time.Hour)
+	importLegacyCCBill(t, a, c.start)(legacyCCBillMember(c.customer, price, ccbillStored, "0812233445566778801", c.paid))
+	c.sub = onlySubscription(t, a.alpha, c.customer).ID
+	a.clock.Advance(ccbillPaidThrough(c.paid).Add(time.Hour).Sub(a.clock.Now()))
+	return c
+}
+
+// decline delivers CCBill's RenewalFailure of the rebill, declined at at.
+func (c *ccbillRebill) decline(t *testing.T, transaction string, at time.Time) {
+	t.Helper()
+	status, body := ccbillNotice(t, c.a, "RenewalFailure", map[string]any{"subscriptionId": ccbillStored, "transactionId": transaction, "timestamp": at.UTC().Format(time.DateTime),
+		"failureReason": "Insufficient funds", "failureCode": "BE-113", "renewalDate": c.paid.Format(time.DateOnly), "nextRetryDate": c.paid.Add(72 * time.Hour).Format(time.DateOnly)})
+	require.Equal(t, http.StatusOK, status, body)
+}
+
+// retry delivers CCBill's RenewalSuccess of its retry, approved now.
+func (c *ccbillRebill) retry(t *testing.T, transaction string) {
+	t.Helper()
+	status, body := ccbillNotice(t, c.a, "RenewalSuccess", map[string]any{"subscriptionId": ccbillStored, "transactionId": transaction,
+		"billedAmount": "10.00", "billedCurrencyCode": "840", "nextRenewalDate": c.paid.Add(720 * time.Hour).Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
+	require.Equal(t, http.StatusOK, status, body)
+}
+
+// oneRenewal is the membership's one renewal since its import, attempted by
+// exactly these transactions.
+func (c *ccbillRebill) oneRenewal(t *testing.T, transactions ...string) billing.Renewal {
+	t.Helper()
+	renewals, err := c.a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: c.sub, DueSince: c.start})
+	require.NoError(t, err)
+	require.Len(t, renewals.Items, 1, "%+v", renewals.Items)
+	renewal := renewals.Items[0]
+	tried, err := c.a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: c.sub, RenewalDueAt: renewal.DueAt})
+	require.NoError(t, err)
+	var got []string
+	for _, attempt := range tried.Items {
+		got = append(got, attempt.TransactionID)
+	}
+	require.ElementsMatch(t, transactions, got)
+	return renewal
 }
 
 type cycleInvoice struct {

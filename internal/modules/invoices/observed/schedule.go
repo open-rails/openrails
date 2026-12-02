@@ -196,6 +196,7 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 	}
 	var terms gen.BillingProviderTerm
 	var due time.Time
+	var paidDues []time.Time
 	matches, paid := 0, false
 	for i, candidate := range versions {
 		if _, _, err := termsTimebase(candidate); err != nil {
@@ -218,14 +219,15 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 		} else {
 			candidateDue, err = declinedReceiptCycle(candidate, unpaid, attempt)
 		}
-		if err != nil {
-			paid = paid || errors.Is(err, ErrCyclePaid)
-			if !errors.Is(err, errNoCycle) && !errors.Is(err, ErrCyclePaid) {
-				return Bill{}, err
-			}
+		if err != nil && !errors.Is(err, errNoCycle) && !errors.Is(err, ErrCyclePaid) {
+			return Bill{}, err
+		}
+		paid = paid || errors.Is(err, ErrCyclePaid)
+		if errors.Is(err, errNoCycle) || i+1 < len(versions) && (!candidateDue.Before(versions[i+1].FromDueAt) || !receipt.OccurredAt.Before(versions[i+1].FromDueAt.UTC().Truncate(24*time.Hour))) {
 			continue
 		}
-		if i+1 < len(versions) && (!candidateDue.Before(versions[i+1].FromDueAt) || !receipt.OccurredAt.Before(versions[i+1].FromDueAt.UTC().Truncate(24*time.Hour))) {
+		if err != nil {
+			paidDues = append(paidDues, candidateDue)
 			continue
 		}
 		matches++
@@ -237,7 +239,11 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 		return unpricedRenewal(ctx, q, sub, receipt)
 	}
 	if matches == 0 && paid {
-		return Bill{}, ErrCyclePaid
+		out := &CyclePaidError{}
+		if len(paidDues) == 1 {
+			out.Due = paidDues[0]
+		}
+		return Bill{}, out
 	}
 	if matches != 1 {
 		return Bill{}, errors.New("provider receipt cannot prove exactly one accepted schedule version")
@@ -312,7 +318,15 @@ var errNoCycle = errors.New("provider receipt matches no accepted cycle")
 
 // ErrCyclePaid is a provider decline of a cycle already paid that no attempt
 // places: it bills nothing. A placed decline replays to its invoice.
+// ScheduleBill answers it as a *CyclePaidError.
 var ErrCyclePaid = errors.New("the declined cycle is already paid: it bills nothing")
+
+// CyclePaidError is ErrCyclePaid of the cycle due at Due, zero when no one
+// accepted version proves which.
+type CyclePaidError struct{ Due time.Time }
+
+func (e *CyclePaidError) Error() string { return ErrCyclePaid.Error() }
+func (e *CyclePaidError) Unwrap() error { return ErrCyclePaid }
 
 // firstUnsettledCycle is the index, from the version's first, of its earliest
 // cycle after the subscription's latest paid renewal, whoever collected it (a
@@ -410,7 +424,7 @@ func approvedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt Sch
 // declinedReceiptCycle is the unpaid cycle a decline attempted: the billing
 // day the provider names, when it is an unpaid day of the accepted cadence,
 // else the unpaid cycle whose window holds the attempt. A decline of a cycle
-// of the version already paid is ErrCyclePaid.
+// of the version already paid is ErrCyclePaid, with that cycle's due.
 func declinedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt ScheduleReceipt) (time.Time, error) {
 	first, offset, err := termsTimebase(terms)
 	if err != nil {
@@ -423,7 +437,7 @@ func declinedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt Sch
 		case err != nil || index < offset:
 			return time.Time{}, errNoCycle
 		case index < offset+unpaid:
-			return time.Time{}, ErrCyclePaid
+			return scheduleBoundary(first, hours, months, index), ErrCyclePaid
 		}
 		return scheduleBoundary(first, hours, months, index), nil
 	}
@@ -435,7 +449,11 @@ func declinedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt Sch
 	case day.Before(scheduleBoundary(first, hours, months, offset).Truncate(24 * time.Hour)):
 		return time.Time{}, errNoCycle
 	case day.Before(scheduleBoundary(first, hours, months, index).Truncate(24 * time.Hour)):
-		return time.Time{}, ErrCyclePaid
+		paid := offset
+		for paid+1 < index && !day.Before(scheduleBoundary(first, hours, months, paid+1).Truncate(24*time.Hour)) {
+			paid++
+		}
+		return scheduleBoundary(first, hours, months, paid), ErrCyclePaid
 	}
 	for !day.Before(scheduleBoundary(first, hours, months, index+1).Truncate(24 * time.Hour)) {
 		index++

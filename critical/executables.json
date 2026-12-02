@@ -3745,6 +3745,12 @@
     "OR-J60-S44": [
       "TestProviderRenewals/OR-J60-S44/a-renamed-product-keeps-its-accepted-name-on-the-next-provider-renewal"
     ],
+    "OR-J60-S45": [
+      "TestProviderRenewals/OR-J60-S45/a-ccbill-decline-delivered-after-its-paid-retry-is-that-renewals-first-attempt"
+    ],
+    "OR-J60-S46": [
+      "TestProviderRenewals/OR-J60-S46/a-ccbill-decline-and-its-paid-retry-are-one-renewal"
+    ],
     "OR-J59-S12": [
       "TestReturningCustomer/OR-J59-S12/a-return-after-a-paid-subscription-is-a-reactivation"
     ],
