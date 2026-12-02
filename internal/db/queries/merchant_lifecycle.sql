@@ -37,18 +37,6 @@ SELECT count(*) FROM billing.stripe_fee_reads WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsStripeFeeReads :exec
 DELETE FROM billing.stripe_fee_reads WHERE merchant_id = $1;
 
--- name: CountMerchantRowsFraudReports :one
-SELECT count(*) FROM billing.fraud_reports WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsFraudReports :exec
-DELETE FROM billing.fraud_reports WHERE merchant_id = $1;
-
--- name: CountMerchantRowsNetworkActivity :one
-SELECT count(*) FROM billing.network_activity_daily WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsNetworkActivity :exec
-DELETE FROM billing.network_activity_daily WHERE merchant_id = $1;
-
 -- name: CountMerchantRowsCustomerPaidTotals :one
 SELECT count(*) FROM billing.customer_paid_totals WHERE merchant_id = $1;
 

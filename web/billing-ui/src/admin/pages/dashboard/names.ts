@@ -11,7 +11,7 @@ export const MEASURE_NAMES: Record<string, string> = {
   chargeback_rate: "Chargeback rate",
   disputes: "Disputes",
   dispute_win_rate: "Dispute win rate",
-  fraud_reports: "Fraud reports",
+  fraud_warnings: "Fraud warnings",
   vamp_ratio: "Visa fraud and dispute ratio (VAMP)",
   ecm_ratio: "Mastercard chargeback ratio (ECM)",
   // Checkout

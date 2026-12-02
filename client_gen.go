@@ -821,7 +821,7 @@ func (c *Client) GetPaymentAttempt(ctx context.Context, id billing.PaymentAttemp
 }
 
 // ListDisputes is one page of the merchant's disputes (inquiries,
-// chargebacks and prevented disputes), newest first.
+// chargebacks, prevented disputes and fraud warnings), newest first.
 func (c *Client) ListDisputes(ctx context.Context, params billing.DisputeListParams) (*billing.ListPage[billing.Dispute], error) {
 	var out billing.ListPage[billing.Dispute]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/disputes", query: params}, &out); err != nil {

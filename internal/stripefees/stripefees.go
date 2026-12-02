@@ -40,9 +40,10 @@ func PaymentChanged(ctx context.Context, q *gen.Queries, old, p *gen.BillingPaym
 }
 
 // DisputeChanged queues the fee read of a Stripe dispute (old nil on insert):
-// at once when it is recorded or its status changes.
+// at once when it is recorded or its status changes. A fraud warning has no
+// fee.
 func DisputeChanged(ctx context.Context, q *gen.Queries, old, d *gen.BillingDispute) error {
-	if d == nil || d.Rail != "stripe" || d.ProviderRef == "" {
+	if d == nil || d.Rail != "stripe" || d.ProviderRef == "" || d.Kind == "fraud_warning" {
 		return nil
 	}
 	return q.QueueStripeDisputeFeeRead(ctx, gen.QueueStripeDisputeFeeReadParams{

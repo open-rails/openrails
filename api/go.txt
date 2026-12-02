@@ -723,6 +723,7 @@ pkg openrails/billing, const DisputeClosed DisputeStatus = "closed"
 pkg openrails/billing, const DisputeCreditNotProcessed DisputeReason = "credit_not_processed"
 pkg openrails/billing, const DisputeDuplicate DisputeReason = "duplicate"
 pkg openrails/billing, const DisputeFraud DisputeReason = "fraud"
+pkg openrails/billing, const DisputeFraudWarning DisputeKind = "fraud_warning"
 pkg openrails/billing, const DisputeInquiry DisputeKind = "inquiry"
 pkg openrails/billing, const DisputeLevelExcessive DisputeLevel = "excessive"
 pkg openrails/billing, const DisputeLevelHighExcessive DisputeLevel = "high_excessive"
@@ -735,6 +736,11 @@ pkg openrails/billing, const DisputeOpen DisputeStatus = "open"
 pkg openrails/billing, const DisputeOtherReason DisputeReason = "other"
 pkg openrails/billing, const DisputePrevented DisputeKind = "prevented"
 pkg openrails/billing, const DisputeProcessingError DisputeReason = "processing_error"
+pkg openrails/billing, const DisputeResponseDisputed DisputeResponse = "disputed"
+pkg openrails/billing, const DisputeResponseNothingToRefund DisputeResponse = "nothing_to_refund"
+pkg openrails/billing, const DisputeResponsePending DisputeResponse = "pending"
+pkg openrails/billing, const DisputeResponseRecorded DisputeResponse = "recorded"
+pkg openrails/billing, const DisputeResponseRefunded DisputeResponse = "refunded"
 pkg openrails/billing, const DisputeUnknownKind DisputeKind = "unknown"
 pkg openrails/billing, const DisputeUnknownReason DisputeReason = "unknown"
 pkg openrails/billing, const DisputeUnrecognized DisputeReason = "unrecognized"
@@ -2146,13 +2152,13 @@ pkg openrails/billing, type DismissProposalsParams struct
 pkg openrails/billing, type DismissProposalsParams struct, IDs []FindingID `json:"ids"`
 pkg openrails/billing, type DismissProposalsParams struct, Notes string `json:"notes"`
 pkg openrails/billing, type Dispute struct
+pkg openrails/billing, type Dispute struct, Actionable *bool `json:"actionable"`
 pkg openrails/billing, type Dispute struct, Amount *int64 `json:"amount,string"`
 pkg openrails/billing, type Dispute struct, ChargebackAt *time.Time `json:"chargeback_at"`
 pkg openrails/billing, type Dispute struct, ClosedAt *time.Time `json:"closed_at"`
 pkg openrails/billing, type Dispute struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type Dispute struct, CustomerID *CustomerID `json:"customer_id"`
 pkg openrails/billing, type Dispute struct, DisputedAt time.Time `json:"disputed_at"`
-pkg openrails/billing, type Dispute struct, EvidenceDueAt *time.Time `json:"evidence_due_at"`
 pkg openrails/billing, type Dispute struct, ID DisputeID `json:"id"`
 pkg openrails/billing, type Dispute struct, Kind DisputeKind `json:"kind"`
 pkg openrails/billing, type Dispute struct, Network CardNetwork `json:"network"`
@@ -2164,6 +2170,7 @@ pkg openrails/billing, type Dispute struct, Rail Rail `json:"rail"`
 pkg openrails/billing, type Dispute struct, Reason DisputeReason `json:"reason"`
 pkg openrails/billing, type Dispute struct, ReasonCode string `json:"reason_code"`
 pkg openrails/billing, type Dispute struct, RecoveryPaymentID *PaymentID `json:"recovery_payment_id"`
+pkg openrails/billing, type Dispute struct, Response *DisputeResponse `json:"response"`
 pkg openrails/billing, type Dispute struct, ReversalPaymentID *PaymentID `json:"reversal_payment_id"`
 pkg openrails/billing, type Dispute struct, Status DisputeStatus `json:"status"`
 pkg openrails/billing, type DisputeID [16]byte
@@ -2185,6 +2192,7 @@ pkg openrails/billing, type DisputeProgramListParams struct
 pkg openrails/billing, type DisputeProgramListParams struct, At *time.Time `form:"at"`
 pkg openrails/billing, type DisputeProgramListParams struct, PSPID PSPID `form:"psp_id"`
 pkg openrails/billing, type DisputeReason string
+pkg openrails/billing, type DisputeResponse string
 pkg openrails/billing, type DisputeStanding struct
 pkg openrails/billing, type DisputeStanding struct, Count int64 `json:"count,string"`
 pkg openrails/billing, type DisputeStanding struct, Denominator int64 `json:"denominator,string"`

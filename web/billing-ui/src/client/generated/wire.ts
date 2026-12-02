@@ -922,7 +922,7 @@ export type Dispute = {
   psp_id: string
   customer_id: string | null
   payment_id: string | null
-  kind: "chargeback" | "inquiry" | "prevented" | "unknown"
+  kind: "chargeback" | "fraud_warning" | "inquiry" | "prevented" | "unknown"
   status: "closed" | "lost" | "open" | "unreported" | "won"
   network: "amex" | "diners" | "discover" | "jcb" | "mastercard" | "other" | "unionpay" | "unknown" | "visa"
   reason: "authorization" | "canceled_recurring" | "credit_not_processed" | "duplicate" | "fraud" | "not_as_described" | "not_received" | "other" | "processing_error" | "unknown" | "unrecognized"
@@ -932,10 +932,11 @@ export type Dispute = {
   currency: string | null
   disputed_at: string
   chargeback_at: string | null
-  evidence_due_at: string | null
   closed_at: string | null
   reversal_payment_id: string | null
   recovery_payment_id: string | null
+  actionable: boolean | null
+  response: "disputed" | "nothing_to_refund" | "pending" | "recorded" | "refunded" | null
 }
 
 export type DisputeStanding = {

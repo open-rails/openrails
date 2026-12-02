@@ -8785,7 +8785,7 @@
           "admin"
         ],
         "operationId": "ListDisputes",
-        "description": "ListDisputes is one page of the merchant's disputes (inquiries, chargebacks and prevented disputes), newest first.",
+        "description": "ListDisputes is one page of the merchant's disputes (inquiries, chargebacks, prevented disputes and fraud warnings), newest first.",
         "parameters": [
           {
             "name": "cursor",
@@ -8812,6 +8812,7 @@
                 "type": "string",
                 "enum": [
                   "chargeback",
+                  "fraud_warning",
                   "inquiry",
                   "prevented",
                   "unknown"
@@ -19437,6 +19438,7 @@
             "type": "string",
             "enum": [
               "chargeback",
+              "fraud_warning",
               "inquiry",
               "prevented",
               "unknown"
@@ -19524,17 +19526,6 @@
               }
             ]
           },
-          "evidence_due_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "closed_at": {
             "oneOf": [
               {
@@ -19565,6 +19556,33 @@
                 "type": "null"
               }
             ]
+          },
+          "actionable": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "response": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "disputed",
+                  "nothing_to_refund",
+                  "pending",
+                  "recorded",
+                  "refunded"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -19584,10 +19602,11 @@
           "currency",
           "disputed_at",
           "chargeback_at",
-          "evidence_due_at",
           "closed_at",
           "reversal_payment_id",
-          "recovery_payment_id"
+          "recovery_payment_id",
+          "actionable",
+          "response"
         ]
       },
       "DisputeStanding": {

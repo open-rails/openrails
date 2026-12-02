@@ -115,11 +115,11 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		return fmt.Errorf("add customer converge worker: %w", err)
 	}
 	// A PSP's dispute monitoring programs, queued by each chargeback and
-	// fraud report, and by a sale while one of its findings is open.
+	// fraud warning, and by a sale while one of its findings is open.
 	if err := addWorker(workers, &riverjobs.DisputeMonitorWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add dispute monitor worker: %w", err)
 	}
-	// What a chargeback or fraud report calls for, once the gates admit it.
+	// What a chargeback or fraud warning calls for, once the gates admit it.
 	if err := addWorker(workers, &riverjobs.PaymentProtectionWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add payment protection worker: %w", err)
 	}

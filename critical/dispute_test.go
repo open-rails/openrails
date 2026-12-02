@@ -23,6 +23,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
@@ -44,7 +45,7 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S10/the-program-in-force-is-the-months", disputeProgramDates)
 	t.Run("OR-J46-S11/a-charged-back-card-is-never-charged-again", disputeBlockedCard)
 	t.Run("OR-J46-S12/the-dispute-metrics-equal-the-records", disputeMetrics)
-	t.Run("OR-J46-S13/the-rollup-equals-its-records-after-a-restore", disputeRollupRestore)
+	t.Run("OR-J46-S13/a-restored-book-has-the-sources-program-standings", disputeStandingsRestore)
 	t.Run("OR-J46-S14/refunds-carry-their-reason-and-count-in-no-ratio", disputeRefundReasons)
 	t.Run("OR-J46-S15/a-chargeback-blocks-the-charged-card-only", disputeChargedCardOnly)
 	t.Run("OR-J46-S16/a-report-on-an-unknown-charge-is-answered", disputeUnknownCharge)
@@ -524,15 +525,13 @@ func standing(t *testing.T, a *authorityWorld, program billing.DisputeProgram, a
 	return billing.DisputeStanding{}
 }
 
-// A chargeback is one dispute with its network, reason family, code and due
-// date; it books one reversal, ends the subscription and its access, blocks
-// the card and asks staff to review the customer. Replays change nothing.
+// A chargeback is one dispute with its network, reason family and code; it
+// books one reversal, ends the subscription and its access, blocks the card
+// and asks staff to review the customer. Replays change nothing.
 func disputeChargeback(t *testing.T) {
 	m := newDisputedMembership(t)
 	startFleet(t, m.a.world)
-	due := time.Now().Add(7 * 24 * time.Hour).UTC().Truncate(time.Second)
 	d := m.dispute("dp_chargeback", "needs_response", "chargeback", "fraudulent")
-	d["evidence_details"] = map[string]any{"due_by": due.Unix()}
 	m.notice(t, "evt_chargeback_created", "charge.dispute.created", d)
 	m.notice(t, "evt_chargeback_created", "charge.dispute.created", d)
 	m.notice(t, "evt_chargeback_withdrawn", "charge.dispute.funds_withdrawn", d)
@@ -548,8 +547,6 @@ func disputeChargeback(t *testing.T) {
 	require.Equal(t, billing.NetworkVisa, dispute.Network)
 	require.Equal(t, billing.DisputeFraud, dispute.Reason)
 	require.Equal(t, "10.4", dispute.ReasonCode)
-	require.NotNil(t, dispute.EvidenceDueAt)
-	require.True(t, dispute.EvidenceDueAt.Equal(due))
 	require.NotNil(t, dispute.ChargebackAt)
 	require.Equal(t, reversals[0].ID, *dispute.ReversalPaymentID)
 	require.Equal(t, m.sub.CustomerID, *dispute.CustomerID)
@@ -822,6 +819,10 @@ func disputeFraudWarning(t *testing.T) {
 		subscriptionState(t, m.a, m.sub.ID, "canceled")
 		require.False(t, m.entitled(t))
 		require.Contains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
+		warning := disputeOf(t, m.a, m.payment)
+		require.Equal(t, billing.DisputeFraudWarning, warning.Kind, "the report is one case of the charge")
+		require.Equal(t, billing.DisputeResponseRefunded, *warning.Response)
+		require.Equal(t, reversals[0].ID, *warning.ReversalPaymentID, "the case names its refund")
 		require.EqualValues(t, 1, standing(t, m.a, billing.ProgramVisaVAMP, m.a.clock.Now()).Count, "Visa counts the report once, refunded or not")
 	})
 	t.Run("a-disputed-charge-is-not-refunded", func(t *testing.T) {
@@ -886,10 +887,11 @@ func disputeFraudWarning(t *testing.T) {
 		require.NoError(t, err)
 		m.fraudWarning(t, "evt_efw_refunded", "radar.early_fraud_warning.created", "issfr_refunded", true)
 		waitDisputeJobs(t, m.a)
-		var action string
-		require.NoError(t, m.a.pool.QueryRow(t.Context(), "SELECT action FROM "+pgx.Identifier{m.a.schema, "fraud_reports"}.Sanitize()+
-			" WHERE merchant_id = $1 AND provider_ref = 'issfr_refunded'", m.a.alpha.MerchantID().UUID()).Scan(&action))
-		require.Equal(t, "nothing_to_refund", action)
+		warnings, err := m.a.alpha.ListDisputes(t.Context(), billing.DisputeListParams{Kind: []billing.DisputeKind{billing.DisputeFraudWarning}})
+		require.NoError(t, err)
+		require.Len(t, warnings.Items, 1)
+		require.Equal(t, "issfr_refunded", warnings.Items[0].ProviderRef)
+		require.Equal(t, billing.DisputeResponseNothingToRefund, *warnings.Items[0].Response)
 		require.Len(t, m.reversals(t), 1, "the earlier refund only")
 		subscriptionState(t, m.a, m.sub.ID, "canceled")
 		require.Contains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
@@ -958,9 +960,9 @@ func (s *sales) dispute(t *testing.T, payment billing.PaymentID, event, kind, id
 
 // The dispute metrics equal the records: disputes by kind, reason, outcome
 // and the disputed charge's kind, the win rate, the chargeback rate by
-// network against the networks' levels, fraud reports by outcome and refunds
-// by reason. A card merchant's overview carries the programs widget, whose
-// read answers.
+// network against the networks' levels, fraud warnings by outcome and
+// refunds by reason. A card merchant's overview carries the programs widget,
+// whose read answers.
 func disputeMetrics(t *testing.T) {
 	// The fraud report is recorded as it arrives, not refunded later.
 	s := newSales(t, func(w *world) {
@@ -993,7 +995,7 @@ func disputeMetrics(t *testing.T) {
 	require.Equal(t, map[string]int64{"fraud": 1, "not_received": 1}, by("disputes", "dispute_reason", map[string][]string{"dispute_kind": {"chargeback"}}))
 	require.Equal(t, map[string]int64{"open": 2, "won": 1}, by("disputes", "outcome", nil))
 	require.Equal(t, map[string]int64{"initial": 3}, by("disputes", "kind", nil), "every disputed charge was a first sale")
-	require.Equal(t, map[string]int64{"recorded": 1}, by("fraud_reports", "outcome", nil))
+	require.Equal(t, map[string]int64{"recorded": 1}, by("fraud_warnings", "outcome", nil))
 	require.Equal(t, map[string]int64{"duplicate": 1}, by("payments", "refund_reason", map[string][]string{"payment_kind": {"refund"}}))
 	win := only(t, metricTable(t, s.a.alpha, billing.QueryMetricsParams{Measures: []string{"dispute_win_rate"}, Range: window}))
 	require.InDelta(t, 1, fraction(t, win["dispute_win_rate"]), 1e-12, "one won of one decided")
@@ -1125,20 +1127,14 @@ func disputeMonitor(t *testing.T) {
 // Visa by the month's own.
 func disputeMastercardLag(t *testing.T) {
 	s := newSales(t)
-	s.buy(t, "lag-sale")
-	var psp uuid.UUID
-	require.NoError(t, s.a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{s.a.schema, "psps"}.Sanitize()+" WHERE merchant_id = $1 AND key = 'stripe'", s.a.alpha.MerchantID().UUID()).Scan(&psp))
+	base := s.buy(t, "lag-sale")
 	now := s.a.clock.Now().UTC()
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -2, 0)
-	insert := func(day time.Time, network string, sales, chargebacks int64) {
-		_, err := s.a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{s.a.schema, "network_activity_daily"}.Sanitize()+
-			" (merchant_id, psp_id, rail, network, currency, day_at, sales, chargebacks) VALUES ($1, $2, 'stripe', $3, 'USD', $4, $5, $6)",
-			s.a.alpha.MerchantID().UUID(), psp, network, day, sales, chargebacks)
-		require.NoError(t, err)
-	}
-	insert(month.AddDate(0, -1, 3), "mastercard", 1000, 0)
-	insert(month.AddDate(0, 0, 5), "mastercard", 10, 20)
-	insert(month.AddDate(0, 0, 5), "visa", 400, 4)
+	recordSales(t, s.a, base.ID, month.AddDate(0, -1, 3), "mastercard", 1000, false)
+	recordSales(t, s.a, base.ID, month.AddDate(0, 0, 5), "mastercard", 10, false)
+	recordCases(t, s.a, base.ID, month.AddDate(0, 0, 5), "mastercard", billing.DisputeChargeback, 20)
+	recordSales(t, s.a, base.ID, month.AddDate(0, 0, 5), "visa", 400, false)
+	recordCases(t, s.a, base.ID, month.AddDate(0, 0, 5), "visa", billing.DisputeChargeback, 4)
 	at := month.AddDate(0, 0, 20)
 	ecp := standing(t, s.a, billing.ProgramMastercardECP, at)
 	require.EqualValues(t, 20, ecp.Count)
@@ -1201,7 +1197,7 @@ func disputeRatiosFromRecords(t *testing.T) {
 	recordSales(t, s.a, base.ID, month.AddDate(0, 0, 2), "visa", 5, true)
 	recordCases(t, s.a, base.ID, month.AddDate(0, 0, 5), "visa", billing.DisputeChargeback, 2)
 	recordCases(t, s.a, base.ID, month.AddDate(0, 0, 5), "visa", billing.DisputeInquiry, 1)
-	recordCases(t, s.a, base.ID, month.AddDate(0, 0, 6), "visa", billing.DisputeKind("fraud_warning"), 1)
+	recordCases(t, s.a, base.ID, month.AddDate(0, 0, 6), "visa", billing.DisputeFraudWarning, 1)
 	recordCases(t, s.a, base.ID, month.AddDate(0, 0, 7), "mastercard", billing.DisputeChargeback, 3)
 
 	at := month.AddDate(0, 0, 10)
@@ -1471,43 +1467,38 @@ func disputeNMIBatch(t *testing.T) {
 	require.EqualValues(t, 1, standing(t, a, billing.ProgramMastercardECP, a.clock.Now()).Count, "the unmatched chargeback counts")
 }
 
-// The network rollup is derived, so an archive carries none: a restored book
-// rebuilds it from its payments, disputes and fraud reports, equal to the
-// source's, and its program standings with it.
-func disputeRollupRestore(t *testing.T) {
+// Program standings are read from the records, so an archive carries no
+// count: a restored book's standings, read from its restored payments and
+// cases, are the source's.
+func disputeStandingsRestore(t *testing.T) {
 	s := newSales(t)
-	first, second := s.buy(t, "rollup-first"), s.buy(t, "rollup-second")
-	s.chargeback(t, first.ID, "dp_rollup")
+	first, second := s.buy(t, "restore-first"), s.buy(t, "restore-second")
+	s.chargeback(t, first.ID, "dp_restore")
 	ch := s.charges[second.ID]
-	body := stripeNotice(t, "evt_rollup_efw", "radar.early_fraud_warning.created", stripemock.Object{"id": "issfr_rollup", "object": "radar.early_fraud_warning",
+	body := stripeNotice(t, "evt_restore_efw", "radar.early_fraud_warning.created", stripemock.Object{"id": "issfr_restore", "object": "radar.early_fraud_warning",
 		"charge": ch[0], "payment_intent": ch[1], "fraud_type": "misc", "actionable": false, "created": s.a.clock.Now().Unix()})
 	status, raw := callback(t, s.a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 	require.Equal(t, http.StatusOK, status, raw)
 
-	rollup := func(w *world) string {
+	at := s.a.clock.Now()
+	figures := func(c *openrails.Client) map[billing.DisputeProgram][2]int64 {
 		t.Helper()
-		var out string
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY psp_id, network, currency, day_at), '[]')::text FROM "+
-			pgx.Identifier{w.schema, "network_activity_daily"}.Sanitize()+" r WHERE merchant_id = $1", s.a.alpha.MerchantID().UUID()).Scan(&out))
+		page, err := c.ListDisputePrograms(t.Context(), billing.DisputeProgramListParams{At: &at})
+		require.NoError(t, err)
+		out := map[billing.DisputeProgram][2]int64{}
+		for _, st := range page.Items {
+			f := out[st.Program]
+			out[st.Program] = [2]int64{f[0] + st.Count, f[1] + st.Denominator}
+		}
 		return out
 	}
-	source := rollup(s.a.world)
-	require.Contains(t, source, `"chargebacks": 1`)
-	require.Contains(t, source, `"fraud_reports": 1`)
+	source := figures(s.a.alpha)
+	require.Equal(t, [2]int64{2, 2}, source[billing.ProgramVisaVAMP], "the chargeback and the fraud warning of two sales")
 	archive := archiveBytes(t, s.a.alpha)
-	targetWorld, target := archiveTarget(t, s.a.world)
+	_, target := archiveTarget(t, s.a.world)
 	_, err := target.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 	require.NoError(t, err)
-	require.JSONEq(t, source, rollup(targetWorld), "the restored rollup is the source's")
-	at := s.a.clock.Now()
-	restored, err := target.ListDisputePrograms(t.Context(), billing.DisputeProgramListParams{At: &at})
-	require.NoError(t, err)
-	for _, st := range restored.Items {
-		if st.Program == billing.ProgramVisaVAMP {
-			require.EqualValues(t, 2, st.Count, "the chargeback and the fraud report")
-			require.EqualValues(t, 2, st.Denominator)
-		}
-	}
+	require.Equal(t, source, figures(target), "the restored records give the source's standings")
 }
 
 // waiting is the open finding that a dispute response waits, if any.

@@ -626,7 +626,7 @@ return nil
 |---|---|
 | `ListPayments`, `GetPayment` | payments and refunds, with their invoice |
 | `ListPaymentAttempts`, `GetPaymentAttempt` | each provider attempt, with its decline |
-| `ListDisputes`, `GetDispute` | each provider dispute (inquiry, chargeback or prevented), with its network, reason family, code, dates and outcome |
+| `ListDisputes`, `GetDispute` | each case a processor reports about a charge (inquiry, chargeback, prevented or fraud warning), with its network, reason family, code, dates and outcome, and a fraud warning's response |
 | `RefundPayment` | refund through the PSP, in full or in part; `RefundReason` says why (default `requested_by_customer`), `Reason` in the merchant's words; `RevokeAccess` ends what the payment bought; takes `idempotencyKey` |
 | `RecordExternalPayment` | money received outside OpenRails for one invoice, idempotent on its transaction id: part or all of what a usage invoice owes, or another invoice's total (else `409 payment_exceeds_due`); an invoice with a recurring line is refused |
 

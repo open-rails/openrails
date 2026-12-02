@@ -63,7 +63,7 @@ type StripeWebhookService struct {
 	// ObserveEnqueuer queues the coalesced read of a catalog object a
 	// product.* or price.* event names.
 	ObserveEnqueuer ProviderObjectObserveEnqueuer
-	// Disputes records disputes and fraud reports; nil records with no alerts.
+	// Disputes records disputes and fraud warnings; nil records with no alerts.
 	Disputes *disputes.Service
 	Log      *slog.Logger
 }
@@ -1102,11 +1102,11 @@ type stripeEarlyFraudWarning struct {
 }
 
 // handleEarlyFraudWarning records an issuer's fraud report (Visa TC40,
-// Mastercard SAFE) once, from whichever event reports it. An actionable one
-// queues its response: the charge refunded in full and what it paid for
-// ended, as a chargeback would, unless the merchant records reports only or
-// a dispute decides the charge. A report on a charge OpenRails has no record
-// of is raised for staff, never retried.
+// Mastercard SAFE) once as a fraud warning case, from whichever event reports
+// it. An actionable one queues its response: the charge refunded in full and
+// what it paid for ended, as a chargeback would, unless the merchant records
+// warnings only or a dispute decides the charge. A warning on a charge
+// OpenRails has no record of is raised for staff, never retried.
 func (s *StripeWebhookService) handleEarlyFraudWarning(ctx context.Context, obj json.RawMessage) error {
 	var warning stripeEarlyFraudWarning
 	if err := json.Unmarshal(obj, &warning); err != nil {
@@ -1127,11 +1127,11 @@ func (s *StripeWebhookService) handleEarlyFraudWarning(ctx context.Context, obj 
 	if original == nil {
 		return s.disputes().RaiseUnknownCharge(ctx, s.DB, psp, ref, strings.TrimSpace(warning.Charge+" "+warning.PaymentIntent))
 	}
-	report := disputes.FraudReport{PSPID: psp, Rail: models.RailStripe, ProviderRef: ref, Payment: original, FraudType: warning.FraudType, Actionable: warning.Actionable}
+	report := disputes.FraudWarning{PSPID: psp, Rail: models.RailStripe, ProviderRef: ref, Payment: original, FraudType: warning.FraudType, Actionable: warning.Actionable}
 	if warning.Created > 0 {
 		report.ReportedAt = time.Unix(warning.Created, 0).UTC()
 	}
-	_, _, err = s.disputes().RecordFraudReport(ctx, s.DB, report)
+	_, _, err = s.disputes().RecordFraudWarning(ctx, s.DB, report)
 	return err
 }
 

@@ -79,10 +79,10 @@ const (
 	FamFindings       Family = "findings"        // snapshot over operator_findings: open at t
 	FamCheckouts      Family = "checkouts"       // flow over checkouts: invoices started for a customer to pay (created_at)
 	FamSales          Family = "sales"           // flow over paid checkouts (completed_at)
-	FamDisputes       Family = "disputes"        // flow over disputes (a chargeback when it became one, else disputed_at)
-	FamFraudReports   Family = "fraud_reports"   // flow over fraud_reports (reported_at)
-	FamNetwork        Family = "network"         // flow over network_activity_daily (day_at)
-	FamNetworkPrior   Family = "network_prior"   // flow over network_activity_daily, each day counted a month later
+	FamDisputes       Family = "disputes"        // flow over disputes but fraud warnings (a chargeback when it became one, else disputed_at)
+	FamFraudWarnings  Family = "fraud_warnings"  // flow over the fraud warnings in disputes (disputed_at)
+	FamNetwork        Family = "network"         // flow over card sales, chargebacks and fraud warnings, by UTC day
+	FamNetworkPrior   Family = "network_prior"   // the same, each fact counted a month later
 	FamRisk           Family = "risk"            // at-risk MRR at t: risk episodes before t, state at or after the as-of instant
 	FamRiskFlows      Family = "risk_flows"      // flow over closed mrr_risk_cases (closed_at)
 	FamRiskMoves      Family = "risk_moves"      // flow over at-risk episodes entering (entered_at) and leaving (left_at)
@@ -274,7 +274,7 @@ var Dimensions = []Dimension{
 	{Name: "customer", Description: "the customer id (usage and limit measures)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseCustomerID(s) })},
 	{Name: "invoker", Description: "the invoker that fired a usage event (usage measures; read from raw usage events, kept 90 days, so the range must start within them)"},
 	{Name: "checkout_outcome", Description: "how a customer's checkout ended, dated at their first attempt: paid_first_try | paid_after_failure (an approval within 7 days of the first failure) | lost (none within 7 days: they gave up) | pending (failed under 7 days ago, nothing approved yet)", Values: checkoutOutcomes},
-	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open | unobserved; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_reports recorded | refunded | nothing_to_refund | disputed"},
+	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open | unobserved; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_warnings pending | recorded | refunded | nothing_to_refund | disputed"},
 	// Checkouts: from a checkout's creation to its payment, and who paid.
 	{Name: "step", Description: "how far a checkout got as of the range end: created | opened (its payment form loaded) | submitted (its customer asked to pay) | paid", Values: checkoutSteps},
 	{Name: "surface", Description: "where a checkout was paid: direct (the merchant's page, billing-ui or its own) | pay_url (the hosted payment page) | embedded (the payment page framed on the merchant's site)", Values: []string{"direct", "pay_url", "embedded"}},
@@ -456,6 +456,24 @@ func paymentDimExprs() map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// networkFacts is what the monitoring programs count, a row a fact, as the
+// dispute monitor reads it (ListNetworkActivity): a settled card sale, a
+// chargeback when it became one, a fraud warning when it was reported. at
+// is the fact's instant; the range bounds each part on its own time index.
+func networkFacts(alias string) string {
+	return `(SELECT p.merchant_id, p.psp_id, p.rail, ` + disputerules.NetworkSQL("p.card_brand") + ` AS network, p.purchased_at AS at,
+		1 AS sales, 0 AS chargebacks, 0 AS fraud_warnings
+	FROM billing.payments p
+	WHERE p.psp_id IS NOT NULL AND p.channel = 'rail' AND p.rail IN ('nmi', 'stripe', 'ccbill') AND p.deleted_at IS NULL
+		AND p.reversal_kind IS NULL AND p.money_movement = 'rail' AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
+	UNION ALL
+	SELECT d.merchant_id, d.psp_id, d.rail, d.network, d.chargeback_at, 0, 1, 0
+	FROM billing.disputes d WHERE d.chargeback_at IS NOT NULL
+	UNION ALL
+	SELECT d.merchant_id, d.psp_id, d.rail, d.network, d.disputed_at, 0, 0, 1
+	FROM billing.disputes d WHERE d.kind = 'fraud_warning') ` + alias
 }
 
 // riskProductJoins join an at-risk row's subscription for its product.
@@ -672,9 +690,10 @@ var families = map[Family]familySpec{
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "account": paymentAccounts},
 	},
 	FamDisputes: {
-		Kind:     "flow",
-		From:     `billing.disputes d`,
-		TimeExpr: `COALESCE(d.chargeback_at, d.disputed_at)`,
+		Kind:      "flow",
+		From:      `billing.disputes d`,
+		TimeExpr:  `COALESCE(d.chargeback_at, d.disputed_at)`,
+		BaseWhere: `d.kind <> 'fraud_warning'`,
 		DimJoins: map[string]string{
 			"kind": `LEFT JOIN billing.payments dp ON dp.merchant_id = d.merchant_id AND dp.id = d.payment_id`,
 		},
@@ -690,36 +709,41 @@ var families = map[Family]familySpec{
 		},
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "outcome": {"open", "won", "lost", "closed", "unreported"}},
 	},
-	FamFraudReports: {
-		Kind:     "flow",
-		From:     `billing.fraud_reports fr`,
-		TimeExpr: `fr.reported_at`,
+	FamFraudWarnings: {
+		Kind:      "flow",
+		From:      `billing.disputes fw`,
+		TimeExpr:  `fw.disputed_at`,
+		BaseWhere: `fw.kind = 'fraud_warning'`,
 		DimExprs: map[string]string{
-			"currency": `fr.currency`,
-			"rail":     `fr.rail`,
-			"psp":      `'psp_' || fr.psp_id::text`,
-			"network":  `fr.network`,
-			"outcome":  `fr.action`,
+			"currency": `COALESCE(fw.currency, '')`,
+			"rail":     `fw.rail`,
+			"psp":      `'psp_' || fw.psp_id::text`,
+			"network":  `fw.network`,
+			"outcome":  `fw.response`,
 		},
 		DimValues: map[string][]string{"outcome": {"pending", "recorded", "refunded", "nothing_to_refund", "disputed"}},
 	},
-	// What the monitoring programs divide, per card PSP, network and day.
+	// What the monitoring programs divide, per card PSP and network, by UTC
+	// day as the dispute monitor counts it, read from the records.
 	FamNetwork: {
 		Kind:     "flow",
-		From:     `billing.network_activity_daily na`,
-		TimeExpr: `na.day_at`,
+		From:     networkFacts("na"),
+		TimeExpr: `na.at`,
 		Calendar: true,
 		DimExprs: map[string]string{
 			"rail": `na.rail`,
 			"psp":  `'psp_' || na.psp_id::text`,
 		},
 	},
-	// The month before's, for a ratio over the previous month's sales.
+	// The month before's, for a ratio over the previous month's sales. The
+	// shifted day is no index's, so the read is first bounded to the days
+	// that can shift into the range.
 	FamNetworkPrior: {
-		Kind:     "flow",
-		From:     `billing.network_activity_daily nap`,
-		TimeExpr: `(((nap.day_at AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC')`,
-		Calendar: true,
+		Kind:      "flow",
+		From:      networkFacts("nap"),
+		TimeExpr:  `(((nap.at AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC')`,
+		BaseWhere: `nap.at >= @from - interval '32 days' AND nap.at < @to`,
+		Calendar:  true,
 		DimExprs: map[string]string{
 			"rail": `nap.rail`,
 			"psp":  `'psp_' || nap.psp_id::text`,
@@ -1297,12 +1321,12 @@ var declared = []Measure{
 		Description: "customers whose sale in the bucket was not their first purchase / customers with a sale",
 		Formula:     "sales_customers(purchase_number 2+) / sales_customers"},
 	{Name: "vamp_count", Class: ClassAdditive, Family: FamNetwork, Unit: "count", Internal: true,
-		Expr: `COALESCE(SUM(na.chargebacks + na.fraud_reports) FILTER (WHERE na.network = 'visa'), 0)::bigint`, Dims: networkDims},
+		Expr: `COALESCE(SUM(na.chargebacks + na.fraud_warnings) FILTER (WHERE na.network = 'visa'), 0)::bigint`, Dims: networkDims},
 	{Name: "vamp_sales", Class: ClassAdditive, Family: FamNetwork, Unit: "count", Internal: true,
 		Expr: `COALESCE(SUM(na.sales) FILTER (WHERE na.network = 'visa'), 0)::bigint`, Dims: networkDims},
 	{Name: "vamp_ratio", Class: ClassRatio, Unit: "ratio", Direction: DownIsGood, Num: "vamp_count", Den: "vamp_sales",
-		Description: "Visa's VAMP ratio as the dispute monitor counts it: Visa chargebacks and fraud reports / settled Visa sales, in the same bucket (use grain month); its lines are VAMP's levels",
-		Formula:     "(visa chargebacks + visa fraud reports) / visa sales",
+		Description: "Visa's VAMP ratio as the dispute monitor counts it: Visa chargebacks and fraud warnings / settled Visa sales, in the same bucket (use grain month); its lines are VAMP's levels",
+		Formula:     "(visa chargebacks + visa fraud warnings) / visa sales",
 		Thresholds:  disputerules.ProgramLines(billing.ProgramVisaVAMP), Program: billing.ProgramVisaVAMP,
 		Dims: networkDims},
 	{Name: "ecm_count", Class: ClassAdditive, Family: FamNetwork, Unit: "count", Internal: true,
@@ -1323,9 +1347,9 @@ var declared = []Measure{
 		Num: "disputes", NumSlice: Slice{"outcome": {"won"}}, Den: "disputes", DenSlice: Slice{"outcome": {"won", "lost"}},
 		Description: "disputes won / disputes decided (won or lost), by when they opened; NMI and CCBill report no outcome",
 		Formula:     "disputes(won) / disputes(won, lost)"},
-	{Name: "fraud_reports", Class: ClassAdditive, Family: FamFraudReports, Unit: "count", Direction: DownIsGood,
-		Description: "issuer fraud reports (Visa TC40, Mastercard SAFE) a rail passed on, by outcome: what OpenRails did (recorded, refunded, nothing_to_refund, disputed); Stripe passes them on as early fraud warnings",
-		Formula:     "COUNT(fraud reports in the bucket)",
+	{Name: "fraud_warnings", Class: ClassAdditive, Family: FamFraudWarnings, Unit: "count", Direction: DownIsGood,
+		Description: "issuer fraud reports (Visa TC40, Mastercard SAFE) a rail passed on as fraud warnings, by outcome: what OpenRails did (pending, recorded, refunded, nothing_to_refund, disputed); Stripe passes them on as early fraud warnings",
+		Formula:     "COUNT(fraud warnings in the bucket)",
 		Agg:         count(""),
 		Dims:        []string{"currency", "rail", "psp", "network", "outcome"}},
 	// --- subscriptions ------------------------------------------------------------
