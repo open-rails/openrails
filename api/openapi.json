@@ -332,6 +332,7 @@
             "schema": {
               "type": "string",
               "enum": [
+                "checkout",
                 "customer",
                 "merchant",
                 "subscription",
@@ -1174,6 +1175,7 @@
             "schema": {
               "type": "string",
               "enum": [
+                "checkout",
                 "customer",
                 "merchant",
                 "subscription",
@@ -1747,6 +1749,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmInvoiceParams"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK",
@@ -1792,7 +1803,8 @@
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
-          "tier:customer"
+          "tier:customer",
+          "request"
         ]
       }
     },
@@ -1877,6 +1889,103 @@
         ],
         "x-openrails-error-sets": [
           "tier:customer"
+        ]
+      }
+    },
+    "/v1/checkout-sessions/{id}/solana-pay": {
+      "get": {
+        "tags": [
+          "payment"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SolanaPayGetResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "x-openrails-auth": "public",
+        "x-openrails-mounted-when": "solana",
+        "x-openrails-errors": [
+          "checkout_session_not_payable",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:public"
+        ]
+      },
+      "post": {
+        "tags": [
+          "payment"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SolanaPayPostRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SolanaPayPostResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "x-openrails-auth": "public",
+        "x-openrails-mounted-when": "solana",
+        "x-openrails-errors": [
+          "checkout_session_not_payable",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:public",
+          "request"
         ]
       }
     },
@@ -22286,6 +22395,7 @@
           "origin": {
             "type": "string",
             "enum": [
+              "checkout",
               "customer",
               "merchant",
               "subscription",

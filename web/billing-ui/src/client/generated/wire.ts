@@ -1284,7 +1284,7 @@ export type Invoice = {
   id: string
   customer_id: string
   customer_contact?: CustomerContact
-  origin: "customer" | "merchant" | "subscription" | "usage"
+  origin: "checkout" | "customer" | "merchant" | "subscription" | "usage"
   status: "canceled" | "expired" | "open" | "paid" | "uncollectible" | "void"
   collection_owner: "engine" | "nmi_schedule" | "provider"
   collection_psp_id: string | null
