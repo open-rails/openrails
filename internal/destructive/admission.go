@@ -386,7 +386,7 @@ func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, rea
 				return err
 			}
 		}
-		if row.ActorIssuer == by.Issuer && row.ActorID == by.ID {
+		if row.ActorID == by.ID && (row.ActorIssuer == by.Issuer || row.ActorIssuer == UnqualifiedActorIssuer) {
 			return ErrSelfClear
 		}
 		if row.ClearedAt != nil && row.ClearedByID == nil {

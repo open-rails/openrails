@@ -45,6 +45,11 @@ type Actor struct {
 	Credential string
 }
 
+// UnqualifiedActorIssuer stands for the deployment's own issuer where a
+// record names only the invoker (an approval's approved_by): a person with
+// that ID under any issuer is the actor.
+const UnqualifiedActorIssuer = "openrails:unqualified"
+
 // ActorFromContext reads only an identity admitted by OpenRails' route gate:
 // its invoker, so a person the in-process host names is the actor. The host's
 // own work is the host actor. Autonomous work has a separate policy and never

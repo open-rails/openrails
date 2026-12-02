@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -73,14 +74,36 @@ func spentAtAdmission(in gen.BillingProviderIntent) bool {
 	return in.DestructiveActionID != nil || in.Origin == string(OriginUser)
 }
 
-// writeSpend is the breaker's view of an irreversible write at execution.
+// writeSpend is the breaker's view of an irreversible write at execution. An
+// approved system write is its approver's: they cannot reset a trip it opens.
 func writeSpend(in gen.BillingProviderIntent) destructive.Spend {
 	class := destructive.Actions
 	if in.IntentType == TypeNMIVaultDiscard {
 		class = destructive.DeclineCleanup
 	}
+	actor, approved := approverOf(in)
+	if !approved {
+		actor = destructive.Actor{Issuer: "openrails:" + in.Origin, ID: in.IntentType}
+	}
 	return destructive.Spend{MerchantID: in.MerchantID, Class: class, Units: 1,
-		Actor: destructive.Actor{Issuer: "openrails:" + in.Origin, ID: in.IntentType}, Kind: in.IntentType, Target: "provider_intent:" + in.ID.String()}
+		Actor: actor, Kind: in.IntentType, Target: "provider_intent:" + in.ID.String()}
+}
+
+// approverOf is the person whose approval made a system write theirs, read
+// from approved_by (the history's staff:<invoker key>): issuer|id for a
+// foreign invoker, the deployment's own issuer left unnamed otherwise.
+func approverOf(in gen.BillingProviderIntent) (destructive.Actor, bool) {
+	if in.ApprovedBy == nil {
+		return destructive.Actor{}, false
+	}
+	key, ok := strings.CutPrefix(*in.ApprovedBy, "staff:")
+	if !ok || strings.TrimSpace(key) == "" {
+		return destructive.Actor{}, false
+	}
+	if issuer, id, foreign := strings.Cut(key, "|"); foreign && issuer != "" && id != "" {
+		return destructive.Actor{Issuer: issuer, ID: id}, true
+	}
+	return destructive.Actor{Issuer: destructive.UnqualifiedActorIssuer, ID: key}, true
 }
 
 // breakerTripKeys are the breaker scopes whose open trip keeps a merchant's

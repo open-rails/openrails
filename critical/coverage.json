@@ -2233,6 +2233,11 @@
       "name": "The deployment's open trip is listed and read by id at every merchant, not only where it opened, each saying where it opened and when its windows roll back under quota, as long as it holds; a reviewer at another merchant resets it, after which only the merchant where it opened lists it and the action it refused is admitted"
     },
     {
+      "id": "OR-J34-S56",
+      "journey": "J34",
+      "name": "An approved system write that trips the breaker is the approver's: the person who approved it cannot reset the trip, the merchant's configuration manager can, and the held write then runs"
+    },
+    {
       "id": "OR-J16-S30",
       "journey": "J16",
       "name": "A provider-seen NMI decline opens dunning and schedules its retry in one transaction"

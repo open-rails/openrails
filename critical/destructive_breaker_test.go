@@ -630,4 +630,53 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Empty(t, holds.Items, "an ended deployment trip is listed where it opened")
 		require.NoError(t, revokeAccess(t.Context(), w.alpha, alphas[0]))
 	})
+
+	t.Run("OR-J34-S56/an-approver-cannot-reset-the-trip-their-approved-writes-opened", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		a.setLimits(func(l *destructive.Limits) { l.CleanupMerchant.Hour = flat(1) })
+		// Two declined checkouts each leave a vault: two system decline
+		// cleanups, which limited writes hold until a person approves them.
+		for i := range 2 {
+			invoice := nmiCheckoutInvoice(t, a, fmt.Sprintf("approved-cleanup-%d", i), false)
+			invoice = payNMICheckout(t, a, invoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Decline: "200", VaultsDeclined: true}), true)
+			require.Equal(t, billing.InvoiceOpen, invoice.Status)
+		}
+		require.Len(t, p.core.Vaults(), 2)
+		setPosture(t, a, "limited")
+		rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND intent_type = 'nmi_vault_discard' AND origin = 'system'", a.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		require.NoError(t, err)
+		require.Len(t, ids, 2)
+		approve := billing.PendingActionDecisionParams{Reason: "reviewed: declined cards' vaults", IDs: []billing.ProviderIntentID{billing.ProviderIntentID(ids[0]), billing.ProviderIntentID(ids[1])}}
+		status, raw := a.request(t, http.MethodPost, "/v1/merchant/pending-actions/approve", a.aliceToken, approve)
+		require.Equal(t, http.StatusOK, status, string(raw))
+
+		// The first fits the hour's quota of one; the second trips it, as
+		// Alice's: she approved it.
+		runVaultDiscards(t, a)
+		require.Len(t, p.core.Vaults(), 1)
+		hold := onlyTrip(t, a.alpha)
+		require.Equal(t, "merchant", hold.Scope)
+		trigger, _, _ := holdEvidence(t, a, hold)
+		require.Equal(t, a.alice.ID, trigger.ID)
+
+		// She cannot reset it; the merchant's configuration manager can, and
+		// the held cleanup then runs.
+		clear := "/v1/merchant/destructive-holds/" + hold.ID.String() + "/clear"
+		reason := billing.ClearDestructiveHoldParams{Reason: "reviewed the approved cleanups"}
+		status, raw = a.request(t, http.MethodPost, clear, a.aliceToken, reason)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), `"code":"permission_required"`)
+		require.Nil(t, listHold(t, a.alpha, hold.ID).ClearedAt)
+		manager, managerToken := configManager(t, a)
+		status, raw = a.request(t, http.MethodPost, clear, managerToken, reason)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		_, _, clearedBy := holdEvidence(t, a, hold)
+		require.NotNil(t, clearedBy)
+		require.Equal(t, manager.ID, clearedBy.ID)
+		runVaultDiscards(t, a)
+		require.Empty(t, p.core.Vaults())
+	})
 }

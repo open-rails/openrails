@@ -3690,6 +3690,9 @@
     "OR-J34-S52": [
       "TestDestructiveBreaker/OR-J34-S52/every-merchant-lists-the-deployments-open-trip-and-when-it-ends"
     ],
+    "OR-J34-S56": [
+      "TestDestructiveBreaker/OR-J34-S56/an-approver-cannot-reset-the-trip-their-approved-writes-opened"
+    ],
     "OR-J12-S75": [
       "TestNMIRecovery/OR-J12-S75/a-default-change-nmi-refuses-keeps-the-schedule-on-its-card"
     ],
