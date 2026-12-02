@@ -4,7 +4,9 @@ package critical_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -21,15 +24,86 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// merchantConfigState is GET /v1/merchant/configuration as alpha's staff
+// readMerchantConfig is GET /v1/merchant/configuration as alpha's staff
 // read it.
+func readMerchantConfig(ctx context.Context, a *authorityWorld) (map[string]any, error) {
+	status, raw, err := a.do(ctx, http.MethodGet, "/v1/merchant/configuration", a.alphaKey.Secret, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("%d: %s", status, raw)
+	}
+	var state map[string]any
+	return state, json.Unmarshal(raw, &state)
+}
+
 func merchantConfigState(t *testing.T, a *authorityWorld) map[string]any {
 	t.Helper()
-	status, raw := a.request(t, http.MethodGet, "/v1/merchant/configuration", a.alphaKey.Secret, nil)
-	require.Equal(t, http.StatusOK, status, string(raw))
-	var state map[string]any
-	require.NoError(t, json.Unmarshal(raw, &state))
+	state, err := readMerchantConfig(t.Context(), a)
+	require.NoError(t, err)
 	return state
+}
+
+// eventuallyServed waits until alpha serves a configuration ok accepts.
+func eventuallyServed(t *testing.T, a *authorityWorld, ok func(map[string]any) bool, msg string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		state, err := readMerchantConfig(t.Context(), a)
+		return err == nil && ok(state)
+	}, 5*time.Second, 20*time.Millisecond, msg)
+}
+
+// refusedDocuments are alpha's documents an open not-served finding names.
+func refusedDocuments(ctx context.Context, a *authorityWorld) ([]string, error) {
+	page, err := a.alphaRemote.ListFindings(ctx, billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType})
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, f := range page.Items {
+		if f.Status == "requires_review" {
+			names = append(names, f.SubjectKey)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// eventuallyRefused waits until exactly want are reported not served.
+func eventuallyRefused(t *testing.T, a *authorityWorld, want ...string) {
+	t.Helper()
+	slices.Sort(want)
+	require.Eventually(t, func() bool {
+		names, err := refusedDocuments(t.Context(), a)
+		return err == nil && slices.Equal(names, want)
+	}, 10*time.Second, 50*time.Millisecond, "documents reported not served: %v", want)
+}
+
+// vaultDocPath is alpha's document name in the world's KV mount, under its
+// data or metadata.
+func vaultDocPath(a *authorityWorld, kind, name string) string {
+	return a.cfg.Vault.KVMount + "/" + kind + "/openrails/merchants/" + a.alpha.MerchantID().UUID().String() + "/" + name
+}
+
+// writeVaultDoc writes alpha's document name in Vault directly, as an
+// operator would, announces it as an edit through OpenRails would be, and
+// returns its version.
+func writeVaultDoc(t *testing.T, a *authorityWorld, name string, data map[string]any) int64 {
+	t.Helper()
+	written, err := a.deps.Vault.Logical().WriteWithContext(t.Context(), vaultDocPath(a, "data", name), map[string]any{"data": data})
+	require.NoError(t, err)
+	version, err := written.Data["version"].(json.Number).Int64()
+	require.NoError(t, err)
+	announceReload(t, a)
+	return version
+}
+
+// announceReload has the engine reload alpha now.
+func announceReload(t *testing.T, a *authorityWorld) {
+	t.Helper()
+	_, err := a.pool.Exec(t.Context(), "SELECT pg_notify($1, $2)", merchantdocs.Channel(a.schema), a.alpha.MerchantID().UUID().String())
+	require.NoError(t, err)
 }
 
 // vaultCLISettings points the operator CLI at the world's Vault.
@@ -161,9 +235,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.NoError(t, os.WriteFile(patch, []byte("display_name: CLI shop\n"), 0o600))
 		output, err := hostCLICommand(t, a.world, vaultCLISettings(a), "apply-merchant-config", "--merchant", "alpha", "-f", patch).CombinedOutput()
 		require.NoError(t, err, "%s", output)
-		require.Eventually(t, func() bool {
-			return merchantConfigState(t, a)["display_name"] == "CLI shop"
-		}, 5*time.Second, 20*time.Millisecond)
+		eventuallyServed(t, a, func(state map[string]any) bool { return state["display_name"] == "CLI shop" }, "the running engine serves the CLI's write")
 		// Inside Recheck the engine never reloads alpha by itself: only the
 		// CLI's announcement does.
 		require.Less(t, time.Since(started), merchantdocs.Recheck)
@@ -213,5 +285,34 @@ func TestMerchantConfigEdits(t *testing.T) {
 		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"display_name": "Recovered shop"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, "Recovered shop", merchantConfigState(t, a)["display_name"])
+	})
+
+	t.Run("OR-J06-S146/a-new-vault-document-that-does-not-decode-is-reported-until-fixed-or-deleted", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		require.NoError(t, err)
+		served := func() {
+			t.Helper()
+			psps, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+			require.NoError(t, err)
+			require.Len(t, psps.Items, 1)
+			require.Equal(t, psp.ID, psps.Items[0].ID)
+		}
+
+		// Each misspells a field, so neither decodes; no served revision
+		// changes.
+		writeVaultDoc(t, a, "psps/newpsp", map[string]any{"rail": "stripe", "environment": "test", "account_id": "acct_new", "secrts": map[string]any{"secret_key": "sk_test_new"}})
+		writeVaultDoc(t, a, "messages", map[string]any{"default_langauge": "en"})
+		eventuallyRefused(t, a, "messages", "psps/newpsp")
+		served()
+
+		writeVaultDoc(t, a, "messages", map[string]any{"default_language": "en"})
+		eventuallyRefused(t, a, "psps/newpsp")
+
+		_, err = a.deps.Vault.Logical().DeleteWithContext(t.Context(), vaultDocPath(a, "metadata", "psps/newpsp"))
+		require.NoError(t, err)
+		announceReload(t, a)
+		eventuallyRefused(t, a)
+		served()
 	})
 }

@@ -1012,6 +1012,9 @@
     "OR-J06-S145": [
       "TestMerchantConfigEdits/OR-J06-S145/with-vault-out-of-reach-reads-answer-from-memory-and-edits-answer-503-with-retry-after-within-the-bound"
     ],
+    "OR-J06-S146": [
+      "TestMerchantConfigEdits/OR-J06-S146/a-new-vault-document-that-does-not-decode-is-reported-until-fixed-or-deleted"
+    ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
     ],

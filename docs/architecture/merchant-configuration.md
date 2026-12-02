@@ -73,7 +73,10 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   (`AssertPSPUnowned`, `AssertCustodianUnowned`), register identities, refuse a changed
   one, and fingerprint credentials (`CredentialFingerprinter`) to catch one gateway
   account declared twice. A refused document keeps its previous version serving
-  (`keepServed`) and opens `consistency.merchant_config.not_served`.
+  (`keepServed`) and opens `consistency.merchant_config.not_served`; a load that
+  changes no served revision skips the work but still reports what the source
+  refused, and drops a refusal of a document the source no longer holds
+  (`stillRefused`).
 - **Currencies.** `merchantconfig.NormalizeCurrencies` checks `settings.currencies` (`currency.Unit`) into the merchant's `currency.Registry` (`merchantconfig.Settings.Currencies`): OpenRails' registry and the merchant's own units. `Registry.Money` refuses a unit where money is taken; `refuseUnits` refuses one in a money setting with `merchant_unit_unsupported`. Balances, lots, lease syncs, prices and credit grants take the merchant's units ([credits](credits.md)); a unit the merchant does not declare is `currency_unsupported` there (`balanceCurrency`, `ownUnit`, `checkCatalogUnits`). The units book records each unit, with the scale its document in the file or Vault declares then, when a catalog write first names it or a deposit first holds it, under the lock every catalog write and settings edit takes, taken before any customer lock (`ledger_units`, `Ledger.CountUnits`, `ledger.UnitsLock`). An edit that removes or rescales a unit something counts (`UnitsInUse`) is refused; a document loaded from a file or Vault that does so, at start-up too, keeps serving the unit at its recorded scale, or else its previous declaration, with a finding (`KeepCountedUnits`). Configuration is authored in a file or Vault, never Postgres, but a unit's scale is what its stored amounts mean: the ledger supplies it, and a unit the document dropped keeps serving at it, named by its code.
 - **Follow-ups.** `syncMerchantConfig` normalizes settings (`merchantconfig.Normalize`)
   and applies `secrets.scim_token` (`scim.Declare`); `followPSPPosture`,
@@ -265,8 +268,7 @@ Checks:
 - **J06** (PSP configuration): OR-J06-S01 to S06 and S08; S07 is in
   [imports](imports.md); S30, S31 and S60 to S65 are in
   [payment providers](payment-providers.md).
-- **J06** (configuration edits, `critical/merchant_config_edits_test.go`): OR-J06-S143 day settings past 3650 days refused; S144 a local CLI write recorded as the CLI's and served at once; S145 edits answer 503 with `Retry-After` within `sourceWait` while Vault is out of reach.
-- Gaps: nothing covers a refused Vault document (previous version serving, its
-  finding), a declaration beside Vault, the cross-replica reload, Vault down at start,
+- **J06** (configuration edits, `critical/merchant_config_edits_test.go`): OR-J06-S143 day settings past 3650 days refused; S144 a local CLI write recorded as the CLI's and served at once; S145 edits answer 503 with `Retry-After` within `sourceWait` while Vault is out of reach; S146 a new document that does not decode reported until fixed or deleted.
+- Gaps: nothing covers a refused Vault document's previous version serving, a declaration beside Vault, the cross-replica reload, Vault down at start,
   the `configuration_change` admission or `ErrWriteUncertain`. These packages have no
   tests of their own.
