@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -101,6 +102,33 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 					outcomes[i].Error = e.Error()
 				}
 			}(i, request.Merchant, request.Name)
+		}
+		close(gate)
+		wg.Wait()
+		result = outcomes
+	case "host-user":
+		// A user with the email ID, verified only when Account says so.
+		u, e := srv.AuthKit().CreateUser(t.Context(), iam.NewUser{Email: cmd.ID, Username: strings.Split(cmd.ID, "@")[0], Password: "Fixture-account-pass-9", EmailVerified: cmd.Account == "verified"})
+		result, err = u.ID, e
+	case "host-concurrent-provisions":
+		var requests []billing.ProvisionMerchantParams
+		if err = json.Unmarshal(cmd.Body, &requests); err != nil {
+			break
+		}
+		outcomes := make([]answer, len(requests))
+		var wg sync.WaitGroup
+		gate := make(chan struct{})
+		for i, request := range requests {
+			wg.Add(1)
+			go func(i int, p billing.ProvisionMerchantParams) {
+				defer wg.Done()
+				<-gate
+				value, e := srv.ProvisionMerchant(t.Context(), p)
+				outcomes[i] = answer{Result: value}
+				if e != nil {
+					outcomes[i].Error = e.Error()
+				}
+			}(i, request)
 		}
 		close(gate)
 		wg.Wait()

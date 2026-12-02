@@ -49,7 +49,10 @@ type MerchantCreationConfig struct {
 	SlugPattern string
 	// FreeAllowance is how many merchants a user may own before creating
 	// another requires a vaulted payment method (Deps.HasVaultedPaymentMethod).
-	// Zero admits every creation that passes the name policy.
+	// Zero admits every creation that passes the name policy and the
+	// verified-email check, which a declared policy always applies. A user's
+	// claims are admitted one at a time, so claims sent at once never exceed
+	// the allowance.
 	FreeAllowance int
 }
 

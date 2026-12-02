@@ -46,7 +46,11 @@ type config struct {
 	// that every own account needs a second factor. StaffElsewhere is a
 	// hosted product whose staff sign in elsewhere: its AuthKit mounts
 	// sign-in alone and registers nobody.
-	Console, StaffMFA, StaffElsewhere          bool
+	Console, StaffMFA, StaffElsewhere bool
+	// MerchantCreation declares a hosted product's creation policy with
+	// FreeAllowance owned merchants and no payment-method check.
+	MerchantCreation                           bool
+	FreeAllowance                              int
 	Schema, Ready, ControlKey, FXURL, RedisURL string
 	CheckoutOrigin, PaymentAssets              string
 	At                                         time.Time
@@ -190,7 +194,8 @@ func TestServerFixture(t *testing.T) {
 				c.HTTP = &authkit.HTTPConfig{Groups: []iam.RouteGroup{iam.RouteAuth, iam.RouteAccount, iam.RouteAuthorizationServer, iam.RouteSCIM}}
 			}
 		},
-		AdminConsole: server.AdminConsole{Disabled: !cfg.Console},
+		AdminConsole:     server.AdminConsole{Disabled: !cfg.Console},
+		MerchantCreation: merchantCreation(cfg),
 	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: openrails.Deps{Postgres: pool, Redis: shared, Clock: clock, FXTransport: wire{fx, transport}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}, TOTP: totpKey}}})
 	require.NoError(t, err)
 	defer srv.Close(context.Background())
@@ -411,4 +416,11 @@ func TestServerFixture(t *testing.T) {
 			cmd.reply <- result
 		}
 	}
+}
+
+func merchantCreation(cfg config) *server.MerchantCreationConfig {
+	if !cfg.MerchantCreation {
+		return nil
+	}
+	return &server.MerchantCreationConfig{FreeAllowance: cfg.FreeAllowance}
 }
