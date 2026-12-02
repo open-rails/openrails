@@ -4255,6 +4255,9 @@
     ],
     "OR-J04-S101": [
       "TestHostDeps/OR-J04-S101/an-embedded-merchant-document-ignores-stale-keys-and-refuses-a-near-miss"
+    ],
+    "OR-J06-S160": [
+      "TestTakesNewPayments/OR-J06-S160/a-psp-keyed-like-its-rail-yields-the-rail-while-it-takes-no-new-payments"
     ]
   }
 }
