@@ -139,6 +139,7 @@ func restoresCreditBooks(t *testing.T) {
 		require.Equal(t, lotUnits(t, w, lot.UUID()), restored, "lot %s keeps its units", lot)
 	}
 	require.Contains(t, hostCLI(t, target, "balance-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Balance integrity OK")
+	destinationRead(t, target, client)
 	for _, c := range []*openrails.Client{a.alpha, client} {
 		require.Equal(t, map[string]int64{"usage_revenue": 10_000_000}, revenueIn(t, c, window(w), "USD"), "the restore reads the same revenue")
 		require.EqualValues(t, 40_000_000, held(t, c, "deferred_revenue_credit", "USD", window(w)), "44 credits at $50/55; the gift has no money")
@@ -341,9 +342,10 @@ func packsMoveByArchive(t *testing.T) {
 	}
 	balance(t, a.alpha, s.customer, 110_000_000, 0, 110_000_000)
 
-	_, client := archiveTarget(t, w)
+	target, client := archiveTarget(t, w)
 	_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archiveBytes(t, a.alpha)))
 	require.NoError(t, err)
+	destinationRead(t, target, client)
 	for _, payment := range bought {
 		_, err := client.GetPayment(t.Context(), payment)
 		require.NoError(t, err)

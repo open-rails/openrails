@@ -402,6 +402,9 @@ func TestRevenueRecognition(t *testing.T) {
 			a.alpha.MerchantID().UUID()).Scan(&late))
 		require.Empty(t, invoiceServices(t, a.world, abandoned.ID.UUID()))
 		require.Len(t, invoiceServices(t, a.world, card.ID.UUID()), 1)
+		// The CCBill PSP, held for its missing credentials, holds the late
+		// payment: read through now, its figures are known.
+		destinationRead(t, a.world, a.alpha)
 		require.EqualValues(t, 10_000_000, paidRevenue(t, a.alpha, a.world), "the card's bill, earned and deferred; the late payment waits for its refund")
 		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.invoice.late_payment"})
 		require.NoError(t, err)

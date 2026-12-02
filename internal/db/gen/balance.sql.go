@@ -27,8 +27,9 @@ type AddBalanceParams struct {
 	Owed       int64
 }
 
-// Moves a customer's balance and owed by a movement balance.Post inserted,
-// making the row at the customer's first movement in the currency.
+// Makes the row at the customer's first movement in the currency. PostgreSQL
+// checks the proposed row before ON CONFLICT, so a movement that draws goes
+// through MoveBalance: here only a row opened since that update is added to.
 func (q *Queries) AddBalance(ctx context.Context, arg AddBalanceParams) error {
 	_, err := q.db.Exec(ctx, addBalance,
 		arg.MerchantID,
@@ -685,6 +686,36 @@ func (q *Queries) ListPaymentBalanceTransactions(ctx context.Context, arg ListPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const moveBalance = `-- name: MoveBalance :execrows
+UPDATE billing.balances
+SET amount = amount + $1::bigint, owed = owed + $2::bigint, updated_at = now()
+WHERE merchant_id = $3::uuid AND customer_id = $4::uuid AND currency = $5::text
+`
+
+type MoveBalanceParams struct {
+	Amount     int64
+	Owed       int64
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+// Moves a customer's balance and owed by a movement balance.Post inserted;
+// no row moved when the customer has none in the currency yet.
+func (q *Queries) MoveBalance(ctx context.Context, arg MoveBalanceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, moveBalance,
+		arg.Amount,
+		arg.Owed,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const sumSpendAtKey = `-- name: SumSpendAtKey :one

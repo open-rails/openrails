@@ -31,9 +31,19 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(paymen
   AND paid_amount IS NOT NULL;
 
 -- name: ListSpendableCreditLots :many
--- Live lots (started and unexpired) with units left, locked in spend order:
--- soonest expiry first. A posting through an instant draws the lots that had
--- not lapsed just before it (live_at).
+-- Live lots (started and unexpired) with units left, in spend order: soonest
+-- expiry first. A posting through an instant draws the lots that had not
+-- lapsed just before it (live_at). Reads only; a draw locks them.
+SELECT id, units, expires_at, units_remaining AS available
+FROM billing.credit_lots
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND unit = sqlc.arg(currency)::text AND units_remaining > 0
+  AND starts_at <= sqlc.arg(as_of)::timestamptz
+  AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
+ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC;
+
+-- name: LockSpendableCreditLots :many
+-- ListSpendableCreditLots, locked in spend order for a draw.
 SELECT id, units, expires_at, units_remaining AS available
 FROM billing.credit_lots
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
