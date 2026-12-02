@@ -15,7 +15,7 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
 - **Refund intent**: a `provider_intents` row of type `nmi_refund` or
   `stripe_refund` carrying `intents.RefundPayload`, keyed by
   `intents.RefundIdempotencyKey`.
-- **Refundable** (`PaymentService.ValidateRefund`): a succeeded charge with `money_movement = 'rail'` whose non-failed reversals plus this amount stay within it. A usage invoice's payment (one an `owed_payment` names) is refundable and can be charged back: a refund leaves its owed settled, a chargeback owes it again (`owed.SyncUsageReversals`, [revenue and balances](revenue.md)).
+- **Refundable** (`PaymentService.ValidateRefund`): a charge taken at a rail (`channel = 'rail'`) whose non-failed reversals plus this amount stay within it. A usage invoice's payment (one an `owed_payment` names) is refundable and can be charged back: a refund leaves its owed settled, a chargeback owes it again (`owed.SyncUsageReversals`, [revenue and balances](revenue.md)).
 - **Credit line**: the invoice line that bought a credit lot; reversals return its money first ([credits](credits.md)).
 - **External payment**: a `payments` row with `channel = 'manual'`.
 - **Dispute**: a `disputes` row per case a processor reports about a charge (`disputes.Service.Record`, `RecordFraudWarning`): `kind` `inquiry` (nothing withdrawn), `chargeback`, `prevented` (an RDR refund or a Compelling Evidence 3.0 block) or `fraud_warning` (an issuer's fraud report, Visa TC40 or Mastercard SAFE, such as a Stripe early fraud warning), with its network, reason family (`disputerules.Classify`), code, dates and outcome. The money stays in the `payments` rows it names (`reversal_payment_id`, `recovery_payment_id`). A fraud warning also carries `actionable`, its `response` and `ended_at`; its fraud type is its `provider_reason`, its status `unreported`.
@@ -111,9 +111,9 @@ A settled reversal moves no stored figure: revenue reads it on its settlement da
 
 ### Dispute monitoring
 
-Recording a chargeback or a fraud warning queues `openrails.dispute_monitor` for its PSP in the same transaction (`disputejob.QueueMonitor`, unique while queued), and so does a sale settling on a PSP with an open threshold finding (`disputejob.QueueMonitorIfFlagged`). Nothing stores the counts: the job reads them from the records over at most 62 days (`disputerules.Span`, `ListNetworkActivity`), settled card sales from `payments` by `purchased_at` and card brand, chargebacks from `disputes` by `chargeback_at` and fraud warnings by `disputed_at`, each on its own time index, and evaluates each program in `disputerules.Programs` (and `AcquirerProgram` for a PSP's `dispute_ratio_limit`) over the month so far, its ratio scaled to the whole month (the last 30 days before its 7th day); a level's minimum counts are met only by what was counted. Mastercard divides by the previous month's sales. A program at its warning level raises `life.disputes.threshold` (high), at its excessive level (critical), subject `<psp>:<program>:<YYYY-MM>`; both alert through `alerting.Service.NotifyFinding`, and an evaluation below the warning level resolves it. A finding of a month that has ended is settled on the whole month at the PSP's next evaluation. The job also alerts on `life.disputes.customer_review` findings each chargeback raises. `GET /v1/metrics/dispute-programs` evaluates the same programs for any month.
+Recording a chargeback or a fraud warning queues `openrails.dispute_monitor` for its PSP in the same transaction (`disputejob.QueueMonitor`, unique while queued), and so does a sale settling on a PSP with an open threshold finding (`disputejob.QueueMonitorIfFlagged`). Nothing stores the counts: the job reads them from the records over at most 62 days (`disputerules.Span`, `ListNetworkActivity`), settled card sales from `payments` by `occurred_at` and card brand, chargebacks from `disputes` by `chargeback_at` and fraud warnings by `disputed_at`, each on its own time index, and evaluates each program in `disputerules.Programs` (and `AcquirerProgram` for a PSP's `dispute_ratio_limit`) over the month so far, its ratio scaled to the whole month (the last 30 days before its 7th day); a level's minimum counts are met only by what was counted. Mastercard divides by the previous month's sales. A program at its warning level raises `life.disputes.threshold` (high), at its excessive level (critical), subject `<psp>:<program>:<YYYY-MM>`; both alert through `alerting.Service.NotifyFinding`, and an evaluation below the warning level resolves it. A finding of a month that has ended is settled on the whole month at the PSP's next evaluation. The job also alerts on `life.disputes.customer_review` findings each chargeback raises. `GET /v1/metrics/dispute-programs` evaluates the same programs for any month.
 
-A settled refund or chargeback of a credit purchase withdraws live units (`refund` balance transactions naming the reversal) in the same transaction. The reversal row records the actual removed units, including zero. A dispute recovery restores the cash and the revenue it took, never units. An operator can compensate with a new grant.
+A settled refund or chargeback of a credit purchase withdraws live units (`refund` balance transactions naming the reversal) in the same transaction, once. A dispute recovery restores the cash and the revenue it took, never units. An operator can compensate with a new grant.
 
 ### External payments
 
@@ -121,8 +121,8 @@ A settled refund or chargeback of a credit purchase withdraws live units (`refun
 engine-collected invoice: up to what a usage invoice owes (`RecordUsageRemittance`,
 an `owed_payment` at `manual_invoice_payment`), or exactly another invoice's total
 (`invoices.Service.RecordRemittance`). `transaction_id` is its identity
-(`payments_channel_transaction_id_key`). Its `money_movement` is `none`, so it is
-never refundable through OpenRails.
+(`payments_channel_transaction_id_key`). Its `channel` is `manual`: it moved no
+money at a rail, so it is never refundable through OpenRails.
 
 ## Interfaces
 
@@ -234,7 +234,7 @@ Checks:
 - Refund paths read reversals by `refunded_payment_id` or a provider transaction
   id (`ListRefundsForPayment`, `ListRefundRowsForTotal`, `GetByPSPTransactionID`).
 - The payment reads earlier applied credit adjustments by the original payment ID to cap partial reversals.
-- The dispute monitor runs per chargeback or fraud warning, or per sale while a finding is open (`PSPHasOpenThresholdFinding`), and reads at most 62 days of records (`disputerules.Span`) through `payments_purchased_at_merchant_purchased_idx`, `disputes_chargeback_at_idx` and `disputes_disputed_at_id_idx`.
+- The dispute monitor runs per chargeback or fraud warning, or per sale while a finding is open (`PSPHasOpenThresholdFinding`), and reads at most 62 days of records (`disputerules.Span`) through `payments_occurred_at_merchant_idx`, `disputes_chargeback_at_idx` and `disputes_disputed_at_id_idx`.
 
 ### 8. Abuse protection
 Refunds are staff-only. Provider webhooks use the `webhook` bucket and per-rail
