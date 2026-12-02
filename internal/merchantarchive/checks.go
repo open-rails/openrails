@@ -372,23 +372,23 @@ var referenceChecks = []rowCheck{
 
 	{"provider_intents", `intent_type='nmi_vault_delete' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
           (m.id::text=(CASE WHEN provider_intents.intent_type='initial_membership' THEN provider_intents.payload->'terms'->>'payment_method_id' ELSE provider_intents.payload->>'payment_method_id' END) OR
-           (m.custodian='psp' AND m.psp_id=provider_intents.psp_id AND m.rail_customer_ref=provider_intents.payload->>'rail_customer_ref' AND
-            NOT COALESCE(m.park_reason LIKE 'removed:%',false) AND
+           (m.custodian='nmi' AND m.psp_id=provider_intents.psp_id AND m.rail_customer_ref=provider_intents.payload->>'rail_customer_ref' AND
+            NOT EXISTS(SELECT 1 FROM billing.provider_intents e WHERE e.merchant_id=$1 AND e.idempotency_key='payment_method_delete:' || m.id::text AND e.status='succeeded') AND
             (provider_intents.payload->>'billing_entry_only' IS DISTINCT FROM 'true' OR m.rail_method_ref=provider_intents.payload->>'rail_method_ref')))
           AND NOT (m.id::text=provider_intents.payload->>'payment_method_id'
             AND m.customer_id::text=provider_intents.payload->>'user_id'
-            AND m.custodian='psp' AND m.rail='nmi' AND m.psp_id=provider_intents.psp_id
+            AND m.custodian='nmi' AND m.psp_id=provider_intents.psp_id
             AND COALESCE(m.rail_customer_ref,'')=COALESCE(provider_intents.payload->>'rail_customer_ref','')
             AND COALESCE(m.rail_method_ref,'')=COALESCE(provider_intents.payload->>'rail_method_ref','')
             AND m.status IN ('removed','closed','replaced')
-            AND m.park_reason IS NOT DISTINCT FROM ('removed:' || provider_intents.id::text)))`},
+            AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text))`},
 	{"provider_intents", `intent_type='platform_method_delete' AND NOT EXISTS (
  SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1
  AND m.id::text=provider_intents.payload->>'payment_method_id'
  AND m.customer_id::text=provider_intents.payload->>'customer_id'
  AND m.custodian='platform' AND m.custodian_id=provider_intents.custodian_id
  AND m.rail_method_ref=provider_intents.payload->'instrument'->>'rail_method_ref'
- AND m.park_reason IN ('delete:' || provider_intents.id::text, 'removed:' || provider_intents.id::text)
+ AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text
  AND m.status IN ('removed','closed','replaced'))`},
 	{"provider_intents", `intent_type='hyperswitch_method_delete' AND
           (NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id::text=provider_intents.payload->>'customer_id') OR
@@ -401,7 +401,7 @@ var referenceChecks = []rowCheck{
                AND m.rail_method_ref=provider_intents.payload->'instrument'->>'rail_method_ref'
                AND m.rail_customer_ref=provider_intents.payload->'instrument'->>'rail_customer_ref'
                AND m.status IN ('removed','closed','replaced')
-               AND m.park_reason IS NOT DISTINCT FROM ('removed:' || provider_intents.id::text))))`},
+               AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text)))`},
 	// Restore preserves historical denormalized tiers, but a live subscription
 	// must still agree with its product, as required by the ordinary tier
 	// derivation and product-update guards. Include remaining paid access.
@@ -449,9 +449,8 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID) e
 	if err := refuseRowsAs(ctx, tx, id, "platform_cards", "payment_methods", `custodian='platform' AND status<>'removed' AND NOT (
  status IN ('closed','replaced') AND EXISTS (
  SELECT 1 FROM billing.provider_intents d WHERE d.merchant_id=payment_methods.merchant_id
- AND d.idempotency_key IN ('platform_method_delete:' || payment_methods.id::text, 'manual:platform_method_delete:' || payment_methods.id::text)
- AND d.intent_type='platform_method_delete' AND d.status='succeeded'
- AND payment_methods.park_reason IN ('delete:' || d.id::text, 'removed:' || d.id::text)))`); err != nil {
+ AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text
+ AND d.intent_type='platform_method_delete' AND d.status='succeeded'))`); err != nil {
 		return err
 	}
 	cardCaptureInvalid, err := gen.New(tx).CountInvalidPaymentMethodCaptureReferences(ctx, id.UUID())

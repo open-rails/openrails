@@ -6421,6 +6421,31 @@
       "id": "OR-J62-S08",
       "journey": "J62",
       "name": "A cause's finding closes once nothing waits on it (its operation canceled), though the cause still holds"
+    },
+    {
+      "id": "OR-J12-S89",
+      "journey": "J12",
+      "name": "An NMI-vault card is charged through its own gateway alone: its record names that PSP, and a checkout routed to another gateway is refused with payment_method_psp_mismatch before any gateway is asked"
+    },
+    {
+      "id": "OR-J12-S90",
+      "journey": "J12",
+      "name": "A neutral-vault card names no PSP and may be charged through any PSP its vault reaches; a PSP's own vault's card only through that PSP"
+    },
+    {
+      "id": "OR-J12-S91",
+      "journey": "J12",
+      "name": "A person retrying a card removal reuses its operation, found by the card's own id; the admitted removal ends the card and the retry completes it without a second delete"
+    },
+    {
+      "id": "OR-J12-S92",
+      "journey": "J12",
+      "name": "A card its vault reports gone is removed: charging it is refused, a finding names it, and the membership it paid is not canceled"
+    },
+    {
+      "id": "OR-J12-S93",
+      "journey": "J12",
+      "name": "Billing details given with a card are shown back and stored typed; a customer edit replaces a given field, clears an empty one and keeps an absent one"
     }
   ]
 }

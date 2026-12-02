@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -114,7 +115,8 @@ type CreatePaymentMethodRequest struct {
 	Email      string
 	Company    string
 	Address2   string
-	Metadata   map[string]any
+	// BillingDetails are kept with the card and shown back.
+	BillingDetails *billing.BillingDetails
 	// AttemptTarget and AttemptOwner place the card's verification in its
 	// purchase (#1110): the price being bought, or attempts.CardSave.
 	AttemptTarget string
@@ -223,12 +225,9 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 
 	firstName, lastName := nmiNameParts(req.FirstName, req.LastName, req.NameOnCard)
 	canonicalName := cardholdername.Canonical(req.NameOnCard, req.FirstName, req.LastName)
-	metadata := req.Metadata
+	details := models.MergeBillingDetails(req.BillingDetails, nil)
 	if canonicalName != "" {
-		if metadata == nil {
-			metadata = map[string]any{}
-		}
-		metadata["name_on_card"] = canonicalName
+		details = models.MergeBillingDetails(details, &billing.BillingDetails{Name: &canonicalName})
 	}
 	// NMI sandbox accounts refuse any customer email that is not the account
 	// owner's own address (403 E_ACCESS_DENIED), which fails vault creation
@@ -318,7 +317,6 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 	}
 
 	pm := &models.PaymentMethod{
-		Custodian:  models.CustodianPSP,
 		ID:         methodID,
 		CustomerID: identity.CustomerIDFromString(userID).UUID(),
 		Rail:       models.Rail(rail),
@@ -331,11 +329,11 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 		RailCustomerRef: nmiResponse.CustomerVaultID,
 		RailMethodRef:   nmiResponse.BillingID,
 
-		CreatedAt: s.now(),
-		UpdatedAt: s.now(),
-		Card:      vaultedCard(nmiResponse.Card, req.Card),
-		Metadata:  metadata,
-		PspID:     pspID,
+		CreatedAt:      s.now(),
+		UpdatedAt:      s.now(),
+		Card:           vaultedCard(nmiResponse.Card, req.Card),
+		BillingDetails: details,
+		PspID:          pspID,
 	}
 
 	databaseStartedAt := time.Now()
@@ -674,10 +672,11 @@ func (s *RailPaymentMethodService) DeletePaymentMethod(ctx context.Context, pm *
 	if pm == nil {
 		return errors.New("payment method is required")
 	}
-	if pm.Custodian != models.CustodianPSP && pm.Custodian != models.CustodianHyperSwitch && !models.BasisTheoryCustody(pm.Custodian) {
+	custodian, ok := custodians.Of(pm.Custodian)
+	if !ok {
 		return ErrPaymentMethodCustodianUnsupported
 	}
-	if pm.Custodian == models.CustodianPSP && !rails.SupportsPaymentMethodCRUD(models.Rail(strings.ToLower(string(pm.Rail)))) {
+	if custodian.DeleteOperation() == "" {
 		return RailPaymentMethodsUnsupported(string(pm.Rail))
 	}
 	live, err := s.countLiveSubscriptionsUsingPaymentMethod(ctx, pm)
@@ -760,7 +759,7 @@ func (s *RailPaymentMethodService) countLiveSubscriptionsUsingPaymentMethod(ctx 
 // payment method's rail + declared PSP — the surface the
 // nmi_vault_delete intent handler executes through.
 func (s *RailPaymentMethodService) ResolveClientForPaymentMethod(ctx context.Context, pm *models.PaymentMethod) (*nmi.NMIClient, error) {
-	if pm == nil || pm.Custodian != models.CustodianPSP {
+	if pm == nil || pm.Custodian != models.CustodianNMI {
 		return nil, ErrPaymentMethodCustodianUnsupported
 	}
 

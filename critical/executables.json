@@ -4120,6 +4120,21 @@
     ],
     "OR-J62-S08": [
       "TestBlocks/OR-J62-S08/a-causes-finding-closes-once-nothing-waits-on-it"
+    ],
+    "OR-J12-S89": [
+      "TestCardCustody/OR-J12-S89/an-nmi-vault-card-is-charged-through-its-own-gateway-alone"
+    ],
+    "OR-J12-S90": [
+      "TestCardCustody/OR-J12-S90/a-neutral-vault-card-may-be-charged-through-any-psp-its-vault-reaches"
+    ],
+    "OR-J12-S91": [
+      "TestCardCustody/OR-J12-S91/a-person-retrying-a-card-removal-reuses-its-operation"
+    ],
+    "OR-J12-S92": [
+      "TestCardCustody/OR-J12-S92/a-card-its-vault-reports-gone-stops-charging-with-a-finding-and-cancels-nothing"
+    ],
+    "OR-J12-S93": [
+      "TestCardCustody/OR-J12-S93/billing-details-round-trip-through-the-customer-edit"
     ]
   }
 }

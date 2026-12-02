@@ -27,7 +27,7 @@ type PaymentMethodRepo struct {
 func NewPaymentMethodRepo(d *db.DB) *PaymentMethodRepo { return &PaymentMethodRepo{db: d} }
 
 func (r *PaymentMethodRepo) Create(ctx context.Context, m *models.PaymentMethod) error {
-	if (m.Custodian != "" && m.Custodian != models.CustodianPSP) || !strings.EqualFold(strings.TrimSpace(string(m.Rail)), "nmi") {
+	if neutralVault(m) || !strings.EqualFold(strings.TrimSpace(string(m.Rail)), "nmi") {
 		return r.create(ctx, m)
 	}
 	return r.createNMI(ctx, m, nil)
@@ -74,8 +74,14 @@ func (r *PaymentMethodRepo) createNMI(ctx context.Context, m *models.PaymentMeth
 	})
 }
 
-// heldBy is the PSP holding a PSP-held card: the method's own, else the
-// request's.
+// neutralVault reports a card saved into a neutral vault; any other is saved
+// into its PSP's own.
+func neutralVault(m *models.PaymentMethod) bool {
+	return m.Custodian != "" && !models.PSPVault(m.Custodian)
+}
+
+// heldBy is the PSP whose own vault holds the card: the method's own, else
+// the request's.
 func heldBy(ctx context.Context, m *models.PaymentMethod) (uuid.UUID, error) {
 	if m.PspID != nil && *m.PspID != uuid.Nil {
 		return *m.PspID, nil
@@ -91,7 +97,7 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 	if err := db.EnsureCustomerRow(ctx, r.db.Qx(ctx), uuid.Nil, m.CustomerID); err != nil {
 		return err
 	}
-	meta, err := models.ToJSONB(m.Metadata)
+	details, err := models.BillingDetailsColumn(m.BillingDetails)
 	if err != nil {
 		return err
 	}
@@ -99,25 +105,26 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 	if err != nil {
 		return err
 	}
-	if m.Custodian == "" {
-		m.Custodian = models.CustodianPSP
-	}
-	if m.Custodian == models.CustodianPSP {
+	// The vault: a neutral one by its id, else the PSP's own by its PSP.
+	var vault *uuid.UUID
+	if neutralVault(m) {
+		m.PspID = nil
+		if m.CustodianID == uuid.Nil {
+			m.CustodianID = db.CustodianIDFromContext(ctx)
+		}
+		if m.CustodianID == uuid.Nil {
+			return fmt.Errorf("create payment method: no %s vault named", m.Custodian)
+		}
+		vault = &m.CustodianID
+	} else {
 		psp, err := heldBy(ctx, m)
 		if err != nil {
 			return err
 		}
 		m.PspID = &psp
-	} else {
-		m.PspID = nil
-		if m.CustodianID == nil {
-			if id := db.CustodianIDFromContext(ctx); id != uuid.Nil {
-				m.CustodianID = &id
-			}
-		}
 	}
 	brand, last4, month, year := m.Card.Columns()
-	rows, err := r.db.Gen(ctx).CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
+	held, err := r.db.Gen(ctx).CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
 		ID:              m.ID,
 		MerchantID:      tid.UUID(),
 		CustomerID:      m.CustomerID,
@@ -130,11 +137,10 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 		CardLast4:          last4,
 		CardExpMonth:       month,
 		CardExpYear:        year,
-		Metadata:           meta,
+		BillingDetails:     details,
 		CreatedAt:          m.CreatedAt,
 		UpdatedAt:          m.UpdatedAt,
-		CustodianID:        m.CustodianID,
-		Custodian:          m.Custodian,
+		CustodianID:        vault,
 		Fingerprint:        m.Fingerprint,
 		NetworkTokenID:     m.NetworkTokenID,
 		NetworkTokenStatus: m.NetworkTokenStatus,
@@ -142,12 +148,13 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 		ChargeVia:          m.ChargeVia, // "" -> 'pan_proxy'
 		SetupRef:           normalize.OptionalString(m.SetupRef),
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("create payment method: the merchant has no such vault: %w", ErrPSPUnavailable)
+	}
 	if err != nil {
 		return err
 	}
-	if rows < 1 {
-		return errors.New("no rows affected")
-	}
+	m.Custodian, m.CustodianID = held.Custodian, held.CustodianID
 	// The status the row was stored with: active, or requires_action while
 	// its setup awaits the customer.
 	m.Status = StatusActive
@@ -325,11 +332,7 @@ func (r *PaymentMethodRepo) GetByRailMethodRefForPSP(ctx context.Context, rail s
 	if pspID == uuid.Nil {
 		return nil, db.ErrNoPSPInContext
 	}
-	var cid *uuid.UUID
-	if id := db.CustodianIDFromContext(ctx); id != uuid.Nil {
-		cid = &id
-	}
-	row, err := r.db.Gen(ctx).GetPaymentMethodByRailMethodRefForPSP(ctx, gen.GetPaymentMethodByRailMethodRefForPSPParams{CustodianID: cid, MerchantID: mid.UUID(),
+	row, err := r.db.Gen(ctx).GetPaymentMethodByRailMethodRefForPSP(ctx, gen.GetPaymentMethodByRailMethodRefForPSPParams{MerchantID: mid.UUID(),
 		Rail:          rail,
 		PspID:         pspID,
 		RailMethodRef: methodRef,
@@ -366,7 +369,7 @@ func (r *PaymentMethodRepo) Update(ctx context.Context, method *models.PaymentMe
 		return queryScopeErr
 	}
 
-	meta, err := models.ToJSONB(method.Metadata)
+	details, err := models.BillingDetailsColumn(method.BillingDetails)
 	if err != nil {
 		return err
 	}
@@ -381,7 +384,7 @@ func (r *PaymentMethodRepo) Update(ctx context.Context, method *models.PaymentMe
 		CardLast4:       last4,
 		CardExpMonth:    month,
 		CardExpYear:     year,
-		Metadata:        meta,
+		BillingDetails:  details,
 		UpdatedAt:       models.UpdateTimestamp(method.UpdatedAt),
 	})
 	if err != nil {

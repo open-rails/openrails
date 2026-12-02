@@ -255,7 +255,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	if err != nil {
 		return nil, err
 	}
-	if methodRow.CustomerID != customerID || !charge.ChargeableOn(methodRow, sub.PspID) || methodRow.Custodian != models.CustodianPSP || methodRow.RailCustomerRef == nil || !paymentmethods.Chargeable(methodRow) {
+	if methodRow.CustomerID != customerID || charge.MayCharge(ctx, database.Gen(ctx), methodRow, sub.PspID) != nil || methodRow.Custodian != models.CustodianNMI || methodRow.RailCustomerRef == nil || !paymentmethods.Chargeable(methodRow) {
 		return nil, ErrPaymentMethodStale
 	}
 	instrument := charge.FreezeInstrument(methodRow, sub.PspID)

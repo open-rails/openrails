@@ -305,8 +305,6 @@ func PaymentMethodFromGen(p gen.BillingPaymentMethod) (*PaymentMethod, error) {
 		NetworkTokenStatus: DerefStr(p.NetworkTokenStatus),
 		NetworkTokenPAR:    DerefStr(p.NetworkTokenPar),
 		ChargeVia:          p.ChargeVia,
-		ParkReason:         DerefStr(p.ParkReason),
-		ParkedAt:           p.ParkedAt,
 
 		Status:              p.Status,
 		ReplacedByID:        p.ReplacedByID,
@@ -314,9 +312,11 @@ func PaymentMethodFromGen(p gen.BillingPaymentMethod) (*PaymentMethod, error) {
 		Capture:             p.Capture,
 		ContactCardholderAt: p.ContactCardholderAt,
 	}
-	if err := FromJSONB(p.Metadata, &m.Metadata, "payment_methods.metadata"); err != nil {
+	details, err := BillingDetailsFromColumn(p.BillingDetails)
+	if err != nil {
 		return nil, err
 	}
+	m.BillingDetails = details
 	return m, nil
 }
 

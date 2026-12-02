@@ -763,7 +763,7 @@ func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderI
 	a.Amount, a.Currency = p.Terms.Amount, p.Terms.Currency
 	a.SubscriptionID, a.PaymentMethodID, a.ProviderIntentID = &p.Terms.SubscriptionID, &p.Terms.PaymentMethodID, &in.ID
 	a.TokenType = charge.TokenTypePSPToken
-	if p.Instrument.CustodianHeld() {
+	if p.Instrument.Proxied() {
 		a.TokenType = charge.TokenTypePANViaProxy
 	}
 	a.Sent = p.Instrument.Mandate

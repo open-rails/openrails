@@ -920,10 +920,10 @@ func (q *Queries) MarkCheckoutSessionOpened(ctx context.Context, arg MarkCheckou
 const markCheckoutSessionSubmitted = `-- name: MarkCheckoutSessionSubmitted :exec
 WITH evidence AS (
     SELECT COALESCE($7::text, (
-        SELECT upper(pm.metadata->>'billing_country')
+        SELECT upper(pm.billing_details->'address'->>'country')
         FROM billing.payment_methods pm
         WHERE pm.merchant_id = $4::uuid AND pm.id = $8::uuid
-          AND pm.customer_id = $6::uuid AND upper(pm.metadata->>'billing_country') ~ '^[A-Z]{2}$'
+          AND pm.customer_id = $6::uuid AND upper(pm.billing_details->'address'->>'country') ~ '^[A-Z]{2}$'
     )) AS country
 )
 UPDATE billing.checkout_sessions c

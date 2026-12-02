@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -95,8 +96,8 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCollectionAdapter(ctx context.
 		return nil, false, nil // rail has no store-armable collection adapter
 	}
 	mid := billing.MerchantID(method.MerchantID)
-	if !charge.ChargeableOn(method, psp) {
-		return nil, false, charge.ErrInstrumentChanged
+	if err := charge.MayCharge(ctx, b.DB.Gen(ctx), method, psp); err != nil {
+		return nil, false, fmt.Errorf("%w: %w", charge.ErrInstrumentChanged, err)
 	}
 	scope, ok, err := b.resolveScope(ctx, svc, mid, rail, &psp)
 	if err != nil {
@@ -106,10 +107,10 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCollectionAdapter(ctx context.
 		return nil, false, nil // no declared account → nothing armable for this rail
 	}
 	var adapter CollectionAdapter
-	switch {
+	switch protocol := custodians.ProtocolOf(method.Custodian); {
 	case isStripe:
 		adapter, err = b.stripeAdapter(ctx, svc, mid, scope)
-	case models.BasisTheoryCustody(method.Custodian):
+	case protocol == custodians.ProtocolBasisTheory:
 		// The card is held by the custodian, so the charge goes through its
 		// proxy to the same gateway: the instrument decides this, not the rail.
 		proxy, resolveErr := b.ResolveBasisTheoryNMICharge(ctx, method, psp)
@@ -117,10 +118,10 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCollectionAdapter(ctx context.
 		if err == nil {
 			adapter = NewCustodianProxyCollectionAdapter(proxy)
 		}
-	case method.Custodian == models.CustodianHyperSwitch:
-		scope.CustodianID = method.CustodianID
+	case protocol == custodians.ProtocolHyperSwitch:
+		scope.CustodianID = &method.CustodianID
 		adapter, err = b.hyperSwitchAdapter(ctx, svc, mid, scope)
-	case method.Custodian != models.CustodianPSP:
+	case protocol != custodians.ProtocolPSP:
 		return nil, false, fmt.Errorf("custodian %s has no qualified invoice collection transport", method.Custodian)
 	default:
 		adapter, err = b.nmiAdapter(ctx, svc, mid, scope)

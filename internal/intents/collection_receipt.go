@@ -68,7 +68,7 @@ func decodeCollectedTerms(in gen.BillingProviderIntent) (collectedTerms, error) 
 		}
 		minor, err := moneyutil.NativeToRailMinorExact(p.Currency, p.Amount)
 		// A custodian's token reaches the gateway through its proxy: no vault.
-		token := p.Token != "" && !p.Instrument.CustodianHeld()
+		token := p.Token != "" && !p.Instrument.Proxied()
 		return collectedTerms{Rail: in.Rail, Currency: p.Currency, AmountMinor: minor, Instrument: p.Instrument, ProviderCustomerRef: p.Instrument.RailCustomerRef,
 			OrderReference: payments.NMISaleOrderReference(in.ID, p.E2ERunID), NewVault: token && !p.PurchaseScoped, NoVault: token && p.PurchaseScoped}, err
 
@@ -138,7 +138,7 @@ func ReadNMICollectionReceipt(ctx context.Context, in gen.BillingProviderIntent,
 	}
 	var facts nmi.SaleEvidence
 	var found bool
-	if engineCollectionOperation(in) && !p.Instrument.CustodianHeld() {
+	if engineCollectionOperation(in) && !p.Instrument.Proxied() {
 		facts, found, err = client.ReadRecurringSaleEvidence(ctx, p.OrderReference, reference, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef)
 	} else {
 		facts, found, err = client.ReadSaleEvidence(ctx, p.OrderReference, reference)
@@ -215,7 +215,7 @@ func (r CollectedReceipt) Validate(in gen.BillingProviderIntent) error {
 			return errors.New("qualified collection receipt has wrong provider family")
 		}
 		facts := r.data.NMI
-		if engineCollectionOperation(in) && !p.Instrument.CustodianHeld() && (facts.VaultBillingID == "" || facts.VaultBillingID != p.Instrument.RailMethodRef) {
+		if engineCollectionOperation(in) && !p.Instrument.Proxied() && (facts.VaultBillingID == "" || facts.VaultBillingID != p.Instrument.RailMethodRef) {
 			return fmt.Errorf("%w: sale does not match frozen billing entry", nmi.ErrReceiptMismatch)
 		}
 
@@ -231,7 +231,7 @@ func (r CollectedReceipt) Validate(in gen.BillingProviderIntent) error {
 			if facts.CustomerVaultID != "" {
 				return fmt.Errorf("%w: a purchase-scoped sale saved its card", nmi.ErrReceiptMismatch)
 			}
-		case !p.Instrument.CustodianHeld() && (p.Instrument.RailCustomerRef == "" || facts.CustomerVaultID != p.Instrument.RailCustomerRef):
+		case !p.Instrument.Proxied() && (p.Instrument.RailCustomerRef == "" || facts.CustomerVaultID != p.Instrument.RailCustomerRef):
 			return fmt.Errorf("%w: sale does not match frozen vault", nmi.ErrReceiptMismatch)
 		}
 	}

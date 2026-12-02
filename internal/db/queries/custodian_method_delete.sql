@@ -3,13 +3,18 @@
 SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(lock_key)::text, 0));
 
 -- name: CountCustodianMethodAliases :one
+-- The cards a vault token backs, but none whose removal erased it.
 SELECT count(*) AS total,
-       count(*) FILTER (WHERE customer_id <> sqlc.arg(customer_id)::uuid) AS foreign_customers
-FROM billing.payment_methods
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND custodian_id = sqlc.arg(custodian_id)::uuid
-  AND rail_method_ref = sqlc.arg(method_ref)::text
-  AND NOT COALESCE(park_reason LIKE 'removed:%', false);
+       count(*) FILTER (WHERE pm.customer_id <> sqlc.arg(customer_id)::uuid) AS foreign_customers
+FROM billing.payment_methods pm
+WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pm.custodian_id = sqlc.arg(custodian_id)::uuid
+  AND pm.rail_method_ref = sqlc.arg(method_ref)::text
+  AND NOT EXISTS (
+    SELECT 1 FROM billing.provider_intents d
+    WHERE d.merchant_id = pm.merchant_id
+      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
+  );
 
 -- name: CustodianMethodDeletionState :one
 -- Retain the decision so a delayed save cannot restore an erased handle.
@@ -21,12 +26,14 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid
   AND intent_type IN ('hyperswitch_method_delete','platform_method_delete')
   AND payload->'instrument'->>'rail_method_ref'=sqlc.arg(method_ref)::text;
 
--- name: FencePaymentMethodDeletion :execrows
+-- name: RemovePaymentMethodForDeletion :execrows
+-- An admitted removal ends the card in its operation's transaction: a live one
+-- is removed, one already final keeps its status. Erasing it from its vault is
+-- the operation's (payment_method_delete:<id>).
 UPDATE billing.payment_methods
-SET park_reason = 'delete:' || sqlc.arg(operation_id)::uuid::text,
-    parked_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
+SET status = 'removed', setup_ref = NULL, capture = capture - 'secret_ciphertext', updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND (park_reason IS NULL OR park_reason NOT LIKE 'delete:%');
+  AND status IN ('active', 'requires_action');
 
 -- name: LockCustodianDeletionAccount :one
 SELECT * FROM billing.custodians
@@ -65,31 +72,12 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND psp_id=sqlc.arg(psp_id)::uuid
 -- A PSP account owns the vault namespace; a differently cased imported rail
 -- label cannot make another local billing entry disappear from the decision.
 -- name: CountNativeVaultAliases :one
-SELECT count(*) FROM billing.payment_methods
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND psp_id=sqlc.arg(psp_id)::uuid
-  AND custodian='psp' AND rail_customer_ref=sqlc.arg(customer_ref)::text
-  AND NOT COALESCE(park_reason LIKE 'removed:%', false)
-  AND id<>sqlc.arg(exclude_id)::uuid;
-
--- name: RemoveFencedCustodianPaymentMethod :execrows
--- Keep the row as evidence for invoices and payments. Terminal
--- issuer lifecycle states remain final even when the stored token is erased.
-UPDATE billing.payment_methods
-SET status = CASE WHEN status = 'active' THEN 'removed' ELSE status END,
-    park_reason = 'removed:' || sqlc.arg(operation_id)::uuid::text,
-    updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND custodian IN ('platform','basis_theory','hyperswitch') AND status IN ('active','closed','replaced','removed')
-  AND park_reason = 'delete:' || sqlc.arg(operation_id)::uuid::text;
-
--- name: RemoveFencedNativePaymentMethod :execrows
--- The provider credential is gone, but paid invoices retain their original
--- reference. Keep a nonchargeable completion tombstone.
-UPDATE billing.payment_methods
-SET status = CASE WHEN status = 'active' THEN 'removed' ELSE status END,
-    park_reason = 'removed:' || sqlc.arg(operation_id)::uuid::text,
-    updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND custodian = 'psp' AND rail = 'nmi'
-  AND status IN ('active','closed','replaced','removed')
-  AND park_reason = 'delete:' || sqlc.arg(operation_id)::uuid::text;
+SELECT count(*) FROM billing.payment_methods pm
+WHERE pm.merchant_id=sqlc.arg(merchant_id)::uuid AND pm.psp_id=sqlc.arg(psp_id)::uuid
+  AND pm.rail_customer_ref=sqlc.arg(customer_ref)::text
+  AND NOT EXISTS (
+    SELECT 1 FROM billing.provider_intents d
+    WHERE d.merchant_id = pm.merchant_id
+      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
+  )
+  AND pm.id<>sqlc.arg(exclude_id)::uuid;

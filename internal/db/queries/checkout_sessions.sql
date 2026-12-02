@@ -150,10 +150,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 -- name: MarkCheckoutSessionSubmitted :exec
 WITH evidence AS (
     SELECT COALESCE(sqlc.narg(billing_country)::text, (
-        SELECT upper(pm.metadata->>'billing_country')
+        SELECT upper(pm.billing_details->'address'->>'country')
         FROM billing.payment_methods pm
         WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.narg(payment_method_id)::uuid
-          AND pm.customer_id = sqlc.arg(customer_id)::uuid AND upper(pm.metadata->>'billing_country') ~ '^[A-Z]{2}$'
+          AND pm.customer_id = sqlc.arg(customer_id)::uuid AND upper(pm.billing_details->'address'->>'country') ~ '^[A-Z]{2}$'
     )) AS country
 )
 UPDATE billing.checkout_sessions c

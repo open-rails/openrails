@@ -52,10 +52,10 @@ func (b HyperSwitchBinding) Validate() error {
 // memberships, and the custodian's settings from its configuration; psp is the
 // PSP the charge goes through.
 func FreezeHyperSwitchBinding(ctx context.Context, q *gen.Queries, custody *merchants.Service, method gen.BillingPaymentMethod, psp uuid.UUID, deployment string) (HyperSwitchBinding, error) {
-	if deployment == "" || method.Custodian != models.CustodianHyperSwitch || method.CustodianID == nil || custody == nil {
+	if deployment == "" || method.Custodian != models.CustodianHyperSwitch || custody == nil {
 		return HyperSwitchBinding{}, fmt.Errorf("%w: HyperSwitch custody is not configured", ErrInstrumentChanged)
 	}
-	accounts, err := q.GetCollectionCustodianAccountsForShare(ctx, gen.GetCollectionCustodianAccountsForShareParams{MerchantID: method.MerchantID, PspID: psp, CustodianID: *method.CustodianID})
+	accounts, err := q.GetCollectionCustodianAccountsForShare(ctx, gen.GetCollectionCustodianAccountsForShareParams{MerchantID: method.MerchantID, PspID: psp, CustodianID: method.CustodianID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return HyperSwitchBinding{}, ErrInstrumentChanged
 	}
@@ -63,7 +63,7 @@ func FreezeHyperSwitchBinding(ctx context.Context, q *gen.Queries, custody *merc
 		return HyperSwitchBinding{}, err
 	}
 	row := accounts.BillingCustodian
-	if accounts.BillingPsp.Rail != method.Rail || row.Kind != method.Custodian || row.Environment != config.EnvironmentClass(accounts.BillingPsp.Rail, accounts.BillingPsp.Environment) {
+	if accounts.BillingPsp.Rail != method.Rail || row.Kind != method.Custodian || row.Environment == nil || *row.Environment != config.EnvironmentClass(accounts.BillingPsp.Rail, accounts.BillingPsp.Environment) {
 		return HyperSwitchBinding{}, ErrInstrumentChanged
 	}
 	scope, ok, err := custody.CustodianScopeByID(ctx, billing.MerchantID(method.MerchantID), row.ID)

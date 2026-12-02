@@ -30,7 +30,7 @@ func (h *InitialMembershipIntentHandler) hyperSwitchCharger(ctx context.Context,
 // binding and the held card, not a remote lock; Charge rechecks before
 // dispatch.
 func hyperSwitchProxy(ctx context.Context, cfg *billing.Config, d *db.DB, accepted charge.HyperSwitchBinding, instrument charge.FrozenInstrument, gateway *nmi.NMIClient) (*hscharge.Charger, error) {
-	if cfg == nil || cfg.HyperSwitch == (billing.HyperSwitchConfig{}) || gateway == nil || gateway.ReadOnly || instrument.CustodianID == nil {
+	if cfg == nil || cfg.HyperSwitch == (billing.HyperSwitchConfig{}) || gateway == nil || gateway.ReadOnly || instrument.Validate() != nil || !instrument.Proxied() {
 		return nil, errors.New("HyperSwitch custody is not armed")
 	}
 	mid, err := merchant.Require(ctx)
@@ -40,7 +40,7 @@ func hyperSwitchProxy(ctx context.Context, cfg *billing.Config, d *db.DB, accept
 	if p := (controls.View{DB: d}).Posture(ctx, mid.UUID()); p.ReadOnly() {
 		return nil, fmt.Errorf("HyperSwitch custody is not armed: %s", p.Reason)
 	}
-	custodian, held, err := merchants.Of(d).CustodianScopeByID(ctx, mid, *instrument.CustodianID)
+	custodian, held, err := merchants.Of(d).CustodianScopeByID(ctx, mid, instrument.CustodianID)
 	if err != nil {
 		return nil, err
 	}

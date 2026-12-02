@@ -133,7 +133,7 @@ func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope) (PublicPSPCon
 		PSPID:       billing.PSPID(scope.ID),
 		Key:         key,
 		Rail:        billing.Rail(rail),
-		Custodian:   models.CustodianPSP,
+		Custodian:   rail,
 		DisplayName: rails.DisplayName(models.Rail(rail)),
 		Flow:        profile.Flow,
 	}

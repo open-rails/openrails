@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 type manualDeleteContextKey struct{}
@@ -37,16 +40,35 @@ func manualMethodDeleteType(kind string) bool {
 	return slices.Contains(ManualPaymentMethodDeleteTypes(), kind)
 }
 
-func manualMethodDeleteKey(kind string, id uuid.UUID) string {
-	return "manual:" + kind + ":" + id.String()
+// MethodDeleteKey is the idempotency key of a card's removal: one per card,
+// whatever its vault, so the card finds its removal by it.
+func MethodDeleteKey(id uuid.UUID) string { return "payment_method_delete:" + id.String() }
+
+func methodDeleteKeyMatches(key string, id uuid.UUID) bool {
+	return id != uuid.Nil && key == MethodDeleteKey(id)
 }
 
-func nativeMethodDeleteKeyMatches(key string, id uuid.UUID) bool {
-	return methodDeleteKeyMatches(TypeNMIPaymentMethodDelete, key, id)
+// removalOf reports whether in is the admitted removal of card: its key names
+// the card, and the admission ended the card (removalEnds).
+func removalOf(in gen.BillingProviderIntent, card gen.BillingPaymentMethod) bool {
+	return methodDeleteKeyMatches(in.IdempotencyKey, card.ID) && card.Status != paymentmethods.StatusActive && card.Status != paymentmethods.StatusRequiresAction
 }
 
-func methodDeleteKeyMatches(kind, key string, id uuid.UUID) bool {
-	return key == kind+":"+id.String() || key == manualMethodDeleteKey(kind, id)
+// removalEnds ends a card in its removal's admitting transaction: a live one
+// is removed and stops being its customer's default; one already final keeps
+// its status. Erasing it from its vault is the removal's, and its mandates end
+// once the vault confirms (removalErased).
+func removalEnds(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, now time.Time) error {
+	if _, err := q.RemovePaymentMethodForDeletion(ctx, gen.RemovePaymentMethodForDeletionParams{MerchantID: merchantID, ID: methodID, Now: now}); err != nil {
+		return err
+	}
+	return subscriptionlog.ReleaseInactiveDefault(ctx, q, merchantID, methodID)
+}
+
+// removalErased ends the card's mandates once its vault confirmed the erasure.
+func removalErased(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, now time.Time) error {
+	_, err := mandates.EndForPaymentMethod(ctx, q, merchantID, methodID, mandates.EndPaymentMethodRemoved, now)
+	return err
 }
 
 // executeManual runs at most one provider mutation for this HTTP request.
@@ -94,19 +116,14 @@ func deleteRecordMatches(in gen.BillingProviderIntent, pm *models.PaymentMethod)
 	return false
 }
 
-// existingDelete preserves exact prior evidence when a person explicitly
-// retries. Completed tombstones need no provider call; uncertain legacy work
-// is verified by executeManual, not retired.
+// existingDelete finds the card's removal by its key, so a person's retry
+// reuses it: a completed one needs no provider call; an uncertain one is
+// verified by executeManual, not sent again.
 func (t *PaymentMethodDeleteThrough) existingDelete(ctx context.Context, pm *models.PaymentMethod) (gen.BillingProviderIntent, bool, error) {
-	key := pm.ParkReason
-	if !strings.HasPrefix(key, "delete:") && !strings.HasPrefix(key, "removed:") {
+	row, err := t.Runner.Store.GetByIdempotencyKey(ctx, MethodDeleteKey(pm.ID))
+	if errors.Is(err, pgx.ErrNoRows) {
 		return gen.BillingProviderIntent{}, false, nil
 	}
-	id, err := uuid.Parse(strings.SplitN(key, ":", 2)[1])
-	if err != nil {
-		return gen.BillingProviderIntent{}, false, paymentmethods.ErrPaymentMethodDeleteUnsafe
-	}
-	row, err := t.Runner.Store.Get(ctx, id)
 	if err != nil {
 		return row, false, err
 	}

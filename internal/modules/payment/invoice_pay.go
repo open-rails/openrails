@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -99,7 +100,7 @@ func (o InvoiceOption) Accepts() []string {
 		return []string{"solana_pay"}
 	case models.Rail(o.Rail) == models.RailCCBill:
 		return []string{"redirect"}
-	case o.Custodian == models.CustodianBasisTheory || o.Custodian == models.CustodianPlatform:
+	case custodians.ProtocolOf(o.Custodian) == custodians.ProtocolBasisTheory:
 		if len(o.SavedPaymentMethodIDs) > 0 {
 			return []string{"new_card", "saved_card"}
 		}
@@ -251,7 +252,7 @@ func (s *CollectionAttemptService) CustomerInvoiceOptions(ctx context.Context, c
 	}
 	var ids []uuid.UUID
 	for _, method := range methods {
-		if models.BasisTheoryCustody(method.Custodian) && method.Rail == string(models.RailNMI) && paymentmethods.Chargeable(method) && method.CustodianID != nil && method.RailMethodRef != nil && *method.RailMethodRef != "" {
+		if custodians.ProtocolOf(method.Custodian) == custodians.ProtocolBasisTheory && method.Rail == string(models.RailNMI) && paymentmethods.Chargeable(method) && method.RailMethodRef != nil && *method.RailMethodRef != "" {
 			ids = append(ids, method.ID)
 		}
 	}
@@ -576,39 +577,46 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 			}
 			return InvoiceCharge{}, err
 		}
-		if method.ParkReason != "" || method.Status != paymentmethods.StatusActive || (method.Rail != models.RailNMI && method.Rail != models.RailStripe) {
+		if method.Status != paymentmethods.StatusActive || (method.Rail != models.RailNMI && method.Rail != models.RailStripe) {
 			return InvoiceCharge{}, fmt.Errorf("%w: the payment method cannot pay this invoice", ErrPaymentMethodStale)
 		}
 		// A HyperSwitch-held card pays an invoice that opens a subscription
 		// (its proxy takes no one-time card-on-file charge); a Basis Theory
 		// card pays after collection, or by saved platform consent. Only platform
 		// custody supports recurring invoices through the proxy.
-		heldElsewhere := method.Custodian != models.CustodianPSP
+		protocol := custodians.ProtocolOf(method.Custodian)
 		switch {
-		case !heldElsewhere:
-		case method.CustodianID == nil:
-			return InvoiceCharge{}, invoices.ErrOptionMissing
-		case method.Custodian == models.CustodianHyperSwitch && document.recurring && collected == "":
-		case models.BasisTheoryCustody(method.Custodian):
+		case method.InPSPVault():
+		case protocol == custodians.ProtocolHyperSwitch && document.recurring && collected == "":
+		case protocol == custodians.ProtocolBasisTheory:
 		default:
 			return InvoiceCharge{}, invoices.ErrOptionMissing
 		}
 		if collected == "" {
 			chosen = nil
+			var refused error
 			for i, o := range options {
-				if models.BasisTheoryCustody(method.Custodian) {
+				if protocol == custodians.ProtocolBasisTheory {
 					if slices.Contains(o.SavedPaymentMethodIDs, methodID) {
 						chosen = &options[i]
 						break
 					}
 					continue
 				}
-				// A held card is charged through the PSP its custodian serves.
-				if !rails.SameRail(method.Rail, models.Rail(o.Rail)) || !method.ChargeableOn(o.PSPID) || heldElsewhere && (o.CustodianID == nil || *o.CustodianID != *method.CustodianID) {
+				// A card is charged only through a PSP its record names; a
+				// neutral vault's through the PSP serving that vault.
+				if !rails.SameRail(method.Rail, models.Rail(o.Rail)) || !method.InPSPVault() && (o.CustodianID == nil || *o.CustodianID != method.CustodianID) {
+					continue
+				}
+				if err := charge.MayChargeCard(ctx, s.db.Gen(ctx), mid.UUID(), method, o.PSPID); err != nil {
+					refused = err
 					continue
 				}
 				chosen = &options[i]
 				break
+			}
+			if chosen == nil && refused != nil {
+				return InvoiceCharge{}, refused
 			}
 			if chosen == nil {
 				return InvoiceCharge{}, invoices.ErrOptionMissing
@@ -660,7 +668,7 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 			if document.recurring {
 				agreement = charge.AgreementRecurring
 			}
-			if models.BasisTheoryCustody(row.Custodian) && collected == "" {
+			if custodians.ProtocolOf(row.Custodian) == custodians.ProtocolBasisTheory && collected == "" {
 				consent, err := mandates.CitableOf(ctx, q, mid.UUID(), document.customer, methodID, chosen.PSPID, []string{string(charge.AgreementCardOnFile)})
 				if err != nil {
 					return err
@@ -691,8 +699,8 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 			payload.PaymentMethodID, payload.Instrument, payload.Token, charged = methodID, instrument, collected, &methodID
 		}
 		custodianID := uuid.Nil
-		if models.BasisTheoryCustody(payload.Instrument.Custodian) && payload.Instrument.CustodianID != nil {
-			custodianID = *payload.Instrument.CustodianID
+		if custodians.ProtocolOf(payload.Instrument.Custodian) == custodians.ProtocolBasisTheory {
+			custodianID = payload.Instrument.CustodianID
 		}
 		intent, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{MerchantID: mid.UUID(), Provider: target.Rail, PspID: chosen.PSPID, CustodianID: custodianID,
 			IntentType: payments.TypeNMISale, Payload: payload, IdempotencyKey: operationKey, NextAttemptAt: now, Origin: intents.OriginUser, OriginReason: "purchase payment", Inline: true})
@@ -771,18 +779,22 @@ func (s *CollectionAttemptService) prepareNewCard(ctx context.Context, purchase 
 	if details != nil && details.Address != nil && details.Address.Country != nil {
 		billingCountry = *details.Address.Country
 	}
-	if option.Custodian == models.CustodianBasisTheory || option.Custodian == models.CustodianPlatform {
+	if custodians.ProtocolOf(option.Custodian) == custodians.ProtocolBasisTheory {
 		return s.prepareBasisTheoryCard(ctx, purchase, in, customer, option, token, billingCountry)
-	}
-	out := &newCard{instrument: charge.FrozenInstrument{PSPID: option.PSPID, Custodian: models.CustodianPSP}}
-	if models.Rail(option.Rail) != models.RailStripe {
-		out.token, out.billing = token, newCardBilling(details, in.User)
-		out.reuse = mandates.KeepsNewCard(in.Card.Reusable, billingCountry, "")
-		return out, nil
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
+	}
+	instrument, err := charge.PSPVaultInstrument(ctx, s.db.Gen(ctx), mid.UUID(), option.PSPID)
+	if err != nil {
+		return nil, err
+	}
+	out := &newCard{instrument: instrument}
+	if models.Rail(option.Rail) != models.RailStripe {
+		out.token, out.billing = token, newCardBilling(details, in.User)
+		out.reuse = mandates.KeepsNewCard(in.Card.Reusable, billingCountry, "")
+		return out, nil
 	}
 	if sale.StripeEngines == nil {
 		return nil, errors.New("Stripe card sales are not configured")
@@ -875,7 +887,7 @@ func (s *CollectionAttemptService) prepareBasisTheoryCard(ctx context.Context, p
 	}
 	if fingerprint := strings.TrimSpace(intent.Fingerprint); fingerprint != "" {
 		held, err := s.db.Gen(ctx).GetPaymentMethodByFingerprint(ctx, gen.GetPaymentMethodByFingerprintParams{MerchantID: mid.UUID(), CustomerID: customer,
-			Custodian: option.Custodian, CustodianID: *option.CustodianID, Fingerprint: fingerprint})
+			CustodianID: *option.CustodianID, Fingerprint: fingerprint})
 		switch {
 		case err == nil && paymentmethods.Chargeable(held):
 			return &newCard{saved: held.ID, collected: token}, nil
@@ -883,7 +895,7 @@ func (s *CollectionAttemptService) prepareBasisTheoryCard(ctx context.Context, p
 			return nil, err
 		}
 	}
-	out := &newCard{instrument: charge.FrozenInstrument{PSPID: option.PSPID, Custodian: option.Custodian, CustodianID: option.CustodianID},
+	out := &newCard{instrument: charge.FrozenInstrument{PSPID: option.PSPID, Custodian: option.Custodian, CustodianID: *option.CustodianID},
 		token: token, reuse: mandates.KeepsNewCard(in.Card.Reusable, billingCountry, "")}
 	if intent.Card != nil {
 		card := models.ParseCard(intent.Card.Brand, intent.Card.Last4, "")
@@ -1264,11 +1276,11 @@ func (h *NMISaleIntentHandler) newCardMethod(ctx context.Context, in gen.Billing
 	if err != nil {
 		return nil, err
 	}
-	if p.Instrument.Custodian == models.CustodianBasisTheory || p.Instrument.Custodian == models.CustodianPlatform {
+	if custodians.ProtocolOf(p.Instrument.Custodian) == custodians.ProtocolBasisTheory {
 		return h.basisTheoryMethod(ctx, in, p, customer)
 	}
 	psp := *in.PspID
-	method := &models.PaymentMethod{ID: p.PaymentMethodID, CustomerID: customer, PspID: &psp, Rail: models.Rail(in.Rail), Custodian: models.CustodianPSP}
+	method := &models.PaymentMethod{ID: p.PaymentMethodID, CustomerID: customer, PspID: &psp, Rail: models.Rail(in.Rail)}
 	if in.Rail == string(models.RailStripe) {
 		if p.Card == nil {
 			return nil, errors.New("new Stripe card has no reported facts")
@@ -1292,7 +1304,7 @@ func (h *NMISaleIntentHandler) newCardMethod(ctx context.Context, in gen.Billing
 	method.RailCustomerRef, method.RailMethodRef, method.Card = vault, strings.TrimSpace(entry.ID), paymentmethods.VaultedCard(entry.PaymentDetails)
 	if b := p.Billing; b != nil {
 		if name := cardholdername.Canonical("", b.FirstName, b.LastName); name != "" {
-			method.Metadata = map[string]any{"name_on_card": name}
+			method.BillingDetails = &billing.BillingDetails{Name: &name}
 		}
 	}
 	return method, nil

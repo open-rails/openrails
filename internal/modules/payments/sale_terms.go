@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -143,13 +144,14 @@ func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, custome
 	// recurring storing charge. A merchant Basis Theory card pays one-time lines as
 	// its token intent presents it: a new card, or one the customer holds.
 	custody := true
-	switch p.Instrument.Custodian {
-	case models.CustodianPSP:
+	protocol := custodians.ProtocolOf(p.Instrument.Custodian)
+	switch protocol {
+	case custodians.ProtocolPSP:
 		custody = p.HyperSwitch == nil
-	case models.CustodianHyperSwitch:
+	case custodians.ProtocolHyperSwitch:
 		hs := p.HyperSwitch
 		custody = hs != nil && hs.Validate() == nil && in.Rail == "nmi" && p.Recurring && !p.NewCard
-	case models.CustodianBasisTheory, models.CustodianPlatform:
+	case custodians.ProtocolBasisTheory:
 		source := p.Token != ""
 		if !p.NewCard && p.Token == "" {
 			consent := p.Instrument.Mandate
@@ -160,13 +162,13 @@ func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, custome
 		}
 		custody = p.HyperSwitch == nil && in.Rail == "nmi" && source && p.Instrument.RailCustomerRef == "" && p.NewCard == (p.Instrument.RailMethodRef == "")
 	}
-	if p.ReuseConsent != nil && (!p.Recurring || p.NewCard || p.Token != "" || !models.BasisTheoryCustody(p.Instrument.Custodian) || p.Instrument.Mandate != nil) {
+	bt := protocol == custodians.ProtocolBasisTheory
+	if p.ReuseConsent != nil && (!p.Recurring || p.NewCard || p.Token != "" || !bt || p.Instrument.Mandate != nil) {
 		return errors.New("reuse consent is only for a saved platform card opening a recurring agreement")
 	}
 	if !custody {
 		return errors.New("invoice sale custody contradicts its invoice")
 	}
-	bt := p.Instrument.Custodian == models.CustodianBasisTheory || p.Instrument.Custodian == models.CustodianPlatform
 	if p.Provider != in.Rail || !bt && ((p.Instrument.RailCustomerRef == "") != nmiToken || (p.Token != "") != nmiToken) || in.Rail == "stripe" && p.Instrument.RailMethodRef == "" ||
 		p.PurchaseScoped != (p.NewCard && !p.Recurring && !p.Reuse) || p.Reuse && !p.NewCard || p.NewCard && p.Instrument.Mandate != nil {
 		return errors.New("invoice sale instrument contradicts its invoice")
@@ -186,8 +188,8 @@ func NMISaleOrderReference(id uuid.UUID, runID string) string {
 // invalidInvoiceCustodianAddress: a sale of a Basis Theory or platform-held
 // card is addressed to exactly its custodian, any other sale to none.
 func invalidInvoiceCustodianAddress(in gen.BillingProviderIntent, instrument charge.FrozenInstrument) bool {
-	if !models.BasisTheoryCustody(instrument.Custodian) {
+	if custodians.ProtocolOf(instrument.Custodian) != custodians.ProtocolBasisTheory {
 		return in.CustodianID != nil
 	}
-	return in.CustodianID == nil || instrument.CustodianID == nil || *in.CustodianID != *instrument.CustodianID
+	return in.CustodianID == nil || *in.CustodianID != instrument.CustodianID
 }

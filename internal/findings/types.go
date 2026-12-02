@@ -12,6 +12,7 @@ var registry = []Spec{
 	// Stored cards.
 	{Type: "card.account_updater.unapplied", Label: "Card update could not be applied", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 	{Type: "card.account_updater.unauthorized", Label: "Card vault refused the account updater", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
+	{Type: "card.vault.card_gone", Label: "Card vault no longer holds a card", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 
 	// The catalog.
 	{Type: "catalog.price.unmapped", Label: "Provider price maps to no price", Severity: SeverityMedium, Class: ClassIssue, Cause: "price", Resolver: ResolvedByRecovery, Alert: AlertEmail},

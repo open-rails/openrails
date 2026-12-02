@@ -44,12 +44,16 @@ func (q *Queries) CompleteCustodianMethodDelete(ctx context.Context, arg Complet
 
 const countCustodianMethodAliases = `-- name: CountCustodianMethodAliases :one
 SELECT count(*) AS total,
-       count(*) FILTER (WHERE customer_id <> $1::uuid) AS foreign_customers
-FROM billing.payment_methods
-WHERE merchant_id = $2::uuid
-  AND custodian_id = $3::uuid
-  AND rail_method_ref = $4::text
-  AND NOT COALESCE(park_reason LIKE 'removed:%', false)
+       count(*) FILTER (WHERE pm.customer_id <> $1::uuid) AS foreign_customers
+FROM billing.payment_methods pm
+WHERE pm.merchant_id = $2::uuid
+  AND pm.custodian_id = $3::uuid
+  AND pm.rail_method_ref = $4::text
+  AND NOT EXISTS (
+    SELECT 1 FROM billing.provider_intents d
+    WHERE d.merchant_id = pm.merchant_id
+      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
+  )
 `
 
 type CountCustodianMethodAliasesParams struct {
@@ -64,6 +68,7 @@ type CountCustodianMethodAliasesRow struct {
 	ForeignCustomers int64
 }
 
+// The cards a vault token backs, but none whose removal erased it.
 func (q *Queries) CountCustodianMethodAliases(ctx context.Context, arg CountCustodianMethodAliasesParams) (CountCustodianMethodAliasesRow, error) {
 	row := q.db.QueryRow(ctx, countCustodianMethodAliases,
 		arg.CustomerID,
@@ -77,11 +82,15 @@ func (q *Queries) CountCustodianMethodAliases(ctx context.Context, arg CountCust
 }
 
 const countNativeVaultAliases = `-- name: CountNativeVaultAliases :one
-SELECT count(*) FROM billing.payment_methods
-WHERE merchant_id=$1::uuid AND psp_id=$2::uuid
-  AND custodian='psp' AND rail_customer_ref=$3::text
-  AND NOT COALESCE(park_reason LIKE 'removed:%', false)
-  AND id<>$4::uuid
+SELECT count(*) FROM billing.payment_methods pm
+WHERE pm.merchant_id=$1::uuid AND pm.psp_id=$2::uuid
+  AND pm.rail_customer_ref=$3::text
+  AND NOT EXISTS (
+    SELECT 1 FROM billing.provider_intents d
+    WHERE d.merchant_id = pm.merchant_id
+      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
+  )
+  AND pm.id<>$4::uuid
 `
 
 type CountNativeVaultAliasesParams struct {
@@ -134,36 +143,8 @@ func (q *Queries) CustodianMethodDeletionState(ctx context.Context, arg Custodia
 	return i, err
 }
 
-const fencePaymentMethodDeletion = `-- name: FencePaymentMethodDeletion :execrows
-UPDATE billing.payment_methods
-SET park_reason = 'delete:' || $1::uuid::text,
-    parked_at = $2::timestamptz, updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND id = $4::uuid
-  AND (park_reason IS NULL OR park_reason NOT LIKE 'delete:%')
-`
-
-type FencePaymentMethodDeletionParams struct {
-	OperationID uuid.UUID
-	Now         time.Time
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-}
-
-func (q *Queries) FencePaymentMethodDeletion(ctx context.Context, arg FencePaymentMethodDeletionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, fencePaymentMethodDeletion,
-		arg.OperationID,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const lockCustodianDeletionAccount = `-- name: LockCustodianDeletionAccount :one
-SELECT id, merchant_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
+SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR SHARE
 `
@@ -179,6 +160,7 @@ func (q *Queries) LockCustodianDeletionAccount(ctx context.Context, arg LockCust
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
+		&i.PspID,
 		&i.Key,
 		&i.Kind,
 		&i.Environment,
@@ -336,65 +318,24 @@ func (q *Queries) NativeVaultDeletionState(ctx context.Context, arg NativeVaultD
 	return i, err
 }
 
-const removeFencedCustodianPaymentMethod = `-- name: RemoveFencedCustodianPaymentMethod :execrows
+const removePaymentMethodForDeletion = `-- name: RemovePaymentMethodForDeletion :execrows
 UPDATE billing.payment_methods
-SET status = CASE WHEN status = 'active' THEN 'removed' ELSE status END,
-    park_reason = 'removed:' || $1::uuid::text,
-    updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND id = $4::uuid
-  AND custodian IN ('platform','basis_theory','hyperswitch') AND status IN ('active','closed','replaced','removed')
-  AND park_reason = 'delete:' || $1::uuid::text
+SET status = 'removed', setup_ref = NULL, capture = capture - 'secret_ciphertext', updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+  AND status IN ('active', 'requires_action')
 `
 
-type RemoveFencedCustodianPaymentMethodParams struct {
-	OperationID uuid.UUID
-	Now         time.Time
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
+type RemovePaymentMethodForDeletionParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
 }
 
-// Keep the row as evidence for invoices and payments. Terminal
-// issuer lifecycle states remain final even when the stored token is erased.
-func (q *Queries) RemoveFencedCustodianPaymentMethod(ctx context.Context, arg RemoveFencedCustodianPaymentMethodParams) (int64, error) {
-	result, err := q.db.Exec(ctx, removeFencedCustodianPaymentMethod,
-		arg.OperationID,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const removeFencedNativePaymentMethod = `-- name: RemoveFencedNativePaymentMethod :execrows
-UPDATE billing.payment_methods
-SET status = CASE WHEN status = 'active' THEN 'removed' ELSE status END,
-    park_reason = 'removed:' || $1::uuid::text,
-    updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND id = $4::uuid
-  AND custodian = 'psp' AND rail = 'nmi'
-  AND status IN ('active','closed','replaced','removed')
-  AND park_reason = 'delete:' || $1::uuid::text
-`
-
-type RemoveFencedNativePaymentMethodParams struct {
-	OperationID uuid.UUID
-	Now         time.Time
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-}
-
-// The provider credential is gone, but paid invoices retain their original
-// reference. Keep a nonchargeable completion tombstone.
-func (q *Queries) RemoveFencedNativePaymentMethod(ctx context.Context, arg RemoveFencedNativePaymentMethodParams) (int64, error) {
-	result, err := q.db.Exec(ctx, removeFencedNativePaymentMethod,
-		arg.OperationID,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-	)
+// An admitted removal ends the card in its operation's transaction: a live one
+// is removed, one already final keeps its status. Erasing it from its vault is
+// the operation's (payment_method_delete:<id>).
+func (q *Queries) RemovePaymentMethodForDeletion(ctx context.Context, arg RemovePaymentMethodForDeletionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removePaymentMethodForDeletion, arg.Now, arg.MerchantID, arg.ID)
 	if err != nil {
 		return 0, err
 	}

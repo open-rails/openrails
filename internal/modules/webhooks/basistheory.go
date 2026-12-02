@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
@@ -27,7 +28,7 @@ import (
 // BasisTheoryWebhookHandler folds Basis Theory custody events into instrument
 // state. HTTP ingestion verifies the signature (RSA-PSS vs the CDN key), so
 // Verify trusts the ingestion-set flag. The event source is the custodian, not
-// a rail. Custody-side problems park the instrument: nothing is terminally
+// a rail. A token the vault reports gone removes its cards: nothing is
 // canceled and nothing rail-side is deleted.
 type BasisTheoryWebhookHandler struct {
 	Log *slog.Logger
@@ -148,7 +149,7 @@ func (s *basisTheoryWebhookService) gen(ctx context.Context) *gen.Queries {
 func (s *basisTheoryWebhookService) apply(ctx context.Context, evt basistheory.Event) error {
 	switch evt.Type {
 	case basistheory.EventTokenDeleted, basistheory.EventTokenExpired:
-		return s.parkInstrumentFromTokenEvent(ctx, evt)
+		return s.cardsGone(ctx, evt)
 	case basistheory.EventTokenUpdated:
 		return s.refreshInstrumentFromToken(ctx, evt)
 	case basistheory.EventTokenPropertyExpired:
@@ -166,10 +167,14 @@ func (s *basisTheoryWebhookService) apply(ctx context.Context, evt basistheory.E
 	}
 }
 
-// parkInstrumentFromTokenEvent parks an instrument whose custodian token is
-// gone (deleted or expired). Never terminal-cancel, never delete: subscriptions
-// keep their access posture and the operator decides.
-func (s *basisTheoryWebhookService) parkInstrumentFromTokenEvent(ctx context.Context, evt basistheory.Event) error {
+// FindingCardGone: a card's vault reported it no longer holds the card.
+const FindingCardGone = "card.vault.card_gone"
+
+// cardsGone removes the cards a token the vault reports deleted or expired
+// held: the vault no longer has the card, so nothing can charge it again.
+// Each card's mandates end and the subscriptions it pays ask for another card;
+// none is canceled, and a finding tells the merchant.
+func (s *basisTheoryWebhookService) cardsGone(ctx context.Context, evt basistheory.Event) error {
 	mid, cid, err := custodianScopeIDs(ctx)
 	if err != nil {
 		return err
@@ -178,19 +183,31 @@ func (s *basisTheoryWebhookService) parkInstrumentFromTokenEvent(ctx context.Con
 	if err := json.Unmarshal(evt.Data, &data); err != nil || strings.TrimSpace(data.Token.ID) == "" {
 		return MarkWebhookErrorNonRetryable(fmt.Errorf("basistheory %s event carries no token id", evt.Type))
 	}
-	reason := "bt_" + strings.ReplaceAll(evt.Type, ".", "_") // bt_token_deleted | bt_token_expired
-	rows, err := s.gen(ctx).ParkPaymentMethodByMethodRef(ctx, gen.ParkPaymentMethodByMethodRefParams{MerchantID: mid, CustodianID: cid,
-		Custodian:     models.CustodianBasisTheory,
-		RailMethodRef: data.Token.ID,
-		ParkReason:    reason,
-	})
+	methods, err := s.gen(ctx).ListPaymentMethodsByCustodianRef(ctx, gen.ListPaymentMethodsByCustodianRefParams{MerchantID: mid, CustodianID: cid, RailMethodRef: data.Token.ID})
 	if err != nil {
-		return fmt.Errorf("park custodian-held instrument for %s: %w", evt.Type, err)
+		return fmt.Errorf("basistheory %s: find cards: %w", evt.Type, err)
 	}
-	if len(rows) > 0 {
-		// Renewals on a parked instrument fail loudly until re-collection or
-		// vault repair.
-		s.Log.ErrorContext(ctx, "basistheory webhook: instrument PARKED — custodian token gone; operator action required (never auto-canceled)")
+	life := s.d.SubscriptionLifecycleService
+	if len(methods) > 0 && life == nil {
+		return errors.New("card lifecycle: no lifecycle service wired")
+	}
+	action := "the card vault no longer holds this card; its customer is asked for another, and nothing was canceled"
+	for _, id := range methods {
+		err := s.d.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			d := s.d.DB.NewWithPgxTx(tx)
+			applied, _, err := life.ApplyCardLifecycle(ctx, d, paymentmethods.CardEvent{MerchantID: mid, PaymentMethodID: id,
+				Source: paymentmethods.SourceProviderRead, Advice: paymentmethods.AdviceGone, At: s.now()})
+			if err != nil || applied.Change != paymentmethods.CardGone {
+				return err
+			}
+			evidence, _ := json.Marshal(map[string]any{"payment_method_id": id, "custodian_id": cid, "event": evt.Type})
+			_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: mid, FindingType: FindingCardGone,
+				SubjectKey: id.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("basistheory %s: %w", evt.Type, err)
+		}
 	}
 	return nil
 }
@@ -218,7 +235,7 @@ func (s *basisTheoryWebhookService) refreshInstrumentFromToken(ctx context.Conte
 		}
 		return fmt.Errorf("basistheory token.updated: fetch token: %w", err)
 	}
-	methods, err := s.gen(ctx).ListPaymentMethodsByCustodianRef(ctx, gen.ListPaymentMethodsByCustodianRefParams{MerchantID: mid, CustodianID: cid, Custodian: models.CustodianBasisTheory, RailMethodRef: token.ID})
+	methods, err := s.gen(ctx).ListPaymentMethodsByCustodianRef(ctx, gen.ListPaymentMethodsByCustodianRefParams{MerchantID: mid, CustodianID: cid, RailMethodRef: token.ID})
 	if err != nil {
 		return fmt.Errorf("basistheory token.updated: find instruments: %w", err)
 	}
@@ -245,7 +262,7 @@ func (s *basisTheoryWebhookService) reconcileIntentConversion(ctx context.Contex
 		return err
 	}
 	_, err = s.gen(ctx).GetPaymentMethodForCustodianToken(ctx, gen.GetPaymentMethodForCustodianTokenParams{
-		MerchantID: mid, CustodianID: cid, Custodian: models.CustodianBasisTheory,
+		MerchantID: mid, CustodianID: cid,
 		RailMethodRef: data.Token.ID,
 	})
 	if err == nil {
@@ -288,7 +305,7 @@ func (s *basisTheoryWebhookService) foldNetworkTokenStatus(ctx context.Context, 
 		return MarkWebhookErrorNonRetryable(fmt.Errorf("basistheory %s: no status resolvable for network token %s", evt.Type, data.NetworkToken.ID))
 	}
 	methods, err := s.gen(ctx).ListPaymentMethodsByNetworkToken(ctx, gen.ListPaymentMethodsByNetworkTokenParams{MerchantID: mid, CustodianID: cid,
-		Custodian: models.CustodianBasisTheory, NetworkTokenID: data.NetworkToken.ID})
+		NetworkTokenID: data.NetworkToken.ID})
 	if err != nil {
 		return fmt.Errorf("basistheory %s: find instruments: %w", evt.Type, err)
 	}

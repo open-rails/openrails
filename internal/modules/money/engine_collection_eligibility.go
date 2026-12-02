@@ -62,8 +62,8 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 	if err != nil {
 		return readFailure(err)
 	}
-	if observed.CustodianID != nil {
-		handle := paymentmethods.CustodianHandle{Custodian: *observed.CustodianID, Method: models.DerefStr(observed.RailMethodRef)}
+	if observed.PspID == nil {
+		handle := paymentmethods.CustodianHandle{Custodian: observed.CustodianID, Method: models.DerefStr(observed.RailMethodRef)}
 		if err := paymentmethods.LockCustodianHandles(ctx, q, sub.MerchantID, handle); err != nil {
 			return readFailure(err)
 		}
@@ -81,8 +81,11 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 	if err := charge.FreezeInstrument(observed, sub.PspID).Matches(method); err != nil {
 		return unusable(err)
 	}
-	if method.CustomerID != sub.CustomerID || !charge.ChargeableOn(method, sub.PspID) || method.Rail != string(sub.Rail) || !paymentmethods.Chargeable(method) {
+	if method.CustomerID != sub.CustomerID || method.Rail != string(sub.Rail) || !paymentmethods.Chargeable(method) {
 		return unusable(errors.New("engine recurring method is not qualified for this obligation"))
+	}
+	if err := charge.MayCharge(ctx, q, method, sub.PspID); err != nil {
+		return unusable(err)
 	}
 	configuration := merchants.Of(s.db)
 	if configuration == nil {
@@ -97,7 +100,7 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 	}
 	psp := sub.PspID
 	if method.Custodian == models.CustodianPlatform {
-		psp, err = platformRenewalAccount(ctx, configuration, method, agreement)
+		psp, err = platformRenewalAccount(ctx, q, configuration, method, agreement)
 		if err != nil {
 			return unsupported(err)
 		}
@@ -120,8 +123,8 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 		}
 		return unusable(errors.New("archived account cannot admit a new engine renewal"))
 	}
-	if method.CustodianID != nil {
-		custodian, ok, err := configuration.CustodianScopeByID(ctx, billing.MerchantID(sub.MerchantID), *method.CustodianID)
+	if method.PspID == nil {
+		custodian, ok, err := configuration.CustodianScopeByID(ctx, billing.MerchantID(sub.MerchantID), method.CustodianID)
 		if err != nil {
 			return readFailure(err)
 		}

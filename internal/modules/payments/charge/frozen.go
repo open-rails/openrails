@@ -16,23 +16,14 @@ import (
 // addressed there. A charge is submitted only while the method still matches
 // it, and every receipt is judged against it, never the method's current row.
 type FrozenInstrument struct {
-	PSPID           uuid.UUID  `json:"psp_id"`
-	Custodian       string     `json:"custodian"`
-	CustodianID     *uuid.UUID `json:"custodian_id,omitempty"`
-	RailCustomerRef string     `json:"rail_customer_ref"`
-	RailMethodRef   string     `json:"rail_method_ref"`
+	PSPID           uuid.UUID `json:"psp_id"`
+	Custodian       string    `json:"custodian"`
+	CustodianID     uuid.UUID `json:"custodian_id"`
+	RailCustomerRef string    `json:"rail_customer_ref"`
+	RailMethodRef   string    `json:"rail_method_ref"`
 	// Mandate is the lineage the charge cites, as admission found it; nil
 	// when the charge is its agreement's storing transaction.
 	Mandate *Mandate `json:"mandate,omitempty"`
-}
-
-// ChargeableOn reports whether a charge through psp can use the method: the
-// PSP holding a PSP-held card, or any PSP for one a custodian holds.
-func ChargeableOn(method gen.BillingPaymentMethod, psp uuid.UUID) bool {
-	if method.Custodian != "" && method.Custodian != models.CustodianPSP {
-		return true
-	}
-	return method.PspID != nil && *method.PspID == psp
 }
 
 // ErrInstrumentChanged: the payment method no longer matches the
@@ -44,8 +35,8 @@ var ErrInstrumentChanged = errors.New("payment method no longer matches the oper
 var ErrNotDispatched = errors.New("charge refused before provider dispatch")
 
 // FreezeInstrument freezes a saved method's instrument for a charge through
-// psp: the PSP that holds a PSP-held card, or the one routing picked for a
-// card a third-party custodian holds.
+// psp: the PSP whose own vault holds the card, or the one routing picked for
+// a neutral vault's card.
 func FreezeInstrument(method gen.BillingPaymentMethod, psp uuid.UUID) FrozenInstrument {
 	return FrozenInstrument{
 		PSPID: psp, Custodian: method.Custodian, CustodianID: method.CustodianID,
@@ -62,7 +53,7 @@ func FreezeCustody(method gen.BillingPaymentMethod) FrozenInstrument {
 
 // ValidateCustody checks a frozen instrument's custody alone.
 func (i FrozenInstrument) ValidateCustody() error {
-	if !slices.Contains(models.Custodians(), i.Custodian) || (i.Custodian == models.CustodianPSP) != (i.CustodianID == nil) {
+	if !slices.Contains(models.Custodians(), i.Custodian) || i.CustodianID == uuid.Nil {
 		return fmt.Errorf("frozen instrument custody %q is incomplete", i.Custodian)
 	}
 	return nil
@@ -72,24 +63,19 @@ func (i FrozenInstrument) Validate() error {
 	if i.PSPID == uuid.Nil {
 		return errors.New("frozen instrument names no provider account")
 	}
-	if !slices.Contains(models.Custodians(), i.Custodian) || (i.Custodian == models.CustodianPSP) != (i.CustodianID == nil) {
-		return fmt.Errorf("frozen instrument custody %q is incomplete", i.Custodian)
-	}
-	return nil
+	return i.ValidateCustody()
 }
 
-// CustodianHeld reports whether the frozen charge addressed the card through a
-// custodian proxy, so the gateway holds no vault for it.
-func (i FrozenInstrument) CustodianHeld() bool { return i.Custodian != models.CustodianPSP }
+// Proxied reports whether the frozen charge addressed the card through a
+// neutral vault's proxy, so the gateway holds no vault for it.
+func (i FrozenInstrument) Proxied() bool { return Proxied(i.Custodian) }
 
 // Matches checks the method still has the custody the operation froze. The
 // mandate it cites is rechecked against its own row (mandates.Recheck).
 func (i FrozenInstrument) Matches(method gen.BillingPaymentMethod) error {
 	cur := FreezeInstrument(method, i.PSPID)
-	sameCustodian := (cur.CustodianID == nil && i.CustodianID == nil) ||
-		(cur.CustodianID != nil && i.CustodianID != nil && *cur.CustodianID == *i.CustodianID)
-	heldElsewhere := method.Custodian == models.CustodianPSP && (method.PspID == nil || *method.PspID != i.PSPID)
-	if heldElsewhere || cur.Custodian != i.Custodian || !sameCustodian ||
+	heldElsewhere := method.PspID != nil && *method.PspID != i.PSPID
+	if heldElsewhere || cur.Custodian != i.Custodian || cur.CustodianID != i.CustodianID ||
 		cur.RailCustomerRef != i.RailCustomerRef || cur.RailMethodRef != i.RailMethodRef {
 		return fmt.Errorf("%w: payment method %s", ErrInstrumentChanged, method.ID)
 	}

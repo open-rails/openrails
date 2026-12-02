@@ -109,7 +109,7 @@ func confirmationSnapshot(ctx context.Context, d *db.DB, sub *models.Subscriptio
 	if err != nil {
 		return p, false, err
 	}
-	if method.CustomerID != sub.CustomerID || method.Custodian != models.CustodianPSP || !paymentmethods.Chargeable(method) || !charge.ChargeableOn(method, sub.PspID) || method.Rail != string(sub.Rail) {
+	if method.CustomerID != sub.CustomerID || method.Custodian != models.CustodianNMI || !paymentmethods.Chargeable(method) || method.Rail != string(sub.Rail) || charge.MayCharge(ctx, d.Gen(ctx), method, sub.PspID) != nil {
 		return p, false, nil
 	}
 	instrument := charge.FreezeInstrument(method, sub.PspID)

@@ -420,9 +420,10 @@ var jsonRules = map[string]jsonRule{
 		}),
 		"rebill_decline": object(map[string]jsonRule{"declined_at": textValue, "binding": receiptBindingJSON, "response_code": integerValue, "provider_reference": textValue, "issuer_code": textValue, "issuer_text": textValue, "card_bin": textValue, "response_text": textValue}),
 	})),
-	"payments.metadata":        metadataJSON,
-	"payment_methods.capture":  nullable(captureJSON),
-	"payment_methods.metadata": metadataJSON,
+	"payments.metadata":       metadataJSON,
+	"payment_methods.capture": nullable(captureJSON),
+	"payment_methods.billing_details": nullable(object(map[string]jsonRule{"name": textValue, "email": textValue, "phone": textValue,
+		"address": object(map[string]jsonRule{"line1": textValue, "line2": textValue, "city": textValue, "state": textValue, "postal_code": textValue, "country": textValue})})),
 	// Retained sale payloads include the terms the qualified receipt binds.
 	"provider_intents.nmi_sale.payload": object(map[string]jsonRule{
 		"order_captcha_subjects": array(textValue),

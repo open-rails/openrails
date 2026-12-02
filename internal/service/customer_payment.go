@@ -150,7 +150,7 @@ func (s *Service) SubscriptionRecovery(ctx context.Context, customer identity.Cu
 	if err != nil {
 		return nil, err
 	}
-	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || method.Custodian != models.CustodianPSP {
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || method.Custodian != models.CustodianNMI {
 		out.BlockedReason = "customer_payment_unsupported"
 		return out, nil
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -305,7 +306,7 @@ func lockedRenewalSubscription(ctx context.Context, d *db.DB, params *RenewMembe
 		return nil, errors.New("accepted renewal provider binding changed")
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
-		if params.PreviousPeriodEnd == nil || (params.PaymentCustodian != models.CustodianHyperSwitch && params.PaymentCustodian != models.CustodianPSP && !models.BasisTheoryCustody(params.PaymentCustodian)) || sub.RailSubscriptionID != "" {
+		if _, known := custodians.Of(params.PaymentCustodian); params.PreviousPeriodEnd == nil || !known || sub.RailSubscriptionID != "" {
 			return nil, errors.New("engine renewal lacks accepted boundary or custody")
 		}
 	} else if params.PreviousPeriodEnd != nil || params.PaymentCustodian != "" {
@@ -314,11 +315,13 @@ func lockedRenewalSubscription(ctx context.Context, d *db.DB, params *RenewMembe
 	return sub, nil
 }
 
+// renewalPaymentCustodian is the vault a renewal charged: the one it names,
+// else, for a provider's own renewal, its PSP's own.
 func renewalPaymentCustodian(params *RenewMembershipParams) string {
 	if params.PaymentCustodian != "" {
 		return params.PaymentCustodian
 	}
-	return models.CustodianPSP
+	return string(params.Rail)
 }
 
 // renewalPaymentPSPID preserves native account binding while an accepted

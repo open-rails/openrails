@@ -9,12 +9,13 @@ agreement, and keeps each card true to its vault.
 
 ## Concepts
 
-- **Payment method** (`payment_methods`): one stored card, with `rail`, `custodian`, and `psp_id` when the PSP holds it.
-- **Custodian**: who holds the card: `psp` (the processor itself), `basis_theory`, `hyperswitch`, or `platform` (the deployment's vault, one partition per merchant). Each kind is a `custodians.Descriptor` in code; a merchant declares custodians of a kind.
+- **Payment method** (`payment_methods`): one stored card, with `rail`, its custodian (`custodian_id`, and `custodian` its kind), `psp_id` when that custodian is a PSP's own vault, and the `billing_details` the customer gave with it (`billing.BillingDetails`, a typed column).
+- **Custodian** (`custodians`): the vault holding a card; every card has one. A PSP's own vault (`nmi`, `stripe`) is created with its PSP and bound to it (`custodians.psp_id`): only that PSP charges its cards, so a card in NMI gateway A's vault is never charged through gateway B. A neutral vault (`basis_theory`, `hyperswitch`, or `platform`, the deployment's vault, one partition per merchant) is declared by key and bound to no PSP: any PSP of the merchant on a rail it reaches, in its money class, may charge its cards. Each kind is a `custodians.Custodian` (bound or not, the rails it reaches, how a charge presents its card, the operation that erases one, whether it is asked for reissues); a merchant declares neutral custodians of a kind.
+- **Chargers**: `charge.Chargers` answers from a card's record which PSPs may charge it. Routing, renewals, dunning, retries and moves of a subscription onto a card ask `charge.MayCharge`, which refuses any other PSP with `409 payment_method_psp_mismatch` (`charge.ErrPSPCannotCharge`) before any provider call. The database holds a card's `custodian` and `psp_id` equal to its custodian's kind and PSP (`payment_methods_custodian_id_custodian_fkey`, `payment_methods_custodian_id_psp_id_fkey`, `payment_methods_psp_vault_check`).
 - **Card storage**: a card PSP's `custodian`, where the cards it takes are held: its own vault, a declared custodian of its environment, or `platform`. A PSP's `takes_new_payments` decides whether new checkouts may use it.
 - **`card_entry`**: an NMI PSP setting: `browser` (a Collect.js token, the default) or `server` (the card is posted to OpenRails).
-- **Status**: `requires_action`, `active`, then `closed`, `replaced` or `removed`; chargeable when `active` with no `park_reason` (`paymentmethods.Chargeable`).
-- **Card change**: a card is changed in place. `card_changed_at` and `card_change_source` record its last change of number, expiry, brand, holder handle or network token and who reported it; `version` counts every change and advice (`updated`, `brand_changed`, `closed`, `contact_cardholder`), and a decision computed on the card compares it.
+- **Status**: `requires_action`, `active`, then `closed`, `replaced` or `removed`; chargeable only when `active` (`paymentmethods.Chargeable`). A card's state is its status: nothing else on the row stops a charge.
+- **Card change**: a card is changed in place. `card_changed_at` and `card_change_source` record its last change of number, expiry, brand, holder handle or network token and who reported it; `version` counts every change and advice (`updated`, `brand_changed`, `closed`, `contact_cardholder`, `gone`), and a decision computed on the card compares it.
 - **Mandate** (`mdt_`, `mandates`): one agreement on one card: `recurring` (a subscription), `unscheduled` (collection on the customer's default card, one per customer) or `card_on_file` (one-click reuse); `active`, `requires_reconsent`, `revoked` or `ended`.
 - **Shared card**: a card two or more customers hold on file (not `requires_action` or `removed`), each with a live subscription: one `fingerprint`, else (NMI stores none) one brand, last four and expiry. `GET /v1/admin/shared-cards` (`ListSharedCards`) lists them for staff, newest shared subscription first, `customer_id` keeping one customer's: separate accounts that may be one person's. It is a view, never a finding: separate accounts are not duplicates.
 - **Lineage**: the ids of the transaction that stored the card (`initial_transaction_id`, `network_transaction_id`), written once and cited by later charges.
@@ -37,10 +38,7 @@ agreement, and keeps each card true to its vault.
 - **Basis Theory or platform vault** (`SaveBasisTheoryCard`), **HyperSwitch**
   (`SaveCustodianCard`, then confirm with `ConfirmCustodianCard`).
 
-A custodian's card has no `psp_id`: a charge no obligation binds to a PSP goes to
-the one live PSP of its rail that reaches the custodian (`charge.RoutePSP`; none
-or two is `ErrNoRoute`). A save left in `requires_action` is removed after 24
-hours (`payment.SetupAbandonAfter`).
+A card saved through a PSP lands in the vault the PSP names (its `custodian`): its own, which makes the card that PSP's alone, or a neutral one. A neutral vault's card has no `psp_id`: a charge no obligation binds to a PSP goes to the one live PSP of its rail that names the vault (`charge.RoutePSP`; none or two is `ErrNoRoute`), and one an obligation binds goes through its PSP when `charge.MayCharge` allows. A save left in `requires_action` is removed after 24 hours (`payment.SetupAbandonAfter`).
 
 ### Charging under a mandate
 
@@ -71,6 +69,7 @@ computed on and are refused once it moves.
   until the customer pays with the card present.
 - A closed account closes the card and ends its mandates; its memberships wait
   for another card and are never canceled.
+- A vault that reports a card gone (Basis Theory `token.deleted` or `token.expired`) removes it: nothing can charge it again. Its mandates end, its memberships ask for another card and are never canceled, and a `card.vault.card_gone` finding names it.
 
 NMI's Automatic Card Updater replaces vault and schedule cards on its own schedule (monthly by default), never on a decline, and sends a summary (`acu.summary.automaticallyupdated`, `.closedaccount`, `.contactcustomer`) naming each card by vault and billing id or by schedule. A schedule is the card it charges. An updated card's vault is read in an `openrails.nmi_card_update` job, so the stored card takes what NMI holds and a reissue wakes the subscription waiting on it; closed-account and contact-customer advice apply in the webhook. NMI pauses a schedule on that advice: a renewal the pause leaves uncharged past NMI's rebill deadline is a fix-card decline of that period (a pull reads the card's advice; the subscription is `awaiting_method`). A card NMI holds is not reread on a decline: until the updater runs, the vault holds the declined card.
 
@@ -94,13 +93,7 @@ When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new defau
 `DeletePaymentMethod` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved
 operation or an in-flight charge uses the card. The customer's own removal is admitted against the
 destructive-action breaker with its operation, which counts it; a staff or host removal is admitted as
-`delete_payment_method` instead. `FencePaymentMethodDeletion` locks the card (its
-`park_reason` names the operation), then a request-only operation
-(`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`)
-verifies, then executes. Only on the provider's confirmation is the row
-`removed`; the row stays, and an erased handle cannot be saved again. A
-removal the merchant's readonly writes hold waits on `merchant.readonly`;
-raising the writes runs it once, as the request it was, with no new request.
+`delete_payment_method` instead. The removal is one request-only operation per card, keyed `payment_method_delete:<card id>`, so a person's retry finds and reuses it, never a second. Its type is the card's custodian's (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`, `custodians.Custodian.DeleteOperation`). The transaction that admits it ends the card (`RemovePaymentMethodForDeletion`): a live card is `removed` and stops being the default, one already final keeps its status. The operation then verifies and erases the card from its vault; on the provider's confirmation its mandates end and the card leaves the customer's list. The row stays, and an erased handle cannot be saved again. A removal the merchant's readonly writes hold waits on `merchant.readonly`; raising the writes runs it once, as the request it was, with no new request.
 
 An NMI removal that NMI cannot confirm under the key that saw the card answers `needs_support`, and no retry finishes it. Its stuck finding names the command that does: `openrails intents resolve --merchant id:<merchant> --intent <pin_ reference> --receipt <vault id> --reason <evidence>`.
 
@@ -146,9 +139,9 @@ Checks:
 ### 2. Agreement with providers
 
 Every card change goes through `ApplyCardLifecycle`; a replayed event writes
-nothing. An NMI Account Updater notice is a reason to read the vault. A card is
-`removed` only once the provider confirms, and each Stripe account keeps its
-own customer.
+nothing. An NMI Account Updater notice is a reason to read the vault. A card's
+mandates end on its removal only once the provider confirms the erasure, and
+each Stripe account keeps its own customer.
 
 Checks:
 - OR-J12-S13: each Stripe account charges and saves on its own customer.
@@ -158,6 +151,10 @@ Checks:
 - OR-J12-S88: a renewal collected after its card was updated is recovered by the updated card.
 - OR-J12-S20 to S22: NMI's updater summaries, by vault or schedule: a reissue resumes a schedule waiting after an expired-card decline; closed-account and contact-customer advice ask for a card and never cancel, and the schedule NMI paused for it waits for another card.
 - OR-J12-S06: changing new-card custody keeps existing mandates, and the renewal uses the original vault and mandate.
+- OR-J12-S89, S90: an NMI-vault card is charged through its own gateway alone; a neutral-vault card through any PSP its vault reaches.
+- OR-J12-S91: a person retrying a card removal reuses its operation.
+- OR-J12-S92: a card its vault reports gone stops charging with a finding and cancels nothing.
+- OR-J12-S93: billing details round-trip through the customer edit.
 
 ### 3. Exact money
 
@@ -180,8 +177,8 @@ Checks:
 
 Routes are declared in `internal/http/routes/payment_methods.go`,
 `agreements.go` and `psps.go`, and snapshotted in `api/openapi.json`; `Client`
-methods in `api/go.txt`; the custody CHECKs (`payment_methods_psp_custody_check`)
-in `api/schema.txt`.
+methods in `api/go.txt`; the custody keys and CHECKs (`custodians_binding_check`,
+`payment_methods_psp_vault_check`) in `api/schema.txt`.
 
 Checks:
 - `go run ./scripts/contracts` reports no change under `api/`; OR-J12-S06 and S07 run removal over HTTP and both clients alike.
@@ -234,7 +231,7 @@ Checks:
 
 ## Tests
 
-- J12: OR-J12-S01 to S04, S15 (`TestPaymentMethodContracts`), S05 (`TestFinancialFailures`), S06 (`TestMerchantOwnedBasisTheoryCardLifecycle`), S07, S71 (`TestMerchantCardRemoval`), S08 to S11, S30 (`TestStoredCardRefresh`), S20 to S22 (`TestNMIAccountUpdater`), S12, S14, S16 (`TestCardGuard`), S13 (`TestStripeCustomerPerAccount`), S70 (`TestInvoiceExpiryClock`).
+- J12: OR-J12-S01 to S04, S15 (`TestPaymentMethodContracts`), S05 (`TestFinancialFailures`), S06 (`TestMerchantOwnedBasisTheoryCardLifecycle`), S07, S71 (`TestMerchantCardRemoval`), S08 to S11, S30 (`TestStoredCardRefresh`), S20 to S22 (`TestNMIAccountUpdater`), S12, S14, S16 (`TestCardGuard`), S13 (`TestStripeCustomerPerAccount`), S70 (`TestInvoiceExpiryClock`), S89 to S93 (`TestCardCustody`).
 - Custody and imports: OR-J06-S06 (`TestMerchantCustodyConfiguration`), OR-J38-S36 (`TestCardGuard`).
 - Agreements: OR-J14-S06 (`TestRenewalAgreements`), OR-J17-S04 (`TestCancellationRecoveryContracts`), OR-J26-S58 (`TestUsageBillingContracts`), OR-J16-S02 (`TestDunning`: a healthy card does not revive a terminal decline).
 
@@ -242,6 +239,6 @@ The only package tests are `internal/integrations/basistheory/accountupdater_tes
 
 Gaps:
 
-- No scenario covers a HyperSwitch capture or charge, `card_entry: server` (`nmi_card_vault`), Stripe card-updater events, re-consent after a brand change, or card edits.
+- No scenario covers a HyperSwitch capture or charge, `card_entry: server` (`nmi_card_vault`), Stripe card-updater events, re-consent after a brand change, or a card edit's expiry.
 - No test asserts the stored-credential fields NMI receives (`initiated_by`, `stored_credential_indicator`, `initial_transaction_id`), though `nmimock` records them.
 - The `payment` bucket and the customer-action budget have no scenario here.

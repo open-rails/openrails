@@ -32,7 +32,7 @@ func (b *MerchantCollectionAdapterBuilder) AccountUpdater(ctx context.Context, m
 	if b == nil || svc == nil {
 		return nil, false, errors.New("account updater: card vaults are not armed")
 	}
-	custody, err := svc.BasisTheoryCustodianConfig(ctx, billing.MerchantID(m.MerchantID), *m.CustodianID)
+	custody, err := svc.BasisTheoryCustodianConfig(ctx, billing.MerchantID(m.MerchantID), m.CustodianID)
 	if errors.Is(err, merchants.ErrCustodianNotDeclared) || errors.Is(err, merchants.ErrPlatformVaultUnavailable) {
 		return nil, false, nil
 	}

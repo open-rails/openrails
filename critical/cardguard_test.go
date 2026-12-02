@@ -241,10 +241,10 @@ func TestCardGuard(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var tagged billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &tagged))
-		var metadata []byte
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT metadata FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), tagged.ID.UUID()).Scan(&metadata))
-		require.NotContains(t, string(metadata), "4111")
-		require.NotContains(t, string(metadata), "e2e_run_id")
+		var details []byte
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT billing_details FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), tagged.ID.UUID()).Scan(&details))
+		require.NotContains(t, string(details), "4111")
+		require.NotContains(t, string(details), "e2e_run_id")
 	})
 	t.Run("OR-J38-S36/ccbill-references-import-and-export-unchanged", func(t *testing.T) {
 		iw := bootImportWorld(t, "ccbill")

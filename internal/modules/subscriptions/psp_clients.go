@@ -8,8 +8,10 @@ import (
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -25,7 +27,7 @@ var ErrPaymentMethodProviderAccountMismatch = errors.New("payment method belongs
 var ErrPaymentMethodNotPSPVaulted = apperr.New(http.StatusConflict, billing.CodePaymentMethodNotPSPVaulted, "payment method is not held in the provider vault; collect the replacement card on this provider account")
 
 func ValidatePaymentMethodSourceCustody(pm *models.PaymentMethod) error {
-	if pm == nil || pm.Custodian != models.CustodianPSP || pm.CustodianID != nil {
+	if pm == nil || pm.Custodian != models.CustodianNMI {
 		return ErrPaymentMethodNotPSPVaulted
 	}
 	return nil
@@ -48,25 +50,16 @@ func NMIClientForExistingSubscription(ctx context.Context, resolver railresolve.
 	return client, strings.ToLower(string(sub.Rail)), true, nil
 }
 
-// PaymentMethodMatchesSubscriptionProvider reports whether the subscription's
-// PSP can charge the instrument: the PSP holding a PSP-held card, or any PSP
-// for one a custodian holds.
-func PaymentMethodMatchesSubscriptionProvider(pm *models.PaymentMethod, sub *models.Subscription) bool {
-	if pm == nil || sub == nil {
-		return true
-	}
-	return pm.ChargeableOn(sub.PspID)
-}
-
-// ValidatePaymentMethodProviderAccount enforces the provider-account boundary
-// at the durable update seam. Callers may perform an earlier HTTP validation,
-// but this check must remain at the side-effect boundary too.
-func ValidatePaymentMethodProviderAccount(pm *models.PaymentMethod, sub *models.Subscription) error {
+// ValidatePaymentMethodProviderAccount enforces the provider-account boundary:
+// the subscription's PSP must be one the card's record lets charge it
+// (charge.MayCharge). Callers may validate over HTTP first, but this check
+// must remain at the side-effect boundary too.
+func ValidatePaymentMethodProviderAccount(ctx context.Context, q *gen.Queries, pm *models.PaymentMethod, sub *models.Subscription) error {
 	if pm == nil || sub == nil {
 		return errors.New("payment method and subscription are required")
 	}
-	if !PaymentMethodMatchesSubscriptionProvider(pm, sub) {
-		return fmt.Errorf("%w: source=%s target=%s; card re-entry on the active provider is required", ErrPaymentMethodProviderAccountMismatch, sub.PspID, pm.HoldingPSP())
+	if err := charge.MayChargeCard(ctx, q, sub.MerchantID, pm, sub.PspID); err != nil {
+		return fmt.Errorf("%w: %w; card re-entry on the active provider is required", ErrPaymentMethodProviderAccountMismatch, err)
 	}
 	return nil
 }
