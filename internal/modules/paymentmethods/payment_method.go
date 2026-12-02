@@ -133,16 +133,6 @@ func (s *PaymentMethodService) Update(ctx context.Context, method *models.Paymen
 	return nil
 }
 
-func (s *PaymentMethodService) Delete(ctx context.Context, id uuid.UUID) error {
-	if err := s.repo.Delete(ctx, id); err != nil {
-		if errors.Is(err, ErrPaymentMethodNotFound) {
-			return ErrPaymentMethodNotFound
-		}
-		return err
-	}
-	return nil
-}
-
 // ValidateOwnership errors unless payment method id belongs to userID.
 func (s *PaymentMethodService) ValidateOwnership(ctx context.Context, id uuid.UUID, userID string) error {
 	if id == uuid.Nil {

@@ -127,39 +127,6 @@ func (q *Queries) CountPaymentMethodForUser(ctx context.Context, arg CountPaymen
 	return count, err
 }
 
-const countPaymentMethodsSharingCustomerRef = `-- name: CountPaymentMethodsSharingCustomerRef :one
-SELECT count(*) FROM billing.payment_methods
-WHERE merchant_id = $2::uuid AND psp_id = $3::uuid
-  AND rail = $1
-  AND rail_customer_ref = $4::text
-  AND NOT COALESCE(park_reason LIKE 'removed:%', false)
-  AND id <> $5
-`
-
-type CountPaymentMethodsSharingCustomerRefParams struct {
-	Rail            string
-	MerchantID      uuid.UUID
-	PspID           uuid.UUID
-	RailCustomerRef string
-	ExcludeID       uuid.UUID
-}
-
-// #682 shared-vault guard: how many OTHER stored methods share this rail
-// customer-scope handle (e.g. an imported multi-card NMI vault) within the
-// merchant.
-func (q *Queries) CountPaymentMethodsSharingCustomerRef(ctx context.Context, arg CountPaymentMethodsSharingCustomerRefParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countPaymentMethodsSharingCustomerRef,
-		arg.Rail,
-		arg.MerchantID,
-		arg.PspID,
-		arg.RailCustomerRef,
-		arg.ExcludeID,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createPaymentMethod = `-- name: CreatePaymentMethod :execrows
 
 INSERT INTO billing.payment_methods (
@@ -261,31 +228,6 @@ func (q *Queries) CustomerHasVaultedPaymentMethod(ctx context.Context, arg Custo
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
-}
-
-const discardPaymentMethod = `-- name: DiscardPaymentMethod :execrows
-UPDATE billing.payment_methods
-SET status = CASE WHEN status IN ('active', 'requires_action') THEN 'removed' ELSE status END,
-    setup_ref = NULL,
-    park_reason = 'removed:' || id::text,
-    updated_at = now()
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-  AND NOT COALESCE(park_reason LIKE 'removed:%', false)
-`
-
-type DiscardPaymentMethodParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// A card deleted at its holder outside an operation (a declined purchase's
-// new card) stays as a removed tombstone.
-func (q *Queries) DiscardPaymentMethod(ctx context.Context, arg DiscardPaymentMethodParams) (int64, error) {
-	result, err := q.db.Exec(ctx, discardPaymentMethod, arg.MerchantID, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const getCollectionCustodianAccountsForShare = `-- name: GetCollectionCustodianAccountsForShare :one

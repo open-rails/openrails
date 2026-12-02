@@ -191,7 +191,7 @@ Checks:
 
 Checks:
 - Each table is in `internal/retention/tables.go` and `internal/merchantarchive/owned_tables.go`.
-- Removal leaves a `removed` row and ends its mandates (OR-J12-S72); `DiscardDeclinedCard` leaves a `removed` row too (`DiscardPaymentMethod`), and the declined card's vault goes by a queued `nmi_vault_discard`, which the breaker counts on its decline-cleanup allowance.
+- Removal leaves a `removed` row and ends its mandates (OR-J12-S72). The vault a refused sale left goes by a queued `nmi_vault_discard`, which the breaker counts on its decline-cleanup allowance.
 
 ### 7. Work scales with activity
 

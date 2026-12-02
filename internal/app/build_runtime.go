@@ -529,7 +529,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// operation supplies idempotency and fences, without a background retry.
 	if runtime.RailPaymentMethodService != nil {
 		runtime.RailPaymentMethodService.DeleteIntents = &intents.PaymentMethodDeleteThrough{Runner: intentRunner}
-		runtime.RailPaymentMethodService.Discards = intents.VaultDiscardThrough{DB: database}
 		runtime.RailPaymentMethodService.CardVaults = &intents.CardVaultThrough{Runner: intentRunner}
 	}
 	// #674: user/admin payment-method swaps route through the durable

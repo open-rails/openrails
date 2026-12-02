@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/normalize"
-	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 type PaymentMethodRepo struct {
@@ -246,30 +245,6 @@ func (r *PaymentMethodRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.
 	return pm, nil
 }
 
-func (r *PaymentMethodRepo) Delete(ctx context.Context, id uuid.UUID) error {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return queryScopeErr
-	}
-
-	// The card's agreements end with it; the mandates and the card's
-	// versions stay as evidence.
-	return r.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
-		if _, err := mandates.EndForPaymentMethod(ctx, q, queryMerchant.UUID(), id, mandates.EndPaymentMethodRemoved, time.Time{}); err != nil {
-			return err
-		}
-		rows, err := q.DiscardPaymentMethod(ctx, gen.DiscardPaymentMethodParams{MerchantID: queryMerchant.UUID(), ID: id})
-		if err != nil {
-			return err
-		}
-		if rows < 1 {
-			return ErrPaymentMethodNotFound
-		}
-		return subscriptionlog.ReleaseInactiveDefault(ctx, q, queryMerchant.UUID(), id)
-	})
-}
-
 func (r *PaymentMethodRepo) GetByUserID(ctx context.Context, userID string) ([]*models.PaymentMethod, error) {
 	tid, err := merchant.Require(ctx)
 	if err != nil {
@@ -332,24 +307,6 @@ func (r *PaymentMethodRepo) ListByIDs(ctx context.Context, customerID uuid.UUID,
 		return nil, err
 	}
 	return methods, r.attachPaymentMethodSubscriptions(ctx, methods)
-}
-
-// CountSharingCustomerRef reports how many other payment methods share this
-// customer-scope handle, e.g. the sibling cards of an imported multi-card NMI
-// vault that a whole-vault delete would destroy.
-func (r *PaymentMethodRepo) CountSharingCustomerRef(ctx context.Context, rail string, pspID uuid.UUID, customerRef string, excludeID uuid.UUID) (int64, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if pspID == uuid.Nil {
-		return 0, db.ErrNoPSPInContext
-	}
-	return r.db.Gen(ctx).CountPaymentMethodsSharingCustomerRef(ctx, gen.CountPaymentMethodsSharingCustomerRefParams{MerchantID: mid.UUID(), PspID: pspID,
-		Rail:            rail,
-		RailCustomerRef: customerRef,
-		ExcludeID:       excludeID,
-	})
 }
 
 func (r *PaymentMethodRepo) GetByPSPMethodRef(ctx context.Context, rail, methodRef string) (*models.PaymentMethod, error) {

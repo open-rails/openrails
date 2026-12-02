@@ -16,41 +16,27 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 )
 
-// NMIVaultDiscardPayload names the vault a declined card left at NMI and, when
-// the vault holds other cards, the one billing entry to remove.
+// NMIVaultDiscardPayload names the vault a declined card left at NMI.
 type NMIVaultDiscardPayload struct {
-	VaultID   string `json:"vault_id"`
-	BillingID string `json:"billing_id,omitempty"`
+	VaultID string `json:"vault_id"`
 }
 
 // DiscardVault queues the removal of the vault a declined card left: a
 // decline cleanup, on the breaker's allowance of its own. Nothing refers to
 // the vault, so the operation is never superseded; a held one waits.
-func DiscardVault(ctx context.Context, d *db.DB, merchantID, pspID uuid.UUID, vaultID, billingID string, now time.Time) error {
-	vaultID, billingID = strings.TrimSpace(vaultID), strings.TrimSpace(billingID)
+func DiscardVault(ctx context.Context, d *db.DB, merchantID, pspID uuid.UUID, vaultID string, now time.Time) error {
+	vaultID = strings.TrimSpace(vaultID)
 	if merchantID == uuid.Nil || pspID == uuid.Nil || vaultID == "" {
 		return errors.New("a vault discard names its merchant, account and vault")
 	}
-	key := TypeNMIVaultDiscard + ":" + pspID.String() + ":" + vaultID
-	if billingID != "" {
-		key += ":" + billingID
-	}
 	_, err := NewStore(d).Enqueue(ctx, EnqueueParams{MerchantID: merchantID, Provider: "nmi", IntentType: TypeNMIVaultDiscard, PspID: pspID,
-		Payload: NMIVaultDiscardPayload{VaultID: vaultID, BillingID: billingID}, IdempotencyKey: key, NextAttemptAt: now.UTC(),
+		Payload: NMIVaultDiscardPayload{VaultID: vaultID}, IdempotencyKey: TypeNMIVaultDiscard + ":" + pspID.String() + ":" + vaultID, NextAttemptAt: now.UTC(),
 		Origin: OriginSystem, OriginReason: "a declined card's vault"})
 	return err
 }
 
-// VaultDiscardThrough queues decline cleanups for paymentmethods, which
-// cannot import this package.
-type VaultDiscardThrough struct{ DB *db.DB }
-
-func (t VaultDiscardThrough) DiscardVault(ctx context.Context, merchantID, pspID uuid.UUID, vaultID, billingID string, now time.Time) error {
-	return DiscardVault(ctx, t.DB, merchantID, pspID, vaultID, billingID, now)
-}
-
-// NMIVaultDiscardHandler removes a declined card's vault, or its one billing
-// entry. Gone already is success; an uncertain delete is read back.
+// NMIVaultDiscardHandler removes a declined card's vault. Gone already is
+// success; an uncertain delete is read back.
 type NMIVaultDiscardHandler struct {
 	Resolver railresolve.NMIClientResolver
 	Policy   BackoffPolicy
@@ -91,11 +77,7 @@ func (h *NMIVaultDiscardHandler) Execute(ctx context.Context, intent gen.Billing
 	if !present {
 		return Succeeded(map[string]any{"already_absent": true, "vault_id": p.VaultID})
 	}
-	if p.BillingID != "" {
-		err = client.DeleteCustomerBillingEntry(ctx, p.VaultID, p.BillingID)
-	} else {
-		err = client.DeleteCustomerVault(ctx, nmi.DeleteCustomerVaultData{CustomerVaultID: p.VaultID})
-	}
+	err = client.DeleteCustomerVault(ctx, nmi.DeleteCustomerVaultData{CustomerVaultID: p.VaultID})
 	if errors.Is(err, nmi.ErrProviderReadOnly) {
 		return parkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
 	}
@@ -136,11 +118,8 @@ func (h *NMIVaultDiscardHandler) client(ctx context.Context, intent gen.BillingP
 }
 
 func vaultDiscardPresent(ctx context.Context, client *nmi.NMIClient, p NMIVaultDiscardPayload) (bool, error) {
-	customer, found, err := client.GetCustomer(ctx, p.VaultID)
-	if err != nil || !found || p.BillingID == "" {
-		return found, err
-	}
-	return billingEntryPresent(&customer, p.BillingID), nil
+	_, found, err := client.GetCustomer(ctx, p.VaultID)
+	return found, err
 }
 
 func decodeVaultDiscard(intent gen.BillingProviderIntent) (NMIVaultDiscardPayload, error) {

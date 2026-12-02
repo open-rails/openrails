@@ -333,7 +333,7 @@ var jsonRules = map[string]jsonRule{
 	"provider_intents.nmi_vault_delete.payload":         object(map[string]jsonRule{"billing_entry_only": booleanValue, "user_id": uuidValue, "payment_method_id": uuidValue, "rail_customer_ref": textValue, "rail_method_ref": textValue}),
 	"provider_intents.nmi_vault_delete.result_evidence": object(map[string]jsonRule{"deleted": booleanValue, "verified_absent": booleanValue, "verified_entry_absent": booleanValue, "already_absent": booleanValue, "no_rail_customer_ref": booleanValue, "vault_id": textValue, "billing_id": textValue, "scoped_to_billing_entry": textValue}),
 
-	"provider_intents.nmi_vault_discard.payload":         object(map[string]jsonRule{"vault_id": textValue, "billing_id": textValue}),
+	"provider_intents.nmi_vault_discard.payload":         object(map[string]jsonRule{"vault_id": textValue}),
 	"provider_intents.nmi_vault_discard.result_evidence": object(map[string]jsonRule{"deleted": booleanValue, "already_absent": booleanValue, "verified_absent": booleanValue, "vault_id": textValue}),
 	"provider_intents.platform_method_delete.payload": object(map[string]jsonRule{
 		"customer_id": uuidValue, "payment_method_id": uuidValue, "instrument": instrumentJSON, "tenant_id": textValue, "environment": textValue,

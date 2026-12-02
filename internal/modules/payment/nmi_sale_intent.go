@@ -216,7 +216,7 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 			// A declined card is no stored credential: drop a vault the
 			// sale asked for and the gateway made anyway.
 			if params.SaveCard != nil && refusal.CustomerVaultID != "" {
-				if err := intents.DiscardVault(ctx, h.database(), in.MerchantID, uuidOf(in.PspID), refusal.CustomerVaultID, "", h.Sale.now()); err != nil {
+				if err := intents.DiscardVault(ctx, h.database(), in.MerchantID, uuidOf(in.PspID), refusal.CustomerVaultID, h.Sale.now()); err != nil {
 					h.Log.WarnContext(ctx, "queue the declined new card's vault removal", logx.Err(err), "vault_id", refusal.CustomerVaultID)
 				}
 			}
@@ -279,7 +279,7 @@ func (h *NMISaleIntentHandler) proxyOutcome(ctx context.Context, in gen.BillingP
 			return intents.Ambiguous(decodeErr.Error())
 		}
 		if p.Token != "" && p.SavesCard() && refusal.CustomerVaultID != "" {
-			if err := intents.DiscardVault(ctx, h.database(), in.MerchantID, uuidOf(in.PspID), refusal.CustomerVaultID, "", h.Sale.now()); err != nil {
+			if err := intents.DiscardVault(ctx, h.database(), in.MerchantID, uuidOf(in.PspID), refusal.CustomerVaultID, h.Sale.now()); err != nil {
 				h.Log.WarnContext(ctx, "queue the declined new card's vault removal", logx.Err(err), "vault_id", refusal.CustomerVaultID)
 			}
 		}
