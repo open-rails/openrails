@@ -513,8 +513,8 @@ func (s *V5Subscription) BookID() string {
 	return strings.TrimSpace(s.MerchantDefinedFields[booktag.NMIV5Key])
 }
 
-// Deleted reports whether the record is a deletion tombstone.
-func (s *V5Subscription) Deleted() bool {
+// canceledAtNMI reports whether the record is a deletion tombstone.
+func (s *V5Subscription) canceledAtNMI() bool {
 	return strings.EqualFold(strings.TrimSpace(s.DelayedCondition), "inactive")
 }
 
@@ -592,7 +592,7 @@ func (c *NMIClient) GetSubscription(ctx context.Context, subscriptionID string) 
 	if err != nil {
 		return sub, false, err
 	}
-	return sub, !sub.Deleted(), nil
+	return sub, !sub.canceledAtNMI(), nil
 }
 
 // GetPayment fetches one transaction by id (GET /v5/payments/{id}).
