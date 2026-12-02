@@ -436,11 +436,8 @@ products:
 		require.Equal(t, []*billing.CustomerContact{nil, nil, nil}, contacts())
 		directory.down.Store(false)
 		a.clock.Advance(time.Hour)
-		grants := destructiveAccesses(t, a, 6, "console-hold-access")
-		for _, grant := range grants[:5] {
-			require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
-		}
-		require.Error(t, a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}), "the sixth revoke trips the merchant's breaker")
+		dispatches(t, a.world, a.alpha, 5, "console-provider")
+		heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, "console-provider-5"))
 		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)
@@ -453,7 +450,7 @@ products:
 				RecommendedAction: "accounts/nmi/0000000: nmi account 0000000 has no declared credentials but holds 2 cards in its vault, 0 subscriptions it bills itself and 0 subscriptions OpenRails renews on it; declare the account's credentials under any PSP key."})
 			return err
 		}))
-		// Someone other than the staff member whose revoke tripped it, holding
+		// Someone other than the actor whose provider write tripped it, holding
 		// root's permissions.
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(a.alice.ID), iam.RootPersona().OwnerRole())
 
@@ -631,14 +628,11 @@ products:
 		})
 		gamma, err := declaredMerchant(a.engine, "gamma")
 		require.NoError(t, err)
-		require.NoError(t, revokeAccess(t.Context(), a.alpha, accessGrants(t, a.alpha, 1, "alpha-access")[0]))
-		for _, g := range accessGrants(t, a.beta, 2, "beta-access") {
-			require.NoError(t, revokeAccess(t.Context(), a.beta, g))
-		}
-		gammas := accessGrants(t, gamma, 2, "gamma-access")
-		require.NoError(t, revokeAccess(t.Context(), gamma, gammas[0]))
+		dispatches(t, a.world, a.alpha, 1, "alpha-provider")
+		dispatches(t, a.world, a.beta, 2, "beta-provider")
+		dispatches(t, a.world, gamma, 1, "gamma-provider")
 		filled := a.clock.Now()
-		requireCode(t, revokeAccess(t.Context(), gamma, gammas[1]), billing.CodeRateLimitExceeded)
+		heldDispatch(t, providerDispatch(t.Context(), a.world, gamma, "gamma-provider-1"))
 		require.Equal(t, gamma.MerchantID(), onlyTrip(t, a.alpha).MerchantID, "alpha lists gamma's deployment trip")
 
 		staff := consoleStaff(t, a, "console-config-reader", billing.MerchantConfigRead)

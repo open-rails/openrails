@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"testing"
 	"time"
 
@@ -96,48 +95,28 @@ func (w *reservationWorld) state(t *testing.T, id uuid.UUID) string {
 }
 
 func TestDestructiveReservations(t *testing.T) {
-	t.Run("OR-J34-S32/a-reservation-that-never-starts-stops-holding-budget", func(t *testing.T) {
+	t.Run("OR-J34-S32/local-reservations-leave-external-capacity-available", func(t *testing.T) {
 		w := newReservationWorld(t)
 		status, _, raw := w.revoke(t, w.grants[0])
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		w.learnActor(t, w.grants[0])
-
-		// Past ReservationLife a reservation that never started holds no
-		// budget: the merchant's second revocation of the hour still fits.
 		w.reserve(t, nil)
-		w.clock.Advance(destructive.ReservationLife + time.Minute)
-		status, _, raw = w.revoke(t, w.grants[1])
-		require.Equal(t, http.StatusNoContent, status, string(raw))
-
-		// A reservation refused at its start by a trip ends without effect:
-		// the third revocation trips the merchant's breaker, and the retry of
-		// the reserved one is refused at its start, with when to look again.
-		held := w.reserve(t, &w.grants[2])
-		status, retry, raw := w.revoke(t, w.grants[3])
-		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
-		require.Equal(t, strconv.Itoa(int(destructive.HeldRetryAfter/time.Second)), retry)
-		status, retry, raw = w.revoke(t, w.grants[2])
-		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
-		require.NotEmpty(t, retry)
-		require.Equal(t, "no_effect", w.state(t, held))
-		require.Nil(t, destructiveAccess(t, w.authorityWorld, w.grants[2].ID).RevokedAt)
+		dispatches(t, w.world, w.alpha, 2, "external-after-local-reservation")
+		heldDispatch(t, providerDispatch(t.Context(), w.world, w.alpha, "third-external"))
+		require.EqualValues(t, 2, onlyTrip(t, w.alpha).Observed)
 	})
-	t.Run("OR-J34-S33/a-reservation-started-past-its-life-is-admitted-again", func(t *testing.T) {
+	t.Run("OR-J34-S33/a-local-reservation-can-start-during-an-external-hold", func(t *testing.T) {
 		w := newReservationWorld(t)
 		status, _, raw := w.revoke(t, w.grants[0])
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		w.learnActor(t, w.grants[0])
-		// The revocation of grant 1 was admitted, then never started.
-		stale := w.reserve(t, &w.grants[1])
-		w.clock.Advance(destructive.ReservationLife + time.Minute)
-		status, _, raw = w.revoke(t, w.grants[2])
-		require.Equal(t, http.StatusNoContent, status, string(raw))
-		// Its retry finds the reservation, which no longer holds budget, so
-		// it is admitted again: the merchant's two of the hour are spent, and
-		// it is refused rather than overspending.
+		reserved := w.reserve(t, &w.grants[1])
+		dispatches(t, w.world, w.alpha, 2, "external-fill")
+		heldDispatch(t, providerDispatch(t.Context(), w.world, w.alpha, "third-external"))
 		status, _, raw = w.revoke(t, w.grants[1])
-		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
-		require.Equal(t, "no_effect", w.state(t, stale))
-		require.Nil(t, destructiveAccess(t, w.authorityWorld, w.grants[1].ID).RevokedAt)
+		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, "succeeded", w.state(t, reserved))
+		require.NotNil(t, destructiveAccess(t, w.authorityWorld, w.grants[1].ID).RevokedAt)
+		require.Nil(t, onlyTrip(t, w.alpha).ClearedAt)
 	})
 }
