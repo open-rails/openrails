@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -352,6 +353,22 @@ func TestPublicEntitlements(t *testing.T) {
 		require.Empty(t, applied.Conflicts)
 		require.False(t, check(false).Entitlements["site:read"])
 		require.Equal(t, []string{"site:plus", "site:priority"}, held())
+
+		// The history keeps each grant's keys added and removed.
+		logged := func(objectID string) []string {
+			t.Helper()
+			page, err := w.alpha.ListChanges(t.Context(), billing.LogListParams{ObjectType: billing.LogObjectGrant, ObjectID: objectID})
+			require.NoError(t, err)
+			var out []string
+			for _, e := range page.Items {
+				var keys struct{ Keys []string }
+				require.NoError(t, json.Unmarshal(e.Changes, &keys))
+				out = append(out, string(e.Action)+" "+strings.Join(keys.Keys, ","))
+			}
+			return out
+		}
+		require.Equal(t, []string{"key_remove site:read", "key_add site:read"}, logged("default"), "newest first")
+		require.Equal(t, []string{"key_add site:priority"}, logged("tier:gold"))
 	})
 
 	t.Run("OR-J27-S22/a-products-keys-follow-it-through-every-window", func(t *testing.T) {

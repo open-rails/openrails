@@ -132,6 +132,19 @@ func TestAllowances(t *testing.T) {
 		require.EqualValues(t, 10, free.Used)
 		require.EqualValues(t, -9, free.Remaining)
 		require.Equal(t, billing.DenyLimitReached, vote(t, w.alpha, customer, "after-downgrade").Refusal.DenyCode)
+
+		// A limit declared mid-week on the meter and window reads what its
+		// group used: the larger grant gives its difference, not its whole.
+		_, err := w.alpha.SetLimit(t.Context(), "votes-gift", billing.SetLimitParams{Meter: "translation-votes", Capacity: 12, Reset: catalog.LimitReset{Kind: catalog.ResetWeek}})
+		require.NoError(t, err)
+		grantDefaultKeys(t, w.alpha, "votes-gift")
+		gift := voteLine(t, w.alpha, customer)
+		require.Equal(t, "votes-gift", gift.Limit)
+		require.EqualValues(t, 10, gift.Used)
+		require.EqualValues(t, 2, gift.Remaining)
+		require.Nil(t, vote(t, w.alpha, customer, "gift-1").Refusal)
+		require.Nil(t, vote(t, w.alpha, customer, "gift-2").Refusal)
+		require.Equal(t, ptr("votes-gift"), vote(t, w.alpha, customer, "gift-3").Refusal.Limit)
 	})
 
 	t.Run("OR-J23-S62/a-weekly-allowance-resets-at-monday-midnight-utc", func(t *testing.T) {
@@ -190,7 +203,11 @@ func TestAllowances(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S64/a-released-vote-comes-back-and-a-retry-replays-its-consumption", func(t *testing.T) {
-		a := newAuthorityWorld(t)
+		var conn *downConn
+		a := newAuthorityWorld(t, func(w *world) {
+			conn = &downConn{Conn: w.deps.ClickHouse}
+			w.deps.ClickHouse = conn
+		})
 		applyLimits(t, a.alphaRemote, votesCatalog)
 		customer := billing.CustomerID(uuid.New())
 		body := billing.ConsumeParams{CustomerID: customer, Meter: "translation-votes"}
@@ -230,8 +247,21 @@ func TestAllowances(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, first.ID, retried.ID, "a released consumption still replays")
 		require.NotNil(t, retried.ReleasedAt)
-		require.Nil(t, vote(t, a.alphaRemote, customer, "third").Refusal)
+		third := vote(t, a.alphaRemote, customer, "third")
+		require.Nil(t, third.Refusal)
 		require.EqualValues(t, 1, voteLine(t, a.alphaRemote, customer).Used)
+
+		// The event store out of reach, perhaps why the action failed: a
+		// consumption cannot be decided, and a release still stands.
+		conn.down.Store(true)
+		_, err = a.alphaRemote.Consume(t.Context(), "down", body)
+		require.Error(t, err)
+		down, err := a.alphaRemote.ReleaseConsumption(t.Context(), third.ID)
+		require.NoError(t, err)
+		require.NotNil(t, down.ReleasedAt)
+		require.Nil(t, down.Limits, "the lines could not be read")
+		conn.down.Store(false)
+		require.Zero(t, voteLine(t, a.alphaRemote, customer).Used, "the release committed")
 
 		_, err = a.alphaRemote.ReleaseConsumption(t.Context(), billing.ConsumptionID(uuid.Must(uuid.NewV7())))
 		requireCode(t, err, billing.CodeConsumptionNotFound)
@@ -266,6 +296,10 @@ func TestAllowances(t *testing.T) {
 		ungranted, err := g.Admit(t.Context(), voteRequest)
 		require.NoError(t, err)
 		require.Equal(t, billing.DenyAllowanceNotGranted, ungranted.Refusal().DenyCode)
+		// An event type no meter reads, a typo, is not free.
+		voteRequest.RequestID, voteRequest.Usage.EventType = "gate-typo", "translation-vot"
+		_, err = g.Admit(t.Context(), voteRequest)
+		requireCode(t, err, billing.CodeUsageNotPriced)
 		balance(t, a.alpha, customer, 0, 0, 0)
 		report, err := a.alpha.GetUsage(t.Context(), customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByEventType,
 			From: a.clock.Now().Add(-time.Hour), To: a.clock.Now().Add(time.Hour)})
