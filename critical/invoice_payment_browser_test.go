@@ -37,12 +37,8 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	require.NoError(t, err)
 	price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
 	require.NoError(t, err)
-	status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}}, map[string]string{"Idempotency-Key": "browser-invoice"})
-	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	invoice := billFor(t, s.authorityWorld, "browser-invoice", price.ID)
 	require.Equal(t, billing.InvoiceOpen, invoice.Status)
-	created := json.RawMessage(raw)
 
 	target, err := url.Parse(s.server.URL)
 	require.NoError(t, err)
@@ -53,7 +49,7 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 		config := map[string]any{"invoiceId": invoice.ID.String(), "token": s.aliceToken}
 		switch {
 		case slices.Contains(mode, "given"):
-			config["invoice"] = created
+			config["invoice"] = invoice
 		case slices.Contains(mode, "buy"):
 			config["buy"] = price
 		}
@@ -86,7 +82,7 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	output, err := cmd.CombinedOutput()
 	t.Log(string(output))
 	require.NoError(t, err)
-	raw, err = os.ReadFile(report)
+	raw, err := os.ReadFile(report)
 	require.NoError(t, err)
 	var receipt struct {
 		Stats struct{ Expected, Unexpected, Flaky, Skipped int }

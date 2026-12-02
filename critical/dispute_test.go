@@ -959,8 +959,7 @@ func (s *sales) buyAs(t *testing.T, token, key string) billing.Payment {
 		Payment: &billing.InvoicePaymentParams{Token: s.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := s.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	invoice := paidCheckoutInvoice(t, s.a, raw)
 	paid, err := s.a.alpha.GetPayment(t.Context(), *invoice.Payment.PaymentID)
 	require.NoError(t, err)
 	for _, effect := range s.p.effects(t) {
@@ -1307,8 +1306,7 @@ func disputeBlockedCard(t *testing.T) {
 		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(5_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &card}}
 		status, raw := m.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key + "-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
+		invoice := paidCheckoutInvoice(t, m.a, raw)
 		require.NotNil(t, invoice.Lines[0].SubscriptionID)
 		id := *invoice.Lines[0].SubscriptionID
 		_, err = m.a.alpha.SetSubscriptionPaymentMethod(t.Context(), id, billing.SetSubscriptionPaymentMethodParams{PaymentMethodID: &card})

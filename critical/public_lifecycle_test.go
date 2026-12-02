@@ -34,8 +34,7 @@ func TestPublicLifecycle(t *testing.T) {
 		require.Equal(t, billing.InvoiceOriginMerchant, created.Origin)
 		for _, id := range []billing.InvoiceID{usage, created.ID} {
 			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+id.String()+"/cancel", a.aliceToken, nil)
-			require.Equal(t, http.StatusConflict, status, string(raw))
-			require.Contains(t, string(raw), `"code":"invoice_not_cancelable"`)
+			require.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, status, string(raw))
 			invoice, err := a.alphaRemote.GetInvoice(t.Context(), id)
 			require.NoError(t, err)
 			require.Equal(t, billing.InvoiceOpen, invoice.Status)

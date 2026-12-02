@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -19,8 +18,7 @@ func TestRefundBoundaryContract(t *testing.T) {
 		input := saleInput(t, a, p)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "owned-refund-boundary"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
+		invoice := paidCheckoutInvoice(t, a, raw)
 		require.NotNil(t, invoice.Payment.PaymentID)
 		paymentID := *invoice.Payment.PaymentID
 		before, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Limit: 100})

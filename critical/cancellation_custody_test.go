@@ -517,9 +517,9 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000))}
 			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "unpaid-replacement"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
-			require.NotEqual(t, billing.InvoicePaid, invoice.Status)
+			invoice := readCheckout(t, raw)
+			require.Equal(t, billing.CheckoutSessionOpen, invoice.Status)
+			require.Nil(t, invoice.InvoiceID)
 			p.core.Reveal()
 			rt := embedded.Graph(a.engine).Runtime
 			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {

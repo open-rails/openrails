@@ -377,16 +377,15 @@ func TestRevenueRecognition(t *testing.T) {
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
 			Payment: &billing.InvoicePaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var abandoned billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &abandoned))
+		abandoned := readCheckout(t, raw)
 		link, err := url.Parse(*abandoned.Payment.NextAction.URL)
 		require.NoError(t, err)
 		a.clock.Advance(25 * time.Hour)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		expired, err := a.alpha.GetInvoice(t.Context(), abandoned.ID)
+		expired, err := a.alpha.GetCheckoutSession(t.Context(), abandoned.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceExpired, expired.Status)
+		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 		card := buy(t, a, provider, "card-instead", lines, 10_000_000)
 
 		// The page is completed after all: the money lands on the expired
