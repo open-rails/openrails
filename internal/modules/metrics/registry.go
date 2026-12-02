@@ -371,19 +371,20 @@ func checkoutFacts(o string) map[string]string {
 }
 
 // checkoutRows includes purchases recorded before and after the checkout split.
+// The paid predicate lets sales use each source's completed-time index.
 const checkoutRows = `(
 	SELECT id, merchant_id, customer_id, origin, currency, total, created_at, completed_at,
 		expired_at, CASE WHEN payment_status <> 'processing' THEN expires_at END AS expires_at,
 		opened_at, submitted_at, embedded, pay_url_secret_hash, purchase_number, customer_type, billing_country,
 		card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign,
-		attribution_referrer, attribution_affiliate, invoice_id, false AS legacy
+		attribution_referrer, attribution_affiliate, invoice_id, status = 'complete' AS paid, false AS legacy
 	FROM billing.checkout_sessions
 	UNION ALL
 	SELECT id, merchant_id, customer_id, origin, currency, total, created_at, completed_at,
 		COALESCE(voided_at, canceled_at, expired_at), CASE WHEN payment_status <> 'processing' THEN expires_at END,
 		opened_at, submitted_at, embedded, pay_url_secret_hash, purchase_number, customer_type, billing_country,
 		card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign,
-		attribution_referrer, attribution_affiliate, id, true
+		attribution_referrer, attribution_affiliate, id, status = 'paid', true
 	FROM billing.invoices WHERE purchase_number IS NOT NULL AND checkout_session_id IS NULL
 ) o`
 
@@ -711,7 +712,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      checkoutRows,
 		TimeExpr:  `o.completed_at`,
-		BaseWhere: `o.purchase_number IS NOT NULL AND o.completed_at IS NOT NULL`,
+		BaseWhere: `o.paid AND o.purchase_number IS NOT NULL AND o.completed_at IS NOT NULL`,
 		DimJoins:  checkoutJoins(),
 		DimExprs:  checkoutDimExprs(nil),
 	},
