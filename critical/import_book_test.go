@@ -121,6 +121,48 @@ func (c *claimWorld) record(t *testing.T, kind, source string) record {
 	return r
 }
 
+func (c *claimWorld) scheduleRecord(t *testing.T, schedule string) record {
+	t.Helper()
+	var source string
+	require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT psp_id::text || ':' || rail_subscription_key FROM "+
+		pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2",
+		c.a.alpha.MerchantID().UUID(), schedule).Scan(&source))
+	return c.record(t, "subscription", source)
+}
+
+// existingChargeBook seeds the pending state of subscriptions accepted by an
+// earlier charge-only import. The normal provider read still has to settle them.
+func (c *claimWorld) existingChargeBook(t *testing.T, book billing.DeclaredBilling) {
+	t.Helper()
+	exact := billing.DeclaredBilling{Subscriptions: slices.Clone(book.Subscriptions)}
+	for i := range exact.Subscriptions {
+		exact.Subscriptions[i].RailSubscriptionID = fmt.Sprintf("800099%04d", i)
+		exact.Subscriptions[i].RailTransactionID = ""
+	}
+	res := c.post(t, exact)
+	require.Empty(t, res.Blocked, "%v", res.Reasons)
+	require.Len(t, res.Imported, len(book.Subscriptions))
+	ctx := t.Context()
+	tx, err := c.a.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx)
+	merchantID := c.a.alpha.MerchantID().UUID()
+	for i, source := range book.Subscriptions {
+		var subID uuid.UUID
+		require.NoError(t, tx.QueryRow(ctx, "UPDATE "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+
+			" SET rail_subscription_id = NULL WHERE merchant_id = $1 AND rail_subscription_id = $2 RETURNING id",
+			merchantID, exact.Subscriptions[i].RailSubscriptionID).Scan(&subID))
+		_, err = tx.Exec(ctx, "UPDATE "+pgx.Identifier{c.a.schema, "import_records"}.Sanitize()+
+			" SET source_id = $3, provider_ref = $4, state = 'awaiting_schedule', applied_as_of = NULL WHERE merchant_id = $1 AND object_id = $2",
+			merchantID, subID, source.SourceID, source.RailTransactionID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, "UPDATE "+pgx.Identifier{c.a.schema, "psp_reads"}.Sanitize()+
+			" SET reason = 'resolve_schedule' WHERE merchant_id = $1 AND subscription_id = $2", merchantID, subID)
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.Commit(ctx))
+}
+
 // readAll runs the queued provider reads until each subscription is settled
 // on its schedule (one named by a charge finds it first) and its read is off
 // the queue: what the read decided, its charges included, is written by then.
@@ -180,7 +222,7 @@ func TestImportBook(t *testing.T) {
 		require.Nil(t, g.Feedback, "no feedback is invented")
 		require.Nil(t, g.Canceled, "no decision date is invented")
 
-		require.Equal(t, "awaiting_read", c.record(t, "subscription", "sub-live").State)
+		require.Equal(t, "awaiting_read", c.scheduleRecord(t, live.schedule).State)
 		require.Equal(t, "landed", c.record(t, "grant", "comp-1").State)
 		require.Equal(t, 1, c.count(t, "product_access", "customer_id = $2 AND revoked_at IS NULL", comped.UUID()), "the comp grants its product")
 		require.Equal(t, 2, c.count(t, "psp_reads", "true"), "what the book created is read from NMI")
@@ -197,7 +239,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, []string{"sub-gone"}, res.Imported)
 		c.readAll(t, gone)
 		read := c.stored(t, gone)
-		require.Equal(t, "read", c.record(t, "subscription", "sub-gone").State)
+		require.Equal(t, "read", c.scheduleRecord(t, gone.schedule).State)
 		paid := c.count(t, "payments", "true")
 
 		// The source later learns why the member left and moves the end: the
@@ -267,7 +309,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons["sub-live"]))
 		require.NotEqual(t, "canceled", c.stored(t, live).Status, "a book never ends what its provider holds live")
 		require.Equal(t, before, c.stored(t, kept), "a row the book omits is not visited")
-		require.Equal(t, "conflict", c.record(t, "subscription", "sub-live").State)
+		require.Equal(t, "conflict", c.scheduleRecord(t, live.schedule).State)
 		findings, err := c.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "import.subscription.conflict"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1, "an operator is told")
@@ -289,12 +331,12 @@ func TestImportBook(t *testing.T) {
 		}
 		res := c.post(t, book)
 		require.Len(t, res.Imported, 6)
-		first := c.record(t, "subscription", "sub-"+members[0].schedule).Import
+		first := c.scheduleRecord(t, members[0].schedule).Import
 		before := map[string]stored{}
 		records := map[string]record{}
 		for _, m := range members {
 			before[m.schedule] = c.stored(t, m)
-			records[m.schedule] = c.record(t, "subscription", "sub-"+m.schedule)
+			records[m.schedule] = c.scheduleRecord(t, m.schedule)
 		}
 
 		c.a.clock.Advance(time.Hour)
@@ -310,9 +352,9 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, "moved away", *c.stored(t, members[1]).Feedback)
 		for _, m := range members[2:] {
 			require.Equal(t, before[m.schedule], c.stored(t, m), "a row the delta omits is not written")
-			require.Equal(t, records[m.schedule], c.record(t, "subscription", "sub-"+m.schedule), "nor is its record")
+			require.Equal(t, records[m.schedule], c.scheduleRecord(t, m.schedule), "nor is its record")
 		}
-		require.Equal(t, first, c.record(t, "subscription", "sub-added").Import, "a merchant's book is one import, its records upserted")
+		require.Equal(t, first, c.scheduleRecord(t, added.schedule).Import, "a merchant's book is one import, its records upserted")
 		require.Equal(t, 1, c.count(t, "imports", "kind = 'book'"), "no row per post")
 		c.noMoney(t)
 	})
@@ -328,9 +370,7 @@ func TestImportBook(t *testing.T) {
 		ended := c.now.Add(-2 * claimDay)
 		book := billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{byCharge(live, "sub-live", nil),
 			byCharge(left, "sub-left", &billing.DeclaredEnd{At: ended, CancelType: billing.CancelTypeUser, Feedback: "found another site"})}}
-		res := c.post(t, book)
-		require.Empty(t, res.Blocked, "%v", res.Reasons)
-		require.ElementsMatch(t, []string{"sub-live", "sub-left"}, res.Imported)
+		c.existingChargeBook(t, book)
 		type landed struct {
 			ID                 uuid.UUID
 			Status, CancelType string
@@ -365,9 +405,18 @@ func TestImportBook(t *testing.T) {
 		require.Zero(t, c.count(t, "psp_reads", "reason = 'import'"), "nothing to read by id yet")
 		c.noMoney(t)
 
+		// A caller cannot rebind a pending charge-only record by supplying
+		// a guessed schedule. Its existing UUID awaits the provider's read.
+		exact := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
+			c.subscription(live, "sub-live", nil), c.subscription(live, "alias", nil),
+		}})
+		require.ElementsMatch(t, []string{"sub-live", "alias"}, exact.Blocked)
+		require.Equal(t, 1, c.count(t, "subscriptions", "customer_id = $2", live.customer.UUID()))
+		require.Equal(t, l.ID, bySource("sub-live").ID)
+
 		// The same book again duplicates nothing.
 		c.a.clock.Advance(time.Hour)
-		res = c.post(t, book)
+		res := c.post(t, book)
 		require.Empty(t, res.Imported)
 		require.ElementsMatch(t, []string{"sub-live", "sub-left"}, res.Skipped)
 		customers := []uuid.UUID{live.customer.UUID(), left.customer.UUID()}
@@ -414,6 +463,67 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, "moved to another site", *c.stored(t, left).Feedback)
 		require.Equal(t, paid, c.count(t, "payments", "true"), "the book records no money")
 		require.Zero(t, c.count(t, "provider_intents", "true"))
+	})
+
+	t.Run("OR-J61-S35/exact-subscription-inputs-replay-in-any-order", func(t *testing.T) {
+		c := newClaimWorld(t)
+		live := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
+		first := c.subscription(live, "legacy", nil)
+		alias := first
+		alias.SourceID, alias.PSP = "alias", billing.PSPRef{Key: "nmi"}
+		wrong := alias
+		wrong.Customer = billing.CustomerID(uuid.New())
+		for _, rows := range [][]billing.DeclaredSubscription{{first, wrong}, {wrong, first}} {
+			res := c.post(t, billing.DeclaredBilling{Subscriptions: rows})
+			require.ElementsMatch(t, []string{"legacy", "alias"}, res.Blocked)
+			require.Empty(t, res.Imported)
+			require.Zero(t, c.count(t, "subscriptions", "rail_subscription_id = $2", live.schedule))
+		}
+
+		invalid := first
+		invalid.SourceID, invalid.Customer = "invalid", billing.CustomerID{}
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{invalid, first, alias}})
+		require.Equal(t, []string{"alias"}, res.Imported)
+		require.Equal(t, []string{"legacy"}, res.Skipped)
+		require.Equal(t, []string{"invalid"}, res.Blocked)
+		before := c.stored(t, live)
+		receipt := c.scheduleRecord(t, live.schedule)
+		require.Equal(t, "awaiting_read", receipt.State)
+		c.a.clock.Advance(time.Minute)
+		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{alias, first}})
+		require.Empty(t, res.Imported)
+		require.ElementsMatch(t, []string{"alias", "legacy"}, res.Skipped)
+		require.Equal(t, before, c.stored(t, live))
+		require.Equal(t, receipt, c.scheduleRecord(t, live.schedule))
+		require.Equal(t, 1, c.count(t, "import_records", "kind = 'subscription' AND provider_ref = $2", live.schedule))
+
+		other := c.schedule(t, c.now.Add(-10*claimDay), c.now.Add(3*claimDay))
+		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{first, c.subscription(other, "next", nil)}})
+		require.Equal(t, []string{"next"}, res.Imported)
+		require.Equal(t, []string{"legacy"}, res.Skipped)
+		require.Equal(t, before, c.stored(t, live))
+
+		charge := c.p.core.AddScheduleSale(live.schedule, live.start)
+		byCharge := first
+		byCharge.SourceID, byCharge.RailTransactionID, byCharge.RailSubscriptionID = "charge-only", charge.TransactionID, ""
+		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{byCharge}})
+		require.Equal(t, []string{"charge-only"}, res.Blocked)
+		require.Contains(t, res.Reasons["charge-only"], "verify the provider subscription id")
+		require.Equal(t, 2, c.count(t, "subscriptions", "true"), "an unverified charge creates no subscription")
+		require.Zero(t, c.count(t, "psp_reads", "reason = 'resolve_schedule'"))
+
+		oldAsOf := c.now
+		c.now = c.now.Add(claimDay)
+		first.End = &billing.DeclaredEnd{At: c.now, CancelType: billing.CancelTypeUser, Feedback: "latest reason"}
+		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{first}})
+		require.Equal(t, []string{"legacy"}, res.Updated)
+		newest := c.stored(t, live)
+		c.now = oldAsOf
+		alias.End = &billing.DeclaredEnd{At: oldAsOf, CancelType: billing.CancelTypeMerchant, Feedback: "older reason"}
+		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{alias}})
+		require.Equal(t, []string{"alias"}, res.Skipped)
+		require.Equal(t, newest, c.stored(t, live), "older cancellation evidence leaves the newer facts intact")
+		c.noMoney(t)
 	})
 
 	t.Run("OR-J61-S07/a-customer-is-created-when-the-book-says-never-after-its-first-record", func(t *testing.T) {
@@ -574,9 +684,10 @@ func TestImportBook(t *testing.T) {
 		book := billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(ann, "sub-ann", nil), c.subscription(bea, "sub-bea", nil),
 			c.subscription(cal, "sub-cal", nil), c.subscription(dee, "sub-dee", &billing.DeclaredEnd{At: c.now.Add(-5 * claimDay)}),
 			{SourceID: "sub-eve", Customer: eve.customer, Price: c.price, Rail: "nmi", RailTransactionID: charge.TransactionID}}}
-		res := c.post(t, book)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: book.Subscriptions[:4]})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
-		require.Len(t, res.Imported, 5)
+		require.Len(t, res.Imported, 4)
+		c.existingChargeBook(t, billing.DeclaredBilling{Subscriptions: book.Subscriptions[4:]})
 		subOf := func(m claimed) uuid.UUID { return onlySubscription(t, c.a.alpha, m.customer).ID.UUID() }
 
 		// Before any read, each live member holds the product from the import,
@@ -671,9 +782,8 @@ func TestImportBook(t *testing.T) {
 		byCharge := func(source string, customer billing.CustomerID, charge string) billing.DeclaredSubscription {
 			return billing.DeclaredSubscription{SourceID: source, Customer: customer, Price: c.price, Rail: "nmi", RailTransactionID: charge}
 		}
-		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{byCharge("sub-ann", ann.customer, annCharge.TransactionID),
+		c.existingChargeBook(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{byCharge("sub-ann", ann.customer, annCharge.TransactionID),
 			byCharge("sub-dee", dee.customer, deeCharge.TransactionID), byCharge("sub-cal", cal.customer, calCharge.TransactionID), byCharge("sub-bea", bea, "8000000001")}})
-		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		require.Equal(t, 4, c.count(t, "psp_reads", "reason = 'resolve_schedule'"))
 
 		// The PSP's read job ties Ann's charge to the one schedule on her
@@ -811,9 +921,9 @@ func TestImportBook(t *testing.T) {
 			c.subscription(members[1], "sub-held-1", &billing.DeclaredEnd{At: c.a.clock.Now(), CancelType: billing.CancelTypeChargeback})}})
 		require.ElementsMatch(t, []string{"sub-held-0", "sub-held-1"}, res.Skipped, "%v", res.Reasons)
 		require.Empty(t, res.Updated, "a book ends no row a read has settled")
-		for _, source := range []string{"sub-held-0", "sub-held-1"} {
+		for i, source := range []string{"sub-held-0", "sub-held-1"} {
 			require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons[source]))
-			require.Equal(t, "conflict", c.record(t, "subscription", source).State)
+			require.Equal(t, "conflict", c.scheduleRecord(t, members[i].schedule).State)
 		}
 		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end->>'cancel_type' = 'merchant' AND pending_end->>'cancel_feedback' = 'second'", sub.ID.UUID()), "the newer end replaces the pending one")
 		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.subscription.conflict' AND cause_key = 'live_at_provider'"), "an operator is told")

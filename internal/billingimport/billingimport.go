@@ -110,11 +110,8 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		return res, err
 	}
 	ctx = merchant.WithID(ctx, merchantID)
-	book, err := respellHeld(ctx, database.Gen(ctx), merchantID.UUID(), opts.Book)
-	if err != nil {
-		return res, err
-	}
-	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	book := opts.Book
+	err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		res = Result{Imported: []string{}, Updated: []string{}, Skipped: []string{}, Blocked: []string{}, Reasons: map[string]string{}}
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
@@ -135,7 +132,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		}
 		clock := timeutil.FirstClock(opts.Clock)
 		l := &landing{db: txdb, q: q, ent: entitlements.NewEntitlementService(txdb, clock), log: logger, merchant: merchantID.UUID(), run: run, book: book, psps: psps,
-			now: clock.Now().UTC(), res: &res}
+			now: clock.Now().UTC(), res: &res, bookImport: opts.Import == uuid.Nil}
 		if err := l.land(ctx); err != nil {
 			return err
 		}
@@ -172,17 +169,18 @@ const FailpointKind = "billing_import"
 
 // landing is one book landing in its transaction.
 type landing struct {
-	db       *db.DB
-	q        *gen.Queries
-	ent      *entitlements.EntitlementService
-	log      *slog.Logger
-	merchant uuid.UUID
-	run      uuid.UUID
-	book     DeclaredBilling
-	psps     *pspResolver
-	now      time.Time
-	res      *Result
-	records  []outcome
+	db         *db.DB
+	q          *gen.Queries
+	ent        *entitlements.EntitlementService
+	log        *slog.Logger
+	merchant   uuid.UUID
+	run        uuid.UUID
+	book       DeclaredBilling
+	psps       *pspResolver
+	now        time.Time
+	res        *Result
+	bookImport bool
+	records    []outcome
 	// reads are the subscriptions whose provider a read should settle.
 	reads []uuid.UUID
 	// unresolved is why a read could not settle a held row, by source id.
@@ -196,6 +194,9 @@ type landing struct {
 type outcome struct {
 	kind, source, providerRef, state, reason, pendingEnd string
 	psp, customer, object                                uuid.UUID
+	// recordSource is the account-scoped provider identity of an exact subscription.
+	recordSource string
+	observedAt   *time.Time
 }
 
 // reason is a result reason: its stable code, then what happened.
@@ -349,11 +350,32 @@ func (l *landing) blocked(kind, source string, code billing.ImportReason, detail
 // writeRecords records every source id's outcome under this run, and counts it.
 func (l *landing) writeRecords(ctx context.Context) error {
 	if len(l.records) > 0 {
-		p := gen.UpsertImportOutcomesParams{MerchantID: l.merchant, ImportID: l.run}
+		p := gen.UpsertImportOutcomesParams{MerchantID: l.merchant, ImportID: l.run, Book: l.bookImport}
+		indices := make(map[[2]string]int, len(l.records))
+		records := make([]outcome, 0, len(l.records))
 		for _, o := range l.records {
-			p.Kinds, p.SourceIds, p.PspIds, p.ProviderRefs = append(p.Kinds, o.kind), append(p.SourceIds, o.source), append(p.PspIds, o.psp), append(p.ProviderRefs, o.providerRef)
+			if o.recordSource == "" {
+				o.recordSource = o.source
+			}
+			key := [2]string{o.kind, o.recordSource}
+			if i, exists := indices[key]; exists {
+				if records[i].state == stateBlocked && o.state != stateBlocked {
+					records[i] = o
+				}
+				continue
+			}
+			indices[key] = len(records)
+			records = append(records, o)
+		}
+		for _, o := range records {
+			p.Kinds, p.SourceIds, p.PspIds, p.ProviderRefs = append(p.Kinds, o.kind), append(p.SourceIds, o.recordSource), append(p.PspIds, o.psp), append(p.ProviderRefs, o.providerRef)
 			p.CustomerIds, p.ObjectIds, p.States, p.Reasons = append(p.CustomerIds, o.customer), append(p.ObjectIds, o.object), append(p.States, o.state), append(p.Reasons, o.reason)
 			p.PendingEnds = append(p.PendingEnds, o.pendingEnd)
+			var observed string
+			if o.observedAt != nil {
+				observed = o.observedAt.UTC().Format(time.RFC3339Nano)
+			}
+			p.ObservedAts = append(p.ObservedAts, observed)
 		}
 		if err := l.q.UpsertImportOutcomes(ctx, p); err != nil {
 			return fmt.Errorf("record the import's outcomes: %w", err)

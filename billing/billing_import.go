@@ -125,7 +125,7 @@ type DeclaredPSPCustomer struct {
 // what it grants. It lands unverified, awaiting its provider's read, which
 // states its start, period, terms and payments; with End it lands canceled.
 type DeclaredSubscription struct {
-	// SourceID is the host's stable id of the subscription.
+	// SourceID correlates the host's declared row with its import result.
 	SourceID string     `json:"source_id"`
 	Customer CustomerID `json:"customer"`
 	// Price is the provider price of its PSP mapping what the subscription
@@ -134,11 +134,9 @@ type DeclaredSubscription struct {
 	Price   PriceID   `json:"price,omitzero"`
 	Product ProductID `json:"product,omitzero"`
 	Rail    Rail      `json:"rail"`
-	// RailSubscriptionID is the provider's subscription. A source that lost it
-	// names RailTransactionID instead, one charge of the subscription (NMI):
-	// it lands as any other, holding its access, its record
-	// PSPImportAwaitingSchedule until a read of the provider finds the schedule
-	// that charge billed. Exactly one is set.
+	// RailSubscriptionID and the PSP identify the provider subscription. A
+	// charge-only NMI row already awaiting its schedule can still be replayed
+	// by its RailTransactionID. A new subscription needs the schedule ID.
 	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
 	RailTransactionID  string `json:"rail_transaction_id,omitempty"`
 	// PSP is the merchant account owning this subscription at the provider;
