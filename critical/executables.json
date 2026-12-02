@@ -565,7 +565,7 @@
       "TestGate/OR-J23-S24/refusals-are-verdicts-and-openrails-down-is-unavailable"
     ],
     "OR-J23-S27": [
-      "TestGate/OR-J23-S27/closing-a-gate-ends-its-lease-and-releases-what-it-had"
+      "TestGate/OR-J23-S27/closing-a-gate-settles-captured-usage-and-discards-open-work"
     ],
     "OR-J23-S33": [
       "TestLimitDecisions/OR-J23-S33/a-spend-window-that-names-no-currency-is-in-its-policys-currency"
@@ -613,10 +613,10 @@
       "TestLeaseSyncs/OR-J24-S14/views-of-an-occasional-customer-reserve-nothing-and-show-what-settled"
     ],
     "OR-J24-S16": [
-      "TestLeaseSyncs/OR-J24-S16/a-closed-lease-settles-and-clears-its-report"
+      "TestLeaseSyncs/OR-J24-S16/a-closed-stream-settles-late-usage"
     ],
     "OR-J24-S18": [
-      "TestLeaseVersions/OR-J24-S18/a-lapsed-leases-report-counts-nowhere-until-it-syncs-again"
+      "TestLeaseVersions/OR-J24-S18/separate-gates-see-other-usage-after-it-is-reported"
     ],
     "OR-J24-S19": [
       "TestLeaseVersions/OR-J24-S19/lease-ids-are-uuidv7-an-id-past-the-replay-horizon-is-not-found-and-a-usage-only-close-ends-an-earlier-lease"
@@ -859,7 +859,7 @@
       "TestDestructiveSafeguards/OR-J34-S42/an-archive-export-beside-a-pending-destructive-action-is-refused"
     ],
     "OR-J34-S43": [
-      "TestDestructiveSafeguards/OR-J34-S43/a-restore-waits-a-day-after-a-prune-that-can-be-undone"
+      "TestDestructiveSafeguards/OR-J34-S43/a-restore-waits-until-an-active-prune-finishes"
     ],
     "OR-J34-S34": [
       "TestDestructiveSafeguards/OR-J34-S34/a-card-removal-counts-once-whoever-asks"
@@ -1721,7 +1721,7 @@
       "TestMRR/OR-J42-S07/an-engine-upgrade-replacing-a-subscription-is-one-expansion"
     ],
     "OR-J42-S08": [
-      "TestMRR/OR-J42-S08/a-prune-and-its-undo-are-corrections-the-pruned-scheduled-churn-goes-and-comes-back"
+      "TestMRR/OR-J42-S08/a-prune-records-a-correction-and-removes-scheduled-churn"
     ],
     "OR-J42-S11": [
       "TestMRRRisk/OR-J42-S11/a-decline-puts-mrr-at-risk-as-past-due-payment-recovers-it-exhaustion-churns-it"
@@ -2351,9 +2351,6 @@
     "OR-J24-S43": [
       "TestLeaseSyncs/OR-J24-S43/usage-counts-in-the-spend-window-of-its-admission-to-the-millisecond"
     ],
-    "OR-J24-S45": [
-      "TestLeaseSyncs/OR-J24-S45/a-report-naming-a-customer-another-transaction-spends-does-not-wait"
-    ],
     "OR-J24-S47": [
       "TestUsageStore/OR-J24-S47/committed-usage-survives-a-crash-and-recovers-without-a-resend"
     ],
@@ -2558,7 +2555,7 @@
       "TestRevenueRecognition/OR-J41-S12/a-purchase-is-applied-over-the-access-its-grant-gives-and-a-replay-applies-an-invoice-with-no-schedule"
     ],
     "OR-J41-S13": [
-      "TestRevenueRecognition/OR-J41-S13/a-prune-that-hides-booked-money-or-a-recognising-subscription-raises-a-finding-its-undo-resolves"
+      "TestRevenueRecognition/OR-J41-S13/a-prune-that-hides-booked-money-or-a-recognising-subscription-raises-a-finding"
     ],
     "OR-J41-S14": [
       "TestRevenueRecognition/OR-J41-S14/an-end-before-the-schedule-exists-reaches-it"
@@ -3665,7 +3662,7 @@
       "TestCalendarProductLimits/OR-J23-S51/calendar-product-allowances-keep-usage-on-upgrade-and-reset-at-the-admission-boundary"
     ],
     "OR-J23-S52": [
-      "TestLimitDecisions/OR-J23-S52/absurd-usage-units-are-refused-and-absurd-in-flight-amounts-held-at-the-bound"
+      "TestLimitDecisions/OR-J23-S52/absurd-usage-units-are-refused-alone"
     ],
     "OR-J23-S53": [
       "TestLimitDecisions/OR-J23-S53/a-window-reads-the-same-units-however-often-the-store-has-run-the-read"

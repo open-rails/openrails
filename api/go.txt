@@ -892,7 +892,6 @@ pkg openrails/billing, const MaxMerchantConfigurationBytes untyped int = 1048576
 pkg openrails/billing, const MaxPageLimit untyped int = 500
 pkg openrails/billing, const MaxRunningChargeRatePerHour untyped int = 1000000000000
 pkg openrails/billing, const MaxSharedCardCustomers untyped int = 25
-pkg openrails/billing, const MaxSyncInFlight untyped int = 10000
 pkg openrails/billing, const MaxSyncUsageItems untyped int = 1000
 pkg openrails/billing, const MaxSyncViews untyped int = 1000
 pkg openrails/billing, const MaxUsageBuckets untyped int = 1000
@@ -2510,11 +2509,6 @@ pkg openrails/billing, type HyperSwitchConfig struct
 pkg openrails/billing, type HyperSwitchConfig struct, APIBaseURL string `yaml:"api_base_url"`
 pkg openrails/billing, type HyperSwitchConfig struct, SDKURL string `yaml:"sdk_url"`
 pkg openrails/billing, type ImportReason string
-pkg openrails/billing, type InFlight struct
-pkg openrails/billing, type InFlight struct, Amount int64 `json:"amount,string"`
-pkg openrails/billing, type InFlight struct, CustomerID CustomerID `json:"customer_id"`
-pkg openrails/billing, type InFlight struct, Limit string `json:"limit"`
-pkg openrails/billing, type InFlight struct, Unit string `json:"unit"`
 pkg openrails/billing, type Invoice struct
 pkg openrails/billing, type Invoice struct, CancelURL *string `json:"cancel_url"`
 pkg openrails/billing, type Invoice struct, CanceledAt *time.Time `json:"canceled_at"`
@@ -4387,7 +4381,6 @@ pkg openrails/billing, type SubscriptionTerms struct, Source SubscriptionTermsSo
 pkg openrails/billing, type SubscriptionTermsSource string
 pkg openrails/billing, type SyncLeasesParams struct
 pkg openrails/billing, type SyncLeasesParams struct, Close bool `json:"close,omitempty"`
-pkg openrails/billing, type SyncLeasesParams struct, InFlight []InFlight `json:"in_flight"`
 pkg openrails/billing, type SyncLeasesParams struct, LeaseID LeaseID `json:"lease_id"`
 pkg openrails/billing, type SyncLeasesParams struct, Usage []LeaseUsage `json:"usage"`
 pkg openrails/billing, type SyncLeasesParams struct, Views []ViewParams `json:"views"`

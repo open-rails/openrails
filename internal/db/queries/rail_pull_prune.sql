@@ -1,8 +1,8 @@
--- openrails prune: excess detection and reversible soft deletion. Excess =
+-- openrails prune: excess detection and soft deletion. Excess =
 -- a local row of the pulled psp_id whose provider key is absent from the fresh
 -- snapshot. Every row belongs to exactly one PSP and matching fails closed: a
 -- row whose PSP was not pulled is out of scope. Nothing here DELETEs: a prune
--- sets deleted_at and stamps the run, so the pass reverses in one step.
+-- sets deleted_at and records the run on the affected rows.
 
 -- name: ListExcessSubscriptionsForPSP :many
 -- An empty present_ids proves nothing, yet `x <> ALL('{}')` is true for every
@@ -113,42 +113,9 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid
   AND deleted_at IS NULL;
 
--- Rollback is keyed on the run stamp: a whole prune reverses as a unit, and an
--- unrelated soft delete is never resurrected.
-
--- name: ListSubscriptionIDsOfDestructiveRun :many
-SELECT id FROM billing.subscriptions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid;
-
--- name: RestoreSubscriptionsByDestructiveRun :many
-UPDATE billing.subscriptions
-SET deleted_at = NULL, destructive_run_id = NULL, row_version = row_version + 1,
-    tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = subscriptions.product_id FOR SHARE),
-    updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND destructive_run_id = sqlc.arg(run_id)::uuid
-RETURNING *;
-
--- name: RestorePaymentsByDestructiveRun :many
--- Each payment restored, with when it had been deleted.
-UPDATE billing.payments
-SET deleted_at = NULL, destructive_run_id = NULL
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid
-RETURNING id, old.deleted_at AS old_deleted_at;
-
--- name: RestoreInvoiceAttemptsByDestructiveRun :execrows
-UPDATE billing.invoice_attempts
-SET deleted_at = NULL, destructive_run_id = NULL, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid;
-
--- name: RestoreAccessByDestructiveRun :many
-UPDATE billing.product_access
-SET deleted_at = NULL, destructive_run_id = NULL, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid
-RETURNING id;
-
 -- Destructive runs (maintenance_runs kinds prune, approval,
 -- merchant_purge). A run is opened before anything is written, so a crash
--- mid-run still leaves a reversible record.
+-- mid-run leaves its starting record.
 
 -- name: CreateDestructiveRun :one
 INSERT INTO billing.maintenance_runs (
@@ -168,21 +135,6 @@ SET status = sqlc.arg(status)::text,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind IN ('prune','approval','merchant_purge') AND id = sqlc.arg(id)::uuid
 RETURNING *;
 
--- name: MarkDestructiveRunReversed :one
-UPDATE billing.maintenance_runs
-SET status = 'reversed',
-    reversed_at = sqlc.arg(now)::timestamptz,
-    reversed_by = sqlc.arg(reversed_by)::text
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND kind IN ('prune','approval','merchant_purge')
-  AND id = sqlc.arg(id)::uuid
-  AND status <> 'reversed'
-RETURNING *;
-
--- name: GetDestructiveRun :one
-SELECT * FROM billing.maintenance_runs
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind IN ('prune','approval','merchant_purge') AND id = sqlc.arg(id)::uuid;
-
 -- name: ListDestructiveRuns :many
 SELECT * FROM billing.maintenance_runs
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
@@ -190,3 +142,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(kind)::text IS NULL OR kind = sqlc.narg(kind)::text)
 ORDER BY started_at DESC
 LIMIT sqlc.arg(lim)::int;
+
+-- name: StampProviderIntentsForRun :execrows
+-- Attribute the provider operations queued by this subscription change to its run.
+UPDATE billing.provider_intents
+SET destructive_run_id = sqlc.arg(run_id)::uuid
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND destructive_run_id IS NULL
+  AND created_at >= sqlc.arg(since)::timestamptz;
