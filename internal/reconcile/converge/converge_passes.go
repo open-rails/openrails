@@ -885,8 +885,8 @@ func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now ti
 		b.count++
 		// A row no record dates entering unverified has no known age.
 		since := r.UnverifiedAt
-		if since != nil && (b.oldest.IsZero() || since.Before(b.oldest)) {
-			b.oldest = *since
+		if !since.IsZero() && (b.oldest.IsZero() || since.Before(b.oldest)) {
+			b.oldest = since
 		}
 		// A row awaiting its provider is our stale record, reported as its
 		// PSP's known-through; only a read that could not tell escalates.
@@ -894,7 +894,7 @@ func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now ti
 			b.awaiting++
 			continue
 		}
-		if since == nil || now.Sub(*since) < unverifiedUnresolvedAfter {
+		if since.IsZero() || now.Sub(since) < unverifiedUnresolvedAfter {
 			continue
 		}
 		evidence := map[string]any{"subscription_id": billing.SubscriptionID(r.ID).String(), "rail": r.Rail, "unverified_since": since.UTC(), "reads": r.Reads}

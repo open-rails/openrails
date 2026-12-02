@@ -1745,7 +1745,7 @@ type BillingPspCustomer struct {
 	UpdatedAt         time.Time
 }
 
-// Subscriptions queued for a read of their PSP (after an import or roster pull, to resolve a schedule, or on request); one job per PSP reads and deletes them.
+// Subscriptions queued for a read of their PSP (after an import or roster pull, to resolve a schedule, on request, or while unverified); one job per PSP reads them and removes resolved work.
 type BillingPspRead struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
@@ -1753,23 +1753,23 @@ type BillingPspRead struct {
 	Reason         string
 	// When the row is next read: at once, or after a failed read's backoff.
 	DueAt time.Time
-	// Failed reads; the backoff grows with it.
-	Attempts  int32
-	LastError *string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	// Reads made while the row was queued. A failed read backs off.
+	Attempts   int32
+	LastReadAt *time.Time
+	LastError  *string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // How far OpenRails has read each PSP's records, one cursor per kind of read (events, history, daily transactions...); a failed or partial read never moves one.
 type BillingPspRefreshWatermark struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
-	// What watermark_at marks: provider-window progress (events, applied_events, completed_events), history read depth (history, history_rows), the daily transaction read, an interrupted bulk verification, or the last walk of the live roster.
+	// What watermark_at marks: provider-window progress (events, applied_events, completed_events), history read depth (history, history_rows), the daily transaction read, or the last walk of the live roster.
 	EventDomain string
 	WatermarkAt time.Time
 	// Transactions the latest daily read answered (transactions only).
 	RowsRead  *int32
-	Page      *int32
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -2145,16 +2145,6 @@ type BillingSubscriptionMrr struct {
 	RiskChangedAt *time.Time
 	// The end the movements last counted.
 	RecordedEndsAt *time.Time
-}
-
-// Subscriptions now unverified (waiting for their PSP to confirm their state), with when that began and the PSP reads made since; a row goes once verified.
-type BillingSubscriptionVerification struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	UnverifiedAt   time.Time
-	Reads          int32
-	LastReadAt     *time.Time
-	LastError      *string
 }
 
 // The price terms each usage print was accepted under, frozen so a later price change never re-rates past usage. Retention: permanent, never pruned.
