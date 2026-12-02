@@ -17,6 +17,11 @@ func ProvisionMerchant(ctx context.Context, cp *controlplane.ControlPlane, req b
 	if err := billing.ValidateMerchantSlug(slug); err != nil {
 		return nil, fmt.Errorf("%w: %w", billing.ErrInvalidMerchantSlug, err)
 	}
+	release, err := cp.LockMerchantCreator(ctx, req.OwnerUserID)
+	if err != nil {
+		return nil, fmt.Errorf("control plane provision: %w", err)
+	}
+	defer release()
 	if err := cp.EnforceMerchantCreationPolicy(ctx, slug, req.OwnerUserID); err != nil {
 		return nil, fmt.Errorf("control plane provision: %w", err)
 	}

@@ -1323,6 +1323,16 @@
       "name": "A merchant whose billing still runs (a live or pending subscription, subscription access still paid for, an open invoice, an unfinished provider operation) is not soft-deleted, so its customers keep reaching it to cancel, pay and use what they paid for; wound down, it deletes and its routes refuse"
     },
     {
+      "id": "OR-J32-S14",
+      "journey": "J32",
+      "name": "With a free allowance of one, a user's claims sent at once create one merchant; the rest are refused, for a payment method on file or because another claim of theirs is running"
+    },
+    {
+      "id": "OR-J32-S15",
+      "journey": "J32",
+      "name": "Under a creation policy that declares no allowance, a user whose email is unverified claims no merchant and the name stays free; a verified user claims one"
+    },
+    {
       "id": "OR-J32-S10",
       "journey": "J32",
       "name": "A renamed merchant answers only at its new name: its former name resolves nothing and is free to claim"

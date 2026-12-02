@@ -338,6 +338,48 @@ func TestMerchantHost(t *testing.T) {
 		w.command(t, map[string]any{"Op": "host-find", "ID": "second-name"}, &found)
 		require.Equal(t, m.MerchantID, found.ID, "the renamed merchant keeps its new name")
 	})
+	t.Run("OR-J32-S14/a-users-concurrent-claims-create-no-more-merchants-than-the-free-allowance", func(t *testing.T) {
+		w := newStandaloneWorld(t, func(s map[string]any) { s["MerchantCreation"], s["FreeAllowance"] = true, 1 })
+		var owner string
+		w.command(t, map[string]any{"Op": "host-user", "ID": "racer@critical.invalid", "Account": "verified"}, &owner)
+		var claims []billing.ProvisionMerchantParams
+		for i := range 6 {
+			claims = append(claims, billing.ProvisionMerchantParams{Slug: fmt.Sprintf("racer-shop-%d", i), OwnerUserID: owner})
+		}
+		var results []struct {
+			Result *billing.ProvisionMerchantResult
+			Error  string
+		}
+		w.command(t, map[string]any{"Op": "host-concurrent-provisions", "Body": claims}, &results)
+		created := 0
+		for _, result := range results {
+			if result.Error == "" {
+				require.True(t, result.Result.Created)
+				created++
+				continue
+			}
+			require.Regexp(t, "payment method|in progress", result.Error, "a claim past the allowance, or beside one of the user's running, is refused")
+		}
+		require.Equal(t, 1, created, "claims sent at once never exceed the allowance")
+		var members []billing.UserMerchant
+		w.command(t, map[string]any{"Op": "host-memberships", "ID": owner}, &members)
+		require.Len(t, members, 1, "the user owns one merchant")
+	})
+	t.Run("OR-J32-S15/under-a-creation-policy-a-user-whose-email-is-unverified-claims-no-merchant", func(t *testing.T) {
+		w := newStandaloneWorld(t, func(s map[string]any) { s["MerchantCreation"] = true })
+		var unverified, verified string
+		w.command(t, map[string]any{"Op": "host-user", "ID": "unverified@critical.invalid"}, &unverified)
+		w.command(t, map[string]any{"Op": "host-user", "ID": "verified@critical.invalid", "Account": "verified"}, &verified)
+		refused := w.commandError(t, map[string]any{"Op": "host-provision", "Body": billing.ProvisionMerchantParams{Slug: "unverified-shop", OwnerUserID: unverified}})
+		require.Contains(t, refused, "verified email", "no allowance declared still needs a verified email")
+		w.commandError(t, map[string]any{"Op": "host-find", "ID": "unverified-shop"})
+		var found billing.MerchantName
+		var claimed billing.ProvisionMerchantResult
+		w.command(t, map[string]any{"Op": "host-provision", "Body": billing.ProvisionMerchantParams{Slug: "verified-shop", OwnerUserID: verified}}, &claimed)
+		require.True(t, claimed.Created, "a verified user claims a merchant")
+		w.command(t, map[string]any{"Op": "host-find", "ID": "verified-shop"}, &found)
+		require.Equal(t, claimed.MerchantID, found.ID)
+	})
 	t.Run("OR-J32-S11/deleting-a-merchant-deletes-its-permission-group", func(t *testing.T) {
 		w := newStandaloneWorld(t)
 		merchants := pgx.Identifier{w.schema, "merchants"}.Sanitize()
