@@ -9,8 +9,10 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money/ledger"
 )
 
-// AdjustDown withdraws up to amount from the purchase's lot and then from
-// unpaid lots in spend order. Other purchases keep their balance.
+// AdjustDown withdraws up to amount from the customer's balance: the
+// preferred lot first, then every other live lot in spend order (soonest
+// expiry first), never below zero. Credits are one balance, so a reversed
+// purchase's shortfall comes out of lots bought otherwise.
 // The caller owns the transaction, customer lock and the operation receipt.
 func (l *Lots) AdjustDown(ctx context.Context, customer uuid.UUID, unit string, amount int64, preferred uuid.UUID, coord ledger.Coord) ([]gen.BillingLedgerTransfer, error) {
 	if amount <= 0 {
@@ -49,15 +51,6 @@ func (l *Lots) AdjustDown(ctx context.Context, customer uuid.UUID, unit string, 
 	}
 	var legs []gen.BillingLedgerTransfer
 	for _, lot := range live {
-		if lot.ID != preferred {
-			other, err := l.Get(ctx, lot.ID)
-			if err != nil {
-				return nil, err
-			}
-			if other.PaidAmount != nil {
-				continue
-			}
-		}
 		take := min(amount, lot.Available)
 		leg, err := l.money.Apply(ctx, ledger.Transfer{Debit: from, Credit: to, Amount: take, Currency: unit,
 			Type: ledger.CreditAdjustment, Coord: coord, CreditGrantID: &lot.ID, Customer: &customer})

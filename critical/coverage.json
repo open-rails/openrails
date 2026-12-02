@@ -3810,12 +3810,17 @@
     {
       "id": "OR-J46-S28",
       "journey": "J46",
-      "name": "A chargeback of a partly spent credit pack removes its unused credit, preserves credit already bought with another card for metered usage, and books one reversal when replayed"
+      "name": "Credits are one balance: a chargeback of a partly spent credit pack takes the credit its cash bought from the pack's own lot, then from credit bought with another card; replayed, it books one reversal and takes nothing more"
     },
     {
       "id": "OR-J46-S29",
       "journey": "J46",
       "name": "A chargeback notice of one of a customer's two NMI schedules on one card ends what the reversed charge bought and deletes the charged schedule at NMI though destructive actions are disarmed, its stop naming the case; the other schedule, whose payment stands, waits for arming, then gets a merchant cancel naming the case, keeps access to the end of its paid period, is deleted at NMI and then ends; NMI's renewal run never bills the card again"
+    },
+    {
+      "id": "OR-J46-S30",
+      "journey": "J46",
+      "name": "A chargeback's shortfall comes out of the customer's other live credit lots, soonest expiry first, paid or given, credit without expiry last; a chargeback the balance cannot cover takes what is left, records it and leaves nothing owed"
     },
     {
       "id": "OR-J43-S08",

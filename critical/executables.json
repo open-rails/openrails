@@ -2153,10 +2153,13 @@
       "TestDisputes/OR-J46-S27/a-failed-nmi-chargeback-match-is-retried-and-books-the-entry-once"
     ],
     "OR-J46-S28": [
-      "TestDisputes/OR-J46-S28/credits-bought-with-another-card-remain-spendable-after-a-chargeback"
+      "TestDisputes/OR-J46-S28/a-chargeback-takes-its-credit-from-credit-bought-with-another-card"
     ],
     "OR-J46-S29": [
       "TestDisputes/OR-J46-S29/another-provider-billed-subscription-on-the-card-keeps-its-paid-period"
+    ],
+    "OR-J46-S30": [
+      "TestDisputes/OR-J46-S30/a-chargeback-draws-other-lots-soonest-expiry-first-and-stops-at-zero"
     ],
     "OR-J43-S08": [
       "TestOperationsHistory/OR-J43-S08/an-operation-is-recorded-before-its-provider-call-and-survives-a-crash"
