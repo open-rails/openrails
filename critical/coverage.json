@@ -6461,6 +6461,11 @@
       "id": "OR-J26-S78",
       "journey": "J26",
       "name": "An engine NMI renewal whose order read fails before any sale is sent raises no submitted-charge finding and is retried; once NMI answers it is collected once"
+    },
+    {
+      "id": "OR-J20-S71",
+      "journey": "J20",
+      "name": "A Stripe refund unseen past Stripe's idempotency window raises life.refund.unresolved; the operator closes it with a receipt Stripe confirms is a succeeded refund of the charge for the reserved amount, or a release only while Stripe lists no unrecorded refund of the charge"
     }
   ]
 }

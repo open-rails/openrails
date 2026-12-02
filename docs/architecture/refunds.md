@@ -55,8 +55,11 @@ A retry with the same key reuses the reservation and intent
   (`FindRefundByIdempotencyKey`). A refund it does not find is sent again with
   the same key only while Stripe still holds the key (`StripeReplaySafe`,
   counted from the operation's creation); after that it stays
-  `unknown_needs_verify` until its receipt is found. 4xx is terminal, 429
-  retryable, 5xx ambiguous.
+  `unknown_needs_verify` with a `life.refund.unresolved` finding until its
+  receipt is found or an operator resolves it (`Resolve`): a receipt must be a
+  succeeded refund of the charge for the reserved amount (`GetRefund`), and a
+  release needs Stripe to list no refund of the charge that OpenRails has not
+  recorded (`ListChargeRefunds`). 4xx is terminal, 429 retryable, 5xx ambiguous.
 - **NMI** (`NMIRefundHandler`): no request idempotency, so a second attempt never
   sends again. A refusal NMI answered (a v5 4xx, a decline, or a response 3 the
   gateway did not process, `nmi.ErrSaleRefused`) releases the reservation and
@@ -258,7 +261,7 @@ Checks:
 
 ## Tests
 
-- J20: OR-J20-S01 partial then full refund (`TestRefunds`); OR-J20-S02 concurrent refunds, OR-J20-S03 lost response, OR-J20-S70 dashboard refund under a failing read, OR-J20-S07 NMI refusals released, OR-J20-S08 an unresolved NMI refund closed by the operator (`TestRefundRecovery`); OR-J20-S04 foreign and off-rail refunds (`TestRefundBoundaryContract`); OR-J20-S05 CCBill partial refunds (`TestCCBillRefunds`); OR-J20-S06 a won dispute nets against its chargeback (`TestRefunds`).
+- J20: OR-J20-S01 partial then full refund (`TestRefunds`); OR-J20-S02 concurrent refunds, OR-J20-S03 lost response, OR-J20-S70 dashboard refund under a failing read, OR-J20-S07 NMI refusals released, OR-J20-S08 an unresolved NMI refund closed by the operator, OR-J20-S71 a Stripe refund past the replay window closed by the operator (`TestRefundRecovery`); OR-J20-S04 foreign and off-rail refunds (`TestRefundBoundaryContract`); OR-J20-S05 CCBill partial refunds (`TestCCBillRefunds`); OR-J20-S06 a won dispute nets against its chargeback (`TestRefunds`).
 - J21: OR-J21-S01 to S03 external payments (`TestExternalPayments`).
 - J15 (`TestProviderTime`): OR-J15-S73 keeps sales changed after the prune window; OR-J15-S75 keeps pending refund reservations and booked NMI chargebacks out of prune excess.
 - J46 (`TestDisputes`): OR-J46-S01 a chargeback; S02 an inquiry, its escalation and the reconcile pull; S03 RDR and CE 3.0; S04 won and lost disputes stay decided; S06 CCBill; S07 early fraud warnings; S08 the monitor's findings, alerts and resolution; S09 Mastercard's previous-month basis; S10 the levels in force; S11 the blocked card; S05 an NMI batch; S12 the dispute metrics; S13 the program standings across a restore; S14 refund reasons; S15 only the charged card is blocked; S16 reports on unknown charges; S17 an operator attaches an unmatched NMI chargeback; S18 an NMI chargeback of a refunded charge books nothing with no unbooked finding and the review advises contesting it; S19 the cancel of another NMI schedule on the card is final while its delete waits, its paid access standing; S20 a Stripe subscription a chargeback ended is not resumable; S22 one customer's NMI charges match the one inside the chargeback's day; S23 a CCBill chargeback naming no recorded charge uses the newest only when it fits; S24 an NMI chargeback matches the one charge inside its calendar day; S26 a reprocessed NMI batch books an entry without an id once; S27 a failed NMI match is retried and books the entry once; S28 a chargeback takes its credit from credit bought with another card; S30 its shortfall from other lots, soonest expiry first, stopping at zero; S29 the charged NMI schedule is deleted while disarmed, and another provider-billed schedule on the card keeps its paid period, never renews and then ends; S31 the monitor and the program ratios read the records, with no stored count; S32 a chargeback near several identical charges matches none by nearness unless they are one subscription's.

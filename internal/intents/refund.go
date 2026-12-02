@@ -224,23 +224,31 @@ func (r refundReservations) recoverReceipt(ctx context.Context, intent gen.Billi
 		if intent.LastFailureReason != nil && *intent.LastFailureReason != "" {
 			reason = *intent.LastFailureReason
 		}
-		evidence := struct {
-			OperationID string          `json:"operation_id"`
-			PaymentID   string          `json:"payment_id"`
-			Amount      moneyutil.Cents `json:"amount"`
-			Currency    string          `json:"currency"`
-			Reason      string          `json:"reason"`
-		}{intent.ID.String(), billing.PaymentID(p.OriginalPaymentID).String(), p.AmountCents, p.Currency, reason}
-		raw, _ := json.Marshal(evidence)
-		action := fmt.Sprintf("NMI cannot confirm the refund of %s on payment %s (%s). Nothing is resent, and the amount stays held so it cannot be refunded twice. Find this sale's refunds at NMI: if this refund went through, run `openrails intents resolve --intent %s --receipt <refund transaction id>`; if NMI shows no refund of the sale that OpenRails has not recorded, run `openrails intents resolve --intent %s --not-executed` with --actor and --reason.", moneyutil.FormatRailMinor(p.AmountCents, p.Currency), evidence.PaymentID, reason, intent.ID, intent.ID)
-		wctx, cancel := LedgerWriteContext(ctx)
-		defer cancel()
-		if _, err := findings.Raise(wctx, r.DB.Gen(wctx), findings.Observation{MerchantID: intent.MerchantID, FindingType: RefundUnresolvedFinding, SubjectKey: intent.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
-			r.DB.Log.ErrorContext(ctx, "nmi refund: could not record the unresolved-refund finding", logx.Err(err), "operation_id", intent.ID)
-		}
+		r.raiseUnresolved(ctx, intent, p, reason, "NMI", "sale", "refund transaction id")
 		return Ambiguous(reason)
 	}
 	return r.settle(ctx, intent, p, ref, map[string]any{"recovered_receipt": true})
+}
+
+// raiseUnresolved records the life.refund.unresolved finding of a refund
+// the provider cannot confirm: nothing is resent, its amount stays held, and
+// the action names the operator's resolve commands.
+func (r refundReservations) raiseUnresolved(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, reason, provider, original, receipt string) {
+	evidence := struct {
+		OperationID string          `json:"operation_id"`
+		PaymentID   string          `json:"payment_id"`
+		Amount      moneyutil.Cents `json:"amount"`
+		Currency    string          `json:"currency"`
+		Reason      string          `json:"reason"`
+	}{intent.ID.String(), billing.PaymentID(p.OriginalPaymentID).String(), p.AmountCents, p.Currency, reason}
+	raw, _ := json.Marshal(evidence)
+	action := fmt.Sprintf("%s cannot confirm the refund of %s on payment %s (%s). Nothing is resent, and the amount stays held so it cannot be refunded twice. Find this %s's refunds at %s: if this refund went through, run `openrails intents resolve --intent %s --receipt <%s>`; if %s shows no refund of the %s that OpenRails has not recorded, run `openrails intents resolve --intent %s --not-executed` with --actor and --reason.",
+		provider, moneyutil.FormatRailMinor(p.AmountCents, p.Currency), evidence.PaymentID, reason, original, provider, intent.ID, receipt, provider, original, intent.ID)
+	wctx, cancel := LedgerWriteContext(ctx)
+	defer cancel()
+	if _, err := findings.Raise(wctx, r.DB.Gen(wctx), findings.Observation{MerchantID: intent.MerchantID, FindingType: RefundUnresolvedFinding, SubjectKey: intent.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+		r.DB.Log.ErrorContext(ctx, "refund: could not record the unresolved-refund finding", logx.Err(err), "operation_id", intent.ID)
+	}
 }
 
 // settle finalizes a refund the provider confirmed with the exact receipt ref.
@@ -567,7 +575,9 @@ func (h *StripeRefundHandler) Verify(ctx context.Context, intent gen.BillingProv
 	}
 	if !found {
 		if !h.replaySafe(intent) {
-			return Ambiguous("refund not visible and the safe Stripe replay window has closed")
+			reason := "refund not visible and the safe Stripe replay window has closed"
+			h.raiseUnresolved(ctx, intent, p, reason, "Stripe", "charge", "re_ refund id")
+			return Ambiguous(reason)
 		}
 		return Retryable("refund not visible; retry through provider-enforced idempotency key")
 	}
@@ -581,6 +591,90 @@ func (h *StripeRefundHandler) Verify(ctx context.Context, intent gen.BillingProv
 		return Ambiguous("stripe refund has not succeeded: " + result.Status)
 	}
 	return h.settle(ctx, intent, p, result.ID, map[string]any{"refund_status": result.Status, "verified_existing": true})
+}
+
+// Resolve closes a Stripe refund its verifier cannot settle. A receipt must be
+// a succeeded refund of the original charge for the reserved amount; a release
+// needs the replay window closed and Stripe listing no refund of the charge
+// that OpenRails has not recorded. It never sends the refund again.
+func (h *StripeRefundHandler) Resolve(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
+	p, err := DecodeRefundPayload(intent)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if resolution.Step != "" {
+		return Outcome{}, fmt.Errorf("%w: a refund has no steps", ErrResolutionInvalid)
+	}
+	ref, err := h.knownReceipt(ctx, intent, p)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if ref != "" {
+		return Outcome{}, RejectResolution("operation already holds refund receipt %s; its verifier completes it", ref)
+	}
+	if !resolution.NotExecuted {
+		re, err := h.Stripe.GetRefund(ctx, resolution.ProviderReference)
+		if err != nil {
+			return Outcome{}, RejectResolution("read Stripe refund %s: %v", resolution.ProviderReference, err)
+		}
+		if err := confirmStripeRefund(re, p); err != nil {
+			return Outcome{}, RejectResolution("%v", err)
+		}
+		if err := h.finalize(ctx, intent, p, re.ID); err != nil {
+			return AmbiguousWithEvidence("confirmed refund retained but local finalization failed: "+err.Error(), map[string]any{"provider_refund_id": re.ID}), nil
+		}
+		return Succeeded(map[string]any{"provider_refund_id": re.ID}), nil
+	}
+	if h.replaySafe(intent) {
+		return Outcome{}, RejectResolution("Stripe still holds this refund's idempotency key; its verifier settles or resends it")
+	}
+	original, err := h.payments().GetByID(ctx, p.OriginalPaymentID)
+	if err != nil {
+		return Outcome{}, RejectResolution("load original payment: %v", err)
+	}
+	refunds, err := h.Stripe.ListChargeRefunds(ctx, p.ProviderTarget)
+	if err != nil {
+		return Outcome{}, RejectResolution("read Stripe refunds: %v", err)
+	}
+	lookup := ctx
+	if original.PspID != nil {
+		lookup = db.WithPSPID(ctx, *original.PspID)
+	}
+	for _, re := range refunds {
+		if re.Metadata[subscriptions.StripeRefundMetadataKey] == intent.IdempotencyKey {
+			return Outcome{}, RejectResolution("Stripe shows this operation's refund %s; resolve with --receipt %s", re.ID, re.ID)
+		}
+		if strings.EqualFold(re.Status, "failed") || strings.EqualFold(re.Status, "canceled") {
+			continue
+		}
+		if _, err := h.payments().GetByPSPTransactionID(lookup, original.Rail, re.ID); db.IsNotFound(err) {
+			return Outcome{}, RejectResolution("Stripe lists refund %s of this charge that OpenRails has not recorded; if it is this refund, resolve with --receipt %s", re.ID, re.ID)
+		} else if err != nil {
+			return Outcome{}, RejectResolution("look up Stripe refund %s: %v", re.ID, err)
+		}
+	}
+	return h.terminally(ctx, intent, p, "operator attested release; Stripe lists no unrecorded refund of the charge", map[string]any{"operator_resolution": OperatorResolutionRecord(ctx)}), nil
+}
+
+// confirmStripeRefund checks that re is a succeeded refund of the payload's
+// charge for its amount and currency.
+func confirmStripeRefund(re *subscriptions.RefundResult, p RefundPayload) error {
+	target := strings.TrimSpace(p.ProviderTarget)
+	of := re.ChargeID
+	if strings.HasPrefix(target, "pi_") {
+		of = re.PaymentIntent
+	}
+	switch {
+	case of != target:
+		return fmt.Errorf("Stripe refund %s is not a refund of %s", re.ID, target)
+	case !strings.EqualFold(re.Status, "succeeded"):
+		return fmt.Errorf("Stripe refund %s is %s, not succeeded", re.ID, re.Status)
+	case p.AmountCents > 0 && moneyutil.Cents(re.Amount) != p.AmountCents:
+		return fmt.Errorf("Stripe refund %s returned %s, not the reserved %s", re.ID, moneyutil.FormatRailMinor(moneyutil.Cents(re.Amount), p.Currency), moneyutil.FormatRailMinor(p.AmountCents, p.Currency))
+	case !strings.EqualFold(re.Currency, p.Currency):
+		return fmt.Errorf("Stripe refund %s is in %s, not %s", re.ID, strings.ToUpper(re.Currency), p.Currency)
+	}
+	return nil
 }
 
 // RefundIntentFor selects the rail while keeping one caller operation identity.

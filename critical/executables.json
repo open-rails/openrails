@@ -4146,6 +4146,11 @@
     ],
     "OR-J26-S78": [
       "TestNMIPacing/OR-J26-S78/a-renewal-whose-order-read-fails-before-any-sale-is-no-submitted-charge-and-is-collected-once-nmi-answers"
+    ],
+    "OR-J20-S71": [
+      "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator",
+      "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator/refunded-in-the-dashboard",
+      "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator/never-sent"
     ]
   }
 }

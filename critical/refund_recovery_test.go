@@ -195,6 +195,105 @@ func TestRefundRecovery(t *testing.T) {
 		require.Len(t, read.Refunds, 1)
 		require.Len(t, p.effects(t), 2, "recovery and caller replay cannot refund twice")
 	})
+	t.Run("OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator", func(t *testing.T) {
+		for _, profile := range []string{"refunded-in-the-dashboard", "never-sent"} {
+			t.Run(profile, func(t *testing.T) {
+				a, p, invoice := purchasedSale(t, func(w *world) { w.clock.Advance(-4 * time.Hour) })
+				payment := *invoice.Payment.PaymentID
+				var charge string
+				for _, effect := range p.effects(t) {
+					if effect.Kind == "charge" {
+						charge = effect.ID
+					}
+				}
+				require.NotEmpty(t, charge)
+				// Stripe never answers the refund, and it never lands.
+				p.core.Intercept(func(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Path == "/v1/refunds" },
+					func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+						return answer(r, http.StatusServiceUnavailable, `{"error":{"type":"api_error","message":"refund unavailable"}}`), nil
+					})
+				refund, err := a.alpha.RefundPayment(t.Context(), "unseen", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Customer requested a refund"})
+				require.NoError(t, err)
+				require.Equal(t, billing.PaymentPending, refund.Status)
+				row := refundOperation(t, a, payment, "unseen", false)
+				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+				// Past Stripe's idempotency window the verifier never resends.
+				_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+					" SET created_at = now() - interval '30 hours' WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), row.ID)
+				require.NoError(t, err)
+				a.clock.Advance(20 * time.Minute)
+				row = refundOperation(t, a, payment, "unseen", true)
+				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+				require.Contains(t, *row.LastFailureReason, "safe Stripe replay window has closed")
+				findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "requires_review"})
+				require.NoError(t, err)
+				require.Len(t, findings.Items, 1, "a refund held past the window is named")
+				finding := findings.Items[0]
+				require.Equal(t, row.ID.String(), finding.SubjectKey)
+				require.Contains(t, *finding.RecommendedAction, "Stripe cannot confirm the refund of 10.00 USD")
+				require.Contains(t, *finding.RecommendedAction, "openrails intents resolve --intent "+row.ID.String())
+				require.Equal(t, payment.String(), finding.Evidence["payment_id"])
+				p.core.ClearIntercepts()
+
+				rt := embedded.Graph(a.engine).Runtime
+				resolve := func(resolution intents.Resolution) error {
+					return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+						resolved, err := rt.IntentRunner().Resolve(ctx, row.ID, resolution)
+						if err == nil {
+							row = resolved
+						}
+						return err
+					})
+				}
+				release := intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Checked Stripe's refunds and attest release"}
+				// An unreadable refund list proves nothing.
+				p.mu.Lock()
+				p.refundListResponse = func(*http.Request) string { return `{"object":"list","has_more":false}` }
+				p.mu.Unlock()
+				require.ErrorIs(t, resolve(release), intents.ErrResolutionRejected)
+				p.mu.Lock()
+				p.refundListResponse = nil
+				p.mu.Unlock()
+				if profile == "refunded-in-the-dashboard" {
+					// Staff refunded the charge at Stripe instead; no notice reached OpenRails.
+					partial, err := p.core.Refund(charge, 500)
+					require.NoError(t, err)
+					exact, err := p.core.Refund(charge, 1000)
+					require.NoError(t, err)
+					err = resolve(release)
+					require.ErrorIs(t, err, intents.ErrResolutionRejected)
+					require.ErrorContains(t, err, "not recorded")
+					err = resolve(intents.Resolution{ProviderReference: partial["id"].(string), Actor: "operator", Reason: "The smaller refund"})
+					require.ErrorIs(t, err, intents.ErrResolutionRejected)
+					require.ErrorContains(t, err, "not the reserved")
+					err = resolve(intents.Resolution{ProviderReference: "re_missing", Actor: "operator", Reason: "A refund Stripe does not know"})
+					require.ErrorIs(t, err, intents.ErrResolutionRejected)
+					require.NoError(t, resolve(intents.Resolution{ProviderReference: exact["id"].(string), Actor: "operator", Reason: "Found the exact refund at Stripe"}))
+					require.Equal(t, intents.StatusSucceeded, row.Status)
+					read, err := a.alpha.GetPayment(t.Context(), payment)
+					require.NoError(t, err)
+					require.EqualValues(t, 10_000_000, read.AmountRefunded)
+				} else {
+					require.NoError(t, resolve(release))
+					require.Equal(t, intents.StatusFailedTerminal, row.Status)
+					require.Equal(t, "operator attested release; Stripe lists no unrecorded refund of the charge", *row.LastFailureReason)
+					reservation, err := a.alpha.GetPayment(t.Context(), refund.ID)
+					require.NoError(t, err)
+					require.Equal(t, billing.PaymentFailed, reservation.Status)
+					read, err := a.alpha.GetPayment(t.Context(), payment)
+					require.NoError(t, err)
+					require.Zero(t, read.AmountRefunded, "the released amount is refundable again")
+				}
+				fixed, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "fixed"})
+				require.NoError(t, err)
+				require.Len(t, fixed.Items, 1)
+				require.Equal(t, finding.ID, fixed.Items[0].ID)
+				open, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "requires_review"})
+				require.NoError(t, err)
+				require.Empty(t, open.Items)
+			})
+		}
+	})
 	t.Run("OR-J20-S07/an-nmi-refund-nmi-refuses-is-released-not-held", func(t *testing.T) {
 		for _, profile := range []string{"already-refunded", "gateway-refusal", "duplicate", "unparsed-4xx", "redirect", "rate-limited"} {
 			t.Run(profile, func(t *testing.T) {

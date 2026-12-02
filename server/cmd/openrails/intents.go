@@ -220,7 +220,10 @@ proration; stripe_tier_change: update, schedule or phases). --actor and
 An NMI refund accepts --not-executed when NMI's transaction report shows no
 refund of the original sale since the refund was requested that OpenRails has
 not recorded, with --actor and --reason attesting release. A refund NMI refused
-outright is released automatically.
+outright is released automatically. A Stripe refund still unseen past Stripe's
+idempotency window accepts --receipt naming a succeeded refund (re_...) of the
+charge for the reserved amount, and --not-executed when Stripe lists no refund
+of the charge that OpenRails has not recorded.
 
 An NMI card removal NMI cannot confirm (the customer's removal reference,
 pin_<id>, is its --intent) accepts --receipt naming the card's NMI vault id,
