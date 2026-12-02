@@ -202,7 +202,7 @@ func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []st
 		m.PSPs[key] = p
 	}
 	if err := ValidateNotifications(m.Notifications); err != nil {
-		return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: %w", err)
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 	}
 	m.Slug = billing.NormalizeMerchantSlug(m.Slug)
 	return m, ignored, nil
