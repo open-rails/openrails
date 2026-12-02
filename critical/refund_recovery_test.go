@@ -120,7 +120,9 @@ func TestRefundRecovery(t *testing.T) {
 		require.EqualValues(t, 30_000_000, read.AmountRefunded)
 	})
 	t.Run("OR-J20-S03/lost-refund-response-resolves-original-provider-refund", func(t *testing.T) {
-		a, p, invoice := purchasedSale(t, func(w *world) { w.clock.Advance(-4 * time.Hour) })
+		// The world runs behind the database's clock: passing Stripe's
+		// window must not date a refund in its future (payments_not_future_check).
+		a, p, invoice := purchasedSale(t, func(w *world) { w.clock.Advance(-40 * time.Hour) })
 		payment := *invoice.Payment.PaymentID
 		p.mu.Lock()
 		p.lostRefundResponse = true
@@ -146,14 +148,9 @@ func TestRefundRecovery(t *testing.T) {
 			return `{"object":"list","has_more":false,"data":[]}`
 		}
 		p.mu.Unlock()
-		operation := refundOperation(t, a, payment, "refund-response-lost", false)
-		// Age the journal entry while keeping the fixture's business clock
-		// behind PostgreSQL's wall clock for the payment-date constraint.
-		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-			" SET created_at = now() - interval '30 hours' WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), operation.ID)
-		require.NoError(t, err)
-		a.clock.Advance(20 * time.Minute)
-		operation = refundOperation(t, a, payment, "refund-response-lost", true)
+		// Past Stripe's idempotency window the verifier never resends.
+		a.clock.Advance(30 * time.Hour)
+		operation := refundOperation(t, a, payment, "refund-response-lost", true)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, operation.Status)
 		require.NotNil(t, operation.LastFailureReason)
 		require.Contains(t, *operation.LastFailureReason, "safe Stripe replay window has closed")
