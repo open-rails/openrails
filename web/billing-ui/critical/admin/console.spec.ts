@@ -1820,10 +1820,17 @@ test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
   })
   await open(page, `/payments/${fx.payment}`)
   const dialog = page.getByRole("dialog")
-  const refund = async (amount: string) => {
+  const start = async () => {
     await page.getByRole("button", { name: "Refund", exact: true }).click()
+    await expect(dialog).toBeVisible()
+  }
+  const send = async (amount: string) => {
     await dialog.getByLabel(/^Amount/).fill(amount)
     await dialog.getByRole("button", { name: `Refund $${amount}` }).click()
+  }
+  const refund = async (amount: string) => {
+    await start()
+    await send(amount)
   }
   // answered waits until the page has sent n refunds and the last one's
   // answer, or its loss, is handled: the dialog offers amount again.
@@ -1847,36 +1854,128 @@ test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
   expect(keys).toHaveLength(2)
   expect(keys[1]).toBe(keys[0])
 
-  // Lost again, then edited: the edit goes with the same key, and billing
-  // answers that it already took that refund; the page reloads instead of
-  // refunding again.
+  // Lost, then the page reloaded: the pending key outlives it, so the same
+  // refund sent again replays.
   lose = true
   await refund("2.00")
   await answered(3, "2.00")
   expect(keys[2]).not.toBe(keys[0])
-  await dialog.getByLabel("Reason (optional)").fill("Asked twice")
-  await dialog.getByText("Also revoke granted access").click()
-  await dialog.getByRole("button", { name: "Refund $2.00" }).click()
-  await expect(toast("This refund was already sent")).toBeVisible()
+  await page.reload()
+  await refund("2.00")
+  await expect(toast("Refunded")).toBeVisible()
   await expect(dialog).toBeHidden()
   expect(keys).toHaveLength(4)
   expect(keys[3]).toBe(keys[2])
 
-  // Stripe declines the next: nothing was refunded, so trying again is a
-  // refund of its own.
-  await act(page, "refuse-refunds")
-  await page.getByRole("button", { name: "Refund", exact: true }).click()
-  await expect(dialog).toContainText("Up to $7.00 can still be refunded")
-  await dialog.getByLabel(/^Amount/).fill("3.00")
-  await dialog.getByRole("button", { name: "Refund $3.00" }).click()
+  // Lost again, then edited: the edit goes with the same key, and billing
+  // names the refund the key already made; the page says so and reloads
+  // instead of refunding again.
+  lose = true
+  await refund("3.00")
   await answered(5, "3.00")
-  await expect(toast("Code: refund_failed").first()).toBeVisible()
-  await act(page, "allow-refunds")
+  await dialog.getByLabel("Reason (optional)").fill("Asked twice")
+  await dialog.getByText("Also revoke granted access").click()
   await dialog.getByRole("button", { name: "Refund $3.00" }).click()
+  await expect(toast("This refund was already sent")).toBeVisible()
   await expect(dialog).toBeHidden()
   expect(keys).toHaveLength(6)
-  expect(keys[4]).not.toBe(keys[2])
-  expect(keys[5]).not.toBe(keys[4])
+  expect(keys[5]).toBe(keys[4])
+
+  // Stripe declines one whose answer is lost; edited, its key is refused
+  // again, and the reloaded payment shows nothing went through: the page
+  // says so, and trying again is a refund of its own.
+  await act(page, "refuse-refunds")
+  await start()
+  await expect(dialog).toContainText("Up to $4.00 can still be refunded")
+  lose = true
+  await send("1.00")
+  await answered(7, "1.00")
+  await dialog.getByLabel("Reason (optional)").fill("Declined, try again")
+  await dialog.getByRole("button", { name: "Refund $1.00" }).click()
+  await expect(toast("The earlier attempt didn't go through")).toBeVisible()
+  await expect(dialog).toBeVisible()
+  expect(keys).toHaveLength(8)
+  expect(keys[7]).toBe(keys[6])
+  await act(page, "allow-refunds")
+  await dialog.getByRole("button", { name: "Refund $1.00" }).click()
+  await expect(dialog).toBeHidden()
+  expect(keys).toHaveLength(9)
+  expect(keys[8]).not.toBe(keys[6])
+
+  // A decline answered: nothing was refunded, so trying again is a refund
+  // of its own.
+  await act(page, "refuse-refunds")
+  await refund("2.00")
+  await answered(10, "2.00")
+  await expect(toast("Code: refund_failed").first()).toBeVisible()
+  await act(page, "allow-refunds")
+  await dialog.getByRole("button", { name: "Refund $2.00" }).click()
+  await expect(dialog).toBeHidden()
+  expect(keys).toHaveLength(11)
+  expect(keys[9]).not.toBe(keys[8])
+  expect(keys[10]).not.toBe(keys[9])
+})
+
+test("console-refund-still-processing-keeps-its-key", async ({ page }) => {
+  const fx = await fixture<{ payment: string }>(page)
+  // The first try reaches billing and waits there, behind the payment's
+  // refund lock; the page never hears from it.
+  const keys: string[] = []
+  let detach = false
+  let first: Promise<unknown> | undefined
+  await page.route(/\/v1\/admin\/payments\/[^/]+\/refunds$/, async (route) => {
+    const request = route.request()
+    keys.push(request.headers()["idempotency-key"])
+    if (detach) {
+      detach = false
+      const headers = Object.fromEntries(
+        Object.entries(await request.allHeaders()).filter(
+          ([name]) => !["host", "content-length", "connection"].includes(name)
+        )
+      )
+      first = page.request.fetch(request.url(), {
+        method: "POST",
+        headers,
+        data: request.postData() ?? undefined,
+        timeout: 0,
+      })
+      return route.abort("connectionreset")
+    }
+    return route.fulfill({ response: await route.fetch() })
+  })
+  await open(page, `/payments/${fx.payment}`)
+  const dialog = page.getByRole("dialog")
+  const toast = (text: string) =>
+    page.locator("[data-sonner-toast]", { hasText: text })
+  const refund = dialog.getByRole("button", { name: "Refund $1.00" })
+
+  await act(page, "hold-refunds")
+  detach = true
+  await page.getByRole("button", { name: "Refund", exact: true }).click()
+  await dialog.getByLabel(/^Amount/).fill("1.00")
+  await refund.click()
+  await expect.poll(() => keys.length).toBe(1)
+  await expect(refund).toBeEnabled()
+  await act(page, "await-admitted")
+
+  // Edited, the same key goes; billing says the first try may still refund,
+  // so the page keeps the key and its dialog and sends no new refund.
+  await dialog.getByLabel("Reason (optional)").fill("Asked twice")
+  await refund.click()
+  await expect(toast("The earlier attempt is still processing")).toBeVisible()
+  await expect(dialog).toBeVisible()
+  await expect(refund).toBeEnabled()
+  expect(keys).toHaveLength(2)
+  expect(keys[1]).toBe(keys[0])
+
+  // Once the first try has refunded, asking again says so.
+  await act(page, "release-refunds")
+  await first
+  await refund.click()
+  await expect(toast("This refund was already sent")).toBeVisible()
+  await expect(dialog).toBeHidden()
+  expect(keys).toHaveLength(3)
+  expect(keys[2]).toBe(keys[0])
 })
 
 test("console-erasure-hold-says-what-clearing-it-erases-and-who-may", async ({

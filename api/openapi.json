@@ -9319,7 +9319,7 @@
           "admin"
         ],
         "operationId": "RefundPayment",
-        "description": "RefundPayment refunds a charge through its rail. The returned refund has Status \"succeeded\" once the provider confirmed it, or \"pending\" while the durable refund operation is parked (provider write gates) or reconciling an uncertain provider outcome; it settles without another call. A provider refusal is a StatusError and leaves no refund recorded. idempotencyKey is required: a retry with it returns the same refund and never refunds twice; the same key with other terms is ErrIdempotencyKeyReused.",
+        "description": "RefundPayment refunds a charge through its rail. The returned refund has Status \"succeeded\" once the provider confirmed it, or \"pending\" while the durable refund operation is parked (provider write gates) or reconciling an uncertain provider outcome; it settles without another call. A provider refusal is a StatusError and moves no money: its refund reads failed. idempotencyKey is required: a retry with it returns the same refund and never refunds twice; the same key with other terms is ErrIdempotencyKeyReused, whose metadata says what the key did (state, a RefundKeyState) and names the refund it made (refund_id, absent when none). Send a new key only after no_effect: in_progress may still refund.",
         "parameters": [
           {
             "name": "id",
@@ -9389,6 +9389,19 @@
         "x-openrails-permission": {
           "merchant": "merchant:customer:manage",
           "root": "root:customer:manage"
+        },
+        "x-openrails-error-metadata": {
+          "refund_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "in_progress",
+              "no_effect",
+              "refunded"
+            ]
+          }
         },
         "x-openrails-errors": [
           "idempotency_key_required",

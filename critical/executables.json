@@ -4093,6 +4093,9 @@
     ],
     "OR-J38-S128": [
       "TestMerchantConsole/OR-J38-S128/console-erasure-hold-says-what-clearing-it-erases-and-who-may"
+    ],
+    "OR-J38-S129": [
+      "TestMerchantConsole/OR-J38-S129/console-refund-still-processing-keeps-its-key"
     ]
   }
 }

@@ -1078,6 +1078,9 @@ pkg openrails/billing, const RefundDisputePrevention RefundReason = "dispute_pre
 pkg openrails/billing, const RefundDuplicate RefundReason = "duplicate"
 pkg openrails/billing, const RefundFraudWarning RefundReason = "fraud_warning"
 pkg openrails/billing, const RefundFraudulent RefundReason = "fraudulent"
+pkg openrails/billing, const RefundKeyInProgress RefundKeyState = "in_progress"
+pkg openrails/billing, const RefundKeyNoEffect RefundKeyState = "no_effect"
+pkg openrails/billing, const RefundKeyRefunded RefundKeyState = "refunded"
 pkg openrails/billing, const RefundOther RefundReason = "other"
 pkg openrails/billing, const RefundRequestedByCustomer RefundReason = "requested_by_customer"
 pkg openrails/billing, const RefundUnknown RefundReason = "unknown"
@@ -4041,6 +4044,7 @@ pkg openrails/billing, type RecordExternalPaymentParams struct, Amount int64 `js
 pkg openrails/billing, type RecordExternalPaymentParams struct, InvoiceID InvoiceID `json:"invoice_id"`
 pkg openrails/billing, type RecordExternalPaymentParams struct, PaidAt *time.Time `json:"paid_at,omitempty"`
 pkg openrails/billing, type RecordExternalPaymentParams struct, TransactionID string `json:"transaction_id"`
+pkg openrails/billing, type RefundKeyState string
 pkg openrails/billing, type RefundPaymentParams struct
 pkg openrails/billing, type RefundPaymentParams struct, Amount int64 `json:"amount,omitempty,string"`
 pkg openrails/billing, type RefundPaymentParams struct, Full bool `json:"full,omitempty"`

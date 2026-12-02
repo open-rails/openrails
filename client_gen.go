@@ -870,9 +870,12 @@ func (c *Client) GetPayment(ctx context.Context, id billing.PaymentID) (*billing
 // Status "succeeded" once the provider confirmed it, or "pending" while the
 // durable refund operation is parked (provider write gates) or reconciling
 // an uncertain provider outcome; it settles without another call. A provider
-// refusal is a StatusError and leaves no refund recorded. idempotencyKey is
-// required: a retry with it returns the same refund and never refunds twice;
-// the same key with other terms is ErrIdempotencyKeyReused.
+// refusal is a StatusError and moves no money: its refund reads failed.
+// idempotencyKey is required: a retry with it returns the same refund and
+// never refunds twice; the same key with other terms is
+// ErrIdempotencyKeyReused, whose metadata says what the key did (state, a
+// RefundKeyState) and names the refund it made (refund_id, absent when
+// none). Send a new key only after no_effect: in_progress may still refund.
 func (c *Client) RefundPayment(ctx context.Context, idempotencyKey string, id billing.PaymentID, params billing.RefundPaymentParams) (*billing.Payment, error) {
 	var out billing.Payment
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/payments/{id}/refunds", idempotencyKey: idempotencyKey, args: []string{id.String()}, body: params}, &out); err != nil {
