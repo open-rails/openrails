@@ -48,52 +48,56 @@ func TestProviderRecovery(t *testing.T) {
 		require.Len(t, effects, 1)
 		require.EqualValues(t, 3000, effects[0].Amount)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.Len(t, invoices.Items, 1)
-		invoice := invoices.Items[0]
-		require.NotEqual(t, billing.InvoicePaid, invoice.Status, "the network cut must actually leave an unresolved accepted payment")
+		require.Len(t, sessions.Items, 1)
+		session := sessions.Items[0]
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status, "the network cut must actually leave an unresolved accepted payment")
+		require.Nil(t, session.InvoiceID)
+		require.Equal(t, billing.InvoicePaymentProcessing, session.Payment.Status, "an ambiguous accepted debit is not a card decline")
 		p.restorePaymentResponses()
-		if invoice.Status != billing.InvoicePaid {
-			require.Equal(t, billing.InvoicePaymentProcessing, invoice.Payment.Status, "an ambiguous accepted debit is not a card decline")
-			access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
-			require.NoError(t, err)
-			require.False(t, access.Entitlements["sale:owned"], "unverified money does not grant access")
-			a.clock.Advance(20 * time.Minute)
-			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
-			require.NoError(t, err)
-			require.NotEmpty(t, jobs.Jobs, "accepted financial work must have a durable host-queue job")
-			for _, job := range jobs.Jobs {
-				if job.State != rivertype.JobStateCompleted {
-					_, err = fleet.JobRetry(t.Context(), job.ID)
-					require.NoError(t, err)
-				}
-			}
-			finished, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
-			defer unsubscribe()
-			require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-			require.NoError(t, fleet.Start(t.Context()))
-			timer := time.NewTimer(20 * time.Second)
-			defer timer.Stop()
-			completed := false
-			for !completed {
-				select {
-				case event := <-finished:
-					if event.Job.Kind != "openrails.provider_operation" {
-						continue
-					}
-					require.Equal(t, river.EventKindJobCompleted, event.Kind, "financial recovery worker must complete, not fail")
-					completed = true
-				case <-timer.C:
-					snapshot, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
-					require.NoError(t, err)
-					t.Fatalf("accepted operation failed to recover through the actual fleet: %+v", snapshot.Jobs)
-				}
+		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["sale:owned"], "unverified money does not grant access")
+		a.clock.Advance(20 * time.Minute)
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
+		require.NoError(t, err)
+		require.NotEmpty(t, jobs.Jobs, "accepted financial work must have a durable host-queue job")
+		for _, job := range jobs.Jobs {
+			if job.State != rivertype.JobStateCompleted {
+				_, err = fleet.JobRetry(t.Context(), job.ID)
+				require.NoError(t, err)
 			}
 		}
-		recovered, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		finished, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
+		defer unsubscribe()
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		timer := time.NewTimer(20 * time.Second)
+		defer timer.Stop()
+		completed := false
+		for !completed {
+			select {
+			case event := <-finished:
+				if event.Job.Kind != "openrails.provider_operation" {
+					continue
+				}
+				require.Equal(t, river.EventKindJobCompleted, event.Kind, "financial recovery worker must complete, not fail")
+				completed = true
+			case <-timer.C:
+				snapshot, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
+				require.NoError(t, err)
+				t.Fatalf("accepted operation failed to recover through the actual fleet: %+v", snapshot.Jobs)
+			}
+		}
+		settled, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionComplete, settled.Status)
+		require.NotNil(t, settled.InvoiceID)
+		recovered, err := a.alpha.GetInvoice(t.Context(), *settled.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, recovered.Status)
+		require.Equal(t, &session.ID, recovered.CheckoutSessionID)
 		require.NotNil(t, recovered.Payment.PaymentID)
 		payment, err := a.alpha.GetPayment(t.Context(), *recovered.Payment.PaymentID)
 		require.NoError(t, err)
@@ -107,7 +111,7 @@ func TestProviderRecovery(t *testing.T) {
 		for _, call := range calls {
 			require.Equal(t, key, call.IdempotencyKey, "a retry retains the accepted provider identity")
 		}
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		access, err = a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["sale:owned"])
 	})
@@ -119,11 +123,13 @@ func TestProviderRecovery(t *testing.T) {
 		p.unavailableEvidence(true)
 		_, _ = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "unavailable-evidence-purchase"})
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.Len(t, invoices.Items, 1)
-		invoice := invoices.Items[0]
-		require.Equal(t, billing.InvoicePaymentProcessing, invoice.Payment.Status)
+		require.Len(t, sessions.Items, 1)
+		session := sessions.Items[0]
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Equal(t, billing.InvoicePaymentProcessing, session.Payment.Status)
+		require.Nil(t, session.InvoiceID)
 		require.Len(t, p.effects(t), 1)
 		a.clock.Advance(20 * time.Minute)
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
@@ -152,10 +158,11 @@ func TestProviderRecovery(t *testing.T) {
 			}
 			break
 		}
-		held, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		held, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaymentProcessing, held.Payment.Status)
-		require.NotEqual(t, billing.InvoicePaid, held.Status)
+		require.Equal(t, billing.CheckoutSessionOpen, held.Status)
+		require.Nil(t, held.InvoiceID)
 		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["sale:owned"])
@@ -173,10 +180,11 @@ func TestProviderRecovery(t *testing.T) {
 		}
 		deadline := time.NewTimer(20 * time.Second)
 		defer deadline.Stop()
+		var settled *billing.CheckoutSession
 		for {
-			read, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+			settled, err = a.alpha.GetCheckoutSession(t.Context(), session.ID)
 			require.NoError(t, err)
-			if read.Status == billing.InvoicePaid {
+			if settled.Status == billing.CheckoutSessionComplete {
 				break
 			}
 			select {
@@ -185,9 +193,14 @@ func TestProviderRecovery(t *testing.T) {
 					require.NotEqual(t, river.EventKindJobFailed, event.Kind)
 				}
 			case <-deadline.C:
-				t.Fatal("restored provider evidence did not resolve the existing invoice")
+				t.Fatal("restored provider evidence did not resolve the existing checkout")
 			}
 		}
+		require.NotNil(t, settled.InvoiceID)
+		invoice, err := a.alpha.GetInvoice(t.Context(), *settled.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
+		require.Equal(t, &session.ID, invoice.CheckoutSessionID)
 		require.Len(t, p.effects(t), 1, "restoring evidence resolves the original economic effect")
 	})
 

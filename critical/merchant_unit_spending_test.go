@@ -389,8 +389,7 @@ func unitPricedProduct(t *testing.T) {
 	s.buy(t, gold["usd"], 20_000_000, "buy-gold")
 	status, raw = s.spend(t, sword, "sword")
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	invoice := paidCheckoutInvoice(t, s.a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status, "the balance paid it as it was created")
 	require.Equal(t, billing.InvoicePaymentSucceeded, invoice.Payment.Status)
 	require.Nil(t, invoice.Payment.PaymentID, "no payment moved money")
@@ -418,8 +417,7 @@ func unitPricedProduct(t *testing.T) {
 
 	status, raw = s.spend(t, sword, "sword")
 	require.Equal(t, http.StatusOK, status, "a retry answers the invoice the balance paid: %s", raw)
-	var again billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &again))
+	again := paidCheckoutInvoice(t, s.a, raw)
 	require.Equal(t, invoice.ID, again.ID)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 350, 0, 350)
 	status, raw = s.spend(t, sword, "sword-again")
@@ -1084,8 +1082,7 @@ func unitInvoiceRevenue(t *testing.T) {
 		t.Helper()
 		status, raw := s.spend(t, price, key)
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var o billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &o))
+		o := paidCheckoutInvoice(t, s.a, raw)
 		require.Equal(t, billing.InvoicePaid, o.Status)
 		return o
 	}
@@ -1163,8 +1160,7 @@ func unitPass(t *testing.T, s *unitShop, gold int64) billing.InvoiceID {
 	require.NoError(t, err)
 	status, raw := s.spend(t, price.ID, "pass")
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	invoice := paidCheckoutInvoice(t, s.a, raw)
 	return invoice.ID
 }
 
@@ -1278,8 +1274,7 @@ func unitChargebackOneCurrency(t *testing.T) {
 	statue := s.item(t, "statue", catalog.OwnershipConsumable, 600, "GOLD", "statue:owned")
 	status, raw := s.spend(t, statue, "statue")
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	paidCheckoutInvoice(t, s.a, raw)
 	require.Equal(t, map[string]int64{"one_time_revenue": 20_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
 	require.Equal(t, map[string]int64{"one_time_revenue": 9_000_000}, revenueIn(t, a.alpha, window(a.world), "EUR"))
 
@@ -1301,8 +1296,7 @@ func unitGiftInvoice(t *testing.T) {
 	require.NoError(t, err)
 	status, raw := s.spend(t, statue, "statue")
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	invoice := paidCheckoutInvoice(t, s.a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.Empty(t, revenueIn(t, a.alpha, window(a.world), "USD"), "given units carry no money to recognise")
 	require.Zero(t, held(t, a.alpha, "deferred_revenue", "USD", window(a.world)))

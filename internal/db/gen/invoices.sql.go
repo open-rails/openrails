@@ -44,12 +44,11 @@ func (q *Queries) ClaimOwnership(ctx context.Context, arg ClaimOwnershipParams) 
 const closeInvoice = `-- name: CloseInvoice :execrows
 UPDATE billing.invoices
 SET status = $1::text, payment_status = 'requires_payment_method',
-    canceled_at = CASE WHEN $1::text = 'canceled' THEN $2::timestamptz ELSE canceled_at END,
     expired_at = CASE WHEN $1::text = 'expired' THEN LEAST(COALESCE(expires_at, $2::timestamptz), $2::timestamptz) ELSE expired_at END,
     voided_at = CASE WHEN $1::text = 'void' THEN $2::timestamptz ELSE voided_at END,
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
-  AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing' AND $1::text IN ('canceled', 'expired', 'void')
+  AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing' AND $1::text IN ('expired', 'void')
 `
 
 type CloseInvoiceParams struct {
@@ -700,31 +699,6 @@ func (q *Queries) GetInvoiceLineBySubscription(ctx context.Context, arg GetInvoi
 		&i.ServiceEndsAt,
 		&i.ServiceEndedAt,
 	)
-	return i, err
-}
-
-const getOpenInvoiceByLines = `-- name: GetOpenInvoiceByLines :one
-SELECT id, expires_at FROM billing.invoices
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND lines_digest = $3::bytea AND status = 'open' AND payment_status <> 'processing'
-`
-
-type GetOpenInvoiceByLinesParams struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	LinesDigest []byte
-}
-
-type GetOpenInvoiceByLinesRow struct {
-	ID        uuid.UUID
-	ExpiresAt *time.Time
-}
-
-// The customer's open invoice of these lines, expired or not.
-func (q *Queries) GetOpenInvoiceByLines(ctx context.Context, arg GetOpenInvoiceByLinesParams) (GetOpenInvoiceByLinesRow, error) {
-	row := q.db.QueryRow(ctx, getOpenInvoiceByLines, arg.MerchantID, arg.CustomerID, arg.LinesDigest)
-	var i GetOpenInvoiceByLinesRow
-	err := row.Scan(&i.ID, &i.ExpiresAt)
 	return i, err
 }
 

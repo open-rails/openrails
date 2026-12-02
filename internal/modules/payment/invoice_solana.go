@@ -56,7 +56,8 @@ func (s *CollectionAttemptService) paySolana(ctx context.Context, in InvoicePayI
 	prior, err := s.db.Gen(ctx).GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
 	switch {
 	case err == nil:
-		if prior.Rail != string(models.RailSolana) || !target.owns(prior) || !strings.EqualFold(railStateText(prior.RailState, "token_symbol"), token) {
+		if prior.Rail != string(models.RailSolana) || !target.owns(prior) || !strings.EqualFold(railStateText(prior.RailState, "token_symbol"), token) ||
+			(target.session != nil && in.Solana.PSPID != uuid.Nil && in.Solana.PSPID != prior.PspID) {
 			return InvoiceCharge{}, fmt.Errorf("%w: %w", ErrCollectionAttemptConflict, billing.ErrIdempotencyKeyReused)
 		}
 		return InvoiceCharge{}, nil

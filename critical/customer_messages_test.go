@@ -377,8 +377,7 @@ func TestCustomerMessages(t *testing.T) {
 			a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-purchase"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
+			invoice := paidCheckoutInvoice(t, a, raw)
 			require.NotNil(t, invoice.Payment.PaymentID)
 			params := billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Customer asked"}
 			first, err := a.alpha.RefundPayment(t.Context(), "receipt-refund", *invoice.Payment.PaymentID, params)
@@ -773,8 +772,7 @@ func TestCustomerMessages(t *testing.T) {
 			a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-at-the-provider"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
+			invoice := paidCheckoutInvoice(t, a, raw)
 			var charge string
 			for _, effect := range p.effects(t) {
 				if effect.Kind == "charge" {
@@ -857,8 +855,7 @@ func TestCustomerMessages(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail; w.clock.Advance(-9 * 24 * time.Hour) })
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-late-by-staff"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
+		invoice := paidCheckoutInvoice(t, a, raw)
 		payment := *invoice.Payment.PaymentID
 		// The provider refunds, but its answer is lost: the refund completes
 		// only when recovery finds it, eight days later.

@@ -221,9 +221,8 @@ func TestCardGuard(t *testing.T) {
 
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		pay := "/v1/me/invoices/" + invoice.ID.String() + "/pay"
+		invoice := readCheckout(t, raw)
+		pay := "/v1/me/checkout-sessions/" + invoice.ID.String() + "/pay"
 		token := journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
 		refused(http.MethodPost, pay, billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: token, BillingDetails: &billing.BillingDetails{Phone: ptr("4111111111111111")}}, ExpectedTotal: 10_000_000, Reusable: ptr(false)}, "payment.billing_details.phone", map[string]string{"Idempotency-Key": "firewall-pay-refused"})
 		status, raw = a.request(t, http.MethodPost, pay, a.aliceToken, billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{Token: token, BillingDetails: legit}, ExpectedTotal: 10_000_000, Reusable: ptr(false)}, map[string]string{"Idempotency-Key": "firewall-pay"})

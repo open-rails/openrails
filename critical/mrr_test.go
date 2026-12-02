@@ -446,16 +446,19 @@ func TestMRR(t *testing.T) {
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}},
 			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.NotNil(t, invoice.Payment.NextAction, string(raw))
-		form, err := url.Parse(*invoice.Payment.NextAction.URL)
+		session := readCheckout(t, raw)
+		require.Nil(t, session.InvoiceID)
+		require.NotNil(t, session.Payment.NextAction, string(raw))
+		form, err := url.Parse(*session.Payment.NextAction.URL)
 		require.NoError(t, err)
 		status, body := ccbillNotice(t, a, "NewSaleSuccess", map[string]any{"subscriptionId": "0223344556677889900", "transactionId": "0812233445566778802",
 			"reservationId": form.Query().Get("reservationId"), "flexId": "critical-flex", "username": a.bob.Username, "billedInitialPrice": "10.00", "billedRecurringPrice": "10.00",
 			"billedCurrencyCode": "840", "nextRenewalDate": a.clock.Now().UTC().Add(720 * time.Hour).Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
 		require.Equal(t, http.StatusOK, status, body)
+		invoice := waitForCheckoutInvoice(t, a, session.ID)
+		require.Len(t, invoice.Lines, 1)
 		sub := onlySubscription(t, a.alpha, bob)
+		require.Equal(t, &sub.ID, invoice.Lines[0].SubscriptionID)
 		require.Equal(t, billing.SubscriptionMRR{Amount: ccbillMemberMRR, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID))
 		moves := mrrMoves(t, a.world, a.alpha, bob)
 		require.Equal(t, []string{mrrKind("USD", "new", ccbillMemberMRR)}, mrrKinds(moves))

@@ -520,15 +520,12 @@ pkg openrails/billing, const CodeInvalidRequestBody ErrorCode = "invalid_request
 pkg openrails/billing, const CodeInvalidSettlementStatusRequest ErrorCode = "invalid_settlement_status_request"
 pkg openrails/billing, const CodeInvoiceActionNotAllowed ErrorCode = "invoice_action_not_allowed"
 pkg openrails/billing, const CodeInvoiceHasRecurringLine ErrorCode = "invoice_has_recurring_line"
-pkg openrails/billing, const CodeInvoiceLineUnavailable ErrorCode = "invoice_line_unavailable"
-pkg openrails/billing, const CodeInvoiceNotCancelable ErrorCode = "invoice_not_cancelable"
 pkg openrails/billing, const CodeInvoiceNotPayable ErrorCode = "invoice_not_payable"
 pkg openrails/billing, const CodeInvoiceNotVoidable ErrorCode = "invoice_not_voidable"
-pkg openrails/billing, const CodeInvoicePaymentInProgress ErrorCode = "invoice_payment_in_progress"
-pkg openrails/billing, const CodeInvoiceTotalChanged ErrorCode = "invoice_total_changed"
 pkg openrails/billing, const CodeInvokerScopedPrincipal ErrorCode = "invoker_scoped_principal"
 pkg openrails/billing, const CodeLeaseNotFound ErrorCode = "lease_not_found"
 pkg openrails/billing, const CodeLimitNotFound ErrorCode = "limit_not_found"
+pkg openrails/billing, const CodeLineUnavailable ErrorCode = "line_unavailable"
 pkg openrails/billing, const CodeMerchantConfigReadOnly ErrorCode = "merchant_config_read_only"
 pkg openrails/billing, const CodeMerchantMismatch ErrorCode = "merchant_mismatch"
 pkg openrails/billing, const CodeMerchantUnitUnsupported ErrorCode = "merchant_unit_unsupported"
@@ -635,6 +632,7 @@ pkg openrails/billing, const CodeSubscriptionNotFound ErrorCode = "subscription_
 pkg openrails/billing, const CodeSubscriptionPaidThrough ErrorCode = "subscription_paid_through"
 pkg openrails/billing, const CodeSubscriptionResumable ErrorCode = "subscription_resumable"
 pkg openrails/billing, const CodeTooManyBuckets ErrorCode = "too_many_buckets"
+pkg openrails/billing, const CodeTotalChanged ErrorCode = "total_changed"
 pkg openrails/billing, const CodeTrialUnsupportedOnRail ErrorCode = "trial_unsupported_on_rail"
 pkg openrails/billing, const CodeTrustTierPending ErrorCode = "trust_tier_pending"
 pkg openrails/billing, const CodeUnknownField ErrorCode = "unknown_field"
@@ -915,7 +913,7 @@ pkg openrails/billing, const MaxUsagePageLimit untyped int = 1000
 pkg openrails/billing, const MerchantActive MerchantStatus = "active"
 pkg openrails/billing, const MerchantCatalogManage Permission = "merchant:catalog:manage"
 pkg openrails/billing, const MerchantCatalogRead Permission = "merchant:catalog:read"
-pkg openrails/billing, const MerchantCheckoutSessionsManage Permission = "merchant:checkout_sessions:manage"
+pkg openrails/billing, const MerchantCheckoutSessionsManage Permission = "merchant:checkout-sessions:manage"
 pkg openrails/billing, const MerchantConfigManage Permission = "merchant:config:manage"
 pkg openrails/billing, const MerchantConfigRead Permission = "merchant:config:read"
 pkg openrails/billing, const MerchantCustomerManage Permission = "merchant:customer:manage"
@@ -1104,7 +1102,7 @@ pkg openrails/billing, const RevenueFigureUsageRevenue RevenueFigure = "usage_re
 pkg openrails/billing, const RootAdminRateLimitsUnlock Permission = "root:admin-rate-limits:unlock"
 pkg openrails/billing, const RootCatalogManage Permission = "root:catalog:manage"
 pkg openrails/billing, const RootCatalogRead Permission = "root:catalog:read"
-pkg openrails/billing, const RootCheckoutSessionsManage Permission = "root:checkout_sessions:manage"
+pkg openrails/billing, const RootCheckoutSessionsManage Permission = "root:checkout-sessions:manage"
 pkg openrails/billing, const RootConfigManage Permission = "root:config:manage"
 pkg openrails/billing, const RootConfigRead Permission = "root:config:read"
 pkg openrails/billing, const RootCustomerManage Permission = "root:customer:manage"
@@ -1846,7 +1844,6 @@ pkg openrails/billing, type CreateCreditGrantParams struct, Invoker string `json
 pkg openrails/billing, type CreateCreditGrantParams struct, Source string `json:"source"`
 pkg openrails/billing, type CreateCreditGrantParams struct, SourceID string `json:"source_id"`
 pkg openrails/billing, type CreateInvoiceParams struct
-pkg openrails/billing, type CreateInvoiceParams struct, Attribution *InvoiceAttribution `json:"attribution,omitempty"`
 pkg openrails/billing, type CreateInvoiceParams struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type CreateInvoiceParams struct, Lines []InvoiceLineParams `json:"lines"`
 pkg openrails/billing, type CreateInvoiceParams struct, PayURL *InvoicePayURLParams `json:"pay_url,omitempty"`
@@ -1859,14 +1856,8 @@ pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Cart bool `jso
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, ExpectedTotal *int64 `json:"expected_total,string,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Lines []InvoiceLineParams `json:"lines,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, PayURL *MyInvoicePayURLParams `json:"pay_url,omitempty"`
-pkg openrails/billing, type CreateMyInvoiceParams struct
-pkg openrails/billing, type CreateMyInvoiceParams struct, Attribution *InvoiceAttribution `json:"attribution,omitempty"`
-pkg openrails/billing, type CreateMyInvoiceParams struct, Cart bool `json:"cart,omitempty"`
-pkg openrails/billing, type CreateMyInvoiceParams struct, ExpectedTotal *int64 `json:"expected_total,omitempty,string"`
-pkg openrails/billing, type CreateMyInvoiceParams struct, Lines []InvoiceLineParams `json:"lines,omitempty"`
-pkg openrails/billing, type CreateMyInvoiceParams struct, PayURL *MyInvoicePayURLParams `json:"pay_url,omitempty"`
-pkg openrails/billing, type CreateMyInvoiceParams struct, Payment *InvoicePaymentParams `json:"payment,omitempty"`
-pkg openrails/billing, type CreateMyInvoiceParams struct, Reusable *bool `json:"reusable,omitempty"`
+pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Payment *InvoicePaymentParams `json:"payment,omitempty"`
+pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Reusable *bool `json:"reusable,omitempty"`
 pkg openrails/billing, type CreatePSPImportParams struct
 pkg openrails/billing, type CreatePSPImportParams struct, HistorySince *time.Time `json:"history_since,omitempty"`
 pkg openrails/billing, type CreatePSPImportParams struct, PSP PSPRef `json:"psp"`

@@ -375,8 +375,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			vendor.mu.Unlock()
 			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "merchant-owned-bt-sale"})
 			require.Equal(t, 201, status, string(raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &invoice))
+			invoice := paidCheckoutInvoice(t, a, raw)
 			journal.money(t, 1, 2300)
 			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "merchant-owned-bt-sale"})
 			require.Equal(t, 201, status, string(raw))

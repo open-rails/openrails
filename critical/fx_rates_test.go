@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -33,10 +32,11 @@ func TestFXRates(t *testing.T) {
 		rates.Rate(fxfake.Primary, "eur", "usd", 1.08)
 		status, raw := buy("euro-first")
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.NotNil(t, invoice.Payment.NextAction)
-		require.Equal(t, "10.800000", invoice.Payment.NextAction.Payload["token_amount"])
+		session := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Nil(t, session.InvoiceID)
+		require.NotNil(t, session.Payment.NextAction)
+		require.Equal(t, "10.800000", session.Payment.NextAction.Payload["token_amount"])
 
 		// Three days on the held rate is stale, and the primary publishes a
 		// euro at a ten-thousandth of a dollar.

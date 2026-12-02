@@ -74,15 +74,12 @@ export type OpenRailsErrorCode =
   | "invalid_settlement_status_request"
   | "invoice_action_not_allowed"
   | "invoice_has_recurring_line"
-  | "invoice_line_unavailable"
-  | "invoice_not_cancelable"
   | "invoice_not_payable"
   | "invoice_not_voidable"
-  | "invoice_payment_in_progress"
-  | "invoice_total_changed"
   | "invoker_scoped_principal"
   | "lease_not_found"
   | "limit_not_found"
+  | "line_unavailable"
   | "merchant_config_read_only"
   | "merchant_mismatch"
   | "merchant_unit_unsupported"
@@ -189,6 +186,7 @@ export type OpenRailsErrorCode =
   | "subscription_paid_through"
   | "subscription_resumable"
   | "too_many_buckets"
+  | "total_changed"
   | "trial_unsupported_on_rail"
   | "trust_tier_pending"
   | "unknown_field"
@@ -281,15 +279,12 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   invalid_settlement_status_request: { status: 400, type: "invalid_request_error", meaning: "A settlement status read needs a customer and a price." },
   invoice_action_not_allowed: { status: 409, type: "invalid_request_error", meaning: "The invoice's origin or status does not allow this action." },
   invoice_has_recurring_line: { status: 409, type: "invalid_request_error", meaning: "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid." },
-  invoice_line_unavailable: { status: 422, type: "invalid_request_error", meaning: "A line cannot be bought; param names it and metadata.code says why." },
-  invoice_not_cancelable: { status: 409, type: "invalid_request_error", meaning: "Only an open checkout, or one awaiting the customer's action, can be canceled." },
   invoice_not_payable: { status: 409, type: "invalid_request_error", meaning: "The invoice takes no payment: it is paid, void, canceled or expired." },
   invoice_not_voidable: { status: 409, type: "invalid_request_error", meaning: "An open merchant invoice can be voided while its payment is idle or awaiting the customer." },
-  invoice_payment_in_progress: { status: 409, type: "invalid_request_error", meaning: "A payment on this invoice is unresolved; read the invoice." },
-  invoice_total_changed: { status: 409, type: "invalid_request_error", meaning: "The invoice's total is not expected_total; preview it again." },
   invoker_scoped_principal: { status: 403, type: "authorization_error", meaning: "An invoker-scoped credential spends a customer's balance but may not manage the account." },
   lease_not_found: { status: 404, type: "invalid_request_error", meaning: "No lease of the merchant has this id, which is older than the replay horizon; start a new lease." },
   limit_not_found: { status: 404, type: "invalid_request_error", meaning: "The catalog declares no limit under this key." },
+  line_unavailable: { status: 422, type: "invalid_request_error", meaning: "A line cannot be bought; param names it and metadata.code says why." },
   merchant_config_read_only: { status: 409, type: "invalid_request_error", meaning: "The merchant's configuration is read from a file; change the file." },
   merchant_mismatch: { status: 412, type: "invalid_request_error", meaning: "The credential is bound to a different merchant than OpenRails-Expected-Merchant; the operation was not executed." },
   merchant_unit_unsupported: { status: 400, type: "invalid_request_error", meaning: "The currency is one of the merchant's own units, which the operation does not take: it takes a currency from OpenRails' registry." },
@@ -396,6 +391,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   subscription_paid_through: { status: 409, type: "invalid_request_error", meaning: "A canceled subscription to this product is still paid; buy again once its paid period ends." },
   subscription_resumable: { status: 409, type: "invalid_request_error", meaning: "A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again." },
   too_many_buckets: { status: 400, type: "invalid_request_error", meaning: "The window at the interval holds more buckets than a series answers (a usage series: 1,000); shorten the window or widen the interval. param is interval." },
+  total_changed: { status: 409, type: "invalid_request_error", meaning: "The total changed. Preview it again." },
   trial_unsupported_on_rail: { status: 400, type: "invalid_request_error", meaning: "This rail cannot run a trial first phase." },
   trust_tier_pending: { status: 503, type: "api_error", meaning: "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly." },
   unknown_field: { status: 400, type: "invalid_request_error", meaning: "The JSON body names a field the route does not accept; param is the field." },

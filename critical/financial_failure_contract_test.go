@@ -49,22 +49,27 @@ func TestFinancialFailures(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, remove(context.Background())) })
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "storage-abort-sale"})
 		if status < 400 {
-			var response billing.Invoice
-			require.NoError(t, json.Unmarshal(raw, &response))
-			require.NotEqual(t, billing.InvoicePaid, response.Status, "a processing receipt cannot report rolled-back settlement as complete")
+			response := readCheckout(t, raw)
+			require.Equal(t, billing.CheckoutSessionOpen, response.Status, "a processing receipt cannot report rolled-back settlement as complete")
 			require.NotEqual(t, billing.InvoicePaymentSucceeded, response.Payment.Status)
+			require.Nil(t, response.InvoiceID)
 		}
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Len(t, sessions.Items, 1)
+		session := sessions.Items[0]
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Nil(t, session.InvoiceID)
 		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.Len(t, invoices.Items, 1)
-		require.NotEqual(t, billing.InvoicePaid, invoices.Items[0].Status)
+		require.Empty(t, invoices.Items, "the failed settlement cannot leave a partially issued invoice")
 		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
 		for _, payment := range payments.Items {
 			require.NotEqual(t, billing.PaymentSucceeded, payment.Status)
 		}
-		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
+		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid", "checkout.session.completed"}, Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, facts.Events)
 		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
@@ -72,7 +77,8 @@ func TestFinancialFailures(t *testing.T) {
 		require.False(t, access.Entitlements["sale:owned"])
 		require.Len(t, p.effects(t), 1, "the storage abort occurs after the actual external debit")
 		require.NoError(t, remove(t.Context()))
-		recoverSale(t, a, p, fleet, invoices.Items[0].ID)
+		paid := recoverSale(t, a, p, fleet, session.ID)
+		require.Equal(t, &session.ID, paid.CheckoutSessionID)
 	})
 	t.Run("OR-J12-S05/capture-values-and-private-provider-secrets-never-escape", func(t *testing.T) {
 		// Every record at debug, and every statement through the SQL tracer
@@ -100,7 +106,7 @@ func TestFinancialFailures(t *testing.T) {
 		var outputs bytes.Buffer
 		outputs.Write(refused)
 		outputs.Write(purchase)
-		for _, path := range []string{"/v1/config", "/v1/me/config", "/v1/me/payment-methods", "/v1/me/invoices", "/v1/me/agreements"} {
+		for _, path := range []string{"/v1/config", "/v1/me/config", "/v1/me/payment-methods", "/v1/me/checkout-sessions", "/v1/me/invoices", "/v1/me/agreements"} {
 			status, raw := a.request(t, http.MethodGet, path, a.aliceToken, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			outputs.Write(raw)

@@ -497,6 +497,10 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 	description := "Invoice " + document.publicID
 	if document.session != nil {
 		sessionID, description = document.id, "Checkout "+document.publicID
+		fingerprint, err = checkoutCardFingerprint(document.id, in)
+		if err != nil {
+			return InvoiceCharge{}, err
+		}
 	} else {
 		invoiceID = document.id
 	}
@@ -956,6 +960,21 @@ func invoiceSaleFingerprint(invoice uuid.UUID, in InvoicePayInput, key string) s
 	}
 	sum := sha256.Sum256([]byte(invoice.String() + "\x00" + payment + "\x00" + key))
 	return hex.EncodeToString(sum[:])
+}
+
+// checkoutCardFingerprint binds a key to the checkout card request, including
+// card storage choice and billing details. The provider intent retains its hash.
+func checkoutCardFingerprint(id uuid.UUID, in InvoicePayInput) (string, error) {
+	raw, err := json.Marshal(struct {
+		ID, Method uuid.UUID
+		Card       *InvoiceCard
+		Key        string
+	}{ID: id, Method: in.PaymentMethodID, Card: in.Card, Key: in.Key})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // InvoiceOperation is the provider intent of an invoice's attempt.
