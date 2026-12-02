@@ -118,7 +118,7 @@ WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency);
 
 
 -- name: ListCustomersBalanceCurrencies :many
--- Every currency each customer holds a balance, settings, pending charges or
+-- Every currency each customer holds a balance (owed included), settings or
 -- an unpaid usage invoice in: at most one row per customer and registered
 -- currency, which bounds row_limit.
 SELECT DISTINCT customer_id::uuid AS customer_id, currency::text AS currency
@@ -128,10 +128,6 @@ FROM (
     UNION ALL
     SELECT customer_id, currency FROM billing.money_settings
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-    UNION ALL
-    SELECT customer_id, currency FROM billing.owed_items
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-      AND invoice_id IS NULL
     UNION ALL
     SELECT customer_id, currency FROM billing.invoices
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])

@@ -15,7 +15,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	openrailsfiber "github.com/open-rails/openrails/adapters/fiber"
 	openrailsgin "github.com/open-rails/openrails/adapters/gin"
@@ -40,12 +39,10 @@ func TestPublicLifecycle(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, billing.InvoiceOpen, invoice.Status)
 		}
-		var count int
-		var owed int64
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*), COALESCE(sum(amount), 0)::bigint FROM "+pgx.Identifier{a.schema, "owed_items"}.Sanitize()+" WHERE merchant_id=$1 AND customer_id=$2 AND invoice_id=$3", a.alpha.MerchantID().UUID(), customer.UUID(), usage.UUID()).Scan(&count, &owed))
-		require.Positive(t, count)
-		require.EqualValues(t, 30_000_000, owed)
-		owedIsReceivable(t, a, customer, owed)
+		billed, err := a.alphaRemote.GetInvoice(t.Context(), usage)
+		require.NoError(t, err)
+		require.Equal(t, map[string]int64{"metered:compute": 30_000_000}, usageLines(billed), "the usage invoice still bills its owed")
+		owedIsReceivable(t, a, customer, billed.Total)
 		canceled, err := a.alphaRemote.CancelInvoice(t.Context(), created.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceCanceled, canceled.Status)

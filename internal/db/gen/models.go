@@ -43,10 +43,14 @@ type BillingBalanceTransaction struct {
 	Source    string
 	SourceID  string
 	Invoker   *string
-	Resource  *string
-	// When the movement happened on the clock of the write that made it, as payments and owed items are dated: revenue and balances are read at it. created_at is when it was stored.
+	// What the movement charged for; on owed, the usage invoice line that bills it (a posting's metered:<meter> or running_charge, a chargeback's chargeback), else its source.
+	Resource *string
+	// When the charges an owed accrual bills began (its pricing period, or its running charges' last posting): where the usage invoice that bills it starts. NULL: when it occurred.
+	PeriodStartsAt *time.Time
+	// When the movement happened on the clock of the write that made it, as payments are dated; owed a posting accrues is dated in its pricing period: revenue and balances are read at it.
 	OccurredAt time.Time
-	CreatedAt  time.Time
+	// When it was stored, under the customer's lock: strictly increasing per customer and currency (balance.Post), so a usage invoice's cutoff (invoices.owed_through_at) divides what it billed from what the next one bills.
+	CreatedAt time.Time
 }
 
 // This database's billing book, one row: the PostgreSQL cluster, database and schema it was armed in, and the id tagged on provider objects it creates. A copy found anywhere else writes nothing to providers until armed.
@@ -538,6 +542,8 @@ type BillingInvoice struct {
 	AttributionAffiliate *string
 	// On a subscription's bill: the checkout that bought the subscription, whose facts its money is reported under.
 	CheckoutInvoiceID *uuid.UUID
+	// A usage invoice's cutoff: it bills the customer's owed transactions in its currency stored after the previous usage invoice's cutoff, through this one (their created_at).
+	OwedThroughAt *time.Time
 }
 
 // One try at paying an invoice through one PSP (a card charge, a hosted payment, a Solana Pay transfer) and its status; an invoice has at most one live attempt. Retention: attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.
@@ -973,22 +979,6 @@ type BillingOperatorFindingRecord struct {
 	// When a person dismissed the record: it stays cleared, and its subject seen again raises nothing.
 	DismissedAt *time.Time
 	DismissedBy *string
-}
-
-// Owed charges awaiting their usage invoice; one with invoice_id is billed. Retention: permanent, never pruned.
-type BillingOwedItem struct {
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	InvoiceID  *uuid.UUID
-	SourceType string
-	SourceID   string
-	AccruedAt  time.Time
-	Amount     int64
-	Metadata   []byte
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
 }
 
 // Keeps a customer to at most one live copy of a product (or one product per tier group): each row names the invoice, subscription or access window holding it.

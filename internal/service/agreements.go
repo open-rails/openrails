@@ -264,7 +264,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 	if _, err := s.rt.MoneyService.PostUsageNow(ctx, customer.UUID(), currency, now); err != nil {
 		return nil, err
 	}
-	from, err := s.rt.DB.Gen(ctx).EarliestPendingOwedAccrual(ctx, gen.EarliestPendingOwedAccrualParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency})
+	from, err := s.rt.DB.Gen(ctx).EarliestPendingOwed(ctx, gen.EarliestPendingOwedParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency})
 	switch {
 	case db.IsNotFound(err):
 	case err != nil:

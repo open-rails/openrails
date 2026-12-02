@@ -15,12 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
-	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
-
-// ReopenedSource is the source of a usage invoice line billing owed a
-// chargeback reopened: usage billing bills it whatever its minimum.
-const ReopenedSource = "chargeback"
 
 // DisputeCreditFindingType is raised when a usage invoice payment's won
 // dispute brings back more than the owed it reopened and the chargeback's
@@ -131,15 +126,6 @@ func (s reversalSync) chargeback(ctx context.Context, r gen.BillingPayment, owed
 		return nil
 	}
 	if _, err := s.book.Reopen(ctx, s.p.CustomerID, s.p.Currency, owed, balance.Coord{Operation: opChargeback, Source: s.source, SourceID: r.ID.String()}, s.p.InvoiceID); err != nil {
-		return err
-	}
-	meta, err := json.Marshal(map[string]any{"source": ReopenedSource, "payment_id": s.p.ID.String(), "chargeback_id": r.ID.String()})
-	if err != nil {
-		return err
-	}
-	if err := s.q.InsertPendingOwedItem(ctx, gen.InsertPendingOwedItemParams{ID: uuidutil.NewV7(), MerchantID: s.merchant, CustomerID: s.p.CustomerID,
-		Currency: s.p.Currency, SourceType: string(balance.OwedReopened), SourceID: r.ID.String(), AccruedAt: s.now, Amount: owed, Metadata: meta,
-		CreatedAt: s.now, UpdatedAt: s.now}); err != nil {
 		return err
 	}
 	// Bill it at once: the customer is never held to debt no invoice lets

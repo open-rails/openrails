@@ -11,17 +11,18 @@ import (
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
 // Unified credit-line model. An account spends prepaid balance first, then
-// creates pending owed items up to its admin-set credit_limit_amount.
+// accrues owed up to its admin-set credit_limit_amount.
 // Prepay-only = credit limit 0; arrears = explicit credit line.
 
 // spendBalanceThenOwedTx debits amount within an existing tx: prepaid balance
 // first (credit lots in spend order, one spend transaction each), any remainder
-// accrued to pending owed items and an owed_accrual transaction. The caller has locked
-// the balance row and handled idempotency. Returns the amounts drawn from
-// balance and accrued to owed (either may be 0).
+// accrued as owed_accrual transactions, one per usage invoice line. The caller
+// has locked the balance row and handled idempotency. Returns the amounts
+// drawn from balance and accrued to owed (either may be 0).
 //
 // preAuthorized selects the gating contract:
 //   - false: the remainder is gated by the credit line; a customer
@@ -37,9 +38,8 @@ func (s *MoneyService) spendBalanceThenOwedTx(
 	if amount <= 0 {
 		return 0, 0, false, fmt.Errorf("amount must be positive")
 	}
-	// Every movement below carries this key: the balance transactions and the
-	// pending owed item. The balance never mints a key for a caller: a fresh one
-	// would make every replay accrue a new item.
+	// Every movement below carries this key. The balance never mints a key
+	// for a caller: a fresh one would make every replay accrue again.
 	if key.IsZero() {
 		return 0, 0, false, fmt.Errorf("spend: idempotency key required")
 	}
@@ -136,16 +136,13 @@ func (s *MoneyService) spendBalanceThenOwedTx(
 	}
 
 	if fromOwed > 0 {
-		_, owedApplied, aerr := s.balances(q, tenantID).Accrue(ctx, customerID, cur, fromOwed, key.Coord(), nil)
-		if aerr != nil {
-			return 0, 0, false, aerr
-		}
-		applied = applied || owedApplied
-		// Usage revenue is read from the owed items, dated as each accrued.
-		for _, p := range s.owedParts(key, fromOwed, now) {
-			if err := insertPendingOwedItemTx(ctx, q, tenantID, customerID, cur, txOwedAccrual, p.sourceID, p.amount, p.at, p.metadata); err != nil {
-				return 0, 0, false, err
+		// Usage revenue is read from the accruals, dated as each accrued.
+		for _, p := range s.owedParts(key, fromOwed) {
+			_, owedApplied, aerr := s.balances(q, tenantID).Accrue(ctx, customerID, cur, p.amount, p.coord, p.billed)
+			if aerr != nil {
+				return 0, 0, false, aerr
 			}
+			applied = applied || owedApplied
 		}
 		if err := s.queueUsageBilling(ctx, q, customerID, cur); err != nil {
 			return 0, 0, false, err
@@ -156,22 +153,20 @@ func (s *MoneyService) spendBalanceThenOwedTx(
 	return balanceSpent, owedAccrued, applied, nil
 }
 
-// owedPart is one owed item a spend leaves for its usage invoice.
+// owedPart is one owed accrual a spend leaves for its usage invoice.
 type owedPart struct {
-	sourceID string
-	amount   int64
-	at       time.Time
-	metadata map[string]any
+	coord  balance.Coord
+	amount int64
+	billed balance.Billed
 }
 
-// owedParts split what a spend left owed into its owed items: one dated now,
-// or one per share of a posting (a period's meter, its running charges),
-// each dated and starting as its share says, so the invoice bills each on
-// its own line.
-func (s *MoneyService) owedParts(key IdempotencyKey, owed int64, now time.Time) []owedPart {
+// owedParts split what a spend left owed into its accruals: one at the
+// spend's key, billed as its source, or one per share of a posting (a
+// period's meter, its running charges), each dated, starting and billed on
+// its own line as its share says.
+func (s *MoneyService) owedParts(key IdempotencyKey, owed int64) []owedPart {
 	if s.posting == nil || len(s.posting.owed) == 0 {
-		return []owedPart{{sourceID: key.owedItemSourceID(), amount: owed, at: now,
-			metadata: map[string]any{"operation": string(key.Operation()), "source": key.Source()}}}
+		return []owedPart{{coord: key.Coord(), amount: owed}}
 	}
 	weights := make([]int64, len(s.posting.owed))
 	for i, o := range s.posting.owed {
@@ -179,10 +174,13 @@ func (s *MoneyService) owedParts(key IdempotencyKey, owed int64, now time.Time) 
 	}
 	var out []owedPart
 	for i, amount := range share(owed, weights) {
+		if amount == 0 {
+			continue
+		}
 		o := s.posting.owed[i]
-		from := o.from.UTC().Format(time.RFC3339Nano)
-		out = append(out, owedPart{sourceID: key.owedItemSourceID() + "/" + o.source + "@" + from, amount: amount, at: o.at,
-			metadata: map[string]any{"operation": string(key.Operation()), "source": o.source, owedPeriodStartKey: from}})
+		coord := key.Coord()
+		coord.SourceID += "/" + o.source + "@" + o.from.UTC().Format(time.RFC3339Nano)
+		out = append(out, owedPart{coord: coord, amount: amount, billed: balance.Billed{Line: o.source, StartsAt: o.from, At: o.at}})
 	}
 	return out
 }

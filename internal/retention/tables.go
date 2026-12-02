@@ -41,7 +41,6 @@ var Tables = map[string]Table{
 	"provider_bills":             {Permanent, "permanent with the financial invoice."},
 	"provider_schedules":         {Permanent, permanent},
 	"provider_cycle_receipts":    {Permanent, permanent},
-	"owed_items":                 {Permanent, permanent},
 	"usage_receipts":             {Permanent, permanent},
 	"usage_card_prints":          {Permanent, permanent},
 	"running_charges":            {Permanent, permanent},

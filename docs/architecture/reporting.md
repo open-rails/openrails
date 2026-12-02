@@ -112,7 +112,7 @@ The widget kinds are general, so adding a tile or chart is adding a widget to `D
 The engine owns no table and runs no job. It reads `payments`, `invoice_lines`,
 `prices`, `subscriptions`, `subscription_cancellations`, `subscription_mrr`, `mrr_movements`, `mrr_movement_lines`, `mrr_risk_cases`, `mrr_risk_episodes`, `scheduled_changes`, `money_settings`, `payment_methods`, `credit_lots`,
 `limit_windows`, `product_access`, `product_entitlements`,
-`invoice_lines`, `credit_lots`, `balance_transactions`, `balances`, `owed_items`, `processor_fees`, `webhook_health_daily`,
+`invoice_lines`, `credit_lots`, `balance_transactions`, `balances`, `processor_fees`, `webhook_health_daily`,
 `psps`, `custodians`, `payment_attempts`, `payment_method_versions`,
 `provider_intents`, `rebill_cycles`, `subscription_changes`, `psp_sync_state`,
 `operator_findings` and `disputes`; at-risk MRR and members read who is delinquent from `delinquency.Read` (the customers' overdue usage `invoices`), bound into the query; the usage families read the event store's usage history, priced as usage reports price it (`metrics.Service.runUsage`), and `scheduled_revenue` runs the live schedules forward in Go (`metrics.Service.runRunoff`). A measure sees only what those tables still retain:

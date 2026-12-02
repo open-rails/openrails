@@ -253,7 +253,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 13 | `operator_finding_records`, `money_settings`, `ownership_claims`, `parked_provider_subscriptions`, `stored_card_checks`, `subscription_cancellations`, `subscription_changes`, `subscription_verifications` |
 | [subscriptions.sql](../internal/db/queries/subscriptions.sql) | 10 | `subscriptions` |
 | [usage_billing.sql](../internal/db/queries/usage_billing.sql) | 7 | `money_settings` |
-| [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 15 | `invoice_lines`, `invoices`, `owed_items`, `payments` |
+| [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 13 | `invoice_lines`, `invoices`, `payments` |
 | [usage_posting.sql](../internal/db/queries/usage_posting.sql) | 7 | `usage_card_prints`, `usage_pending`, `usage_receipts`, `usage_totals` |
 | [webhook_events.sql](../internal/db/queries/webhook_events.sql) | 2 | `webhook_events` |
 | [webhook_health.sql](../internal/db/queries/webhook_health.sql) | 5 | `psp_refresh_watermarks`, `psp_sync_state`, `webhook_health_daily` |
@@ -268,7 +268,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `invoice_lines`, `invoices`, `lease_in_flight`, `leases`
 - `limit_windows`, `maintenance_runs`, `mandates`
 - `merchants`, `money_settings`, `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`
-- `mrr_risk_episodes`, `notification_issue_revisions`, `operation_log`, `owed_items`
+- `mrr_risk_episodes`, `notification_issue_revisions`, `operation_log`
 - `ownership_claims`, `parked_provider_subscriptions`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`
 - `price_keys`, `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `product_entitlements`, `products`
 - `processor_fees`, `provider_bills`, `provider_catalog_objects`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`, `provider_schedules`, `provisioning_tokens`

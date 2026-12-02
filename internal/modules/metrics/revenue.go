@@ -17,10 +17,10 @@ import (
 // Revenue, deferred revenue and credit balances are computed on read from
 // the billing record (internal/modules/money/revenue): paid invoice lines with
 // their service periods and the payments and reversals that fund them, credit
-// lots with their balance transactions, owed items and owed movements. The
-// loaders read by index for the range: lines still earning after it starts,
-// and invoices with a payment or reversal in it; lots open at its first edge;
-// transactions and owed items dated in it.
+// lots with their balance transactions, and owed movements. The loaders read
+// by index for the range: lines still earning after it starts, and invoices
+// with a payment or reversal in it; lots open at its first edge; transactions
+// dated in it.
 
 // incomeAccounts are recognized_revenue's: revenue adds, contra revenue
 // subtracts.
@@ -162,10 +162,6 @@ LEFT JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payme
 LEFT JOIN billing.invoices ri ON ri.merchant_id = r.merchant_id AND ri.id = r.invoice_id
 WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 
-	// revenueOwedSQL: usage owed as it accrued, dated in [$2, $3).
-	revenueOwedSQL = `SELECT o.currency, o.accrued_at, o.amount FROM billing.owed_items o
-WHERE o.merchant_id = $1 AND o.accrued_at >= $2 AND o.accrued_at < $3 AND o.source_type = 'owed_accrual'`
-
 	// revenueUsageReversalsSQL: the reversals of the usage invoice payments
 	// a reversal dated in [$2, $3) reversed, in the order they were stored,
 	// with the owed each reopened or settled.
@@ -192,17 +188,14 @@ WHERE lot.merchant_id = $1 AND COALESCE(lot.emptied_at, 'infinity'::timestamptz)
 ORDER BY lot.id, x.created_at, x.id`
 
 	// revenueHeldSQL: credit held and usage owed in each currency as each edge
-	// passes: today's balances less what moved from the edge on. Usage owed
-	// is dated as it accrued (its owed items), as revenue reads it; the other
-	// movements as they happened.
-	revenueHeldSQL = `SELECT e.edge, b.currency, (b.amount - COALESCE(f.amount, 0))::bigint, (b.owed - COALESCE(f.owed, 0) - COALESCE(o.owed, 0))::bigint
+	// passes: today's balances less what moved from the edge on, usage owed
+	// dated as it accrued, as revenue reads it.
+	revenueHeldSQL = `SELECT e.edge, b.currency, (b.amount - COALESCE(f.amount, 0))::bigint, (b.owed - COALESCE(f.owed, 0))::bigint
 FROM unnest($2::timestamptz[]) AS e(edge)
 CROSS JOIN (SELECT currency, sum(amount)::bigint AS amount, sum(owed)::bigint AS owed FROM billing.balances WHERE merchant_id = $1 GROUP BY currency) b
-LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount, sum(x.owed) FILTER (WHERE x.type <> 'owed_accrual' OR x.owed < 0)::bigint AS owed
+LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount, sum(x.owed)::bigint AS owed
     FROM billing.balance_transactions x
-    WHERE x.merchant_id = $1 AND x.occurred_at >= e.edge AND x.currency = b.currency) f ON true
-LEFT JOIN LATERAL (SELECT sum(o.amount)::bigint AS owed FROM billing.owed_items o
-    WHERE o.merchant_id = $1 AND o.accrued_at >= e.edge AND o.currency = b.currency AND o.source_type = 'owed_accrual') o ON true`
+    WHERE x.merchant_id = $1 AND x.occurred_at >= e.edge AND x.currency = b.currency) f ON true`
 )
 
 // revenueRead is what one plan reads of revenue.
@@ -301,7 +294,6 @@ func (r *revenueRead) statements() []stmt {
 	}
 	if r.recognized != nil {
 		add(FamRevenue, revenueMovesSQL, r.merchant, r.plan.From, r.plan.To)
-		add(FamRevenue, revenueOwedSQL, r.merchant, r.plan.From, r.plan.To)
 		add(FamRevenue, revenueUsageReversalsSQL, r.merchant, r.plan.From, r.plan.To)
 	}
 	if r.wants("deferred_revenue_credit") && len(r.edges) > 0 {
@@ -532,28 +524,12 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 			} else {
 				post(currency, m.product, m.at, revenue.UsageRevenue, money-face)
 			}
+		case m.typ == "owed_accrual" && m.owed > 0:
+			// Usage owed is revenue as it accrues.
+			post(currency, "", m.at, revenue.UsageRevenue, m.owed)
 		case m.typ == "owed_writeoff", m.typ == "owed_accrual" && m.owed < 0:
 			post(currency, "", m.at, revenue.RevenueAdjustments, m.owed)
 		}
-	}
-
-	owedRows, err := tx.Query(ctx, revenueOwedSQL, r.merchant, r.plan.From, r.plan.To)
-	if err != nil {
-		return err
-	}
-	for owedRows.Next() {
-		var currency string
-		var at time.Time
-		var amount int64
-		if err := owedRows.Scan(&currency, &at, &amount); err != nil {
-			owedRows.Close()
-			return err
-		}
-		post(currency, "", at, revenue.UsageRevenue, amount)
-	}
-	owedRows.Close()
-	if err := owedRows.Err(); err != nil {
-		return err
 	}
 
 	revRows, err := tx.Query(ctx, revenueUsageReversalsSQL, r.merchant, r.plan.From, r.plan.To)

@@ -4039,7 +4039,6 @@
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "merchantconfig": "github.com/open-rails/openrails/internal/modules/merchantconfig",
       "models": "github.com/open-rails/openrails/internal/db/models",
-      "owed": "github.com/open-rails/openrails/internal/modules/money/owed",
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
       "strings": "strings",

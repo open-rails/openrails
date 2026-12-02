@@ -294,8 +294,8 @@ func cashOf(t *testing.T, w *world, zone *time.Location, from, to time.Time) map
 
 // Revenue, deferred revenue and credit figures are computed on read from the
 // billing record: each measure plans by index over the payments, invoices and
-// their lines, credit lots, balance transactions, owed items and processor
-// fees, and a past month reads the same once later activity lands.
+// their lines, credit lots, balance transactions and processor fees, and a
+// past month reads the same once later activity lands.
 func TestRevenueOnRead(t *testing.T) {
 	t.Run("OR-J53-S19/revenue-figures-plan-by-index-and-a-past-month-stays", revenueFiguresPlanByIndex)
 }
@@ -314,7 +314,7 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	york, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
 	mid := a.alpha.MerchantID().UUID()
-	indexed := []string{"payments", "invoices", "invoice_lines", "credit_lots", "balance_transactions", "balances", "owed_items", "processor_fees"}
+	indexed := []string{"payments", "invoices", "invoice_lines", "credit_lots", "balance_transactions", "balances", "processor_fees"}
 	planned := 0
 	for _, zone := range []*time.Location{time.UTC, york} {
 		for _, name := range []string{"recognized_revenue", "balance", "credits_sold", "cash", "scheduled_revenue"} {

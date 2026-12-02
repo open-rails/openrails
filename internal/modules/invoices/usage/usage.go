@@ -41,7 +41,7 @@ func changed(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, no
 // the last one.
 const maxLines = 100
 
-// Line is a period's pending charges from one accrual source.
+// Line is the owed one invoice line bills.
 type Line struct {
 	Source string
 	Amount int64
@@ -53,6 +53,9 @@ type Invoice struct {
 	Currency    string
 	PeriodStart time.Time
 	PeriodEnd   time.Time
+	// OwedThrough is the cutoff: when the last owed transaction it bills
+	// was stored.
+	OwedThrough time.Time
 	DueAt       time.Time
 	// Paid is what a funded balance already repaid of the lines' total.
 	Paid             int64
@@ -72,7 +75,7 @@ func Create(ctx context.Context, d *db.DB, merchantID uuid.UUID, u Invoice, now 
 	for _, l := range u.Lines {
 		total += l.Amount
 	}
-	if u.CustomerID == uuid.Nil || len(u.Lines) == 0 || total <= 0 || u.Paid < 0 || u.Paid > total || !u.PeriodEnd.After(u.PeriodStart) {
+	if u.CustomerID == uuid.Nil || len(u.Lines) == 0 || total <= 0 || u.Paid < 0 || u.Paid > total || !u.PeriodEnd.After(u.PeriodStart) || u.OwedThrough.IsZero() {
 		return gen.BillingInvoice{}, errors.New("a usage invoice needs its customer, period and charges")
 	}
 	if err := db.EnsureCustomerRowQ(ctx, q, merchantID, u.CustomerID); err != nil {
@@ -101,7 +104,7 @@ func Create(ctx context.Context, d *db.DB, merchantID uuid.UUID, u Invoice, now 
 	}
 	id := uuidutil.NewV7()
 	if err := q.CreateUsageInvoice(ctx, gen.CreateUsageInvoiceParams{MerchantID: merchantID, ID: id, CustomerID: u.CustomerID, Currency: u.Currency,
-		Total: total, AmountPaid: u.Paid, Number: number, PeriodStartsAt: u.PeriodStart.UTC(), PeriodEndsAt: u.PeriodEnd.UTC(), DueAt: u.DueAt.UTC(),
+		Total: total, AmountPaid: u.Paid, Number: number, PeriodStartsAt: u.PeriodStart.UTC(), PeriodEndsAt: u.PeriodEnd.UTC(), OwedThroughAt: u.OwedThrough.UTC(), DueAt: u.DueAt.UTC(),
 		CollectionMethod: u.CollectionMethod, PoNumber: u.PONumber, Memo: u.Memo, Tax: tax, BillingContacts: contacts, Now: now}); err != nil {
 		return gen.BillingInvoice{}, err
 	}

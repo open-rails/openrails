@@ -262,10 +262,6 @@ FROM (
     SELECT customer_id, currency FROM billing.money_settings
     WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
     UNION ALL
-    SELECT customer_id, currency FROM billing.owed_items
-    WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-      AND invoice_id IS NULL
-    UNION ALL
     SELECT customer_id, currency FROM billing.invoices
     WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
       AND origin = 'usage' AND status IN ('open', 'processing') AND amount_paid < total
@@ -285,7 +281,7 @@ type ListCustomersBalanceCurrenciesRow struct {
 	Currency   string
 }
 
-// Every currency each customer holds a balance, settings, pending charges or
+// Every currency each customer holds a balance (owed included), settings or
 // an unpaid usage invoice in: at most one row per customer and registered
 // currency, which bounds row_limit.
 func (q *Queries) ListCustomersBalanceCurrencies(ctx context.Context, arg ListCustomersBalanceCurrenciesParams) ([]ListCustomersBalanceCurrenciesRow, error) {

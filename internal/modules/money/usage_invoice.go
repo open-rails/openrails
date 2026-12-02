@@ -29,8 +29,8 @@ import (
 
 // Owed usage is billed as a usage invoice: the period sweep closes each customer's
 // previous period, the threshold pass the period so far once it reaches the
-// customer's trigger, and an explicit close any window. Each bills the window's
-// pending owed charges, once.
+// customer's trigger, and an explicit close any window. Each bills the owed
+// stored since the last one's cutoff, once.
 
 var (
 	ErrUsageActionNotAllowed = errors.New("usage invoice action is not allowed in its current state")
@@ -38,10 +38,10 @@ var (
 )
 
 // FinalizeUsage closes [from, to) for one customer and currency at now, the
-// caller's clock: the window's pending owed charges, usage priced when it was
-// recorded included, are billed as one usage invoice, due after the customer's net
-// terms. A second close of the same window answers the first invoice. Nil when
-// the window billed nothing.
+// caller's clock: usage through its end posts, and the owed no usage invoice
+// bills yet, whenever it occurred, is billed as one usage invoice, due after
+// the customer's net terms. A second close of the same window answers the
+// first invoice. Nil when nothing was owed.
 func (s *MoneyService) FinalizeUsage(ctx context.Context, customer identity.CustomerID, currency string, from, to, now time.Time) (*gen.BillingInvoice, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
@@ -75,6 +75,9 @@ func (s *MoneyService) FinalizeUsage(ctx context.Context, customer identity.Cust
 }
 
 // finalizeUsageTx bills the window [from, to) at now, the caller's clock.
+// Under the customer's lock no owed transaction is in flight: every one
+// stored after the last usage invoice's cutoff is read, and every one
+// stored later is stored after this invoice's.
 func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer identity.CustomerID, cur string, from, to, now time.Time) (*gen.BillingInvoice, error) {
 	q := d.Gen(ctx)
 	mid, err := merchant.Require(ctx)
@@ -93,13 +96,6 @@ func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer i
 		if _, err := s.WithDatabase(d).at(now).postEverything(ctx, q, merchantID, customerID, cur, earlier(pto, now), usagePostingBilling); err != nil {
 			return err
 		}
-		// The invoice bills the window's owed items; its period runs from where
-		// their charges began (a pricing period's start) to the window's end.
-		start, err := q.EarliestPendingOwedCharge(ctx, gen.EarliestPendingOwedChargeParams{MerchantID: merchantID, CustomerID: customerID, Currency: cur,
-			WindowStartsAt: pfrom, WindowEndsAt: pto})
-		if err != nil {
-			return err
-		}
 		existing, err := q.GetUsageInvoiceOfWindow(ctx, gen.GetUsageInvoiceOfWindowParams{MerchantID: merchantID, CustomerID: customerID, Currency: cur,
 			PeriodEndsAt: pto, WindowStartsAt: pfrom})
 		if err == nil {
@@ -109,18 +105,20 @@ func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer i
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		sources, err := q.SumPendingOwedItemAmountBySourceInPeriod(ctx, gen.SumPendingOwedItemAmountBySourceInPeriodParams{
-			MerchantID: merchantID, CustomerID: customerID, Currency: cur, PeriodStartsAt: pfrom, PeriodEndsAt: pto})
+		// The invoice bills the owed stored since the last one's cutoff, a line
+		// each; its period runs from where their charges began (a pricing
+		// period's start) to the window's end.
+		pending, err := q.ListPendingOwed(ctx, gen.ListPendingOwedParams{MerchantID: merchantID, CustomerID: customerID, Currency: cur})
 		if err != nil {
 			return err
 		}
-		lines := make([]usage.Line, 0, len(sources))
+		lines := make([]usage.Line, 0, len(pending))
 		var receivable int64
-		for _, r := range sources {
-			if r.Amount > 0 {
-				lines = append(lines, usage.Line{Source: r.Source, Amount: r.Amount})
-				receivable += r.Amount
-			}
+		start, through := pfrom, time.Time{}
+		for _, r := range pending {
+			lines = append(lines, usage.Line{Source: r.Line, Amount: r.Amount})
+			receivable += r.Amount
+			start, through = earlier(start, r.StartsAt), later(through, r.ThroughAt)
 		}
 		if receivable == 0 {
 			return nil
@@ -143,7 +141,7 @@ func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer i
 			return err
 		}
 		profile := profiles[customerID]
-		u := usage.Invoice{CustomerID: customerID, Currency: cur, PeriodStart: earlier(start.UTC(), pfrom), PeriodEnd: pto, DueAt: now, Paid: receivable - due,
+		u := usage.Invoice{CustomerID: customerID, Currency: cur, PeriodStart: start.UTC(), PeriodEnd: pto, OwedThrough: through, DueAt: now, Paid: receivable - due,
 			Lines: lines, CollectionMethod: CollectionChargeAutomatically}
 		if profile != nil {
 			if profile.NetTermsDays > 0 {
@@ -156,10 +154,6 @@ func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer i
 		}
 		invoice, err := usage.Create(ctx, d, merchantID, u, now)
 		if err != nil {
-			return err
-		}
-		if _, err := q.AttachPendingOwedItemsToInvoice(ctx, gen.AttachPendingOwedItemsToInvoiceParams{MerchantID: merchantID, CustomerID: customerID,
-			InvoiceID: invoice.ID, Currency: cur, PeriodStartsAt: pfrom, PeriodEndsAt: pto, Now: now}); err != nil {
 			return err
 		}
 		if due > 0 {

@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money/owed"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -34,9 +33,6 @@ const UsageInvoicesInterval = 5 * time.Minute
 var usageOutstanding = []rivertype.JobState{
 	rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled,
 }
-
-// reopenedOwedSource is the line source of owed a chargeback reopened.
-const reopenedOwedSource = owed.ReopenedSource
 
 // UsageInvoiceArgs is one usage pass over every merchant: it bills the due
 // accounts, then queues the due collections. Bill or Collect continues a pass
@@ -120,7 +116,7 @@ func (s *MoneyService) ensureUsageBillingAccount(ctx context.Context, q *gen.Que
 		anchor = *existing.UsageBillingAnchor
 	}
 	next := NextUsageBillingDate(s.now(), anchor)
-	if first, err := q.EarliestPendingOwedAccrual(ctx, gen.EarliestPendingOwedAccrualParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
+	if first, err := q.EarliestPendingOwed(ctx, gen.EarliestPendingOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
 		next = NextUsageBillingDate(first, anchor)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return existing, err
@@ -351,7 +347,7 @@ func (s *MoneyService) BillDueUsageAccount(ctx context.Context, customer uuid.UU
 		// Due next at the bill date while something is pending. The check
 		// completes with the invoice: a failed one leaves the account due.
 		var next *time.Time
-		if _, err := q.EarliestPendingOwedAccrual(ctx, gen.EarliestPendingOwedAccrualParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
+		if _, err := q.EarliestPendingOwed(ctx, gen.EarliestPendingOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
 			at := *row.UsageNextBillAt
 			if due {
 				at = NextUsageBillingDate(now, *row.UsageBillingAnchor)
@@ -373,12 +369,18 @@ func (s *MoneyService) billPendingUsage(ctx context.Context, d *db.DB, customer 
 	if err != nil {
 		return false, err
 	}
-	from, err := q.EarliestPendingOwedAccrual(ctx, gen.EarliestPendingOwedAccrualParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
+	lines, err := q.ListPendingOwed(ctx, gen.ListPendingOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
+	if err != nil || len(lines) == 0 {
 		return false, err
+	}
+	var pending int64
+	reopened := false
+	from := lines[0].FirstAt
+	for _, line := range lines {
+		pending += line.Amount
+		from = earlier(from, line.FirstAt)
+		// Owed a chargeback reopened is billed at once, whatever the minimum.
+		reopened = reopened || line.Reopened
 	}
 	// Each usage invoice ends after the last: a close never ends where one did.
 	cutoff := now.Add(time.Microsecond)
@@ -388,17 +390,6 @@ func (s *MoneyService) billPendingUsage(ctx context.Context, d *db.DB, customer 
 	}
 	if !last.Before(cutoff) {
 		cutoff = last.Add(time.Microsecond)
-	}
-	sources, err := q.SumPendingOwedItemAmountBySourceInPeriod(ctx, gen.SumPendingOwedItemAmountBySourceInPeriodParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, PeriodStartsAt: from, PeriodEndsAt: cutoff})
-	if err != nil {
-		return false, err
-	}
-	var pending int64
-	reopened := false
-	for _, source := range sources {
-		pending += source.Amount
-		// Owed a chargeback reopened is billed at once, whatever the minimum.
-		reopened = reopened || source.Source == reopenedOwedSource && source.Amount > 0
 	}
 	claimed, err := q.SumOwedInvoiceClaims(ctx, gen.SumOwedInvoiceClaimsParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
 	if err != nil {
