@@ -1081,6 +1081,11 @@
     "OR-J06-S153": [
       "TestMerchantConfigEdits/OR-J06-S153/concurrent-edits-without-a-revision-each-merge-over-the-last"
     ],
+    "OR-J06-S154": [
+      "TestPSPControls/OR-J06-S154/on-vault-a-duplicate-psp-re-keyed-or-archived-clears-its-finding",
+      "TestPSPControls/OR-J06-S154/on-vault-a-duplicate-psp-re-keyed-or-archived-clears-its-finding/re-keyed",
+      "TestPSPControls/OR-J06-S154/on-vault-a-duplicate-psp-re-keyed-or-archived-clears-its-finding/archived"
+    ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
     ],

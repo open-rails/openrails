@@ -1968,6 +1968,11 @@
       "name": "Concurrent configuration edits without a revision each merge over the last; one naming a stale revision is refused"
     },
     {
+      "id": "OR-J06-S154",
+      "journey": "J06",
+      "name": "On Vault, a duplicate PSP re-keyed or archived clears its duplicate-account finding"
+    },
+    {
       "id": "OR-J06-S14",
       "journey": "J06",
       "name": "A threshold finding flapping within a day alerts once"
