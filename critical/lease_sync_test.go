@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net/http"

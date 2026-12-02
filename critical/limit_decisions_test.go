@@ -506,9 +506,8 @@ func TestLimitDecisions(t *testing.T) {
 		// The customer's own $40 overrides the cap.
 		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 40_000_000}}})
 		require.NoError(t, err)
-		set, window = view()
+		set, _ = view()
 		require.EqualValues(t, 20_000_000, set.CreditLine, "$40 less the $20 owed")
 		require.Equal(t, billing.DenyInsufficientCredit, set.BalanceDenyCode)
-
 	})
 }
