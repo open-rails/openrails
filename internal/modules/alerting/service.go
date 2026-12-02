@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/shared/httpx"
@@ -21,7 +22,8 @@ import (
 
 // Deps wires the alerting service.
 type Deps struct {
-	DB *db.DB
+	DB         *db.DB
+	Admissions *destructive.Admissions
 	// Email is the outbound alert-email sender seam (may be nil: email
 	// deliveries then raise an undeliverable finding and wait for one).
 	Email *MailSender
@@ -35,6 +37,7 @@ type Deps struct {
 // Service owns merchant notifications and the merchant's alert webhooks.
 type Service struct {
 	db               *db.DB
+	admissions       *destructive.Admissions
 	store            *store
 	deliverer        *deliverer
 	clock            clockwork.Clock
@@ -50,11 +53,12 @@ func NewService(deps Deps) *Service {
 	}
 	st := newStore(deps.DB)
 	return &Service{
-		db:        deps.DB,
-		store:     st,
-		deliverer: newDeliverer(deps.DB, deps.Email, deps.Outbound),
-		clock:     clock,
-		outbound:  deps.Outbound,
+		db:         deps.DB,
+		admissions: deps.Admissions,
+		store:      st,
+		deliverer:  newDeliverer(deps.DB, deps.Email, deps.Outbound),
+		clock:      clock,
+		outbound:   deps.Outbound,
 	}
 }
 

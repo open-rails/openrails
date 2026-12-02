@@ -69,9 +69,8 @@ func (s *Store) LogOperation(ctx context.Context, intent gen.BillingProviderInte
 	})
 }
 
-// MarkSent records, in the breaker's transaction and under its lock, that
-// the claim holding attempt goes to the provider: the breaker counts it from
-// then. A claim that lost the intent marks nothing.
+// MarkSent fences the provider attempt in the same transaction as the
+// external-write admission.
 func (s *Store) MarkSent(ctx context.Context, merchantID, id uuid.UUID, attempt int32) error {
 	rows, err := s.db.Gen(ctx).MarkProviderIntentSent(ctx, gen.MarkProviderIntentSentParams{MerchantID: merchantID, ID: id, Attempt: attempt})
 	if err != nil {

@@ -82,10 +82,10 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 	if (controls.View{DB: database}).Posture(ctx, selected.ID.UUID()).Limited() {
 		submitter = catalogPlanAddressReader{submitter}
 	}
-	rt.SolanaPlanService = recurring.NewPlanServiceWithReader(submitter, rt.SolanaRPCResolver.ChainReader(), rt.SolanaRPCResolver.RecurringTokens, rt.SolanaRPCResolver.Treasury)
 	if err := rt.WireOneOffDestructiveAdmissions(ctx); err != nil {
 		return fail(err)
 	}
+	rt.SolanaPlanService = recurring.NewPlanServiceWithReader(submitter, rt.SolanaRPCResolver.ChainReader(), rt.SolanaRPCResolver.RecurringTokens, rt.SolanaRPCResolver.Treasury, rt.DestructiveAdmissions)
 	svc, err := service.New(logger, rt)
 	if err != nil {
 		return fail(err)

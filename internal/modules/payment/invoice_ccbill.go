@@ -148,8 +148,7 @@ func (s *InvoiceAttemptService) payInvoiceCCBill(ctx context.Context, in Invoice
 	if err != nil {
 		return err
 	}
-	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := s.db.NewWithPgxTx(tx)
+	return purchase.admitHostedCharge(ctx, mid.UUID(), "ccbill_checkout", attemptID.String(), func(ctx context.Context, d *db.DB) error {
 		q := d.Gen(ctx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: invoice.CustomerID}); err != nil {
 			return err

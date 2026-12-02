@@ -1,6 +1,7 @@
 package nmi_test
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -11,10 +12,31 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/externalwrite"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
+
+type pacingAdmission struct{}
+
+func (pacingAdmission) AdmitExternalWrite(context.Context, destructive.Spend, string, func(context.Context, *db.DB) error) error {
+	return nil
+}
+
+func pacingSaleContext(t *testing.T, client *nmi.NMIClient) context.Context {
+	t.Helper()
+	mid, psp := client.AccountIdentity()
+	ctx := externalwrite.WithChargeDispatch(db.WithPSPID(merchant.WithID(t.Context(), billing.MerchantID(mid)), psp))
+	if err := externalwrite.AdmitCharge(ctx, pacingAdmission{}, destructive.Spend{MerchantID: mid, Class: destructive.Charge}, psp, "pacing_sale", nil); err != nil {
+		t.Fatal(err)
+	}
+	return ctx
+}
 
 func pacedClient(t *testing.T, gateway *nmimock.Mock, merchant uuid.UUID) *nmi.NMIClient {
 	t.Helper()
@@ -197,7 +219,8 @@ func TestRateLimitedSaleIsNotDispatched(t *testing.T) {
 	client := pacedClient(t, gateway, uuid.New())
 	gateway.RateLimitPayments(1)
 	sale := nmi.SaleParams{CustomerVaultID: vault, Amount: 1000, Currency: "USD", OrderID: "order-1"}
-	_, err := client.RunSale(t.Context(), sale)
+	ctx := pacingSaleContext(t, client)
+	_, err := client.RunSale(ctx, sale)
 	var refusal *nmi.CustomerVaultError
 	if !errors.Is(err, nmi.ErrNotDispatched) || !errors.Is(err, nmi.ErrRateLimited) || nmi.RequiresVerification(err) || errors.As(err, &refusal) {
 		t.Fatalf("rate-limited sale: %v", err)
@@ -205,12 +228,24 @@ func TestRateLimitedSaleIsNotDispatched(t *testing.T) {
 	if len(gateway.Sales()) != 0 {
 		t.Fatal("the gateway acted on a rate-limited sale")
 	}
-	if _, err := client.RunSale(t.Context(), sale); err != nil {
+	if _, err := client.RunSale(ctx, sale); err != nil {
 		t.Fatal(err)
 	}
 	sent := arrivals(gateway, "direct")
 	if len(sent) != 2 || sent[1].At.Sub(sent[0].At) < time.Second {
 		t.Fatalf("the next sale did not wait out the backoff: %+v", sent)
+	}
+}
+
+func TestUnadmittedSaleNeverReachesGateway(t *testing.T) {
+	gateway := nmimock.NewUnstarted(nmimock.Options{})
+	vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+	client := pacedClient(t, gateway, uuid.New())
+	mid, psp := client.AccountIdentity()
+	ctx := db.WithPSPID(merchant.WithID(t.Context(), billing.MerchantID(mid)), psp)
+	_, err := client.RunSale(ctx, nmi.SaleParams{CustomerVaultID: vault, Amount: 1000, Currency: "USD", OrderID: "unadmitted"})
+	if !errors.Is(err, nmi.ErrNotDispatched) || !errors.Is(err, externalwrite.ErrChargeNotAdmitted) || len(arrivals(gateway, "direct")) != 0 {
+		t.Fatalf("unadmitted sale reached the gateway: %v", err)
 	}
 }
 
@@ -248,7 +283,7 @@ func TestWritesGoBeforeWaitingReads(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	time.Sleep(100 * time.Millisecond)
-	if _, err := writer.RunSale(t.Context(), nmi.SaleParams{CustomerVaultID: vault, Amount: 1000, Currency: "USD", OrderID: "order-1"}); err != nil {
+	if _, err := writer.RunSale(pacingSaleContext(t, writer), nmi.SaleParams{CustomerVaultID: vault, Amount: 1000, Currency: "USD", OrderID: "order-1"}); err != nil {
 		t.Fatal(err)
 	}
 	wg.Wait()

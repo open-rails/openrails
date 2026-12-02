@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -87,6 +88,11 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 		return out, apperr.Invalidf("an approval names who approves")
 	}
 	p.Reason = reason
+	actorID := strings.TrimPrefix(string(p.Actor), "staff:")
+	actorIssuer := destructive.UnqualifiedActorIssuer
+	if actor, err := destructive.ActorFromContext(ctx); err == nil {
+		actorIssuer, actorID = actor.Issuer, actor.ID
+	}
 	note := "approved by " + strings.TrimPrefix(string(p.Actor), "staff:") + ": " + reason
 	if req.At.IsZero() {
 		return out, errors.New("intents: an approval needs its instant")
@@ -117,7 +123,7 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 			if len(approvable) == 0 {
 				return nil
 			}
-			approved, err := q.ApproveProviderIntents(ctx, gen.ApproveProviderIntentsParams{Now: at, ApprovedBy: string(p.Actor), MerchantID: mid.UUID(), Ids: approvable})
+			approved, err := q.ApproveProviderIntents(ctx, gen.ApproveProviderIntentsParams{Now: at, ApprovedBy: string(p.Actor), OriginatorIssuer: actorIssuer, OriginatorID: actorID, MerchantID: mid.UUID(), Ids: approvable})
 			if err != nil {
 				return fmt.Errorf("intents: approve: %w", err)
 			}
