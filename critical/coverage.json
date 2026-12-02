@@ -4765,7 +4765,7 @@
     {
       "id": "OR-J47-S07",
       "journey": "J47",
-      "name": "Checkout attribution is normalized and bounded, a bad field dropped without refusing the sale, kept first, and the referrer keeps only its host"
+      "name": "Checkout attribution from the customer or the merchant is normalized and bounded, a bad field (a card number too) dropped without refusing the sale, kept first, and the referrer keeps only its host"
     },
     {
       "id": "OR-J47-S09",

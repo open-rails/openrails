@@ -484,13 +484,14 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, invoice.ID, reopened.ID)
 		require.Equal(t, "newsletter", *checkoutOf(t, a, invoice.ID).Attribution.Source, "the open invoice keeps its first attribution")
 
-		// An @creator source still makes the invoice, without that field.
+		// An @creator source or a card number still makes the checkout, without that field.
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: creator.ID}},
-			Attribution: &billing.Attribution{Source: ptr("@creator"), Campaign: ptr("launch")}})
+			Attribution: &billing.Attribution{Source: ptr("@creator"), Campaign: ptr("launch"), Affiliate: ptr("4242424242424242")}})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		made := readCheckout(t, raw)
 		kept := checkoutOf(t, a, made.ID).Attribution
 		require.Nil(t, kept.Source)
+		require.Nil(t, kept.Affiliate)
 		require.Equal(t, "launch", *kept.Campaign)
 
 		app, err := a.alphaRemote.CreateCheckoutSession(t.Context(), "funnel-attribution-app", billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: merchantPrice.ID}},
