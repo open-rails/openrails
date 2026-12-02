@@ -3826,6 +3826,9 @@
     "OR-J04-S102": [
       "TestHostDeps/OR-J04-S102/OPENRAILS_CONFIG-names-the-configuration-file-when-config-is-unset"
     ],
+    "OR-J04-S105": [
+      "TestHostDeps/OR-J04-S105/a-prune-whose-log-directory-cannot-be-written-refuses-before-it-reads-or-changes-anything"
+    ],
     "OR-J04-S104": [
       "TestHostDeps/OR-J04-S104/the-metrics-report-the-event-store-as-an-optional-dependency-that-goes-down-and-comes-back"
     ],

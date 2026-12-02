@@ -48,6 +48,25 @@ func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe 
 }
 
 func TestHostDeps(t *testing.T) {
+	t.Run("OR-J04-S105/a-prune-whose-log-directory-cannot-be-written-refuses-before-it-reads-or-changes-anything", func(t *testing.T) {
+		w := newWorld(t)
+		file := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(file, []byte("not a directory"), 0600))
+		logDir := filepath.Join(file, "logs")
+		output, err := hostCLIResult(t, w, "prune", "--merchant", "alpha", "--log-dir", logDir)
+		require.Error(t, err, "%s", output)
+		require.Contains(t, output, "prune log directory")
+		require.Contains(t, output, logDir)
+		require.Contains(t, output, "pass --log-dir")
+
+		logDir = t.TempDir()
+		output, err = hostCLIResult(t, w, "prune", "--merchant", "alpha", "--log-dir", logDir)
+		require.Error(t, err, "%s", output)
+		require.Contains(t, output, "no armed PSP")
+		logs, err := os.ReadDir(logDir)
+		require.NoError(t, err)
+		require.Empty(t, logs, "a prune that fails before its report leaves no empty log")
+	})
 	t.Run("OR-J04-S104/the-metrics-report-the-event-store-as-an-optional-dependency-that-goes-down-and-comes-back", func(t *testing.T) {
 		w := newWorld(t)
 		proxy := newStorageLink(t, os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR"))

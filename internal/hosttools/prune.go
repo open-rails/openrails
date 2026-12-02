@@ -77,6 +77,18 @@ func Prune(ctx context.Context, logger *slog.Logger, opts PruneOptions) error {
 	if opts.Out == nil {
 		opts.Out = io.Discard
 	}
+	started := time.Now().UTC()
+	logFile, err := openPruneLog(opts.LogDir, started)
+	if err != nil {
+		return err
+	}
+	logged := false
+	defer func() {
+		_ = logFile.Close()
+		if !logged {
+			_ = os.Remove(logFile.Name())
+		}
+	}()
 	since, err := parseProviderTime(opts.Since, "since")
 	if err != nil {
 		return err
@@ -100,7 +112,6 @@ func Prune(ctx context.Context, logger *slog.Logger, opts PruneOptions) error {
 	defer lease.Release()
 	ctx = lease.Context()
 	apply := opts.ExpectRows != nil
-	started := time.Now().UTC()
 	return rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		targets, err := pruneTargets(ctx, logger, rt, opts.PSP, opts.Rails)
 		if err != nil {
@@ -131,11 +142,9 @@ func Prune(ctx context.Context, logger *slog.Logger, opts PruneOptions) error {
 			converged = &pruneConverge{RunID: res.RunID, Findings: res.Findings, AutoFixed: res.AutoFixed,
 				ReconcileRequired: res.ReconcileRequired, RequiresReview: res.RequiresReview}
 		}
-		logPath, err := writePruneLog(opts.LogDir, started, merchantID, apply, since, until, targets, converged)
-		if err != nil {
-			return err
-		}
-		return renderPrune(opts.Out, opts.Format, logPath, apply, targets, converged)
+		writePruneLog(logFile, started, merchantID, apply, since, until, targets, converged)
+		logged = true
+		return renderPrune(opts.Out, opts.Format, logFile.Name(), apply, targets, converged)
 	})
 }
 
@@ -189,19 +198,22 @@ func pruneTargets(ctx context.Context, logger *slog.Logger, rt *providerRuntime,
 
 func pruneRows(r reconcile.PruneResult) int { return r.Subscriptions + r.Payments }
 
-func writePruneLog(logDir string, started time.Time, merchantID billing.MerchantID, apply bool, since, until time.Time, targets []pruneTarget, converged *pruneConverge) (string, error) {
+func openPruneLog(logDir string, started time.Time) (*os.File, error) {
 	if strings.TrimSpace(logDir) == "" {
 		logDir = "."
 	}
 	if err := os.MkdirAll(logDir, 0o750); err != nil {
-		return "", fmt.Errorf("create prune log dir: %w", err)
+		return nil, fmt.Errorf("create prune log directory %q (pass --log-dir to choose a writable directory): %w", logDir, err)
 	}
 	path := filepath.Join(logDir, fmt.Sprintf("prune-%s-%s.log", started.Format("20060102T150405Z"), uuid.NewString()[:8]))
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- logDir is an operator CLI flag, not request input
 	if err != nil {
-		return "", fmt.Errorf("open prune log: %w", err)
+		return nil, fmt.Errorf("open prune log directory %q (pass --log-dir to choose a writable directory): %w", logDir, err)
 	}
-	defer func() { _ = f.Close() }()
+	return f, nil
+}
+
+func writePruneLog(f *os.File, started time.Time, merchantID billing.MerchantID, apply bool, since, until time.Time, targets []pruneTarget, converged *pruneConverge) {
 	phase := "planned"
 	if apply {
 		phase = "applied"
@@ -250,7 +262,6 @@ func writePruneLog(logDir string, started time.Time, merchantID billing.Merchant
 		writeLogLine(f, now, fields...)
 	}
 	writeLogLine(f, now, lf("event", "summary"), lf("phase", phase), lf("prune", formatPruneCounts(summarizePrune(targets, apply))))
-	return path, nil
 }
 
 func renderPrune(w io.Writer, format, logPath string, apply bool, targets []pruneTarget, converged *pruneConverge) error {
