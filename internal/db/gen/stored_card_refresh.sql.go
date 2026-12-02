@@ -272,7 +272,8 @@ func (q *Queries) ResolveStoredCardVaultHold(ctx context.Context, arg ResolveSto
 }
 
 const stampAccountUpdaterChecked = `-- name: StampAccountUpdaterChecked :execrows
-UPDATE billing.payment_methods SET account_updater_checked_at = $1::timestamptz
+UPDATE billing.payment_methods
+SET account_updater_checked_at = GREATEST($1::timestamptz, account_updater_checked_at + interval '1 microsecond')
 WHERE merchant_id = $2 AND id = $3
 `
 
@@ -283,7 +284,8 @@ type StampAccountUpdaterCheckedParams struct {
 }
 
 // A card is checked when its holder answered, refused it for good, or could
-// not take its answer.
+// not take its answer. Every check moves the stamp forward, even on a clock
+// that has not: the next request's key names the card's last check.
 func (q *Queries) StampAccountUpdaterChecked(ctx context.Context, arg StampAccountUpdaterCheckedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, stampAccountUpdaterChecked, arg.CheckedAt, arg.MerchantID, arg.ID)
 	if err != nil {
