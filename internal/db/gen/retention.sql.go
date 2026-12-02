@@ -97,6 +97,33 @@ func (q *Queries) DeleteClosedUsageTotals(ctx context.Context, arg DeleteClosedU
 	return result.RowsAffected(), nil
 }
 
+const deleteConsumptionsBefore = `-- name: DeleteConsumptionsBefore :execrows
+DELETE FROM billing.consumptions c
+WHERE (c.merchant_id, c.id, c.limit_key) IN (
+    SELECT e.merchant_id, e.id, e.limit_key
+    FROM billing.consumptions e
+    WHERE e.merchant_id = $1::uuid AND e.window_ends_at < $2::timestamptz
+    ORDER BY e.window_ends_at
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type DeleteConsumptionsBeforeParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// A consumption's row stopped counting before cutoff.
+func (q *Queries) DeleteConsumptionsBefore(ctx context.Context, arg DeleteConsumptionsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteConsumptionsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteFinishedOutboxIntentsBefore = `-- name: DeleteFinishedOutboxIntentsBefore :execrows
 DELETE FROM billing.provider_intents
 WHERE merchant_id = $1::uuid
@@ -476,6 +503,12 @@ FROM (
        FROM billing.limit_windows lw
       WHERE ($1::uuid IS NULL OR lw.merchant_id > $1::uuid)
         AND lw.source_id IS NULL AND lw.window_ends_at < $12::timestamptz
+      ORDER BY 1 LIMIT $3::int)
+    UNION
+    (SELECT DISTINCT cs.merchant_id AS mid
+       FROM billing.consumptions cs
+      WHERE ($1::uuid IS NULL OR cs.merchant_id > $1::uuid)
+        AND cs.window_ends_at < $12::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT le.merchant_id AS mid

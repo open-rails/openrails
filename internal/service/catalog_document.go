@@ -20,7 +20,7 @@ import (
 // it changes nothing. A field at its empty value is left out, as a document
 // that never named it. A price key is its current version; an archived key
 // with earlier versions names that version by id. Without the event store,
-// meters, limits and metered prices, which it could not apply, are left out.
+// metered prices, which it could not apply, are left out.
 func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application, error) {
 	return catalogReadLocked(ctx, s, func(ctx context.Context, scoped *Service) (*catalogwire.Application, error) {
 		mid, err := merchant.Require(ctx)
@@ -53,14 +53,21 @@ func catalogDocument(state catalogState, revision int64, usage bool) (*catalogwi
 		return out
 	}
 	products, meters, limits := map[string]object{}, map[string]object{}, map[string]object{}
+	tiers := object{}
+	var defaults json.RawMessage
 	for obj, st := range state {
 		switch {
 		case obj.kind == billing.CatalogObjectProduct:
 			products[obj.key] = declared(obj.kind, st)
-		case obj.kind == billing.CatalogObjectMeter && usage:
+		case obj.kind == billing.CatalogObjectMeter:
 			meters[obj.key] = declared(obj.kind, st)
-		case obj.kind == billing.CatalogObjectLimit && usage:
+		case obj.kind == billing.CatalogObjectLimit:
 			limits[obj.key] = declared(obj.kind, st)
+		case obj.kind == billing.CatalogObjectGrant && emptyCatalogValue(st.fields["entitlements"]):
+		case obj.kind == billing.CatalogObjectGrant && obj.key == "":
+			defaults = st.fields["entitlements"]
+		case obj.kind == billing.CatalogObjectGrant:
+			tiers[obj.key] = st.fields["entitlements"]
 		}
 	}
 	for obj, st := range state {
@@ -94,6 +101,12 @@ func catalogDocument(state catalogState, revision int64, usage bool) (*catalogwi
 		prices[obj.priceKey] = value
 	}
 	document := object{"schema_version": catalogwire.ApplicationSchemaVersion, "expected_catalog_revision": revision}
+	if defaults != nil {
+		document["default_entitlements"] = defaults
+	}
+	if len(tiers) > 0 {
+		document["tier_entitlements"] = tiers
+	}
 	for name, collection := range map[string]map[string]object{"products": products, "meters": meters, "limits": limits} {
 		if len(collection) > 0 {
 			document[name] = collection

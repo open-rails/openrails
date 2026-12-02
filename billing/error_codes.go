@@ -101,6 +101,15 @@ const CodeRevisionMismatch ErrorCode = "revision_mismatch"
 // CodeLimitNotFound: the catalog declares no limit under the key.
 const CodeLimitNotFound ErrorCode = "limit_not_found"
 
+// Consumption codes.
+const (
+	// CodeMeterPriced: a metered price prices the meter, so its usage is
+	// reported through a Gate, not consumed.
+	CodeMeterPriced ErrorCode = "meter_priced"
+	// CodeConsumptionNotFound: no consumption of the merchant has the id.
+	CodeConsumptionNotFound ErrorCode = "consumption_not_found"
+)
+
 // CodeTrustTierPending: the customer's first trust tier waits for a replica
 // that serves the merchant's active trust rules; it is refused alone.
 const CodeTrustTierPending ErrorCode = "trust_tier_pending"
@@ -481,11 +490,13 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCatalogRevisionConflict, 409, invalid, "The catalog changed during the application; retry."},
 	{CodeUsageMeterNotFound, 404, invalid, "The usage meter does not exist."},
 	{CodeUsageMeterInvalid, 400, invalid, "The meter definition is invalid."},
-	{CodeEventStoreRequired, 409, invalid, "The deployment has no event store (ClickHouse): usage reporting, meters, limits, metered prices, spend windows, failed-usage windows and usage history are off."},
+	{CodeEventStoreRequired, 409, invalid, "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off."},
 	{CodeUsageNotPriced, 422, invalid, "A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field."},
 	{CodeMeterInUse, 409, invalid, "The meter is referenced and cannot change this way."},
 	{CodeMeterPriceConflict, 409, invalid, "The meter and its metered price disagree."},
 	{CodeLimitNotFound, 404, invalid, "The catalog declares no limit under this key."},
+	{CodeMeterPriced, 409, invalid, "A metered price prices the meter: report its usage through a Gate."},
+	{CodeConsumptionNotFound, 404, invalid, "No consumption has this id."},
 	{CodeTrustTierPending, 503, fault, "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly."},
 	{CodeLeaseNotFound, 404, invalid, "No lease of the merchant has this id, which is older than the replay horizon; start a new lease."},
 	{CodeUsageOutOfOrder, 409, invalid, "A usage item skips a number the lease has not settled; send the items in order."},

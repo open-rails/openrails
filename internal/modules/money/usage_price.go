@@ -55,6 +55,17 @@ func (s *MoneyService) CardsInForce(ctx context.Context, q *gen.Queries, eventTy
 	return json.Marshal(cards)
 }
 
+// Unpriced reports an event type no metered price prices in any currency:
+// its usage costs nothing.
+func (s *MoneyService) Unpriced(ctx context.Context, q *gen.Queries, eventType string) (bool, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return false, err
+	}
+	rows, err := q.ListUsageRatingCards(ctx, gen.ListUsageRatingCardsParams{MerchantID: mid.UUID(), EventType: strings.TrimSpace(eventType)})
+	return len(rows) == 0, err
+}
+
 // loadPrints reads the cards of prints; a print not yet committed is absent.
 func loadPrints(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, prints []string) (usagePrints, error) {
 	out := usagePrints{}

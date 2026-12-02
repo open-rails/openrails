@@ -105,8 +105,10 @@ func (u *storeUsage) Limit(ctx context.Context, customer uuid.UUID, c limits.Cla
 	return s, h.ResetsAt(ctx, c, s), nil
 }
 
-// rows are a viewed customer's limit rows: every viewed customer's, read at
-// once, back as far as the longest rolling or rate limit counts.
+// rows are a viewed customer's limit rows, its consumptions' and the event
+// store's: every viewed customer's, read at once, back as far as the longest
+// rolling or rate limit counts. The consumptions are read in the views'
+// snapshot, before the store.
 func (u *storeUsage) rows(ctx context.Context, customer uuid.UUID) ([]eventstore.LimitRow, error) {
 	if u.loaded != nil {
 		return u.loaded[customer], nil
@@ -131,10 +133,22 @@ func (u *storeUsage) rows(ctx context.Context, customer uuid.UUID) ([]eventstore
 			customers = append(customers, vp.CustomerID)
 		}
 	}
+	ids := make([]uuid.UUID, len(customers))
+	for i, c := range customers {
+		ids[i] = c.UUID()
+	}
+	consumed, err := v.q.ListConsumedUnits(ctx, gen.ListConsumedUnitsParams{MerchantID: r.merchant, CustomerIds: ids, Since: since})
+	if err != nil {
+		return nil, err
+	}
 	rows, err := u.store.LimitUsage(ctx, customers, since)
 	if err != nil {
 		return nil, err
 	}
+	for _, c := range consumed {
+		rows = append(rows, eventstore.LimitRow{CustomerID: billing.CustomerID(c.CustomerID), Key: c.LimitKey, WindowStartsAt: c.WindowStartsAt.UTC(), Units: c.Units})
+	}
+	rows = limits.MergeRows(rows)
 	u.loaded = map[uuid.UUID][]eventstore.LimitRow{}
 	for _, c := range customers {
 		u.loaded[c.UUID()] = []eventstore.LimitRow{}

@@ -49,6 +49,7 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, r
 			}
 		}
 	}
+	plan.planGrants(params, live, revision)
 	for _, key := range slices.Sorted(maps.Keys(params.Products)) {
 		decl := params.Products[key]
 		obj := productObject(key)
@@ -133,6 +134,36 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, r
 		}
 	}
 	return plan, nil
+}
+
+// planGrants admits the document's granted keys: a list not yet stored, or
+// one it changes at the catalog revision it expects; an equal list changes
+// nothing.
+func (p *catalogPlan) planGrants(params catalogwire.Application, live catalogState, revision int64) {
+	grants := map[string][]string{}
+	if params.DefaultEntitlements.Set {
+		grants[""] = params.DefaultEntitlements.Value
+	}
+	maps.Copy(grants, params.TierEntitlements)
+	for _, tier := range slices.Sorted(maps.Keys(grants)) {
+		keys := append([]string{}, slices.Sorted(slices.Values(grants[tier]))...)
+		current := live[grantObject(tier)]
+		switch {
+		case current != nil && bytes.Equal(current.fields["entitlements"], catalogJSON(keys)):
+		case current == nil || params.ExpectedCatalogRevision != nil && *params.ExpectedCatalogRevision == revision:
+			if tier == "" {
+				p.document.DefaultEntitlements = catalogwire.Value(keys)
+				continue
+			}
+			if p.document.TierEntitlements == nil {
+				p.document.TierEntitlements = map[string][]string{}
+			}
+			p.document.TierEntitlements[tier] = keys
+		default:
+			p.conflicts = append(p.conflicts, billing.CatalogConflict{Object: billing.CatalogObjectGrant, Key: tier,
+				ExpectedRevision: params.ExpectedCatalogRevision, CurrentRevision: &revision})
+		}
+	}
 }
 
 // admit leaves an equal stale declaration out of execution altogether. An

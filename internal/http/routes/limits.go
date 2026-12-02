@@ -10,9 +10,9 @@ import (
 var limitErrors = []billing.ErrorCode{billing.CodeLimitNotFound, "catalog_revision_conflict", "invalid_param", "resource_conflict", "revision_mismatch"}
 
 // limitsRoutes is usage limits: the catalog's declarations, where a customer
-// stands on each in its current window, a gate's lease sync, and staff
-// adjusting a window. A limit's capacity comes from the customer's
-// products, or an override set with UpdateCustomer.
+// stands on each in its current window, exact consumptions, a gate's lease
+// sync, and staff adjusting a window. A customer holds a limit while granted
+// its key: by every customer's or its trust tier's grant, or a product.
 var limitsRoutes = []Route{
 	{Method: GET, Path: "/v1/catalog/limits", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListLimits", Level: LevelRead,
 		Cache: billing.ReadMeters,
@@ -23,18 +23,35 @@ var limitsRoutes = []Route{
 		Cache:     billing.ReadMeters,
 		Doc:       "GetLimit reads one metered limit.",
 		Responses: []Reply{{200, billing.Limit{}}}, Errors: codes(billing.CodeLimitNotFound), Handler: h(handlers.GetLimit)},
-	{Method: PUT, Path: "/v1/catalog/limits/{key}", EventStore: true, Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetLimit", Level: LevelUpdate,
+	{Method: PUT, Path: "/v1/catalog/limits/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetLimit", Level: LevelUpdate,
 		Args: []any{""},
-		Doc: "SetLimit declares the limit under key whole, creating it or changing it. A limit with windows keeps " +
-			"its audience, measurement and window (billing.ErrConflict).",
+		Doc: "SetLimit declares the limit under key whole, creating it or changing it. A limit that counted usage " +
+			"keeps its measurement and window (billing.ErrConflict).",
 		Request: billing.SetLimitParams{}, Responses: []Reply{{200, billing.Limit{}}}, Errors: codes(limitErrors...), Handler: h(handlers.SetLimit)},
 
-	{Method: GET, Path: "/v1/app/limits", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "ListCustomerLimits",
-		Doc: "ListCustomerLimits is where params.CustomerID stands on every limit in its current window, in one " +
-			"page.",
+	{Method: GET, Path: "/v1/app/limits", Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "ListCustomerLimits",
+		Doc: "ListCustomerLimits is where params.CustomerID stands on each of its lines in its current window, " +
+			"then a balance line per currency, in one page: on each named meter and reset the limit with the " +
+			"largest capacity the customer holds, and each rated-spend limit it holds.",
 		Query: billing.CustomerLimitListParams{}, Responses: []Reply{{200, billing.ListPage[billing.CustomerLimit]{}}}, Errors: withCustomer(), Handler: h(handlers.ListCustomerLimits)},
-	{Method: GET, Path: "/v1/me/limits", EventStore: true, Group: Customer, Auth: AuthCustomer,
+	{Method: GET, Path: "/v1/me/limits", Group: Customer, Auth: AuthCustomer,
 		Responses: []Reply{{200, billing.ListPage[billing.CustomerLimit]{}}}, Handler: h(handlers.ListMyLimits)},
+	{Method: POST, Path: "/v1/app/consumptions", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "Consume", IdempotencyKey: true,
+		Doc: "Consume takes params.Quantity units (1 when zero) of a named meter from params.CustomerID's limits " +
+			"on it exactly, under the customer's lock: for an action rare enough to decide one at a time, such as a " +
+			"vote. It answers the customer's lines on the meter after it. A line the units do not fit is refused " +
+			"limit_reached with its reset, and a customer holding no limit on the meter allowance_not_granted, as " +
+			"the consumption's Refusal: nothing is taken. idempotencyKey is required: a retry with it for the " +
+			"customer answers the same consumption; with another meter or quantity it is idempotency_key_reused. " +
+			"A meter a metered price prices is refused meter_priced: its usage goes through a Gate. Release the " +
+			"consumption if the action fails.",
+		Request: billing.ConsumeParams{}, Responses: []Reply{{201, billing.Consumption{}}, {200, billing.Consumption{}}},
+		Errors: withCustomer("idempotency_key_required", "idempotency_key_reused", "invalid_param", billing.CodeMeterPriced), Handler: h(handlers.Consume)},
+	{Method: POST, Path: "/v1/app/consumptions/{id}/release", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "ReleaseConsumption",
+		Args: []any{billing.ConsumptionID{}},
+		Doc: "ReleaseConsumption gives a consumption's units back when the action it admitted failed: they count " +
+			"no more. Releasing it again answers it released.",
+		Responses: []Reply{{200, billing.Consumption{}}}, Errors: codes("invalid_param", billing.CodeConsumptionNotFound), Handler: h(handlers.ReleaseConsumption)},
 	{Method: POST, Path: "/v1/app/leases/sync", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "SyncLeases",
 		Doc: "SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate). A sync carries the " +
 			"lease's usage, numbered within the lease, what its gate has had in flight across a sync and the " +
@@ -47,7 +64,7 @@ var limitsRoutes = []Route{
 			"movement of the customer's balance.",
 		Request: billing.SyncLeasesParams{}, Responses: []Reply{{200, billing.SyncLeasesResult{}}},
 		Errors: codes("currency_unsupported", "idempotency_key_reused", "invalid_param", "resource_conflict", billing.CodeLeaseNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageOutOfOrder), Handler: h(handlers.SyncLeases)},
-	{Method: POST, Path: "/v1/admin/customers/{customer_id}/limit-resets", EventStore: true, Group: Admin, Auth: AuthMerchant, Name: "ResetCustomerLimit", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
+	{Method: POST, Path: "/v1/admin/customers/{customer_id}/limit-resets", Group: Admin, Auth: AuthMerchant, Name: "ResetCustomerLimit", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
 		Args:    []any{billing.CustomerID{}},
 		Doc:     "ResetCustomerLimit restarts the customer's current calendar week or month of a limit now: usage admitted from then counts in the new window. Live holds remain. A repeated SourceID returns the current standing without resetting again. params.Reason is why; the staff action audit records it with who asked.",
 		Request: billing.ResetCustomerLimitParams{}, Responses: []Reply{{200, billing.CustomerLimit{}}}, Errors: withCustomer("idempotency_key_reused", "invalid_param", billing.CodeLimitNotFound), Handler: h(handlers.ResetCustomerLimit)},

@@ -536,8 +536,8 @@ function DefaultRateSection({
           <ContractFact
             label={adminText("Allowance")}
             value={
-              card.allowance?.included !== undefined
-                ? `${card.allowance.included.toLocaleString()} included`
+              card.included !== undefined
+                ? `${card.included.toLocaleString()} included`
                 : "None"
             }
           />

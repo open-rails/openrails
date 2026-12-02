@@ -103,10 +103,3 @@ type MatrixCell struct {
 	UnitAmount    int64 `json:"unit_amount,string"`
 	MaximumAmount int64 `json:"maximum_amount,omitempty,string"`
 }
-
-// Allowance is usage included before the price applies: Included units per
-// period (and per matrix cell), in the price's units: units of divide_by for
-// a per-unit price.
-type Allowance struct {
-	Included int64 `json:"included,omitempty"`
-}

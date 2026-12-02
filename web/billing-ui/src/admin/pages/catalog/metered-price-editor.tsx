@@ -993,8 +993,8 @@ function RateSummary({ values }: { values: EditorValues }) {
       currency: request.currency,
       metered: { meter: "", ...request.terms },
     })
-    if (request.terms.allowance?.included !== undefined) {
-      summary += ` · ${request.terms.allowance.included.toLocaleString()} included`
+    if (request.terms.included !== undefined) {
+      summary += ` · ${request.terms.included.toLocaleString()} included`
     }
   } catch {
     // Incomplete form state is expected while editing.

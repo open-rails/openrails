@@ -99,8 +99,7 @@ products:
         currency: usd
         metered:
           meter: public-egress
-          allowance:
-            included: 1
+          included: 1
           pricing:
             model: per_unit
             per_unit:
@@ -135,8 +134,7 @@ products:
         currency: usd
         metered:
           meter: spaces-storage
-          allowance:
-            included: 250
+          included: 250
           pricing:
             model: per_unit
             per_unit:
@@ -148,8 +146,7 @@ products:
         currency: usd
         metered:
           meter: spaces-egress
-          allowance:
-            included: 1024
+          included: 1024
           pricing:
             model: per_unit
             per_unit:

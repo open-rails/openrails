@@ -694,7 +694,7 @@ func (c *Client) GetLimit(ctx context.Context, key string) (*billing.Limit, erro
 }
 
 // SetLimit declares the limit under key whole, creating it or changing it. A
-// limit with windows keeps its audience, measurement and window
+// limit that counted usage keeps its measurement and window
 // (billing.ErrConflict).
 func (c *Client) SetLimit(ctx context.Context, key string, params billing.SetLimitParams) (*billing.Limit, error) {
 	var out billing.Limit
@@ -704,11 +704,43 @@ func (c *Client) SetLimit(ctx context.Context, key string, params billing.SetLim
 	return &out, nil
 }
 
-// ListCustomerLimits is where params.CustomerID stands on every limit in its
-// current window, in one page.
+// ListCustomerLimits is where params.CustomerID stands on each of its lines
+// in its current window, then a balance line per currency, in one page: on
+// each named meter and reset the limit with the largest capacity the
+// customer holds, and each rated-spend limit it holds.
 func (c *Client) ListCustomerLimits(ctx context.Context, params billing.CustomerLimitListParams) (*billing.ListPage[billing.CustomerLimit], error) {
 	var out billing.ListPage[billing.CustomerLimit]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/limits", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Consume takes params.Quantity units (1 when zero) of a named meter from
+// params.CustomerID's limits on it exactly, under the customer's lock: for
+// an action rare enough to decide one at a time, such as a vote. It answers
+// the customer's lines on the meter after it. A line the units do not fit is
+// refused limit_reached with its reset, and a customer holding no limit on
+// the meter allowance_not_granted, as the consumption's Refusal: nothing is
+// taken. idempotencyKey is required: a retry with it for the customer
+// answers the same consumption; with another meter or quantity it is
+// idempotency_key_reused. A meter a metered price prices is refused
+// meter_priced: its usage goes through a Gate. Release the consumption if
+// the action fails.
+func (c *Client) Consume(ctx context.Context, idempotencyKey string, params billing.ConsumeParams) (*billing.Consumption, error) {
+	var out billing.Consumption
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/consumptions", idempotencyKey: idempotencyKey, body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReleaseConsumption gives a consumption's units back when the action it
+// admitted failed: they count no more. Releasing it again answers it
+// released.
+func (c *Client) ReleaseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
+	var out billing.Consumption
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/consumptions/{id}/release", args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

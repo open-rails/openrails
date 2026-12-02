@@ -37,42 +37,32 @@ func (q *Queries) AttachEventStore(ctx context.Context, storeID uuid.UUID) (uuid
 }
 
 const countMerchantUsageCatalog = `-- name: CountMerchantUsageCatalog :one
-SELECT (SELECT count(*) FROM billing.catalog_meters m WHERE m.merchant_id = $1::uuid)::bigint AS meters,
-       (SELECT count(*) FROM billing.catalog_limits l WHERE l.merchant_id = $1::uuid)::bigint AS limits
+SELECT count(*)::bigint AS metered_prices FROM billing.prices
+WHERE merchant_id = $1::uuid AND kind = 'metered' AND NOT archived AND deleted_at IS NULL
 `
 
-type CountMerchantUsageCatalogRow struct {
-	Meters int64
-	Limits int64
-}
-
-// One merchant's dormant usage catalog.
-func (q *Queries) CountMerchantUsageCatalog(ctx context.Context, merchantID uuid.UUID) (CountMerchantUsageCatalogRow, error) {
+// One merchant's dormant metered prices.
+func (q *Queries) CountMerchantUsageCatalog(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantUsageCatalog, merchantID)
-	var i CountMerchantUsageCatalogRow
-	err := row.Scan(&i.Meters, &i.Limits)
-	return i, err
+	var metered_prices int64
+	err := row.Scan(&metered_prices)
+	return metered_prices, err
 }
 
 const listUsageCatalogObjects = `-- name: ListUsageCatalogObjects :many
-SELECT o.merchant_id, o.kind, count(*)::bigint AS objects
-FROM (
-    SELECT merchant_id, 'meters'::text AS kind FROM billing.catalog_meters
-    UNION ALL SELECT merchant_id, 'limits'::text FROM billing.catalog_limits
-    UNION ALL SELECT merchant_id, 'metered_prices'::text FROM billing.prices WHERE kind = 'metered' AND NOT archived AND deleted_at IS NULL
-) o
-GROUP BY o.merchant_id, o.kind
-ORDER BY o.merchant_id, o.kind
+SELECT merchant_id, count(*)::bigint AS objects
+FROM billing.prices WHERE kind = 'metered' AND NOT archived AND deleted_at IS NULL
+GROUP BY merchant_id
+ORDER BY merchant_id
 `
 
 type ListUsageCatalogObjectsRow struct {
 	MerchantID uuid.UUID
-	Kind       string
 	Objects    int64
 }
 
-// The meters, product limits and active metered prices each merchant keeps,
-// dormant on a deployment without an event store.
+// The active metered prices each merchant keeps, dormant on a deployment
+// without an event store; meters and limits serve consumptions without one.
 func (q *Queries) ListUsageCatalogObjects(ctx context.Context) ([]ListUsageCatalogObjectsRow, error) {
 	rows, err := q.db.Query(ctx, listUsageCatalogObjects)
 	if err != nil {
@@ -82,7 +72,7 @@ func (q *Queries) ListUsageCatalogObjects(ctx context.Context) ([]ListUsageCatal
 	var items []ListUsageCatalogObjectsRow
 	for rows.Next() {
 		var i ListUsageCatalogObjectsRow
-		if err := rows.Scan(&i.MerchantID, &i.Kind, &i.Objects); err != nil {
+		if err := rows.Scan(&i.MerchantID, &i.Objects); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

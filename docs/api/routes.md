@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (206), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (208), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`, `provisioning` (the merchant's provisioning token, or an application holding the route's permission, as `application`). Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -66,7 +66,7 @@ A customer acting on its own account.
 | GET | `/v1/me/balance/transactions` | customer | — | — | 200 `ListPage<BalanceTransaction>` |  |
 | GET | `/v1/me/usage` | customer | — | — | 200 `Usage` | event store |
 | GET | `/v1/me/usage/series` | customer | — | — | 200 `UsageSeries` | event store |
-| GET | `/v1/me/limits` | customer | — | — | 200 `ListPage<CustomerLimit>` | event store |
+| GET | `/v1/me/limits` | customer | — | — | 200 `ListPage<CustomerLimit>` |  |
 | GET | `/v1/me/payments` | customer | — | — | 200 `ListPage<Payment>` |  |
 | PUT | `/v1/me/default-payment-methods/{currency}` | customer | — | `SetDefaultPaymentMethodParams` | 200 `DefaultPaymentMethod` |  |
 | GET | `/v1/me/payment-methods` | customer | — | — | 200 `ListPage<PaymentMethod>` |  |
@@ -115,7 +115,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/admin/customers/{customer_id}/balance` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Balance` |  |
 | GET | `/v1/admin/customers/{customer_id}/usage` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Usage` | event store |
 | GET | `/v1/admin/customers/{customer_id}/usage/series` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `UsageSeries` | event store |
-| POST | `/v1/admin/customers/{customer_id}/limit-resets` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `ResetCustomerLimitParams` | 200 `CustomerLimit` | limit `grant`; event store |
+| POST | `/v1/admin/customers/{customer_id}/limit-resets` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `ResetCustomerLimitParams` | 200 `CustomerLimit` | limit `grant` |
 | POST | `/v1/admin/payments` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `RecordExternalPaymentParams` | 200 `Payment`<br>201 `Payment` | limit `off_channel` |
 | GET | `/v1/admin/payments` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Payment>` |  |
 | GET | `/v1/admin/payments/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Payment` |  |
@@ -140,7 +140,7 @@ The catalog, with `RouteGroups.Catalog`: its reads and edits and price migration
 | GET | `/v1/catalog/document` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `Application` |  |
 | GET | `/v1/catalog/meters` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `ListPage<Meter>` |  |
 | GET | `/v1/catalog/meters/{key}` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `Meter` |  |
-| PUT | `/v1/catalog/meters/{key}` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `SetMeterParams` | 200 `Meter` | catalog update; event store |
+| PUT | `/v1/catalog/meters/{key}` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `SetMeterParams` | 200 `Meter` | catalog update |
 | POST | `/v1/catalog/products` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `CreateProductParams` | 201 `Product` | catalog update |
 | GET | `/v1/catalog/products` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `ListPage<Product>` |  |
 | GET | `/v1/catalog/products/{id}` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `Product` |  |
@@ -160,7 +160,7 @@ The catalog, with `RouteGroups.Catalog`: its reads and edits and price migration
 | POST | `/v1/catalog/price-migrations/{id}/cancel` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | — | 200 `PriceMigrationCancel` | catalog update |
 | GET | `/v1/catalog/limits` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `ListPage<Limit>` |  |
 | GET | `/v1/catalog/limits/{key}` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `Limit` |  |
-| PUT | `/v1/catalog/limits/{key}` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `SetLimitParams` | 200 `Limit` | catalog update; event store |
+| PUT | `/v1/catalog/limits/{key}` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `SetLimitParams` | 200 `Limit` | catalog update |
 
 ## Merchant configuration
 
@@ -261,7 +261,9 @@ The host backend's own calls, with `RouteGroups.Programmatic`: an application th
 | POST | `/v1/app/running-charges/{reference}/stop` | application | `merchant:usage:manage`<br>`root:usage:manage` | `StopRunningChargeParams` | 200 `RunningCharge` |  |
 | GET | `/v1/app/running-charges/{reference}` | application | `merchant:usage:read`<br>`root:usage:read` | — | 200 `RunningCharge` |  |
 | GET | `/v1/app/running-charges` | application | `merchant:usage:read`<br>`root:usage:read` | — | 200 `ListPage<RunningCharge>` |  |
-| GET | `/v1/app/limits` | application | `merchant:usage:read`<br>`root:usage:read` | — | 200 `ListPage<CustomerLimit>` | event store |
+| GET | `/v1/app/limits` | application | `merchant:usage:read`<br>`root:usage:read` | — | 200 `ListPage<CustomerLimit>` |  |
+| POST | `/v1/app/consumptions` | application | `merchant:usage:manage`<br>`root:usage:manage` | `ConsumeParams` | 201 `Consumption`<br>200 `Consumption` | `Idempotency-Key` |
+| POST | `/v1/app/consumptions/{id}/release` | application | `merchant:usage:manage`<br>`root:usage:manage` | — | 200 `Consumption` |  |
 | POST | `/v1/app/leases/sync` | application | `merchant:usage:manage`<br>`root:usage:manage` | `SyncLeasesParams` | 200 `SyncLeasesResult` | event store |
 | GET | `/v1/app/events` | application | `merchant:events:read`<br>`root:events:read` | — | 200 `EventPage` |  |
 | GET | `/v1/app/scim/v2/ServiceProviderConfig` | provisioning | `merchant:provisioning:read`<br>`root:provisioning:read` | — | 200 `application/scim+json` | when `customer_provisioning` |

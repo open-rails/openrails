@@ -134,7 +134,7 @@ const meteredPriceSchema = priceIdentitySchema.extend({
   metered: z.object({
     meter: z.string(),
     filter: z.record(z.string(), z.array(z.string())).optional(),
-    allowance: z.object({ included: z.number().optional() }).optional(),
+    included: z.number().optional(),
     pricing: z.object({
       model: z.enum(["per_unit", "tiered", "package", "dynamic"]),
       per_unit: z

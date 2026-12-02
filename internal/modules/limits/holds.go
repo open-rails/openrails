@@ -1,7 +1,10 @@
 package limits
 
 import (
+	"cmp"
 	"context"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -58,14 +61,17 @@ type Standing struct {
 func (s Standing) Remaining() int64 { return subSat(subSat(s.Capacity, s.Settled), s.Held) }
 
 // Holder reads where one customer's limits stand. What usage took of a
-// window is the event store's (Events, else the one bound to Q's
-// transaction), and Loaded, when set, is the customer's rows already read.
-// ExceptLease leaves one lease's in-flight report out of what it reads as
-// held.
+// window is its consumptions' and the event store's (Events, else the one
+// bound to Q's transaction); Loaded, when set, is the customer's rows of both
+// already read. ExceptLease leaves one lease's in-flight report out of what
+// it reads as held. Exact adds Pending, the customer's usage awaiting
+// delivery, where a read would otherwise refuse while it waits.
 type Holder struct {
 	Q           *gen.Queries
 	Events      *eventstore.Store
 	Loaded      []eventstore.LimitRow
+	Exact       bool
+	Pending     []eventstore.LimitRow
 	MerchantID  uuid.UUID
 	CustomerID  uuid.UUID
 	Now         time.Time
@@ -137,28 +143,62 @@ func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 }
 
 // Units is what usage took of one limit in its windows (or buckets) that
-// start within [from, to], from the event store.
+// start within [from, to]: its consumptions, and the event store's rows when
+// one is attached.
 func (h Holder) Units(ctx context.Context, key string, from, to time.Time) ([]eventstore.LimitRow, error) {
-	if h.Loaded != nil {
+	within := func(rows []eventstore.LimitRow) []eventstore.LimitRow {
 		var out []eventstore.LimitRow
-		for _, r := range h.Loaded {
+		for _, r := range rows {
 			if r.Key == key && !r.WindowStartsAt.Before(from) && !r.WindowStartsAt.After(to) {
 				out = append(out, r)
 			}
 		}
-		return out, nil
+		return out
+	}
+	if h.Loaded != nil {
+		return MergeRows(within(h.Loaded)), nil
+	}
+	consumed, err := h.Q.ListConsumedLimitUnits(ctx, gen.ListConsumedLimitUnitsParams{MerchantID: h.MerchantID, CustomerID: h.CustomerID, LimitKey: key, FromAt: from, ToAt: to})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]eventstore.LimitRow, 0, len(consumed))
+	for _, r := range consumed {
+		out = append(out, eventstore.LimitRow{CustomerID: billing.CustomerID(h.CustomerID), Key: key, WindowStartsAt: r.WindowStartsAt.UTC(), Units: r.Units})
 	}
 	store := h.Events
 	if store == nil {
 		store = db.EventStoreOf(h.Q)
 	}
 	if store == nil {
-		return nil, eventstore.Required("a usage limit")
+		return MergeRows(out), nil
 	}
-	if err := usagedelivery.RequireVisible(ctx, h.Q, h.MerchantID, []uuid.UUID{h.CustomerID}); err != nil {
+	if h.Exact {
+		out = append(out, within(h.Pending)...)
+	} else if err := usagedelivery.RequireVisible(ctx, h.Q, h.MerchantID, []uuid.UUID{h.CustomerID}); err != nil {
 		return nil, err
 	}
-	return store.LimitUnits(ctx, billing.CustomerID(h.CustomerID), key, from, to)
+	stored, err := store.LimitUnits(ctx, billing.CustomerID(h.CustomerID), key, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return MergeRows(append(out, stored...)), nil
+}
+
+// MergeRows sums rows of one window, in window order.
+func MergeRows(rows []eventstore.LimitRow) []eventstore.LimitRow {
+	slices.SortStableFunc(rows, func(a, b eventstore.LimitRow) int {
+		return cmp.Or(strings.Compare(a.CustomerID.String(), b.CustomerID.String()), strings.Compare(a.Key, b.Key), a.WindowStartsAt.Compare(b.WindowStartsAt))
+	})
+	out := rows[:0]
+	for _, r := range rows {
+		if n := len(out); n > 0 && out[n-1].CustomerID == r.CustomerID && out[n-1].Key == r.Key && out[n-1].WindowStartsAt.Equal(r.WindowStartsAt) {
+			out[n-1].Units = addSat(out[n-1].Units, r.Units)
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // resetsAt is when a refused claim's limit resets: its window's end, a

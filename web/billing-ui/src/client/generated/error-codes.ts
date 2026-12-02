@@ -26,6 +26,7 @@ export type OpenRailsErrorCode =
   | "card_requires_https"
   | "catalog_benefit_overlap"
   | "catalog_revision_conflict"
+  | "consumption_not_found"
   | "credential_expired"
   | "credential_revoked"
   | "credit_grant_not_found"
@@ -88,6 +89,7 @@ export type OpenRailsErrorCode =
   | "message_template_invalid"
   | "meter_in_use"
   | "meter_price_conflict"
+  | "meter_priced"
   | "method_not_allowed"
   | "metrics_query_invalid"
   | "pay_url_attempts_exhausted"
@@ -230,6 +232,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   card_requires_https: { status: 400, type: "invalid_request_error", meaning: "Card data is accepted only over HTTPS." },
   catalog_benefit_overlap: { status: 409, type: "invalid_request_error", meaning: "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group." },
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
+  consumption_not_found: { status: 404, type: "invalid_request_error", meaning: "No consumption has this id." },
   credential_expired: { status: 401, type: "authentication_error", meaning: "The credential has expired." },
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },
   credit_grant_not_found: { status: 404, type: "invalid_request_error", meaning: "The credit grant does not exist." },
@@ -251,7 +254,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   embed_origins_required: { status: 400, type: "invalid_request_error", meaning: "An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins." },
   entitlement_required: { status: 403, type: "invalid_request_error", meaning: "A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks." },
   event_cursor_expired: { status: 410, type: "invalid_request_error", meaning: "The event cursor is no longer retained; resynchronize current state." },
-  event_store_required: { status: 409, type: "invalid_request_error", meaning: "The deployment has no event store (ClickHouse): usage reporting, meters, limits, metered prices, spend windows, failed-usage windows and usage history are off." },
+  event_store_required: { status: 409, type: "invalid_request_error", meaning: "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off." },
   expected_count_mismatch: { status: 409, type: "invalid_request_error", meaning: "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again." },
   finding_action_failed: { status: 502, type: "api_error", meaning: "Running the finding's recommendation failed; the finding stays open with the error in its notes." },
   finding_not_actionable: { status: 422, type: "invalid_request_error", meaning: "The finding carries no recommendation to approve; ignore it or fix it out of band." },
@@ -292,6 +295,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   message_template_invalid: { status: 400, type: "invalid_request_error", meaning: "The message template does not render against its event type's sample data; the message says why." },
   meter_in_use: { status: 409, type: "invalid_request_error", meaning: "The meter is referenced and cannot change this way." },
   meter_price_conflict: { status: 409, type: "invalid_request_error", meaning: "The meter and its metered price disagree." },
+  meter_priced: { status: 409, type: "invalid_request_error", meaning: "A metered price prices the meter: report its usage through a Gate." },
   method_not_allowed: { status: 405, type: "invalid_request_error", meaning: "The path exists but not for this method; Allow lists its methods." },
   metrics_query_invalid: { status: 400, type: "invalid_request_error", meaning: "The metrics query is invalid; metadata.errors lists why." },
   pay_url_attempts_exhausted: { status: 409, type: "invalid_request_error", meaning: "The pay URL took its most card attempts; the merchant creates a new invoice." },

@@ -198,6 +198,9 @@ func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams
 		}
 		if set != nil && v != nil {
 			lines := v.claimed(set)
+			if lines != nil && pr.free(r) {
+				set, lines = unmetered(set, lines)
+			}
 			if lines != nil {
 				costs, err := pr.costs(lines, r, string(p.Currency), set.SpendRates)
 				if err != nil {

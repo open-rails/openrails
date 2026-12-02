@@ -61,6 +61,7 @@ type viewing struct {
 	money  *money.MoneyService
 	usage  *storeUsage
 	defs   []limits.Definition
+	tiered map[string]bool
 	meters map[string]limits.Meter
 	builds map[viewKey]*viewBuild
 	order  []viewKey
@@ -107,6 +108,14 @@ func (v *viewing) answer() error {
 	if len(v.defs) > 0 {
 		if v.meters, err = limits.Meters(ctx, v.q, r.merchant); err != nil {
 			return err
+		}
+		keys, err := v.q.ListTierGrantedKeys(ctx, r.merchant)
+		if err != nil {
+			return err
+		}
+		v.tiered = make(map[string]bool, len(keys))
+		for _, key := range keys {
+			v.tiered[key] = true
 		}
 	}
 	var keys []viewKey
@@ -257,32 +266,32 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Held: capacity.Unposted(), Remaining: available,
 			DrainPerHour: v.rates[k]}}}}
 	b.lines[catalog.BalanceLimit] = true
+	// A tier grant binds the tier in the request's currency, and a rated-spend
+	// limit's the tier in its own.
+	currencyTiers := map[string]string{k.currency: tier.TrustLevel}
+	tiers := []string{tier.TrustLevel}
 	var eligible []limits.Definition
-	var tierNames []string
 	for _, def := range v.defs {
-		selected := tier
-		if def.Meter == catalog.RatedSpendMeter {
+		if def.Restriction() {
 			if moneyutil.ValidateCurrency(k.currency) != nil {
 				continue
 			}
-			if def.Tier != "" {
-				selected, err = v.tier(viewKey{customer: k.customer, currency: def.Unit})
+			if _, read := currencyTiers[def.Unit]; v.tiered[def.Key] && !read {
+				selected, err := v.tier(viewKey{customer: k.customer, currency: def.Unit})
 				if err != nil {
 					return nil, err
 				}
+				currencyTiers[def.Unit] = selected.TrustLevel
+				if !slices.Contains(tiers, selected.TrustLevel) {
+					tiers = append(tiers, selected.TrustLevel)
+				}
 			}
-		}
-		if def.Tier != "" && def.Tier != selected.TrustLevel {
-			continue
-		}
-		if def.Tier != "" && !slices.Contains(tierNames, def.Tier) {
-			tierNames = append(tierNames, def.Tier)
 		}
 		eligible = append(eligible, def)
 	}
 	if len(eligible) > 0 {
 		reader := limits.Customer{Q: v.q, Events: r.DB.EventStore(), MerchantID: r.merchant, CustomerID: k.customer,
-			Tiers: tierNames, Now: r.now, ExceptLease: &r.lease.ID,
+			Tiers: tiers, CurrencyTiers: currencyTiers, RequestCurrency: k.currency, Now: r.now, ExceptLease: &r.lease.ID,
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.money.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
 			}}
@@ -355,12 +364,16 @@ func (v *viewing) limitSet(b *viewBuild, vp billing.ViewParams, eventType string
 	if refusal != nil {
 		return out, nil
 	}
+	if eventType != "" && !v.granted(b, eventType) {
+		out.Refusal = &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted}
+		return out, nil
+	}
 	_, out.CreditLine, out.BalanceDenyCode = admission.Balance(b.cap)
 	for _, def := range v.defs {
 		if !b.lines[def.Key] || !limits.Applies(def, v.meters, b.key.currency, eventType) {
 			continue
 		}
-		if def.Meter == catalog.RatedSpendMeter && def.Unit != b.key.currency {
+		if def.Restriction() && def.Unit != b.key.currency {
 			rate, ok := b.spendRates[def.Unit]
 			if !ok {
 				if v.run.FX == nil {
@@ -379,6 +392,23 @@ func (v *viewing) limitSet(b *viewBuild, vp billing.ViewParams, eventType string
 	return out, nil
 }
 
+// granted reports whether the customer holds a line on every named meter a
+// limit counting eventType counts.
+func (v *viewing) granted(b *viewBuild, eventType string) bool {
+	held := map[string]bool{}
+	for _, def := range v.defs {
+		if b.lines[def.Key] {
+			held[def.Meter] = true
+		}
+	}
+	for _, def := range v.defs {
+		if !def.Restriction() && limits.Counts(def, v.meters, eventType) && !held[def.Meter] {
+			return false
+		}
+	}
+	return true
+}
+
 // pricing is how a gate costs a request of eventType in currency: how each
 // named-unit limit counts it, and the money cards in force with their price
 // bounds.
@@ -391,9 +421,13 @@ func (v *viewing) pricing(currency, eventType string) (billing.ViewPricing, erro
 	if err != nil {
 		return billing.ViewPricing{}, err
 	}
-	out := billing.ViewPricing{Currency: catalog.Currency(currency), EventType: eventType, Counts: []billing.ViewCount{}, MeteredPrices: cards, PriceBounds: bounds}
+	unpriced, err := v.money.Unpriced(v.ctx, v.q, eventType)
+	if err != nil {
+		return billing.ViewPricing{}, err
+	}
+	out := billing.ViewPricing{Currency: catalog.Currency(currency), EventType: eventType, Unpriced: unpriced, Counts: []billing.ViewCount{}, MeteredPrices: cards, PriceBounds: bounds}
 	for _, def := range v.defs {
-		if def.Meter == catalog.RatedSpendMeter || !limits.Counts(def, v.meters, eventType) {
+		if def.Restriction() || !limits.Counts(def, v.meters, eventType) {
 			continue
 		}
 		m := v.meters[def.Meter]

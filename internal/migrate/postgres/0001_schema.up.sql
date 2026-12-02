@@ -1048,8 +1048,6 @@ CREATE INDEX price_migrations_to_price_id_idx ON billing.price_migrations (merch
 CREATE TABLE billing.catalog_limits (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     key text NOT NULL CHECK (key ~ '^[a-z][a-z0-9_-]{0,63}$' AND key <> 'balance'),
-    product_id uuid,
-    tier text CHECK (octet_length(tier) BETWEEN 1 AND 64),
     meter_key text CHECK (meter_key <> 'rated-spend'),
     unit text NOT NULL CHECK (unit ~ '^[a-z][a-z0-9_]{0,63}$' OR unit ~ '^[A-Z0-9]{3,12}$'),
     capacity bigint NOT NULL CHECK (capacity >= 0),
@@ -1061,21 +1059,31 @@ CREATE TABLE billing.catalog_limits (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, key),
-    CONSTRAINT catalog_limits_audience_check CHECK (num_nonnulls(product_id, tier) = 1),
-    CONSTRAINT catalog_limits_tier_window_check CHECK (tier IS NULL OR reset_kind NOT IN ('fixed', 'session')),
-    CONSTRAINT catalog_limits_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT catalog_limits_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT,
     CONSTRAINT catalog_limits_window_check CHECK ((window_seconds IS NOT NULL) = (reset_kind IN ('fixed', 'session', 'rolling', 'rate'))),
     CONSTRAINT catalog_limits_anchor_check CHECK ((reset_anchor IS NOT NULL) = (reset_kind = 'fixed')),
     CONSTRAINT catalog_limits_meter_check CHECK ((meter_key IS NOT NULL) = (unit ~ '^[a-z]'))
 );
-COMMENT ON TABLE billing.catalog_limits IS 'A metered usage limit granted by a product or an effective customer tier.';
+COMMENT ON TABLE billing.catalog_limits IS 'A metered limit: what it counts, its capacity and window. A customer holds it while granted its key, by catalog_grants or a product''s entitlements.';
 
 COMMENT ON COLUMN billing.catalog_limits.meter_key IS 'NULL represents the built-in rated-spend meter.';
 
-CREATE INDEX catalog_limits_product_id_idx ON billing.catalog_limits (merchant_id, product_id) WHERE product_id IS NOT NULL;
-CREATE INDEX catalog_limits_tier_idx ON billing.catalog_limits (merchant_id, tier) WHERE tier IS NOT NULL;
 CREATE INDEX catalog_limits_meter_key_idx ON billing.catalog_limits (merchant_id, meter_key) WHERE meter_key IS NOT NULL;
+
+CREATE TABLE billing.catalog_grants (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    tier text NOT NULL CHECK (tier = '' OR octet_length(tier) BETWEEN 1 AND 64 AND tier = btrim(tier)),
+    entitlements text[] COLLATE "C" NOT NULL CHECK (cardinality(entitlements) <= 10000 AND billing.entitlement_keys_valid(entitlements)),
+    revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, tier)
+);
+COMMENT ON TABLE billing.catalog_grants IS 'Entitlement keys a merchant grants without a product: to every customer, or to one trust tier''s customers.';
+COMMENT ON COLUMN billing.catalog_grants.tier IS 'The trust tier granted; '''' grants every customer, one with no customers row included.';
+COMMENT ON COLUMN billing.catalog_grants.entitlements IS 'The keys granted, in byte order.';
+
+CREATE INDEX catalog_grants_entitlements_idx ON billing.catalog_grants USING gin (entitlements) WITH (fastupdate = off);
 
 CREATE TABLE billing.catalog_applications (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -3310,7 +3318,7 @@ CREATE TABLE billing.limit_windows (
     CONSTRAINT limit_windows_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT limit_windows_window_check CHECK (window_ends_at > window_starts_at)
 );
-COMMENT ON TABLE billing.limit_windows IS 'Window starts the clock and subscription cannot place: a session or first-use window''s, and a staff reset''s inside a calendar week or month. Usage is counted in the event store. Retention: rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at.';
+COMMENT ON TABLE billing.limit_windows IS 'Window starts the clock and subscription cannot place: a session or first-use window''s, and a staff reset''s inside a calendar week or month. Usage is counted in the event store and consumptions. Retention: rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at.';
 COMMENT ON COLUMN billing.limit_windows.limit_key IS 'A catalog limit''s key.';
 COMMENT ON COLUMN billing.limit_windows.source_id IS 'A staff reset''s source_id: a retry with it replays the reset. NULL for a first-use window.';
 
@@ -3320,6 +3328,37 @@ CREATE INDEX limit_windows_reset_starts_at_idx ON billing.limit_windows (merchan
     WHERE source_id IS NOT NULL;
 CREATE UNIQUE INDEX limit_windows_source_id_key ON billing.limit_windows (merchant_id, customer_id, source_id)
     WHERE source_id IS NOT NULL;
+
+CREATE TABLE billing.consumptions (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    id uuid NOT NULL,
+    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$' AND limit_key <> 'balance'),
+    customer_id uuid NOT NULL,
+    meter_key text NOT NULL,
+    units bigint NOT NULL CHECK (units BETWEEN 1 AND 9007199254740992),
+    idempotency_key text NOT NULL CHECK (octet_length(idempotency_key) BETWEEN 1 AND 255),
+    window_starts_at timestamptz NOT NULL,
+    window_ends_at timestamptz,
+    released_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, id, limit_key),
+    CONSTRAINT consumptions_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
+    CONSTRAINT consumptions_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT,
+    CONSTRAINT consumptions_window_check CHECK (window_ends_at IS NULL OR window_ends_at > window_starts_at)
+);
+COMMENT ON TABLE billing.consumptions IS 'Units an exact Consume took of a customer''s limits: one row per limit counting it, sharing the consumption''s id. Retention: rows are deleted a day after window_ends_at; a lifetime limit''s go with the customer.';
+COMMENT ON COLUMN billing.consumptions.id IS 'The consumption; csm_ on the wire.';
+COMMENT ON COLUMN billing.consumptions.idempotency_key IS 'The Idempotency-Key that took it: a retry with it for the customer replays it.';
+COMMENT ON COLUMN billing.consumptions.window_starts_at IS 'The window the units count in: a rolling or rate limit''s bucket.';
+COMMENT ON COLUMN billing.consumptions.window_ends_at IS 'When the row stops counting: its window''s end, or the end of the last read of a rolling or rate bucket; NULL for a lifetime limit.';
+COMMENT ON COLUMN billing.consumptions.released_at IS 'When the host gave the units back: a released row counts nothing.';
+
+CREATE INDEX consumptions_customer_window_idx ON billing.consumptions (merchant_id, customer_id, limit_key, window_starts_at)
+    WHERE released_at IS NULL;
+CREATE UNIQUE INDEX consumptions_idempotency_key ON billing.consumptions (merchant_id, customer_id, idempotency_key, limit_key);
+CREATE INDEX consumptions_window_ends_at_idx ON billing.consumptions (merchant_id, window_ends_at)
+    WHERE window_ends_at IS NOT NULL;
+CREATE INDEX consumptions_limit_key_idx ON billing.consumptions (merchant_id, limit_key);
 
 CREATE TABLE billing.leases (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

@@ -211,24 +211,17 @@ func ValidateMeterPrice(where string, aggregation catalog.Aggregation, price cat
 	return nil
 }
 
-// ValidateAllowance normalizes and validates included usage.
-func ValidateAllowance(where string, allowance *catalog.Allowance) error {
-	if allowance == nil {
-		return nil
+// ValidateIncluded refuses negative included usage, and any on an
+// event-stated price: its amount is not a cumulative quantity price from
+// which included units deduct.
+func ValidateIncluded(where string, price catalog.RatePrice, included int64) error {
+	if included < 0 {
+		return fmt.Errorf("%s: included must be >= 0", where)
 	}
-	if allowance.Included < 0 {
-		return fmt.Errorf("%s: allowance.included must be >= 0", where)
+	if price.Model == catalog.ModelDynamic && included != 0 {
+		return fmt.Errorf("%s: a dynamic price cannot include usage", where)
 	}
 	return nil
-}
-
-// ValidateUsageAllowance refuses allowances on event-stated prices: their
-// amount is not a cumulative quantity price from which included units deduct.
-func ValidateUsageAllowance(where string, price catalog.RatePrice, allowance *catalog.Allowance) error {
-	if price.Model == catalog.ModelDynamic && allowance != nil {
-		return fmt.Errorf("%s: a dynamic price cannot have an allowance", where)
-	}
-	return ValidateAllowance(where, allowance)
 }
 
 // ValidateFilter normalizes a meter filter and rejects ambiguous or empty

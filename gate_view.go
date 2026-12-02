@@ -395,7 +395,7 @@ func (v *custView) display() []billing.CustomerLimit {
 		if resets == nil {
 			resets = l.line.ResetsAt
 		}
-		out = append(out, billing.CustomerLimit{CustomerID: v.key.customer, Limit: l.line.Limit, Unit: l.line.Unit,
+		out = append(out, billing.CustomerLimit{CustomerID: v.key.customer, Limit: l.line.Limit, Meter: l.line.Meter, Unit: l.line.Unit,
 			Capacity: l.line.Capacity, Used: satAdd(satAdd(l.line.Capacity, -held), -remaining), Held: held,
 			Remaining: remaining, WindowStartsAt: l.line.WindowStartsAt, ResetsAt: resets})
 	}

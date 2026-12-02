@@ -1,0 +1,114 @@
+package limits
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
+)
+
+// Consumed is what an exact consumption decided: the customer's lines on
+// the meter after it, or as they refused it, and the refusal.
+type Consumed struct {
+	Lines   []billing.CustomerLimit
+	Refusal *billing.Refusal
+}
+
+// Consume takes units of a named meter from the customer's lines exactly.
+// The caller holds the customer's lock, which every consumption, capture and
+// reset of it takes, and reads Exact: each window's standing is whole (its
+// consumptions, settled and delivering usage, and live gates' reports). A
+// customer holding no line on the meter is refused allowance_not_granted, a
+// line the units do not fit limit_reached; otherwise every limit counting
+// the meter records a row of the consumption id under idempotencyKey.
+func (c Customer) Consume(ctx context.Context, defs []Definition, meter string, units int64, id uuid.UUID, idempotencyKey string) (Consumed, error) {
+	c.Now = c.Now.UTC()
+	var counting []Definition
+	for _, def := range defs {
+		if !def.Restriction() && def.Meter == meter {
+			counting = append(counting, def)
+		}
+	}
+	lines, err := c.Lines(ctx, counting)
+	if err != nil {
+		return Consumed{}, err
+	}
+	if len(lines) == 0 {
+		return Consumed{Lines: lines, Refusal: &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted}}, nil
+	}
+	claims, err := c.Windows(ctx, counting)
+	if err != nil {
+		return Consumed{}, err
+	}
+	h := c.holder()
+	for i, line := range lines {
+		claim := claims[line.Limit]
+		awp := claim.Overrun == catalog.OverrunAdmitWhilePositive
+		if awp && line.Remaining > 0 || !awp && line.Remaining >= units {
+			continue
+		}
+		s := Standing{Capacity: line.Capacity, Settled: line.Used, Held: line.Held}
+		key := lines[i].Limit
+		refusal := &billing.Refusal{DenyCode: billing.DenyLimitReached, Limit: &key, ResetsAt: h.ResetsAt(ctx, claim, s)}
+		if refusal.ResetsAt != nil {
+			retry := max(int64(refusal.ResetsAt.Sub(c.Now)+time.Second-1)/int64(time.Second), 0)
+			refusal.RetryAfterSeconds = &retry
+		}
+		return Consumed{Lines: lines, Refusal: refusal}, nil
+	}
+	for _, def := range counting {
+		claim, ok := claims[def.Key]
+		if !ok {
+			continue
+		}
+		w := claim.Window
+		switch {
+		case claim.Opens:
+			w = Opening(def.Reset, c.Now)
+			fallthrough
+		case !claim.Ungranted && !claim.Stored && FirstUse(def.Reset):
+			if err := c.Q.EnsureLimitWindow(ctx, gen.EnsureLimitWindowParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, LimitKey: def.Key,
+				WindowStartsAt: w.StartsAt, WindowEndsAt: *w.EndsAt, AsOf: c.Now}); err != nil {
+				return Consumed{}, err
+			}
+		}
+		w = Bucketed(def.Reset, w, c.Now)
+		if err := c.Q.InsertConsumption(ctx, gen.InsertConsumptionParams{MerchantID: c.MerchantID, ID: id, LimitKey: def.Key, CustomerID: c.CustomerID,
+			MeterKey: meter, Units: units, IdempotencyKey: idempotencyKey, WindowStartsAt: w.StartsAt, WindowEndsAt: CountsUntil(def.Reset, w),
+			CreatedAt: c.Now}); err != nil {
+			return Consumed{}, err
+		}
+	}
+	lines, err = c.Lines(ctx, counting)
+	return Consumed{Lines: lines}, err
+}
+
+// Bucketed is where a limit counts usage at at in window w: a rolling or
+// rate limit's bucket of the instant.
+func Bucketed(reset catalog.LimitReset, w Window, at time.Time) Window {
+	if reset.Kind != catalog.ResetRolling && reset.Kind != catalog.ResetRate {
+		return w
+	}
+	return BucketAt(reset.WindowSeconds, at)
+}
+
+// CountsUntil is when usage counted in window w stops counting: the
+// window's end, a rolling bucket's once the window no longer reaches it, a
+// rate bucket's once the level no longer reads it; nil for one that never
+// ends.
+func CountsUntil(reset catalog.LimitReset, w Window) *time.Time {
+	if w.EndsAt == nil {
+		return nil
+	}
+	switch reset.Kind {
+	case catalog.ResetRolling:
+		return ptr(w.EndsAt.Add(time.Duration(reset.WindowSeconds) * time.Second))
+	case catalog.ResetRate:
+		return ptr(w.EndsAt.Add(RateBuckets * BucketWidth(reset.WindowSeconds)))
+	}
+	return w.EndsAt
+}

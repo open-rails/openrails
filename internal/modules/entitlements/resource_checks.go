@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -149,6 +150,14 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 		if err := customPlans(ctx, gq); err != nil {
 			return err
 		}
+		granted, err := gq.ListGrantedEntitlements(ctx, gen.ListGrantedEntitlementsParams{MerchantID: mid.UUID(), CustomerIds: customers,
+			DefaultTier: merchantconfig.DefaultTrustLevel, Keys: append([]string{}, keys...), LowKey: q.Prefix, BeforeKey: before})
+		if err != nil {
+			return err
+		}
+		for _, g := range granted {
+			rows = append(rows, Held{Customer: g.CustomerID, Key: g.Entitlement})
+		}
 		if keys != nil {
 			found, err := gq.CheckDerivedEntitlements(ctx, gen.CheckDerivedEntitlementsParams{
 				MerchantID: mid.UUID(), CustomerIds: customers, Entitlements: keys, AtTime: at, RowLimit: int32(len(customers) * len(keys)), // #nosec G115 -- both are bounded by MaxBatchItems
@@ -179,6 +188,16 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 			return 1
 		}
 		return 0
+	})
+	// A key both granted and a product's keeps the product's seats.
+	rows = slices.CompactFunc(rows, func(a, b Held) bool {
+		if a.Customer != b.Customer || a.Key != b.Key {
+			return false
+		}
+		if b.Seats != nil && (a.Seats == nil || *b.Seats > *a.Seats) {
+			a.Seats = b.Seats
+		}
+		return true
 	})
 	if len(rows) > q.Limit {
 		return rows[:q.Limit], true, nil
@@ -300,7 +319,13 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 				out.ValidUntil = &boundary
 			}
 		}
-		return nil
+		// A granted key has no scheduled end.
+		granted, err := q.ListGrantedEntitlements(ctx, gen.ListGrantedEntitlementsParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer},
+			DefaultTier: merchantconfig.DefaultTrustLevel, Keys: keys})
+		for _, g := range granted {
+			out.Entitlements[g.Entitlement] = true
+		}
+		return err
 	})
 }
 

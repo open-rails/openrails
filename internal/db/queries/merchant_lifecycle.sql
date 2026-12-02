@@ -43,6 +43,12 @@ SELECT count(*) FROM billing.customer_tiers WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsCustomerTiers :exec
 DELETE FROM billing.customer_tiers WHERE merchant_id = $1;
 
+-- name: CountMerchantRowsConsumptions :one
+SELECT count(*) FROM billing.consumptions WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsConsumptions :exec
+DELETE FROM billing.consumptions WHERE merchant_id = $1;
+
 -- name: CountMerchantRowsPayments :one
 SELECT count(*) FROM billing.payments WHERE merchant_id = $1;
 

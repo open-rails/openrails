@@ -120,3 +120,29 @@ WHERE pa.customer_id = sqlc.arg(customer_id)::uuid
   AND pa.starts_at <= sqlc.arg(at_time)::timestamptz
   AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at_time)::timestamptz)
 ORDER BY k.key COLLATE "C", pa.starts_at, pa.id;
+
+-- name: ListGrantedEntitlements :many
+-- The keys catalog_grants give the customers: every customer's, and those
+-- of each one's trust tiers in any currency (an explicit tier over an earned
+-- one), the default tier always. keys narrows to exact keys when not empty;
+-- low_key and before_key ('' none) to a prefix's range.
+WITH customers AS (
+    SELECT DISTINCT c.customer_id FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS c(customer_id)
+), tiers AS (
+    SELECT c.customer_id, ''::text AS tier FROM customers c
+    UNION SELECT c.customer_id, sqlc.arg(default_tier)::text FROM customers c
+    UNION SELECT ms.customer_id, ms.tier FROM billing.money_settings ms
+    WHERE ms.merchant_id = sqlc.arg(merchant_id)::uuid AND ms.customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND ms.tier IS NOT NULL
+    UNION SELECT t.customer_id, t.earned_tier FROM billing.customer_tiers t
+    WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND t.earned_tier IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM billing.money_settings ms
+          WHERE ms.merchant_id = t.merchant_id AND ms.customer_id = t.customer_id AND ms.currency = t.currency AND ms.tier IS NOT NULL)
+)
+SELECT DISTINCT tr.customer_id::uuid AS customer_id, k.key::text AS entitlement
+FROM tiers tr
+JOIN billing.catalog_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.tier = tr.tier
+CROSS JOIN LATERAL unnest(g.entitlements) AS k(key)
+WHERE (cardinality(sqlc.arg(keys)::text[]) = 0 OR k.key = ANY(sqlc.arg(keys)::text[]))
+  AND k.key COLLATE "C" >= sqlc.arg(low_key)::text
+  AND (sqlc.arg(before_key)::text = '' OR k.key COLLATE "C" < sqlc.arg(before_key)::text)
+ORDER BY 1, 2;

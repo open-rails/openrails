@@ -366,3 +366,71 @@ func (q *Queries) ListEntitlementSources(ctx context.Context, arg ListEntitlemen
 	}
 	return items, nil
 }
+
+const listGrantedEntitlements = `-- name: ListGrantedEntitlements :many
+WITH customers AS (
+    SELECT DISTINCT c.customer_id FROM unnest($5::uuid[]) AS c(customer_id)
+), tiers AS (
+    SELECT c.customer_id, ''::text AS tier FROM customers c
+    UNION SELECT c.customer_id, $6::text FROM customers c
+    UNION SELECT ms.customer_id, ms.tier FROM billing.money_settings ms
+    WHERE ms.merchant_id = $1::uuid AND ms.customer_id = ANY($5::uuid[]) AND ms.tier IS NOT NULL
+    UNION SELECT t.customer_id, t.earned_tier FROM billing.customer_tiers t
+    WHERE t.merchant_id = $1::uuid AND t.customer_id = ANY($5::uuid[]) AND t.earned_tier IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM billing.money_settings ms
+          WHERE ms.merchant_id = t.merchant_id AND ms.customer_id = t.customer_id AND ms.currency = t.currency AND ms.tier IS NOT NULL)
+)
+SELECT DISTINCT tr.customer_id::uuid AS customer_id, k.key::text AS entitlement
+FROM tiers tr
+JOIN billing.catalog_grants g ON g.merchant_id = $1::uuid AND g.tier = tr.tier
+CROSS JOIN LATERAL unnest(g.entitlements) AS k(key)
+WHERE (cardinality($2::text[]) = 0 OR k.key = ANY($2::text[]))
+  AND k.key COLLATE "C" >= $3::text
+  AND ($4::text = '' OR k.key COLLATE "C" < $4::text)
+ORDER BY 1, 2
+`
+
+type ListGrantedEntitlementsParams struct {
+	MerchantID  uuid.UUID
+	Keys        []string
+	LowKey      string
+	BeforeKey   string
+	CustomerIds []uuid.UUID
+	DefaultTier string
+}
+
+type ListGrantedEntitlementsRow struct {
+	CustomerID  uuid.UUID
+	Entitlement string
+}
+
+// The keys catalog_grants give the customers: every customer's, and those
+// of each one's trust tiers in any currency (an explicit tier over an earned
+// one), the default tier always. keys narrows to exact keys when not empty;
+// low_key and before_key (” none) to a prefix's range.
+func (q *Queries) ListGrantedEntitlements(ctx context.Context, arg ListGrantedEntitlementsParams) ([]ListGrantedEntitlementsRow, error) {
+	rows, err := q.db.Query(ctx, listGrantedEntitlements,
+		arg.MerchantID,
+		arg.Keys,
+		arg.LowKey,
+		arg.BeforeKey,
+		arg.CustomerIds,
+		arg.DefaultTier,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGrantedEntitlementsRow
+	for rows.Next() {
+		var i ListGrantedEntitlementsRow
+		if err := rows.Scan(&i.CustomerID, &i.Entitlement); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

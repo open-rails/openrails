@@ -77,7 +77,9 @@ type CatalogWarning struct {
 }
 
 // CatalogObjectKind is a catalog object a document declares: a product, one
-// of its price keys, a meter or a limit. Each applies whole or not at all.
+// of its price keys, a meter, a limit, or the keys granted every customer
+// (a grant keyed "") or a trust tier's (keyed by the tier). Each applies whole
+// or not at all.
 type CatalogObjectKind string
 
 const (
@@ -85,6 +87,7 @@ const (
 	CatalogObjectPrice                   CatalogObjectKind = "price"
 	CatalogObjectMeter                   CatalogObjectKind = "meter"
 	CatalogObjectLimit                   CatalogObjectKind = "limit"
+	CatalogObjectGrant                   CatalogObjectKind = "grant"
 	CatalogObjectEntitlementReplacements CatalogObjectKind = "entitlement_replacements"
 )
 
@@ -124,8 +127,13 @@ func catalogObjectName(object CatalogObjectKind, key string, productKey *string)
 	if productKey != nil {
 		return fmt.Sprintf("price %s of product %s", key, *productKey)
 	}
-	if object == CatalogObjectEntitlementReplacements {
+	switch {
+	case object == CatalogObjectEntitlementReplacements:
 		return "entitlement replacements"
+	case object == CatalogObjectGrant && key == "":
+		return "default entitlements"
+	case object == CatalogObjectGrant:
+		return fmt.Sprintf("tier %s entitlements", key)
 	}
 	return fmt.Sprintf("%s %s", object, key)
 }

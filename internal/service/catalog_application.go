@@ -180,6 +180,9 @@ func (s *Service) commitCatalogApplication(ctx context.Context, digest [32]byte,
 		if err := scoped.applyCatalogLimits(ctx, plan.document); err != nil {
 			return nil, err
 		}
+		if err := scoped.applyCatalogGrants(ctx, plan.document); err != nil {
+			return nil, err
+		}
 		for _, meter := range meters {
 			if err := money.ValidateMeteredPriceForMeter(ctx, q, mid.UUID(), meter); err != nil {
 				if errors.Is(err, money.ErrMeterPriceConflict) {

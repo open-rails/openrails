@@ -1907,7 +1907,6 @@
           "merchant": "merchant:catalog:manage",
           "root": "root:catalog:manage"
         },
-        "x-openrails-event-store": true,
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "currency_unsupported",
@@ -1920,8 +1919,7 @@
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
-          "request",
-          "event_store"
+          "request"
         ]
       }
     },
@@ -7568,7 +7566,7 @@
           "catalog"
         ],
         "operationId": "SetLimit",
-        "description": "SetLimit declares the limit under key whole, creating it or changing it. A limit with windows keeps its audience, measurement and window (billing.ErrConflict).",
+        "description": "SetLimit declares the limit under key whole, creating it or changing it. A limit that counted usage keeps its measurement and window (billing.ErrConflict).",
         "parameters": [
           {
             "name": "key",
@@ -7622,7 +7620,6 @@
           "merchant": "merchant:catalog:manage",
           "root": "root:catalog:manage"
         },
-        "x-openrails-event-store": true,
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "catalog_revision_conflict",
@@ -7633,8 +7630,7 @@
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
-          "request",
-          "event_store"
+          "request"
         ]
       }
     },
@@ -7644,7 +7640,7 @@
           "app"
         ],
         "operationId": "ListCustomerLimits",
-        "description": "ListCustomerLimits is where params.CustomerID stands on every limit in its current window, in one page.",
+        "description": "ListCustomerLimits is where params.CustomerID stands on each of its lines in its current window, then a balance line per currency, in one page: on each named meter and reset the limit with the largest capacity the customer holds, and each rated-spend limit it holds.",
         "parameters": [
           {
             "name": "customer_id",
@@ -7706,15 +7702,13 @@
           "merchant": "merchant:usage:read",
           "root": "root:usage:read"
         },
-        "x-openrails-event-store": true,
         "x-openrails-errors": [
           "invalid_customer_id",
           "service_credential_customer_scope_denied"
         ],
         "x-openrails-error-sets": [
           "tier:application",
-          "request",
-          "event_store"
+          "request"
         ]
       }
     },
@@ -7762,11 +7756,152 @@
           }
         ],
         "x-openrails-auth": "customer",
-        "x-openrails-event-store": true,
         "x-openrails-errors": null,
         "x-openrails-error-sets": [
-          "tier:customer",
-          "event_store"
+          "tier:customer"
+        ]
+      }
+    },
+    "/v1/app/consumptions": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "Consume",
+        "description": "Consume takes params.Quantity units (1 when zero) of a named meter from params.CustomerID's limits on it exactly, under the customer's lock: for an action rare enough to decide one at a time, such as a vote. It answers the customer's lines on the meter after it. A line the units do not fit is refused limit_reached with its reset, and a customer holding no limit on the meter allowance_not_granted, as the consumption's Refusal: nothing is taken. idempotencyKey is required: a retry with it for the customer answers the same consumption; with another meter or quantity it is idempotency_key_reused. A meter a metered price prices is refused meter_priced: its usage goes through a Gate. Release the consumption if the action fails.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsumeParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Consumption"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Consumption"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:usage:manage",
+          "root": "root:usage:manage"
+        },
+        "x-openrails-errors": [
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_customer_id",
+          "invalid_param",
+          "meter_priced",
+          "service_credential_customer_scope_denied"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request"
+        ]
+      }
+    },
+    "/v1/app/consumptions/{id}/release": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "ReleaseConsumption",
+        "description": "ReleaseConsumption gives a consumption's units back when the action it admitted failed: they count no more. Releasing it again answers it released.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Consumption"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:usage:manage",
+          "root": "root:usage:manage"
+        },
+        "x-openrails-errors": [
+          "consumption_not_found",
+          "invalid_param"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application"
         ]
       }
     },
@@ -7900,7 +8035,6 @@
           "merchant": "merchant:customer:manage",
           "root": "root:customer:manage"
         },
-        "x-openrails-event-store": true,
         "x-openrails-operation-limit": "grant",
         "x-openrails-errors": [
           "idempotency_key_reused",
@@ -7911,8 +8045,7 @@
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
-          "request",
-          "event_store"
+          "request"
         ]
       }
     },
@@ -15486,14 +15619,6 @@
           "updated_at"
         ]
       },
-      "Allowance": {
-        "type": "object",
-        "properties": {
-          "included": {
-            "type": "integer"
-          }
-        }
-      },
       "Application": {
         "type": "object",
         "properties": {
@@ -15507,6 +15632,28 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/EntitlementReplacement"
+            }
+          },
+          "default_entitlements": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tier_entitlements": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "products": {
@@ -15639,26 +15786,6 @@
         "properties": {
           "expected_revision": {
             "type": "integer"
-          },
-          "product": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "tier": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "meter": {
             "oneOf": [
@@ -17061,6 +17188,7 @@
             "type": "string",
             "enum": [
               "entitlement_replacements",
+              "grant",
               "limit",
               "meter",
               "price",
@@ -17105,6 +17233,7 @@
             "type": "string",
             "enum": [
               "entitlement_replacements",
+              "grant",
               "limit",
               "meter",
               "price",
@@ -17397,6 +17526,87 @@
           "last_received_at",
           "errors",
           "errors_since"
+        ]
+      },
+      "ConsumeParams": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "meter": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          }
+        }
+      },
+      "Consumption": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "meter": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "limits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerLimit"
+            }
+          },
+          "refusal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Refusal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "consumed_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "released_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "meter",
+          "quantity",
+          "limits",
+          "refusal",
+          "consumed_at",
+          "released_at"
         ]
       },
       "CreateAlertWebhookParams": {
@@ -18561,6 +18771,9 @@
           "limit": {
             "type": "string"
           },
+          "meter": {
+            "type": "string"
+          },
           "unit": {
             "type": "string"
           },
@@ -18606,6 +18819,7 @@
         "required": [
           "customer_id",
           "limit",
+          "meter",
           "unit",
           "capacity",
           "used",
@@ -20071,6 +20285,7 @@
               "card_requires_https",
               "catalog_benefit_overlap",
               "catalog_revision_conflict",
+              "consumption_not_found",
               "credential_expired",
               "credential_revoked",
               "credit_grant_not_found",
@@ -20133,6 +20348,7 @@
               "message_template_invalid",
               "meter_in_use",
               "meter_price_conflict",
+              "meter_priced",
               "method_not_allowed",
               "metrics_query_invalid",
               "pay_url_attempts_exhausted",
@@ -22697,15 +22913,6 @@
           "key": {
             "type": "string"
           },
-          "product_id": {
-            "type": "string"
-          },
-          "product": {
-            "type": "string"
-          },
-          "tier": {
-            "type": "string"
-          },
           "meter": {
             "type": "string"
           },
@@ -22827,6 +23034,7 @@
           "balance_deny_code": {
             "type": "string",
             "enum": [
+              "allowance_not_granted",
               "delegated_spend_not_allowed",
               "delinquent_unpaid_invoice",
               "failure_rate_limited",
@@ -23682,8 +23890,8 @@
               }
             }
           },
-          "allowance": {
-            "$ref": "#/components/schemas/Allowance"
+          "included": {
+            "type": "integer"
           },
           "pricing": {
             "$ref": "#/components/schemas/RatePrice"
@@ -27557,6 +27765,7 @@
               "card_requires_https",
               "catalog_benefit_overlap",
               "catalog_revision_conflict",
+              "consumption_not_found",
               "credential_expired",
               "credential_revoked",
               "credit_grant_not_found",
@@ -27619,6 +27828,7 @@
               "message_template_invalid",
               "meter_in_use",
               "meter_price_conflict",
+              "meter_priced",
               "method_not_allowed",
               "metrics_query_invalid",
               "pay_url_attempts_exhausted",
@@ -28689,6 +28899,7 @@
           "deny_code": {
             "type": "string",
             "enum": [
+              "allowance_not_granted",
               "delegated_spend_not_allowed",
               "delinquent_unpaid_invoice",
               "failure_rate_limited",
@@ -29281,12 +29492,6 @@
       "SetLimitParams": {
         "type": "object",
         "properties": {
-          "product": {
-            "type": "string"
-          },
-          "tier": {
-            "type": "string"
-          },
           "meter": {
             "type": "string"
           },
@@ -32075,15 +32280,8 @@
               }
             ]
           },
-          "allowance": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Allowance"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "included": {
+            "type": "integer"
           },
           "price": {
             "$ref": "#/components/schemas/RatePrice"
@@ -32096,7 +32294,7 @@
           "aggregation",
           "group_by",
           "filter",
-          "allowance",
+          "included",
           "price"
         ]
       },
@@ -32156,6 +32354,9 @@
           "event_type": {
             "type": "string"
           },
+          "unpriced": {
+            "type": "boolean"
+          },
           "counts": {
             "type": "array",
             "items": {
@@ -32178,6 +32379,7 @@
         "required": [
           "currency",
           "event_type",
+          "unpriced",
           "counts",
           "metered_prices",
           "price_bounds"
@@ -32557,6 +32759,11 @@
       "type": "invalid_request_error",
       "meaning": "The catalog changed during the application; retry."
     },
+    "consumption_not_found": {
+      "status": 404,
+      "type": "invalid_request_error",
+      "meaning": "No consumption has this id."
+    },
     "credential_expired": {
       "status": 401,
       "type": "authentication_error",
@@ -32665,7 +32872,7 @@
     "event_store_required": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The deployment has no event store (ClickHouse): usage reporting, meters, limits, metered prices, spend windows, failed-usage windows and usage history are off."
+      "meaning": "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off."
     },
     "expected_count_mismatch": {
       "status": 409,
@@ -32866,6 +33073,11 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The meter and its metered price disagree."
+    },
+    "meter_priced": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "A metered price prices the meter: report its usage through a Gate."
     },
     "method_not_allowed": {
       "status": 405,

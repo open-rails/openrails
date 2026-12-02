@@ -44,7 +44,7 @@ var merchantOwnedTables = []string{
 	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
-	"invoice_attempts", "product_access", "stripe_fee_reads", "disputes", "payments", "customer_tiers", "subscriptions",
+	"invoice_attempts", "product_access", "consumptions", "stripe_fee_reads", "disputes", "payments", "customer_tiers", "subscriptions",
 	"money_settings", "payment_methods", "psp_customers",
 	// The directory's copy of the merchant's customers and the tokens it
 	// pushes them with.
@@ -81,6 +81,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsStripeFeeReads(ctx, id)
 	case "customer_tiers":
 		return q.CountMerchantRowsCustomerTiers(ctx, id)
+	case "consumptions":
+		return q.CountMerchantRowsConsumptions(ctx, id)
 	case "payment_attempts":
 		return q.CountMerchantRowsPaymentAttempts(ctx, id)
 	case "rebill_cycles":
@@ -135,6 +137,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsStripeFeeReads(ctx, id)
 	case "customer_tiers":
 		return q.PurgeMerchantRowsCustomerTiers(ctx, id)
+	case "consumptions":
+		return q.PurgeMerchantRowsConsumptions(ctx, id)
 	case "payment_attempts":
 		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
 	case "rebill_cycles":

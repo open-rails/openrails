@@ -42,7 +42,7 @@ type ratingCard struct {
 	Aggregation catalog.Aggregation `json:"aggregation"`
 	GroupBy     map[string]string   `json:"group_by,omitempty"`
 	Filter      map[string][]string `json:"filter,omitempty"`
-	Allowance   *catalog.Allowance  `json:"allowance,omitempty"`
+	Included    int64               `json:"included,omitempty"`
 	Price       catalog.RatePrice   `json:"price"`
 }
 
@@ -80,7 +80,7 @@ func usageCards(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, event
 		if err := json.Unmarshal(r.MeteredTerms, &terms); err != nil {
 			return nil, fmt.Errorf("meter %q price: %w", r.MeterKey, err)
 		}
-		card.Filter, card.Allowance, card.Price = terms.Filter, terms.Allowance, terms.Pricing
+		card.Filter, card.Included, card.Price = terms.Filter, terms.Included, terms.Pricing
 		if r.Currency != nil {
 			card.Currency = catalog.Currency(*r.Currency)
 		}
@@ -245,8 +245,8 @@ func periodPrice(card ratingCard, cell string, quantity int64) (int64, error) {
 			return 0, fmt.Errorf("meter %q has no matrix cell %q", card.MeterKey, cell)
 		}
 	}
-	if card.Allowance != nil && card.Allowance.Included > 0 {
-		included := big.NewInt(card.Allowance.Included)
+	if card.Included > 0 {
+		included := big.NewInt(card.Included)
 		if cm.Kind == catalog.ModelPerUnit && cm.DivideBy > 1 {
 			included.Mul(included, big.NewInt(cm.DivideBy))
 		}

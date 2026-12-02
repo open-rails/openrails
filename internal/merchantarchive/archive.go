@@ -462,6 +462,10 @@ func exportWhere(table string) string {
 	if table == "limit_windows" {
 		where += " AND (t.window_ends_at > now() OR t.source_id IS NOT NULL)"
 	}
+	// Consumptions that still count, or replay.
+	if table == "consumptions" {
+		where += " AND (t.window_ends_at IS NULL OR t.window_ends_at > now())"
+	}
 	// An interrupted bulk verification is the source's read in progress; the
 	// destination verifies again.
 	if table == "psp_refresh_watermarks" {

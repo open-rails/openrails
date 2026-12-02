@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"time"
 
@@ -59,9 +58,9 @@ func (r *Runtime) RequireEventStore(what string) error {
 }
 
 // ReportDormantUsage names, in one line and a finding per merchant, the
-// meters, limits, metered prices and product limits a deployment without an
-// event store keeps: they serve nothing until one is attached, which
-// resolves the findings.
+// metered prices a deployment without an event store keeps: they price
+// nothing until one is attached, which resolves the findings. Meters and
+// limits need none.
 func (r *Runtime) ReportDormantUsage(ctx context.Context) {
 	if r == nil || r.DB == nil {
 		return
@@ -81,17 +80,14 @@ func (r *Runtime) ReportDormantUsage(ctx context.Context) {
 		}
 		return
 	}
-	counts := map[string]int64{}
-	var merchants []string
+	var prices int64
+	merchants := make([]string, 0, len(rows))
 	for _, row := range rows {
-		counts[row.Kind] += row.Objects
-		if id := row.MerchantID.String(); !slices.Contains(merchants, id) {
-			merchants = append(merchants, id)
-		}
+		prices += row.Objects
+		merchants = append(merchants, row.MerchantID.String())
 	}
-	r.Log.WarnContext(ctx, "no event store (Deps.ClickHouse): these merchants' meters, limits and metered prices are dormant",
-		"merchants", len(merchants), "merchant_ids", strings.Join(merchants[:min(5, len(merchants))], ","), "meters", counts["meters"], "limits", counts["limits"],
-		"metered_prices", counts["metered_prices"])
+	r.Log.WarnContext(ctx, "no event store (Deps.ClickHouse): these merchants' metered prices are dormant",
+		"merchants", len(merchants), "merchant_ids", strings.Join(merchants[:min(5, len(merchants))], ","), "metered_prices", prices)
 	for _, id := range merchants {
 		mid := billing.MerchantID(uuid.MustParse(id))
 		err := r.DB.RunInMerchantScope(ctx, mid, "dormant usage finding", func(ctx context.Context) error {
@@ -105,20 +101,20 @@ func (r *Runtime) ReportDormantUsage(ctx context.Context) {
 	}
 }
 
-// recordDormantUsage opens the merchant's finding naming its dormant meters
-// and limits.
+// recordDormantUsage opens the merchant's finding naming its dormant metered
+// prices.
 func recordDormantUsage(ctx context.Context, q *gen.Queries, mid billing.MerchantID) error {
-	counts, err := q.CountMerchantUsageCatalog(ctx, mid.UUID())
+	prices, err := q.CountMerchantUsageCatalog(ctx, mid.UUID())
 	if err != nil {
 		return err
 	}
-	if counts.Meters == 0 && counts.Limits == 0 {
+	if prices == 0 {
 		_, err := findings.ResolveConfig(ctx, q, mid.UUID(), eventstore.DormantFindingType, eventstore.DormantFindingSubject)
 		return err
 	}
-	action := fmt.Sprintf("The catalog declares %d meters and %d limits, which serve nothing: the deployment has no event store (Deps.ClickHouse). "+
-		"Attach the event store to serve the saved meters and limits.", counts.Meters, counts.Limits)
-	evidence, err := json.Marshal(map[string]int64{"meters": counts.Meters, "limits": counts.Limits})
+	action := fmt.Sprintf("The catalog keeps %d metered prices, which price nothing: the deployment has no event store (Deps.ClickHouse). "+
+		"Attach the event store to price usage again.", prices)
+	evidence, err := json.Marshal(map[string]int64{"metered_prices": prices})
 	if err != nil {
 		return err
 	}

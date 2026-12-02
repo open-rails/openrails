@@ -99,9 +99,15 @@ type Application struct {
 	// EntitlementReplacements rename or remove a key across every product
 	// granting it, before Products apply.
 	EntitlementReplacements []EntitlementReplacement `json:"entitlement_replacements,omitempty"`
-	Products                map[string]ApplyProduct  `json:"products,omitempty"`
-	Meters                  map[string]ApplyMeter    `json:"meters,omitempty"`
-	Limits                  map[string]ApplyLimit    `json:"limits,omitempty"`
+	// DefaultEntitlements are the keys every customer holds, product or
+	// not; TierEntitlements the keys each trust tier's customers hold. A key
+	// naming a limit grants it. Changing a list that exists takes
+	// ExpectedCatalogRevision.
+	DefaultEntitlements Field[[]string]         `json:"default_entitlements,omitzero"`
+	TierEntitlements    map[string][]string     `json:"tier_entitlements,omitempty"`
+	Products            map[string]ApplyProduct `json:"products,omitempty"`
+	Meters              map[string]ApplyMeter   `json:"meters,omitempty"`
+	Limits              map[string]ApplyLimit   `json:"limits,omitempty"`
 }
 
 // MaxEntitlementReplacements bounds the replacements of one application.
@@ -221,7 +227,27 @@ func (a Application) Validate() error {
 	if err := validateReplacements(a.EntitlementReplacements); err != nil {
 		return err
 	}
-	count := len(a.Products) + len(a.Meters) + len(a.Limits) + len(a.EntitlementReplacements)
+	count := len(a.Products) + len(a.Meters) + len(a.Limits) + len(a.EntitlementReplacements) + len(a.TierEntitlements)
+	if a.DefaultEntitlements.Set {
+		count++
+		if a.DefaultEntitlements.Null || a.DefaultEntitlements.Value == nil {
+			return fmt.Errorf("default_entitlements must be a string list, not null; use [] for none")
+		}
+		if _, err := syntax.NormalizeProductEntitlements(a.DefaultEntitlements.Value); err != nil {
+			return fmt.Errorf("default_entitlements: %w", err)
+		}
+	}
+	for _, tier := range slices.Sorted(maps.Keys(a.TierEntitlements)) {
+		if tier == "" || len(tier) > 64 || strings.TrimSpace(tier) != tier {
+			return fmt.Errorf("tier_entitlements: tier %q must be 1 to 64 bytes, unpadded", tier)
+		}
+		if a.TierEntitlements[tier] == nil {
+			return fmt.Errorf("tier_entitlements %q must be a string list, not null; use [] for none", tier)
+		}
+		if _, err := syntax.NormalizeProductEntitlements(a.TierEntitlements[tier]); err != nil {
+			return fmt.Errorf("tier_entitlements %q: %w", tier, err)
+		}
+	}
 	for _, key := range slices.Sorted(maps.Keys(a.Products)) {
 		p := a.Products[key]
 		if err := syntax.ValidateApplicationKey(key, "product"); err != nil {
@@ -403,6 +429,17 @@ func (a Application) CanonicalDigest() ([32]byte, error) {
 		products[key] = p
 	}
 	a.Products = products
+	a.DefaultEntitlements.Value = slices.Sorted(slices.Values(a.DefaultEntitlements.Value))
+	if a.DefaultEntitlements.Set && a.DefaultEntitlements.Value == nil {
+		a.DefaultEntitlements.Value = []string{}
+	}
+	if a.TierEntitlements != nil {
+		tiers := make(map[string][]string, len(a.TierEntitlements))
+		for tier, keys := range a.TierEntitlements {
+			tiers[tier] = append([]string{}, slices.Sorted(slices.Values(keys))...)
+		}
+		a.TierEntitlements = tiers
+	}
 	a.EntitlementReplacements = slices.Clone(a.EntitlementReplacements)
 	slices.SortFunc(a.EntitlementReplacements, func(x, y EntitlementReplacement) int { return strings.Compare(x.From, y.From) })
 	raw, err := json.Marshal(a)

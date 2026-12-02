@@ -10,9 +10,6 @@ import type { Limit, LimitReset, ListPage, SetLimitParams } from "#orck/client/g
 
 interface LimitDraft {
   key: string
-  audience: "product" | "tier"
-  product: string
-  tier: string
   meter: string
   unit: string
   capacity: string
@@ -23,9 +20,6 @@ interface LimitDraft {
 
 const newLimit: LimitDraft = {
   key: "",
-  audience: "product",
-  product: "",
-  tier: "",
   meter: "",
   unit: "",
   capacity: "",
@@ -48,13 +42,10 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
       signal,
     ),
   })
-  const products = useQuery({ ...adminQueries.allProducts(), enabled: draft?.audience === "product" })
   const meters = useQuery({ ...adminQueries.allUsageMeters(), enabled: draft !== undefined })
   const save = useMutation({
     mutationFn: (value: LimitDraft) => {
       const body: SetLimitParams = {
-        product: value.audience === "product" ? value.product : undefined,
-        tier: value.audience === "tier" ? value.tier : undefined,
         meter: value.meter,
         unit: value.unit || undefined,
         capacity: value.capacity,
@@ -73,9 +64,6 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
     save.reset()
     setDraft(limit ? {
       key: limit.key,
-      audience: limit.tier ? "tier" : "product",
-      product: limit.product ?? "",
-      tier: limit.tier ?? "",
       meter: limit.meter,
       unit: limit.unit,
       capacity: limit.capacity,
@@ -99,7 +87,7 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
           <div>
             <div className="font-medium">{limit.key}</div>
             <div className="text-sm text-muted-foreground">
-              {limit.tier ? `${text("Customer tier")} ${limit.tier}` : limit.product} · {limit.capacity} {limit.unit} · {limit.reset.kind} · {limit.meter}
+              {limit.capacity} {limit.unit} · {limit.reset.kind} · {limit.meter}
             </div>
           </div>
           {writesAllowed && <Button variant="ghost" onClick={() => edit(limit)}>{text("Edit")}</Button>}
@@ -115,27 +103,6 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
             <Input required pattern="[a-z][a-z0-9_-]{0,63}" readOnly={draft.revision > 0} value={draft.key} onChange={(e) => setDraft({ ...draft, key: e.target.value })} />
           </label>
           <label className="grid gap-1 text-sm">
-            {text("Applies to")}
-            <select className={selectClass} value={draft.audience} onChange={(e) => setDraft({ ...draft, audience: e.target.value as LimitDraft["audience"] })}>
-              <option value="product">{text("Product")}</option>
-              <option value="tier">{text("Customer tier")}</option>
-            </select>
-          </label>
-          {draft.audience === "product" ? (
-            <label className="grid gap-1 text-sm">
-              {text("Product")}
-              <select className={selectClass} required value={draft.product} onChange={(e) => setDraft({ ...draft, product: e.target.value })}>
-                <option value="">{text("Choose a product")}</option>
-                {products.data?.data.filter((p) => p.key).map((p) => <option key={p.id} value={p.key ?? ""}>{p.display_name ?? p.key}</option>)}
-              </select>
-            </label>
-          ) : (
-            <label className="grid gap-1 text-sm">
-              {text("Customer tier")}
-              <Input required maxLength={64} placeholder="free" value={draft.tier} onChange={(e) => setDraft({ ...draft, tier: e.target.value })} />
-            </label>
-          )}
-          <label className="grid gap-1 text-sm">
             {text("Meter")}
             <select className={selectClass} required value={draft.meter} onChange={(e) => setDraft({ ...draft, meter: e.target.value, unit: "" })}>
               <option value="">{text("Choose a meter")}</option>
@@ -148,7 +115,7 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
             <Input required={draft.meter === ratedSpendMeter} placeholder={draft.meter === ratedSpendMeter ? "USD" : draft.meter.replaceAll("-", "_")} value={draft.unit} onChange={(e) => setDraft({ ...draft, unit: e.target.value })} />
           </label>
           <label className="grid gap-1 text-sm">
-            {text("Allowance")}
+            {text("Capacity")}
             <Input required pattern="[0-9]+" inputMode="numeric" value={draft.capacity} onChange={(e) => setDraft({ ...draft, capacity: e.target.value })} />
           </label>
           <label className="grid gap-1 text-sm">
