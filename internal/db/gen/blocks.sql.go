@@ -71,6 +71,37 @@ func (q *Queries) CauseHasWork(ctx context.Context, arg CauseHasWorkParams) (boo
 	return waiting, err
 }
 
+const causePlaceable = `-- name: CausePlaceable :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.operator_finding_records r
+    JOIN billing.operator_findings f ON f.merchant_id = r.merchant_id AND f.id = r.finding_id
+    WHERE f.merchant_id = $1::uuid AND f.finding_type = $2::text
+      AND f.psp_id = $3::uuid AND f.cause_key = $4::text AND f.resolved_at IS NULL
+      AND r.cleared_at IS NULL AND NOT r.evidence ? 'placement_error'
+)
+`
+
+type CausePlaceableParams struct {
+	MerchantID  uuid.UUID
+	FindingType string
+	PspID       uuid.UUID
+	CauseKey    string
+}
+
+// Whether the merchant's open finding of an orphan cause holds a record to
+// place (ListCauseRecords).
+func (q *Queries) CausePlaceable(ctx context.Context, arg CausePlaceableParams) (bool, error) {
+	row := q.db.QueryRow(ctx, causePlaceable,
+		arg.MerchantID,
+		arg.FindingType,
+		arg.PspID,
+		arg.CauseKey,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const countBlockedOperations = `-- name: CountBlockedOperations :many
 SELECT intent_type, count(*)::bigint AS operations FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND blocked_by = $2::text
@@ -194,7 +225,7 @@ SELECT r.merchant_id, r.finding_id, r.finding_type, r.subject_key, r.last_seen_a
 JOIN billing.operator_findings f ON f.merchant_id = r.merchant_id AND f.id = r.finding_id
 WHERE f.merchant_id = $1::uuid AND f.finding_type = $2::text
   AND f.psp_id = $3::uuid AND f.cause_key = $4::text
-  AND r.cleared_at IS NULL AND r.subject_key > $5::text
+  AND r.cleared_at IS NULL AND NOT r.evidence ? 'placement_error' AND r.subject_key > $5::text
 ORDER BY r.subject_key
 LIMIT $6::int
 `
@@ -208,8 +239,8 @@ type ListCauseRecordsParams struct {
 	RowLimit    int32
 }
 
-// The open records of the merchant's finding of a cause, a page after the
-// subject cursor.
+// The open records of the merchant's finding of a cause to place, a page
+// after the subject cursor: one a placement gave up on is not.
 func (q *Queries) ListCauseRecords(ctx context.Context, arg ListCauseRecordsParams) ([]BillingOperatorFindingRecord, error) {
 	rows, err := q.db.Query(ctx, listCauseRecords,
 		arg.MerchantID,

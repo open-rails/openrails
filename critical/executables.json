@@ -4185,6 +4185,15 @@
     ],
     "OR-J62-S15": [
       "TestOrphansKept/OR-J62-S15/a-merchant-with-kept-facts-is-refused-an-archive-until-they-are-placed"
+    ],
+    "OR-J62-S16": [
+      "TestOrphansKept/OR-J62-S16/a-kept-fact-that-will-not-place-asks-a-person-and-is-not-tried-again"
+    ],
+    "OR-J62-S17": [
+      "TestOrphanHandOffs/OR-J62-S17/a-schedule-between-no-plan-and-an-unmapped-plan-is-held-by-one-finding-at-a-time"
+    ],
+    "OR-J62-S18": [
+      "TestOrphanHandOffs/OR-J62-S18/a-converge-asking-whether-an-import-holds-a-subscription-waits-for-the-import-handing-it-over"
     ]
   }
 }

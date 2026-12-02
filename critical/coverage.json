@@ -6526,6 +6526,21 @@
       "id": "OR-J62-S15",
       "journey": "J62",
       "name": "A merchant holding an open orphan record is refused a billing archive naming them, and no longer once its cause is fixed and it is placed"
+    },
+    {
+      "id": "OR-J62-S16",
+      "journey": "J62",
+      "name": "A kept provider event whose placement fails until its attempts run out asks a person with the error on its record, and is not placed again, not even by the recheck of the open causes"
+    },
+    {
+      "id": "OR-J62-S17",
+      "journey": "J62",
+      "name": "An NMI schedule moving from no plan to an unmapped plan and back is held by one finding at a time, each closing with its last record"
+    },
+    {
+      "id": "OR-J62-S18",
+      "journey": "J62",
+      "name": "A converge asking whether a PSP's import holds a subscription waits for the import's deletion handing it over, then keeps it once under its unmapped plan"
     }
   ]
 }

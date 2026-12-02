@@ -104,15 +104,26 @@ SELECT EXISTS (
 );
 
 -- name: ListCauseRecords :many
--- The open records of the merchant's finding of a cause, a page after the
--- subject cursor.
+-- The open records of the merchant's finding of a cause to place, a page
+-- after the subject cursor: one a placement gave up on is not.
 SELECT r.* FROM billing.operator_finding_records r
 JOIN billing.operator_findings f ON f.merchant_id = r.merchant_id AND f.id = r.finding_id
 WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.finding_type = sqlc.arg(finding_type)::text
   AND f.psp_id = sqlc.arg(psp_id)::uuid AND f.cause_key = sqlc.arg(cause_key)::text
-  AND r.cleared_at IS NULL AND r.subject_key > sqlc.arg(after)::text
+  AND r.cleared_at IS NULL AND NOT r.evidence ? 'placement_error' AND r.subject_key > sqlc.arg(after)::text
 ORDER BY r.subject_key
 LIMIT sqlc.arg(row_limit)::int;
+
+-- name: CausePlaceable :one
+-- Whether the merchant's open finding of an orphan cause holds a record to
+-- place (ListCauseRecords).
+SELECT EXISTS (
+    SELECT 1 FROM billing.operator_finding_records r
+    JOIN billing.operator_findings f ON f.merchant_id = r.merchant_id AND f.id = r.finding_id
+    WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.finding_type = sqlc.arg(finding_type)::text
+      AND f.psp_id = sqlc.arg(psp_id)::uuid AND f.cause_key = sqlc.arg(cause_key)::text AND f.resolved_at IS NULL
+      AND r.cleared_at IS NULL AND NOT r.evidence ? 'placement_error'
+);
 
 -- name: ListOrphanRecords :many
 -- Select the open records of a subject on the PSP's orphan findings, but the

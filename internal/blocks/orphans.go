@@ -162,12 +162,12 @@ func Charged(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, ref
 }
 
 // appeared places the events kept for an unknown object once it is
-// recorded, when its cause's finding is open (one index probe). An event
+// recorded, when its cause's finding holds one to place (one index probe). An event
 // kept as the object is recorded, unseen here, is placed at its race's end.
 func appeared(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause) error {
 	psp, _ := cause.PSP()
-	open, err := q.CauseFindingOpen(ctx, gen.CauseFindingOpenParams{MerchantID: merchantID, FindingType: cause.FindingType(), PspID: &psp, CauseKey: string(cause)})
-	if err != nil || !open {
+	placeable, err := q.CausePlaceable(ctx, gen.CausePlaceableParams{MerchantID: merchantID, FindingType: cause.FindingType(), PspID: psp, CauseKey: string(cause)})
+	if err != nil || !placeable {
 		return err
 	}
 	return queuePlace(ctx, q, merchantID, cause, 0)
@@ -198,7 +198,8 @@ func (PlaceArgs) InsertOpts() river.InsertOpts {
 }
 
 // queuePlace places the cause's orphans again after delay, in the
-// transaction q runs in: one waiting later runs now instead.
+// transaction q runs in: one sleeping later runs now instead, and one waiting
+// to retry keeps its backoff.
 func queuePlace(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, delay time.Duration) error {
 	args := PlaceArgs{MerchantID: merchantID, Cause: string(cause)}
 	opts := args.InsertOpts()
@@ -223,7 +224,7 @@ func queuePlace(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause
 		switch res.Job.State {
 		case rivertype.JobStateRunning:
 			args.After = res.Job.ID
-		case rivertype.JobStateScheduled, rivertype.JobStateRetryable:
+		case rivertype.JobStateScheduled:
 			if res.Job.ScheduledAt.After(at) {
 				_, err := db.RetryRiverJobWith(ctx, q, res.Job.ID)
 				return err
@@ -255,7 +256,8 @@ type OrphanFacts struct {
 }
 
 // PlaceRecords pages the open records of the merchant's finding of cause to
-// place, in subject order.
+// place, in subject order: one a placement gave up on (Unplaceable) waits for
+// a person, or for the provider to report it again.
 func PlaceRecords(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, after string, limit int32) ([]gen.BillingOperatorFindingRecord, error) {
 	psp, _ := cause.PSP()
 	return q.ListCauseRecords(ctx, gen.ListCauseRecordsParams{MerchantID: merchantID, FindingType: cause.FindingType(), PspID: psp,
@@ -270,7 +272,8 @@ func Raced(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Caus
 }
 
 // Unplaceable asks a person about an orphan its placement failed on until
-// its attempts ran out: its object is recorded, yet applying it fails.
+// its attempts ran out: its object is recorded, yet applying it fails. It is
+// not placed again until the provider reports it again.
 func Unplaceable(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, r gen.BillingOperatorFindingRecord, why error) error {
 	return review(ctx, q, merchantID, cause, r, map[string]any{"placement_error": why.Error()})
 }

@@ -20,6 +20,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 )
 
 // orphanTypes are the findings whose records are provider facts OpenRails
@@ -381,6 +383,151 @@ func TestOrphansKept(t *testing.T) {
 			require.NotContains(t, err.Error(), "operator_finding_records", "nothing kept refuses it")
 		}
 	})
+
+	t.Run("OR-J62-S16/a-kept-fact-that-will-not-place-asks-a-person-and-is-not-tried-again", func(t *testing.T) {
+		tw := newTrailWorld(t, "stripe")
+		tw.stripe.AddProduct("prod_gold", "Gold")
+		tw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
+		tw.mapStripe(t, tw.stripeProduct(t, "gold", "member:gold"), "stripe-gold", "price_gold")
+		start := tw.clock.Now().Add(-time.Hour)
+		sub := tw.stripe.AddSubscription(tw.stripe.AddCustomer(tw.alice.Email, "Alice", nil), "pm_alice", "price_gold", 1500, start, start.AddDate(0, 1, 0))
+		tw.stripe.TagSubscription(sub, "user_id", tw.alice.ID, start)
+		charge := tw.stripe.LatestCharge(sub)
+		dispute := "dp_unplaceable"
+		tw.send(t, "charge.dispute.created", stripemock.Object{"id": dispute, "object": "dispute", "amount": int64(1500), "currency": "usd", "charge": charge,
+			"status": "needs_response", "reason": "fraudulent", "created": tw.clock.Now().Unix(),
+			"payment_method_details": map[string]any{"type": "card", "card": map[string]any{"brand": "visa", "case_type": "chargeback", "network_reason_code": "10.4"}}})
+		require.Equal(t, "life.charge.unknown", tw.orphan(t, dispute).Type)
+
+		// What it kept no longer applies: no handler reads its type.
+		_, err := tw.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{tw.schema, "operator_finding_records"}.Sanitize()+
+			` SET evidence = jsonb_set(evidence, '{event_type}', '"charge.unreadable"') WHERE merchant_id = $1 AND subject_key = $2`, tw.alpha.MerchantID().UUID(), "event:"+dispute)
+		require.NoError(t, err)
+
+		// The charge is recorded: its placement fails until its attempts run
+		// out, the last asking a person instead of failing.
+		tw.invoicePaid(t, sub)
+		completedOnce(t, tw.fleet, kindConverge)
+		ran := failing(t, tw.fleet, 0, kindPlace)
+		require.Contains(t, ran.Errors[0].Error, "no such kept event")
+		_, err = tw.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{tw.schema + "_river", "river_job"}.Sanitize()+" SET max_attempts = attempt + 1 WHERE id = $1", ran.ID)
+		require.NoError(t, err)
+		jobs := settle(t, tw.fleet, kindPlace)
+		require.Len(t, jobs, 1)
+		require.Equal(t, rivertype.JobStateCompleted, jobs[0].State, "%v", jobs[0].Errors)
+		require.Contains(t, tw.orphan(t, dispute).Evidence["placement_error"], "no such kept event")
+		require.Equal(t, billing.FindingStatus("requires_review"), causeFinding(t, tw.alpha, "life.charge.unknown").Status)
+		require.Nil(t, disputePayment(t, tw.world, dispute))
+
+		// Nothing tries it again: the recheck of the open causes queues no
+		// placement of it.
+		placed := lastJob(t, tw.fleet, kindPlace)
+		runRegistered(t, tw.fleet, "openrails.block_recheck", 1)
+		require.Equal(t, placed, lastJob(t, tw.fleet, kindPlace))
+		require.Contains(t, tw.orphan(t, dispute).Evidence["placement_error"], "no such kept event", "it waits for a person")
+	})
+}
+
+// TestOrphanHandOffs is J62's facts moving between their holders: one
+// finding holds a fact at a time, and an import's hand-off is waited for.
+func TestOrphanHandOffs(t *testing.T) {
+	t.Run("OR-J62-S17/a-schedule-between-no-plan-and-an-unmapped-plan-is-held-by-one-finding-at-a-time", func(t *testing.T) {
+		tw := newTrailWorld(t, "nmi")
+		tw.nmi.AddPlan(nmimock.Plan{ID: "silver", Name: "Silver", Amount: "10.00", Days: 30})
+		sub := tw.nmiSchedule(t, tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"}), "", "10.00")
+		subject := "subscription:" + sub
+		converge := func(event string) {
+			nmiNotice(t, tw.server.URL, event, "recurring.subscription.update", map[string]any{"subscription_id": sub})
+			completedOnce(t, tw.fleet, kindConverge)
+		}
+		converge("evt_planless")
+		require.True(t, openRecord(t, tw.world, "life.subscription.unattributed", subject), "it names no plan")
+		require.Empty(t, tw.orphans(t))
+		planless := tw.findings(t, "life.subscription.unattributed")[sub]
+
+		// NMI puts it on a plan OpenRails does not map: it waits on the plan,
+		// and leaves the finding that said it had none.
+		tw.nmi.EditSchedule(sub, func(s *nmimock.Schedule) { s.Plan = "silver" })
+		converge("evt_planned")
+		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, sub).Type)
+		require.False(t, openRecord(t, tw.world, "life.subscription.unattributed", subject))
+		require.True(t, findingClosed(t, tw.alpha, planless.ID), "its last record left")
+		unmapped := tw.findings(t, "catalog.price.unmapped")["silver"]
+
+		// Its plan taken off again, it goes back the other way.
+		tw.nmi.EditSchedule(sub, func(s *nmimock.Schedule) { s.Plan = "" })
+		converge("evt_unplanned")
+		require.Empty(t, tw.orphans(t))
+		require.True(t, openRecord(t, tw.world, "life.subscription.unattributed", subject))
+		require.True(t, findingClosed(t, tw.alpha, unmapped.ID), "the plan's finding closes with its last record")
+	})
+
+	t.Run("OR-J62-S18/a-converge-asking-whether-an-import-holds-a-subscription-waits-for-the-import-handing-it-over", func(t *testing.T) {
+		tw := newTrailWorld(t, "nmi")
+		tw.nmi.AddPlan(nmimock.Plan{ID: "silver", Name: "Silver", Amount: "10.00", Days: 30})
+		sub := tw.nmiSchedule(t, tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"}), "silver", "10.00")
+		imp := tw.pulled(t, "nmi")
+		require.Contains(t, tw.records(t, imp.ID), sub, "the import's review holds it")
+
+		// The import's deletion is under way: it has handed the schedule to
+		// its orphans and is held, uncommitted, by a reader of its records.
+		ctx := context.Background()
+		hold, err := tw.pool.Begin(ctx)
+		require.NoError(t, err)
+		defer func() { _ = hold.Rollback(ctx) }()
+		_, err = hold.Exec(ctx, "SELECT 1 FROM "+pgx.Identifier{tw.schema, "import_records"}.Sanitize()+" WHERE merchant_id = $1 AND import_id = $2 FOR UPDATE",
+			tw.alpha.MerchantID().UUID(), imp.ID.UUID())
+		require.NoError(t, err)
+		deleted := make(chan error, 1)
+		go func() { deleted <- tw.api.DeletePSPImport(ctx, imp.ID) }()
+		awaitLockWait(t, tw.world, "DeletePSPImport", nil)
+
+		// NMI reports the schedule meanwhile: its converge asks whether the
+		// import holds it, and waits for the deletion to answer.
+		nmiNotice(t, tw.server.URL, "evt_during_delete", "recurring.subscription.update", map[string]any{"subscription_id": sub})
+		awaitLockWait(t, tw.world, "LockLatestPSPImport", func() {
+			jobs, err := tw.fleet.JobList(ctx, river.NewJobListParams().Kinds(kindConverge).States(rivertype.JobStateScheduled, rivertype.JobStateAvailable))
+			if err != nil {
+				return
+			}
+			for _, j := range jobs.Jobs {
+				if jobWaits(j) {
+					_, _ = tw.fleet.JobRetry(ctx, j.ID)
+				}
+			}
+		})
+
+		require.NoError(t, hold.Rollback(ctx))
+		require.NoError(t, <-deleted)
+		completedOnce(t, tw.fleet, kindConverge)
+		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, sub).Type, "the deleted import's schedule waits on its plan")
+		require.Nil(t, tw.findings(t, "catalog.price.unmapped")["silver"].ResolvedAt)
+	})
+}
+
+// openRecord reports an open record of subject on alpha's findings of
+// findingType.
+func openRecord(t *testing.T, w *world, findingType, subject string) bool {
+	t.Helper()
+	var open bool
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+pgx.Identifier{w.schema, "operator_finding_records"}.Sanitize()+
+		" WHERE merchant_id = $1 AND finding_type = $2 AND subject_key = $3 AND cleared_at IS NULL)", w.alpha.MerchantID().UUID(), findingType, subject).Scan(&open))
+	return open
+}
+
+// awaitLockWait waits until a statement of w's named query (its sqlc name)
+// waits on a lock, calling nudge before each look.
+func awaitLockWait(t *testing.T, w *world, query string, nudge func()) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		if nudge != nil {
+			nudge()
+		}
+		var waiting bool
+		err := w.pool.QueryRow(context.Background(), "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'"+
+			" AND query LIKE '%name: ' || $1 || ' %' AND position($2 in query) > 0)", query, w.schema).Scan(&waiting)
+		return err == nil && waiting
+	}, 30*time.Second, 50*time.Millisecond, "%s waits on a lock", query)
 }
 
 // keptRecord is alpha's orphan record of subject, open or not.

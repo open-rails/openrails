@@ -95,7 +95,8 @@ const orphansPage = 200
 // read places it (PlaceTransactions), each then clearing. While the cause
 // holds, a racing event past its race asks a person, and the job sleeps until
 // the next race ends. A record still unplaced when its attempts run out asks
-// a person too. One run places a cause at a time.
+// a person too, and is skipped until the provider reports it again. One run
+// places a cause at a time.
 type OrphanPlaceWorker struct {
 	WorkerDefaults[blocks.PlaceArgs]
 	DB *db.DB

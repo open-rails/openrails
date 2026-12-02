@@ -34,9 +34,9 @@ func Release(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Ca
 }
 
 // ReleaseOrphans is the fix of an orphan cause (a price mapped, a customer
-// linked), in the transaction q runs in: when its finding holds orphans they
-// are placed again (openrails.orphans_place), and the finding closes with the
-// last one placed. It takes no lock: a fix and a keep racing past each other
+// linked), in the transaction q runs in: when its finding holds orphans to
+// place they are placed again (openrails.orphans_place), and the finding
+// closes with the last one placed. It takes no lock: a fix and a keep racing past each other
 // are caught by the recheck of the open orphan causes. A price mapped also
 // returns the import records blocked on it to their import's review.
 func ReleaseOrphans(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause) error {
@@ -50,8 +50,8 @@ func ReleaseOrphans(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, c
 			return fmt.Errorf("release %s: import records: %w", cause, err)
 		}
 	}
-	open, err := q.CauseFindingOpen(ctx, gen.CauseFindingOpenParams{MerchantID: merchantID, FindingType: cause.FindingType(), PspID: &psp, CauseKey: string(cause)})
-	if err != nil || !open {
+	placeable, err := q.CausePlaceable(ctx, gen.CausePlaceableParams{MerchantID: merchantID, FindingType: cause.FindingType(), PspID: psp, CauseKey: string(cause)})
+	if err != nil || !placeable {
 		return err
 	}
 	return queuePlace(ctx, q, merchantID, cause, 0)
