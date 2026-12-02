@@ -255,7 +255,7 @@ func (s *Service) recordDocuments(ctx context.Context, q *gen.Queries, id billin
 	if len(entries) == 0 {
 		return nil
 	}
-	return history.Record(ctx, q, history.ChangeLog, id.UUID(), p, entries...)
+	return history.Record(ctx, q, id.UUID(), p, entries...)
 }
 
 // canonical is a JSON value as Go writes it: jsonb, which the recorded

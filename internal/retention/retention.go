@@ -25,8 +25,8 @@ const (
 	EventLog = 90 * Day
 	// SubscriptionChanges keeps a subscription's change log 25 months.
 	SubscriptionChanges = 761 * Day
-	// ProviderWrites keeps a finished outbox intent (OutboxIntentTypes) and an
-	// operation log entry 25 months.
+	// ProviderWrites keeps a finished outbox intent (OutboxIntentTypes) 25
+	// months.
 	ProviderWrites = 761 * Day
 	// PaymentAttempts keeps payment attempts, rebill cycles and NMI history
 	// months 25 months.

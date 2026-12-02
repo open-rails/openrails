@@ -863,7 +863,6 @@ pkg openrails/billing, const LogSourceCLI LogSource = "cli"
 pkg openrails/billing, const LogSourceCatalogApply LogSource = "catalog_apply"
 pkg openrails/billing, const LogSourceConsole LogSource = "console"
 pkg openrails/billing, const LogSourceCustomer LogSource = "customer"
-pkg openrails/billing, const LogSourceIntent LogSource = "intent"
 pkg openrails/billing, const LogSourceJob LogSource = "job"
 pkg openrails/billing, const LogSourceProviderRead LogSource = "provider_read"
 pkg openrails/billing, const LogSourceReload LogSource = "reload"
@@ -3667,6 +3666,7 @@ pkg openrails/billing, type PaymentStatus string
 pkg openrails/billing, type PendingAction struct
 pkg openrails/billing, type PendingAction struct, Amount *int64 `json:"amount,string"`
 pkg openrails/billing, type PendingAction struct, Approvable bool `json:"approvable"`
+pkg openrails/billing, type PendingAction struct, ApprovalReason *string `json:"approval_reason"`
 pkg openrails/billing, type PendingAction struct, ApprovedAt *time.Time `json:"approved_at"`
 pkg openrails/billing, type PendingAction struct, ApprovedBy *string `json:"approved_by"`
 pkg openrails/billing, type PendingAction struct, Blockers []PendingActionBlocker `json:"blockers"`
@@ -4346,7 +4346,7 @@ pkg openrails/billing, type SubscriptionHistoryAttempt struct, ID PaymentAttempt
 pkg openrails/billing, type SubscriptionHistoryAttempt struct, InvoiceID *InvoiceID `json:"invoice_id,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryAttempt struct, Kind string `json:"kind"`
 pkg openrails/billing, type SubscriptionHistoryAttempt struct, ObservedVia string `json:"observed_via"`
-pkg openrails/billing, type SubscriptionHistoryAttempt struct, OperationID string `json:"operation_id,omitempty"`
+pkg openrails/billing, type SubscriptionHistoryAttempt struct, OperationID *ProviderIntentID `json:"operation_id,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryAttempt struct, Outcome AttemptOutcome `json:"outcome"`
 pkg openrails/billing, type SubscriptionHistoryAttempt struct, PSPID PSPID `json:"psp_id"`
 pkg openrails/billing, type SubscriptionHistoryAttempt struct, PaymentID *PaymentID `json:"payment_id,omitempty"`
@@ -4357,7 +4357,7 @@ pkg openrails/billing, type SubscriptionHistoryAttempt struct, Source string `js
 pkg openrails/billing, type SubscriptionHistoryAttribution struct
 pkg openrails/billing, type SubscriptionHistoryAttribution struct, Actor string `json:"actor,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryAttribution struct, Executor string `json:"executor,omitempty"`
-pkg openrails/billing, type SubscriptionHistoryAttribution struct, OperationID string `json:"operation_id,omitempty"`
+pkg openrails/billing, type SubscriptionHistoryAttribution struct, OperationID *ProviderIntentID `json:"operation_id,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryAttribution struct, Origin string `json:"origin,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryBillingState struct
 pkg openrails/billing, type SubscriptionHistoryBillingState struct, GraceEndsAt *time.Time `json:"grace_ends_at,omitempty"`
@@ -4388,11 +4388,11 @@ pkg openrails/billing, type SubscriptionHistoryEntry struct, Operation *Subscrip
 pkg openrails/billing, type SubscriptionHistoryEntry struct, RecordedAt time.Time `json:"recorded_at"`
 pkg openrails/billing, type SubscriptionHistoryEntry struct, Transition *SubscriptionHistoryTransition `json:"transition,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryOperation struct
-pkg openrails/billing, type SubscriptionHistoryOperation struct, Attempt int `json:"attempt"`
-pkg openrails/billing, type SubscriptionHistoryOperation struct, ID string `json:"id"`
+pkg openrails/billing, type SubscriptionHistoryOperation struct, ExecutedAt *time.Time `json:"executed_at"`
+pkg openrails/billing, type SubscriptionHistoryOperation struct, ID ProviderIntentID `json:"id"`
 pkg openrails/billing, type SubscriptionHistoryOperation struct, Kind string `json:"kind"`
-pkg openrails/billing, type SubscriptionHistoryOperation struct, Phase string `json:"phase"`
 pkg openrails/billing, type SubscriptionHistoryOperation struct, Reason string `json:"reason,omitempty"`
+pkg openrails/billing, type SubscriptionHistoryOperation struct, Status ProviderIntentStatus `json:"status"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct
 pkg openrails/billing, type SubscriptionHistoryTransition struct, CancelType CancelType `json:"cancel_type,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct, Decision string `json:"decision,omitempty"`

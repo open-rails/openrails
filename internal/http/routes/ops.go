@@ -94,9 +94,9 @@ var opsRoutes = []Route{
 	{Method: POST, Path: "/v1/merchant/provider-intents/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderIntents", Level: LevelUpdate, Person: true,
 		Doc: "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, " +
 			"Type and OriginReason name together (at least one), pending or waiting to retry. One in flight, unknown or " +
-			"past its submission is left and reported as skipped. Each cancel records who and why in the operations " +
-			"history; DryRun reports what would be canceled and changes nothing. Only a person signed in, or the " +
-			"in-process host, cancels.",
+			"past its submission is left and reported as skipped. Each canceled operation's reason names who and why; " +
+			"DryRun reports what would be canceled and changes nothing. Only a person signed in, or the in-process host, " +
+			"cancels.",
 		Request: billing.CancelProviderIntentsParams{}, Responses: []Reply{{200, billing.ProviderIntentCancelResult{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.CancelProviderIntents)},
 	{Method: POST, Path: "/v1/merchant/findings/{id}/resolve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ResolveFinding", Level: LevelUpdate,
 		Args: []any{billing.FindingID{}},

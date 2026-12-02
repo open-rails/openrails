@@ -30,12 +30,24 @@ Each write type is a `Handler` (`Execute`, `Verify`, `CheckRelevance`,
    inline) records the row: frozen `payload`, its PSP (`psp_id`, a composite key
    to `psps` with `rail`), origin, and an `idempotency_key` unique per merchant.
    Its `openrails.provider_operation` wake commits in the same transaction.
-2. The `Runner` claims it (`in_flight`, a lease, `attempts` bumped as a fencing token) and checks the handler, `CheckRelevance`, `GateExecution`, the merchant's destructive arming and the destructive-action breaker; a charge also checks `RebillHold`. A refusal time fixes parks it, refunding the attempt, for `ParkRetryInterval` (5 minutes). One a cause holds (`blocks.Cause`: the merchant's writes, rebills or destructive arming, a breaker trip, a PSP's credentials, a PSP silent for an hour) blocks on it instead: pending, named in `blocked_by`, with no wake of its own, until the fix releases it in its commit (`blocks.Release`: `controls.Set` raising the writes, arming destructive actions or releasing rebills, `controls.ArmBook`, a trip's reset or end, a PSP's changed configuration or answered read) or `openrails.block_recheck` finds the cause cleared; each cause logged once per merchant, and one finding per cause an operator fixes; one that must wait (`WaitUntil`) stays pending until then with no attempt and no `operation_log` entry; one no longer relevant is superseded, and a collection held by write posture goes unknown and is read back.
-3. An irreversible type's breaker admission (`Admissions.AdmitWrite`) sets `provider_intents.sent_attempt` under its lock, for the claim's own attempt only; a park clears it. The `attempting` entry goes to `operation_log` ([history](history.md)) ahead, on its own statement, and `Execute` runs; its result is written ahead too, and a hold commits with the intent's transition. An entry over the log's bounds keeps the start of its reason and evidence and says `truncated`. A charge first calls `Store.RequireClaim` on its own connection: the claim must still hold a lease beyond `ProviderCallHold` (30 s).
+2. The `Runner` claims it (`in_flight`, a lease, `attempts` bumped as a fencing token) and checks the handler, `CheckRelevance`, `GateExecution`, the merchant's destructive arming and the destructive-action breaker; a charge also checks `RebillHold`. A refusal time fixes parks it, refunding the attempt, for `ParkRetryInterval` (5 minutes). One a cause holds (`blocks.Cause`: the merchant's writes, rebills or destructive arming, a breaker trip, a PSP's credentials, a PSP silent for an hour) blocks on it instead: pending, named in `blocked_by`, with no wake of its own, until the fix releases it in its commit (`blocks.Release`: `controls.Set` raising the writes, arming destructive actions or releasing rebills, `controls.ArmBook`, a trip's reset or end, a PSP's changed configuration or answered read) or `openrails.block_recheck` finds the cause cleared; each cause logged once per merchant, and one finding per cause an operator fixes; one that must wait (`WaitUntil`) stays pending until then with no attempt; one no longer relevant is superseded, and a collection held by write posture goes unknown and is read back.
+3. An irreversible type's breaker admission (`Admissions.AdmitWrite`) sets `provider_intents.sent_attempt` under its lock, for the claim's own attempt only; a park clears it. The claim committed before `Execute` runs, so a process that dies mid-call leaves the row `in_flight` for a provider read. A charge first calls `Store.RequireClaim` on its own connection: the claim must still hold a lease beyond `ProviderCallHold` (30 s).
 4. The outcome is written on a detached context (`LedgerWriteContext`):
    `succeeded`, `failed_retryable` (provably not executed), `unknown_needs_verify`,
    `failed_terminal`, or parked. A lapsed lease becomes unknown, never a
    re-execution (`Store.PrepareDispatch`). Unknown work runs `Verify`, reads only.
+   The row is the record of the write: what (`intent_type`, the subscription,
+   payment or price), where (`rail`, `psp_id`, `custodian_id`), who asked
+   (`origin`, `actor`, `subject`, `credential`), who approved it and why
+   (`approved_by`, `approval_reason`), who canceled it and why (`canceled_by`,
+   `cancel_reason`), when it executed (`executed_at`) and the outcome (`status`,
+   `last_failure_reason`, `result_evidence`). A re-enqueue that revives a
+   superseded or expired row keeps its cancel record and clears its approval, as
+   does a refresh that changes its origin, PSP or payload: an approval approves
+   the terms it saw. Success drops the payload, which may carry card data, and
+   slims the evidence to the provider's pointers and an operator's resolution,
+   unless the handler's `PrunePolicy` keeps them. Each attempt's own outcome is
+   not kept: application logs and findings cover a write that keeps failing.
 5. What reads cannot settle waits for `openrails intents resolve`: `--receipt`
    is read back and matched to the frozen terms; `--not-executed` needs the
    type's own non-execution proof.
@@ -227,7 +239,7 @@ operation per obligation (`provider_intents_obligation_unreleased_key`,
 `provider_intents_subscription_id_tier_change_subscription_key`).
 
 Checks:
-- `Runner.executeOne` logs `attempting` before `Execute`; `Runner.record` writes the outcome on `LedgerWriteContext`.
+- `Runner.executeByID` commits the `in_flight` claim before `Execute`; `Runner.record` writes the outcome on `LedgerWriteContext`.
 - `lostSubmission` (`internal/modules/money/lost_submission.go`) answers an unseen NMI charge with `life.submission.unresolved`, never a resend.
 - OR-J11-S01 loses an accepted debit's answer and asserts one debit after recovery (`p.effects`); OR-J11-S04 refuses a replacement charge or another PSP meanwhile.
 - OR-J29-S01 (crash before submission) and OR-J29-S04 (two workers, expired lease) count `Submitted("/v1/payment_intents")`.
@@ -289,13 +301,13 @@ Checks:
 
 ### 6. Data lifecycle
 
-In `internal/retention` (`tables.go`; `OutboxIntentTypes` in `retention.go`), instruction-only operations and `operation_log` entries go after 25 months; `webhook_events`, released parks and `provider_listed_rebills` after 90 days; resolved findings after 12 months; money-moving operations and provider bills, schedules and receipts are permanent. None is partitioned.
+In `internal/retention` (`tables.go`; `OutboxIntentTypes` in `retention.go`), instruction-only operations go 25 months after they last changed; `webhook_events`, released parks and `provider_listed_rebills` after 90 days; resolved findings after 12 months; money-moving operations and provider bills, schedules and receipts are permanent. None is partitioned.
 
 Checks:
 - Each table comment's `Retention:` sentence matches its `tables.go` rule (`State` tables carry none).
 - `provider_intents_updated_at_idx`, `DeleteFinishedOutboxIntentsBefore` and `OutboxIntentTypes` list the same types; nothing checks it.
-- OR-J29-S06: retention and export refuse to discard unresolved money; `immutable_operation_log` blocks log edits.
-- OR-J43-S08: an operation's `attempting` entry is written before its provider call and outlives a crash; OR-J43-S11: the breaker counts an in-flight attempt only once `sent_attempt` names it.
+- OR-J29-S06: retention and export refuse to discard unresolved money.
+- OR-J43-S08: an operation's `in_flight` claim commits before its provider call and outlives a crash; OR-J43-S11: the breaker counts an in-flight attempt only once `sent_attempt` names it.
 
 ### 7. Work scales with activity
 

@@ -555,7 +555,7 @@
     {
       "id": "OR-J17-S07",
       "journey": "J17",
-      "name": "A Stripe resume is a provider operation: the local resume and the Stripe write commit together, run once, logged"
+      "name": "A Stripe resume is a provider operation: the local resume and the Stripe write commit together and run once; the cancel's and the resume's intents each record that the member asked and when Stripe took it"
     },
     {
       "id": "OR-J17-S08",
@@ -4055,12 +4055,12 @@
     {
       "id": "OR-J43-S08",
       "journey": "J43",
-      "name": "An operation's attempting entry is written before its provider call and outlives the process dying mid-call; recovery only appends"
+      "name": "A provider write's in_flight claim commits before its provider call and outlives the process dying mid-call; recovery reads the provider back and records the write as taken, never as failed, without sending it again"
     },
     {
       "id": "OR-J43-S09",
       "journey": "J43",
-      "name": "A subscription's history reads its provider operations from the operations history, each entry once with its phase, kind, attempt and attribution"
+      "name": "A subscription's history lists each of its provider writes once, at its creation, with its kind, status, executed time, last failure and who asked"
     },
     {
       "id": "OR-J43-S16",
@@ -4075,7 +4075,7 @@
     {
       "id": "OR-J43-S11",
       "journey": "J43",
-      "name": "The breaker marks a destructive attempt sent before its provider call, and its phases are written ahead with their actor"
+      "name": "The breaker marks a destructive attempt sent before its provider call, and the intent records who asked, when it executed and the provider's answer"
     },
     {
       "id": "OR-J43-S12",
@@ -4088,14 +4088,14 @@
       "name": "A parked or stale claim never counts as sent: a stale executor marks nothing, a second executor holding an attempt already marked marks nothing, and a park of an admitted attempt clears its mark"
     },
     {
-      "id": "OR-J43-S14",
-      "journey": "J43",
-      "name": "The operations history refuses a delete retention or a merchant purge did not make"
-    },
-    {
       "id": "OR-J43-S15",
       "journey": "J43",
-      "name": "An operator cancels a merchant's queued provider intents that never ran, by id over HTTP as a person and by origin reason through the CLI: pending and retry-waiting ones become superseded with who and why, each with a canceled operations-history entry; in-flight and unknown ones are left and reported skipped; a dry run writes nothing; another merchant's and another reason's stay; an API key is refused person_required and a person outside the merchant is refused"
+      "name": "An operator cancels a merchant's queued provider intents that never ran, by id over HTTP as a person and by origin reason through the CLI: pending and retry-waiting ones become superseded, each naming who and why in its reason; in-flight and unknown ones are left and reported skipped; a dry run writes nothing; another merchant's and another reason's stay; an API key is refused person_required and a person outside the merchant is refused"
+    },
+    {
+      "id": "OR-J43-S17",
+      "journey": "J43",
+      "name": "A system write a person approved and then denied, queued again under its idempotency key, revives with its new terms: who canceled it and why stay on record, the approval of the old terms is cleared and it waits for a person again; approved again, the same terms queued again keep the approval and new terms clear it"
     },
     {
       "id": "OR-J45-S01",
@@ -5610,7 +5610,7 @@
     {
       "id": "OR-J06-S94",
       "journey": "J06",
-      "name": "A person's approval of a waiting system charge under limited writes makes it their request, recorded in the operations history, and it runs at once while an unapproved one waits; a filtered denial needs its expected count, which a dry run gives, and its denied recovery is never sent"
+      "name": "A person's approval of a waiting system charge under limited writes makes it their request, the intent recording who approved it and why, and it runs at once while an unapproved one waits; a filtered denial needs its expected count, which a dry run gives, and its denied recovery is never sent, its reason naming who and why"
     },
     {
       "id": "OR-J06-S95",

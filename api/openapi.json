@@ -15294,7 +15294,7 @@
           "merchant_config"
         ],
         "operationId": "CancelProviderIntents",
-        "description": "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, Type and OriginReason name together (at least one), pending or waiting to retry. One in flight, unknown or past its submission is left and reported as skipped. Each cancel records who and why in the operations history; DryRun reports what would be canceled and changes nothing. Only a person signed in, or the in-process host, cancels.",
+        "description": "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, Type and OriginReason name together (at least one), pending or waiting to retry. One in flight, unknown or past its submission is left and reported as skipped. Each canceled operation's reason names who and why; DryRun reports what would be canceled and changes nothing. Only a person signed in, or the in-process host, cancels.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -15655,7 +15655,7 @@
           "merchant_config"
         ],
         "operationId": "ApprovePendingActions",
-        "description": "ApprovePendingActions makes each waiting system operation the params name the approver's request, recorded with its reason in the operations history: it runs under limited writes at once, is no longer held by held rebills, and under readonly runs only once writes are above readonly; destructive arming still holds a destructive one. A filtered approval names the number it approves (Expect); DryRun reports it and changes nothing. Only a person signed in, or the in-process host, approves. Proposals it names are approved as ApproveProposals approves them, needing what that route and each change's own route need.",
+        "description": "ApprovePendingActions makes each waiting system operation the params name the approver's request, recording who approved it and why on it: it runs under limited writes at once, is no longer held by held rebills, and under readonly runs only once writes are above readonly; destructive arming still holds a destructive one. A filtered approval names the number it approves (Expect); DryRun reports it and changes nothing. Only a person signed in, or the in-process host, approves. Proposals it names are approved as ApproveProposals approves them, needing what that route and each change's own route need.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -15723,7 +15723,7 @@
           "merchant_config"
         ],
         "operationId": "DenyPendingActions",
-        "description": "DenyPendingActions cancels each operation the params name that never reached its provider, recorded with its reason in the operations history, as CancelProviderIntents does; one in flight, unknown, past its submission or a collection is left and reported as skipped. A filtered denial names the number it denies (Expect); DryRun reports it and changes nothing. Proposals it names are dismissed with the reason, as DismissProposals does. Only a person signed in, or the in-process host, denies.",
+        "description": "DenyPendingActions cancels each operation the params name that never reached its provider, its reason naming who and why, as CancelProviderIntents does; one in flight, unknown, past its submission or a collection is left and reported as skipped. A filtered denial names the number it denies (Expect); DryRun reports it and changes nothing. Proposals it names are dismissed with the reason, as DismissProposals does. Only a person signed in, or the in-process host, denies.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -24107,7 +24107,6 @@
               "cli",
               "console",
               "customer",
-              "intent",
               "job",
               "provider_read",
               "reload",
@@ -27820,6 +27819,16 @@
               }
             ]
           },
+          "approval_reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "approvable": {
             "type": "boolean"
           },
@@ -27848,6 +27857,7 @@
           "blockers",
           "approved_by",
           "approved_at",
+          "approval_reason",
           "approvable",
           "deniable"
         ]
@@ -32012,11 +32022,29 @@
           "kind": {
             "type": "string"
           },
-          "phase": {
-            "type": "string"
+          "status": {
+            "type": "string",
+            "enum": [
+              "expired",
+              "failed_retryable",
+              "failed_terminal",
+              "in_flight",
+              "pending",
+              "succeeded",
+              "superseded",
+              "unknown_needs_verify"
+            ]
           },
-          "attempt": {
-            "type": "integer"
+          "executed_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "reason": {
             "type": "string"
@@ -32025,8 +32053,8 @@
         "required": [
           "id",
           "kind",
-          "phase",
-          "attempt"
+          "status",
+          "executed_at"
         ]
       },
       "SubscriptionHistoryTransition": {

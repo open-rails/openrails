@@ -28,9 +28,8 @@ func (id *LogEntryID) UnmarshalText(text []byte) error {
 }
 
 // LogActor is who made a change: staff:<invoker> (a staff member or an
-// application, as the route gate admitted it), customer:<invoker>,
-// provider:<rail>, or LogActorSystem, LogActorFile or LogActorVault where no
-// person acted.
+// application, as the route gate admitted it), customer:<invoker>, or
+// LogActorSystem, LogActorFile or LogActorVault where no person acted.
 type LogActor string
 
 const (
@@ -55,7 +54,6 @@ const (
 	// LogSourceReload is a change found when configuration loaded.
 	LogSourceReload       LogSource = "reload"
 	LogSourceJob          LogSource = "job"
-	LogSourceIntent       LogSource = "intent"
 	LogSourceWebhook      LogSource = "webhook"
 	LogSourceProviderRead LogSource = "provider_read"
 )

@@ -19,9 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// OperationApproved is a person's approval of a waiting system operation.
-const OperationApproved OperationPhase = "approved"
-
 // ApproveRequest is one person's approval of the named waiting system
 // operations at At, the caller's clock. By names them when the context
 // carries no staff identity.
@@ -62,9 +59,9 @@ func Approvable(in gen.BillingProviderIntent) bool {
 }
 
 // Approve makes each named waiting system operation its approver's request,
-// with an operations-history entry naming who and why: it runs under a limited
-// write posture and is no longer held by held rebills, and one a posture or a
-// hold parked is due again at once. Readonly still holds it, and destructive
+// recording who approved it and why on it: it runs under a limited write
+// posture and is no longer held by held rebills, and one a posture or a hold
+// parked is due again at once. Readonly still holds it, and destructive
 // arming still holds a destructive one.
 func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult, error) {
 	var out ApproveResult
@@ -79,15 +76,13 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 	if len(req.IDs) == 0 {
 		return out, apperr.Invalidf("an approval names the operations it approves")
 	}
-	p := history.ProvenanceAt(ctx, time.Time{})
+	approver := history.ProvenanceAt(ctx, time.Time{}).Actor
 	if by := strings.TrimSpace(req.By); by != "" {
-		p.Actor = history.Staff(by)
+		approver = history.Staff(by)
 	}
-	if p.Actor == billing.LogActorSystem {
+	if approver == billing.LogActorSystem {
 		return out, apperr.Invalidf("an approval names who approves")
 	}
-	p.Reason = reason
-	note := "approved by " + strings.TrimPrefix(string(p.Actor), "staff:") + ": " + reason
 	if req.At.IsZero() {
 		return out, errors.New("intents: an approval needs its instant")
 	}
@@ -117,28 +112,13 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 			if len(approvable) == 0 {
 				return nil
 			}
-			approved, err := q.ApproveProviderIntents(ctx, gen.ApproveProviderIntentsParams{Now: at, ApprovedBy: string(p.Actor), MerchantID: mid.UUID(), Ids: approvable})
+			approved, err := q.ApproveProviderIntents(ctx, gen.ApproveProviderIntentsParams{Now: at, ApprovedBy: string(approver), ApprovalReason: reason, MerchantID: mid.UUID(), Ids: approvable})
 			if err != nil {
 				return fmt.Errorf("intents: approve: %w", err)
 			}
 			got := map[uuid.UUID]bool{}
 			for _, row := range approved {
 				got[row.ID] = true
-				entry := p
-				entry.OperationID = &row.ID
-				payload := history.Operation{Version: history.Version, Kind: row.IntentType, Attempt: row.Attempts, Origin: row.Origin,
-					Executor: "operator", IdempotencyKey: row.IdempotencyKey, Reason: scrubOperationString(note)}
-				payload, actor, err := payload.Fit(entry.Actor)
-				if err != nil {
-					return fmt.Errorf("intents: approval entry: %w", err)
-				}
-				entry.Actor = actor
-				if err := history.Record(ctx, q, history.OperationLog, mid.UUID(), entry, history.Entry{
-					ObjectType: history.ObjectProviderIntent, ObjectID: row.ID.String(), Action: billing.LogAction(OperationApproved), Changes: payload,
-					Address: &history.Address{Rail: row.Rail, PSPID: row.PspID, CustodianID: row.CustodianID, SubscriptionID: row.SubscriptionID},
-				}); err != nil {
-					return err
-				}
 				if err := wake.Queue(ctx, local.db, tx, row); err != nil {
 					return fmt.Errorf("intents: wake approved %s: %w", row.ID, err)
 				}

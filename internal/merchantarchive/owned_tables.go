@@ -20,7 +20,6 @@ var ownedTables = []string{
 	"credit_lots",
 	"balance_transactions",
 	"collection_attempts",
-	"operation_log",
 	"custodians",
 	delivery.Table,
 	"customers",

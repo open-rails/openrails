@@ -88,12 +88,6 @@ SELECT count(*) FROM billing.collection_attempts WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsCollectionAttempts :exec
 DELETE FROM billing.collection_attempts WHERE merchant_id = $1;
 
--- name: CountMerchantRowsOperationLog :one
-SELECT count(*) FROM billing.operation_log WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsOperationLog :exec
-DELETE FROM billing.operation_log WHERE merchant_id = $1;
-
 -- name: CountMerchantRowsProviderIntents :one
 SELECT count(*) FROM billing.provider_intents WHERE merchant_id = $1;
 

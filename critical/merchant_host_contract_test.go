@@ -392,9 +392,6 @@ func TestMerchantHost(t *testing.T) {
 		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
 		require.NoError(t, err)
 		merchant := a.alpha.MerchantID().UUID()
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` (merchant_id, actor, source, object_type, object_id, action, changes, rail, psp_id)
-			VALUES ($1, 'system', 'intent', 'provider_intent', 'op_purged', 'attempting', '{"version": 1}', 'stripe', $2)`, merchant, psp.ID.UUID())
-		require.NoError(t, err)
 		customer, method, checkout := uuid.New(), uuid.New(), uuid.New()
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "customers"}.Sanitize()+
 			" (merchant_id, id) VALUES ($1, $2)", merchant, customer)
@@ -451,10 +448,6 @@ func TestMerchantHost(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payment_method_id IS NULL FROM "+checkouts+
 			" WHERE merchant_id=$1 AND id=$2", merchant, checkout).Scan(&unlinked))
 		require.True(t, unlinked, "the abandoned checkout survives without the purged card")
-		require.Equal(t, 1, inventory.RowCounts["operation_log"])
-		var logged int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+" WHERE merchant_id=$1", merchant).Scan(&logged))
-		require.Zero(t, logged, "the purge deletes the operations history its guard refuses anyone else")
 		var deleted bool
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT deleted_at IS NOT NULL FROM "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" WHERE id=$1", merchant).Scan(&deleted))
 		require.True(t, deleted, "the purge tombstones the merchant")

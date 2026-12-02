@@ -219,22 +219,34 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, false, stripe.Subscription(remote)["cancel_at_period_end"], "the resume reaches Stripe with the request")
 		subscriptionState(t, a, sub.ID, "active")
-		// The write is an operation of record, logged as every provider write is.
-		var operation, state string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id::text, status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&operation, &state))
-		require.Equal(t, "succeeded", state)
-		var logged int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+
-			" WHERE merchant_id = $1 AND operation_id = $2::uuid", a.alpha.MerchantID().UUID(), operation).Scan(&logged))
-		require.Positive(t, logged)
+		// Each write is its intent's record: what was sent, who asked and when
+		// Stripe took it.
+		rows, err := a.pool.Query(t.Context(), "SELECT intent_type, status, origin, actor, executed_at FROM "+
+			pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type IN ('stripe_cancel_subscription', 'stripe_resume_subscription')",
+			a.alpha.MerchantID().UUID(), sub.ID.UUID())
+		require.NoError(t, err)
+		written := map[string]bool{}
+		for rows.Next() {
+			var kind, state, origin string
+			var actor *string
+			var executed *time.Time
+			require.NoError(t, rows.Scan(&kind, &state, &origin, &actor, &executed))
+			require.Equal(t, "succeeded", state, kind)
+			require.Equal(t, "user", origin, "%s: the member asked", kind)
+			require.NotNil(t, actor, kind)
+			require.NotEmpty(t, *actor, kind)
+			require.NotNil(t, executed, "%s: when Stripe took it", kind)
+			written[kind] = true
+		}
+		require.NoError(t, rows.Err())
+		require.Equal(t, map[string]bool{"stripe_cancel_subscription": true, "stripe_resume_subscription": true}, written)
 		// Finished, the resume was only an instruction to Stripe, as a cancel
 		// is: retention deletes it once it is older than its period.
 		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
-		_, err := a.pool.Exec(t.Context(), "UPDATE "+intents+" SET updated_at = $3 WHERE merchant_id = $1 AND subscription_id = $2", a.alpha.MerchantID().UUID(), sub.ID.UUID(), a.clock.Now().Add(-800*24*time.Hour))
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+intents+" SET updated_at = $3 WHERE merchant_id = $1 AND subscription_id = $2", a.alpha.MerchantID().UUID(), sub.ID.UUID(), a.clock.Now().Add(-800*24*time.Hour))
 		require.NoError(t, err)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
-		rows, err := a.pool.Query(t.Context(), "SELECT intent_type FROM "+intents+" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID())
+		rows, err = a.pool.Query(t.Context(), "SELECT intent_type FROM "+intents+" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID())
 		require.NoError(t, err)
 		kept, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
@@ -278,15 +290,13 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		subscriptionState(t, a, sub.ID, "active")
-		// Waiting is no attempt: the resume is pending, unattempted and unlogged.
+		// Waiting is no attempt: the resume is pending and unattempted.
 		var state string
-		var attempts, logged int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.status, i.attempts, (SELECT count(*) FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+
-			" l WHERE l.merchant_id = i.merchant_id AND l.operation_id = i.id) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-			" i WHERE i.merchant_id = $1 AND i.subscription_id = $2 AND i.intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&state, &attempts, &logged))
+		var attempts int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status, attempts FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&state, &attempts))
 		require.Equal(t, "pending", state)
 		require.Zero(t, attempts)
-		require.Zero(t, logged, "a waiting resume writes no operation entry")
 		held.Release()
 		require.Eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == true }, 20*time.Second, 20*time.Millisecond, "the cancel lands")
 		a.clock.Advance(2 * time.Minute)

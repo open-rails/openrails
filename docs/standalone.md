@@ -811,7 +811,7 @@ A provider operation that has not run is a pending action (`GET /v1/merchant/pen
 
 | Decision | What it does |
 |---|---|
-| Approve | A waiting system operation becomes the approver's request, recorded with its reason in the operations history (`approved`). Under `limited` it runs at once and held rebills no longer hold it; under `readonly` it waits for writes above readonly; destructive arming still holds a destructive one. |
+| Approve | A waiting system operation becomes the approver's request, naming who approved it and why (`approved_by`, `approval_reason`). Under `limited` it runs at once and held rebills no longer hold it; under `readonly` it waits for writes above readonly; destructive arming still holds a destructive one. |
 | Deny | Cancels an operation that never reached its provider, as `openrails intents cancel` does (`canceled`). A renewal's collection is an obligation and is not denied. |
 
 A decision may also name `proposals`: approving applies each as `openrails proposals approve` does (needing what that route and the change's own route need), denying dismisses it with the reason. The console's **Pending actions** page is the one inbox: it pages every open proposal, whatever read raised it, and decides them this way.
@@ -858,7 +858,7 @@ Counting is per minute, per bucket and per client IP (IPv6: the /64); a request 
 
 ## Provider intents
 
-Every outbound provider mutation is first a row in `billing.provider_intents`: an idempotency key, an origin (`user`, `admin`, `provider` for a provider-reported cancel, `system`), the PSP it targets and a relevance window. Its own job (`openrails.provider_operation`) claims it under a lease, rechecks relevance, gates on the merchant's write posture and the origin, executes and classifies the outcome; each attempt's phases (attempting before the provider call, then its result or a hold) are written ahead to `billing.operation_log`, the operations history. A blocked intent (provider down, write posture, credentials that do not arm) stays pending with its reason and drains when the blocker lifts; one past its relevance window is superseded or expires instead of firing stale. An ambiguous money movement is resolved by reading the provider before any retry; deletes verify, then execute.
+Every outbound provider mutation is first a row in `billing.provider_intents`: an idempotency key, an origin (`user`, `admin`, `provider` for a provider-reported cancel, `system`), the PSP it targets and a relevance window. Its own job (`openrails.provider_operation`) claims it under a lease, rechecks relevance, gates on the merchant's write posture and the origin, executes and classifies the outcome. The claim (`in_flight`) commits before the provider call, so a process that dies mid-call leaves it to be read back, never resent. The row is the record of the write: what, where, who asked, who approved or canceled it and why (a cancel survives a re-enqueue that revives the row; an approval does not), when it executed and the outcome. A blocked intent (provider down, write posture, credentials that do not arm) stays pending with its reason and drains when the blocker lifts; one past its relevance window is superseded or expires instead of firing stale. An ambiguous money movement is resolved by reading the provider before any retry; deletes verify, then execute.
 
 Intents follow the PSP id, not its key: they never execute against another
 account. To move to another account, declare a new PSP and archive the old one
@@ -869,13 +869,12 @@ credential first, or by editing the manifest and restarting.
 
 ```sh
 openrails intents --merchant <name> [--status active|pending|…|all] [--rail nmi] [--type manual_rebill] [--format json]
-openrails intents-log --merchant <name> [--rail] [--intent] [--psp] [--phase attempting|succeeded|failed|unknown|parked|canceled]
 openrails intents resolve --merchant <name> --intent <id> [--step S] (--receipt <provider id> | --not-executed) --reason TEXT
 openrails intents cancel --merchant <name> [--intent <id>]… [--type T] [--origin-reason R] --by NAME --reason TEXT [--dry-run]
 ```
 
-`intents` shows each row's `executes_under` mode and the drain forecast.
-`cancel` cancels queued intents that never ran: the pending and retry-waiting ones its filters name together. Each becomes `superseded` with who and why, and the operations history records a `canceled` entry. One in flight, unknown or past its submission may have reached its provider, so it is left and reported as skipped. `--dry-run` reports what it would cancel. The route is `POST /v1/merchant/provider-intents/cancel`, for a person holding `merchant:config:manage` or `root:config:manage`.
+`intents` shows each row's `executes_under` mode and the drain forecast; `--format json` adds who asked, the approval and cancel, when it executed and the evidence.
+`cancel` cancels queued intents that never ran: the pending and retry-waiting ones its filters name together. Each becomes `superseded`, its reason naming who and why, and keeps who canceled it and why (`canceled_by`, `cancel_reason`) if it is queued again. One in flight, unknown or past its submission may have reached its provider, so it is left and reported as skipped. `--dry-run` reports what it would cancel. The route is `POST /v1/merchant/provider-intents/cancel`, for a person holding `merchant:config:manage` or `root:config:manage`.
 `resolve` closes an `unknown_needs_verify` operation from an exact provider
 receipt or provider-confirmed non-execution. For an NMI checkout sale, an empty
 order search also allows release with an actor and reason attesting release
@@ -980,7 +979,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 
 | Table | Deleted |
 |---|---|
-| `subscription_changes`, `operation_log`, `payment_attempts`, `rebill_cycles` | 25 months |
+| `subscription_changes`, `payment_attempts`, `rebill_cycles` | 25 months |
 | `provider_intents` | instruction-only intents 25 months after they last changed; the rest are permanent |
 | `operator_findings` | resolved ones, 12 months after resolved and last seen |
 | `collection_attempts`; `checkout_sessions`, `checkout_session_lines` | attempts that never reached a provider 90 days after `expires_at`; expired checkout sessions with no payment and no attempt, 397 days after `expired_at` |
@@ -1078,7 +1077,7 @@ the merchant the token is bound to.
 | `openrails usage attach` | record the configured ClickHouse as the event store in place of a lost one; usage not yet posted stays |
 | `openrails provider-refresh --merchant NAME` | queue a provider refresh and print its job |
 | `openrails disputes attach` | book an unmatched NMI chargeback against the charge it disputes |
-| `openrails intents`, `openrails intents resolve`, `openrails intents cancel`, `openrails intents-log` | the provider intent ledger |
+| `openrails intents`, `openrails intents resolve`, `openrails intents cancel` | the provider intent ledger |
 | `openrails proposals list`, `proposals show`, `proposals approve`, `proposals dismiss`, `proposals foreign`, `proposals runs` | review what provider reads propose |
 | `openrails prune`, `openrails prune list` | retire what a PSP no longer lists and inspect recorded runs |
 | `openrails destructive-holds list`, `openrails destructive-holds clear` | destructive-action breaker trips and erasure holds |

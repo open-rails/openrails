@@ -54,7 +54,6 @@ var Tables = map[string]Table{
 
 	"subscription_changes":          {Rows, "rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only."},
 	"provider_intents":              {Rows, "finished intents that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an intent that moved or refused money, enrolled a membership or erased a card is permanent."},
-	"operation_log":                 {Rows, "rows are deleted 25 months (761 days) after occurred_at."},
 	"operator_findings":             {Rows, "resolved findings are deleted 12 months (366 days) after they were resolved and last seen."},
 	"operator_finding_records":      {Rows, "deleted with their finding."},
 	"collection_attempts":           {Rows, "invoice attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent."},

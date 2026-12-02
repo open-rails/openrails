@@ -7,8 +7,11 @@
 -- a superseded or expired one revives with attempts reset; anything else is
 -- untouched. Frozen operations (tier changes, collections, manual rebills,
 -- sales, initial membership) are never refreshed or revived: a same-key race
--- must not replace a frozen commercial decision. lease_expires_at, when set,
--- is the producer's hold on the first attempt it runs inline. created_at is
+-- must not replace a frozen commercial decision. An approval approves the
+-- terms it saw: a revive, or a refresh that changes the origin, PSP or
+-- payload, clears it; a person's cancel (canceled_*) is kept.
+-- lease_expires_at, when set, is the producer's hold on the first attempt it
+-- runs inline. created_at is
 -- the insert's own instant, not its transaction's start: an operation inserted
 -- under a row lock is later than every one committed before it took the lock.
 -- name: EnqueueProviderIntent :one
@@ -87,6 +90,18 @@ ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
     last_failure_reason = CASE
         WHEN billing.provider_intents.status IN ('superseded', 'expired') THEN NULL
         ELSE billing.provider_intents.last_failure_reason
+    END,
+    approved_at = CASE
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.provider_intents.origin, billing.provider_intents.psp_id, billing.provider_intents.payload))) THEN NULL
+        ELSE billing.provider_intents.approved_at
+    END,
+    approved_by = CASE
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.provider_intents.origin, billing.provider_intents.psp_id, billing.provider_intents.payload))) THEN NULL
+        ELSE billing.provider_intents.approved_by
+    END,
+    approval_reason = CASE
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.provider_intents.origin, billing.provider_intents.psp_id, billing.provider_intents.payload))) THEN NULL
+        ELSE billing.provider_intents.approval_reason
     END,
     updated_at = now()
 RETURNING *;
@@ -300,9 +315,13 @@ LIMIT sqlc.arg(row_limit)::int;
 -- their provider: pending or failed_retryable, no submission fence, never a
 -- collection.
 -- name: CancelProviderIntents :many
+-- canceled_* is the person's cancel, which a revive keeps.
 UPDATE billing.provider_intents
 SET status = 'superseded',
     last_failure_reason = sqlc.arg(reason)::text,
+    canceled_at = now(),
+    canceled_by = sqlc.arg(canceled_by)::text,
+    cancel_reason = sqlc.arg(cancel_reason)::text,
     blocked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()

@@ -42,7 +42,7 @@ var merchantOwnedTables = []string{
 	delivery.Table, "usage_deliveries",
 	"payment_attempts", "rebill_cycles", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
-	"operation_log", "provider_intents",
+	"provider_intents",
 	"collection_attempts", "product_access", "consumptions", "disputes", "payments", "subscriptions",
 	// money_accounts: its settings and earned tier; the balance stays.
 	"money_accounts", "payment_methods", "psp_customers",
@@ -96,8 +96,6 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsRailCustomers(ctx, id)
 	case "collection_attempts":
 		return q.CountMerchantRowsCollectionAttempts(ctx, id)
-	case "operation_log":
-		return q.CountMerchantRowsOperationLog(ctx, id)
 	case "provider_intents":
 		return q.CountMerchantRowsProviderIntents(ctx, id)
 	case "money_accounts":
@@ -152,8 +150,6 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsRailCustomers(ctx, id)
 	case "collection_attempts":
 		return q.PurgeMerchantRowsCollectionAttempts(ctx, id)
-	case "operation_log":
-		return q.PurgeMerchantRowsOperationLog(ctx, id)
 	case "provider_intents":
 		return q.PurgeMerchantRowsProviderIntents(ctx, id)
 	case "money_accounts":
@@ -188,9 +184,9 @@ func notCaptured(counts map[string]int, secrets int) []string {
 				"know which vault tokens exist to be revoked. Only the end user deletes their own "+
 				"instrument; a purge must not be used as a way to.", n))
 	}
-	if n := counts["provider_intents"] + counts["operation_log"]; n > 0 {
+	if n := counts["provider_intents"]; n > 0 {
 		out = append(out, fmt.Sprintf(
-			"THE PROVIDER-WRITE AUDIT TRAIL (%d rows across provider_intents and the operations history, operation_log). "+
+			"THE PROVIDER-WRITE AUDIT TRAIL (%d provider_intents rows). "+
 				"The record of every external write this deployment attempted for the merchant is "+
 				"destroyed with it, including intents queued but never fired.", n))
 	}
