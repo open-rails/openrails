@@ -9,15 +9,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
   AND source_kind = sqlc.arg(source_kind)::text AND source_key = sqlc.arg(source_key)::text
 FOR NO KEY UPDATE;
 
--- name: GetCycleInvoice :one
--- The invoice of the subscription's provider schedule cycle due that day: a
--- provider dates its renewals by day.
-SELECT * FROM billing.invoices
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND origin = 'subscription' AND subscription_id = sqlc.arg(subscription_id)::uuid
-  AND period_starts_at >= sqlc.arg(day_start)::timestamptz AND period_starts_at < sqlc.arg(day_end)::timestamptz
-  AND source_kind = 'provider_cycle'
-ORDER BY created_at, id LIMIT 1;
-
 -- name: LatestPaidRenewalStart :one
 -- When the subscription's latest paid renewal began: its next cycle is unpaid.
 SELECT period_starts_at::timestamptz FROM billing.invoices

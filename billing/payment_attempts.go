@@ -104,11 +104,12 @@ type PaymentAttemptListParams struct {
 
 // Renewal is one paid period that came due and what its attempts decided: a
 // subscription's attempts for that due, its recorded miss, or an engine
-// renewal nothing attempted by its deadline. Its ID is derived from the
-// subscription and the due. Outcome is collected, lost (closed without a
-// collection) or open; a renewal closes when collected, when its subscription
-// is canceled, or 15 days past due. Amount is its first attempt's stated
-// charge, else the subscription's price for its seats.
+// renewal nothing attempted by its deadline. Its ID names the subscription
+// and the due. Outcome is collected, lost (closed without a collection) or
+// open; a renewal closes when collected, when its subscription is canceled,
+// or 15 days past due. Amount is its first attempt's stated charge, else the
+// provider terms in force at its due, else the subscription's price for its
+// seats.
 type Renewal struct {
 	ID             RenewalID        `json:"id"`
 	SubscriptionID SubscriptionID   `json:"subscription_id"`

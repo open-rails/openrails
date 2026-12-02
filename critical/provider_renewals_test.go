@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -100,6 +101,88 @@ func TestProviderRenewals(t *testing.T) {
 		after, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, recovered.CurrentPeriodEndsAt, after.CurrentPeriodEndsAt)
+	})
+
+	t.Run("OR-J15-S129/an-nmi-decline-after-a-month-end-renewal-holds-its-cycle-for-a-later-charge", func(t *testing.T) {
+		start := time.Date(2025, time.December, 31, 0, 0, 0, 0, time.UTC)
+		jan31, feb28, mar31 := time.Date(2026, time.January, 31, 0, 0, 0, 0, time.UTC), time.Date(2026, time.February, 28, 0, 0, 0, 0, time.UTC), time.Date(2026, time.March, 31, 0, 0, 0, 0, time.UTC)
+		a, p := newNMIWorld(t, func(w *world) { advanceTo(w, start) })
+		p.core.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Months: 1})
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-monthly", DisplayName: "NMI monthly", Entitlements: []string{"nmi:member"}})
+		require.NoError(t, err)
+		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-monthly", PSP: "nmi", PlanID: "monthly", Currency: "USD"})
+		require.NoError(t, err)
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		book := billing.DeclaredBilling{AsOf: start, DefaultPSP: billing.PSPRef{Key: "nmi"}}
+		schedule, _ := nmiMember(t, p, &book, price.ID, customer, "month-end", func(s *nmimock.Schedule) {
+			s.Plan, s.Days, s.Months, s.CalendarAnchor, s.NextBilling = "monthly", 0, 1, jan31, jan31
+		})
+		imported, err := a.alpha.ImportBilling(t.Context(), book)
+		require.NoError(t, err)
+		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
+		settleImport(t, a.world)
+		listed, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Len(t, listed.Items, 1)
+		sub := listed.Items[0]
+		require.Equal(t, jan31, *sub.CurrentPeriodEndsAt)
+
+		// NMI renews on the 31st, then declines on the 28th, the 31st's day
+		// clamped; one read meets both.
+		vault := p.core.Schedule(schedule).Vault
+		advanceTo(a.world, jan31.Add(time.Hour))
+		require.NotEmpty(t, p.core.RunDue())
+		p.core.EditVault(vault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
+		advanceTo(a.world, feb28.Add(time.Hour))
+		require.NotEmpty(t, p.core.RunDue())
+		require.NoError(t, p.persist(t.Context()))
+		a.clock.Advance(time.Hour)
+		read := func() {
+			require.NoError(t, worldVerifier(a.world).ReadTransactionsWindow(t.Context(), a.alpha.MerchantID(), sub.PSPID.UUID(), start.Add(-time.Hour), a.clock.Now()))
+		}
+		read()
+		cycles := cycleInvoices(t, a, sub.ID)
+		require.Len(t, cycles, 2)
+		require.Equal(t, "paid", cycles[0].status)
+		require.True(t, cycles[1].start.Equal(feb28))
+		require.Equal(t, "open", cycles[1].status)
+		declines, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Source: []string{"provider_schedule"}, Outcome: []billing.AttemptOutcome{billing.AttemptDeclined}})
+		require.NoError(t, err)
+		require.Len(t, declines.Items, 1)
+		decline := declines.Items[0]
+		require.NotNil(t, decline.RenewalDueAt)
+		require.True(t, decline.RenewalDueAt.Equal(feb28), "it attempted the clamped cycle, not a month from the 31st's renewal")
+		require.NotNil(t, decline.InvoiceID)
+		require.Equal(t, cycles[1].id, decline.InvoiceID.UUID(), "it names the cycle invoice it was placed on")
+
+		// NMI's next approved charge pays that cycle: read again, the decline
+		// replays to its invoice and the charge is booked on it.
+		p.core.EditVault(vault, func(v *nmimock.Vault) { v.Card.Decline = "" })
+		later := p.core.AddScheduleSale(schedule, feb28.Add(2*24*time.Hour))
+		advanceTo(a.world, feb28.Add(2*24*time.Hour+time.Hour))
+		require.NoError(t, p.persist(t.Context()))
+		read()
+		again := cycleInvoices(t, a, sub.ID)
+		require.Len(t, again, 2)
+		require.Equal(t, cycles[1].id, again[1].id)
+		require.Equal(t, "paid", again[1].status)
+		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.True(t, slices.ContainsFunc(payments.Items, func(pay billing.Payment) bool { return pay.TransactionID == later.TransactionID }), "the later charge is booked")
+		unresolved, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.bill.unresolved"})
+		require.NoError(t, err)
+		for _, f := range unresolved.Items {
+			for _, id := range []string{decline.TransactionID, later.TransactionID} {
+				require.NotContains(t, []string{f.SubjectKey, f.CauseKey}, "receipt:"+id)
+			}
+		}
+		renewal, err := a.alpha.GetRenewal(t.Context(), billing.NewRenewalID(sub.ID, feb28))
+		require.NoError(t, err)
+		require.Equal(t, "collected", renewal.Outcome)
+		require.EqualValues(t, 10_000_000, renewal.Amount)
+		after, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, mar31, *after.CurrentPeriodEndsAt, "paid through the 31st again")
 	})
 
 	t.Run("OR-J15-S128/a-reversed-nmi-cycle-is-decided-once-and-never-collected", func(t *testing.T) {

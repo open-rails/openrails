@@ -14,19 +14,22 @@ import (
 
 // recordScheduleAttempts records a provider schedule's own charges as rebill
 // attempts: NMI's for an NMI-owned subscription, Stripe's or CCBill's for a
-// provider-owned one. The first charge at or after the paid period's end is
-// that renewal's rebill, later ones its retries; a renewal's cycle is its
-// price's, never the period's width, and without one only the first renewal
-// is placed. An attempt's amount and currency are the provider's (an
-// accounting amount in its own currency), unknown when it states none, its
-// renewal then billing the price. OpenRails' own retries share these
-// transaction ids and are recorded when they complete.
+// provider-owned one. A charge a backfill placed on a cycle's invoice
+// attempted that cycle and names its invoice. Otherwise the first charge at
+// or after the paid period's end is that renewal's rebill, later ones its
+// retries; a renewal's cycle is its price's, never the period's width, and
+// without one only the first renewal is placed. An attempt's amount and
+// currency are the provider's (an accounting amount in its own currency),
+// unknown when it states none, its renewal then billing the price.
+// OpenRails' own retries share these transaction ids and are recorded when
+// they complete.
 func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
 	owner := attempts.OwnerOf(sub.CollectionPolicy)
 	if (owner != attempts.OwnerNMISchedule && owner != attempts.OwnerProvider) || sub.CurrentPeriodEndsAt == nil {
 		return nil
 	}
 	due := sub.CurrentPeriodEndsAt.UTC()
+	anchor, steps := due, 0
 	hours, months := 0, 0
 	if p := sub.Price; p != nil {
 		switch {
@@ -68,12 +71,16 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 		if err != nil {
 			return err
 		}
+		renewal, placed := due, t.PlacedInvoice != nil && t.ObservedBill != nil
+		if placed {
+			renewal = t.ObservedBill.PeriodStart.UTC()
+		}
 		a := attempts.Attempt{
 			MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(sub.Rail),
 			Kind: attempts.Rebill, Owner: owner, ProviderSchedule: true, ObservedVia: via,
 			Approved: t.Success, Answer: answer,
 			TransactionID: t.TransactionID, Amount: amount, Currency: currency, At: t.OccurredAt,
-			Renewal: &attempts.Renewal{SubscriptionID: sub.ID, DueAt: due}, PaymentMethodID: charged,
+			Renewal: &attempts.Renewal{SubscriptionID: sub.ID, DueAt: renewal}, InvoiceID: t.PlacedInvoice, PaymentMethodID: charged,
 		}
 		if owner == attempts.OwnerNMISchedule {
 			a.TokenType = charge.TokenTypePSPToken
@@ -81,11 +88,16 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 		if err := attempts.Record(ctx, q, a); err != nil {
 			return err
 		}
-		if t.Success {
-			if hours <= 0 && months <= 0 {
-				break // the next renewal's due date is unknown
-			}
-			due = addCycle(due, hours, months)
+		switch {
+		case !t.Success:
+		case placed:
+			anchor, steps = t.ObservedBill.PeriodEnd.UTC(), 0
+			due = anchor
+		case hours <= 0 && months <= 0:
+			return nil // the next renewal's due date is unknown
+		default:
+			steps++
+			due = addCycle(anchor, steps, hours, months)
 		}
 	}
 	return nil

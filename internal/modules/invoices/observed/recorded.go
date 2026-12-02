@@ -2,7 +2,6 @@ package observed
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -60,21 +59,16 @@ func receiptInvoice(ctx context.Context, q *gen.Queries, sub *models.Subscriptio
 	return invoice, err == nil, err
 }
 
-// declineInvoice is the invoice of the renewal a recorded provider decline
-// attempted; ok is false when none records it. due is that renewal's, zero
-// without an attempt.
+// declineInvoice is the cycle invoice a provider decline of the subscription
+// was placed on, as its attempt names it; ok is false when none does.
 func declineInvoice(ctx context.Context, q *gen.Queries, sub *models.Subscription, transactionID string) (gen.BillingInvoice, bool, error) {
-	due, err := q.GetAttemptRenewalDue(ctx, gen.GetAttemptRenewalDueParams{MerchantID: sub.MerchantID, PspID: sub.PspID, TransactionID: transactionID, SubscriptionID: sub.ID})
+	id, err := q.GetAttemptInvoice(ctx, gen.GetAttemptInvoiceParams{MerchantID: sub.MerchantID, PspID: sub.PspID, TransactionID: transactionID, SubscriptionID: sub.ID})
 	if db.IsNotFound(err) {
 		return gen.BillingInvoice{}, false, nil
 	}
 	if err != nil {
 		return gen.BillingInvoice{}, false, err
 	}
-	day := due.UTC().Truncate(24 * time.Hour)
-	invoice, err := q.GetCycleInvoice(ctx, gen.GetCycleInvoiceParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DayStart: day, DayEnd: day.Add(24 * time.Hour)})
-	if db.IsNotFound(err) {
-		return gen.BillingInvoice{PeriodStartsAt: &due}, false, nil
-	}
-	return invoice, err == nil, err
+	invoice, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: sub.MerchantID, ID: id})
+	return invoice, err == nil && models.DerefStr(invoice.SourceKind) == SourceCycle, err
 }

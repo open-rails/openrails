@@ -1000,10 +1000,12 @@ const (
 )
 
 // rebillCycles are the renewals: each subscription's attempted or missed
-// dues, and the engine renewals missed as of @to (nothing attempted them).
-var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, md5('renewal:' || d.subscription_id::text || ':' || extract(epoch FROM d.due_at)::text)::uuid AS id,
-		d.subscription_id, COALESCE(f.psp_id, s.psp_id) AS psp_id, COALESCE(f.rail, s.rail) AS rail, COALESCE(f.owner, s.collection_policy) AS owner,
-		d.due_at, COALESCE(t.currency, pr.currency) AS currency, m.occurred_at AS missed_at, m.decision AS miss_reason
+// dues, and the engine renewals missed as of @to (nothing attempted them). A
+// renewal's currency is its first attempt's stated one, else its provider
+// terms' in force at its due, else its price's.
+var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id, COALESCE(f.psp_id, s.psp_id) AS psp_id, COALESCE(f.rail, s.rail) AS rail,
+		COALESCE(f.owner, s.collection_policy) AS owner, d.due_at, COALESCE(t.currency, v.currency, pr.currency) AS currency,
+		m.occurred_at AS missed_at, m.decision AS miss_reason
 		FROM (SELECT a.merchant_id, a.subscription_id, a.renewal_due_at AS due_at FROM billing.payment_attempts a WHERE a.renewal_due_at IS NOT NULL
 			UNION SELECT c.merchant_id, c.subscription_id, c.from_current_period_ends_at FROM billing.subscription_changes c WHERE c.kind = 'renewal_missed') d
 		JOIN billing.subscriptions s ON s.merchant_id = d.merchant_id AND s.id = d.subscription_id
@@ -1014,10 +1016,19 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, md5('renewal:' || d.subsc
 		LEFT JOIN LATERAL (SELECT a.currency FROM billing.payment_attempts a
 			WHERE a.merchant_id = d.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at AND a.currency IS NOT NULL
 			ORDER BY a.attempted_at, a.id LIMIT 1) t ON true
+		LEFT JOIN LATERAL (
+			(SELECT pt.currency, 0 AS pick FROM billing.provider_terms pt
+				WHERE pt.merchant_id = d.merchant_id AND pt.subscription_id = d.subscription_id AND pt.from_due_at <= d.due_at
+				ORDER BY pt.from_due_at DESC, pt.version DESC LIMIT 1)
+			UNION ALL
+			(SELECT pt.currency, 1 AS pick FROM billing.provider_terms pt
+				WHERE pt.merchant_id = d.merchant_id AND pt.subscription_id = d.subscription_id
+				ORDER BY pt.from_due_at, pt.version LIMIT 1)
+			ORDER BY pick LIMIT 1) v ON true
 		LEFT JOIN billing.subscription_changes m ON m.merchant_id = d.merchant_id AND m.subscription_id = d.subscription_id
 			AND m.kind = 'renewal_missed' AND m.from_current_period_ends_at = d.due_at
 	UNION ALL
-	SELECT s.merchant_id, md5('renewal:' || s.id::text || ':' || extract(epoch FROM s.current_period_ends_at)::text)::uuid, s.id, s.psp_id, s.rail,
+	SELECT s.merchant_id, s.id, s.psp_id, s.rail,
 		'engine'::text, s.current_period_ends_at, pr.currency, s.current_period_ends_at + %[1]s,
 		CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
 			WHEN EXISTS (SELECT 1 FROM billing.operator_finding_records fs
@@ -1042,7 +1053,7 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, md5('renewal:' || d.subsc
 // (the dunning window is at most 14). ListRenewals derives the same facts. A
 // renewal due after its stale PSP's known-through is left out: nobody could
 // see it.
-var rebillCyclesFrom = `(SELECT c.merchant_id, c.id, c.psp_id, c.rail, c.owner, c.due_at, c.currency, c.missed_at, c.miss_reason,
+var rebillCyclesFrom = `(SELECT c.merchant_id, c.subscription_id, c.psp_id, c.rail, c.owner, c.due_at, c.currency, c.missed_at, c.miss_reason,
 		f.outcome AS first_attempt_outcome, f.decline_cause AS first_cause, f.reason AS first_reason, f.attempted_at AS first_at,
 		f.card_brand AS first_card_brand, f.card_bin AS first_card_bin, f.token_type AS first_token_type, f.transaction_link AS first_transaction_link,
 		w.attempted_at AS won_at, w.ordinal AS won_ordinal,

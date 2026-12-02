@@ -314,6 +314,9 @@
     "OR-J15-S128": [
       "TestProviderRenewals/OR-J15-S128/a-reversed-nmi-cycle-is-decided-once-and-never-collected"
     ],
+    "OR-J15-S129": [
+      "TestProviderRenewals/OR-J15-S129/an-nmi-decline-after-a-month-end-renewal-holds-its-cycle-for-a-later-charge"
+    ],
     "OR-J15-S07": [
       "TestVerificationBinding/OR-J15-S07/verification-burst-reads-only-flagged-subscriptions"
     ],

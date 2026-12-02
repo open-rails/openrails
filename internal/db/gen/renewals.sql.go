@@ -12,30 +12,30 @@ import (
 	"github.com/google/uuid"
 )
 
-const getAttemptRenewalDue = `-- name: GetAttemptRenewalDue :one
-SELECT renewal_due_at::timestamptz FROM billing.payment_attempts
+const getAttemptInvoice = `-- name: GetAttemptInvoice :one
+SELECT invoice_id::uuid FROM billing.payment_attempts
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND transaction_id = $3::text
-  AND subscription_id = $4::uuid AND renewal_due_at IS NOT NULL
+  AND subscription_id = $4::uuid AND invoice_id IS NOT NULL
 `
 
-type GetAttemptRenewalDueParams struct {
+type GetAttemptInvoiceParams struct {
 	MerchantID     uuid.UUID
 	PspID          uuid.UUID
 	TransactionID  string
 	SubscriptionID uuid.UUID
 }
 
-// The renewal a provider's transaction attempted for the subscription.
-func (q *Queries) GetAttemptRenewalDue(ctx context.Context, arg GetAttemptRenewalDueParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, getAttemptRenewalDue,
+// The invoice a provider's transaction of the subscription was placed on.
+func (q *Queries) GetAttemptInvoice(ctx context.Context, arg GetAttemptInvoiceParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getAttemptInvoice,
 		arg.MerchantID,
 		arg.PspID,
 		arg.TransactionID,
 		arg.SubscriptionID,
 	)
-	var renewal_due_at time.Time
-	err := row.Scan(&renewal_due_at)
-	return renewal_due_at, err
+	var invoice_id uuid.UUID
+	err := row.Scan(&invoice_id)
+	return invoice_id, err
 }
 
 const listRenewalDeclines = `-- name: ListRenewalDeclines :many
@@ -98,16 +98,18 @@ const listRenewals = `-- name: ListRenewals :many
 WITH due AS (
     SELECT a.subscription_id, a.renewal_due_at AS due_at FROM billing.payment_attempts a
      WHERE a.merchant_id = $11::uuid AND a.renewal_due_at IS NOT NULL
-       AND ($12::uuid IS NULL OR a.subscription_id = $12::uuid)
+       AND ($12::uuid[] IS NULL OR a.subscription_id = ANY($12::uuid[]))
+       AND ($13::timestamptz[] IS NULL OR a.renewal_due_at = ANY($13::timestamptz[]))
     UNION
     SELECT c.subscription_id, c.from_current_period_ends_at FROM billing.subscription_changes c
      WHERE c.merchant_id = $11::uuid AND c.kind = 'renewal_missed'
-       AND ($12::uuid IS NULL OR c.subscription_id = $12::uuid)
+       AND ($12::uuid[] IS NULL OR c.subscription_id = ANY($12::uuid[]))
+       AND ($13::timestamptz[] IS NULL OR c.from_current_period_ends_at = ANY($13::timestamptz[]))
 ), cy AS (
-    SELECT md5('renewal:' || s.id::text || ':' || extract(epoch FROM d.due_at)::text)::uuid AS id,
-           s.id AS subscription_id, s.customer_id, COALESCE(f.psp_id, s.psp_id) AS psp_id, COALESCE(f.rail, s.rail) AS rail,
+    SELECT s.id AS subscription_id, s.customer_id, COALESCE(f.psp_id, s.psp_id) AS psp_id, COALESCE(f.rail, s.rail) AS rail,
            COALESCE(f.owner, s.collection_policy) AS owner, d.due_at::timestamptz AS due_at,
-           COALESCE(t.amount, pr.amount * COALESCE(s.quantity, 1), 0)::bigint AS amount, COALESCE(t.currency, pr.currency, '')::text AS currency,
+           COALESCE(t.amount, v.amount, pr.amount * COALESCE(s.quantity, 1), 0)::bigint AS amount,
+           COALESCE(t.currency, v.currency, pr.currency, '')::text AS currency,
            m.occurred_at AS missed_at, m.decision AS miss_reason
       FROM due d
       JOIN billing.subscriptions s ON s.merchant_id = $11::uuid AND s.id = d.subscription_id
@@ -119,13 +121,21 @@ WITH due AS (
                           WHERE a.merchant_id = s.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at
                             AND a.currency IS NOT NULL
                           ORDER BY a.attempted_at, a.id LIMIT 1) t ON true
+      LEFT JOIN LATERAL (
+          (SELECT pt.amount, pt.currency, 0 AS pick FROM billing.provider_terms pt
+            WHERE pt.merchant_id = s.merchant_id AND pt.subscription_id = s.id AND pt.from_due_at <= d.due_at
+            ORDER BY pt.from_due_at DESC, pt.version DESC LIMIT 1)
+          UNION ALL
+          (SELECT pt.amount, pt.currency, 1 AS pick FROM billing.provider_terms pt
+            WHERE pt.merchant_id = s.merchant_id AND pt.subscription_id = s.id
+            ORDER BY pt.from_due_at, pt.version LIMIT 1)
+          ORDER BY pick LIMIT 1) v ON true
       LEFT JOIN billing.subscription_changes m ON m.merchant_id = s.merchant_id AND m.subscription_id = d.subscription_id
            AND m.kind = 'renewal_missed' AND m.from_current_period_ends_at = d.due_at
     UNION ALL
-    SELECT md5('renewal:' || s.id::text || ':' || extract(epoch FROM s.current_period_ends_at)::text)::uuid,
-           s.id, s.customer_id, s.psp_id, s.rail, 'engine'::text, s.current_period_ends_at,
+    SELECT s.id, s.customer_id, s.psp_id, s.rail, 'engine'::text, s.current_period_ends_at,
            pr.amount * COALESCE(s.quantity, 1)::bigint, pr.currency,
-           s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $13::float8 ELSE $14::float8 END),
+           s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $14::float8 ELSE $15::float8 END),
            CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
                 WHEN EXISTS (SELECT 1 FROM billing.operator_finding_records fs
                               WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
@@ -134,9 +144,10 @@ WITH due AS (
       FROM billing.subscriptions s
       JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
      WHERE s.merchant_id = $11::uuid
-       AND ($12::uuid IS NULL OR s.id = $12::uuid)
+       AND ($12::uuid[] IS NULL OR s.id = ANY($12::uuid[]))
+       AND ($13::timestamptz[] IS NULL OR s.current_period_ends_at = ANY($13::timestamptz[]))
        AND s.collection_policy = 'engine' AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
-       AND s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $13::float8 ELSE $14::float8 END) <= $15::timestamptz
+       AND s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $14::float8 ELSE $15::float8 END) <= $16::timestamptz
        AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a
                         WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.renewal_due_at = s.current_period_ends_at)
        AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
@@ -144,7 +155,7 @@ WITH due AS (
                           AND i.intent_type IN ('subscription_collection', 'solana_pull')
                           AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
 ), cf AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency,
+    SELECT c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency,
            c.missed_at, c.miss_reason, CASE WHEN w.id IS NOT NULL THEN w.attempted_at END AS won_at,
            CASE WHEN c.missed_at IS NOT NULL THEN 'missed'
                 WHEN f.outcome IS NULL THEN 'pending'
@@ -159,7 +170,7 @@ WITH due AS (
                 WHEN w.kind = 'customer_retry' THEN 'customer_retry'
                 ELSE 'dunning_retry' END::text AS recovered_by,
            CASE WHEN w.id IS NOT NULL THEN 'collected'
-                WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') <= $15::timestamptz THEN 'lost'
+                WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') <= $16::timestamptz THEN 'lost'
                 ELSE 'open' END::text AS outcome
       FROM cy c
       LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM billing.payment_attempts a
@@ -170,9 +181,8 @@ WITH due AS (
                             AND a.outcome = 'approved'
                           ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
       LEFT JOIN billing.subscriptions s ON s.merchant_id = $11::uuid AND s.id = c.subscription_id AND s.deleted_at IS NULL
-     WHERE ($16::uuid[] IS NULL OR c.id = ANY($16::uuid[]))
 )
-SELECT cf.id, cf.subscription_id, cf.customer_id, cf.psp_id, cf.rail, cf.owner, cf.due_at, cf.amount, cf.currency, cf.missed_at, cf.miss_reason, cf.won_at, cf.first_outcome, cf.closed_at, cf.recovered_by, cf.outcome
+SELECT cf.subscription_id, cf.customer_id, cf.psp_id, cf.rail, cf.owner, cf.due_at, cf.amount, cf.currency, cf.missed_at, cf.miss_reason, cf.won_at, cf.first_outcome, cf.closed_at, cf.recovered_by, cf.outcome
 FROM cf
 WHERE ($1::text[] IS NULL OR cf.owner = ANY($1::text[]))
   AND ($2::text[] IS NULL OR cf.first_outcome = ANY($2::text[]))
@@ -182,8 +192,8 @@ WHERE ($1::text[] IS NULL OR cf.owner = ANY($1::text[]))
   AND ($6::timestamptz IS NULL OR cf.due_at < $6::timestamptz)
   AND ($7::text[] IS NULL OR cf.outcome = ANY($7::text[]))
   AND ($8::timestamptz IS NULL
-       OR (cf.due_at, cf.id) < ($8::timestamptz, $9::uuid))
-ORDER BY cf.due_at DESC, cf.id DESC
+       OR (cf.due_at, cf.subscription_id) < ($8::timestamptz, $9::uuid))
+ORDER BY cf.due_at DESC, cf.subscription_id DESC
 LIMIT $10::int
 `
 
@@ -199,15 +209,14 @@ type ListRenewalsParams struct {
 	AfterID               *uuid.UUID
 	RowLimit              int32
 	MerchantID            uuid.UUID
-	SubscriptionID        *uuid.UUID
+	SubscriptionIds       []uuid.UUID
+	Dues                  []time.Time
 	SolanaDeadlineSeconds float64
 	EngineDeadlineSeconds float64
 	Now                   time.Time
-	Ids                   []uuid.UUID
 }
 
 type ListRenewalsRow struct {
-	ID             uuid.UUID
 	SubscriptionID uuid.UUID
 	CustomerID     uuid.UUID
 	PspID          uuid.UUID
@@ -225,16 +234,18 @@ type ListRenewalsRow struct {
 	Outcome        string
 }
 
-// The merchant's renewals, latest due first, or the named ones: the
+// The merchant's renewals, latest due first, or the named subscriptions' (a
+// renewal is named by its subscription and due: dues filters them): the
 // subscriptions' attempted or missed dues, and each engine renewal nothing
 // attempted by its deadline, with none in flight (read as missed). Each with
 // its first attempt, the attempt that collected it and when it closes:
 // collected, the subscription canceled, or 15 days past due (the dunning
 // window is at most 14), whichever is first. It bills its first attempt's
-// stated amount, else the subscription's price for its seats. Outcome is
-// collected, lost (closed by now uncollected) or open; a text filter matches
-// any of its values; a page continues after its cursor. The metrics
-// rebill_cycles family derives the same facts.
+// stated amount, else the provider terms in force at its due, else the
+// subscription's price for its seats. Outcome is collected, lost (closed by
+// now uncollected) or open; a text filter matches any of its values; a page
+// continues after its cursor. The metrics rebill_cycles family derives the
+// same facts.
 func (q *Queries) ListRenewals(ctx context.Context, arg ListRenewalsParams) ([]ListRenewalsRow, error) {
 	rows, err := q.db.Query(ctx, listRenewals,
 		arg.Owners,
@@ -248,11 +259,11 @@ func (q *Queries) ListRenewals(ctx context.Context, arg ListRenewalsParams) ([]L
 		arg.AfterID,
 		arg.RowLimit,
 		arg.MerchantID,
-		arg.SubscriptionID,
+		arg.SubscriptionIds,
+		arg.Dues,
 		arg.SolanaDeadlineSeconds,
 		arg.EngineDeadlineSeconds,
 		arg.Now,
-		arg.Ids,
 	)
 	if err != nil {
 		return nil, err
@@ -262,7 +273,6 @@ func (q *Queries) ListRenewals(ctx context.Context, arg ListRenewalsParams) ([]L
 	for rows.Next() {
 		var i ListRenewalsRow
 		if err := rows.Scan(
-			&i.ID,
 			&i.SubscriptionID,
 			&i.CustomerID,
 			&i.PspID,
@@ -326,8 +336,8 @@ type RenewalSettledParams struct {
 
 // A renewal is a subscription's paid period that came due: its rebill
 // attempts for that due (payment_attempts.renewal_due_at) and, for an NMI
-// schedule, its recorded miss (subscription_changes kind renewal_missed). Its
-// id is derived from the subscription and the due.
+// schedule, its recorded miss (subscription_changes kind renewal_missed). It
+// is named by its subscription and its due.
 // Whether the renewal due at due_at is decided: an attempt or a recorded miss.
 func (q *Queries) RenewalSettled(ctx context.Context, arg RenewalSettledParams) (bool, error) {
 	row := q.db.QueryRow(ctx, renewalSettled, arg.MerchantID, arg.SubscriptionID, arg.DueAt)

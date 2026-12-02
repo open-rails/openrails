@@ -134,15 +134,29 @@ func ListRenewals(r *httprequest.Request) {
 		return
 	}
 	if ids != nil {
+		// A renewal is named by its subscription and due: read those
+		// subscriptions' renewals at those dues, then keep the named.
+		named := make(map[string]bool, len(ids))
+		subs, dues := make([]uuid.UUID, 0, len(ids)), make([]time.Time, 0, len(ids))
+		for _, id := range ids {
+			named[id.String()] = true
+			subs, dues = append(subs, id.Subscription.UUID()), append(dues, id.DueAt)
+		}
 		rows, err := r.State.DB.Gen(r.Request.Context()).ListRenewals(r.Request.Context(), gen.ListRenewalsParams{
-			MerchantID: mid, Ids: uuidutil.Of(ids), Now: r.Clock.Now(), EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline,
-			RowLimit: pagination.Fetch(len(ids)),
+			MerchantID: mid, SubscriptionIds: subs, Dues: dues, Now: r.Clock.Now(), EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline,
+			RowLimit: billing.MaxBatchItems * billing.MaxBatchItems,
 		})
 		if err != nil {
 			r.InternalError("renewals could not be listed", err)
 			return
 		}
-		r.SuccessJSON(pagination.Map(billing.ListPage[gen.ListRenewalsRow]{Items: rows}, renewalToAPI))
+		page := billing.ListPage[billing.Renewal]{Items: []billing.Renewal{}}
+		for _, row := range rows {
+			if renewal := renewalToAPI(row); named[renewal.ID.String()] {
+				page.Items = append(page.Items, renewal)
+			}
+		}
+		r.SuccessJSON(page)
 		return
 	}
 	outcomes := filled(query.Outcome)
@@ -155,7 +169,10 @@ func ListRenewals(r *httprequest.Request) {
 	now := r.Clock.Now()
 	params := gen.ListRenewalsParams{
 		MerchantID: mid, Now: now, EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline, Owners: filled(query.Owner), FirstOutcomes: filled(query.FirstOutcome), MissReasons: filled(query.MissReason), Outcomes: outcomes,
-		PspID: idOf(query.PSPID), SubscriptionID: idOf(query.SubscriptionID), DueSince: instant(query.DueSince), DueUntil: instant(query.DueUntil),
+		PspID: idOf(query.PSPID), DueSince: instant(query.DueSince), DueUntil: instant(query.DueUntil),
+	}
+	if !query.SubscriptionID.IsZero() {
+		params.SubscriptionIds = []uuid.UUID{query.SubscriptionID.UUID()}
 	}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
 	if !ok {
@@ -167,7 +184,7 @@ func ListRenewals(r *httprequest.Request) {
 		r.InternalError("renewals could not be listed", err)
 		return
 	}
-	page := pagination.Cut(rows, limit, func(c gen.ListRenewalsRow) any { return pagination.TimeID{At: c.DueAt, ID: c.ID} })
+	page := pagination.Cut(rows, limit, func(c gen.ListRenewalsRow) any { return pagination.TimeID{At: c.DueAt, ID: c.SubscriptionID} })
 	r.SuccessJSON(pagination.Map(page, renewalToAPI))
 }
 
@@ -188,7 +205,8 @@ func GetRenewal(r *httprequest.Request) {
 	q := r.State.DB.Gen(ctx)
 	now := r.Clock.Now()
 	rows, err := q.ListRenewals(ctx, gen.ListRenewalsParams{
-		MerchantID: mid, Ids: []uuid.UUID{id.UUID()}, Now: now, EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline, RowLimit: 1,
+		MerchantID: mid, SubscriptionIds: []uuid.UUID{id.Subscription.UUID()}, Dues: []time.Time{id.DueAt}, Now: now,
+		EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline, RowLimit: 1,
 	})
 	if err != nil {
 		r.InternalError("renewal could not be read", err)
@@ -262,7 +280,7 @@ func paymentAttemptToAPI(a gen.BillingPaymentAttempt) billing.PaymentAttempt {
 
 func renewalToAPI(c gen.ListRenewalsRow) billing.Renewal {
 	out := billing.Renewal{
-		ID: billing.RenewalID(c.ID), SubscriptionID: billing.SubscriptionID(c.SubscriptionID),
+		ID: billing.NewRenewalID(billing.SubscriptionID(c.SubscriptionID), c.DueAt), SubscriptionID: billing.SubscriptionID(c.SubscriptionID),
 		CustomerID: billing.CustomerID(c.CustomerID), PSPID: billing.PSPID(c.PspID), Rail: billing.Rail(c.Rail), Owner: c.Owner, DueAt: c.DueAt, Amount: c.Amount,
 		Currency: catalog.Currency(c.Currency), FirstOutcome: c.FirstOutcome, MissedAt: c.MissedAt, MissReason: normalize.FromPtr(c.MissReason),
 		CollectedAt: c.WonAt, RecoveredBy: c.RecoveredBy, ClosesAt: c.ClosedAt, Outcome: c.Outcome,

@@ -257,11 +257,12 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
-		renewal, decided, err := subscriptionlog.RenewalMissed(ctx, q, sub.MerchantID, sub.ID, due, reason, now, subscriptionlog.By(ctx, ""))
+		decided, err := subscriptionlog.RenewalMissed(ctx, q, sub.MerchantID, sub.ID, due, reason, now, subscriptionlog.By(ctx, ""))
 		if err != nil || !decided {
 			return err
 		}
-		evidence, _ := json.Marshal(map[string]any{"subscription_id": sub.ID, "renewal_id": billing.RenewalID(renewal), "period_end": due, "owner": sub.CollectionPolicy, "reason": reason, "collected": collect, "nmi_transactions": held})
+		renewal := billing.NewRenewalID(billing.SubscriptionID(sub.ID), due)
+		evidence, _ := json.Marshal(map[string]any{"subscription_id": sub.ID, "renewal_id": renewal, "period_end": due, "owner": sub.CollectionPolicy, "reason": reason, "collected": collect, "nmi_transactions": held})
 		action := fmt.Sprintf("subscription %s was due to rebill at %s and no attempt happened (%s). Check the provider's schedule; the member keeps access until the rebill is resolved.", sub.ID, due.Format(time.RFC3339), reason)
 		switch {
 		case resume != nil:

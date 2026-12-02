@@ -503,6 +503,11 @@
       "name": "An NMI cycle whose charge NMI voided is decided missed (provider_reversed) once; when NMI's index later hides the void, the verifier's next read of the moved schedule decides nothing again, charges nothing and raises no second finding; the miss changes no status: the member is unknown and her MRR unconfirmed"
     },
     {
+      "id": "OR-J15-S129",
+      "journey": "J15",
+      "name": "An NMI monthly schedule anchored on the 31st renews on January 31 and declines on February 28 in one read: the decline attempts the February 28 cycle and names its invoice; a later read with NMI's next approved charge replays the decline to that invoice, books the charge on it and pays the subscription through March 31; GetRenewal reads the renewal by its subscription and due, collected at its terms' amount"
+    },
+    {
       "id": "OR-J15-S07",
       "journey": "J15",
       "name": "A burst of automatic verification reads only flagged NMI subscriptions with their own PSP's credentials"

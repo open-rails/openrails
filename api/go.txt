@@ -1189,6 +1189,7 @@ pkg openrails/billing, func LookupErrorCode(ErrorCode) (ErrorCodeInfo, bool)
 pkg openrails/billing, func MRRRiskReasons() []MRRRiskReason
 pkg openrails/billing, func NewCard(string, int, int, string) (*Card, error)
 pkg openrails/billing, func NewPriceID(string, string, int64) (PriceID, error)
+pkg openrails/billing, func NewRenewalID(SubscriptionID, time.Time) RenewalID
 pkg openrails/billing, func NormalizeMerchantSlug(string) string
 pkg openrails/billing, func ParseAlertWebhookID(string) (AlertWebhookID, error)
 pkg openrails/billing, func ParseBalanceTransactionID(string) (BalanceTransactionID, error)
@@ -1442,7 +1443,6 @@ pkg openrails/billing, method (RefundReason) Valid() bool
 pkg openrails/billing, method (RenewalID) IsZero() bool
 pkg openrails/billing, method (RenewalID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (RenewalID) String() string
-pkg openrails/billing, method (RenewalID) UUID() uuid.UUID
 pkg openrails/billing, method (RunID) IsZero() bool
 pkg openrails/billing, method (RunID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (RunID) String() string
@@ -4069,7 +4069,9 @@ pkg openrails/billing, type Renewal struct, PSPID PSPID `json:"psp_id"`
 pkg openrails/billing, type Renewal struct, Rail Rail `json:"rail"`
 pkg openrails/billing, type Renewal struct, RecoveredBy string `json:"recovered_by"`
 pkg openrails/billing, type Renewal struct, SubscriptionID SubscriptionID `json:"subscription_id"`
-pkg openrails/billing, type RenewalID [16]byte
+pkg openrails/billing, type RenewalID struct
+pkg openrails/billing, type RenewalID struct, DueAt time.Time
+pkg openrails/billing, type RenewalID struct, Subscription SubscriptionID
 pkg openrails/billing, type RenewalListParams struct
 pkg openrails/billing, type RenewalListParams struct, DueSince time.Time `form:"due_since"`
 pkg openrails/billing, type RenewalListParams struct, DueUntil time.Time `form:"due_until"`

@@ -617,7 +617,6 @@
       "func (id RenewalID) IsZero() bool",
       "func (id RenewalID) MarshalText() ([]byte, error)",
       "func (id RenewalID) String() string",
-      "func (id RenewalID) UUID() uuid.UUID",
       "func (id RunID) IsZero() bool",
       "func (id RunID) MarshalText() ([]byte, error)",
       "func (id RunID) String() string",
@@ -665,6 +664,7 @@
       "func MRRRiskReasons() []MRRRiskReason",
       "func NewCard(number string, expMonth, expYear int, cvc string) (*Card, error)",
       "func NewPriceID(productKey, priceKey string, version int64) (PriceID, error)",
+      "func NewRenewalID(subscription SubscriptionID, due time.Time) RenewalID",
       "func NormalizeMerchantSlug(s string) string",
       "func ParseAlertWebhookID(s string) (AlertWebhookID, error)",
       "func ParseBalanceTransactionID(s string) (BalanceTransactionID, error)",
@@ -1212,7 +1212,7 @@
       "type Refusal struct {\n\tDenyCode          DenyCode   `json:\"deny_code\"`\n\tLimit             *string    `json:\"limit\"`\n\tResetsAt          *time.Time `json:\"resets_at\"`\n\tRetryAfterSeconds *int64     `json:\"retry_after_seconds\"`\n}",
       "type RenameMerchantParams struct {\n\tName string `json:\"name\"`\n}",
       "type Renewal struct {\n\tID             RenewalID        `json:\"id\"`\n\tSubscriptionID SubscriptionID   `json:\"subscription_id\"`\n\tCustomerID     CustomerID       `json:\"customer_id\"`\n\tPSPID          PSPID            `json:\"psp_id\"`\n\tRail           Rail             `json:\"rail\"`\n\tOwner          string           `json:\"owner\"`\n\tDueAt          time.Time        `json:\"due_at\"`\n\tAmount         int64            `json:\"amount,string\"`\n\tCurrency       catalog.Currency `json:\"currency\"`\n\n\tFirstOutcome string     `json:\"first_outcome\"`\n\tOutcome      string     `json:\"outcome\"`\n\tMissedAt     *time.Time `json:\"missed_at\"`\n\tMissReason   string     `json:\"miss_reason\"`\n\tCollectedAt  *time.Time `json:\"collected_at\"`\n\n\tRecoveredBy string    `json:\"recovered_by\"`\n\tClosesAt    time.Time `json:\"closes_at\"`\n\n\tAttempts []PaymentAttempt `json:\"attempts\"`\n}",
-      "type RenewalID uuid.UUID",
+      "type RenewalID struct {\n\tSubscription SubscriptionID\n\tDueAt        time.Time\n}",
       "type RenewalListParams struct {\n\tPageRequest\n\tIDs            []RenewalID    `form:\"ids,comma\"`\n\tOwner          []string       `form:\"owner,comma\"`\n\tFirstOutcome   []string       `form:\"first_outcome,comma\"`\n\tMissReason     []string       `form:\"miss_reason,comma\"`\n\tOutcome        []string       `form:\"outcome,comma\"`\n\tPSPID          PSPID          `form:\"psp_id\"`\n\tSubscriptionID SubscriptionID `form:\"subscription_id\"`\n\tDueSince       time.Time      `form:\"due_since\"`\n\tDueUntil       time.Time      `form:\"due_until\"`\n}",
       "type ResetCustomerLimitParams struct {\n\tLimit    string `json:\"limit\"`\n\tSourceID string `json:\"source_id\"`\n\tReason   string `json:\"reason\"`\n}",
       "type ResolveFindingParams struct {\n\tOutcome    FindingOutcome `json:\"outcome\"`\n\tSubjectKey string         `json:\"subject_key,omitzero\"`\n\tNotes      string         `json:\"notes\"`\n\n\tOverrideParams json.RawMessage `json:\"override_params,omitzero\"`\n}",
@@ -2112,7 +2112,7 @@
       "type RemotePaymentMethod struct {\n\tRailCustomerRef string `json:\"customer_vault_id\"`\n\n\tRailMethodRef string `json:\"billing_id,omitempty\"`\n\n\tCardLast4  string          `json:\"card_last4,omitempty\"`\n\tCardExpiry string          `json:\"card_expiry,omitempty\"`\n\tEmail      string          `json:\"email,omitempty\"`\n\tRaw        json.RawMessage `json:\"raw,omitempty\"`\n}",
       "type RemoteSnapshot struct {\n\tBillsRecorded bool `json:\"-\"`\n\n\tReversalsOnly  bool                  `json:\"-\"`\n\tProvider       Provider              `json:\"provider\"`\n\tPspID          string                `json:\"psp_id,omitempty\"`\n\tFetchedAt      time.Time             `json:\"fetched_at\"`\n\tSubscriptions  []RemoteSubscription  `json:\"subscriptions\"`\n\tTransactions   []RemoteTransaction   `json:\"transactions\"`\n\tPaymentMethods []RemotePaymentMethod `json:\"vault_entries\"`\n\n\tDisputes     []json.RawMessage `json:\"-\"`\n\tCapabilities Capabilities      `json:\"capabilities\"`\n\tCoverage     SnapshotCoverage  `json:\"coverage\"`\n}",
       "type RemoteSubscription struct {\n\tRailSubscriptionID string `json:\"rail_subscription_id\"`\n\n\tStatus    SubscriptionStatus `json:\"status\"`\n\tRawStatus string             `json:\"raw_status,omitempty\"`\n\n\tCustomerID string `json:\"customer_id,omitempty\"`\n\n\tEmail    string `json:\"email,omitempty\"`\n\tUsername string `json:\"username,omitempty\"`\n\n\tPlanID string `json:\"plan_id,omitempty\"`\n\n\tNextBillingAt *time.Time `json:\"next_billing_at,omitempty\"`\n\tLastBilledAt  *time.Time `json:\"last_billed_at,omitempty\"`\n\n\tPeriodStart *time.Time `json:\"period_start,omitempty\"`\n\n\tPaused bool `json:\"paused,omitempty\"`\n\n\tAmountCents int64  `json:\"amount_cents\"`\n\tCurrency    string `json:\"currency,omitempty\"`\n\n\tAmount string `json:\"amount,omitempty\"`\n\n\tIntervalDays   int `json:\"interval_days,omitempty\"`\n\tIntervalMonths int `json:\"interval_months,omitempty\"`\n\n\tBookID    string    `json:\"book_id,omitempty\"`\n\tCreatedAt time.Time `json:\"created_at,omitzero\"`\n\n\tStartedAt *time.Time `json:\"started_at,omitempty\"`\n\n\tCanceledAt *time.Time `json:\"canceled_at,omitempty\"`\n\tCancelKind string     `json:\"cancel_kind,omitempty\"`\n\n\tRaw json.RawMessage `json:\"raw,omitempty\"`\n}",
-      "type RemoteTransaction struct {\n\tObservedBill                   *observed.Bill            `json:\"-\"`\n\tStripeBill                     *subscriptions.StripeBill `json:\"stripe_bill,omitempty\"`\n\tNextBillingAt                  *time.Time                `json:\"next_billing_at,omitempty\"`\n\tBillPeriodStart, BillPeriodEnd *time.Time                `json:\"-\"`\n\n\tPaymentMetadata map[string]any `json:\"-\"`\n\n\tTransactionID string `json:\"transaction_id\"`\n\n\tOriginalTransactionID string `json:\"original_transaction_id,omitempty\"`\n\n\tSubscriptionID string `json:\"subscription_id,omitempty\"`\n\n\tBookID string `json:\"book_id,omitempty\"`\n\n\tOrderID     string          `json:\"order_id,omitempty\"`\n\tCustomerRef string          `json:\"customer_ref,omitempty\"`\n\tEmail       string          `json:\"email,omitempty\"`\n\tType        TransactionType `json:\"type\"`\n\tSuccess     bool            `json:\"success\"`\n\n\tAmountCents int64  `json:\"amount_cents\"`\n\tCurrency    string `json:\"currency,omitempty\"`\n\n\tAmount             string    `json:\"amount,omitempty\"`\n\tAccountingCurrency string    `json:\"accounting_currency,omitempty\"`\n\tOccurredAt         time.Time `json:\"occurred_at\"`\n\n\tDeclineReason string `json:\"decline_reason,omitempty\"`\n\n\tDeclineCode string `json:\"decline_code,omitempty\"`\n\n\tAnswer decline.Evidence `json:\"-\"`\n\tRaw    json.RawMessage  `json:\"raw,omitempty\"`\n}",
+      "type RemoteTransaction struct {\n\tObservedBill *observed.Bill `json:\"-\"`\n\n\tPlacedInvoice                  *uuid.UUID                `json:\"-\"`\n\tStripeBill                     *subscriptions.StripeBill `json:\"stripe_bill,omitempty\"`\n\tNextBillingAt                  *time.Time                `json:\"next_billing_at,omitempty\"`\n\tBillPeriodStart, BillPeriodEnd *time.Time                `json:\"-\"`\n\n\tPaymentMetadata map[string]any `json:\"-\"`\n\n\tTransactionID string `json:\"transaction_id\"`\n\n\tOriginalTransactionID string `json:\"original_transaction_id,omitempty\"`\n\n\tSubscriptionID string `json:\"subscription_id,omitempty\"`\n\n\tBookID string `json:\"book_id,omitempty\"`\n\n\tOrderID     string          `json:\"order_id,omitempty\"`\n\tCustomerRef string          `json:\"customer_ref,omitempty\"`\n\tEmail       string          `json:\"email,omitempty\"`\n\tType        TransactionType `json:\"type\"`\n\tSuccess     bool            `json:\"success\"`\n\n\tAmountCents int64  `json:\"amount_cents\"`\n\tCurrency    string `json:\"currency,omitempty\"`\n\n\tAmount             string    `json:\"amount,omitempty\"`\n\tAccountingCurrency string    `json:\"accounting_currency,omitempty\"`\n\tOccurredAt         time.Time `json:\"occurred_at\"`\n\n\tDeclineReason string `json:\"decline_reason,omitempty\"`\n\n\tDeclineCode string `json:\"decline_code,omitempty\"`\n\n\tAnswer decline.Evidence `json:\"-\"`\n\tRaw    json.RawMessage  `json:\"raw,omitempty\"`\n}",
       "type RunResult struct {\n\tRunID          uuid.UUID        `json:\"run_id\"`\n\tMode           Mode             `json:\"mode\"`\n\tStatus         string           `json:\"status\"`\n\tSummary        *RunSummary      `json:\"summary\"`\n\tFindings       []FindingRecord  `json:\"findings\"`\n\tPlannedChanges []MutationRecord `json:\"planned_changes,omitempty\"`\n\tAppliedChanges []MutationRecord `json:\"applied_changes,omitempty\"`\n}",
       "type RunSummary struct {\n\tMode      Mode                       `json:\"mode\"`\n\tProviders map[string]*ProviderReport `json:\"providers\"`\n\tTotals    SummaryTotals              `json:\"totals\"`\n}",
       "type SnapshotCoverage struct {\n\tSubscriptionsExhaustive       bool       `json:\"subscriptions_exhaustive,omitempty\"`\n\tTransactionsExhaustive        bool       `json:\"transactions_exhaustive,omitempty\"`\n\tTransactionsPaginatedComplete bool       `json:\"transactions_paginated_complete,omitempty\"`\n\tTransactionWindowSince        *time.Time `json:\"transaction_window_since,omitempty\"`\n\tTransactionWindowUntil        *time.Time `json:\"transaction_window_until,omitempty\"`\n}",
@@ -2370,7 +2370,9 @@
     },
     "billing/ids.go": {
       "fmt": "fmt",
+      "strconv": "strconv",
       "strings": "strings",
+      "time": "time",
       "uuid": "github.com/google/uuid"
     },
     "billing/invoice_pay_url.go": {
@@ -5237,7 +5239,8 @@
       "observed": "github.com/open-rails/openrails/internal/modules/invoices/observed",
       "strings": "strings",
       "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",
-      "time": "time"
+      "time": "time",
+      "uuid": "github.com/google/uuid"
     },
     "internal/reconcile/solana.go": {
       "base64": "encoding/base64",

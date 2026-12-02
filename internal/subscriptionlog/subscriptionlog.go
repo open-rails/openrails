@@ -10,14 +10,12 @@ package subscriptionlog
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -349,17 +347,14 @@ func AccessShortened(ctx context.Context, q *gen.Queries, merchantID, subscripti
 
 // RenewalMissed records that the subscription's renewal due at due was
 // missed, for reason, at at. The first decision stands: decided is false when
-// one is already recorded. It answers the renewal's id.
-func RenewalMissed(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, due time.Time, reason string, at time.Time, by Attribution) (renewal uuid.UUID, decided bool, err error) {
-	renewal, err = q.InsertRenewalMissed(ctx, gen.InsertRenewalMissedParams{MerchantID: merchantID, SubscriptionID: subscriptionID, OccurredAt: at, Reason: reason, DueAt: due,
+// one is already recorded.
+func RenewalMissed(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, due time.Time, reason string, at time.Time, by Attribution) (decided bool, err error) {
+	n, err := q.InsertRenewalMissed(ctx, gen.InsertRenewalMissedParams{MerchantID: merchantID, SubscriptionID: subscriptionID, OccurredAt: at, Reason: reason, DueAt: due,
 		Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor), OperationID: by.OperationID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, false, nil
-	}
 	if err != nil {
-		return uuid.Nil, false, fmt.Errorf("record renewal missed of %s: %w", subscriptionID, err)
+		return false, fmt.Errorf("record renewal missed of %s: %w", subscriptionID, err)
 	}
-	return renewal, true, nil
+	return n == 1, nil
 }
 
 // CardVersion records a change to a card as a change of every live

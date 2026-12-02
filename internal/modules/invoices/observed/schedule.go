@@ -161,9 +161,9 @@ const SourceCycle = "provider_cycle"
 
 // ScheduleBill resolves a receipt to a previously accepted cycle. A receipt
 // already placed replays to its invoice: an approved one is its payment's, a
-// declined one its attempt's renewal's, even after the provider moves its next
-// billing date or OpenRails recovers the cycle. New ambiguous receipts remain
-// unresolved; a transaction ID alone never creates an obligation.
+// declined one the one its attempt names, even after the provider moves its
+// next billing date or OpenRails recovers the cycle. New ambiguous receipts
+// remain unresolved; a transaction ID alone never creates an obligation.
 func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, receipt ScheduleReceipt) (Bill, error) {
 	receipt.OccurredAt = receipt.OccurredAt.UTC().Truncate(time.Microsecond)
 	if sub == nil || receipt.TransactionID == "" || receipt.OccurredAt.IsZero() {
@@ -180,10 +180,6 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 		}
 	} else {
 		placed, ok, err = declineInvoice(ctx, q, sub, receipt.TransactionID)
-		// A decline attempted the renewal its attempt names.
-		if !ok && placed.PeriodStartsAt != nil && receipt.DueAt.IsZero() {
-			receipt.DueAt = *placed.PeriodStartsAt
-		}
 	}
 	if err != nil {
 		return Bill{}, err
@@ -200,7 +196,7 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 	}
 	var terms gen.BillingProviderTerm
 	var due time.Time
-	matches := 0
+	matches, paid := 0, false
 	for i, candidate := range versions {
 		if _, _, err := termsTimebase(candidate); err != nil {
 			return Bill{}, err
@@ -223,7 +219,8 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 			candidateDue, err = declinedReceiptCycle(candidate, unpaid, attempt)
 		}
 		if err != nil {
-			if !errors.Is(err, errNoCycle) {
+			paid = paid || errors.Is(err, ErrCyclePaid)
+			if !errors.Is(err, errNoCycle) && !errors.Is(err, ErrCyclePaid) {
 				return Bill{}, err
 			}
 			continue
@@ -238,6 +235,9 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 		// No price and so no accepted terms: the provider's own receipt
 		// is the renewal.
 		return unpricedRenewal(ctx, q, sub, receipt)
+	}
+	if matches == 0 && paid {
+		return Bill{}, ErrCyclePaid
 	}
 	if matches != 1 {
 		return Bill{}, errors.New("provider receipt cannot prove exactly one accepted schedule version")
@@ -309,6 +309,10 @@ func renewalLine(ctx context.Context, q *gen.Queries, sub *models.Subscription, 
 }
 
 var errNoCycle = errors.New("provider receipt matches no accepted cycle")
+
+// ErrCyclePaid is a provider decline of a cycle already paid that no attempt
+// places: it bills nothing. A placed decline replays to its invoice.
+var ErrCyclePaid = errors.New("the declined cycle is already paid: it bills nothing")
 
 // firstUnsettledCycle is the index, from the version's first, of its earliest
 // cycle after the subscription's latest paid renewal, whoever collected it (a
@@ -405,7 +409,8 @@ func approvedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt Sch
 
 // declinedReceiptCycle is the unpaid cycle a decline attempted: the billing
 // day the provider names, when it is an unpaid day of the accepted cadence,
-// else the unpaid cycle whose window holds the attempt.
+// else the unpaid cycle whose window holds the attempt. A decline of a cycle
+// of the version already paid is ErrCyclePaid.
 func declinedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt ScheduleReceipt) (time.Time, error) {
 	first, offset, err := termsTimebase(terms)
 	if err != nil {
@@ -414,8 +419,11 @@ func declinedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt Sch
 	hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
 	if !receipt.DueAt.IsZero() {
 		index, err := scheduleBoundaryIndex(first, hours, months, receipt.DueAt)
-		if err != nil || index < offset+unpaid {
+		switch {
+		case err != nil || index < offset:
 			return time.Time{}, errNoCycle
+		case index < offset+unpaid:
+			return time.Time{}, ErrCyclePaid
 		}
 		return scheduleBoundary(first, hours, months, index), nil
 	}
@@ -423,8 +431,11 @@ func declinedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt Sch
 	// ones: the attempt is the unpaid cycle its day falls in.
 	day := receipt.OccurredAt.UTC().Truncate(24 * time.Hour)
 	index := offset + unpaid
-	if day.Before(scheduleBoundary(first, hours, months, index).Truncate(24 * time.Hour)) {
+	switch {
+	case day.Before(scheduleBoundary(first, hours, months, offset).Truncate(24 * time.Hour)):
 		return time.Time{}, errNoCycle
+	case day.Before(scheduleBoundary(first, hours, months, index).Truncate(24 * time.Hour)):
+		return time.Time{}, ErrCyclePaid
 	}
 	for !day.Before(scheduleBoundary(first, hours, months, index+1).Truncate(24 * time.Hour)) {
 		index++

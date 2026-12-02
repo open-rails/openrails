@@ -482,7 +482,7 @@ func inLastPaidPeriod(ctx context.Context, d *db.DB, sub *models.Subscription, a
 			return false, err
 		}
 		if hours > 0 || months > 0 {
-			start = addCycle(end.UTC(), -hours, -months)
+			start = addCycle(end.UTC(), -1, hours, months)
 		}
 	}
 	return !at.Before(start) && !at.After(end.Add(boundarySlack)), nil
