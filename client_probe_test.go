@@ -166,6 +166,8 @@ func probeValue(t *testing.T, v reflect.Value) {
 		probeValue(t, v.Elem())
 	case v.Type() == reflect.TypeFor[time.Time]():
 		v.Set(reflect.ValueOf(time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)))
+	case v.Type() == reflect.TypeFor[billing.RenewalID]():
+		v.Set(reflect.ValueOf(billing.NewRenewalID(billing.SubscriptionID(uuid.Must(uuid.NewV7())), time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC))))
 	case v.Kind() == reflect.Slice:
 		list := reflect.MakeSlice(v.Type(), 1, 1)
 		probeValue(t, list.Index(0))
