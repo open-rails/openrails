@@ -1809,8 +1809,16 @@ test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
   // The first refund reaches the server, but its answer is lost.
   const keys: string[] = []
   let lose = true
+  let decline = false
   await page.route(/\/v1\/admin\/payments\/[^/]+\/refunds$/, async (route) => {
     keys.push(route.request().headers()["idempotency-key"])
+    if (decline) {
+      decline = false
+      return route.fulfill({
+        status: 502,
+        json: { error: { code: "refund_failed", message: "refund failed" } },
+      })
+    }
     const answer = await route.fetch()
     if (lose) {
       lose = false
@@ -1838,11 +1846,15 @@ test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
   await expect(dialog).toBeHidden()
   expect(keys).toHaveLength(2)
   expect(keys[1]).toBe(keys[0])
-  // Another refund is a refund of its own.
-  await refund("2.00")
-  await expect(page.getByRole("dialog")).toBeHidden()
-  expect(keys).toHaveLength(3)
+  // After the provider declines, trying again is a new refund attempt.
+  decline = true
+  const declined = await refund("2.00")
+  await expect(page.getByText("refund failed").first()).toBeVisible()
+  await declined.getByRole("button", { name: "Refund $2.00" }).click()
+  await expect(declined).toBeHidden()
+  expect(keys).toHaveLength(4)
   expect(keys[2]).not.toBe(keys[0])
+  expect(keys[3]).not.toBe(keys[2])
 })
 
 test.describe(() => {

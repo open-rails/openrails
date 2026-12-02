@@ -43,6 +43,7 @@ import {
   TableRow,
 } from "#orck/admin/components/ui/table"
 import { REFUNDABLE_RAILS } from "#orck/admin/lib/api/endpoints"
+import { ApiError } from "#orck/admin/lib/api/client"
 import type { Payment } from "#orck/client/generated/wire"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import {
@@ -338,6 +339,14 @@ function RefundDialog({
         )
         handleOpenChange(false)
       } catch (err) {
+        // A refusal or a provider decline is final: the next try is a new
+        // refund. A lost answer or an outage keeps the key so a retry replays.
+        if (
+          err instanceof ApiError &&
+          err.code &&
+          (err.status < 500 || err.code === "refund_failed")
+        )
+          attempt.current = null
         toastApiError(err, "Refund payment")
       }
     },
