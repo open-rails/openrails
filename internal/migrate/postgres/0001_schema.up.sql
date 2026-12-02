@@ -914,6 +914,7 @@ CREATE TABLE billing.prices (
     sell_via text[],
     meter_key text,
     metered_terms jsonb,
+    edits bigint NOT NULL CHECK (edits >= 0),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT prices_id_product_id_key UNIQUE (merchant_id, id, product_id),
     CONSTRAINT prices_product_key_revision_key UNIQUE (merchant_id, product_id, key, revision),
@@ -962,6 +963,7 @@ COMMENT ON TABLE billing.prices IS 'The prices a product sells at, fixed or mete
 COMMENT ON COLUMN billing.prices.access_duration_hours IS 'Access each purchase grants; NULL: no expiry, whatever the billing cadence.';
 COMMENT ON COLUMN billing.prices.trial_unit_amount IS 'The trial price; 0 is a free trial.';
 COMMENT ON COLUMN billing.prices.key IS 'Product-local handle of the price''s version chain; one live version per key.';
+COMMENT ON COLUMN billing.prices.edits IS 'Changes made to this version in place: archived, sell_via, deleted_at or its PSP links. Its key''s revision is its versions plus their edits.';
 COMMENT ON COLUMN billing.prices.customer_amount IS 'Inclusive bounds of a customer-chosen amount; NULL: a fixed amount.';
 COMMENT ON COLUMN billing.prices.billing_interval_hours IS 'Fixed-hour billing cadence; one-time when this and billing_interval_months are NULL.';
 COMMENT ON COLUMN billing.prices.quantity IS 'Seat bounds {min, max} of a per-seat price; amount is per seat.';
@@ -986,40 +988,35 @@ CREATE UNIQUE INDEX prices_key_key ON billing.prices (merchant_id, product_id, k
 CREATE INDEX prices_public_id_idx ON billing.prices (merchant_id, sha256(public_id::bytea));
 
 CREATE TRIGGER immutable_price_terms BEFORE DELETE OR UPDATE ON billing.prices
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('archived', 'updated_at', 'deleted_at', 'sell_via');
+    FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('archived', 'updated_at', 'deleted_at', 'sell_via', 'edits');
 CREATE TRIGGER no_price_truncate BEFORE TRUNCATE ON billing.prices
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
-CREATE TABLE billing.price_keys (
-    merchant_id uuid NOT NULL,
-    product_id uuid NOT NULL,
-    key text NOT NULL,
-    revision bigint NOT NULL CHECK (revision >= 1),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, product_id, key),
-    CONSTRAINT price_keys_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE CASCADE
-);
-COMMENT ON TABLE billing.price_keys IS 'A revision counter per price key of a product, advanced by each new version or PSP link; an edit names the revision it expects, so concurrent edits conflict.';
 
 -- Account identity owns provider price objects. Labels live only on psps.
 CREATE TABLE billing.price_psp_bindings (
     merchant_id uuid NOT NULL,
     price_id uuid NOT NULL,
     psp_id uuid NOT NULL,
+    rail text NOT NULL,
     plan_id text CHECK (btrim(plan_id) <> ''),
     price_ref text CHECK (btrim(price_ref) <> ''),
-    recurring_billing_option_id text,
-    plan_pda text,
-    flex_id text,
+    recurring_billing_option_id text CHECK (btrim(recurring_billing_option_id) <> ''),
+    plan_pda text CHECK (btrim(plan_pda) <> ''),
+    flex_id text CHECK (btrim(flex_id) <> ''),
     configuration jsonb NOT NULL,
     PRIMARY KEY (merchant_id, price_id, psp_id),
     CONSTRAINT price_psp_bindings_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT price_psp_bindings_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT price_psp_bindings_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
+    CONSTRAINT price_psp_bindings_nmi_check CHECK (rail <> 'nmi' OR (plan_id IS NOT NULL AND price_ref IS NULL AND recurring_billing_option_id IS NULL AND flex_id IS NULL AND plan_pda IS NULL)),
+    CONSTRAINT price_psp_bindings_stripe_check CHECK (rail <> 'stripe' OR (price_ref IS NOT NULL AND plan_id IS NULL AND recurring_billing_option_id IS NULL AND flex_id IS NULL AND plan_pda IS NULL)),
+    CONSTRAINT price_psp_bindings_ccbill_check CHECK (rail <> 'ccbill' OR ((recurring_billing_option_id IS NOT NULL OR flex_id IS NOT NULL) AND plan_id IS NULL AND price_ref IS NULL AND plan_pda IS NULL)),
+    CONSTRAINT price_psp_bindings_solana_check CHECK (rail <> 'solana' OR (plan_pda IS NOT NULL AND price_ref IS NULL AND recurring_billing_option_id IS NULL AND flex_id IS NULL)),
     CONSTRAINT price_psp_bindings_configuration_identity_check CHECK (NOT (configuration ?| ARRAY['psp_id', 'rail', 'plan_id', 'price_id', 'recurring_billing_option_id', 'plan_pda', 'flex_id'])),
     CONSTRAINT price_psp_bindings_configuration_object_check CHECK (jsonb_typeof(configuration) = 'object')
 );
 COMMENT ON TABLE billing.price_psp_bindings IS 'Links a price to its objects at each PSP: the provider object it mirrors (NMI plan, Stripe price, CCBill FlexForm) or the Solana plan published for it.';
+COMMENT ON COLUMN billing.price_psp_bindings.plan_id IS 'The NMI plan, or a Solana plan''s on-chain id beside its plan_pda.';
+COMMENT ON COLUMN billing.price_psp_bindings.recurring_billing_option_id IS 'CCBill''s billing option; a CCBill link names it, its FlexForm (flex_id), or both.';
 
 CREATE UNIQUE INDEX price_psp_bindings_psp_id_plan_id_key ON billing.price_psp_bindings (merchant_id, psp_id, plan_id)
     WHERE plan_id IS NOT NULL;

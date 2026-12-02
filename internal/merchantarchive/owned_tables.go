@@ -49,7 +49,6 @@ var ownedTables = []string{
 	"payment_method_versions",
 	"payment_methods",
 	"payments",
-	"price_keys",
 	"price_migrations",
 	"price_psp_bindings",
 	"prices",

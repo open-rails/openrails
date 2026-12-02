@@ -1,8 +1,7 @@
 // Package catalogrev writes what a catalog write changes beside its rows: the
-// merchant's catalog revision, once per transaction, the revisions of the
-// price keys it touched, a new price version's identity, and a product's tier
-// group on its subscriptions. Every writer of the catalog tables calls it in
-// its transaction.
+// merchant's catalog revision, once per transaction, a new price version's
+// identity, and a product's tier group on its subscriptions. Every writer of
+// the catalog tables calls it in its transaction.
 package catalogrev
 
 import (
@@ -53,29 +52,6 @@ func Write(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, write func
 		return Authored(ctx, q, merchantID)
 	})
 	return n, err
-}
-
-// PriceKey names a price key of a product.
-type PriceKey struct {
-	ProductID uuid.UUID
-	Key       string
-}
-
-// StepPriceKeys advances each price key once for every version or PSP link of
-// it written: keys may repeat.
-func StepPriceKeys(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, keys []PriceKey) error {
-	if len(keys) == 0 {
-		return nil
-	}
-	products := make([]uuid.UUID, len(keys))
-	names := make([]string, len(keys))
-	for i, k := range keys {
-		products[i], names[i] = k.ProductID, k.Key
-	}
-	if err := q.StepPriceKeys(ctx, gen.StepPriceKeysParams{MerchantID: merchantID, ProductIds: products, Keys: names}); err != nil {
-		return fmt.Errorf("step price keys: %w", err)
-	}
-	return nil
 }
 
 // PriceIdentity is a new price version's revision, one past its key's last,

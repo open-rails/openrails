@@ -1255,16 +1255,8 @@ type BillingPrice struct {
 	MeterKey *string
 	// Metered pricing, allowance and filter, as accepted in this price version.
 	MeteredTerms []byte
-}
-
-// A revision counter per price key of a product, advanced by each new version or PSP link; an edit names the revision it expects, so concurrent edits conflict.
-type BillingPriceKey struct {
-	MerchantID uuid.UUID
-	ProductID  uuid.UUID
-	Key        string
-	Revision   int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// Changes made to this version in place: archived, sell_via, deleted_at or its PSP links. Its key's revision is its versions plus their edits.
+	Edits int64
 }
 
 // A bulk move of subscribers from one price to another, applied to each subscription at its first renewal on or after effective_at. Retention: permanent, never pruned.
@@ -1289,11 +1281,14 @@ type BillingPriceMigration struct {
 
 // Links a price to its objects at each PSP: the provider object it mirrors (NMI plan, Stripe price, CCBill FlexForm) or the Solana plan published for it.
 type BillingPricePspBinding struct {
-	MerchantID               uuid.UUID
-	PriceID                  uuid.UUID
-	PspID                    uuid.UUID
-	PlanID                   *string
-	PriceRef                 *string
+	MerchantID uuid.UUID
+	PriceID    uuid.UUID
+	PspID      uuid.UUID
+	Rail       string
+	// The NMI plan, or a Solana plan's on-chain id beside its plan_pda.
+	PlanID   *string
+	PriceRef *string
+	// CCBill's billing option; a CCBill link names it, its FlexForm (flex_id), or both.
 	RecurringBillingOptionID *string
 	PlanPda                  *string
 	FlexID                   *string
