@@ -5,8 +5,13 @@ package critical_test
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,6 +24,11 @@ func merchantConfigState(t *testing.T, a *authorityWorld) map[string]any {
 	var state map[string]any
 	require.NoError(t, json.Unmarshal(raw, &state))
 	return state
+}
+
+// vaultCLISettings points the operator CLI at the world's Vault.
+func vaultCLISettings(a *authorityWorld) map[string]any {
+	return map[string]any{"vault": map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount}}
 }
 
 func TestMerchantConfigEdits(t *testing.T) {
@@ -50,5 +60,35 @@ func TestMerchantConfigEdits(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, "%s=3650: %s", tc.field, raw)
 			require.Contains(t, string(raw), `"`+tc.field+`":3650`)
 		}
+	})
+
+	t.Run("OR-J06-S144/a-local-cli-configuration-write-is-the-clis-and-a-running-engine-serves-it-at-once", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		started := time.Now()
+		merchantConfigState(t, a)
+		patch := filepath.Join(t.TempDir(), "patch.yaml")
+		require.NoError(t, os.WriteFile(patch, []byte("display_name: CLI shop\n"), 0o600))
+		output, err := hostCLICommand(t, a.world, vaultCLISettings(a), "apply-merchant-config", "--merchant", "alpha", "-f", patch).CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		require.Eventually(t, func() bool {
+			return merchantConfigState(t, a)["display_name"] == "CLI shop"
+		}, 5*time.Second, 20*time.Millisecond)
+		// Inside Recheck the engine never reloads alpha by itself: only the
+		// CLI's announcement does.
+		require.Less(t, time.Since(started), merchantdocs.Recheck)
+
+		var written []billing.LogEntry
+		for _, e := range historyOf(t, a.alphaRemote, billing.LogListParams{ObjectType: billing.LogObjectMerchant, ObjectID: a.alpha.MerchantID().String()}) {
+			var sides map[string]any
+			if raw, ok := changeOf(t, e).Fields["display_name"]; ok {
+				require.NoError(t, json.Unmarshal(raw, &sides))
+			}
+			if sides["after"] == "CLI shop" {
+				written = append(written, e)
+			}
+		}
+		require.Len(t, written, 1, "the write is recorded once, by the CLI, not again by the engine's reload")
+		require.Equal(t, billing.LogSourceCLI, written[0].Source)
+		require.NotEqual(t, billing.LogActorVault, written[0].Actor)
 	})
 }

@@ -66,7 +66,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   Vault is refused (`config.RefuseDeclarationBesideVault`).
 - **Cache.** A merchant loads on first use (`Cache.Get`); a Vault set reloads when an
   access finds it older than `merchantdocs.Recheck` (30 s) or a replica announces an
-  edit (`announceMerchantConfig`, `Cache.Listen`). A failed reload keeps serving; with
+  edit (`merchantdocs.Announcer`, `Cache.Listen`). A failed reload keeps serving; with
   Vault down at start the cache is held (`Cache.Hold`, `ServeMerchantsService`).
 - **Reconciliation.** Each load runs `merchants.Service.SyncConfig` in one merchant
   transaction: validate each document, refuse another merchant's account
@@ -88,7 +88,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
 
 Every change to a merchant, messages, PSP or custodian document is appended to `change_log` ([history](history.md), `internal/merchants/config_history.go`), one entry per document, with each changed field before and after and the document's revision (its Vault version; 0 from a file). A credential (`secrets.<name>`, an alert webhook's URL) is never recorded: its field reads `"changed"`, and the document's `secrets` field lists the names it holds.
 
-- **Through OpenRails.** `Cache.PutMerchant`, `PutPSP` and `PutCustodian` write through `RecordConfigWrite`, which takes the merchant's history lock (`LockConfigurationHistory`), writes the document and records it as the route gate's invoker (`staff:<id>`, source `console` or `api`), or `system` and `job` for OpenRails' own writes. A load waits for the lock, so it never records that write first. If recording fails, the write stands and a later load records it.
+- **Through OpenRails.** `Cache.PutMerchant`, `PutPSP` and `PutCustodian` write through `RecordConfigWrite`, which takes the merchant's history lock (`LockConfigurationHistory`), writes the document and records it as the route gate's invoker (`staff:<id>`, source `console` or `api`), or `system` and `job` for OpenRails' own writes. A one-off process (the `openrails` CLI, a host's tools) records source `cli` and announces the edit, so running engines serve it at once. A load waits for the lock, so it never records that write first. If recording fails, the write stands and a later load records it.
 - **Outside OpenRails.** Each load (`RecordConfigLoad`, after reconciliation) compares what it serves with what the history last recorded of each document, folded from `change_log` and compared as JSON values, and records the difference with source `reload` and actor `vault` or `file`. A Vault document is recorded once per new version; a version older than the recorded one is a load that started first and is skipped; a missing document is read from Vault again under the lock before it is recorded deleted. A file's document is recorded when its fields differ. Several replicas loading one change record it once. A credential changed outside OpenRails is marked `"changed"` only when the replica held the version the history last recorded; one changed in a file while no process ran is not seen, since nothing outside the file keeps its value.
 
 ### PSPs, custodians and card vaults
@@ -265,7 +265,7 @@ Checks:
 - **J06** (PSP configuration): OR-J06-S01 to S06 and S08; S07 is in
   [imports](imports.md); S30, S31 and S60 to S65 are in
   [payment providers](payment-providers.md).
-- **J06** (configuration edits, `critical/merchant_config_edits_test.go`): OR-J06-S143 day settings past 3650 days refused.
+- **J06** (configuration edits, `critical/merchant_config_edits_test.go`): OR-J06-S143 day settings past 3650 days refused; S144 a local CLI write recorded as the CLI's and served at once.
 - Gaps: nothing covers a refused Vault document (previous version serving, its
   finding), a declaration beside Vault, the cross-replica reload, Vault down at start,
   the `configuration_change` admission or `ErrWriteUncertain`. These packages have no

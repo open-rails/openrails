@@ -1798,6 +1798,11 @@
       "name": "A merchant day setting (arrears_grace_days, reprice_notice_window_days, a billing policy's delinquency_grace_days) past 3650 days is refused with invalid_param and changes nothing; 3650 is accepted"
     },
     {
+      "id": "OR-J06-S144",
+      "journey": "J06",
+      "name": "A local apply-merchant-config write against Vault is recorded once, as the CLI's, and a running engine serves it at once, before its own recheck"
+    },
+    {
       "id": "OR-J06-S14",
       "journey": "J06",
       "name": "A threshold finding flapping within a day alerts once"

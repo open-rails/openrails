@@ -1006,6 +1006,9 @@
     "OR-J06-S143": [
       "TestMerchantConfigEdits/OR-J06-S143/day-settings-past-3650-days-are-refused-and-3650-is-accepted"
     ],
+    "OR-J06-S144": [
+      "TestMerchantConfigEdits/OR-J06-S144/a-local-cli-configuration-write-is-the-clis-and-a-running-engine-serves-it-at-once"
+    ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
     ],
