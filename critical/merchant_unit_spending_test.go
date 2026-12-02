@@ -19,8 +19,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money/books"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -43,13 +43,13 @@ func TestMerchantUnits(t *testing.T) {
 	t.Run("OR-J48-S10/a-period-whose-price-falls-takes-back-forgiveness-first", unitPriceFalls)
 	t.Run("OR-J48-S11/a-lease-sync-takes-usage-in-a-declared-unit-only", unitLeaseUsage)
 	t.Run("OR-J48-S12/the-first-balance-in-a-unit-takes-the-units-lock", unitFirstBalance)
-	t.Run("OR-J48-S13/a-unit-priced-invoices-revenue-is-its-lots-money-scheduled-per-currency", unitInvoiceRevenue)
-	t.Run("OR-J48-S14/a-chargeback-of-a-pack-reduces-the-schedules-its-spends-funded", unitPackChargebackSchedule)
+	t.Run("OR-J48-S13/a-unit-priced-invoices-revenue-is-its-lots-money-per-currency", unitInvoiceRevenue)
+	t.Run("OR-J48-S14/a-packs-chargeback-takes-its-spent-units-money-as-contra-and-the-line-keeps-its-revenue", unitPackChargeback)
 	t.Run("OR-J48-S15/a-line-paid-with-given-units-books-no-revenue", unitGiftInvoice)
-	t.Run("OR-J48-S16/a-unit-lines-later-money-adds-to-its-schedule-and-the-audit-fails-money-with-none", unitLineReleases)
-	t.Run("OR-J48-S17/a-refund-of-a-pack-at-the-provider-reduces-the-schedules-its-spends-funded", unitPackRefundSchedule)
-	t.Run("OR-J48-S18/a-packs-chargeback-splits-what-its-spends-earned-between-usage-and-a-schedule", unitChargebackSplit)
-	t.Run("OR-J48-S19/a-chargeback-of-one-currencys-pack-reduces-only-that-currencys-schedule", unitChargebackOneCurrency)
+	t.Run("OR-J48-S16/a-unit-lines-revenue-is-its-spends-lot-money-and-a-packs-chargeback-takes-the-consumed-share-as-contra", unitLineReleases)
+	t.Run("OR-J48-S17/a-packs-refund-at-the-provider-takes-its-spent-units-money-as-refunds", unitPackRefund)
+	t.Run("OR-J48-S18/a-packs-chargeback-takes-what-its-usage-and-lines-earned-as-contra", unitChargebackSplit)
+	t.Run("OR-J48-S19/a-chargeback-of-one-currencys-pack-is-contra-in-that-currency-alone", unitChargebackOneCurrency)
 }
 
 // unitPaymentWorld declares GOLD and CREDITS on alpha, whose card PSP is
@@ -150,39 +150,54 @@ func lots(t *testing.T, client *openrails.Client, customer billing.CustomerID, u
 	return out
 }
 
-type unitLeg struct {
-	Type, Debit, Credit, Source, SourceID string
-	Amount                                int64
-	Lot, Invoice                          *uuid.UUID
+type unitMove struct {
+	Type, Funding, Source, SourceID string
+	Amount                          int64
+	Lot, Invoice                    *uuid.UUID
 }
 
-// unitLegs are the merchant's ledger transfers in unit, in posting order.
-func unitLegs(t *testing.T, a *authorityWorld, unit catalog.Currency) []unitLeg {
+// unitMoves are the merchant's balance movements in unit, in posting order,
+// with the funding of the lot each names.
+func unitMoves(t *testing.T, a *authorityWorld, unit catalog.Currency) []unitMove {
 	t.Helper()
-	transfers, accounts := pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize(), pgx.Identifier{a.schema, "ledger_accounts"}.Sanitize()
-	rows, err := a.pool.Query(t.Context(), "SELECT t.transfer_type, d.account_type, c.account_type, t.source, t.source_id, t.amount, t.credit_grant_id, t.invoice_id FROM "+transfers+" t"+
-		" JOIN "+accounts+" d ON d.merchant_id = t.merchant_id AND d.id = t.debit_account_id JOIN "+accounts+" c ON c.merchant_id = t.merchant_id AND c.id = t.credit_account_id"+
-		" WHERE t.merchant_id = $1 AND t.currency = $2 ORDER BY t.created_at, t.id", a.alpha.MerchantID().UUID(), string(unit))
+	rows, err := a.pool.Query(t.Context(), "SELECT x.type, COALESCE(l.funding_source, ''), x.source, x.source_id, x.amount, x.lot_id, x.invoice_id FROM "+booksTable(a.world, "balance_transactions")+" x"+
+		" LEFT JOIN "+booksTable(a.world, "credit_lots")+" l ON l.merchant_id = x.merchant_id AND l.id = x.lot_id"+
+		" WHERE x.merchant_id = $1 AND x.currency = $2 ORDER BY x.created_at, x.id", a.alpha.MerchantID().UUID(), string(unit))
 	require.NoError(t, err)
 	defer rows.Close()
-	var out []unitLeg
+	var out []unitMove
 	for rows.Next() {
-		var leg unitLeg
-		require.NoError(t, rows.Scan(&leg.Type, &leg.Debit, &leg.Credit, &leg.Source, &leg.SourceID, &leg.Amount, &leg.Lot, &leg.Invoice))
-		out = append(out, leg)
+		var m unitMove
+		require.NoError(t, rows.Scan(&m.Type, &m.Funding, &m.Source, &m.SourceID, &m.Amount, &m.Lot, &m.Invoice))
+		out = append(out, m)
 	}
 	require.NoError(t, rows.Err())
 	return out
 }
 
-// systemBalance is the credits less debits of the merchant's account of type
-// in unit, zero without one.
-func systemBalance(t *testing.T, a *authorityWorld, unit catalog.Currency, accountType ledger.AccountType) int64 {
+// unitMoved is what the merchant's movements of typ took in unit, positive.
+func unitMoved(t *testing.T, a *authorityWorld, unit catalog.Currency, typ string) int64 {
 	t.Helper()
-	var balance int64
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(credits_posted - debits_posted), 0)::bigint FROM "+pgx.Identifier{a.schema, "ledger_accounts"}.Sanitize()+
-		" WHERE merchant_id = $1 AND currency = $2 AND account_type = $3 AND customer_id IS NULL", a.alpha.MerchantID().UUID(), string(unit), string(accountType)).Scan(&balance))
-	return balance
+	var n int64
+	for _, m := range unitMoves(t, a, unit) {
+		if m.Type == typ {
+			n -= m.Amount
+		}
+	}
+	return n
+}
+
+// unitDeposited is what the merchant's lots in unit of each funding source
+// deposited.
+func unitDeposited(t *testing.T, a *authorityWorld, unit catalog.Currency) map[string]int64 {
+	t.Helper()
+	out := map[string]int64{}
+	for _, m := range unitMoves(t, a, unit) {
+		if m.Type == "deposit" {
+			out[m.Funding] += m.Amount
+		}
+	}
+	return out
 }
 
 func unitPacks(t *testing.T) {
@@ -224,19 +239,23 @@ func unitPacks(t *testing.T) {
 	require.EqualValues(t, 50_000_000, *creditLots[1].PaidAmount)
 	require.Equal(t, catalog.Currency("USD"), *creditLots[1].PaidCurrency)
 
-	// Each lot is one deposit of all its units from units_sold: no
-	// bonus from promotional funding, no cash in the unit.
+	// Each lot is one deposit of all its units, bought: no bonus from
+	// promotional funding, no cash in the unit.
 	for unit, want := range map[catalog.Currency][]int64{"GOLD": {400}, "CREDITS": {2000, 5500}} {
 		var deposits []int64
-		for _, leg := range unitLegs(t, a, unit) {
-			require.Equal(t, "deposit", leg.Type, "%+v", leg)
-			require.Equal(t, string(ledger.UnitsSold), leg.Debit)
-			require.Equal(t, string(ledger.CustomerUnits), leg.Credit)
-			require.NotNil(t, leg.Lot)
-			deposits = append(deposits, leg.Amount)
+		for _, m := range unitMoves(t, a, unit) {
+			require.Equal(t, "deposit", m.Type, "%+v", m)
+			require.Equal(t, "purchase", m.Funding)
+			require.NotNil(t, m.Lot)
+			deposits = append(deposits, m.Amount)
 		}
 		require.Equal(t, want, deposits, unit)
 	}
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 400}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 7500}, balanceMoves(t, a.alpha, s.alice, "CREDITS"))
+	require.EqualValues(t, 90_000_000, creditsSoldIn(t, a.alpha, window(a.world), "USD"), "packs of units are sold in dollars")
+	require.EqualValues(t, 90_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
+	require.EqualValues(t, 400, held(t, a.alpha, "customer_units", "GOLD", window(a.world)))
 
 	status, raw := a.request(t, http.MethodGet, "/v1/me", a.aliceToken, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
@@ -268,11 +287,6 @@ func unitPackInEUR(t *testing.T) {
 	s, p := unitPaymentWorld(t, 0)
 	a := s.a
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"}, unitPrice{"eur", 18_000_000, "EUR"})
-	var general []string
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT coalesce(array_agg(DISTINCT currency ORDER BY currency), '{}') FROM "+pgx.Identifier{a.schema, "ledger_accounts"}.Sanitize()+
-		" WHERE merchant_id = $1 AND book = 'general'", a.alpha.MerchantID().UUID()).Scan(&general))
-	require.Subset(t, general, []string{"EUR", "USD"}, "the general ledger opens in the money a pack sells for")
-	require.NotContains(t, general, "GOLD", "a merchant's unit is never money")
 	preview, err := a.alpha.PreviewInvoice(t.Context(), billing.PreviewInvoiceParams{CustomerID: s.alice, Lines: []billing.InvoiceLineParams{{PriceID: gold["eur"]}}})
 	require.NoError(t, err)
 	require.Equal(t, catalog.Currency("EUR"), preview.Currency)
@@ -291,6 +305,9 @@ func unitPackInEUR(t *testing.T) {
 	require.Equal(t, catalog.Currency("EUR"), *goldLots[1].PaidCurrency)
 	require.EqualValues(t, 18_000_000, *goldLots[1].PaidAmount)
 	require.EqualValues(t, 400, goldLots[1].Amount)
+	require.Equal(t, map[string]int64{"USD": 20_000_000, "EUR": 18_000_000},
+		split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"credits_sold"}, By: []string{"currency"}, Range: window(a.world)}), "currency", "credits_sold"),
+		"each pack is sold in the money it is priced in; a merchant's unit is never money")
 	for _, currency := range []catalog.Currency{"USD", "EUR"} {
 		b, err := a.alpha.GetBalance(t.Context(), s.alice, billing.GetBalanceParams{Currency: currency})
 		require.NoError(t, err)
@@ -341,13 +358,13 @@ func unitAllowanceAndGift(t *testing.T) {
 		require.Equal(t, lot.StartsAt.AddDate(0, 0, 90), *lot.ExpiresAt)
 	}
 	require.Equal(t, billing.CreditFundingPromotion, goldLots[2].FundingSource)
-	legs := unitLegs(t, a, "GOLD")
-	require.Len(t, legs, 3)
-	require.Equal(t, string(ledger.UnitsSold), legs[0].Debit, "a bought allowance is sold")
-	require.Equal(t, string(ledger.UnitsSold), legs[1].Debit)
-	require.Equal(t, string(ledger.UnitsGranted), legs[2].Debit, "a gift of units is granted, not sold")
-	require.Equal(t, int64(-200), systemBalance(t, a, "GOLD", ledger.UnitsSold))
-	require.Equal(t, int64(-25), systemBalance(t, a, "GOLD", ledger.UnitsGranted))
+	moves := unitMoves(t, a, "GOLD")
+	require.Len(t, moves, 3)
+	require.Equal(t, "recurring", moves[0].Funding, "a bought allowance is sold")
+	require.Equal(t, "recurring", moves[1].Funding)
+	require.Equal(t, "promotion", moves[2].Funding, "a gift of units is given, not sold")
+	require.Equal(t, map[string]int64{"recurring": 200, "promotion": 25}, unitDeposited(t, a, "GOLD"))
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 225}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
 }
 
 func unitPricedProduct(t *testing.T) {
@@ -386,24 +403,19 @@ func unitPricedProduct(t *testing.T) {
 	require.True(t, access.Entitlements["shop:sword"], "the product's key is held")
 	unitBalance(t, a.alpha, s.alice, "GOLD", 350, 0, 350)
 
-	var spends []unitLeg
-	for _, leg := range unitLegs(t, a, "GOLD") {
-		if leg.Type == "credit_spend" {
-			spends = append(spends, leg)
+	var spends []unitMove
+	for _, m := range unitMoves(t, a, "GOLD") {
+		if m.Type == "spend" {
+			spends = append(spends, m)
 		}
 	}
 	require.Len(t, spends, 1)
-	require.Equal(t, string(ledger.CustomerUnits), spends[0].Debit)
-	require.Equal(t, string(ledger.UnitsRedeemed), spends[0].Credit)
-	require.EqualValues(t, 50, spends[0].Amount)
+	require.EqualValues(t, -50, spends[0].Amount)
 	require.Equal(t, invoice.ID.UUID(), *spends[0].Invoice, "the spend names its invoice")
 	require.Equal(t, "order_line", spends[0].Source)
 	require.Equal(t, invoice.Lines[0].ID.UUID().String(), spends[0].SourceID, "and its line")
-	var named, total int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE invoice_id = $3), count(*) FROM "+pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize()+
-		" WHERE merchant_id = $1 AND book = 'general' AND invoice_line_id = $2", a.alpha.MerchantID().UUID(), invoice.Lines[0].ID.UUID(), invoice.ID.UUID()).Scan(&named, &total))
-	require.Positive(t, total, "the line's money moves in the general ledger, in dollars")
-	require.Equal(t, total, named, "and its legs name the invoice too")
+	require.Equal(t, map[string]int64{"one_time_revenue": 2_500_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "50 GOLD of $20 for 400")
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 400, billing.BalanceTransactionSpend: -50}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
 
 	status, raw = s.spend(t, sword, "sword")
 	require.Equal(t, http.StatusOK, status, "a retry answers the invoice the balance paid: %s", raw)
@@ -548,9 +560,9 @@ func unitUsage(t *testing.T) {
 	require.NoError(t, err)
 	unitBalance(t, a.alpha, thin, "GOLD", 5, 0, 5)
 	var arrears int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "ledger_accounts"}.Sanitize()+
-		" WHERE merchant_id = $1 AND account_type = $2 AND currency IN ('GOLD', 'CREDITS')", a.alpha.MerchantID().UUID(), string(ledger.CustomerOwed)).Scan(&arrears))
-	require.Zero(t, arrears, "no arrears account exists in a unit")
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "balance_transactions")+
+		" WHERE merchant_id = $1 AND owed <> 0 AND currency IN ('GOLD', 'CREDITS')", a.alpha.MerchantID().UUID()).Scan(&arrears))
+	require.Zero(t, arrears, "nothing is owed in a unit")
 	requireDenied(t, admitImages(t, a, thin, "beyond", 2), billing.DenyInsufficientBalance)
 }
 
@@ -607,8 +619,8 @@ func unitOverrun(t *testing.T) {
 	require.Equal(t, [2]int64{28, 8}, [2]int64{posted, forgiven}, "the posting records what it forgave")
 	require.Equal(t, [][]lineForgiveness{{{"images", 28, 8}}}, receiptForgiveness(t, a, s.alice), "and on which line")
 	var owed int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize()+
-		" WHERE merchant_id = $1 AND customer_id = $2 AND transfer_type = 'owed_accrual'", a.alpha.MerchantID().UUID(), s.alice.UUID()).Scan(&owed))
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "balance_transactions")+
+		" WHERE merchant_id = $1 AND customer_id = $2 AND type = 'owed_accrual'", a.alpha.MerchantID().UUID(), s.alice.UUID()).Scan(&owed))
 	require.Zero(t, owed, "nothing is owed in a unit")
 
 	require.Equal(t, map[string]int64{"charged": 20, "forgiven": 8}, usageChargedBetween(t, a, s.alice, used, a.clock.Now()), "the overrun shows as forgiven usage")
@@ -647,15 +659,19 @@ func unitExpiry(t *testing.T) {
 	require.Equal(t, billing.CreditGrantExpired, lot.State)
 	require.EqualValues(t, 350, lot.ExpiredAmount)
 	require.EqualValues(t, 50, lot.SpentAmount)
-	var expired []unitLeg
-	for _, leg := range unitLegs(t, a, "GOLD") {
-		if leg.Type == "credit_expire" {
-			expired = append(expired, leg)
+	var expired []unitMove
+	for _, m := range unitMoves(t, a, "GOLD") {
+		if m.Type == "expire" {
+			expired = append(expired, m)
 		}
 	}
 	require.Len(t, expired, 1)
-	require.Equal(t, string(ledger.UnitsExpired), expired[0].Credit)
-	require.EqualValues(t, 350, expired[0].Amount, "what was left expires in the unit, once")
+	require.EqualValues(t, -350, expired[0].Amount, "what was left expires in the unit, once")
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 400, billing.BalanceTransactionSpend: -50, billing.BalanceTransactionExpire: -350},
+		balanceMoves(t, a.alpha, s.alice, "GOLD"))
+	require.Equal(t, map[string]int64{"one_time_revenue": 2_500_000, "breakage_revenue": 17_500_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
+		"the potion's 50 GOLD, and the 350 lapsed at the pack's rate")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 
 	// Usage captured while a lot lived posts before it lapses: the lot pays
 	// it, and only what is left expires. Usage is recent: the event store
@@ -760,22 +776,21 @@ func unitRefundByLot(t *testing.T) {
 	lot = lots(t, a.alpha, s.alice, "GOLD")[0]
 	require.Zero(t, lot.RemainingAmount)
 	sources := map[string]int64{}
-	for _, leg := range unitLegs(t, a, "GOLD") {
-		if leg.Lot != nil && *leg.Lot == lot.ID.UUID() && leg.Type != "deposit" && leg.Type != "credit_spend" {
-			sources[leg.Source] += leg.Amount
-			require.Equal(t, string(ledger.UnitsRemoved), leg.Credit, "a reversal's units go to units_removed")
+	for _, m := range unitMoves(t, a, "GOLD") {
+		if m.Lot != nil && *m.Lot == lot.ID.UUID() && m.Type != "deposit" && m.Type != "spend" {
+			sources[m.Source] -= m.Amount
+			require.Equal(t, "refund", m.Type, "a reversal withdraws its units")
 		}
 	}
 	require.Equal(t, map[string]int64{"credit": 300}, sources)
-	require.Equal(t, []int64{5_000_000, 15_000_000}, reversalCash(t, a, lot.ID.UUID()), "each reversal's cash is the general ledger's, in dollars")
+	require.ElementsMatch(t, []int64{5_000_000, 15_000_000}, reversalCash(t, a, payment), "each reversal's cash is dollars")
 
 	dispute["status"] = "won"
 	notice("evt_gold_dispute_won", "charge.dispute.closed", dispute)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
-	require.EqualValues(t, 300, systemBalance(t, a, "GOLD", ledger.UnitsRemoved))
-	require.EqualValues(t, -400, systemBalance(t, a, "GOLD", ledger.UnitsSold))
-	require.Equal(t, []int64{5_000_000, 15_000_000, -15_000_000}, reversalCash(t, a, lot.ID.UUID()))
-	require.Zero(t, glBalance(t, a.world, "deferred_revenue_credit"))
+	require.EqualValues(t, 300, unitMoved(t, a, "GOLD", "refund"))
+	require.Equal(t, map[string]int64{"purchase": 400}, unitDeposited(t, a, "GOLD"))
+	require.ElementsMatch(t, []int64{5_000_000, 15_000_000, -15_000_000}, reversalCash(t, a, payment))
 
 	_, err = a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{
 		CustomerID: s.alice, Currency: "GOLD", Amount: 200, Source: "critical", SourceID: "compensation",
@@ -784,6 +799,10 @@ func unitRefundByLot(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", 200, 0, 200)
 	notice("evt_gold_dispute_won_replay", "charge.dispute.closed", dispute)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 200, 0, 200)
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 600, billing.BalanceTransactionSpend: -100, billing.BalanceTransactionRefund: -300},
+		balanceMoves(t, a.alpha, s.alice, "GOLD"))
+	require.Equal(t, map[string]int64{"one_time_revenue": 5_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the potion's $5; the won chargeback's contra came back")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 }
 
 func unitReversalsAsSettled(t *testing.T) {
@@ -852,45 +871,39 @@ func unitReversalsAsSettled(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
 	lot := lots(t, a.alpha, s.alice, "GOLD")[0]
 	var refunded int64
-	for _, leg := range unitLegs(t, a, "GOLD") {
-		if leg.Lot == nil || *leg.Lot != lot.ID.UUID() {
+	for _, m := range unitMoves(t, a, "GOLD") {
+		if m.Lot == nil || *m.Lot != lot.ID.UUID() {
 			continue
 		}
-		require.NotEqual(t, "consumed_credit", leg.Source, "none of it consumed")
-		if leg.Type == "credit_adjustment" {
-			refunded += leg.Amount
+		require.NotEqual(t, "consumed_credit", m.Source, "none of it consumed")
+		if m.Type == "refund" {
+			refunded -= m.Amount
 		}
 	}
 	require.EqualValues(t, 400, refunded, "the two reversals take the 400 once")
-	require.Equal(t, []int64{15_000_000, 5_000_000}, reversalCash(t, a, lot.ID.UUID()), "each reversal's share as it settled, recorded once in the general ledger")
+	require.ElementsMatch(t, []int64{15_000_000, 15_000_000}, reversalCash(t, a, payment), "R2's chargeback and R1's refund, each once")
 
 	// Winning R2's dispute restores its cash.
 	dispute["status"] = "won"
 	notice("evt_invoice_dispute_won", "charge.dispute.closed", dispute)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
-	require.Equal(t, []int64{15_000_000, 5_000_000, -15_000_000}, reversalCash(t, a, lot.ID.UUID()))
-	require.EqualValues(t, 400, systemBalance(t, a, "GOLD", ledger.UnitsRemoved))
+	require.ElementsMatch(t, []int64{15_000_000, 15_000_000, -15_000_000}, reversalCash(t, a, payment))
+	require.EqualValues(t, 400, unitMoved(t, a, "GOLD", "refund"))
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 400, billing.BalanceTransactionRefund: -400}, balanceMoves(t, a.alpha, s.alice, "GOLD"))
+	require.Equal(t, map[string]int64{"one_time_revenue": 30_000_000, "refunds": -10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
+		"R1 took the pack's last $5 and $10 of the toolkit")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 }
 
-// reversalCash is the cash each reversal of lot's payment returned, in the
-// general ledger, in the order they applied: a recovery's is negative.
-func reversalCash(t *testing.T, a *authorityWorld, lot uuid.UUID) []int64 {
+// reversalCash is the cash each settled reversal of payment returned: a
+// recovery's is negative.
+func reversalCash(t *testing.T, a *authorityWorld, payment billing.PaymentID) []int64 {
 	t.Helper()
-	transfers, accounts := pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize(), pgx.Identifier{a.schema, "ledger_accounts"}.Sanitize()
-	rows, err := a.pool.Query(t.Context(), "SELECT sum(CASE WHEN c.account_type IN ('cash_clearing', 'external_receipts') THEN t.amount ELSE -t.amount END)::bigint FROM "+transfers+" t"+
-		" JOIN "+accounts+" d ON d.merchant_id = t.merchant_id AND d.id = t.debit_account_id JOIN "+accounts+" c ON c.merchant_id = t.merchant_id AND c.id = t.credit_account_id"+
-		" WHERE t.merchant_id = $1 AND t.credit_grant_id = $2 AND t.book = 'general' AND t.source = 'payment' AND t.operation IN ('refund', 'chargeback', 'dispute_won', 'dispute_won_deferred')"+
-		" AND (c.account_type IN ('cash_clearing', 'external_receipts') OR d.account_type IN ('cash_clearing', 'external_receipts'))"+
-		" GROUP BY t.source_id ORDER BY min(t.created_at), min(t.id::text)", a.alpha.MerchantID().UUID(), lot)
+	rows, err := a.pool.Query(t.Context(), "SELECT -amount FROM "+booksTable(a.world, "payments")+
+		" WHERE merchant_id = $1 AND refunded_payment_id = $2 AND status = 'succeeded' AND deleted_at IS NULL ORDER BY created_at, id", a.alpha.MerchantID().UUID(), payment.UUID())
 	require.NoError(t, err)
-	defer rows.Close()
-	var out []int64
-	for rows.Next() {
-		var cash int64
-		require.NoError(t, rows.Scan(&cash))
-		out = append(out, cash)
-	}
-	require.NoError(t, rows.Err())
+	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	require.NoError(t, err)
 	return out
 }
 
@@ -979,7 +992,7 @@ func unitFirstBalance(t *testing.T) {
 		tx, err := a.pool.Begin(t.Context())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-		_, err = tx.Exec(t.Context(), "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ledger.UnitsLock(a.alpha.MerchantID().UUID()))
+		_, err = tx.Exec(t.Context(), "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", moneybalance.UnitsLock(a.alpha.MerchantID().UUID()))
 		require.NoError(t, err)
 		return tx
 	}
@@ -1018,11 +1031,11 @@ func unitFirstBalance(t *testing.T) {
 		t.Fatal("the gift did not finish once the lock was free")
 	}
 	var scale int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT scale FROM "+pgx.Identifier{a.schema, "ledger_units"}.Sanitize()+" WHERE merchant_id = $1 AND unit = 'GOLD'",
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+pgx.Identifier{a.schema, "credit_lots"}.Sanitize()+" WHERE merchant_id = $1 AND unit = 'GOLD'",
 		a.alpha.MerchantID().UUID()).Scan(&scale))
-	require.Zero(t, scale, "the book records GOLD at the scale it was declared")
+	require.Zero(t, scale, "the lot records GOLD at the scale it was declared")
 
-	// Once GOLD is counted, a gift takes no lock.
+	// Once GOLD has a lot, a gift takes no lock.
 	hold()
 	select {
 	case err := <-give("second"):
@@ -1069,32 +1082,6 @@ func unitInvoiceRevenue(t *testing.T) {
 	pass, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: passProduct.ID, Key: "price", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 100, AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
 
-	type schedule struct {
-		Currency, Method, Account string
-		Funded, Recognized        int64
-	}
-	schedules := func(invoice billing.InvoiceID) map[string]schedule {
-		t.Helper()
-		rows, err := a.pool.Query(t.Context(), "SELECT id, currency, method, revenue_account, funded, recognized_net FROM "+pgx.Identifier{a.schema, "revenue_schedules"}.Sanitize()+
-			" WHERE merchant_id = $1 AND invoice_id = $2", a.alpha.MerchantID().UUID(), invoice.UUID())
-		require.NoError(t, err)
-		defer rows.Close()
-		out := map[string]schedule{}
-		for rows.Next() {
-			var id uuid.UUID
-			var r schedule
-			require.NoError(t, rows.Scan(&id, &r.Currency, &r.Method, &r.Account, &r.Funded, &r.Recognized))
-			out[r.Currency] = r
-			// What funded it is the lots' money its spends released into it.
-			var released int64
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(t.amount), 0)::bigint FROM "+pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize()+" t JOIN "+
-				pgx.Identifier{a.schema, "ledger_accounts"}.Sanitize()+" c ON c.merchant_id = t.merchant_id AND c.id = t.credit_account_id"+
-				" WHERE t.merchant_id = $1 AND t.revenue_schedule_id = $2 AND c.account_type = 'deferred_revenue' AND t.credit_grant_id IS NOT NULL", a.alpha.MerchantID().UUID(), id).Scan(&released))
-			require.Equal(t, r.Funded, released, "schedule %s in %s", id, r.Currency)
-		}
-		require.NoError(t, rows.Err())
-		return out
-	}
 	invoice := func(price billing.PriceID, key string) billing.Invoice {
 		t.Helper()
 		status, raw := s.spend(t, price, key)
@@ -1106,82 +1093,47 @@ func unitInvoiceRevenue(t *testing.T) {
 	}
 
 	// 600 GOLD: the 400 bought for $20, then 200 of the 400 bought for €18.
-	// One schedule per currency, each funded with what its lots released,
-	// recognised at once.
+	// The statue earns, in each currency, the money its lots released, at
+	// once.
 	bought := invoice(statue, "statue")
-	want := map[string]schedule{
-		"USD": {"USD", "point_in_time", "one_time_revenue", 20_000_000, 20_000_000},
-		"EUR": {"EUR", "point_in_time", "one_time_revenue", 9_000_000, 9_000_000},
+	statueRevenue := func() map[string]int64 {
+		return map[string]int64{"USD": revenueIn(t, a.alpha, window(a.world), "USD")["one_time_revenue"], "EUR": revenueIn(t, a.alpha, window(a.world), "EUR")["one_time_revenue"]}
 	}
-	require.Equal(t, want, schedules(bought.ID))
-	// Applying the invoice again makes nothing new.
-	legs := glLegCount(t, a)
+	require.Equal(t, map[string]int64{"USD": 20_000_000, "EUR": 9_000_000}, statueRevenue())
+	// Recording the invoice's service again changes nothing.
 	reapplyInvoice(t, a, bought.ID)
-	require.Equal(t, want, schedules(bought.ID))
-	require.Equal(t, legs, glLegCount(t, a), "no leg posts twice")
+	require.Equal(t, map[string]int64{"USD": 20_000_000, "EUR": 9_000_000}, statueRevenue())
 
 	// A 30-day pass of 100 GOLD is €4.50 of the euro lot, recognised over
 	// its 30 days.
-	timed := invoice(pass.ID, "pass")
-	got := schedules(timed.ID)
-	require.Len(t, got, 1)
-	require.Equal(t, "ratable", got["EUR"].Method)
-	require.EqualValues(t, 4_500_000, got["EUR"].Funded)
-	require.Less(t, got["EUR"].Recognized, got["EUR"].Funded, "recognised as the pass runs")
+	invoice(pass.ID, "pass")
+	require.Positive(t, held(t, a.alpha, "deferred_revenue", "EUR", window(a.world)), "recognised as the pass runs")
 	fleet := startFleet(t, a.world)
 	a.clock.Advance(31 * 24 * time.Hour)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	require.EqualValues(t, 4_500_000, schedules(timed.ID)["EUR"].Recognized, "all of it once the pass ends")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue", "EUR", window(a.world)), "all of it once the pass ends")
+	require.Equal(t, map[string]int64{"one_time_revenue": 20_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
+	require.Equal(t, map[string]int64{"one_time_revenue": 13_500_000}, revenueIn(t, a.alpha, window(a.world), "EUR"), "the statue's €9 and the pass's €4.50")
+	require.EqualValues(t, 4_500_000, held(t, a.alpha, "deferred_revenue_credit", "EUR", window(a.world)), "100 GOLD left of the euro lot")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 
-	// The schedules and their legs move with a billing archive: a leg naming
-	// the invoice is in the money of a lot that paid it.
+	// The lots, their movements and the lines' service move with a billing
+	// archive.
 	archive := archiveBytes(t, a.alpha)
 	_, restored := archiveTarget(t, a.world)
 	_, err = restored.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 	require.NoError(t, err)
-	// A leg naming the invoice in money no lot paid it with is refused.
-	require.NoError(t, booksRawTx(t, a.world, func(ctx context.Context, _ pgx.Tx, q *gen.Queries) error {
-		alice, invoice := s.alice.UUID(), bought.ID.UUID()
-		_, _, err := books.New(q, a.alpha.MerchantID().UUID()).Post(ctx, books.Posting{Debit: books.Ref{Type: books.RevenueAdjustments}, Credit: books.Ref{Type: books.OneTimeRevenue},
-			Amount: 1_000, Currency: "GBP", Type: books.RevenueAdjusted, Coord: books.Coord{Operation: books.OpApplication, Source: "order", SourceID: invoice.String()},
-			EffectiveAt: a.clock.Now(), Customer: &alice, Invoice: &invoice})
-		return err
-	}))
-	require.ErrorContains(t, a.alpha.ExportBillingArchive(t.Context(), &bytes.Buffer{}), "cannot safely be moved", "pounds paid none of the GOLD invoice")
+	moved, err := restored.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: s.alice, Currency: "GOLD"})
+	require.NoError(t, err)
+	require.Len(t, moved.Items, 2)
 }
 
-// reapplyInvoice applies a completed invoice to the books again.
+// reapplyInvoice records a completed invoice's service again.
 func reapplyInvoice(t *testing.T, a *authorityWorld, invoice billing.InvoiceID) {
 	t.Helper()
-	require.NoError(t, booksRawTx(t, a.world, func(ctx context.Context, tx pgx.Tx, _ *gen.Queries) error {
-		database, err := producerDB(a.pool, a.schema)
-		if err != nil {
-			return err
-		}
-		return books.ApplyInvoice(ctx, database.NewWithPgxTx(tx), invoice.UUID(), nil)
+	require.NoError(t, booksTx(t, a.world, func(ctx context.Context, q *gen.Queries) error {
+		return servicelog.Record(ctx, q, a.alpha.MerchantID().UUID(), invoice.UUID(), nil)
 	}))
-}
-
-// glLegCount is how many general-ledger legs the merchant posted.
-func glLegCount(t *testing.T, a *authorityWorld) int {
-	t.Helper()
-	var n int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize()+" WHERE merchant_id = $1 AND book = 'general'",
-		a.alpha.MerchantID().UUID()).Scan(&n))
-	return n
-}
-
-// unitSchedule is the one revenue schedule of invoice's line in currency.
-type unitSchedule struct {
-	Funded, Recognized int64
-}
-
-func unitScheduleOf(t *testing.T, a *authorityWorld, invoice billing.InvoiceID, currency string) unitSchedule {
-	t.Helper()
-	var r unitSchedule
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT funded, recognized_net FROM "+pgx.Identifier{a.schema, "revenue_schedules"}.Sanitize()+
-		" WHERE merchant_id = $1 AND invoice_id = $2 AND currency = $3", a.alpha.MerchantID().UUID(), invoice.UUID(), currency).Scan(&r.Funded, &r.Recognized))
-	return r
 }
 
 // packCharge is the card charge Stripe made last, and its payment intent.
@@ -1204,26 +1156,6 @@ func stripeEvent(t *testing.T, a *authorityWorld, id, kind string, object stripe
 	require.Equal(t, http.StatusOK, status, out)
 }
 
-// scheduleLegSums sums the general-ledger legs naming invoice's schedules other
-// than recognitions, by label (the source before its colon) and transfer type.
-func scheduleLegSums(t *testing.T, a *authorityWorld, invoice billing.InvoiceID) map[string]int64 {
-	t.Helper()
-	rows, err := a.pool.Query(t.Context(), "SELECT t.operation || '/' || t.transfer_type, sum(t.amount)::bigint FROM "+pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize()+" t JOIN "+
-		pgx.Identifier{a.schema, "revenue_schedules"}.Sanitize()+" r ON r.merchant_id = t.merchant_id AND r.id = t.revenue_schedule_id"+
-		" WHERE t.merchant_id = $1 AND r.invoice_id = $2 AND t.transfer_type <> 'revenue_recognized' AND t.operation NOT IN ('recognition', 'application') GROUP BY 1", a.alpha.MerchantID().UUID(), invoice.UUID())
-	require.NoError(t, err)
-	defer rows.Close()
-	out := map[string]int64{}
-	for rows.Next() {
-		var k string
-		var v int64
-		require.NoError(t, rows.Scan(&k, &v))
-		out[k] = v
-	}
-	require.NoError(t, rows.Err())
-	return out
-}
-
 // unitPass prices a 30-day pass in GOLD and buys it from alice's balance.
 func unitPass(t *testing.T, s *unitShop, gold int64) billing.InvoiceID {
 	t.Helper()
@@ -1238,7 +1170,7 @@ func unitPass(t *testing.T, s *unitShop, gold int64) billing.InvoiceID {
 	return invoice.ID
 }
 
-func unitPackChargebackSchedule(t *testing.T) {
+func unitPackChargeback(t *testing.T) {
 	// A reversal is a payment, never dated ahead of the database's clock: the
 	// clock starts far enough back to advance through the pass.
 	s, p := unitPaymentWorld(t, 40*24*time.Hour)
@@ -1246,70 +1178,61 @@ func unitPackChargebackSchedule(t *testing.T) {
 	dollars := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	s.buy(t, dollars["usd"], 20_000_000, "buy-gold")
 	// A 30-day pass of 200 GOLD is $10 of the pack, recognised over its window.
-	invoice := unitPass(t, s, 200)
-	require.Equal(t, unitSchedule{10_000_000, 0}, unitScheduleOf(t, a, invoice, "USD"))
+	unitPass(t, s, 200)
+	require.Positive(t, held(t, a.alpha, "deferred_revenue", "USD", window(a.world)))
 
 	// Halfway through, a $15 chargeback of the pack: the 200 GOLD left are
-	// $10 of it, and the other $5 paid for the pass. The pass's price falls
-	// to $5: what the $10 earned by now is recognised, and the lower price's
-	// share of it stands.
+	// $10 of it, returned out of the lot's deferral; the other $5 is what the
+	// lot's spent units earned, taken as chargebacks. The pass keeps its $10.
 	a.clock.Advance(15 * 24 * time.Hour)
 	charge, intent := packCharge(t, p)
 	dispute := stripemock.Object{"id": "dp_pass", "object": "dispute", "amount": 1500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
 	stripeEvent(t, a, "evt_pass_dispute", "charge.dispute.created", dispute)
-	reduced := unitScheduleOf(t, a, invoice, "USD")
-	require.EqualValues(t, 5_000_000, reduced.Funded, "the chargeback took $5 of the pass")
-	require.Positive(t, reduced.Recognized)
-	require.Less(t, reduced.Recognized, reduced.Funded)
-	legs := scheduleLegSums(t, a, invoice)
-	require.EqualValues(t, 5_000_000, legs["chargeback/chargeback_recognized"]+legs["chargeback/chargeback_deferred"],
-		"the $5 leaves the pass's revenue: recognised to chargebacks, the rest from deferred revenue")
+	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
+	require.EqualValues(t, -5_000_000, revenueIn(t, a.alpha, window(a.world), "USD")["chargebacks"], "the consumed share is contra at the chargeback")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 
-	// Winning the dispute five days later restores the $5: the pass's price
-	// is $10 again, recognised to then, its contra and deferred parts each
-	// under its own label.
+	// Winning the dispute five days later gives the $5 back to chargebacks;
+	// the units it withdrew stay withdrawn.
 	a.clock.Advance(5 * 24 * time.Hour)
 	dispute["status"] = "won"
 	stripeEvent(t, a, "evt_pass_dispute_won", "charge.dispute.closed", dispute)
-	restored := unitScheduleOf(t, a, invoice, "USD")
-	require.EqualValues(t, 10_000_000, restored.Funded)
-	require.Greater(t, restored.Recognized, reduced.Recognized)
-	require.Less(t, restored.Recognized, restored.Funded)
-	legs = scheduleLegSums(t, a, invoice)
-	require.Positive(t, legs["dispute_won/dispute_won"])
-	require.Positive(t, legs["dispute_won_deferred/dispute_won"])
-	require.EqualValues(t, 5_000_000, legs["dispute_won/dispute_won"]+legs["dispute_won_deferred/dispute_won"])
+	require.Zero(t, revenueIn(t, a.alpha, window(a.world), "USD")["chargebacks"])
 
-	// Recognition resumes at the restored price: $10 in all once the pass ends.
+	// The pass earns its $10 by its end.
 	fleet := startFleet(t, a.world)
 	a.clock.Advance(11 * 24 * time.Hour)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	require.Equal(t, unitSchedule{10_000_000, 10_000_000}, unitScheduleOf(t, a, invoice, "USD"))
+	require.Equal(t, map[string]int64{"one_time_revenue": 10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
+	require.Zero(t, held(t, a.alpha, "deferred_revenue", "USD", window(a.world)))
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 }
 
-func unitPackRefundSchedule(t *testing.T) {
+func unitPackRefund(t *testing.T) {
 	// A reversal is a payment, never dated ahead of the database's clock: the
 	// clock starts far enough back to advance through the pass.
 	s, p := unitPaymentWorld(t, 20*24*time.Hour)
 	a := s.a
 	dollars := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	s.buy(t, dollars["usd"], 20_000_000, "buy-gold")
-	invoice := unitPass(t, s, 200)
+	unitPass(t, s, 200)
 
 	// Halfway through, $15 is refunded at Stripe's dashboard: it takes the
-	// 200 GOLD left and $5 of what paid for the pass, as a refund.
+	// 200 GOLD left and $5 of what the lot's spent units earned, as a refund.
 	a.clock.Advance(15 * 24 * time.Hour)
 	charge, intent := packCharge(t, p)
 	stripeEvent(t, a, "evt_pass_refund", "refund.created", stripemock.Object{"id": "re_pass", "object": "refund", "amount": int64(1500), "currency": "usd",
 		"charge": charge, "payment_intent": intent, "status": "succeeded", "reason": "requested_by_customer", "metadata": map[string]string{}})
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
-	reduced := unitScheduleOf(t, a, invoice, "USD")
-	require.EqualValues(t, 5_000_000, reduced.Funded)
-	require.Positive(t, reduced.Recognized)
-	require.Less(t, reduced.Recognized, reduced.Funded)
-	legs := scheduleLegSums(t, a, invoice)
-	require.EqualValues(t, 5_000_000, legs["refund/refund_recognized"]+legs["refund/refund_deferred"], "against refunds, not chargebacks")
-	require.Zero(t, legs["chargeback/chargeback_recognized"]+legs["chargeback/chargeback_deferred"])
+	got := revenueIn(t, a.alpha, window(a.world), "USD")
+	require.EqualValues(t, -5_000_000, got["refunds"], "the consumed share against refunds")
+	require.Zero(t, got["chargebacks"], "not chargebacks")
+
+	// The pass ends: it earns its $10; the refund's $5 stays contra.
+	a.clock.Advance(16 * 24 * time.Hour)
+	runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
+	require.Equal(t, map[string]int64{"one_time_revenue": 10_000_000, "refunds": -5_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 }
 
 func unitChargebackSplit(t *testing.T) {
@@ -1324,24 +1247,25 @@ func unitChargebackSplit(t *testing.T) {
 	// second later, draws 200 GOLD, $10, after the usage.
 	useImages(t, a, s.alice, "images", 25)
 	a.clock.Advance(time.Second)
-	invoice := unitPass(t, s, 200)
+	unitPass(t, s, 200)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 100, 0, 100)
 
-	// The whole $20 charged back: $5 for the 100 GOLD left, and $15 for what
-	// the lot spent, split as its money went: $10 from the pass, $5 against
-	// usage revenue.
+	// The whole $20 charged back: $5 for the 100 GOLD left, out of the lot's
+	// deferral, and $15 for what the lot spent, contra at the chargeback: the
+	// images' $5 and the pass's $10 alike.
 	a.clock.Advance(15 * 24 * time.Hour)
 	charge, intent := packCharge(t, p)
 	stripeEvent(t, a, "evt_split_dispute", "charge.dispute.created", stripemock.Object{"id": "dp_split", "object": "dispute", "amount": 2000, "currency": "usd",
 		"charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"})
-	require.Equal(t, unitSchedule{0, 0}, unitScheduleOf(t, a, invoice, "USD"), "the pass's $10 is gone")
-	legs := scheduleLegSums(t, a, invoice)
-	require.EqualValues(t, 10_000_000, legs["chargeback/chargeback_recognized"]+legs["chargeback/chargeback_deferred"])
-	var usage int64
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(amount), 0)::bigint FROM "+pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize()+
-		" WHERE merchant_id = $1 AND book = 'general' AND operation = 'chargeback' AND source = 'payment' AND credit_grant_id IS NOT NULL AND transfer_type = 'chargeback_recognized' AND revenue_schedule_id IS NULL",
-		a.alpha.MerchantID().UUID()).Scan(&usage))
-	require.EqualValues(t, 5_000_000, usage, "usage's $5 against chargebacks")
+	require.EqualValues(t, -15_000_000, revenueIn(t, a.alpha, window(a.world), "USD")["chargebacks"])
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
+
+	// The pass earns its $10 by its end: the pack's money nets to nothing.
+	a.clock.Advance(16 * 24 * time.Hour)
+	runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
+	require.Equal(t, map[string]int64{"usage_revenue": 5_000_000, "one_time_revenue": 10_000_000, "chargebacks": -15_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
+		"the images' $5 and the pass's $10, both charged back")
+	require.Zero(t, netRevenueIn(t, a.alpha, window(a.world), "USD"))
 }
 
 func unitChargebackOneCurrency(t *testing.T) {
@@ -1358,30 +1282,17 @@ func unitChargebackOneCurrency(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, unitSchedule{20_000_000, 20_000_000}, unitScheduleOf(t, a, invoice.ID, "USD"))
-	require.Equal(t, unitSchedule{9_000_000, 9_000_000}, unitScheduleOf(t, a, invoice.ID, "EUR"))
+	require.Equal(t, map[string]int64{"one_time_revenue": 20_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
+	require.Equal(t, map[string]int64{"one_time_revenue": 9_000_000}, revenueIn(t, a.alpha, window(a.world), "EUR"))
 
 	// The euro pack charged back: €9 for the 200 GOLD left, and the €9 its
-	// other 200 paid for the statue, from the statue's euro schedule alone.
+	// other 200 paid for the statue, contra in euros alone.
 	charge, intent := packCharge(t, p)
 	stripeEvent(t, a, "evt_euro_dispute", "charge.dispute.created", stripemock.Object{"id": "dp_euro", "object": "dispute", "amount": 1800, "currency": "eur",
 		"charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"})
-	require.Equal(t, unitSchedule{0, 0}, unitScheduleOf(t, a, invoice.ID, "EUR"))
-	require.Equal(t, unitSchedule{20_000_000, 20_000_000}, unitScheduleOf(t, a, invoice.ID, "USD"), "the dollar lot's money stands")
-	taken := map[string]int64{}
-	rows, err := a.pool.Query(t.Context(), "SELECT t.currency, sum(t.amount)::bigint FROM "+pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize()+" t JOIN "+
-		pgx.Identifier{a.schema, "revenue_schedules"}.Sanitize()+" r ON r.merchant_id = t.merchant_id AND r.id = t.revenue_schedule_id"+
-		" WHERE t.merchant_id = $1 AND r.invoice_id = $2 AND t.source = 'payment' AND t.operation IN ('refund', 'chargeback', 'dispute_won', 'dispute_won_deferred') GROUP BY t.currency", a.alpha.MerchantID().UUID(), invoice.ID.UUID())
-	require.NoError(t, err)
-	defer rows.Close()
-	for rows.Next() {
-		var c string
-		var v int64
-		require.NoError(t, rows.Scan(&c, &v))
-		taken[c] = v
-	}
-	require.NoError(t, rows.Err())
-	require.Equal(t, map[string]int64{"EUR": 9_000_000}, taken)
+	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
+	require.Equal(t, map[string]int64{"one_time_revenue": 20_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the dollar lot's money stands")
+	require.Equal(t, map[string]int64{"one_time_revenue": 9_000_000, "chargebacks": -9_000_000}, revenueIn(t, a.alpha, window(a.world), "EUR"))
 }
 
 func unitGiftInvoice(t *testing.T) {
@@ -1390,18 +1301,14 @@ func unitGiftInvoice(t *testing.T) {
 	statue := s.item(t, "statue", catalog.OwnershipConsumable, 100, "GOLD", "statue:owned")
 	_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 100, Source: "critical", SourceID: "gift"}})
 	require.NoError(t, err)
-	legs := glLegCount(t, a)
 	status, raw := s.spend(t, statue, "statue")
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
-	var schedules int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "revenue_schedules"}.Sanitize()+" WHERE merchant_id = $1 AND invoice_id = $2",
-		a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&schedules))
-	require.Zero(t, schedules, "given units carry no money to recognise")
-	require.Equal(t, legs, glLegCount(t, a), "and the general ledger moves nothing")
-	require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
+	require.Empty(t, revenueIn(t, a.alpha, window(a.world), "USD"), "given units carry no money to recognise")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue", "USD", window(a.world)))
+	require.Contains(t, hostCLI(t, a.world, "balance-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Balance integrity OK")
 }
 
 func unitLineReleases(t *testing.T) {
@@ -1412,48 +1319,18 @@ func unitLineReleases(t *testing.T) {
 	statue := s.item(t, "statue", catalog.OwnershipConsumable, 100, "GOLD", "statue:owned")
 	status, raw := s.spend(t, statue, "statue")
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
-	audit := "id:" + a.alpha.MerchantID().String()
-	require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", audit), "Ledger integrity OK", "each release has its schedule")
-	require.Equal(t, unitSchedule{5_000_000, 5_000_000}, unitScheduleOf(t, a, invoice.ID, "USD"))
+	// 100 GOLD of $20 for 400: the statue earns $5 at once.
+	require.Equal(t, map[string]int64{"one_time_revenue": 5_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
+	require.EqualValues(t, 15_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 
-	// More of the lot's money released into the line's schedule after it was
-	// made: applying the invoice again adds it to the funding.
-	line, lot := invoice.Lines[0].ID.UUID(), lots(t, a.alpha, s.alice, "GOLD")[0].ID.UUID()
-	release := func(schedule uuid.UUID, from books.AccountType, amount int64, key string) {
-		t.Helper()
-		require.NoError(t, booksRawTx(t, a.world, func(ctx context.Context, _ pgx.Tx, q *gen.Queries) error {
-			alice, id := s.alice.UUID(), invoice.ID.UUID()
-			debit := books.Ref{Type: from}
-			if from == books.DeferredRevenueCredit {
-				debit.Customer = &alice
-			}
-			_, _, err := books.New(q, a.alpha.MerchantID().UUID()).Post(ctx, books.Posting{Debit: debit, Credit: books.Ref{Type: books.DeferredRevenue},
-				Amount: amount, Currency: "USD", Type: books.CreditReleased, Coord: books.Coord{Operation: books.Operation("critical_" + key), Source: "order_line", SourceID: line.String()},
-				EffectiveAt: a.clock.Now(), Customer: &alice, CreditGrant: &lot, Invoice: &id, InvoiceLine: &line, RevenueSchedule: &schedule})
-			return err
-		}))
-	}
-	schedule := books.CreditLineSchedule(line, "USD")
-	release(schedule, books.DeferredRevenueCredit, 1_000_000, "more")
-	reapplyInvoice(t, a, invoice.ID)
-	require.Equal(t, unitSchedule{6_000_000, 6_000_000}, unitScheduleOf(t, a, invoice.ID, "USD"), "the later release is funded and recognised")
-
-	// A $16 chargeback takes $2 of it back; a later release of $2 brings the
-	// funding to $6 again, a level it reached before, and is funded too.
+	// A $16 chargeback of the pack withdraws the 300 GOLD left, $15 out of
+	// the lot's deferral; the other $1 is the statue's money, contra at the
+	// chargeback. The statue's own revenue stands.
 	charge, intent := packCharge(t, p)
 	stripeEvent(t, a, "evt_statue_dispute", "charge.dispute.created", stripemock.Object{"id": "dp_statue", "object": "dispute", "amount": 1600, "currency": "usd",
 		"charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"})
-	require.Equal(t, unitSchedule{4_000_000, 4_000_000}, unitScheduleOf(t, a, invoice.ID, "USD"))
-	release(schedule, books.RevenueAdjustments, 2_000_000, "again")
-	reapplyInvoice(t, a, invoice.ID)
-	require.Equal(t, unitSchedule{6_000_000, 6_000_000}, unitScheduleOf(t, a, invoice.ID, "USD"))
-
-	// Money released into the line under a schedule that does not exist is
-	// revenue the books never recognise.
-	release(uuid.New(), books.RevenueAdjustments, 1_000_000, "lost")
-	output, err := hostCLIResult(t, a.world, "ledger-audit", "--merchant", audit)
-	require.Error(t, err)
-	require.Contains(t, output, "unscheduled line: invoice="+invoice.ID.UUID().String()+" line="+line.String())
+	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
+	require.Equal(t, map[string]int64{"one_time_revenue": 5_000_000, "chargebacks": -1_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
+	require.Contains(t, hostCLI(t, a.world, "balance-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Balance integrity OK")
 }

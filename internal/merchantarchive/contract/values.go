@@ -124,7 +124,7 @@ func ValidateValues(p Profile, values []*string) error {
 	if err != nil {
 		return err
 	}
-	if p.Name == "ledger_transfers" {
+	if p.Name == "balance_transactions" {
 		key, customer, invoice := value(p, values, "source_id"), value(p, values, "customer_id"), value(p, values, "invoice_id")
 		if key != nil && intents.IsInvoiceCollectionKey(*key) {
 			customerID, invoiceID := uuid.Nil, uuid.Nil
@@ -135,10 +135,10 @@ func ValidateValues(p Profile, values []*string) error {
 				invoiceID, _ = uuid.Parse(*invoice)
 			}
 			encodedKey = invoiceID != uuid.Nil && intents.InvoiceCollectionKeyValid(customerID, invoiceID, *key)
-			if encodedKey && p.Name == "ledger_transfers" {
-				for field, expected := range map[string]string{"source": "invoice_charge", "operation": "invoice_payment", "transfer_type": "owed_payment"} {
+			if encodedKey {
+				for field, expected := range map[string]string{"source": "invoice_charge", "operation": "invoice_payment", "type": "owed_payment"} {
 					if actual := value(p, values, field); actual == nil || *actual != expected {
-						return fmt.Errorf("invalid encoded collection ledger coordinate")
+						return fmt.Errorf("invalid encoded collection balance coordinate")
 					}
 				}
 			}
@@ -153,7 +153,7 @@ func ValidateValues(p Profile, values []*string) error {
 		}
 		v := *values[i]
 		if c.Type == "text" {
-			identifier := encodedKey && (c.Name == "idempotency_key" || p.Name == "ledger_transfers" && c.Name == "source_id") ||
+			identifier := encodedKey && (c.Name == "idempotency_key" || p.Name == "balance_transactions" && c.Name == "source_id") ||
 				p.Name == "price_psp_bindings" && c.Name == "plan_id" && solanaPlanBinding(p, values) && solanaPlanID(v)
 			if !identifier && !safeText(v) {
 				return fmt.Errorf("sensitive text in %s.%s", p.Name, c.Name)
@@ -225,14 +225,6 @@ func ValidateValues(p Profile, values []*string) error {
 			}
 		case "provider_intents.status":
 			if v != "succeeded" && v != "failed_terminal" && v != "expired" && v != "superseded" && !(v == "pending" && unattemptedSolanaPull(p, values)) {
-				return bad()
-			}
-		case "maintenance_runs.kind":
-			if v != "prune" && v != "approval" && v != "merchant_purge" {
-				return bad()
-			}
-		case "maintenance_runs.status":
-			if v == "running" {
 				return bad()
 			}
 		}

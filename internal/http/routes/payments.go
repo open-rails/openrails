@@ -15,7 +15,7 @@ var paymentsRoutes = []Route{
 			"all of what a usage invoice owes, or another invoice's total. Recording the same TransactionID again " +
 			"with the same terms answers the first payment; with other terms it is " +
 			"billing.ErrIdempotencyKeyReused.",
-		Request: billing.RecordExternalPaymentParams{}, Responses: []Reply{{200, billing.Payment{}}, {201, billing.Payment{}}}, Errors: codes("idempotency_key_reused", "invalid_param", "invoice_action_not_allowed", "invoice_has_recurring_line", "invoice_not_payable", "invoice_payment_in_progress", "payment_exceeds_due", "resource_not_found", "service_unavailable"), Handler: h(handlers.RecordExternalPayment)},
+		Request: billing.RecordExternalPaymentParams{}, Responses: []Reply{{200, billing.Payment{}}, {201, billing.Payment{}}}, Errors: codes("idempotency_key_reused", "invalid_param", "invoice_action_not_allowed", "invoice_has_recurring_line", "invoice_not_payable", "payment_in_progress", "payment_exceeds_due", "resource_not_found", "service_unavailable"), Handler: h(handlers.RecordExternalPayment)},
 	{Method: GET, Path: "/v1/admin/payments", Group: Admin, Auth: AuthMerchant, Name: "ListPayments", Level: LevelRead,
 		Doc:   "ListPayments is one page of the merchant's payments, newest first.",
 		Query: billing.PaymentListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Payment]{}}}, Errors: codes("invalid_cursor"), Handler: h(handlers.ListPayments)},
@@ -41,7 +41,7 @@ var paymentsRoutes = []Route{
 		Doc:       "GetPaymentAttempt reads one payment attempt.",
 		Responses: []Reply{{200, billing.PaymentAttempt{}}}, Errors: codes("invalid_param", "resource_not_found"), Handler: h(handlers.GetPaymentAttempt)},
 	{Method: GET, Path: "/v1/admin/disputes", Group: Admin, Auth: AuthMerchant, Name: "ListDisputes", Level: LevelRead,
-		Doc:       "ListDisputes is one page of the merchant's disputes (inquiries, chargebacks and prevented disputes), newest first.",
+		Doc:       "ListDisputes is one page of the merchant's disputes (inquiries, chargebacks, prevented disputes and fraud warnings), newest first.",
 		Query:     billing.DisputeListParams{},
 		Responses: []Reply{{200, billing.ListPage[billing.Dispute]{}}}, Errors: codes("invalid_cursor"), Handler: h(handlers.ListDisputes)},
 	{Method: GET, Path: "/v1/admin/disputes/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetDispute", Level: LevelRead,

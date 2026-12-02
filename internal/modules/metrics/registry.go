@@ -59,17 +59,16 @@ const (
 type Family string
 
 const (
-	FamPayments       Family = "payments"        // flow over billing.payments (purchased_at) and the processor fees in ledger_daily
+	FamPayments       Family = "payments"        // flow over billing.payments (purchased_at) and processor_fees (occurred_at)
 	FamGrants         Family = "grants"          // flow over credit-purchase grant lots (created_at)
 	FamUsage          Family = "usage"           // flow over the event store's usage history (day)
 	FamUsageCharged   Family = "usage_charged"   // flow over usage history, one row per charge (day)
-	FamLimitsReached  Family = "limits_reached"  // flow over limit windows (reached_at)
 	FamSubsSnapshot   Family = "subs_snapshot"   // interval reconstruction over subscriptions
 	FamEntitlSnapshot Family = "entitl_snapshot" // interval reconstruction over product access and product keys
-	FamRevenue        Family = "revenue"         // flow over ledger_daily: the general ledger's income-statement accounts
-	FamCreditsSold    Family = "credits_sold"    // flow over ledger_daily: credit lots' money deferred as it was paid
-	FamBalances       Family = "balances"        // an account's ledger_type_totals less its ledger_daily flows from t
-	FamRunoff         Family = "runoff"          // live revenue_schedules' recognitions still to post, computed in Go
+	FamRevenue        Family = "revenue"         // recognised revenue, folded in Go from the billing record (revenue.go)
+	FamCreditsSold    Family = "credits_sold"    // flow over credit_lots (created_at): what paid lots cost
+	FamBalances       Family = "balances"        // deferred revenue, credit money, credit held and owed at t, folded in Go (revenue.go)
+	FamRunoff         Family = "runoff"          // what paid lines will still recognise, folded in Go (revenue.go)
 	FamDepletion      Family = "depletion"       // per-customer balance vs trailing-7d burn
 	FamWebhookHealth  Family = "webhook_health"  // snapshot over psp_sync_state webhook watermarks
 	FamWebhookDaily   Family = "webhook_daily"   // flow over webhook_health_daily counter buckets
@@ -79,10 +78,10 @@ const (
 	FamFindings       Family = "findings"        // snapshot over operator_findings: open at t
 	FamCheckouts      Family = "checkouts"       // flow over checkouts: purchases frozen for a customer (created_at)
 	FamSales          Family = "sales"           // flow over paid checkouts (completed_at)
-	FamDisputes       Family = "disputes"        // flow over disputes (a chargeback when it became one, else disputed_at)
-	FamFraudReports   Family = "fraud_reports"   // flow over fraud_reports (reported_at)
-	FamNetwork        Family = "network"         // flow over network_activity_daily (day_at)
-	FamNetworkPrior   Family = "network_prior"   // flow over network_activity_daily, each day counted a month later
+	FamDisputes       Family = "disputes"        // flow over disputes but fraud warnings (a chargeback when it became one, else disputed_at)
+	FamFraudWarnings  Family = "fraud_warnings"  // flow over the fraud warnings in disputes (disputed_at)
+	FamNetwork        Family = "network"         // flow over card sales, chargebacks and fraud warnings, by UTC day
+	FamNetworkPrior   Family = "network_prior"   // the same, each fact counted a month later
 	FamRisk           Family = "risk"            // at-risk MRR at t: risk episodes before t, state at or after the as-of instant
 	FamRiskFlows      Family = "risk_flows"      // flow over closed mrr_risk_cases (closed_at)
 	FamRiskMoves      Family = "risk_moves"      // flow over at-risk episodes entering (entered_at) and leaving (left_at)
@@ -254,15 +253,14 @@ var Dimensions = []Dimension{
 	{Name: "currency", Description: "currency code; added implicitly when a money measure is grouped without a single-currency filter"},
 	{Name: "rail", Description: "payment rail: nmi, ccbill, stripe or solana"},
 	{Name: "psp", Description: "the PSP's id (psp_…), empty when none"},
-	{Name: "account", Description: "the general-ledger account, as the books name it. On recognized_revenue the income-statement account: subscription_revenue | one_time_revenue | usage_revenue | breakage_revenue (revenue, adding) | refunds | chargebacks | revenue_adjustments | promotional_credit (contra revenue) | bad_debt (subtracting). On balance the balance-sheet account: deferred_revenue (paid service not yet delivered) | deferred_revenue_credit (prepaid credit, in money) | usage_receivable | allowance_doubtful (its share reserved as uncollectible) | unapplied_cash | customer_units (the units book's credit balances, per unit). On cash and payments the revenue account the payment's bill funds: subscription_revenue | one_time_revenue | usage_revenue (a usage invoice or a bill of credit only; empty on a fee)", Values: accountValues},
-	{Name: "transfer_type", Description: "the general ledger's transfer type that moved the account: on recognized_revenue revenue_recognized (service earned) | credit_released (prepaid credit spent) | usage_accrued | usage_collected | credit_breakage (a lot lapsed) | refund_recognized | chargeback_recognized | dispute_won | ... (docs/architecture/books.md)", Values: transferTypeValues},
+	{Name: "account", Description: "where the money sits. On recognized_revenue: subscription_revenue | one_time_revenue | usage_revenue (usage owed as it accrued, and credit spent at its lot's rate) | breakage_revenue (credit that lapsed or a reversal withdrew) (revenue, adding) | refunds | chargebacks | revenue_adjustments (non-cash settlement, usage given back, owed written off, owed repaid from credit below its face) (contra revenue, subtracting). On balance: deferred_revenue (paid service not yet delivered) | deferred_revenue_credit (prepaid credit, in money) | usage_receivable (usage owed) | customer_units (credit held, per unit at face). On cash and payments the revenue account the payment's bill funds: subscription_revenue | one_time_revenue | usage_revenue (a usage invoice or a bill of credit only; empty on a fee)", Values: accountValues},
 	{Name: "product_id", Description: "product id (prod_<uuid>, the catalog's spelling)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseProductID(s) })},
 	{Name: "product_group", Description: "what a customer holds as one product: a tier group, whose tiers are one product (tier_group:<name>), else the product (prod_<uuid>)"},
 	{Name: "price_id", Description: "immutable price id (product:price:v1)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParsePriceID(s) })},
 	{Name: "billing_cycle", Description: "price cadence: hourly|daily|weekly|monthly|quarterly|semiannual|annual|one_time", Values: []string{"hourly", "daily", "weekly", "monthly", "quarterly", "semiannual", "annual", "one_time"}},
 	{Name: "cancel_type", Description: "cancellation type recorded on the subscription (e.g. user, merchant, chargeback, failed_payment, expired)"},
 	{Name: "reversed", Description: "whether a cancellation was later reversed (a resume): true | false", Values: []string{"true", "false"}},
-	{Name: "movement", Description: "what moved MRR: new (from none: never having paid for a subscription, or a first currency while another has MRR) | expansion | contraction | churn (to none) | reactivation (from none after MRR, or with none after paying for an earlier subscription, its end known or not) | correction (a prune or its undo); on scheduled_mrr churn | contraction | expansion", Values: []string{"new", "expansion", "contraction", "churn", "reactivation", "correction"}},
+	{Name: "movement", Description: "what moved MRR: new (from none: never having paid for a subscription, or a first currency while another has MRR) | expansion | contraction | churn (to none) | reactivation (from none after MRR, or with none after paying for an earlier subscription, its end known or not) | correction (a prune); on scheduled_mrr churn | contraction | expansion", Values: []string{"new", "expansion", "contraction", "churn", "reactivation", "correction"}},
 	{Name: "plan", Description: "the plan a new customer began on: its price's product and price keys (product:price), a price's revisions one plan, a provider's price on the terms of another of its product that one's plan (the same plan through another PSP)"},
 	{Name: "from_plan", Description: "the plan a subscription held: its price's product and price keys (product:price), a price's revisions one plan, a provider's price on the terms of another of its product that one's plan; on plan_holders the plan it held as the period began"},
 	{Name: "to_plan", Description: "the plan a subscription moved to (product:price)"},
@@ -271,10 +269,10 @@ var Dimensions = []Dimension{
 	{Name: "cohort", Description: "the month (YYYY-MM, accounting timezone) a customer first had MRR"},
 	{Name: "months_since_start", Description: "whole months since the cohort's month: 0 is the cohort's own month"},
 	{Name: "basis", Description: "what cohort_retention counts: subscribers (customers with MRR; default) | mrr", Values: []string{"subscribers", "mrr"}},
-	{Name: "customer", Description: "the customer id (usage and limit measures)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseCustomerID(s) })},
+	{Name: "customer", Description: "the customer id (usage measures)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseCustomerID(s) })},
 	{Name: "invoker", Description: "the invoker that fired a usage event (usage measures; read from raw usage events, kept 90 days, so the range must start within them)"},
 	{Name: "checkout_outcome", Description: "how a customer's checkout ended, dated at their first attempt: paid_first_try | paid_after_failure (an approval within 7 days of the first failure) | lost (none within 7 days: they gave up) | pending (failed under 7 days ago, nothing approved yet)", Values: checkoutOutcomes},
-	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open | unobserved; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_reports recorded | refunded | nothing_to_refund | disputed"},
+	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open | unobserved; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_warnings pending | recorded | refunded | nothing_to_refund | disputed"},
 	// Checkouts: from a checkout's creation to its payment, and who paid.
 	{Name: "step", Description: "how far a checkout got as of the range end: created | opened (its payment form loaded) | submitted (its customer asked to pay) | paid", Values: checkoutSteps},
 	{Name: "surface", Description: "where a checkout was paid: direct (the merchant's page, billing-ui or its own) | pay_url (the hosted payment page) | embedded (the payment page framed on the merchant's site)", Values: []string{"direct", "pay_url", "embedded"}},
@@ -288,7 +286,7 @@ var Dimensions = []Dimension{
 	{Name: "attribution_campaign", Description: "the merchant's attribution campaign (utm_campaign), empty when none"},
 	{Name: "attribution_referrer", Description: "the host of the referrer the merchant reported, empty when none"},
 	{Name: "attribution_affiliate", Description: "the affiliate the merchant reported, empty when none"},
-	{Name: "cash_kind", Description: "what moved the cash: payment | refund | chargeback | dispute_won (a won dispute's return) | fee (a processor fee the books read: Stripe's, on charges, refunds and disputes)", Values: []string{"payment", "refund", "chargeback", "dispute_won", "fee"}},
+	{Name: "cash_kind", Description: "what moved the cash: payment | refund | chargeback | dispute_won (a won dispute's return) | fee (a processor fee a processor reported: Stripe's, on charges, refunds and disputes)", Values: []string{"payment", "refund", "chargeback", "dispute_won", "fee"}},
 	{Name: "payment_kind", Description: "sale | refund | chargeback | dispute_won", Values: []string{"sale", "refund", "chargeback", "dispute_won"}},
 	{Name: "charge", Description: "priced usage: charged (billed to the customer) | forgiven (failed usage the customer's grace absorbed)", Values: []string{"charged", "forgiven"}},
 	{Name: "rate_card", Description: "metered event type (the usage's event_type; the key rate cards price)"},
@@ -297,7 +295,6 @@ var Dimensions = []Dimension{
 	{Name: "customer_type", Description: "who bought, when the checkout was created: new (a first purchase, never a subscriber) | returning (bought before, or subscribes now) | reactivated (subscribed before, to nothing now); on cash, the payment's own checkout's, empty for renewals", Values: []string{"", "new", "returning", "reactivated"}},
 	{Name: "entitlement", Description: "entitlement key string (e.g. premium)"},
 	{Name: "discount_code", Description: "discount code on the payment (empty = none)"},
-	{Name: "limit", Description: "a declared usage limit's key (limit measures)"},
 	{Name: "owner", Description: "who collects the subscription: engine (OpenRails) | nmi_schedule (NMI charges, OpenRails duns) | provider (Stripe Billing, CCBill) | none (no subscription)", Values: []string{"engine", "nmi_schedule", "provider", "none"}},
 	{Name: "kind", Description: "what was charged; on attempts verify ($0 card verification) | initial | upgrade | rebill (a cycle's first try) | dunning_retry | customer_retry | collection (a usage invoice's); on cash, payments and disputes (the disputed charge) initial | renewal | unknown (imported or pre-instrumentation rows)"},
 	{Name: "network", Description: "card network: visa | mastercard | amex | discover | jcb | diners | unionpay | other | unknown", Values: networkValues},
@@ -493,6 +490,24 @@ func paymentDimExprs() map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// networkFacts is what the monitoring programs count, a row a fact, as the
+// dispute monitor reads it (ListNetworkActivity): a settled card sale, a
+// chargeback when it became one, a fraud warning when it was reported. at
+// is the fact's instant; the range bounds each part on its own time index.
+func networkFacts(alias string) string {
+	return `(SELECT p.merchant_id, p.psp_id, p.rail, ` + disputerules.NetworkSQL("p.card_brand") + ` AS network, p.purchased_at AS at,
+		1 AS sales, 0 AS chargebacks, 0 AS fraud_warnings
+	FROM billing.payments p
+	WHERE p.psp_id IS NOT NULL AND p.channel = 'rail' AND p.rail IN ('nmi', 'stripe', 'ccbill') AND p.deleted_at IS NULL
+		AND p.reversal_kind IS NULL AND p.money_movement = 'rail' AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
+	UNION ALL
+	SELECT d.merchant_id, d.psp_id, d.rail, d.network, d.chargeback_at, 0, 1, 0
+	FROM billing.disputes d WHERE d.chargeback_at IS NOT NULL
+	UNION ALL
+	SELECT d.merchant_id, d.psp_id, d.rail, d.network, d.disputed_at, 0, 0, 1
+	FROM billing.disputes d WHERE d.kind = 'fraud_warning') ` + alias
 }
 
 // riskProductJoins join an at-risk row's subscription for its product.
@@ -709,9 +724,10 @@ var families = map[Family]familySpec{
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "account": paymentAccounts},
 	},
 	FamDisputes: {
-		Kind:     "flow",
-		From:     `billing.disputes d`,
-		TimeExpr: `COALESCE(d.chargeback_at, d.disputed_at)`,
+		Kind:      "flow",
+		From:      `billing.disputes d`,
+		TimeExpr:  `COALESCE(d.chargeback_at, d.disputed_at)`,
+		BaseWhere: `d.kind <> 'fraud_warning'`,
 		DimJoins: map[string]string{
 			"kind": `LEFT JOIN billing.payments dp ON dp.merchant_id = d.merchant_id AND dp.id = d.payment_id`,
 		},
@@ -727,36 +743,41 @@ var families = map[Family]familySpec{
 		},
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "outcome": {"open", "won", "lost", "closed", "unreported"}},
 	},
-	FamFraudReports: {
-		Kind:     "flow",
-		From:     `billing.fraud_reports fr`,
-		TimeExpr: `fr.reported_at`,
+	FamFraudWarnings: {
+		Kind:      "flow",
+		From:      `billing.disputes fw`,
+		TimeExpr:  `fw.disputed_at`,
+		BaseWhere: `fw.kind = 'fraud_warning'`,
 		DimExprs: map[string]string{
-			"currency": `fr.currency`,
-			"rail":     `fr.rail`,
-			"psp":      `'psp_' || fr.psp_id::text`,
-			"network":  `fr.network`,
-			"outcome":  `fr.action`,
+			"currency": `COALESCE(fw.currency, '')`,
+			"rail":     `fw.rail`,
+			"psp":      `'psp_' || fw.psp_id::text`,
+			"network":  `fw.network`,
+			"outcome":  `fw.response`,
 		},
 		DimValues: map[string][]string{"outcome": {"pending", "recorded", "refunded", "nothing_to_refund", "disputed"}},
 	},
-	// What the monitoring programs divide, per card PSP, network and day.
+	// What the monitoring programs divide, per card PSP and network, by UTC
+	// day as the dispute monitor counts it, read from the records.
 	FamNetwork: {
 		Kind:     "flow",
-		From:     `billing.network_activity_daily na`,
-		TimeExpr: `na.day_at`,
+		From:     networkFacts("na"),
+		TimeExpr: `na.at`,
 		Calendar: true,
 		DimExprs: map[string]string{
 			"rail": `na.rail`,
 			"psp":  `'psp_' || na.psp_id::text`,
 		},
 	},
-	// The month before's, for a ratio over the previous month's sales.
+	// The month before's, for a ratio over the previous month's sales. The
+	// shifted day is no index's, so the read is first bounded to the days
+	// that can shift into the range.
 	FamNetworkPrior: {
-		Kind:     "flow",
-		From:     `billing.network_activity_daily nap`,
-		TimeExpr: `(((nap.day_at AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC')`,
-		Calendar: true,
+		Kind:      "flow",
+		From:      networkFacts("nap"),
+		TimeExpr:  `(((nap.at AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC')`,
+		BaseWhere: `nap.at >= @from - interval '32 days' AND nap.at < @to`,
+		Calendar:  true,
 		DimExprs: map[string]string{
 			"rail": `nap.rail`,
 			"psp":  `'psp_' || nap.psp_id::text`,
@@ -800,17 +821,6 @@ var families = map[Family]familySpec{
 		},
 		DimValues: map[string][]string{"outcome": usageOutcomes},
 	},
-	FamLimitsReached: {
-		Kind:     "flow",
-		From:     `billing.limit_windows lw`,
-		TimeExpr: `lw.reached_at`,
-		DimExprs: map[string]string{
-			"limit":    `lw.limit_key`,
-			"customer": `lw.customer_id::text`,
-		},
-		// Spend windows are policy, not declared limits.
-		BaseWhere: `lw.reached_at IS NOT NULL`,
-	},
 	FamSubsSnapshot: {
 		Kind: "snapshot",
 		From: `billing.subscriptions s LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id`,
@@ -838,42 +848,32 @@ var families = map[Family]familySpec{
 			"product_id":  `'prod_' || e.product_id::text`,
 		},
 	},
-	// Revenue at the general ledger's income-statement accounts, signed as
-	// their balances sit: revenue adds, contra revenue and bad debt subtract.
+	// Revenue recognised on read, signed by account: revenue adds, contra
+	// revenue subtracts (revenue.go).
 	FamRevenue: {
-		Kind:      "flow",
-		From:      `billing.ledger_daily ld`,
-		TimeExpr:  `ld.bucket_at`,
-		BaseWhere: `ld.book = 'general' AND ld.account_type IN (` + quoted(incomeAccounts) + `)`,
-		DimExprs: map[string]string{
-			"currency":      `ld.currency`,
-			"account":       `ld.account_type`,
-			"transfer_type": `ld.transfer_type`,
-			"product_id":    `COALESCE('prod_' || ld.product_id::text, '')`,
-		},
+		Kind:      "revenue",
 		DimValues: map[string][]string{"account": incomeAccounts},
 	},
-	// A credit lot's price deferred as its payment applied it (or as an
-	// import declared it paid).
+	// What a paid credit lot cost (or an import declared it paid), as it was
+	// made.
 	FamCreditsSold: {
 		Kind:      "flow",
-		From:      `billing.ledger_daily ld`,
-		TimeExpr:  `ld.bucket_at`,
-		BaseWhere: `ld.book = 'general' AND ld.account_type = 'deferred_revenue_credit' AND ld.transfer_type IN ('cash_applied', 'opening_balance')`,
+		From:      `billing.credit_lots cl`,
+		TimeExpr:  `cl.created_at`,
+		BaseWhere: `cl.paid_amount IS NOT NULL`,
 		DimExprs: map[string]string{
-			"currency":   `ld.currency`,
-			"product_id": `COALESCE('prod_' || ld.product_id::text, '')`,
+			"currency":   `cl.paid_currency`,
+			"product_id": `COALESCE('prod_' || cl.product_id::text, '')`,
 		},
 	},
-	// The waterfall: what the live schedules will recognise (runRunoff).
+	// The waterfall: what paid lines will still recognise (revenue.go).
 	FamRunoff: {
-		Kind:      "runoff",
+		Kind:      "revenue",
 		DimValues: map[string][]string{"account": {"subscription_revenue", "one_time_revenue"}},
 	},
-	// x is ledger_type_totals or ledger_daily (compileLedgerBalance).
+	// Balances at t (revenue.go).
 	FamBalances: {
-		Kind:      "ledger_balance",
-		DimExprs:  map[string]string{"currency": `x.currency`, "account": `x.account_type`},
+		Kind:      "revenue",
 		DimValues: map[string][]string{"account": balanceAccounts},
 	},
 	FamDepletion: {
@@ -1153,7 +1153,7 @@ var (
 	checkoutDims     = append([]string{"currency", "origin", "surface", "purchase_number", "product_id", "price_id"}, checkoutFactDims...)
 	usageDims        = []string{"currency", "customer", "invoker", "outcome", "rate_card"}
 	creditDims       = []string{"currency", "product_id", "customer"}
-	booksDims        = []string{"currency", "product_id"}
+	creditsSoldDims  = []string{"currency", "product_id"}
 	webhookDims      = []string{"rail", "psp"}
 	// What a sale and its reversals both carry.
 	reversalRateDims = []string{"currency", "rail", "psp", "account", "product_id", "price_id", "billing_cycle", "card_brand", "network"}
@@ -1270,7 +1270,7 @@ var declared = []Measure{
 	// --- cash and payments ------------------------------------------------------
 	{Name: "cash", Class: ClassAdditive, Family: FamPayments, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "cash income: money received less money returned and processor fees, signed by cash_kind: payment and dispute_won add, refund, chargeback and fee subtract; the total is net cash. The cash basis of revenue (recognized_revenue is the accrual basis), by account as the payment's bill funds it",
-		Formula:     "SUM(signed amount) over settled payments, their reversals and the processor fees the books read",
+		Formula:     "SUM(signed amount) over settled payments, their reversals and the processor fees reported",
 		Agg:         sum(`p.amount`, `(`+settledRow+`) OR p.fee`),
 		Dims:        with(cashDims, "cash_kind", "refund_reason")},
 	{Name: "payments", Class: ClassAdditive, Family: FamPayments, Unit: "count", Direction: Neutral,
@@ -1334,12 +1334,12 @@ var declared = []Measure{
 		Description: "customers whose sale in the bucket was not their first purchase / customers with a sale",
 		Formula:     "sales_customers(purchase_number 2+) / sales_customers"},
 	{Name: "vamp_count", Class: ClassAdditive, Family: FamNetwork, Unit: "count", Internal: true,
-		Expr: `COALESCE(SUM(na.chargebacks + na.fraud_reports) FILTER (WHERE na.network = 'visa'), 0)::bigint`, Dims: networkDims},
+		Expr: `COALESCE(SUM(na.chargebacks + na.fraud_warnings) FILTER (WHERE na.network = 'visa'), 0)::bigint`, Dims: networkDims},
 	{Name: "vamp_sales", Class: ClassAdditive, Family: FamNetwork, Unit: "count", Internal: true,
 		Expr: `COALESCE(SUM(na.sales) FILTER (WHERE na.network = 'visa'), 0)::bigint`, Dims: networkDims},
 	{Name: "vamp_ratio", Class: ClassRatio, Unit: "ratio", Direction: DownIsGood, Num: "vamp_count", Den: "vamp_sales",
-		Description: "Visa's VAMP ratio as the dispute monitor counts it: Visa chargebacks and fraud reports / settled Visa sales, in the same bucket (use grain month); its lines are VAMP's levels",
-		Formula:     "(visa chargebacks + visa fraud reports) / visa sales",
+		Description: "Visa's VAMP ratio as the dispute monitor counts it: Visa chargebacks and fraud warnings / settled Visa sales, in the same bucket (use grain month); its lines are VAMP's levels",
+		Formula:     "(visa chargebacks + visa fraud warnings) / visa sales",
 		Thresholds:  disputerules.ProgramLines(billing.ProgramVisaVAMP), Program: billing.ProgramVisaVAMP,
 		Dims: networkDims},
 	{Name: "ecm_count", Class: ClassAdditive, Family: FamNetwork, Unit: "count", Internal: true,
@@ -1360,9 +1360,9 @@ var declared = []Measure{
 		Num: "disputes", NumSlice: Slice{"outcome": {"won"}}, Den: "disputes", DenSlice: Slice{"outcome": {"won", "lost"}},
 		Description: "disputes won / disputes decided (won or lost), by when they opened; NMI and CCBill report no outcome",
 		Formula:     "disputes(won) / disputes(won, lost)"},
-	{Name: "fraud_reports", Class: ClassAdditive, Family: FamFraudReports, Unit: "count", Direction: DownIsGood,
-		Description: "issuer fraud reports (Visa TC40, Mastercard SAFE) a rail passed on, by outcome: what OpenRails did (recorded, refunded, nothing_to_refund, disputed); Stripe passes them on as early fraud warnings",
-		Formula:     "COUNT(fraud reports in the bucket)",
+	{Name: "fraud_warnings", Class: ClassAdditive, Family: FamFraudWarnings, Unit: "count", Direction: DownIsGood,
+		Description: "issuer fraud reports (Visa TC40, Mastercard SAFE) a rail passed on as fraud warnings, by outcome: what OpenRails did (pending, recorded, refunded, nothing_to_refund, disputed); Stripe passes them on as early fraud warnings",
+		Formula:     "COUNT(fraud warnings in the bucket)",
 		Agg:         count(""),
 		Dims:        []string{"currency", "rail", "psp", "network", "outcome"}},
 	// --- subscriptions ------------------------------------------------------------
@@ -1386,7 +1386,7 @@ var declared = []Measure{
 		Expr:        `COALESCE(SUM(m.delta) FILTER (WHERE m.kind IN ('new', 'expansion', 'reactivation', 'contraction', 'churn')), 0)::bigint`,
 		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "mrr_movements", Class: ClassAdditive, Family: FamMRRFlows, Money: true, Unit: UnitMoney, Direction: UpIsGood,
-		Description: "MRR change in the bucket by movement: new, expansion, contraction, churn, reactivation, correction (a prune or its undo); its total less correction is net new MRR",
+		Description: "MRR change in the bucket by movement: new, expansion, contraction, churn, reactivation, correction (a prune); its total less correction is net new MRR",
 		Formula:     "SUM(MRR movements)",
 		Expr:        `COALESCE(SUM(m.delta), 0)::bigint`,
 		Dims:        []string{"currency", "movement", "product_id", "product_group"}},
@@ -1499,7 +1499,7 @@ var declared = []Measure{
 	{Name: "grr_retained", Class: ClassDifference, Money: true, Unit: UnitMoney, Internal: true,
 		Num: "retention_base", Den: "base_mrr_lost", Dims: []string{"currency", "product_id", "product_group"}},
 	{Name: "nrr", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "nrr_retained", Den: "retention_base",
-		Description: "net revenue retention over the period: of the customers with MRR at its start, their MRR then plus their expansion and less their contraction and churn in it, / their MRR then; a customer's loss is at most its MRR at the start (what it gained in the period was never the base's); a correction (a prune or its undo) is neither churn nor retained and leaves the base; monthly NRR is grain month",
+		Description: "net revenue retention over the period: of the customers with MRR at its start, their MRR then plus their expansion and less their contraction and churn in it, / their MRR then; a customer's loss is at most its MRR at the start (what it gained in the period was never the base's); a correction (a prune) is neither churn nor retained and leaves the base; monthly NRR is grain month",
 		Formula:     "(base MRR + expansion - contraction - churn of the opening base, each customer's net loss at most its MRR at start) / base MRR, base MRR = MRR at start less the base's corrections",
 		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "grr", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "grr_retained", Den: "retention_base",
@@ -1655,9 +1655,9 @@ var declared = []Measure{
 		Dims:        cycleDims},
 	{Name: "credits_sold", Class: ClassAdditive, Family: FamCreditsSold, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "money paid for prepaid credit lots (cash in, in the currency paid), deferred until spent or lapsed; NOT recognized revenue until then",
-		Formula:     "SUM(credit lots' money deferred into deferred_revenue_credit as paid)",
-		Expr:        `COALESCE(SUM(ld.credits - ld.debits), 0)::bigint`,
-		Dims:        booksDims},
+		Formula:     "SUM(paid_amount) of paid credit lots, as each was made",
+		Expr:        `COALESCE(SUM(cl.paid_amount), 0)::bigint`,
+		Dims:        creditsSoldDims},
 	{Name: "credit_topups", Class: ClassAdditive, Family: FamGrants, Unit: "count", Internal: true,
 		Expr: `COUNT(*)`,
 		Dims: creditDims},
@@ -1688,24 +1688,18 @@ var declared = []Measure{
 		Formula:     "COUNT(DISTINCT customers) over usage history",
 		Expr:        `COUNT(DISTINCT ud.customer_id)`,
 		Dims:        []string{"currency", "rate_card"}},
-	{Name: "limits_reached", Class: ClassAdditive, Family: FamLimitsReached, Unit: "count", Direction: Neutral,
-		Description: "limit windows that reached capacity, dated when they first did",
-		Formula:     "COUNT(limit windows by reached_at)",
-		Expr:        `COUNT(*)`,
-		Dims:        []string{"limit", "customer"}},
-	// --- books: revenue on the accrual basis, and balances ----------------------------
+	// --- revenue on the accrual basis, and balances, computed on read ----------------
 	{Name: "recognized_revenue", Class: ClassAdditive, Family: FamRevenue, Money: true, Unit: UnitMoney, Direction: UpIsGood,
-		Description: "revenue on the accrual basis, as the general ledger recognises it, signed by account: subscription, one-time, usage and breakage revenue add; refunds, chargebacks, revenue adjustments, promotional credit and bad debt subtract; the total is net revenue. Dated when it takes effect: a month's recognition in the month it earns; by transfer_type, expiry (credit_breakage) is shown separately. cash is the cash basis",
-		Formula:     "SUM(credits - debits) of the income-statement accounts' flows",
-		Expr:        `COALESCE(SUM(ld.credits - ld.debits), 0)::bigint`,
-		Dims:        []string{"currency", "account", "transfer_type", "product_id"}},
+		Description: "revenue on the accrual basis, signed by account: subscription, one-time, usage and breakage revenue add; refunds, chargebacks and revenue adjustments subtract; the total is net revenue. A paid line's service earns its money as each accounting month ends, at each change to its money and at its end; usage as it accrues; credit as it is spent or lapses, at its lot's rate. cash is the cash basis",
+		Formula:     "SUM(recognitions of paid lines, credit lots and usage owed dated in the range)",
+		Dims:        []string{"currency", "account", "product_id"}},
 	{Name: "scheduled_revenue", Class: ClassAdditive, Family: FamRunoff, Money: true, Unit: UnitMoney, Direction: Neutral,
-		Description: "deferred revenue the live revenue schedules will recognise, dated as each recognition will post (a month's on its last instant, the rest at the service's end), if nothing reverses it: the forward waterfall of balance's deferred_revenue, read with range.next. Prepaid credit has none: it is released as it is spent",
-		Formula:     "SUM(recognitions still to post of live revenue schedules)",
+		Description: "what paid lines will still recognise, dated as each recognition will be (a month's on its last instant, the rest at the service's end), if nothing reverses it: the forward waterfall of balance's deferred_revenue, read with range.next. Prepaid credit has none: it is recognised as it is spent",
+		Formula:     "SUM(recognitions still to come of paid lines)",
 		Dims:        []string{"currency", "account", "product_id"}},
 	{Name: "balance", Class: ClassSnapshot, Family: FamBalances, Money: true, Unit: UnitMoney, Direction: Neutral, Per: "account",
-		Description: "an account's balance at t, on its normal side, by account: deferred_revenue (paid service not yet delivered), deferred_revenue_credit (prepaid credit, in money), usage_receivable (usage owed), allowance_doubtful (its share reserved as uncollectible), unapplied_cash, and the units book's customer_units (credit held, per unit at face); group or filter it by account",
-		Formula:     "account total less its flows from t",
+		Description: "a balance at t, by account: deferred_revenue (paid service not yet delivered), deferred_revenue_credit (prepaid credit, in money at each lot's rate), usage_receivable (usage owed) and customer_units (credit held, per unit at face); group or filter it by account",
+		Formula:     "deferred_revenue: paid lines' money less what they recognised by t; deferred_revenue_credit: open lots' remaining units at their rate; usage_receivable and customer_units: the balances less what moved from t",
 		Dims:        []string{"currency", "account"}},
 	{Name: "customers_at_depletion_risk", Class: ClassSnapshot, Family: FamDepletion, Unit: "count", Direction: DownIsGood,
 		Description: "customers whose prepaid balance at t covers <= 7 days of their trailing-7d burn (in any currency)",
@@ -1758,22 +1752,21 @@ var declared = []Measure{
 }
 
 // Deferred names the measures later phases build (MRR movements, retention,
-// the books, trials); naming one is refused as planned.
+// trials); naming one is refused as planned.
 var Deferred = []string{
 	"trials", "trial_conversion_rate", "revenue_nrr",
 }
 
 // Caveats are documented limitations surfaced verbatim in /schema.
 var Caveats = []string{
-	"money is gross of processor fees but for cash's fee kind: the fees the books read (Stripe's, on charges, refunds and disputes; NMI's and CCBill's are not read)",
-	"recognized_revenue, credits_sold and balance read the general ledger. Its flows are kept by quarter hour, so an RFC 3339 range reads whole quarter hours",
+	"money is gross of processor fees but for cash's fee kind: the fees processors report (Stripe's, on charges, refunds and disputes; NMI's and CCBill's are not read)",
+	"recognized_revenue, scheduled_revenue and balance are computed on read from paid invoice lines, payments, credit lots and their balance transactions; a past month reads the same once later activity lands. Credit and usage money is dated by the database's clock",
 	"money never sums across currencies; when a money measure is grouped without a single-currency filter, 'currency' is added as an implicit group-by dimension",
 	"cash is signed: refunds, chargebacks and fees are negative, a won dispute's return positive; its total is net cash. recognized_revenue is signed by account the same way; its total is net revenue",
 	"MRR measures read the MRR movements as of the query, cached for 60 seconds: a cancellation at period end is a movement dated at its end, counted once it passes; netted per customer and currency per transaction. At-risk MRR now reads state; its past reads cases of the subscriptions' own status, so card_expiring and delinquent have no history",
 	"a level's series (a snapshot: mrr, members, balance, at-risk MRR) reads each bucket as it ends, the range's end for the last and never after the query's instant, so its last point is its figure; without a time grouping it reads the range's end. A rate's opening base reads each bucket's start",
 	"token_type exists from its instrumentation onward: NULL/legacy rows read 'unknown' and are excluded from token_type-filtered analyses; kind on payments exists from instrumentation onward; older and imported rows read 'unknown'. Declines are measured on attempts, not payments: Stripe- and CCBill-owned renewals are recorded as their providers report them",
 	"attempts, purchases and rebill cycles begin at their instrumentation: earlier history lives in payments and the provider. Purchases and cycles are dated by their first attempt and due date; their outcome is as of the range end: a purchase quiet for an hour has failed, a cycle past its 15-day dunning window is lost, unless its provider collects it and nothing records an attempt or a miss: then it is unobserved, in no rate",
-	"limits_reached counts each window of a declared limit once, when settled and held usage first took it to capacity; a rate or lifetime limit's one window counts its first time only. A window that reached capacity is kept 61 days past its end",
 	"time buckets zero-fill: a bucket present with zeros means genuinely zero activity, not missing data",
 	"checkouts and sales count checkouts from their instrumentation (a purchase number set), dated by creation and payment; a zero-total checkout is a sale but not a checkout. Step and outcome are as of the range end; a checkout past its expiry is abandoned. Unpaid checkouts that never reached a payment attempt are kept 397 days, so checkout measures reach back 13 months. Attribution is the merchant's, unverified; country and language are the customer's, never their address",
 }

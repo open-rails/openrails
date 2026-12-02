@@ -417,17 +417,20 @@ func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
 	if err := s.runUsage(ctx, plan, groups); err != nil {
 		return nil, err
 	}
-	if err := s.runRunoff(ctx, plan, groups); err != nil {
-		return nil, err
-	}
 	if err := s.runForecast(ctx, plan, groups); err != nil {
 		return nil, err
 	}
 	err = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		for _, st := range stmts {
+			if st.loader {
+				continue
+			}
 			if err := scanStmt(ctx, tx, plan, st, groups); err != nil {
 				return fmt.Errorf("metrics %s: %w", st.family, err)
 			}
+		}
+		if err := s.runRevenue(ctx, tx, plan, mid.UUID(), groups); err != nil {
+			return fmt.Errorf("metrics revenue: %w", err)
 		}
 		return nil
 	})
@@ -553,10 +556,6 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 		return err
 	}
 
-	if st.balance && plan.HasTime {
-		return foldBalance(plan, st, raws, groups)
-	}
-
 	// A series read at each bucket's end names the bucket by its start.
 	var labels map[int64]time.Time
 	if st.atEnd {
@@ -593,70 +592,6 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 		g := ensureGroup(groups, bucket, r.dims)
 		for i, m := range st.leaves {
 			g.vals[m.Name] = r.vals[i]
-		}
-	}
-	return nil
-}
-
-// foldBalance turns per-bucket transfer deltas (NULL bucket = before the first
-// bucket) into running balances as each bucket ends: balance(b_i) = base +
-// sum(deltas of buckets up to and including b_i).
-func foldBalance(plan *Plan, st stmt, raws []rawRow, groups map[string]*group) error {
-	type combo struct {
-		dims  []string
-		base  []leaf
-		delta map[time.Time][]leaf
-	}
-	combos := map[string]*combo{}
-	for _, r := range raws {
-		if r.nullDim {
-			continue
-		}
-		k := strings.Join(r.dims, "\x00")
-		c, ok := combos[k]
-		if !ok {
-			c = &combo{dims: append([]string(nil), r.dims...), base: make([]leaf, len(st.leaves)), delta: map[time.Time][]leaf{}}
-			combos[k] = c
-		}
-		if r.bucket == nil {
-			for i := range c.base {
-				value, err := c.base[i].add(r.vals[i])
-				if err != nil {
-					return fmt.Errorf("metrics %s: %w", st.leaves[i].Name, err)
-				}
-				c.base[i] = value
-			}
-			continue
-		}
-		d, ok := c.delta[*r.bucket]
-		if !ok {
-			d = make([]leaf, len(st.leaves))
-		}
-		for i := range d {
-			value, err := d[i].add(r.vals[i])
-			if err != nil {
-				return fmt.Errorf("metrics %s: %w", st.leaves[i].Name, err)
-			}
-			d[i] = value
-		}
-		c.delta[*r.bucket] = d
-	}
-	for _, c := range combos {
-		running := append([]leaf(nil), c.base...)
-		for _, label := range plan.Buckets {
-			if d, ok := c.delta[label]; ok {
-				for i := range running {
-					value, err := running[i].add(d[i])
-					if err != nil {
-						return fmt.Errorf("metrics %s: %w", st.leaves[i].Name, err)
-					}
-					running[i] = value
-				}
-			}
-			g := ensureGroup(groups, label, c.dims)
-			for i, m := range st.leaves {
-				g.vals[m.Name] = running[i]
-			}
 		}
 	}
 	return nil

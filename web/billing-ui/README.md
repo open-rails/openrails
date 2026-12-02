@@ -114,8 +114,7 @@ or month in a zone it picks (the browser's by default), from
 - **Words and styles.** English is complete and the fallback; `messages` layers
   bundles and `t` lets your i18n win. Styles are scoped under `.orck`;
   `appearance.theme` is `light`, `dark`, `auto` or `inherit` (your shadcn tokens).
-- **Notifications.** AuthKit UI owns the inbox; `BillingNotification` and
-  `isBillingNotification` render billing items through its `renderItem`.
+- **Notifications.** The inbox's UI (User Intelligence's `@openrails/user-intelligence-ui`) owns the inbox; `BillingNotification` and `isBillingNotification` render billing items through its `renderItem`.
 
 ## Staff administration
 

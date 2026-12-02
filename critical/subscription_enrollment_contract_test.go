@@ -158,7 +158,7 @@ func TestEnrollmentContracts(t *testing.T) {
 			input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: &amount, Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
 			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "unsupported-trial-" + price.ID.String()})
 			require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
-			require.Contains(t, string(raw), "invoice_line_unavailable")
+			require.Contains(t, string(raw), "line_unavailable")
 			require.Empty(t, p.effects(t))
 		}
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))

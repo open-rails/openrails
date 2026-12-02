@@ -21,8 +21,6 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/externalwrite"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -155,7 +153,6 @@ func (s *PurchaseService) processCCBillUpgrade(
 	user *CustomerIdentity,
 	newPrice *models.Price,
 	existingSub *models.Subscription,
-	requestKey string,
 ) (*PurchaseResponse, error) {
 	ccbillClient, err := s.resolveCCBillClient(ctx)
 	if err != nil {
@@ -200,11 +197,6 @@ func (s *PurchaseService) processCCBillUpgrade(
 		return nil, fmt.Errorf("failed to generate CCBill upgrade FlexForm URL: %w", err)
 	}
 
-	target := destructive.Digest([]string{existingSub.ID.String(), newPrice.ID.String(), requestKey})
-	ctx = externalwrite.WithChargeDispatch(db.WithPSPID(ctx, existingSub.PspID))
-	if err := s.admitHostedCharge(ctx, existingSub.MerchantID, "ccbill_upgrade", target, nil); err != nil {
-		return nil, err
-	}
 	s.Log.InfoContext(ctx, "Generated CCBill upgrade FlexForm URL via purchase", "user_id", user.ID, "subscription_id", existingSub.ID, "current_price_id", existingSub.PriceID, "target_price_id", newPrice.ID, "rail_subscription_id", existingSub.RailSubscriptionID)
 
 	return &PurchaseResponse{
@@ -627,7 +619,7 @@ func (s *PurchaseService) processTierChangeCCBill(
 		}, nil
 	}
 
-	purchaseResp, err := s.processCCBillUpgrade(ctx, user, newPrice, existingSub, req.IdempotencyKey)
+	purchaseResp, err := s.processCCBillUpgrade(ctx, user, newPrice, existingSub)
 	if err != nil {
 		return nil, err
 	}

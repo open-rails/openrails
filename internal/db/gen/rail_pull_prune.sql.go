@@ -21,7 +21,7 @@ INSERT INTO billing.maintenance_runs (
     $4::text, $5::text,
     $6::jsonb, $7::bigint, $8::text
 )
-RETURNING id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, note, summary, inventory_manifest, inventory_total_rows, run_class
+RETURNING id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, note, summary, inventory_manifest, inventory_total_rows
 `
 
 type CreateDestructiveRunParams struct {
@@ -66,7 +66,6 @@ func (q *Queries) CreateDestructiveRun(ctx context.Context, arg CreateDestructiv
 		&i.Summary,
 		&i.InventoryManifest,
 		&i.InventoryTotalRows,
-		&i.RunClass,
 	)
 	return i, err
 }
@@ -77,7 +76,7 @@ SET status = $1::text,
     finished_at = $2::timestamptz,
     affected = $3::jsonb
 WHERE merchant_id = $4::uuid AND kind IN ('prune','approval','merchant_purge') AND id = $5::uuid
-RETURNING id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, note, summary, inventory_manifest, inventory_total_rows, run_class
+RETURNING id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, note, summary, inventory_manifest, inventory_total_rows
 `
 
 type FinishDestructiveRunParams struct {
@@ -113,13 +112,12 @@ func (q *Queries) FinishDestructiveRun(ctx context.Context, arg FinishDestructiv
 		&i.Summary,
 		&i.InventoryManifest,
 		&i.InventoryTotalRows,
-		&i.RunClass,
 	)
 	return i, err
 }
 
 const listDestructiveRuns = `-- name: ListDestructiveRuns :many
-SELECT id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, note, summary, inventory_manifest, inventory_total_rows, run_class FROM billing.maintenance_runs
+SELECT id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, note, summary, inventory_manifest, inventory_total_rows FROM billing.maintenance_runs
 WHERE merchant_id = $1::uuid
   AND kind IN ('prune','approval','merchant_purge')
   AND ($2::text IS NULL OR kind = $2::text)
@@ -158,7 +156,6 @@ func (q *Queries) ListDestructiveRuns(ctx context.Context, arg ListDestructiveRu
 			&i.Summary,
 			&i.InventoryManifest,
 			&i.InventoryTotalRows,
-			&i.RunClass,
 		); err != nil {
 			return nil, err
 		}
@@ -352,7 +349,7 @@ SELECT
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_lots c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = $1::uuid AND r.id = $2::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid AND r.deleted_at IS NULL)
-  OR EXISTS(SELECT 1 FROM billing.collection_attempts cs WHERE cs.merchant_id = $1::uuid AND cs.payment_id = $2::uuid AND cs.deleted_at IS NULL)
+  OR EXISTS(SELECT 1 FROM billing.invoice_attempts cs WHERE cs.merchant_id = $1::uuid AND cs.payment_id = $2::uuid AND cs.deleted_at IS NULL)
   AS protected
 `
 
@@ -361,7 +358,7 @@ type PaymentHasProtectedDependentsParams struct {
 	PaymentID  uuid.UUID
 }
 
-// A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or collection attempt is
+// A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or invoice attempt is
 // retracted through convergence, never pruned.
 func (q *Queries) PaymentHasProtectedDependents(ctx context.Context, arg PaymentHasProtectedDependentsParams) (*bool, error) {
 	row := q.db.QueryRow(ctx, paymentHasProtectedDependents, arg.MerchantID, arg.PaymentID)
@@ -373,29 +370,22 @@ func (q *Queries) PaymentHasProtectedDependents(ctx context.Context, arg Payment
 const pruneSoftDeleteAccessBySubscription = `-- name: PruneSoftDeleteAccessBySubscription :many
 UPDATE billing.product_access
 SET deleted_at = $1::timestamptz,
-    destructive_run_id = $2::uuid,
     updated_at = $1::timestamptz
-WHERE merchant_id = $3::uuid
+WHERE merchant_id = $2::uuid
   AND source_type IN ('subscription', 'grace')
-  AND source_id = $4::uuid::text
+  AND source_id = $3::uuid::text
   AND deleted_at IS NULL
 RETURNING id
 `
 
 type PruneSoftDeleteAccessBySubscriptionParams struct {
 	Now            time.Time
-	RunID          uuid.UUID
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
 }
 
 func (q *Queries) PruneSoftDeleteAccessBySubscription(ctx context.Context, arg PruneSoftDeleteAccessBySubscriptionParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, pruneSoftDeleteAccessBySubscription,
-		arg.Now,
-		arg.RunID,
-		arg.MerchantID,
-		arg.SubscriptionID,
-	)
+	rows, err := q.db.Query(ctx, pruneSoftDeleteAccessBySubscription, arg.Now, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
 		return nil, err
 	}
@@ -414,30 +404,23 @@ func (q *Queries) PruneSoftDeleteAccessBySubscription(ctx context.Context, arg P
 	return items, nil
 }
 
-const pruneSoftDeleteCollectionAttemptsBySubscription = `-- name: PruneSoftDeleteCollectionAttemptsBySubscription :execrows
-UPDATE billing.collection_attempts
+const pruneSoftDeleteInvoiceAttemptsBySubscription = `-- name: PruneSoftDeleteInvoiceAttemptsBySubscription :execrows
+UPDATE billing.invoice_attempts
 SET deleted_at = $1::timestamptz,
-    destructive_run_id = $2::uuid,
     updated_at = $1::timestamptz
-WHERE merchant_id = $3::uuid
-  AND subscription_id = $4::uuid
+WHERE merchant_id = $2::uuid
+  AND subscription_id = $3::uuid
   AND deleted_at IS NULL
 `
 
-type PruneSoftDeleteCollectionAttemptsBySubscriptionParams struct {
+type PruneSoftDeleteInvoiceAttemptsBySubscriptionParams struct {
 	Now            time.Time
-	RunID          uuid.UUID
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
 }
 
-func (q *Queries) PruneSoftDeleteCollectionAttemptsBySubscription(ctx context.Context, arg PruneSoftDeleteCollectionAttemptsBySubscriptionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneSoftDeleteCollectionAttemptsBySubscription,
-		arg.Now,
-		arg.RunID,
-		arg.MerchantID,
-		arg.SubscriptionID,
-	)
+func (q *Queries) PruneSoftDeleteInvoiceAttemptsBySubscription(ctx context.Context, arg PruneSoftDeleteInvoiceAttemptsBySubscriptionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneSoftDeleteInvoiceAttemptsBySubscription, arg.Now, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
 		return 0, err
 	}
@@ -446,28 +429,20 @@ func (q *Queries) PruneSoftDeleteCollectionAttemptsBySubscription(ctx context.Co
 
 const pruneSoftDeletePaymentByID = `-- name: PruneSoftDeletePaymentByID :execrows
 UPDATE billing.payments
-SET deleted_at = $1::timestamptz,
-    destructive_run_id = $2::uuid
-WHERE merchant_id = $3::uuid
-
-  AND id = $4::uuid
+SET deleted_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
   AND deleted_at IS NULL
 `
 
 type PruneSoftDeletePaymentByIDParams struct {
 	Now        time.Time
-	RunID      uuid.UUID
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
 func (q *Queries) PruneSoftDeletePaymentByID(ctx context.Context, arg PruneSoftDeletePaymentByIDParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneSoftDeletePaymentByID,
-		arg.Now,
-		arg.RunID,
-		arg.MerchantID,
-		arg.ID,
-	)
+	result, err := q.db.Exec(ctx, pruneSoftDeletePaymentByID, arg.Now, arg.MerchantID, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -477,30 +452,23 @@ func (q *Queries) PruneSoftDeletePaymentByID(ctx context.Context, arg PruneSoftD
 const pruneSoftDeleteSubscriptionByID = `-- name: PruneSoftDeleteSubscriptionByID :many
 UPDATE billing.subscriptions
 SET deleted_at = $1::timestamptz,
-    destructive_run_id = $2::uuid,
     row_version = row_version + 1,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = subscriptions.product_id FOR SHARE),
     updated_at = $1::timestamptz
-WHERE merchant_id = $3::uuid
-  AND id = $4::uuid
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
   AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
 `
 
 type PruneSoftDeleteSubscriptionByIDParams struct {
 	Now        time.Time
-	RunID      uuid.UUID
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
 func (q *Queries) PruneSoftDeleteSubscriptionByID(ctx context.Context, arg PruneSoftDeleteSubscriptionByIDParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, pruneSoftDeleteSubscriptionByID,
-		arg.Now,
-		arg.RunID,
-		arg.MerchantID,
-		arg.ID,
-	)
+	rows, err := q.db.Query(ctx, pruneSoftDeleteSubscriptionByID, arg.Now, arg.MerchantID, arg.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -537,8 +505,6 @@ func (q *Queries) PruneSoftDeleteSubscriptionByID(ctx context.Context, arg Prune
 			&i.CustomerID,
 			&i.PspID,
 			&i.DeletedAt,
-			&i.DestructiveRunID,
-			&i.DestructiveRunClass,
 			&i.TransientRetries,
 			&i.LifecycleRev,
 			&i.RowVersion,
@@ -562,36 +528,6 @@ func (q *Queries) PruneSoftDeleteSubscriptionByID(ctx context.Context, arg Prune
 		return nil, err
 	}
 	return items, nil
-}
-
-const stampProviderIntentsForRun = `-- name: StampProviderIntentsForRun :execrows
-UPDATE billing.provider_intents
-SET destructive_run_id = $1::uuid
-WHERE merchant_id = $2::uuid
-  AND subscription_id = $3::uuid
-  AND destructive_run_id IS NULL
-  AND created_at >= $4::timestamptz
-`
-
-type StampProviderIntentsForRunParams struct {
-	RunID          uuid.UUID
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	Since          time.Time
-}
-
-// Attribute the provider operations queued by this subscription change to its run.
-func (q *Queries) StampProviderIntentsForRun(ctx context.Context, arg StampProviderIntentsForRunParams) (int64, error) {
-	result, err := q.db.Exec(ctx, stampProviderIntentsForRun,
-		arg.RunID,
-		arg.MerchantID,
-		arg.SubscriptionID,
-		arg.Since,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const subscriptionHasGrant = `-- name: SubscriptionHasGrant :one

@@ -210,7 +210,6 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 			ProviderWriteCutoff:      now.Add(-retention.ProviderWrites),
 			ParkCutoff:               now.Add(-retention.ReleasedParks),
 			LimitWindowCutoff:        now.Add(-retention.LimitWindows),
-			ReachedLimitWindowCutoff: now.Add(-retention.ReachedLimitWindows),
 			ReplayCutoff:             now.Add(-retention.Leases),
 			ListedRebillCutoff:       now.Add(-retention.ListedRebills),
 			UsageTotalsCutoff:        now.Add(-retention.UsageTotals),
@@ -415,13 +414,13 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 		})
 	})
 
-	// Limit windows over: a day past their end, or 61 days once reached.
+	// First-use windows a day past their end.
 	sweep("delete limit windows", &result.LimitWindows, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
 		return q.DeleteLimitWindowsBefore(ctx, gen.DeleteLimitWindowsBeforeParams{
-			MerchantID: mid, Cutoff: now.Add(-retention.LimitWindows), ReachedCutoff: now.Add(-retention.ReachedLimitWindows), RowLimit: limit,
+			MerchantID: mid, Cutoff: now.Add(-retention.LimitWindows), RowLimit: limit,
 		})
 	})
-	// Leases (with their holds) and adjustment records past the replay horizon.
+	// Leases (with their holds) and staff resets past the replay horizon.
 	sweep("delete leases", &result.Leases, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
 		return q.DeleteLeasesBefore(ctx, gen.DeleteLeasesBeforeParams{
 			MerchantID: mid, Cutoff: now.Add(-retention.Leases), RowLimit: limit,

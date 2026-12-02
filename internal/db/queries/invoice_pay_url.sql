@@ -54,22 +54,6 @@ VALUES (sqlc.arg(merchant_id)::uuid, 'pay_url_creation', sqlc.arg(invoice_id)::u
     'succeeded', sqlc.arg(invoice_id)::uuid, jsonb_build_object('secret', sqlc.arg(secret)::text),
     sqlc.arg(now)::timestamptz, sqlc.arg(expires_at)::timestamptz);
 
--- name: SetMyInvoicePayURL :execrows
--- A customer's own open invoice takes its embedded pay URL, in place of the
--- one it had: the last secret stops working. It lasts as long as the invoice
--- and returns nowhere.
-UPDATE billing.invoices
-SET pay_url_secret_hash = sqlc.arg(secret_hash)::bytea,
-    pay_url_expires_at = expires_at,
-    success_url = NULL,
-    cancel_url = NULL,
-    saved_payment_methods = true,
-    embedded = true,
-    updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND origin = 'customer' AND status = 'open' AND payment_status <> 'processing' AND collection_owner = 'engine'
-  AND expires_at > sqlc.arg(now)::timestamptz;
-
 -- name: ResolvePayURLMerchant :many
 -- Resolve exactly one live document across both capability families before
 -- binding its merchant. A duplicate match is ambiguous.

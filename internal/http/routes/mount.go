@@ -267,7 +267,7 @@ func (e *Env) checkoutSubmission(route Route) []router.Middleware {
 				facts := invoices.CheckoutFacts{IPCountry: r.ClientCountry(), Language: r.ClientLanguage()}
 				if route.PayURL == PayURLCheckoutSession {
 					if id, err := billing.ParseCheckoutSessionID(r.Param("id")); err == nil {
-						if err := e.Runtime.Checkouts.MarkSubmitted(ctx, scope.Customer(), id, facts, now); err != nil {
+						if err := e.Runtime.Checkouts.MarkSubmitted(ctx, scope.Customer(), id, facts, "", uuid.Nil, now); err != nil {
 							r.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "checkout_session_id", id.String())
 						}
 					}

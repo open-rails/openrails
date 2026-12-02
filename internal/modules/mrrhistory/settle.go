@@ -420,7 +420,7 @@ func settleMovements(ctx context.Context, q *gen.Queries, merchant, customer uui
 			cause := explain(lines)
 			kind := ""
 			switch {
-			case cause == CausePrune || cause == CauseUndo:
+			case cause == CausePrune:
 				kind = "correction"
 			case before == 0:
 				switch {

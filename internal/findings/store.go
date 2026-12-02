@@ -200,7 +200,7 @@ func ResolveConfig(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, fi
 }
 
 // Unread fee reads park behind this finding. Clearing one requeues its read.
-const feeUnreadType = "books.fee.unread"
+const feeUnreadType = "fees.unread"
 
 func requeueReads(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingOperatorFindingRecord) error {
 	var psps []uuid.UUID

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -14,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 )
@@ -21,7 +21,7 @@ import (
 // NewDestructiveAdmissions is the shared admission owner, projecting its
 // incidents through this runtime.
 func (r *Runtime) NewDestructiveAdmissions(clock clockwork.Clock) *destructive.Admissions {
-	return destructive.NewAdmissions(r.DB, clock, r.projectDestructiveHold)
+	return destructive.NewAdmissions(r.DB, clock, r.projectDestructiveHold, intents.BreakerOperations())
 }
 
 // WireOneOffDestructiveAdmissions arms a one-off operator runtime (CLI tools
@@ -59,26 +59,21 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 		if err != nil {
 			return err
 		}
-		action := "Review the external writes that tripped the breaker. That external activity waits until its window rolls back under quota or an authorized operator resets the hold."
+		action := "Review the destructive actions that tripped the breaker: a compromised route, credential or job, or a real wave. New ones are refused and irreversible provider writes held for a day from the trip, unless an authorized operator resets it sooner."
 		if hold.Scope == destructive.ScopeErasure {
 			action = "Review the directory's contact erasures: they wait, the Users already gone from it, until a person holding merchant:provisioning:manage clears this hold."
 		}
 		if _, err = findings.Raise(ctx, q, findings.Observation{MerchantID: hold.MerchantID, FindingType: "life.destructive.hold", SubjectKey: hold.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
 			return fmt.Errorf("project destructive finding: %w", err)
 		}
-		if !strings.HasPrefix(hold.ScopeKey, "email:") {
-			args := alerting.DeliveryArgs{MerchantID: hold.MerchantID, Hold: &alerting.HoldAlert{
-				ID: hold.ID, Scope: string(hold.Scope), OpenedAt: hold.OpenedAt,
-				ActorIssuer: hold.TriggerActor.Issuer, ActorID: hold.TriggerActor.ID, Credential: hold.TriggerActor.Credential,
-			}}
-			if _, err = r.DB.InsertRiverJobTx(ctx, tx, args, nil); err != nil {
-				return fmt.Errorf("queue destructive incident alert: %w", err)
-			}
+		args := alerting.DeliveryArgs{MerchantID: hold.MerchantID, Hold: &alerting.HoldAlert{ID: hold.ID, Scope: string(hold.Scope), OpenedAt: hold.OpenedAt}}
+		if _, err = r.DB.InsertRiverJobTx(ctx, tx, args, nil); err != nil {
+			return fmt.Errorf("queue destructive incident alert: %w", err)
 		}
 	} else {
 		eventType = billing.HostEventDestructiveHoldCleared
 		at = *hold.ClearedAt
-		by, reason := "openrails:breaker", "its windows rolled back under quota"
+		by, reason := "openrails:breaker", "a day passed since the trip"
 		if hold.ClearedBy != nil {
 			by, reason = hold.ClearedBy.Issuer+":"+hold.ClearedBy.ID, hold.ClearReason
 		}

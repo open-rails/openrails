@@ -95,7 +95,7 @@ func TestPublicCart(t *testing.T) {
 		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(1_000_000)), Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw := a.request(t, "POST", "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "stale-total"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
-		require.Contains(t, string(raw), `"code":"invoice_total_changed"`)
+		require.Contains(t, string(raw), `"code":"total_changed"`)
 		_, err = a.alphaRemote.UpdatePrice(t.Context(), price.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
 		preview, err = a.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewInvoiceParams{CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
@@ -119,7 +119,7 @@ func TestPublicCart(t *testing.T) {
 		pay["expected_total"] = "0"
 		status, raw = a.request(t, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "pay-zero-total"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
-		require.Contains(t, string(raw), `"code":"invoice_total_changed"`)
+		require.Contains(t, string(raw), `"code":"total_changed"`)
 		require.Empty(t, p.effects(t))
 	})
 	t.Run("OR-J08-S04/cancel-and-expiry-preserve-settled-invoice", func(t *testing.T) {

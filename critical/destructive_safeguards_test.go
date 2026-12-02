@@ -148,7 +148,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.Equal(t, "destructive_actions", refused.Metadata["table"], "its effect may still land")
 	})
 
-	t.Run("OR-J34-S43/a-restore-waits-until-an-active-prune-finishes", func(t *testing.T) {
+	t.Run("OR-J34-S43/a-prune-left-running-holds-no-restore-or-export", func(t *testing.T) {
 		source := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		_, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "pruned-target"}})
@@ -158,28 +158,21 @@ func TestDestructiveSafeguards(t *testing.T) {
 		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err)
 
-		// Start a prune of the restored book.
+		// A prune of the restored book that a crash left running.
 		database, err := producerDB(target.pool, target.schema)
 		require.NoError(t, err)
 		mid := client.MerchantID().UUID()
-		run := uuid.New()
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), client.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := gen.New(tx).CreateDestructiveRun(ctx, gen.CreateDestructiveRunParams{ID: run, MerchantID: mid, Kind: "prune", Actor: "critical operator", Coverage: []byte(`{}`)})
+			_, err := gen.New(tx).CreateDestructiveRun(ctx, gen.CreateDestructiveRunParams{ID: uuid.New(), MerchantID: mid, Kind: "prune", Actor: "critical operator", Coverage: []byte(`{}`)})
 			return err
 		}))
 
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
-		var refused *billing.StatusError
-		require.ErrorAs(t, err, &refused)
-		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
-		require.Equal(t, "maintenance_runs", refused.Metadata["table"])
-		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), client.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := gen.New(tx).FinishDestructiveRun(ctx, gen.FinishDestructiveRunParams{MerchantID: mid, ID: run, Status: "completed", Now: target.clock.Now().UTC(), Affected: []byte(`{}`)})
-			return err
-		}))
+		// Its book's restore replays, and the book exports: a run is the
+		// deployment's receipt, not the book's.
 		replay, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.True(t, replay.AlreadyImported)
+		archiveBytes(t, client)
 	})
 
 	t.Run("OR-J34-S44/a-provider-owned-subscription-of-a-held-product-lands-beside-it", func(t *testing.T) {
@@ -235,7 +228,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		own := save()
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+own.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
-		require.Equal(t, 1, removals(), "the customer's removal keeps its own provider operation")
+		require.Equal(t, 1, removals(), "the customer's own removal is counted by its operation, not as an admitted action")
 
 		// Each counted once, its provider delete included: the hour's two are
 		// spent, and the next removal is refused.
@@ -247,7 +240,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)
 		require.Equal(t, "merchant", holds.Items[0].Scope)
-		require.Equal(t, "nmi_vault_delete", holds.Items[0].Action)
+		require.Equal(t, "delete_payment_method", holds.Items[0].Action)
 		require.EqualValues(t, 2, holds.Items[0].Observed)
 		require.EqualValues(t, 2, holds.Items[0].Ceiling)
 		kept, err := a.alpha.ListPaymentMethods(t.Context(), third.CustomerID, billing.PaymentMethodListParams{})

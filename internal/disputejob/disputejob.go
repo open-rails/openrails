@@ -19,7 +19,7 @@ import (
 
 const (
 	// MonitorKind evaluates one PSP's monitoring programs: after a chargeback
-	// or a fraud report, and after a sale while one of its findings is open.
+	// or a fraud warning, and after a sale while one of its findings is open.
 	MonitorKind = "openrails.dispute_monitor"
 	// ProtectionKind is the River kind for chargeback and fraud-warning protection.
 	ProtectionKind = "openrails.dispute_response"
@@ -49,27 +49,18 @@ func (MonitorArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: "billing", Priority: 3, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: waiting}}
 }
 
-// Subject identifies the case or fraud report that triggered protection.
-type Subject string
-
-const (
-	SubjectDispute     Subject = "dispute"
-	SubjectFraudReport Subject = "fraud_report"
-)
-
-// ResponseArgs names one chargeback or fraud report. After is the job
-// already running when it was queued: it may have read before the change
-// that queued this one.
+// ResponseArgs names one case: a chargeback or a fraud warning. After is the
+// job already running when it was queued: it may have read before the
+// change that queued this one.
 type ResponseArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
-	Subject    Subject   `json:"subject" river:"unique"`
 	ID         uuid.UUID `json:"id" river:"unique"`
 	After      int64     `json:"after,omitempty" river:"unique"`
 }
 
 func (ResponseArgs) Kind() string { return ProtectionKind }
 
-// InsertOpts keep one protection job per subject waiting.
+// InsertOpts keep one protection job per case waiting.
 func (ResponseArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: "billing", Priority: 2, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: waiting}}
 }
@@ -113,13 +104,13 @@ func QueueMonitorIfFlagged(ctx context.Context, d *db.DB, merchant, psp uuid.UUI
 	return QueueMonitor(ctx, d, merchant, psp)
 }
 
-// QueueProtection commits the protection job with d's transaction.
-func QueueProtection(ctx context.Context, d *db.DB, merchant uuid.UUID, subject Subject, id uuid.UUID) error {
+// QueueProtection commits the case's protection job with d's transaction.
+func QueueProtection(ctx context.Context, d *db.DB, merchant, id uuid.UUID) error {
 	tx := d.Tx()
 	if tx == nil {
 		return errors.New("payment protection is queued with the record that triggers it")
 	}
-	args := ResponseArgs{MerchantID: merchant, Subject: subject, ID: id}
+	args := ResponseArgs{MerchantID: merchant, ID: id}
 	opts := args.InsertOpts()
 	for range 4 {
 		res, err := d.InsertRiverJobTx(ctx, tx, args, &opts)
@@ -134,7 +125,7 @@ func QueueProtection(ctx context.Context, d *db.DB, merchant uuid.UUID, subject 
 		}
 		args.After = res.Job.ID
 	}
-	return fmt.Errorf("queue payment protection: jobs already running for %s %s", subject, id)
+	return fmt.Errorf("queue payment protection: jobs already running for case %s", id)
 }
 
 // WakeChannel receives the schema when a condition holding payment

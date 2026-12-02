@@ -211,7 +211,7 @@ func (s *MoneyService) requestUsageBilling(ctx context.Context, q *gen.Queries, 
 	if err != nil {
 		return err
 	}
-	owed, err := s.moneyLedger(q, mid.UUID()).OutstandingOwed(ctx, customer, currency)
+	owed, err := s.balances(q, mid.UUID()).Owed(ctx, customer, currency)
 	if err != nil {
 		return err
 	}
@@ -320,7 +320,7 @@ func (s *MoneyService) BillDueUsageAccount(ctx context.Context, customer uuid.UU
 			if reopened, err := q.HasPendingReopenedOwed(ctx, gen.HasPendingReopenedOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err != nil {
 				return err
 			} else if reopened {
-				owed, err := s.moneyLedger(q, mid.UUID()).OutstandingOwed(ctx, customer, currency)
+				owed, err := s.balances(q, mid.UUID()).Owed(ctx, customer, currency)
 				if err != nil {
 					return err
 				}
@@ -339,7 +339,7 @@ func (s *MoneyService) BillDueUsageAccount(ctx context.Context, customer uuid.UU
 		if err != nil {
 			return err
 		}
-		owed, err := s.moneyLedger(q, mid.UUID()).OutstandingOwed(ctx, customer, currency)
+		owed, err := s.balances(q, mid.UUID()).Owed(ctx, customer, currency)
 		if err != nil {
 			return err
 		}

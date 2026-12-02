@@ -1,17 +1,18 @@
--- billing.disputes, billing.fraud_reports and billing.network_activity_daily.
+-- billing.disputes: every case a processor reports about a charge, fraud
+-- warnings among them, and what the dispute monitor counts from the records.
 
 -- name: InsertDispute :one
 -- A case the PSP reports for the first time; a concurrent first report of the
 -- same case inserts nothing and reads it with GetDisputeForUpdate.
 INSERT INTO billing.disputes (
     merchant_id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason,
-    amount, currency, status, disputed_at, chargeback_at, evidence_due_at, closed_at, observed_via
+    amount, currency, status, disputed_at, chargeback_at, closed_at, observed_via
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(rail)::text, sqlc.arg(provider_ref)::text,
     sqlc.narg(customer_id)::uuid, sqlc.narg(payment_id)::uuid, sqlc.arg(kind)::text, sqlc.arg(network)::text, sqlc.arg(reason)::text,
     sqlc.narg(reason_code)::text, sqlc.narg(provider_reason)::text, sqlc.narg(amount)::bigint, sqlc.narg(currency)::text,
     sqlc.arg(status)::text, sqlc.arg(disputed_at)::timestamptz, sqlc.narg(chargeback_at)::timestamptz,
-    sqlc.narg(evidence_due_at)::timestamptz, sqlc.narg(closed_at)::timestamptz, sqlc.arg(observed_via)::text
+    sqlc.narg(closed_at)::timestamptz, sqlc.arg(observed_via)::text
 )
 ON CONFLICT (merchant_id, psp_id, provider_ref) DO NOTHING
 RETURNING *;
@@ -41,11 +42,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 
 -- name: PaymentDisputeDecides :one
 -- Whether a dispute decides the charge: an open inquiry or chargeback, or a
--- chargeback whose reversal was not booked.
+-- chargeback whose reversal was not booked. A fraud warning is no dispute.
 SELECT EXISTS (
     SELECT 1 FROM billing.disputes
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
-      AND (status = 'open' OR (kind = 'chargeback' AND reversal_payment_id IS NULL))
+      AND kind <> 'fraud_warning' AND (status = 'open' OR (kind = 'chargeback' AND reversal_payment_id IS NULL))
 )::boolean;
 
 -- name: PSPHasOpenThresholdFinding :one
@@ -83,20 +84,16 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: ListWaitingDisputeResponses :many
--- Every response not yet finished, across merchants: a wake queues them.
-SELECT merchant_id, 'dispute'::text AS subject, id FROM billing.disputes
-WHERE kind = 'chargeback' AND responded_at IS NULL
-UNION ALL
-SELECT merchant_id, 'fraud_report'::text AS subject, id FROM billing.fraud_reports
-WHERE responded_at IS NULL AND action IN ('pending', 'refunded', 'nothing_to_refund');
+-- Every response not yet finished, across merchants: a wake queues them. A
+-- chargeback's, and an actionable fraud warning's still to be answered.
+SELECT merchant_id, id FROM billing.disputes
+WHERE responded_at IS NULL AND (kind = 'chargeback' OR response IN ('pending', 'refunded', 'nothing_to_refund'));
 
 -- name: MerchantHasWaitingDisputeResponses :one
-SELECT (EXISTS (
-    SELECT 1 FROM billing.disputes WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'chargeback' AND responded_at IS NULL
-) OR EXISTS (
-    SELECT 1 FROM billing.fraud_reports WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND responded_at IS NULL
-      AND action IN ('pending', 'refunded', 'nothing_to_refund')
-))::boolean;
+SELECT EXISTS (
+    SELECT 1 FROM billing.disputes WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+      AND responded_at IS NULL AND (kind = 'chargeback' OR response IN ('pending', 'refunded', 'nothing_to_refund'))
+)::boolean;
 
 -- name: ListOpenThresholdFindings :many
 -- The PSP's open dispute threshold findings: a past month's is finalized.
@@ -117,7 +114,6 @@ UPDATE billing.disputes SET
     currency = sqlc.narg(currency)::text,
     status = sqlc.arg(status)::text,
     chargeback_at = sqlc.narg(chargeback_at)::timestamptz,
-    evidence_due_at = sqlc.narg(evidence_due_at)::timestamptz,
     closed_at = sqlc.narg(closed_at)::timestamptz,
     reversal_payment_id = sqlc.narg(reversal_payment_id)::uuid,
     recovery_payment_id = sqlc.narg(recovery_payment_id)::uuid,
@@ -150,64 +146,83 @@ WHERE d.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY d.disputed_at DESC, d.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: InsertFraudReport :one
-INSERT INTO billing.fraud_reports (
-    merchant_id, psp_id, rail, provider_ref, customer_id, payment_id, network, fraud_type, actionable, amount, currency, reported_at, action
+-- name: InsertFraudWarning :one
+-- An issuer's fraud warning the rail reports for the first time; a later
+-- report of it inserts nothing and reads it with GetDisputeForUpdate.
+INSERT INTO billing.disputes (
+    merchant_id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, provider_reason,
+    amount, currency, status, disputed_at, observed_via, actionable, response
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(rail)::text, sqlc.arg(provider_ref)::text,
-    sqlc.arg(customer_id)::uuid, sqlc.arg(payment_id)::uuid, sqlc.arg(network)::text, sqlc.arg(fraud_type)::text,
-    sqlc.arg(actionable)::boolean, sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.arg(reported_at)::timestamptz, sqlc.arg(action)::text
+    sqlc.arg(customer_id)::uuid, sqlc.arg(payment_id)::uuid, 'fraud_warning', sqlc.arg(network)::text, 'fraud',
+    sqlc.narg(provider_reason)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, 'unreported',
+    sqlc.arg(disputed_at)::timestamptz, 'notice', sqlc.arg(actionable)::boolean, sqlc.arg(response)::text
 )
 ON CONFLICT (merchant_id, psp_id, provider_ref) DO NOTHING
 RETURNING *;
 
--- name: GetFraudReportForUpdate :one
-SELECT * FROM billing.fraud_reports
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND provider_ref = sqlc.arg(provider_ref)::text
-FOR UPDATE;
-
--- name: NoteFraudReportActionable :one
--- A report stays actionable only while every report of it says so; one no
+-- name: NoteFraudWarningActionable :one
+-- A warning stays actionable only while every report of it says so; one no
 -- longer actionable before it was answered is recorded only.
-UPDATE billing.fraud_reports SET actionable = actionable AND sqlc.arg(actionable)::boolean,
-    action = CASE WHEN action = 'pending' AND NOT sqlc.arg(actionable)::boolean THEN 'recorded' ELSE action END,
+UPDATE billing.disputes SET actionable = actionable AND sqlc.arg(actionable)::boolean,
+    response = CASE WHEN response = 'pending' AND NOT sqlc.arg(actionable)::boolean THEN 'recorded' ELSE response END,
     updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'fraud_warning'
 RETURNING *;
 
--- name: DecideFraudReport :execrows
--- What OpenRails does about a pending report, decided once.
-UPDATE billing.fraud_reports SET action = sqlc.arg(action)::text, refund_payment_id = sqlc.narg(refund_payment_id)::uuid,
-    responded_at = CASE WHEN sqlc.arg(action)::text = 'disputed' THEN sqlc.arg(now)::timestamptz END, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND action = 'pending';
+-- name: DecideFraudWarning :execrows
+-- What OpenRails does about a pending warning, decided once.
+UPDATE billing.disputes SET response = sqlc.arg(response)::text, reversal_payment_id = sqlc.narg(reversal_payment_id)::uuid,
+    responded_at = CASE WHEN sqlc.arg(response)::text = 'disputed' THEN sqlc.arg(now)::timestamptz END, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'fraud_warning' AND response = 'pending';
 
--- name: MarkFraudReportResponded :exec
-UPDATE billing.fraud_reports SET responded_at = sqlc.arg(responded_at)::timestamptz, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND responded_at IS NULL;
-
--- name: MarkFraudReportEnded :exec
-UPDATE billing.fraud_reports SET ended_at = sqlc.arg(ended_at)::timestamptz, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND ended_at IS NULL;
-
--- name: GetFraudReport :one
-SELECT * FROM billing.fraud_reports WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+-- name: MarkFraudWarningEnded :exec
+UPDATE billing.disputes SET ended_at = sqlc.arg(ended_at)::timestamptz, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'fraud_warning' AND ended_at IS NULL;
 
 -- name: ListNetworkActivity :many
--- The rollup's days in [from_at, to_at) for every card PSP, or one.
-SELECT psp_id, rail, network, currency, day_at, sales, sales_amount, refunds, refund_amount, chargebacks, chargeback_amount,
-       fraud_chargebacks, fraud_chargeback_amount, fraud_reports, fraud_report_amount
-FROM billing.network_activity_daily
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(psp_id)::uuid IS NULL OR psp_id = sqlc.narg(psp_id)::uuid)
-  AND day_at >= sqlc.arg(from_at)::timestamptz AND day_at < sqlc.arg(to_at)::timestamptz
-ORDER BY psp_id, day_at, network, currency;
+-- What the dispute monitor counts in [from_at, to_at), per card PSP, card
+-- brand (a case's network), currency and UTC day, read from the records:
+-- settled card sales, chargebacks when they became one (fraud ones apart)
+-- and fraud warnings when reported. Each part reads its own time index.
+SELECT x.psp_id::uuid AS psp_id, x.brand::text AS brand, x.currency::text AS currency,
+       date_trunc('day', x.at, 'UTC')::timestamptz AS day_at,
+       sum(x.sales)::bigint AS sales, sum(x.sales_amount)::bigint AS sales_amount, sum(x.chargebacks)::bigint AS chargebacks,
+       sum(x.fraud_chargebacks)::bigint AS fraud_chargebacks, sum(x.fraud_chargeback_amount)::bigint AS fraud_chargeback_amount,
+       sum(x.fraud_warnings)::bigint AS fraud_warnings
+FROM (
+    SELECT p.psp_id, COALESCE(p.card_brand, '') AS brand, p.currency, p.purchased_at AS at,
+           1 AS sales, p.amount AS sales_amount, 0 AS chargebacks, 0 AS fraud_chargebacks, 0::bigint AS fraud_chargeback_amount, 0 AS fraud_warnings
+    FROM billing.payments p
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND p.purchased_at >= sqlc.arg(from_at)::timestamptz AND p.purchased_at < sqlc.arg(to_at)::timestamptz
+      AND p.psp_id IS NOT NULL AND (sqlc.narg(psp_id)::uuid IS NULL OR p.psp_id = sqlc.narg(psp_id)::uuid)
+      AND p.channel = 'rail' AND p.rail IN ('nmi', 'stripe', 'ccbill') AND p.deleted_at IS NULL
+      AND p.reversal_kind IS NULL AND p.money_movement = 'rail' AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
+    UNION ALL
+    SELECT d.psp_id, d.network, COALESCE(d.currency, ''), d.chargeback_at,
+           0, 0::bigint, 1, CASE WHEN d.reason IN ('fraud', 'unrecognized') THEN 1 ELSE 0 END,
+           CASE WHEN d.reason IN ('fraud', 'unrecognized') THEN COALESCE(d.amount, 0) ELSE 0 END, 0
+    FROM billing.disputes d
+    WHERE d.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND d.chargeback_at >= sqlc.arg(from_at)::timestamptz AND d.chargeback_at < sqlc.arg(to_at)::timestamptz
+      AND (sqlc.narg(psp_id)::uuid IS NULL OR d.psp_id = sqlc.narg(psp_id)::uuid)
+    UNION ALL
+    SELECT d.psp_id, d.network, COALESCE(d.currency, ''), d.disputed_at, 0, 0::bigint, 0, 0, 0::bigint, 1
+    FROM billing.disputes d
+    WHERE d.merchant_id = sqlc.arg(merchant_id)::uuid AND d.kind = 'fraud_warning'
+      AND d.disputed_at >= sqlc.arg(from_at)::timestamptz AND d.disputed_at < sqlc.arg(to_at)::timestamptz
+      AND (sqlc.narg(psp_id)::uuid IS NULL OR d.psp_id = sqlc.narg(psp_id)::uuid)
+) x
+GROUP BY 1, 2, 3, 4
+ORDER BY 1, 4, 2, 3;
 
 -- name: ListPSPsWithDisputes :many
 -- The PSPs whose rail has reported a dispute: a PSP whose processor never
--- reports chargebacks has none.
+-- reports chargebacks has none. A fraud warning is no dispute.
 SELECT p.id FROM billing.psps p
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND EXISTS (SELECT 1 FROM billing.disputes d WHERE d.merchant_id = p.merchant_id AND d.psp_id = p.id);
+  AND EXISTS (SELECT 1 FROM billing.disputes d WHERE d.merchant_id = p.merchant_id AND d.psp_id = p.id AND d.kind <> 'fraud_warning');
 
 -- name: MarkPaymentMethodDisputed :execrows
 -- A card charged back is never charged again.

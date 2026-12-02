@@ -520,7 +520,7 @@ func ClassifyBucket(path, method string) string {
 // isPurchasePath recognizes the customer and wallet operations that can pay.
 func isPurchasePath(path string) bool {
 	switch path {
-	case "/v1/me/invoices", "/v1/me/checkout-sessions":
+	case "/v1/me/checkout-sessions":
 		return true
 	}
 	if strings.HasPrefix(path, "/v1/me/invoices/") || strings.HasPrefix(path, "/v1/me/checkout-sessions/") {

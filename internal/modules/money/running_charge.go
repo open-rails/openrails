@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -29,7 +29,7 @@ import (
 // A running charge is (customer, currency, rate per hour, started_at) until it
 // is stopped. Nothing is written while it runs, and a stop only records its
 // instant: a balance read deducts what it has accrued, and it reaches the
-// ledger in the usage postings (running_charge_posting.go). Its start queues
+// balance in the usage postings (running_charge_posting.go). Its start queues
 // its customer for the daily posting. The customer row is the money lock:
 // start, stop and every posting hold it.
 
@@ -119,7 +119,7 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 	if err != nil {
 		return nil, false, err
 	}
-	// Read before the ledger moves (postUsageTx).
+	// Read before the balance moves (postUsageTx).
 	zone, err := txSvc.AccountingZone(ctx)
 	if err != nil {
 		return nil, false, err
@@ -152,8 +152,8 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 			return nil, false, ErrInsufficientCredits
 		}
 	}
-	// A customer never funded has no balance account yet; postings draw it.
-	if _, err := ledger.New(q, merchantID.UUID()).EnsureCustomerBalance(ctx, customer.UUID(), string(in.Currency)); err != nil {
+	// A customer never funded has no balance yet; postings draw it.
+	if err := s.balances(q, merchantID.UUID()).Ensure(ctx, customer.UUID(), string(in.Currency)); err != nil {
 		return nil, false, err
 	}
 	var resource *string
@@ -473,11 +473,11 @@ func runningChargeFromRow(row gen.BillingRunningCharge, now time.Time) (*billing
 	if row.StoppedAt != nil {
 		stoppedAt := row.StoppedAt.UTC()
 		out.State, out.StoppedAt, out.AsOf = billing.RunningChargeStopped, &stoppedAt, stoppedAt
-		total, err := ledger.RunningChargeTotal(row.RatePerHour, row.StartedAt, stoppedAt)
+		total, err := balance.RunningChargeTotal(row.RatePerHour, row.StartedAt, stoppedAt)
 		out.ChargedAmount = total
 		return out, err
 	}
-	total, err := ledger.RunningChargeTotal(row.RatePerHour, row.StartedAt, now)
+	total, err := balance.RunningChargeTotal(row.RatePerHour, row.StartedAt, now)
 	if err != nil {
 		return nil, err
 	}
@@ -506,7 +506,7 @@ func runningLines(charges []gen.BillingRunningCharge) runningChargeLines {
 // capacityFloor is the available balance at which a customer's capacity is
 // zero, and what it owes (capacityFloors).
 func (s *MoneyService) capacityFloor(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, overdraft int64) (floor, owed int64, err error) {
-	if owed, err = s.moneyLedger(q, merchantID).OutstandingOwed(ctx, customer, currency); err != nil {
+	if owed, err = s.balances(q, merchantID).Owed(ctx, customer, currency); err != nil {
 		return 0, 0, err
 	}
 	settings, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})

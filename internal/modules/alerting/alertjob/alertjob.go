@@ -54,12 +54,9 @@ type DeliveryArgs struct {
 
 // HoldAlert is a destructive-action incident.
 type HoldAlert struct {
-	ID          uuid.UUID `json:"id"`
-	Scope       string    `json:"scope"`
-	OpenedAt    time.Time `json:"opened_at"`
-	ActorIssuer string    `json:"actor_issuer,omitempty"`
-	ActorID     string    `json:"actor_id,omitempty"`
-	Credential  string    `json:"credential,omitempty"`
+	ID       uuid.UUID `json:"id"`
+	Scope    string    `json:"scope"`
+	OpenedAt time.Time `json:"opened_at"`
 }
 
 // PSPAlert is a PSP's stale episode crossing into warning or critical, or its

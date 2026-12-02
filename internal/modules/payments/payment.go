@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/modules/money/owed"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -97,10 +96,7 @@ func (s *PaymentService) Create(ctx context.Context, payment *models.Payment) er
 			if err := scoped.insert(ctx, payment); err != nil {
 				return err
 			}
-			if err := scoped.syncReversals(ctx, *payment.RefundedPaymentID, payment.ID); err != nil {
-				return err
-			}
-			return books.PostReversal(ctx, d, payment.ID, s.now())
+			return scoped.syncReversals(ctx, *payment.RefundedPaymentID, payment.ID)
 		})
 	}
 	return s.insert(ctx, payment)
@@ -199,13 +195,9 @@ func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uui
 			return err
 		}
 		if reversalKind == ReversalRefund && refund.Metadata["admin_refund_idempotency_key"] == nil {
-			if err := scoped.ApplyRefundAccessPolicy(ctx, originalPaymentID); err != nil {
-				return err
-			}
+			return scoped.ApplyRefundAccessPolicy(ctx, originalPaymentID)
 		}
-		// Booked after the access policy: access it ended makes the refund
-		// take unrecognised revenue first.
-		return books.PostReversal(ctx, transactionDB, refund.ID, s.now())
+		return nil
 	})
 	return refund, err
 }
@@ -412,9 +404,6 @@ func (s *PaymentService) CompleteRefundReservation(ctx context.Context, reservat
 				return err
 			}
 		}
-		if err := books.PostReversal(ctx, d, reservationID, s.now()); err != nil {
-			return err
-		}
 		if result, err = scoped.GetByID(ctx, reservationID); err != nil {
 			return err
 		}
@@ -423,10 +412,9 @@ func (s *PaymentService) CompleteRefundReservation(ctx context.Context, reservat
 	return result, err
 }
 
-// syncReversals books what a payment's settled reversals do beyond the cash:
-// to the credit lot it bought, and to the owed a usage invoice's payment paid
-// (owed.SyncUsageReversals), before current's own general-ledger posting
-// (books.PostReversal), which finds a usage invoice payment's reversal booked.
+// syncReversals records what a payment's settled reversals do beyond the
+// cash: to the credit balance it bought, and to the owed a usage invoice's
+// payment paid (owed.SyncUsageReversals). Revenue reads the reversal itself.
 func (s *PaymentService) syncReversals(ctx context.Context, paymentID, current uuid.UUID) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -520,10 +508,7 @@ func (s *PaymentService) LinkRefundedPayment(ctx context.Context, paymentID, ori
 		if err := scoped.linkRefundedPayment(ctx, paymentID, originalPaymentID); err != nil {
 			return err
 		}
-		if err := scoped.syncReversals(ctx, originalPaymentID, paymentID); err != nil {
-			return err
-		}
-		return books.PostReversal(ctx, d, paymentID, s.now())
+		return scoped.syncReversals(ctx, originalPaymentID, paymentID)
 	})
 }
 

@@ -433,7 +433,7 @@ func TestLeaseSyncs(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		boundary := w.clock.Now().Truncate(time.Second).Add(time.Second + 500*time.Millisecond)
 		w.clock.Advance(boundary.Sub(w.clock.Now()))
-		_, err := w.alpha.ResetCustomerLimit(t.Context(), customer, billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "midweek"})
+		_, err := w.alpha.ResetCustomerLimit(t.Context(), customer, billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "midweek", Reason: "support ticket"})
 		require.NoError(t, err)
 		w.clock.Advance(2 * time.Second)
 		before, after := usageInput(customer, "before", 1), usageInput(customer, "after", 2)

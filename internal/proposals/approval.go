@@ -173,7 +173,6 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 		} else if admitted != nil {
 			return destructive.ErrConflict
 		}
-		x.run = a.run
 		// The row the change touches, as it stood before: this call's later
 		// proposals on it were computed on the same basis.
 		touched, touches := touchedSubscription(rec.Change)
@@ -186,7 +185,7 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 			before = row.RowVersion
 		}
 		// The change applies in a savepoint: a write that finds nothing to do
-		// leaves no before-image behind.
+		// leaves nothing behind.
 		var done map[string]any
 		err = txdb.MerchantTx(ctx, func(ctx context.Context, sp pgx.Tx) error {
 			x.d, x.q = txdb.NewWithPgxTx(sp), gen.New(sp)
@@ -333,7 +332,6 @@ type execution struct {
 	psp      uuid.UUID
 	finding  reconcile.FindingRecord
 	now      time.Time
-	run      uuid.UUID
 	affected map[string]int
 	moved    map[uuid.UUID]versionMove
 }

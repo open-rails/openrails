@@ -116,6 +116,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     metricsQuery,
     metricsBatch,
     listDisputePrograms,
+    getRevenueReport,
   } = api
   // A page's metrics reads asked together go in one batch.
   const metricsBatcher = createMetricsBatcher((params, answer) =>
@@ -680,6 +681,12 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryKey: [...queryKeys.dashboard(), "page", page],
         queryFn: () => metricsBatcher.page(page),
         enabled,
+      }),
+    revenueReport: (month: string) =>
+      queryOptions({
+        queryKey: [...queryKeys.dashboard(), "revenue-report", month],
+        queryFn: ({ signal }) => getRevenueReport(month, signal),
+        meta: { errorAction: "Load the revenue report" },
       }),
     disputePrograms: (at?: string) =>
       queryOptions({

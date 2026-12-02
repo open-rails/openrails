@@ -70,8 +70,8 @@ func (s *Store) finishIntentAction(ctx context.Context, id uuid.UUID, transition
 	})
 }
 
-// startProtectedEffect starts the audited command and fences the claimed
-// provider effect. The runner checks its external-write quota before dispatch.
+// startProtectedEffect is called immediately before the provider write. A
+// canonical unsent refusal retains its reservation but must face holds again.
 func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingProviderIntent, clock clockwork.Clock) (context.Context, error) {
 	if in.DestructiveActionID == nil {
 		if in.Origin == string(OriginAdmin) && staffDestructiveIntent(in.IntentType) {
@@ -96,7 +96,12 @@ func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingPr
 	if len(in.ResultEvidence) > 0 && json.Unmarshal(in.ResultEvidence, &evidence) != nil {
 		return ctx, errors.New("destructive effect evidence is malformed")
 	}
-	action, err := admissions.Start(ctx, in.MerchantID, action.ID)
+	var err error
+	if action.Kind != destructive.CancelSubscription && !cancelIntent(in.IntentType) {
+		action, err = admissions.StartPending(ctx, in.MerchantID, action.ID)
+	} else {
+		action, err = admissions.Start(ctx, in.MerchantID, action.ID)
+	}
 	if err != nil {
 		return ctx, err
 	}
@@ -109,7 +114,6 @@ func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingPr
 	}
 	return destructive.BindAction(ctx, action), nil
 }
-
 func cancelIntent(kind string) bool {
 	return kind == TypeNMIDeleteSubscription || kind == TypeCCBillCancelSubscription || kind == TypeStripeCancelSubscription
 }

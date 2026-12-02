@@ -98,9 +98,9 @@ products:
           pricing: {model: dynamic}
 `
 
-// lapsePlan counts work units toward a limit of each reset kind a window
-// row stands for: a daily first-use quota, a week tiled from the epoch, a
-// rolling hour, an hour's session and a lifetime allowance.
+// lapsePlan counts work units toward a daily first-use quota, a week tiled
+// from the epoch, a rolling hour, an hour's session and a lifetime
+// allowance.
 const lapsePlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -147,6 +147,53 @@ products:
           meter: work
           pricing: {model: dynamic}
 `
+
+// everyKindPlan counts work units toward a limit of every reset kind.
+const everyKindPlan = `schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
+limits:
+  quota: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: fixed, window_seconds: 3600, anchor: first_use}}
+  tiles: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: fixed, window_seconds: 604800, anchor: subscription}}
+  visit: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: session, window_seconds: 3600}}
+  recent: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: rolling, window_seconds: 3600}}
+  pace: {product: plan, capacity: '600', meter: work, unit: units, reset: {kind: rate, window_seconds: 600}}
+  period: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: billing_period}}
+  ever: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: lifetime}}
+  week: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: week}}
+  month: {product: plan, capacity: '100', meter: work, unit: units, reset: {kind: month}}
+products:
+  plan: {display_name: Plan}
+`
+
+// nextWeekday is noon of the next given weekday after the clock's day.
+func nextWeekday(w *world, day time.Weekday) time.Time {
+	today := w.clock.Now().UTC().Truncate(24 * time.Hour)
+	ahead := (int(day) - int(today.Weekday()) + 7) % 7
+	if ahead == 0 {
+		ahead = 7
+	}
+	return today.AddDate(0, 0, ahead).Add(12 * time.Hour)
+}
+
+// storedStarts are the customer's stored window starts by limit, oldest
+// first.
+func storedStarts(t *testing.T, w *world, customer billing.CustomerID) map[string][]time.Time {
+	t.Helper()
+	rows, err := w.pool.Query(t.Context(), "SELECT limit_key, window_starts_at FROM "+pgx.Identifier{w.schema, "limit_windows"}.Sanitize()+
+		" WHERE merchant_id = $1 AND customer_id = $2 ORDER BY limit_key, window_starts_at", w.alpha.MerchantID().UUID(), customer.UUID())
+	require.NoError(t, err)
+	defer rows.Close()
+	out := map[string][]time.Time{}
+	for rows.Next() {
+		var key string
+		var start time.Time
+		require.NoError(t, rows.Scan(&key, &start))
+		out[key] = append(out[key], start.UTC())
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
 
 // goldTrust defines the named tier a fixture can give a customer.
 func goldTrust(w *world) {
@@ -590,10 +637,109 @@ func TestLeaseVersions(t *testing.T) {
 		quota := customerLimit(t, w.alpha, customer, "quota")
 		require.EqualValues(t, 100, quota.Capacity)
 		require.EqualValues(t, 40, quota.Used, "the day's window kept counting while the grant lapsed")
-		require.EqualValues(t, 40, customerLimit(t, w.alpha, customer, "ever").Used, "so did the lifetime row the first grant opened")
+		require.EqualValues(t, 40, customerLimit(t, w.alpha, customer, "ever").Used, "so did the lifetime window the first grant reached")
 		visit := customerLimit(t, w.alpha, customer, "visit")
 		require.Zero(t, visit.Used, "the session ended with its hour, and lapsed use started none")
 		require.Nil(t, visit.WindowStartsAt)
+	})
+
+	t.Run("OR-J24-S91/only-window-starts-the-clock-cannot-place-are-stored", func(t *testing.T) {
+		w := newWorld(t)
+		start := nextWeekday(w, time.Wednesday).Add(250 * time.Millisecond)
+		advanceTo(w, start)
+		applyLimits(t, w.alpha, everyKindPlan)
+		customer := billing.CustomerID(uuid.New())
+		grantLimitProduct(t, w.alpha, customer, "plan", 24*30)
+		settleUsage(t, w.alpha, newLease(), numbered(1, workReport(customer, "first", 10))...)
+
+		// Every kind places its window where it did: the clock, the
+		// subscription (none: tiles from the epoch) or the first use.
+		second := start.Truncate(time.Second)
+		week := 7 * 24 * time.Hour
+		epoch := time.Unix(0, 0).UTC()
+		tile := epoch.Add(start.Sub(epoch) / week * week)
+		monday := start.Truncate(24*time.Hour).AddDate(0, 0, -2)
+		firstOfMonth := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
+		for key, want := range map[string][2]*time.Time{
+			"quota":  {ptr(second), ptr(second.Add(time.Hour))},
+			"visit":  {ptr(second), ptr(second.Add(time.Hour))},
+			"tiles":  {ptr(tile), ptr(tile.Add(week))},
+			"recent": {ptr(start.Add(-time.Hour).Truncate(time.Minute)), ptr(start.Truncate(time.Minute).Add(time.Minute + time.Hour))},
+			"pace":   {nil, ptr(second.Add(10 * time.Second))},
+			"ever":   {nil, nil},
+			"week":   {ptr(monday), ptr(monday.Add(week))},
+			"month":  {ptr(firstOfMonth), ptr(firstOfMonth.AddDate(0, 1, 0))},
+		} {
+			line := customerLimit(t, w.alpha, customer, key)
+			require.EqualValues(t, 10, line.Used, key)
+			require.Equal(t, want[0], line.WindowStartsAt, key)
+			require.Equal(t, want[1], line.ResetsAt, key)
+		}
+		period := customerLimit(t, w.alpha, customer, "period")
+		require.EqualValues(t, 10, period.Used)
+		require.False(t, period.WindowStartsAt.After(start))
+		require.True(t, period.ResetsAt.After(start))
+		require.Equal(t, map[string][]time.Time{"quota": {second}, "visit": {second}}, storedStarts(t, w, customer),
+			"only the first-use windows store their start")
+
+		// A staff reset stores its start, and the next admission counts from it.
+		w.clock.Advance(time.Second)
+		resetAt := w.clock.Now().UTC().Truncate(time.Microsecond)
+		reset, err := w.alpha.ResetCustomerLimit(t.Context(), customer, billing.ResetCustomerLimitParams{Limit: "week", SourceID: "restart-week", Reason: "support ticket"})
+		require.NoError(t, err)
+		require.Equal(t, ptr(resetAt), reset.WindowStartsAt)
+		require.Equal(t, ptr(monday.Add(week)), reset.ResetsAt)
+		require.Zero(t, reset.Used)
+		settleUsage(t, w.alpha, newLease(), numbered(1, workReport(customer, "after-reset", 5))...)
+		require.EqualValues(t, 5, customerLimit(t, w.alpha, customer, "week").Used)
+		require.EqualValues(t, 15, customerLimit(t, w.alpha, customer, "month").Used)
+
+		// A first-use window's next tile stores its start; a session opens anew.
+		advanceTo(w, start.Add(time.Hour))
+		settleUsage(t, w.alpha, newLease(), numbered(1, workReport(customer, "next-hour", 3))...)
+		for _, key := range []string{"quota", "visit"} {
+			line := customerLimit(t, w.alpha, customer, key)
+			require.EqualValues(t, 3, line.Used, key)
+			require.Equal(t, ptr(second.Add(time.Hour)), line.WindowStartsAt, key)
+			require.Equal(t, ptr(second.Add(2*time.Hour)), line.ResetsAt, key)
+		}
+		require.Equal(t, map[string][]time.Time{
+			"quota": {second, second.Add(time.Hour)},
+			"visit": {second, second.Add(time.Hour)},
+			"week":  {resetAt},
+		}, storedStarts(t, w, customer))
+	})
+
+	t.Run("OR-J24-S92/a-lapsed-grant-counts-usage-in-the-windows-its-access-reached-used-or-not", func(t *testing.T) {
+		w := newWorld(t)
+		start := nextWeekday(w, time.Monday)
+		advanceTo(w, start)
+		applyLimits(t, w.alpha, lapsePlan)
+		soon, late := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		// Neither uses the plan in the hour it holds it.
+		grantLimitProduct(t, w.alpha, soon, "plan", 1)
+		grantLimitProduct(t, w.alpha, late, "plan", 1)
+
+		// A minute after the grant ends, its week, rolling hour and lifetime
+		// still reach back to it: they count the use. It opens no first-use
+		// window or session.
+		advanceTo(w, start.Add(61*time.Minute))
+		settleUsage(t, w.alpha, newLease(), numbered(1, workReport(soon, "a-minute-after", 30))...)
+		grantLimitProduct(t, w.alpha, soon, "plan", 24)
+		for key, used := range map[string]int64{"weekly": 30, "recent": 30, "ever": 30, "quota": 0, "visit": 0} {
+			require.EqualValues(t, used, customerLimit(t, w.alpha, soon, key).Used, key)
+		}
+		require.Nil(t, customerLimit(t, w.alpha, soon, "quota").WindowStartsAt)
+		require.Nil(t, customerLimit(t, w.alpha, soon, "visit").WindowStartsAt)
+
+		// Two hours after it ended, the rolling hour no longer does.
+		advanceTo(w, start.Add(3*time.Hour))
+		settleUsage(t, w.alpha, newLease(), numbered(1, workReport(late, "hours-after", 30))...)
+		grantLimitProduct(t, w.alpha, late, "plan", 24)
+		for key, used := range map[string]int64{"weekly": 30, "recent": 0, "ever": 30, "quota": 0, "visit": 0} {
+			require.EqualValues(t, used, customerLimit(t, w.alpha, late, key).Used, key)
+		}
+		require.Empty(t, storedStarts(t, w, late))
 	})
 
 	t.Run("OR-J24-S34/a-full-backlog-across-a-thousand-customers-settles-whole-across-syncs", func(t *testing.T) {
@@ -718,7 +864,7 @@ products:
 		use("before-reset", 100)
 		require.Zero(t, customerLimit(t, source.alpha, customer, "monthly").Remaining)
 		source.clock.Advance(time.Second)
-		params := billing.ResetCustomerLimitParams{Limit: "monthly", SourceID: "monthly-reset"}
+		params := billing.ResetCustomerLimitParams{Limit: "monthly", SourceID: "monthly-reset", Reason: "support ticket"}
 		reset, err := source.alpha.ResetCustomerLimit(t.Context(), customer, params)
 		require.NoError(t, err)
 		require.EqualValues(t, 100, reset.Remaining)

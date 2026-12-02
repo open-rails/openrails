@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/limits"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
 // boundWindow is how far back the bound counts others' admissions: a view
@@ -86,7 +86,7 @@ func overshootBound(adms []admission, window time.Duration, maxCost int64) (boun
 }
 
 // checkWorld compares what the gates captured with what ClickHouse stored,
-// the draining customers' balances with the bound, and the ledger.
+// the draining customers' balances with the bound, and the balances' audit.
 func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, seeds map[string]*seeded, admin map[string]*openrails.Client) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -227,24 +227,23 @@ func (e *env) checkDrains(ctx context.Context, w *WorldResult, seeds map[string]
 	w.check("drain-balances-settled-once", o.Settled == o.Customers, "%d of %d balances equal funding less the captured usage", o.Settled, o.Customers)
 }
 
-// checkLedger runs the books' integrity diagnostics per merchant, as
-// openrails ledger-audit does.
+// checkLedger audits each merchant's balances against their transactions,
+// as openrails balance-audit does.
 func (e *env) checkLedger(ctx context.Context, w *WorldResult, schema string, seeds map[string]*seeded) {
 	database, err := db.NewWithPGXPool(quietLogger(os.Stderr), e.pool, schema)
 	if err != nil {
-		w.fail("ledger audit: %v", err)
+		w.fail("balance audit: %v", err)
 		return
 	}
 	for _, slug := range sortedKeys(seeds) {
 		id := seeds[slug].id
-		var rep ledger.IntegrityReport
+		var rep balance.Report
 		err := database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
 			var err error
-			rep, err = ledger.CheckIntegrity(ctx, database.Qx(ctx), id.UUID())
+			rep, err = balance.Audit(ctx, database.Qx(ctx), id.UUID())
 			return err
 		})
-		detail := fmt.Sprintf("conservation %d, counters %d, lots %d, rollups %d, signs %d, applications %d, unscheduled %d",
-			len(rep.Conservation), len(rep.Counters), len(rep.Lots), len(rep.Rollups), len(rep.Signs), len(rep.Applications), len(rep.Unscheduled))
+		detail := fmt.Sprintf("lots %d, balances %d", len(rep.Lots), len(rep.Balances))
 		if err != nil {
 			detail = err.Error()
 		}
@@ -252,19 +251,19 @@ func (e *env) checkLedger(ctx context.Context, w *WorldResult, schema string, se
 	}
 }
 
-// RowStats is what the run left in PostgreSQL: ledger rows grow with
-// customers and balance movements, not with requests.
+// RowStats is what the run left in PostgreSQL: balance transactions grow
+// with customers and balance movements, not with requests.
 type RowStats struct {
-	Customers            int64            `json:"customers_with_transfers"`
-	LedgerTransfers      int64            `json:"ledger_transfers"`
-	ByType               map[string]int64 `json:"ledger_transfers_by_type"`
+	Customers            int64            `json:"customers_with_transactions"`
+	Transactions         int64            `json:"balance_transactions"`
+	ByType               map[string]int64 `json:"balance_transactions_by_type"`
 	UsageReceipts        int64            `json:"usage_receipts"`
 	UsageTotals          int64            `json:"usage_totals"`
 	Pending              int64            `json:"usage_pending"`
 	UsageEvents          int64            `json:"usage_events"`
-	PerCustomerMax       int64            `json:"ledger_transfers_per_customer_max"`
+	PerCustomerMax       int64            `json:"balance_transactions_per_customer_max"`
 	TableBytes           map[string]int64 `json:"table_bytes"`
-	TransfersPerCustomer float64          `json:"ledger_transfers_per_customer"`
+	TransfersPerCustomer float64          `json:"balance_transactions_per_customer"`
 }
 
 func (e *env) rowStats(ctx context.Context, w *WorldResult, schema string) *RowStats {
@@ -275,12 +274,12 @@ func (e *env) rowStats(ctx context.Context, w *WorldResult, schema string) *RowS
 		}
 	}
 	t := pgx.Identifier{schema}.Sanitize()
-	q("SELECT count(*), count(DISTINCT customer_id) FROM "+t+".ledger_transfers WHERE customer_id IS NOT NULL", &r.LedgerTransfers, &r.Customers)
-	q("SELECT coalesce(max(n), 0) FROM (SELECT count(*) n FROM "+t+".ledger_transfers WHERE customer_id IS NOT NULL GROUP BY customer_id) x", &r.PerCustomerMax)
+	q("SELECT count(*), count(DISTINCT customer_id) FROM "+t+".balance_transactions", &r.Transactions, &r.Customers)
+	q("SELECT coalesce(max(n), 0) FROM (SELECT count(*) n FROM "+t+".balance_transactions GROUP BY customer_id) x", &r.PerCustomerMax)
 	q("SELECT count(*) FROM "+t+".usage_receipts", &r.UsageReceipts)
 	q("SELECT count(*) FROM "+t+".usage_totals", &r.UsageTotals)
 	q("SELECT count(*) FROM "+t+".usage_pending", &r.Pending)
-	if rows, err := e.pool.Query(ctx, "SELECT transfer_type, count(*) FROM "+t+".ledger_transfers GROUP BY 1"); err == nil {
+	if rows, err := e.pool.Query(ctx, "SELECT type, count(*) FROM "+t+".balance_transactions GROUP BY 1"); err == nil {
 		for rows.Next() {
 			var k string
 			var n int64
@@ -304,7 +303,7 @@ func (e *env) rowStats(ctx context.Context, w *WorldResult, schema string) *RowS
 		r.UsageEvents = n
 	}
 	if r.Customers > 0 {
-		r.TransfersPerCustomer = float64(r.LedgerTransfers) / float64(r.Customers)
+		r.TransfersPerCustomer = float64(r.Transactions) / float64(r.Customers)
 	}
 	return r
 }

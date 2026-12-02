@@ -116,7 +116,6 @@ func PaymentFromGen(p gen.BillingPayment) (*Payment, error) {
 		SubscriptionID:    p.SubscriptionID,
 		InvoiceID:         p.InvoiceID,
 		CheckoutSessionID: p.CheckoutSessionID,
-		LedgerTransferID:  p.LedgerTransferID,
 		RefundedPaymentID: p.RefundedPaymentID,
 		Channel:           Channel(p.Channel),
 		TransactionID:     p.TransactionID,

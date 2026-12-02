@@ -641,7 +641,7 @@ func (s *Service) normalizeCredentials(ctx context.Context, rail string, in map[
 // refuseCCBillAccountElsewhere refuses a CCBill account another merchant
 // holds, in any subaccount, before its credentials are probed: DataLink's
 // credentials and its hourly limit are the account's. It is held by a
-// current PSP (pspCurrent) of an undeleted, unretired merchant in the same
+// current PSP (pspCurrent) of an undeleted merchant in the same
 // money class; an archived or superseded one holds nothing.
 func (s *Service) refuseCCBillAccountElsewhere(ctx context.Context, id billing.MerchantID, rail, environment, accountID string) error {
 	if rail != "ccbill" {

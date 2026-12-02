@@ -1045,8 +1045,8 @@ export const billingAdminMessages = {
   "Payment not found": "Payment not found",
   "Invoice not found": "Invoice not found",
   "Customer not found": "Customer not found",
-  "This action is held. Check the merchant's controls and open holds on the Ops page.":
-    "This action is held. Check the merchant's controls and open holds on the Ops page.",
+  "Refunds, revokes and cancels are paused for you after several in a short time. Someone else can clear the hold on the Ops page.":
+    "Refunds, revokes and cancels are paused for you after several in a short time. Someone else can clear the hold on the Ops page.",
   "Billing couldn't check your permissions just now. Try again in a moment.":
     "Billing couldn't check your permissions just now. Try again in a moment.",
   "Your role doesn't allow this.": "Your role doesn't allow this.",
@@ -1059,18 +1059,15 @@ export const billingAdminMessages = {
   "More customers match. Choose one, or search for more of the name or email.":
     "More customers match. Choose one, or search for more of the name or email.",
   "customers match. Choose one.": "customers match. Choose one.",
-  "Activity holds": "Activity holds",
+  "Holds on refunds and cancels": "Holds on refunds and cancels",
   "All merchants together reached the deployment's limit of":
     "All merchants together reached the deployment's limit of",
-  "This merchant reached the limit of": "This merchant reached the limit of",
-  "refunds, provider cancellations or deletions":
-    "refunds, provider cancellations or deletions",
-  "outbound notifications": "outbound notifications",
-  "declined-card vault cleanups": "declined-card vault cleanups",
-  "contact erasures": "contact erasures",
-  "external writes": "external writes",
-  "in an hour.": "in an hour.",
-  "in a day.": "in a day.",
+  "A staff member reached the limit of": "A staff member reached the limit of",
+  "Staff reached the limit of": "Staff reached the limit of",
+  "refunds, revokes or cancels in an hour.":
+    "refunds, revokes or cancels in an hour.",
+  "refunds, revokes or cancels in a day.":
+    "refunds, revokes or cancels in a day.",
   "They are paused at every merchant": "They are paused at every merchant",
   "These are paused": "These are paused",
   "until about": "until about",
@@ -1079,8 +1076,8 @@ export const billingAdminMessages = {
   "Held since": "Held since",
   "Clear hold": "Clear hold",
   "Clear this hold?": "Clear this hold?",
-  "Clearing this hold lets the affected activity resume. A different operator must clear it.":
-    "Clearing this hold lets the affected activity resume. A different operator must clear it.",
+  "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.":
+    "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.",
   "Reason (required)": "Reason (required)",
   "Hold cleared": "Hold cleared",
   "Clearing…": "Clearing…",
@@ -1610,4 +1607,12 @@ export const billingAdminMessages = {
   "This customer's card": "This customer's card",
   "is also on another account:": "is also on another account:",
   "and others": "and others",
+  "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees, per currency and product, for your accountant. A past month reads the same every time.":
+    "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees, per currency and product, for your accountant. A past month reads the same every time.",
+  "Monthly revenue report": "Monthly revenue report",
+  "Net revenue": "Net revenue",
+  "Deferred revenue": "Deferred revenue",
+  "Unspent credit": "Unspent credit",
+  "Credits sold": "Credits sold",
+  "Processor fees": "Processor fees",
 } as const

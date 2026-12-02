@@ -10,8 +10,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-
-	"github.com/open-rails/openrails/internal/externalwrite"
 )
 
 // Ephemeral detokenizing proxy (POST /proxy + BT-PROXY-URL); the caller
@@ -104,11 +102,6 @@ func (c *Client) ProxyForm(ctx context.Context, destinationURL string, form url.
 	destinationURL = strings.TrimSpace(destinationURL)
 	if destinationURL == "" {
 		return nil, errors.New("basistheory: proxy destination url is required")
-	}
-	if strings.EqualFold(strings.TrimSpace(form.Get("type")), "sale") {
-		if err := externalwrite.RequireCharge(ctx, ""); err != nil {
-			return nil, err
-		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/proxy", strings.NewReader(form.Encode()))
 	if err != nil {

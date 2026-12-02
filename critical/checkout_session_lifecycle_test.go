@@ -174,7 +174,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 				require.Nil(t, session.InvoiceID)
 				if held {
 					card := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-					status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{
+					status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
 						Lines: lines, ExpectedTotal: ptr(int64(amount)), Payment: &billing.InvoicePaymentParams{Token: card},
 					}, map[string]string{"Idempotency-Key": "replacement-card"})
 					require.Equal(t, http.StatusCreated, status, string(raw))
@@ -221,6 +221,8 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &session))
 		path := "/v1/me/checkout-sessions/" + session.ID.String()
 		advanceTo(a.world, session.ExpiresAt.Add(time.Minute))
+		bill := billFor(t, a, "claim-after-session-expiry", price)
+		require.Equal(t, billing.InvoiceOpen, bill.Status, "an expired session releases its claim before the pass")
 		require.False(t, runPass(t, fleet))
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -230,8 +232,64 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"checkout.session.expired"}, Limit: 10})
 		require.NoError(t, err)
 		require.Len(t, events.Events, 1, "the worker persisted the expiry")
-		bill := billFor(t, a, "claim-after-session-expiry", price)
-		require.Equal(t, billing.InvoiceOpen, bill.Status)
+	})
+
+	t.Run("OR-J08-S81/a-single-call-purchase-replays-its-session-and-invoice", func(t *testing.T) {
+		a, provider := newPaymentWorld(t)
+		_, price := publicSale(t, a, "one-call-checkout", 9_990_000, nil)
+		const path = "/v1/me/checkout-sessions"
+		params := billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)),
+			Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})},
+		}
+		status, raw := a.request(t, http.MethodPost, path, a.aliceToken, params)
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), string(billing.CodeIdempotencyKeyRequired))
+		require.Empty(t, provider.effects(t))
+		key := map[string]string{"Idempotency-Key": "single-call-checkout"}
+		status, raw = a.request(t, http.MethodPost, path, a.aliceToken, params, key)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var purchased billing.CheckoutSession
+		require.NoError(t, json.Unmarshal(raw, &purchased))
+		require.Equal(t, billing.CheckoutSessionComplete, purchased.Status)
+		require.NotNil(t, purchased.InvoiceID)
+		status, raw = a.request(t, http.MethodPost, path, a.aliceToken, params, key)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var replay billing.CheckoutSession
+		require.NoError(t, json.Unmarshal(raw, &replay))
+		require.Equal(t, purchased.ID, replay.ID)
+		require.Equal(t, purchased.InvoiceID, replay.InvoiceID)
+		require.Len(t, provider.effects(t), 1)
+	})
+
+	t.Run("OR-J08-S82/shoppers-use-checkout-and-can-still-pay-an-issued-bill", func(t *testing.T) {
+		a, provider := newPaymentWorld(t)
+		_, price := publicSale(t, a, "issued-invoice", 9_990_000, nil)
+		lines := []billing.InvoiceLineParams{{PriceID: price.ID}}
+		for _, path := range []string{"/v1/me/invoices", "/v1/me/invoices/preview"} {
+			status, raw := a.request(t, http.MethodPost, path, a.aliceToken, billing.PreviewMyInvoiceParams{Lines: lines})
+			require.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, status, string(raw))
+		}
+		invoice := billFor(t, a, "issued-invoice", price.ID)
+		require.Equal(t, billing.InvoiceOpen, invoice.Status)
+		require.Nil(t, invoice.CheckoutSessionID)
+		path := "/v1/me/invoices/" + invoice.ID.String()
+		status, raw := a.request(t, http.MethodGet, path, a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		status, raw = a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, nil)
+		require.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, status, string(raw))
+		card := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+		payment := billing.PayInvoiceParams{ExpectedTotal: invoice.Total, Payment: billing.InvoicePaymentParams{Token: card}}
+		status, raw = a.request(t, http.MethodPost, path+"/pay", a.aliceToken, payment, map[string]string{"Idempotency-Key": "pay-issued-invoice"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var paid billing.Invoice
+		require.NoError(t, json.Unmarshal(raw, &paid))
+		require.Equal(t, invoice.ID, paid.ID)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
+		require.Nil(t, paid.CheckoutSessionID)
+		status, raw = a.request(t, http.MethodPost, path+"/confirm", a.aliceToken, billing.ConfirmInvoiceParams{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Len(t, provider.effects(t), 1)
 	})
 
 }

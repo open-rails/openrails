@@ -1,0 +1,160 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/google/uuid"
+	"github.com/spf13/cobra"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
+)
+
+// newBalanceAuditCmd recomputes every credit lot's remaining units and every
+// customer's balance and owed from their balance transactions:
+//
+//	openrails balance-audit [--merchant=<slug|id>] [--format=table|json]
+//
+// Exits non-zero on any drift so it can be wired to alerting.
+func newBalanceAuditCmd() *cobra.Command {
+	var (
+		merchantSlug string
+		format       string
+	)
+	cmd := &cobra.Command{
+		Use:          "balance-audit",
+		SilenceUsage: true,
+		Short:        "Verify balances: each credit lot's remaining units and each customer's balance and owed against their balance transactions",
+		Args:         cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			return runBalanceAudit(c, merchantSlug, format)
+		},
+	}
+	cmd.Flags().StringVar(&merchantSlug, "merchant", "", "Merchant public name or id:<uuid> (default: every merchant)")
+	cmd.Flags().StringVar(&format, "format", "table", "Output format: table, json")
+	return cmd
+}
+
+type balanceAuditResult struct {
+	MerchantID   uuid.UUID      `json:"merchant_id"`
+	MerchantSlug string         `json:"merchant_slug"`
+	Report       balance.Report `json:"report"`
+	Err          string         `json:"error,omitempty"`
+}
+
+func runBalanceAudit(cmd *cobra.Command, merchantSlug, format string) error {
+	database, err := openCLIDB(cmd.Context())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = database.Close() }()
+
+	targets, err := balanceAuditTargets(cmd.Context(), database, merchantSlug)
+	if err != nil {
+		return err
+	}
+	results := make([]balanceAuditResult, 0, len(targets))
+	drifted := 0
+	for _, target := range targets {
+		res := balanceAuditResult{MerchantID: target.id.UUID(), MerchantSlug: target.slug}
+		ctx := merchant.WithID(cmd.Context(), target.id)
+		runErr := database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			// The connection is pinned to this merchant; the explicit id is
+			// the predicate that scopes the check.
+			rep, err := balance.Audit(ctx, database.Qx(ctx), target.id.UUID())
+			res.Report = rep
+			return err
+		})
+		if runErr != nil {
+			res.Err = runErr.Error()
+		}
+		if !res.Report.OK() || res.Err != "" {
+			drifted++
+		}
+		results = append(results, res)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(format), "json") {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(map[string]any{"merchants": results, "unhealthy": drifted}); err != nil {
+			return err
+		}
+	} else {
+		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "MERCHANT\tLOTS\tBALANCES\tDETAIL")
+		for _, res := range results {
+			detail := res.Err
+			if detail == "" {
+				var parts []string
+				for _, d := range res.Report.Lots {
+					parts = append(parts, d.String())
+				}
+				for _, d := range res.Report.Balances {
+					parts = append(parts, d.String())
+				}
+				detail = strings.Join(parts, "; ")
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", balanceAuditLabel(res), balanceAuditVerdict(len(res.Report.Lots)), balanceAuditVerdict(len(res.Report.Balances)), detail)
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	}
+	if drifted > 0 {
+		return fmt.Errorf("balance integrity FAILED for %d of %d merchant(s)", drifted, len(results))
+	}
+	fmt.Printf("\nBalance integrity OK across %d merchant(s).\n", len(results))
+	return nil
+}
+
+func balanceAuditVerdict(drifts int) string {
+	if drifts == 0 {
+		return "ok"
+	}
+	return fmt.Sprintf("FAIL(%d)", drifts)
+}
+
+func balanceAuditLabel(res balanceAuditResult) string {
+	if res.MerchantSlug != "" {
+		return res.MerchantSlug
+	}
+	return res.MerchantID.String()
+}
+
+type balanceAuditTarget struct {
+	id   billing.MerchantID
+	slug string
+}
+
+// balanceAuditTargets resolves the merchants to audit: one when --merchant is
+// given, otherwise every merchant on file (an on-demand operator sweep, not a
+// routine per-record job).
+func balanceAuditTargets(ctx context.Context, database *db.DB, merchantSlug string) ([]balanceAuditTarget, error) {
+	if strings.TrimSpace(merchantSlug) != "" {
+		id, err := resolveCLIMerchant(ctx, database, merchantSlug)
+		if err != nil {
+			return nil, err
+		}
+		return []balanceAuditTarget{{id: id, slug: strings.TrimSpace(merchantSlug)}}, nil
+	}
+	rows, err := database.GenDirectory().ListAuditMerchants(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list merchants: %w", err)
+	}
+	out := make([]balanceAuditTarget, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, balanceAuditTarget{id: billing.MerchantID(row.ID), slug: row.Slug})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no merchants on file")
+	}
+	return out, nil
+}

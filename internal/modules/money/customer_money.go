@@ -12,7 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
 // CustomerMoney is a customer's money per currency: its balance in every
@@ -23,8 +23,8 @@ type CustomerMoney struct {
 	Defaults []billing.DefaultPaymentMethod
 }
 
-// CustomersMoney reads the named customers' money: the ledger counters and
-// settings in one read each, then each balance account's pending usage and
+// CustomersMoney reads the named customers' money: the balances rows and
+// settings in one read each, then each balance's pending usage and
 // accrual, and the run-out of each that a running charge draws.
 func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID) (map[uuid.UUID]*CustomerMoney, error) {
 	if s == nil || s.db == nil {
@@ -52,21 +52,14 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 		if err != nil {
 			return err
 		}
-		accounts, err := q.ListCustomersMoneyAccounts(ctx, gen.ListCustomersMoneyAccountsParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: 2 * rows})
+		accounts, err := q.ListCustomersMoneyAccounts(ctx, gen.ListCustomersMoneyAccountsParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
 		if err != nil {
 			return err
 		}
-		balance, owed, hasBalance := map[key]int64{}, map[key]int64{}, map[key]bool{}
+		held, owed, hasBalance := map[key]int64{}, map[key]int64{}, map[key]bool{}
 		for _, a := range accounts {
 			k := key{a.CustomerID, a.Currency}
-			switch ledger.AccountType(a.AccountType) {
-			case ledger.CustomerUnits:
-				balance[k], hasBalance[k] = a.Balance, true
-			case ledger.CustomerOwed:
-				if a.Balance < 0 {
-					owed[k] = -a.Balance
-				}
-			}
+			held[k], owed[k], hasBalance[k] = a.Amount, max(a.Owed, 0), true
 		}
 		settings, err := q.ListCustomersMoneySettings(ctx, gen.ListCustomersMoneySettingsParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
 		if err != nil {
@@ -83,9 +76,9 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 		now := instant(s.now())
 		for _, c := range currencies {
 			k := key{c.CustomerID, c.Currency}
-			bal := &models.MoneyBalance{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, Balance: balance[k], AsOf: now}
+			bal := &models.MoneyBalance{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, Balance: held[k], AsOf: now}
 			if hasBalance[k] {
-				row, err := ledger.ReadUnposted(ctx, q, mid.UUID(), k.customer, k.currency, now, nil)
+				row, err := balance.ReadUnposted(ctx, q, mid.UUID(), k.customer, k.currency, now, nil)
 				if err != nil {
 					return err
 				}
@@ -124,21 +117,18 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 	if err != nil {
 		return nil, err
 	}
-	accounts, err := q.ListCustomersMoneyAccounts(ctx, gen.ListCustomersMoneyAccountsParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, RowLimit: int32(2 * len(catalog.Currencies()))}) // #nosec G115 -- twice the currency registry
+	accounts, err := q.ListCustomersMoneyAccounts(ctx, gen.ListCustomersMoneyAccountsParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, RowLimit: int32(len(catalog.Currencies()))}) // #nosec G115 -- the currency registry
 	if err != nil {
 		return nil, err
 	}
 	now := s.now()
 	out := []billing.CustomerLimit{}
 	for _, a := range accounts {
-		if ledger.AccountType(a.AccountType) != ledger.CustomerUnits {
-			continue
-		}
 		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: a.Currency})
 		if err != nil {
 			return nil, err
 		}
-		accrued, err := ledger.Accrued(ctx, q, mid.UUID(), a.Currency, []uuid.UUID{customer}, now)
+		accrued, err := balance.Accrued(ctx, q, mid.UUID(), a.Currency, []uuid.UUID{customer}, now)
 		if err != nil {
 			return nil, err
 		}
