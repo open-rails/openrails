@@ -152,7 +152,7 @@ func MerchantRevenueReport(r *httprequest.Request) {
 		return
 	}
 	report, err := svc.RevenueReport(r.Request.Context(), params.Month, r.Clock.Now().UTC())
-	if errors.Is(err, metrics.ErrRevenueMonth) {
+	if errors.Is(err, metrics.ErrRevenueMonth) || errors.Is(err, metrics.ErrRevenueMonthAhead) {
 		r.APIError(api.NewAPIError(http.StatusBadRequest, api.ErrorTypeInvalidRequest, billing.CodeInvalidParam, err.Error()).WithParam("month"))
 		return
 	}

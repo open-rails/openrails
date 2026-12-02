@@ -1076,14 +1076,32 @@
       "feature": "merchant_config_edits"
     },
     {
+      "method": "POST",
+      "path": "/v1/metrics/batch",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
       "method": "GET",
       "path": "/v1/metrics/dashboard",
       "auth": "merchant",
       "feature": ""
     },
     {
+      "method": "GET",
+      "path": "/v1/metrics/dispute-programs",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
       "method": "POST",
       "path": "/v1/metrics/query",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
+      "method": "GET",
+      "path": "/v1/metrics/revenue-report",
       "auth": "merchant",
       "feature": ""
     },

@@ -112,11 +112,11 @@ func valErr(fes ...metrics.FieldError) *metrics.ValidationError {
 // ValidateWidgets checks every widget (shape + its query through the metrics
 // compiler) and returns ALL errors at once, widget-indexed, so one round trip
 // fixes everything.
-func ValidateWidgets(widgets []Widget) *metrics.ValidationError {
-	return validateWidgetsAt(widgets, time.Now().UTC())
+func ValidateWidgets(widgets []Widget, zone *time.Location) *metrics.ValidationError {
+	return validateWidgetsAt(widgets, time.Now().UTC(), zone)
 }
 
-func validateWidgetsAt(widgets []Widget, now time.Time) *metrics.ValidationError {
+func validateWidgetsAt(widgets []Widget, now time.Time, zone *time.Location) *metrics.ValidationError {
 	var errs []metrics.FieldError
 	if len(widgets) > MaxWidgets {
 		errs = append(errs, metrics.FieldError{Code: "too_many_widgets", Param: "widgets",
@@ -143,7 +143,7 @@ func validateWidgetsAt(widgets []Widget, now time.Time) *metrics.ValidationError
 				Message: "grid needs x>=0, y>=0, w>=1, h>=1"})
 		}
 		if w.Chart != nil {
-			errs = append(errs, validateChart(w, now, at)...)
+			errs = append(errs, validateChart(w, now, zone, at)...)
 		}
 		if Queryless(w.Viz) {
 			if !emptyQuery(w.Query) {
@@ -152,7 +152,7 @@ func validateWidgetsAt(widgets []Widget, now time.Time) *metrics.ValidationError
 			}
 			continue
 		}
-		plan, verr := metrics.ValidateAt(&w.Query, now)
+		plan, verr := metrics.ValidateIn(&w.Query, now, zone)
 		if verr != nil {
 			for _, fe := range verr.Errors {
 				fe.Param = at("query." + fe.Param)
@@ -189,7 +189,7 @@ func validateWidgetsAt(widgets []Widget, now time.Time) *metrics.ValidationError
 
 // validateChart checks a kpi's chart: a label and measures the metrics
 // compiler takes by day over the widget's range.
-func validateChart(w Widget, now time.Time, at func(string) string) []metrics.FieldError {
+func validateChart(w Widget, now time.Time, zone *time.Location, at func(string) string) []metrics.FieldError {
 	var errs []metrics.FieldError
 	if w.Viz != "kpi" {
 		errs = append(errs, metrics.FieldError{Code: "invalid_widget_chart", Param: at("chart"),
@@ -200,7 +200,7 @@ func validateChart(w Widget, now time.Time, at func(string) string) []metrics.Fi
 			Message: "a chart says what it draws: its label is required"})
 	}
 	q := metrics.Query{Measures: w.Chart.Measures, Filters: w.Chart.Filters, By: append([]string{"time"}, w.Chart.By...), Grain: "day", Range: w.Query.Range}
-	if _, verr := metrics.ValidateAt(&q, now); verr != nil {
+	if _, verr := metrics.ValidateIn(&q, now, zone); verr != nil {
 		for _, fe := range verr.Errors {
 			fe.Param = at("chart." + fe.Param)
 			errs = append(errs, fe)

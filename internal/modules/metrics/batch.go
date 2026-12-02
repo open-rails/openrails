@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -172,17 +174,24 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 // activity there come first by cash, then those customers hold in the
 // merchant's own units.
 func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, page *billing.MetricsPage, allow func(*Plan) error) (Page, error) {
-	measures := []string{"cash", "usage_charged", "credits_sold", "mrr"}
-	activity := billing.QueryMetricsParams{Measures: measures, By: []string{"currency"}, Range: &page.Range}
+	withoutUsage := []string{"cash", "credits_sold", "mrr"}
+	activity := billing.QueryMetricsParams{Measures: append(withoutUsage, "usage_charged"), By: []string{"currency"}, Range: &page.Range}
 	plan, invalid := ValidateIn(&activity, now, zone)
 	if invalid == nil && allow(plan) != nil {
-		activity.Measures = slices.DeleteFunc(slices.Clone(measures), func(m string) bool { return m == "usage_charged" })
+		activity.Measures = withoutUsage
 		plan, invalid = ValidateIn(&activity, now, zone)
 	}
 	if invalid != nil {
 		return Page{}, invalid
 	}
 	res, err := s.Execute(ctx, plan)
+	if errors.Is(err, eventstore.ErrUnavailable) {
+		// The store out of reach fails only the usage lines: the page's
+		// currencies are settled from what PostgreSQL holds.
+		activity.Measures = withoutUsage
+		plan, _ = ValidateIn(&activity, now, zone)
+		res, err = s.Execute(ctx, plan)
+	}
 	if err != nil {
 		return Page{}, err
 	}

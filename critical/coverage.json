@@ -5993,6 +5993,21 @@
       "name": "Metrics rest on provider records: the schema names no undated-renewal, unpriced, reported-evidence, opening or reported-decline measure, dimension or value, and a query naming one is refused"
     },
     {
+      "id": "OR-J53-S43",
+      "journey": "J53",
+      "name": "ClickHouse out of reach or hung leaves the page's currencies and non-usage figures answering normally within 30 seconds, with only usage lines refused as service_unavailable"
+    },
+    {
+      "id": "OR-J53-S44",
+      "journey": "J53",
+      "name": "A fresh merchant's revenue report refuses next month and 2999-12 with invalid_param on month, while the current month answers normally"
+    },
+    {
+      "id": "OR-J53-S45",
+      "journey": "J53",
+      "name": "A Los Angeles merchant's dashboard save and metrics query both refuse a day range touching 400 UTC days but 401 accounting days with range_too_many_buckets"
+    },
+    {
       "id": "OR-J04-S98",
       "journey": "J04",
       "name": "InvoicePayment given the invoice its page already read (just created, or read by the payment page) shows its payment at once and reads it no second time"

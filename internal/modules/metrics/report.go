@@ -18,6 +18,10 @@ import (
 // ErrRevenueMonth refuses a report month that is not YYYY-MM.
 var ErrRevenueMonth = errors.New("month must be YYYY-MM")
 
+// ErrRevenueMonthAhead refuses a month that starts after now: its figures
+// would be today's balances read as if they were that month's.
+var ErrRevenueMonthAhead = errors.New("month has not started")
+
 // reportFigures orders a report's figures; balance accounts map to their
 // opening and closing figures.
 var reportFigures = []billing.RevenueFigure{
@@ -57,6 +61,9 @@ func (s *Service) RevenueReport(ctx context.Context, month string, now time.Time
 		return nil, err
 	}
 	from := calendarutil.DayStart(start.Year(), start.Month(), 1, zone)
+	if from.After(now) {
+		return nil, ErrRevenueMonthAhead
+	}
 	to := calendarutil.DayStart(start.Year(), start.Month()+1, 1, zone)
 	plan := &Plan{Dims: []string{"currency", "account", "product_id"}, From: from, To: to, Zone: zone, AsOf: now.UTC(), Filters: map[string][]string{}}
 	r := &revenueRead{plan: plan, merchant: mid.UUID(), loc: zone, now: now.UTC(),

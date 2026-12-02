@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -62,7 +63,18 @@ func (s *Service) Get(ctx context.Context) (*Dashboard, error) {
 // Put validates and replaces the merchant's dashboard. Every widget query must
 // pass the metrics compiler; errors return widget-indexed and all-at-once.
 func (s *Service) Put(ctx context.Context, widgets []Widget, updatedBy string) (*Dashboard, error) {
-	if verr := ValidateWidgets(widgets); verr != nil {
+	zone := time.UTC
+	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
+	switch {
+	case err == nil:
+		zone, err = time.LoadLocation(settings.Config.AccountingTimezone)
+		if err != nil {
+			return nil, fmt.Errorf("dashboard: accounting timezone: %w", err)
+		}
+	case !errors.Is(err, merchantconfig.ErrNoSettings):
+		return nil, fmt.Errorf("dashboard: settings: %w", err)
+	}
+	if verr := ValidateWidgets(widgets, zone); verr != nil {
 		return nil, verr
 	}
 	merchantID, err := merchant.Require(ctx)
