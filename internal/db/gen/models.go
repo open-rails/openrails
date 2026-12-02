@@ -104,7 +104,7 @@ type BillingChangeLog struct {
 	OperationID *uuid.UUID
 }
 
-// Frozen terms for a purchase in progress. Settlement makes a paid invoice. Retention: an expired session that never reached a provider and received no payment is deleted 397 days after expiry; all other sessions are permanent.
+// Frozen terms for a purchase in progress. Settlement makes a paid invoice. Retention: an expired session with no collection attempt or payment is deleted 397 days after expiry; all other sessions are permanent.
 type BillingCheckoutSession struct {
 	MerchantID           uuid.UUID
 	ID                   uuid.UUID
@@ -620,7 +620,7 @@ type BillingInvoice struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	CustomerID uuid.UUID
-	// customer (the customer's own purchase), merchant (an unpaid invoice the merchant created for them), subscription (a renewal of an engine-owned subscription) or usage (owed charges billed in arrears for a period).
+	// checkout (issued on settlement), customer (the customer's own purchase), merchant (an unpaid invoice the merchant created for them), subscription (a renewal of an engine-owned subscription) or usage (owed charges billed in arrears for a period).
 	Origin string
 	// open (the bill awaits payment or its payment is in progress), paid (paid and fulfilled), canceled or expired (a purchase closed unpaid), void (a renewal its subscription's end left unowed, or a usage invoice the merchant voided), uncollectible (a usage invoice the merchant wrote off; collecting it reopens it).
 	Status   string

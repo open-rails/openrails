@@ -331,21 +331,22 @@ func PaymentMethodsFromGen(rows []gen.BillingPaymentMethod) ([]*PaymentMethod, e
 
 func CollectionAttemptFromGen(c gen.BillingCollectionAttempt) (*CollectionAttempt, error) {
 	m := &CollectionAttempt{
-		ID:             c.ID,
-		CustomerID:     c.CustomerID,
-		InvoiceID:      c.InvoiceID,
-		Rail:           Rail(c.Rail),
-		Status:         CollectionAttemptStatus(c.Status),
-		Amount:         c.Amount,
-		Currency:       c.Currency,
-		ExpiresAt:      c.ExpiresAt,
-		Reference:      c.Reference,
-		TransactionID:  c.TransactionID,
-		PaymentID:      c.PaymentID,
-		SubscriptionID: c.SubscriptionID,
-		PspID:          c.PspID,
-		CreatedAt:      c.CreatedAt,
-		UpdatedAt:      c.UpdatedAt,
+		ID:                c.ID,
+		CustomerID:        c.CustomerID,
+		InvoiceID:         c.InvoiceID,
+		CheckoutSessionID: c.CheckoutSessionID,
+		Rail:              Rail(c.Rail),
+		Status:            CollectionAttemptStatus(c.Status),
+		Amount:            c.Amount,
+		Currency:          c.Currency,
+		ExpiresAt:         c.ExpiresAt,
+		Reference:         c.Reference,
+		TransactionID:     c.TransactionID,
+		PaymentID:         c.PaymentID,
+		SubscriptionID:    c.SubscriptionID,
+		PspID:             c.PspID,
+		CreatedAt:         c.CreatedAt,
+		UpdatedAt:         c.UpdatedAt,
 	}
 	if err := FromJSONB(c.Metadata, &m.Metadata, "collection_attempts.metadata"); err != nil {
 		return nil, err

@@ -2223,6 +2223,7 @@ CREATE UNIQUE INDEX checkout_sessions_open_lines_key ON billing.checkout_session
     WHERE status = 'open' AND payment_status <> 'processing' AND lines_digest IS NOT NULL;
 CREATE UNIQUE INDEX checkout_sessions_pay_url_key ON billing.checkout_sessions (pay_url_secret_hash)
     WHERE pay_url_secret_hash IS NOT NULL;
+CREATE INDEX checkout_sessions_id_idx ON billing.checkout_sessions (id);
 CREATE INDEX checkout_sessions_customer_created_idx ON billing.checkout_sessions (merchant_id, customer_id, created_at DESC, id DESC);
 CREATE INDEX checkout_sessions_created_idx ON billing.checkout_sessions (merchant_id, created_at DESC, id DESC);
 CREATE INDEX checkout_sessions_due_idx ON billing.checkout_sessions (merchant_id, expires_at)
@@ -3150,7 +3151,8 @@ CREATE TABLE billing.solana_pay_receipts (
     CONSTRAINT solana_pay_receipts_payment_id_fkey FOREIGN KEY (merchant_id, payment_id) REFERENCES billing.payments (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT solana_pay_receipts_disposition_check CHECK (
         (disposition = 'credited' AND payment_id IS NOT NULL AND (review_reason IS NULL OR review_reason = 'overpaid'))
-        OR (disposition = 'review' AND payment_id IS NULL AND review_reason IN ('already_paid', 'late', 'underpaid', 'session_closed', 'wrong_asset', 'unreadable', 'settle_failed'))
+        OR (disposition = 'review' AND ((payment_id IS NULL AND review_reason IN ('already_paid', 'late', 'underpaid', 'session_closed', 'wrong_asset', 'unreadable', 'settle_failed'))
+            OR (payment_id IS NOT NULL AND review_reason = 'session_closed')))
         OR (disposition = 'duplicate' AND payment_id IS NULL AND review_reason = 'claimed_elsewhere')
         OR (disposition = 'ignored' AND payment_id IS NULL AND review_reason IS NULL)
     ),

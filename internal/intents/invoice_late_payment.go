@@ -61,7 +61,11 @@ func RefundLatePayment(ctx context.Context, d *db.DB, payment *models.Payment, c
 		"rail": string(payment.Rail), "transaction_id": payment.TransactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
 	}
 	if refund == "" {
-		action += " Refund it at the provider."
+		if payment.Rail == models.RailSolana {
+			action += " Refund the transfer from the merchant wallet."
+		} else {
+			action += " Refund it at the provider."
+		}
 	} else {
 		action += " Confirm the queued refund completes."
 		evidence["refund_intent_idempotency_key"] = refund

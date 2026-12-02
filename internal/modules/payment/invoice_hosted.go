@@ -479,6 +479,8 @@ func (s *CollectionAttemptService) CheckoutNextAction(ctx context.Context, sessi
 		return nil, err
 	}
 	switch {
+	case attempt.Rail == string(models.RailSolana):
+		return s.solanaAction(checkoutPayable(session), *attempt), nil
 	case hostedAttempt(*attempt), ccbillAttempt(*attempt):
 		return invoiceHostedAction(*attempt), nil
 	}
@@ -494,7 +496,7 @@ func (s *CollectionAttemptService) CheckoutNextAction(ctx context.Context, sessi
 }
 
 // ConfirmCheckout verifies the current attempt after the customer acted.
-func (s *CollectionAttemptService) ConfirmCheckout(ctx context.Context, session *checkout.Session, principal billingauth.Payer) (InvoiceCharge, error) {
+func (s *CollectionAttemptService) ConfirmCheckout(ctx context.Context, session *checkout.Session, principal billingauth.Payer, signature string) (InvoiceCharge, error) {
 	if session.PaymentStatus != string(billing.InvoicePaymentRequiresAction) && session.PaymentStatus != string(billing.InvoicePaymentProcessing) {
 		return InvoiceCharge{}, nil
 	}
@@ -503,6 +505,8 @@ func (s *CollectionAttemptService) ConfirmCheckout(ctx context.Context, session 
 		return InvoiceCharge{}, err
 	}
 	switch {
+	case attempt.Rail == string(models.RailSolana):
+		return InvoiceCharge{}, s.confirmInvoiceSolana(ctx, *attempt, signature)
 	case hostedAttempt(*attempt):
 		return s.confirmInvoiceHosted(ctx, *attempt)
 	case ccbillAttempt(*attempt):

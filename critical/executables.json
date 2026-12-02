@@ -3282,6 +3282,11 @@
     "OR-J08-S79": [
       "TestCheckoutSessionLifecycle/OR-J08-S79/the-expiry-pass-releases-claims-on-an-unpaid-checkout"
     ],
+    "OR-J08-S80": [
+      "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout",
+      "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout/still-buyable",
+      "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout/claimed-by-a-bill"
+    ],
     "OR-J08-S75": [
       "TestMerchantInvoicesStayOpen/OR-J08-S75/money-on-a-void-bill-is-refunded"
     ],

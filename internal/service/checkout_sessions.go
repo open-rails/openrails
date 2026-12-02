@@ -228,7 +228,7 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	return view, outcome.Failed, err
 }
 
-func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID, p billing.ConfirmInvoiceParams) (*billing.CheckoutSession, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -239,7 +239,11 @@ func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor
 		return nil, err
 	}
 	if session.Status == string(billing.CheckoutSessionOpen) {
-		if _, err := s.rt.CollectionAttemptService.ConfirmCheckout(ctx, session, actor.Principal); err != nil {
+		var signature string
+		if p.Signature != nil {
+			signature = strings.TrimSpace(*p.Signature)
+		}
+		if _, err := s.rt.CollectionAttemptService.ConfirmCheckout(ctx, session, actor.Principal, signature); err != nil {
 			return nil, err
 		}
 		session, err = s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())
@@ -281,11 +285,7 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 		return nil, err
 	}
 	if view.Payment.Status != billing.InvoicePaymentProcessing {
-		for _, option := range options {
-			if option.Rail != billing.RailSolana {
-				view.PaymentOptions = append(view.PaymentOptions, option)
-			}
-		}
+		view.PaymentOptions = append(view.PaymentOptions, options...)
 	}
 	return &view, nil
 }

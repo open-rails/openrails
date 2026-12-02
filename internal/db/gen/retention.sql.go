@@ -35,7 +35,7 @@ WHERE merchant_id = $1::uuid
   AND id IN (
     SELECT ca.id FROM billing.collection_attempts ca
     WHERE ca.merchant_id = $1::uuid
-      AND ca.status = 'expired' AND ca.deleted_at IS NULL
+      AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
       AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
       AND ca.expires_at < $2::timestamptz
       AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
@@ -458,7 +458,7 @@ FROM (
     (SELECT DISTINCT ca.merchant_id AS mid
        FROM billing.collection_attempts ca
       WHERE ($1::uuid IS NULL OR ca.merchant_id > $1::uuid)
-        AND ca.status = 'expired' AND ca.deleted_at IS NULL
+        AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
         AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
         AND ca.expires_at < $6::timestamptz
         AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
@@ -471,6 +471,17 @@ FROM (
       WHERE ($1::uuid IS NULL OR o.merchant_id > $1::uuid)
         AND o.collection_owner = 'engine' AND o.status IN ('canceled', 'expired') AND o.payment_id IS NULL AND o.attempt_id IS NULL
         AND COALESCE(o.canceled_at, o.expired_at) < $7::timestamptz
+      ORDER BY 1 LIMIT $3::int)
+    UNION
+    (SELECT DISTINCT c.merchant_id AS mid
+       FROM billing.checkout_sessions c
+      WHERE ($1::uuid IS NULL OR c.merchant_id > $1::uuid)
+        AND c.status = 'expired' AND c.payment_id IS NULL AND c.attempt_id IS NULL
+        AND c.expired_at < $7::timestamptz
+        AND NOT EXISTS (
+            SELECT 1 FROM billing.collection_attempts ca
+            WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
+        )
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT wh.merchant_id AS mid

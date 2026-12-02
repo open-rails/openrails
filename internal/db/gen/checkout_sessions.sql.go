@@ -323,6 +323,37 @@ func (q *Queries) CreateCheckoutSessionLine(ctx context.Context, arg CreateCheck
 	return err
 }
 
+const deleteExpiredUnattemptedCheckouts = `-- name: DeleteExpiredUnattemptedCheckouts :execrows
+DELETE FROM billing.checkout_sessions c
+WHERE (c.merchant_id, c.id) IN (
+    SELECT pending.merchant_id, pending.id
+    FROM billing.checkout_sessions pending
+    WHERE pending.merchant_id = $1::uuid AND pending.status = 'expired'
+      AND pending.payment_id IS NULL AND pending.attempt_id IS NULL
+      AND pending.expired_at < $2::timestamptz
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.collection_attempts ca
+          WHERE ca.merchant_id = pending.merchant_id AND ca.checkout_session_id = pending.id
+      )
+    ORDER BY pending.expired_at
+    LIMIT $3::int
+)
+`
+
+type DeleteExpiredUnattemptedCheckoutsParams struct {
+	MerchantID uuid.UUID
+	Before     time.Time
+	RowLimit   int32
+}
+
+func (q *Queries) DeleteExpiredUnattemptedCheckouts(ctx context.Context, arg DeleteExpiredUnattemptedCheckoutsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredUnattemptedCheckouts, arg.MerchantID, arg.Before, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const expireCheckoutSession = `-- name: ExpireCheckoutSession :execrows
 UPDATE billing.checkout_sessions
 SET status = 'expired', payment_status = 'requires_payment_method',
@@ -802,6 +833,41 @@ func (q *Queries) SetCheckoutPaymentPending(ctx context.Context, arg SetCheckout
 		arg.MerchantID,
 		arg.ID,
 		arg.AttemptID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const settleCheckoutCollectionAttempt = `-- name: SettleCheckoutCollectionAttempt :execrows
+UPDATE billing.collection_attempts
+SET status = 'succeeded', payment_id = $1::uuid,
+    transaction_id = $2::text, updated_at = $3::timestamptz
+WHERE merchant_id = $4::uuid AND id = $5::uuid
+  AND checkout_session_id = $6::uuid
+  AND status <> 'succeeded' AND deleted_at IS NULL
+`
+
+type SettleCheckoutCollectionAttemptParams struct {
+	PaymentID         uuid.UUID
+	TransactionID     string
+	Now               time.Time
+	MerchantID        uuid.UUID
+	ID                uuid.UUID
+	CheckoutSessionID uuid.UUID
+}
+
+// Once the provider proves that money moved, retain that receipt even for an
+// expired or declined attempt. Another sale never replaces its first receipt.
+func (q *Queries) SettleCheckoutCollectionAttempt(ctx context.Context, arg SettleCheckoutCollectionAttemptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, settleCheckoutCollectionAttempt,
+		arg.PaymentID,
+		arg.TransactionID,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+		arg.CheckoutSessionID,
 	)
 	if err != nil {
 		return 0, err

@@ -418,6 +418,8 @@ func (s *CollectionAttemptService) PayCheckout(ctx context.Context, session *che
 	}
 	target := checkoutPayable(session)
 	switch {
+	case in.Solana != nil:
+		return s.paySolana(ctx, in, target)
 	case in.Hosted != nil:
 		return s.payHosted(ctx, in, target)
 	case in.Card != nil || in.PaymentMethodID != uuid.Nil:

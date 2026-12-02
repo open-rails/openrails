@@ -5168,6 +5168,11 @@
       "name": "The expiry pass closes an overdue unpaid checkout, releases its ownership claims, and records its expiry without an invoice"
     },
     {
+      "id": "OR-J08-S80",
+      "journey": "J08",
+      "name": "A verified Solana transfer completes an expired checkout within its quote window or is held for refund when an open bill holds the product"
+    },
+    {
       "id": "OR-J08-S75",
       "journey": "J08",
       "name": "A provider payment observed after a merchant bill was voided is recorded and refunded without fulfilling its lines"

@@ -195,3 +195,10 @@ SET status = 'succeeded', payment_id = sqlc.arg(payment_id)::uuid,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
   AND status <> 'succeeded' AND deleted_at IS NULL;
+
+-- name: GetCheckoutSessionMerchant :many
+SELECT checkout.merchant_id
+FROM billing.checkout_sessions checkout
+JOIN billing.merchants m ON m.id = checkout.merchant_id
+WHERE checkout.id = sqlc.arg(id)::uuid AND m.deleted_at IS NULL AND m.status = 'active'
+LIMIT 2;

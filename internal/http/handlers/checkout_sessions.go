@@ -170,7 +170,11 @@ func ConfirmMyCheckoutSession(r *httprequest.Request) {
 	if actor == nil || svc == nil {
 		return
 	}
-	session, err := svc.ConfirmCheckoutSession(r.Request.Context(), *actor, id)
+	var p billing.ConfirmInvoiceParams
+	if !r.BindOptionalJSON(&p) {
+		return
+	}
+	session, err := svc.ConfirmCheckoutSession(r.Request.Context(), *actor, id, p)
 	writeCheckout(r, session, err)
 }
 
