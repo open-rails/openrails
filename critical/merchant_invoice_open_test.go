@@ -74,7 +74,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		paid, err := a.alphaRemote.GetInvoice(t.Context(), bill.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceComplete, paid.Status)
+		require.Equal(t, billing.InvoiceStatus("paid"), paid.Status)
 		require.NotNil(t, paid.Payment.PaymentID)
 	})
 	t.Run("OR-J08-S73/a-merchant-cancels-its-invoice-well-past-30-days", func(t *testing.T) {

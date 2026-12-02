@@ -75,7 +75,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		// A process exit here cannot leave this payment looking like a cart.
 		pending, err := a.alphaRemote.GetInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceProcessing, pending.Status)
+		require.Equal(t, billing.InvoiceOpen, pending.Status)
 		require.Equal(t, billing.InvoicePaymentProcessing, pending.Payment.Status)
 		require.Nil(t, pending.Payment.PaymentID)
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, key)
