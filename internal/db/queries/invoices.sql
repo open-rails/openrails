@@ -40,7 +40,7 @@ SELECT
                     WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.kind IN ('level', 'cancel') AND l.occurred_at <= sqlc.arg(at)::timestamptz
                       AND l.subscription_id IN (SELECT s.id FROM billing.subscriptions s
                                                 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid)
-                    ORDER BY l.subscription_id, l.kind, l.occurred_at DESC, l.imported, l.id DESC) y
+                    ORDER BY l.subscription_id, l.kind, l.occurred_at DESC, l.id DESC) y
               GROUP BY y.subscription_id) n
             WHERE n.level > 0 AND (n.ends_at IS NULL OR n.ends_at > sqlc.arg(at)::timestamptz))::boolean AS has_mrr;
 

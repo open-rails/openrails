@@ -78,8 +78,10 @@ func forRestate(ctx context.Context) bool { v, _ := ctx.Value(restateKey{}).(boo
 // what it adds while live changed (two for a move to another product or
 // currency), a cancel row when a cancel is decided, reversed or amended, and
 // a risk row when the reason its MRR is at risk changed. old is the row
-// before the write, nil for an insert. Nothing is written at an end: reads
-// take it from the cancel row.
+// before the write, nil for an insert. No row is dated before the
+// subscription's latest fact: the lock orders its writes, whatever clock
+// dated them. Nothing is written at an end: reads take it from the cancel
+// row.
 func Record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, who Who) error {
 	if s == nil || old != nil && !factsDiffer(old, s) && who.Reason == "" {
 		return nil
@@ -112,7 +114,23 @@ func Record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription
 	if r, ok := riskRow(s, last["risk"]); ok {
 		rows = append(rows, r)
 	}
-	return appendRows(ctx, q, s.MerchantID, rows)
+	return appendRows(ctx, q, s.MerchantID, notBefore(rows, latest))
+}
+
+// notBefore dates rows no earlier than the latest of a subscription's facts.
+func notBefore(rows []logRow, latest []gen.LatestMRRLogRow) []logRow {
+	var floor time.Time
+	for _, l := range latest {
+		if l.OccurredAt.After(floor) {
+			floor = l.OccurredAt
+		}
+	}
+	for i := range rows {
+		if rows[i].OccurredAt.Before(floor) {
+			rows[i].OccurredAt = floor
+		}
+	}
+	return rows
 }
 
 // CancelReason is the staff or system reason of the subscription's open
@@ -344,9 +362,10 @@ func riskRow(s *gen.BillingSubscription, prev *gen.LatestMRRLogRow) (logRow, boo
 	return r, true
 }
 
-// logRow is an mrr_log row as its writer encodes it.
+// logRow is an mrr_log row as its writer encodes it; ord is its place in
+// the write, which its id follows.
 type logRow struct {
-	ID             uuid.UUID  `json:"id"`
+	Ord            int        `json:"ord"`
 	SubscriptionID uuid.UUID  `json:"subscription_id"`
 	CustomerID     uuid.UUID  `json:"customer_id"`
 	Kind           string     `json:"kind"`
@@ -358,6 +377,7 @@ type logRow struct {
 	MRR            *int64     `json:"mrr"`
 	Cause          *string    `json:"cause"`
 	Imported       *bool      `json:"imported"`
+	Returned       *bool      `json:"returned"`
 	Action         *string    `json:"action"`
 	CancelType     *string    `json:"cancel_type"`
 	DecidedAt      *time.Time `json:"decided_at"`
@@ -369,13 +389,16 @@ type logRow struct {
 }
 
 func newRow(s *gen.BillingSubscription, kind string, at time.Time) logRow {
-	return logRow{ID: uuid.Must(uuid.NewV7()), SubscriptionID: s.ID, CustomerID: s.CustomerID, Kind: kind, OccurredAt: truncate(at)}
+	return logRow{SubscriptionID: s.ID, CustomerID: s.CustomerID, Kind: kind, OccurredAt: truncate(at)}
 }
 
 // appendRows writes rows, in order, under the transaction's change id.
 func appendRows(ctx context.Context, q *gen.Queries, merchant uuid.UUID, rows []logRow) error {
 	if len(rows) == 0 {
 		return nil
+	}
+	for i := range rows {
+		rows[i].Ord = i
 	}
 	body, err := json.Marshal(rows)
 	if err != nil {

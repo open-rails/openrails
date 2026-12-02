@@ -17,11 +17,11 @@ WITH c AS (
     SELECT COALESCE(NULLIF(current_setting('openrails.mrr_change_id', true), ''),
                     set_config('openrails.mrr_change_id', uuidv7()::text, true))::uuid AS id
 )
-INSERT INTO billing.mrr_log (merchant_id, id, subscription_id, customer_id, kind, occurred_at, change_id, currency, product_id, price_id,
+INSERT INTO billing.mrr_log (merchant_id, subscription_id, customer_id, kind, occurred_at, change_id, currency, product_id, price_id,
     mrr_before, mrr, cause, imported, returned, action, cancel_type, decided_at, ends_at, reason, actor, origin, risk_reason)
-SELECT $1::uuid, r.id, r.subscription_id, r.customer_id, r.kind, r.occurred_at, c.id, r.currency, r.product_id, r.price_id,
+SELECT $1::uuid, r.subscription_id, r.customer_id, r.kind, r.occurred_at, c.id, r.currency, r.product_id, r.price_id,
     r.mrr_before, r.mrr, r.cause, r.imported,
-    CASE WHEN r.kind = 'level' THEN r.mrr_before = 0 AND r.mrr > 0 AND EXISTS (
+    CASE WHEN r.kind = 'level' THEN r.mrr_before = 0 AND r.mrr > 0 AND (COALESCE(r.returned, false) OR EXISTS (
         SELECT 1 FROM billing.subscriptions s
         WHERE s.merchant_id = $1::uuid AND s.customer_id = r.customer_id AND s.deleted_at IS NULL
           AND s.started_at < r.occurred_at AND s.id <> r.subscription_id
@@ -31,12 +31,13 @@ SELECT $1::uuid, r.id, r.subscription_id, r.customer_id, r.kind, r.occurred_at, 
                           AND b.status = 'complete' AND b.total > 0)
                OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = s.merchant_id AND y.subscription_id = s.id
                           AND y.status IN ('succeeded', 'refunded') AND y.amount > 0)
-               OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.outcome = 'approved')))
+               OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.outcome = 'approved'))))
     END,
     r.action, r.cancel_type, r.decided_at, r.ends_at, r.reason, r.actor, r.origin, r.risk_reason
-FROM c CROSS JOIN jsonb_to_recordset($2::jsonb) AS r(id uuid, subscription_id uuid, customer_id uuid, kind text, occurred_at timestamptz,
-    currency text, product_id uuid, price_id uuid, mrr_before bigint, mrr bigint, cause text, imported boolean, action text, cancel_type text,
-    decided_at timestamptz, ends_at timestamptz, reason text, actor text, origin text, risk_reason text)
+FROM c CROSS JOIN jsonb_to_recordset($2::jsonb) AS r(ord int, subscription_id uuid, customer_id uuid, kind text, occurred_at timestamptz,
+    currency text, product_id uuid, price_id uuid, mrr_before bigint, mrr bigint, cause text, imported boolean, returned boolean, action text,
+    cancel_type text, decided_at timestamptz, ends_at timestamptz, reason text, actor text, origin text, risk_reason text)
+ORDER BY r.ord
 `
 
 type AppendMRRLogParams struct {
@@ -44,18 +45,20 @@ type AppendMRRLogParams struct {
 	Rows       []byte
 }
 
-// The facts one write records, under one change id per transaction. A level
-// entering from none records whether its customer had paid for another
-// subscription by then: a paid bill, its paid checkout, a payment or an
-// approved charge.
+// The facts one write records, in order (their ids follow it), under one
+// change id per transaction. A level entering from none records whether its
+// customer had paid for another subscription by then: a paid bill, its paid
+// checkout, a payment or an approved charge, or the history it restates
+// said so (returned).
 func (q *Queries) AppendMRRLog(ctx context.Context, arg AppendMRRLogParams) error {
 	_, err := q.db.Exec(ctx, appendMRRLog, arg.MerchantID, arg.Rows)
 	return err
 }
 
-const deleteImportedMRRLevels = `-- name: DeleteImportedMRRLevels :exec
-DELETE FROM billing.mrr_log
-WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid AND kind = 'level' AND imported
+const deleteImportedMRRLevels = `-- name: DeleteImportedMRRLevels :many
+DELETE FROM billing.mrr_log l
+WHERE l.merchant_id = $1::uuid AND l.subscription_id = $2::uuid AND l.kind = 'level' AND l.imported
+RETURNING l.occurred_at, l.currency::text AS currency, l.product_id::uuid AS product_id, l.returned::boolean AS returned
 `
 
 type DeleteImportedMRRLevelsParams struct {
@@ -63,10 +66,38 @@ type DeleteImportedMRRLevelsParams struct {
 	SubscriptionID uuid.UUID
 }
 
-// The subscription's history a read wrote, which its restate writes again.
-func (q *Queries) DeleteImportedMRRLevels(ctx context.Context, arg DeleteImportedMRRLevelsParams) error {
-	_, err := q.db.Exec(ctx, deleteImportedMRRLevels, arg.MerchantID, arg.SubscriptionID)
-	return err
+type DeleteImportedMRRLevelsRow struct {
+	OccurredAt time.Time
+	Currency   string
+	ProductID  uuid.UUID
+	Returned   bool
+}
+
+// The subscription's history a read wrote, which its restate writes again:
+// each entry's instant, currency, product and whether it was a return.
+func (q *Queries) DeleteImportedMRRLevels(ctx context.Context, arg DeleteImportedMRRLevelsParams) ([]DeleteImportedMRRLevelsRow, error) {
+	rows, err := q.db.Query(ctx, deleteImportedMRRLevels, arg.MerchantID, arg.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeleteImportedMRRLevelsRow
+	for rows.Next() {
+		var i DeleteImportedMRRLevelsRow
+		if err := rows.Scan(
+			&i.OccurredAt,
+			&i.Currency,
+			&i.ProductID,
+			&i.Returned,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const firstLiveMRRLevels = `-- name: FirstLiveMRRLevels :many
@@ -121,10 +152,11 @@ func (q *Queries) FirstLiveMRRLevels(ctx context.Context, arg FirstLiveMRRLevels
 }
 
 const latestMRRLog = `-- name: LatestMRRLog :many
-SELECT DISTINCT ON (l.kind) l.kind, l.currency, l.product_id, l.price_id, l.mrr, l.action, l.cancel_type, l.decided_at, l.ends_at, l.reason, l.risk_reason
+SELECT DISTINCT ON (l.kind) l.kind, l.occurred_at, l.currency, l.product_id, l.price_id, l.mrr, l.action, l.cancel_type, l.decided_at, l.ends_at, l.reason,
+       l.risk_reason
 FROM billing.mrr_log l
 WHERE l.merchant_id = $1::uuid AND l.subscription_id = $2::uuid
-ORDER BY l.kind, l.occurred_at DESC, l.imported, l.id DESC
+ORDER BY l.kind, l.occurred_at DESC, l.id DESC
 `
 
 type LatestMRRLogParams struct {
@@ -134,6 +166,7 @@ type LatestMRRLogParams struct {
 
 type LatestMRRLogRow struct {
 	Kind       string
+	OccurredAt time.Time
 	Currency   *string
 	ProductID  *uuid.UUID
 	PriceID    *uuid.UUID
@@ -146,8 +179,9 @@ type LatestMRRLogRow struct {
 	RiskReason *string
 }
 
-// A subscription's latest fact of each kind, a live level before history at
-// one instant: what its next change is measured against.
+// A subscription's latest fact of each kind, in the order they were
+// appended: what its next change is measured against, and the instant none
+// of its facts is dated before.
 func (q *Queries) LatestMRRLog(ctx context.Context, arg LatestMRRLogParams) ([]LatestMRRLogRow, error) {
 	rows, err := q.db.Query(ctx, latestMRRLog, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
@@ -159,6 +193,7 @@ func (q *Queries) LatestMRRLog(ctx context.Context, arg LatestMRRLogParams) ([]L
 		var i LatestMRRLogRow
 		if err := rows.Scan(
 			&i.Kind,
+			&i.OccurredAt,
 			&i.Currency,
 			&i.ProductID,
 			&i.PriceID,

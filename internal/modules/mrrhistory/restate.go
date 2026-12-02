@@ -138,8 +138,17 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		if err := q.NameRestatedSubscription(ctx, s.ID.String()); err != nil {
 			return err
 		}
-		if err := q.DeleteImportedMRRLevels(ctx, gen.DeleteImportedMRRLevelsParams{MerchantID: merchant, SubscriptionID: s.ID}); err != nil {
+		deleted, err := q.DeleteImportedMRRLevels(ctx, gen.DeleteImportedMRRLevelsParams{MerchantID: merchant, SubscriptionID: s.ID})
+		if err != nil {
 			return fmt.Errorf("delete %s's history: %w", s.ID, err)
+		}
+		// An entry its history said was a return stays one: the payments
+		// that showed it may since have been pruned.
+		returned := map[entry]bool{}
+		for _, d := range deleted {
+			if d.Returned {
+				returned[entry{truncate(d.OccurredAt), d.Currency, d.ProductID}] = true
+			}
 		}
 		if s.PriceID == nil || prices[*s.PriceID] == nil {
 			continue
@@ -168,8 +177,20 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		// next subscription is new, not a reactivation.
 		if s.StartedAt != nil && !(sp.ends != nil && len(bills[s.ID]) == 0) {
 			for _, h := range spanLines(sp, bills[s.ID], versions[s.ID], prices) {
-				rows = append(rows, levelRows(s, level{currency: h.currency, product: h.product, price: h.price, mrr: h.before},
-					level{currency: h.currency, product: h.product, price: h.price, mrr: h.after}, h.at, h.cause, true)...)
+				// History precedes the first live change: its step there is
+				// dated a microsecond before it.
+				if hasLive && !h.at.Before(sp.cutoff) {
+					h.at = sp.cutoff.Add(-time.Microsecond)
+				}
+				written := levelRows(s, level{currency: h.currency, product: h.product, price: h.price, mrr: h.before},
+					level{currency: h.currency, product: h.product, price: h.price, mrr: h.after}, h.at, h.cause, true)
+				if h.before == 0 && returned[entry{h.at, h.currency, h.product}] {
+					for j := range written {
+						yes := true
+						written[j].Returned = &yes
+					}
+				}
+				rows = append(rows, written...)
 			}
 		}
 		// A level the read changed after the subscription's live writes: the
@@ -181,7 +202,7 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 			}
 			for j := range latest {
 				if latest[j].Kind == "level" {
-					rows = append(rows, levelRows(s, prevLevel(&latest[j]), now, asOf, CauseRenewed, false)...)
+					rows = append(rows, notBefore(levelRows(s, prevLevel(&latest[j]), now, asOf, CauseRenewed, false), latest)...)
 				}
 			}
 		}
@@ -190,6 +211,13 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		return err
 	}
 	return appendRows(ctx, q, merchant, rows)
+}
+
+// entry is a history's level entering a product in a currency at an instant.
+type entry struct {
+	at       time.Time
+	currency string
+	product  uuid.UUID
 }
 
 // endOf is when a canceled subscription's MRR ends: an upgrade at its

@@ -60,7 +60,7 @@ ORDER BY 1;
 SELECT m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS monthly_amount
 FROM (SELECT DISTINCT ON (l.merchant_id, l.subscription_id) l.merchant_id, l.subscription_id, l.currency, l.mrr
       FROM billing.mrr_log l WHERE l.kind = 'level'
-      ORDER BY l.merchant_id, l.subscription_id, l.occurred_at DESC, l.imported, l.id DESC) m
+      ORDER BY l.merchant_id, l.subscription_id, l.occurred_at DESC, l.id DESC) m
 JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
 JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 WHERE s.status = 'active' AND s.deleted_at IS NULL AND (pr.billing_interval_hours > 0 OR pr.billing_interval_months > 0)

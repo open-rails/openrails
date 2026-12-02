@@ -34,6 +34,7 @@ func TestMRRFacts(t *testing.T) {
 	t.Run("OR-J42-S61/nothing-is-written-at-a-period-end-and-no-fact-is-dated-ahead", nothingWrittenAtAnEnd)
 	t.Run("OR-J42-S62/a-restate-writes-the-same-history-twice-and-the-log-refuses-any-other-change", restateIsIdempotent)
 	t.Run("OR-J42-S63/two-subscriptions-of-one-customer-change-at-once-without-waiting-on-each-other", customerChangesDoNotWait)
+	t.Run("OR-J42-S64/a-write-stamped-before-the-latest-fact-lands-after-it", lateStampedWritesLandInOrder)
 }
 
 // usdOnly filters a metrics query to dollars.
@@ -454,14 +455,16 @@ func (r rawMRR) insert(t *testing.T, customer uuid.UUID, ref string, start *time
 	return id
 }
 
-// change sets set on the subscription at at in tx and records it.
-func (r rawMRR) change(ctx context.Context, tx pgx.Tx, id uuid.UUID, at time.Time, set string) error {
+// change sets set (its arguments from $4) on the subscription, stamped at at,
+// in tx and records it.
+func (r rawMRR) change(ctx context.Context, tx pgx.Tx, id uuid.UUID, at time.Time, set string, args ...any) error {
 	q, ids := gen.New(tx), []uuid.UUID{id}
 	old, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: r.mid, Ids: ids})
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, "UPDATE billing.subscriptions SET "+set+", row_version = row_version + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2", r.mid, id, at); err != nil {
+	if _, err := tx.Exec(ctx, "UPDATE billing.subscriptions SET "+set+", row_version = row_version + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
+		append([]any{r.mid, id, at}, args...)...); err != nil {
 		return err
 	}
 	written, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: r.mid, Ids: ids})
@@ -588,4 +591,63 @@ func customerChangesDoNotWait(t *testing.T) {
 	require.NoError(t, <-done)
 	require.Equal(t, []string{mrrKind("USD", "new", 30_000_000), mrrKind("USD", "expansion", 30_000_000), mrrKind("USD", "expansion", 30_000_000),
 		mrrKind("USD", "expansion", 30_000_000)}, mrrKinds(mrrMoves(t, w, w.alpha, billing.CustomerID(customer))), "every change counts, a movement each transaction")
+}
+
+// lateStampedWritesLandInOrder: a writer stamped by an earlier clock (SQL
+// now() at its transaction's start, another instance's) commits after a
+// later write under the subscription's lock. Its facts land after the latest:
+// the level chain counts every seat change in order, and an amended end
+// after its decision moves the end.
+func lateStampedWritesLandInOrder(t *testing.T) {
+	r := newRawMRR(t, "s64-member")
+	w := r.w
+	base := w.clock.Now().Truncate(time.Second)
+	started := base.Add(-10 * 24 * time.Hour)
+	customer := r.customer(t)
+	id := r.insert(t, customer, "s64-member", &started, started)
+	write := func(at time.Time, set string, args ...any) {
+		t.Helper()
+		require.NoError(t, r.database.MerchantTx(r.ctx, func(ctx context.Context, tx pgx.Tx) error { return r.change(ctx, tx, id, at, set, args...) }))
+	}
+	write(base.Add(3*time.Hour), "quantity = 2")
+	write(base.Add(1*time.Hour), "quantity = 3")
+	write(base.Add(4*time.Hour), "quantity = 1")
+	decided, ends, amended := base.Add(6*time.Hour), base.Add(20*24*time.Hour), base.Add(15*24*time.Hour)
+	write(decided, "status = 'canceled', cancel_type = 'user', canceled_at = $4, ended_at = $5", decided, ends)
+	write(base.Add(5*time.Hour), "ended_at = $4", amended)
+	w.clock.Advance(7 * time.Hour)
+
+	var at []time.Time
+	rows, err := w.pool.Query(t.Context(), "SELECT occurred_at FROM "+booksTable(w, "mrr_log")+" WHERE merchant_id = $1 AND subscription_id = $2 ORDER BY id", r.mid, id)
+	require.NoError(t, err)
+	at, err = pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	require.NoError(t, err)
+	for i := 1; i < len(at); i++ {
+		require.False(t, at[i].Before(at[i-1]), "fact %d is dated before the one appended before it: %v", i, at)
+	}
+	decisions := cancelDecisions(t, w, r.mid, id)
+	require.Len(t, decisions, 2)
+	require.Equal(t, "amended", decisions[1].Action)
+	require.True(t, decisions[1].EndsAt.Equal(amended))
+
+	now := mrrDerived(t, w, r.mid, w.clock.Now(), "SELECT level, mrr, ends_at FROM mrr_now WHERE subscription_id = $2", id)
+	defer now.Close()
+	require.True(t, now.Next())
+	var level, mrr int64
+	var endsAt *time.Time
+	require.NoError(t, now.Scan(&level, &mrr, &endsAt))
+	now.Close()
+	require.EqualValues(t, 30_000_000, level, "one seat at the last write")
+	require.EqualValues(t, 30_000_000, mrr, "it adds until its amended end")
+	require.NotNil(t, endsAt)
+	require.True(t, endsAt.Equal(amended), "the amended end is the end: %s", endsAt)
+	sum, err := pgx.CollectExactlyOneRow(mrrDerived(t, w, r.mid, w.clock.Now(), "SELECT COALESCE(sum(delta), 0)::bigint FROM mrr_ln WHERE subscription_id = $2 AND occurred_at <= $3",
+		id, w.clock.Now()), pgx.RowTo[int64])
+	require.NoError(t, err)
+	require.EqualValues(t, 30_000_000, sum, "the level chain sums to the level: no change is counted twice or lost")
+	churn, err := pgx.CollectRows(mrrDerived(t, w, r.mid, settledBy(t, w), "SELECT occurred_at FROM mrr_mv WHERE customer_id = $2 AND kind = 'churn'", customer),
+		pgx.RowTo[time.Time])
+	require.NoError(t, err)
+	require.Len(t, churn, 1)
+	require.True(t, churn[0].Equal(amended), "the churn falls at the amended end: %s", churn[0])
 }

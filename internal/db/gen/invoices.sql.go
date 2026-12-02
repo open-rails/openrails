@@ -372,7 +372,7 @@ SELECT
                     WHERE l.merchant_id = $1::uuid AND l.kind IN ('level', 'cancel') AND l.occurred_at <= $4::timestamptz
                       AND l.subscription_id IN (SELECT s.id FROM billing.subscriptions s
                                                 WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid)
-                    ORDER BY l.subscription_id, l.kind, l.occurred_at DESC, l.imported, l.id DESC) y
+                    ORDER BY l.subscription_id, l.kind, l.occurred_at DESC, l.id DESC) y
               GROUP BY y.subscription_id) n
             WHERE n.level > 0 AND (n.ends_at IS NULL OR n.ends_at > $4::timestamptz))::boolean AS has_mrr
 `

@@ -80,39 +80,39 @@ func Derived(asOf string) string {
   GROUP BY c.merchant_id, c.subscription_id, c.customer_id, c.ep
 ),
 mrr_ev AS (
-  SELECT r.merchant_id, r.subscription_id, r.customer_id, r.occurred_at AS at, 0 AS ord, CASE WHEN r.imported THEN 0 ELSE 1 END AS imp, r.id,
+  SELECT r.merchant_id, r.subscription_id, r.customer_id, r.occurred_at AS at, 0 AS ord, r.id,
          'level'::text AS ty, r.currency, r.product_id, r.price_id, r.mrr_before, r.mrr, r.cause, r.change_id AS change_key, r.imported, r.returned,
          0 AS c, NULL::text AS risk_reason, NULL::text AS risk_before
   FROM mrr_rows r WHERE r.kind = 'level'
   UNION ALL
-  SELECT e.merchant_id, e.subscription_id, e.customer_id, e.ends_at, 1, 1, e.id, 'end', NULL, NULL, NULL, NULL, NULL,
+  SELECT e.merchant_id, e.subscription_id, e.customer_id, e.ends_at, 1, e.id, 'end', NULL, NULL, NULL, NULL, NULL,
          CASE e.cancel_type WHEN 'user' THEN 'canceled' WHEN 'merchant' THEN 'merchant_canceled' WHEN 'chargeback' THEN 'chargeback'
               WHEN 'upgrade' THEN 'upgrade' WHEN 'expired' THEN 'expired' WHEN 'abandoned' THEN 'expired' ELSE 'unknown' END,
          CASE WHEN e.ends_at <= e.stated_at THEN e.stated_change END, false, false, 1, NULL, NULL
   FROM mrr_ep e WHERE e.reversed_at IS NULL OR e.ends_at < e.reversed_at
   UNION ALL
-  SELECT e.merchant_id, e.subscription_id, e.customer_id, e.reversed_at, 2, 1, e.reversed_id, 'resume', NULL, NULL, NULL, NULL, NULL,
+  SELECT e.merchant_id, e.subscription_id, e.customer_id, e.reversed_at, 2, e.reversed_id, 'resume', NULL, NULL, NULL, NULL, NULL,
          'resumed', e.reversed_change, false, false, -1, NULL, NULL
   FROM mrr_ep e WHERE e.ends_at < e.reversed_at
   UNION ALL
-  SELECT r.merchant_id, r.subscription_id, r.customer_id, r.occurred_at, 3, 1, r.id, 'risk', NULL, NULL, NULL, NULL, NULL, NULL, r.change_id, false, false,
+  SELECT r.merchant_id, r.subscription_id, r.customer_id, r.occurred_at, 3, r.id, 'risk', NULL, NULL, NULL, NULL, NULL, NULL, r.change_id, false, false,
          0, r.risk_reason, lag(r.risk_reason) OVER (PARTITION BY r.subscription_id ORDER BY r.occurred_at, r.id)
   FROM mrr_rows r WHERE r.kind = 'risk'
 ),
 mrr_s1 AS (
   SELECT v.*, count(*) FILTER (WHERE v.ty = 'level') OVER w AS gl, count(*) FILTER (WHERE v.ty = 'risk') OVER w AS gr, sum(v.c) OVER w AS ended
   FROM mrr_ev v
-  WINDOW w AS (PARTITION BY v.subscription_id ORDER BY v.at, v.ord, v.imp, v.id ROWS UNBOUNDED PRECEDING)
+  WINDOW w AS (PARTITION BY v.subscription_id ORDER BY v.at, v.ord, v.id ROWS UNBOUNDED PRECEDING)
 ),
 mrr_st AS (
   SELECT v.*, first_value(v.currency) OVER wl AS l_currency, first_value(v.product_id) OVER wl AS l_product,
          first_value(v.price_id) OVER wl AS l_price, COALESCE(first_value(v.mrr) OVER wl, 0) AS l_mrr, first_value(v.risk_reason) OVER wr AS r
   FROM mrr_s1 v
-  WINDOW wl AS (PARTITION BY v.subscription_id, v.gl ORDER BY v.at, v.ord, v.imp, v.id),
-         wr AS (PARTITION BY v.subscription_id, v.gr ORDER BY v.at, v.ord, v.imp, v.id)
+  WINDOW wl AS (PARTITION BY v.subscription_id, v.gl ORDER BY v.at, v.ord, v.id),
+         wr AS (PARTITION BY v.subscription_id, v.gr ORDER BY v.at, v.ord, v.id)
 ),
 mrr_lx AS (
-  SELECT s.merchant_id, s.subscription_id, s.customer_id, s.at AS occurred_at, s.ord, s.imp, s.id, s.ty, s.cause, s.change_key, s.imported, s.returned,
+  SELECT s.merchant_id, s.subscription_id, s.customer_id, s.at AS occurred_at, s.ord, s.id, s.ty, s.cause, s.change_key, s.imported, s.returned,
          CASE WHEN s.ty = 'level' THEN s.currency ELSE s.l_currency END AS currency,
          CASE WHEN s.ty = 'level' THEN s.product_id ELSE s.l_product END AS product_id,
          CASE WHEN s.ty = 'level' THEN s.price_id ELSE s.l_price END AS price_id,
@@ -125,7 +125,7 @@ mrr_ln AS (
   SELECT x.merchant_id, x.id, x.subscription_id, x.customer_id, x.currency, x.product_id, x.price_id, x.occurred_at, x.mrr_before, x.mrr_after,
          x.mrr_after - x.mrr_before AS delta, (x.mrr_after > 0)::int - (x.mrr_before > 0)::int AS subscriber_delta, x.cause, x.imported,
          x.returned AND x.mrr_before = 0 AS returned, x.change_key,
-         CASE WHEN sum(x.mrr_after - x.mrr_before) OVER g <> 0 THEN first_value(x.id) OVER (g ORDER BY x.ord, x.imp, x.id) END AS movement_id
+         CASE WHEN sum(x.mrr_after - x.mrr_before) OVER g <> 0 THEN first_value(x.id) OVER (g ORDER BY x.ord, x.id) END AS movement_id
   FROM mrr_lx x
   WHERE x.ty <> 'risk' AND x.mrr_before <> x.mrr_after
   WINDOW g AS (PARTITION BY x.customer_id, x.currency, x.change_key, x.occurred_at)
@@ -180,8 +180,8 @@ mrr_ri AS (
   FROM (SELECT x.merchant_id, x.subscription_id, x.currency, x.occurred_at AS at,
                sum(CASE WHEN x.risk_after IS NOT NULL THEN x.mrr_after ELSE 0 END - CASE WHEN x.risk_before IS NOT NULL THEN x.mrr_before ELSE 0 END) AS risk_delta,
                sum(x.mrr_after - x.mrr_before) AS mrr_delta,
-               (array_agg(x.risk_after ORDER BY x.ord DESC, x.imp DESC, x.id DESC))[1] AS reason,
-               (array_agg(x.product_id ORDER BY x.ord DESC, x.imp DESC, x.id DESC))[1] AS product_id,
+               (array_agg(x.risk_after ORDER BY x.ord DESC, x.id DESC))[1] AS reason,
+               (array_agg(x.product_id ORDER BY x.ord DESC, x.id DESC))[1] AS product_id,
                bool_or(x.cause IN ('prune', 'upgrade')) AS superseded, bool_or(x.cause IN ('canceled', 'merchant_canceled')) AS voluntary
         FROM mrr_lx x WHERE x.currency IS NOT NULL
         GROUP BY x.merchant_id, x.subscription_id, x.currency, x.occurred_at) k
@@ -212,8 +212,8 @@ mrr_now AS ` + NowSQL("mrr_rows", "true", asOf)
 // (aliased r) where where holds: (merchant_id, subscription_id, customer_id,
 // currency, product_id, price_id, level: what it adds while live, mrr: what
 // it adds at at, ends_at: its MRR's end still ahead, cancel_type, risk_reason
-// and risk_at, its latest reason and when it was recorded). A latest row of
-// each kind: a live one before history at one instant.
+// and risk_at, its latest reason and when it was recorded): the latest row
+// of each kind by (occurred_at, id), the order it was appended in.
 func NowSQL(from, where, at string) string {
 	return `(SELECT n.merchant_id, n.subscription_id, n.customer_id, n.currency, n.product_id, n.price_id, COALESCE(n.level, 0) AS level,
        CASE WHEN n.ends_at <= ` + at + ` THEN 0 ELSE COALESCE(n.level, 0) END AS mrr,
@@ -231,7 +231,7 @@ func NowSQL(from, where, at string) string {
                      r.product_id, r.price_id, r.mrr, r.action, r.cancel_type, r.decided_at, r.ends_at, r.risk_reason
               FROM ` + from + ` r
               WHERE ` + where + ` AND r.occurred_at <= ` + at + `
-              ORDER BY r.subscription_id, r.kind, r.occurred_at DESC, r.imported, r.id DESC) y
+              ORDER BY r.subscription_id, r.kind, r.occurred_at DESC, r.id DESC) y
         GROUP BY y.merchant_id, y.subscription_id, y.customer_id) n)`
 }
 

@@ -3203,6 +3203,11 @@
       "name": "Two subscriptions of one customer change in two open transactions at once without either waiting on the other"
     },
     {
+      "id": "OR-J42-S64",
+      "journey": "J42",
+      "name": "A write stamped by an earlier clock than the subscription's latest MRR fact lands after it: the level chain counts every change in order and an amended end after its decision moves the end and the churn"
+    },
+    {
       "id": "OR-J42-S44",
       "journey": "J42",
       "name": "Over an imported book whose PSP cannot be read, every metrics read reports its known-through and what awaits it: cash and payments after it are missing, not zero, each subscription keeps its last known state, a rebill due in the gap is in no rebill count, at-risk counts none of it, and the result is incomplete from its known-through"
