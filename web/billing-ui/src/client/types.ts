@@ -408,6 +408,7 @@ export type InvoiceLine = z.infer<typeof invoiceLineSchema>
  */
 export const invoiceSchema = z.object({
   id: z.string(),
+  checkout_session_id: z.string().nullish(),
   customer_id: z.string(),
   origin: z.string(),
   /** Only `engine` invoices accept generic payment commands. */
