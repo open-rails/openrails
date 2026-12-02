@@ -21,12 +21,12 @@ var limitsRoutes = []Route{
 	{Method: GET, Path: "/v1/catalog/limits/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetLimit", Level: LevelRead,
 		Args:      []any{""},
 		Cache:     billing.ReadMeters,
-		Doc:       "GetLimit reads one product allowance.",
+		Doc:       "GetLimit reads one metered limit.",
 		Responses: []Reply{{200, billing.Limit{}}}, Errors: codes(billing.CodeLimitNotFound), Handler: h(handlers.GetLimit)},
 	{Method: PUT, Path: "/v1/catalog/limits/{key}", EventStore: true, Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetLimit", Level: LevelUpdate,
 		Args: []any{""},
 		Doc: "SetLimit declares the limit under key whole, creating it or changing it. A limit with windows keeps " +
-			"its product, measurement and window (billing.ErrConflict).",
+			"its audience, measurement and window (billing.ErrConflict).",
 		Request: billing.SetLimitParams{}, Responses: []Reply{{200, billing.Limit{}}}, Errors: codes(limitErrors...), Handler: h(handlers.SetLimit)},
 
 	{Method: GET, Path: "/v1/app/limits", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "ListCustomerLimits",
@@ -47,12 +47,6 @@ var limitsRoutes = []Route{
 			"movement of the customer's balance.",
 		Request: billing.SyncLeasesParams{}, Responses: []Reply{{200, billing.SyncLeasesResult{}}},
 		Errors: codes("currency_unsupported", "idempotency_key_reused", "invalid_param", "resource_conflict", billing.CodeLeaseNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageOutOfOrder), Handler: h(handlers.SyncLeases)},
-	{Method: POST, Path: "/v1/admin/customers/{customer_id}/limit-adjustments", EventStore: true, Group: Admin, Auth: AuthMerchant, Name: "AdjustCustomerLimit", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
-		Args: []any{billing.CustomerID{}},
-		Doc: "AdjustCustomerLimit adds params.Amount to the capacity of the customer's current window of " +
-			"params.Limit only, and answers where it stands after. A retry with the same params.SourceID answers " +
-			"the line without adding again; other terms under it are billing.ErrIdempotencyKeyReused.",
-		Request: billing.AdjustCustomerLimitParams{}, Responses: []Reply{{200, billing.CustomerLimit{}}}, Errors: withCustomer("idempotency_key_reused", "invalid_param", billing.CodeLimitNotFound), Handler: h(handlers.AdjustCustomerLimit)},
 	{Method: POST, Path: "/v1/admin/customers/{customer_id}/limit-resets", EventStore: true, Group: Admin, Auth: AuthMerchant, Name: "ResetCustomerLimit", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
 		Args:    []any{billing.CustomerID{}},
 		Doc:     "ResetCustomerLimit starts a new counting boundary for the rest of the customer's calendar week or month. Live holds remain. A repeated SourceID returns the current standing without resetting again.",

@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/alerting"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -47,6 +48,7 @@ var kinds = map[string]time.Duration{
 	convergejob.Kind:                     DefaultTimeout,
 	disputejob.MonitorKind:               DefaultTimeout,
 	disputejob.ProtectionKind:            DefaultTimeout,
+	merchantconfig.TierRefreshKind:       DefaultTimeout,
 	alerting.DeliveryKind:                DefaultTimeout,
 	billingfact.SendKind:                 DefaultTimeout,
 	wake.Kind:                            DefaultTimeout,

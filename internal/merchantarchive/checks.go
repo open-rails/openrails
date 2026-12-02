@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 )
 
 // Every OpenRails-owned table has an explicit decision. These are deployment/operations
@@ -42,8 +43,7 @@ var excludedTables = map[string]string{
 	"rebill_cycles":              "rebill analytics: expected rebills, derived from subscriptions",
 	"idempotency_keys":           "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
 	"dashboard_configs":          "presentation",
-	"customer_contacts":          "a copy of the merchant's directory; the directory provisions the destination again",
-	"customer_messages":          "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
+	delivery.Table:               "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
 	"provisioning_tokens":        "credentials; the destination mints its own",
 	"carts":                      "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
 	"operation_log":              "the source deployment's record of the provider operations it ran: operator evidence, never moved",
@@ -56,7 +56,7 @@ var excludedTables = map[string]string{
 	"solana_pay_receipts":        "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
 	"network_activity_daily":        "derived: rebuilt from the payments, disputes and fraud_reports restored (paymentlog.Rebuild)",
-	"customer_paid_totals":          "derived: rebuilt from the payments restored (paymentlog.Rebuild)",
+	"customer_tiers":                "derived: evaluated from the payments restored (paymentlog.Rebuild)",
 	"imports":                       "import working state: the destination imports its book and pulls its PSPs again",
 	"import_records":                "import working state: what each source id landed as; the destination imports again",
 	"provider_catalog_objects":      "provider observations; the destination observes again",
@@ -78,7 +78,7 @@ var excludedColumns = map[string]string{
 	"merchant_controls":            "merchant_id writes rebills_held destructive_armed first_pull_completed_at inbox_restore_required changed_by reason changed_at",
 	"run_leases":                   "key holder expires_at claimed_at",
 	"solana_crankers":              "name public_key pinned_at",
-	"merchants":                    "id slug status permission_group_id tenant_id created_at updated_at deleted_at retired_at group_release_completed_at catalog_revision slug_changed_at",
+	"merchants":                    "id slug status permission_group_id tenant_id created_at updated_at deleted_at retired_at group_release_completed_at catalog_revision slug_changed_at tier_rules_revision tier_rules_digest tier_rules_generation",
 	"merchant_slug_aliases":        "slug merchant_id expires_at created_at",
 	"psp_sync_state":               "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
 	"webhook_health_daily":         "merchant_id psp_id custodian_id day_at rejected drift",
@@ -90,8 +90,7 @@ var excludedColumns = map[string]string{
 	"idempotency_keys":             "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
 	"carts":                        "merchant_id customer_id lines last_changed_at created_at",
 	"dashboard_configs":            "merchant_id layout updated_at updated_by",
-	"customer_contacts":            "merchant_id customer_id email display_name user_name active provisioned_at directory_updated_at created_at updated_at",
-	"customer_messages":            "merchant_id id customer_id event_id event_type channel status attempts last_error_code recipient sent_at created_at updated_at",
+	delivery.Table:                 "scope_id id subject_id source_id category channel status attempts last_error_code address sent_at created_at updated_at",
 	"provisioning_tokens":          "merchant_id id name declared token_sha256 last_used_at created_at",
 	"notification_issue_revisions": "merchant_id customer_id issue_key revision withdrawn source_event",
 	"operation_log":                "merchant_id id occurred_at actor source object_type object_id action changes reason request_id operation_id rail psp_id custodian_id subscription_id",
@@ -106,7 +105,7 @@ var excludedColumns = map[string]string{
 	"operator_finding_records":     "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
 
 	"price_keys":                    "merchant_id product_id key revision created_at updated_at",
-	"customer_paid_totals":          "merchant_id customer_id currency net_paid_amount first_paid_at",
+	"customer_tiers":                "merchant_id customer_id currency earned_tier next_tier_at rules_generation",
 	"network_activity_daily":        "merchant_id psp_id rail network currency day_at sales sales_amount refunds refund_amount chargebacks chargeback_amount fraud_chargebacks fraud_chargeback_amount fraud_reports fraud_report_amount",
 	"ledger_type_totals":            "merchant_id book currency account_type psp_id credits_posted debits_posted",
 	"ledger_daily":                  "merchant_id book currency account_type bucket_at transfer_type psp_id product_id credits debits",
@@ -119,9 +118,9 @@ var excludedColumns = map[string]string{
 // credential watermarks, or explicitly excluded raw/operational
 // data. A new unclassified column fails closed even when currently empty.
 var omittedColumns = map[string]string{
-	// A customer's own sign-in is evidence about the person, and an archive is
-	// the merchant's to edit: the customer signs in again at the destination.
-	"customers": "signed_in_at",
+	// Sign-ins and the directory's copy belong to the source deployment.
+	// The customer signs in and the directory provisions again at the destination.
+	"customers": "signed_in_at contact_email contact_display_name contact_user_name contact_active contact_provisioned_at contact_directory_updated_at contact_updated_at",
 	// How many transactions a daily read answered is the source's own read;
 	// the destination's first daily read counts its own. page is an
 	// interrupted bulk verification's cursor: its rows stay at the source.
@@ -363,13 +362,13 @@ var referenceChecks = []rowCheck{
 
 	// A paid lot keeps its invoice line's promise: the frozen benefit per
 	// unit, and the line's amount as what was paid for it.
-	{"credit_grants", `payment_id IS NOT NULL AND NOT EXISTS (
-  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=credit_grants.payment_id
-    AND p.status='succeeded' AND p.customer_id=credit_grants.customer_id AND p.currency=credit_grants.paid_currency
+	{"credit_lots", `payment_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=credit_lots.payment_id
+    AND p.status='succeeded' AND p.customer_id=credit_lots.customer_id AND p.currency=credit_lots.paid_currency
     AND EXISTS (SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.invoice_id=p.invoice_id
-        AND l.product_id=credit_grants.product_id AND l.credit_grant IS NOT NULL
-        AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=credit_grants.units
-        AND l.amount=credit_grants.paid_amount))`},
+        AND l.product_id=credit_lots.product_id AND l.credit_grant IS NOT NULL
+        AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=credit_lots.units
+        AND l.amount=credit_lots.paid_amount))`},
 
 	{"provider_intents", `intent_type='nmi_vault_delete' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
           (m.id::text=(CASE WHEN provider_intents.intent_type='initial_membership' THEN provider_intents.payload->'terms'->>'payment_method_id' ELSE provider_intents.payload->>'payment_method_id' END) OR
@@ -407,21 +406,16 @@ var referenceChecks = []rowCheck{
 	// currency of a lot that paid it: of the lot it names (a spend, a
 	// reversal's share), else of one that paid its line (a recognition).
 	{"ledger_transfers", `(customer_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=ledger_transfers.customer_id))
-	 OR (credit_grant_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.credit_grants g
-   WHERE g.merchant_id=$1 AND g.id=ledger_transfers.credit_grant_id AND (
-     g.customer_id=ledger_transfers.customer_id OR (
-       ledger_transfers.customer_id IS NULL AND g.paid_amount IS NOT NULL
-       AND ledger_transfers.transfer_type='credit_refund_funding'
-       AND NOT EXISTS(SELECT 1 FROM billing.ledger_accounts a WHERE a.merchant_id=$1
-         AND a.id IN (ledger_transfers.debit_account_id,ledger_transfers.credit_account_id) AND a.customer_id IS NOT NULL)))))
+	 OR (credit_grant_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.credit_lots g
+   WHERE g.merchant_id=$1 AND g.id=ledger_transfers.credit_grant_id AND g.customer_id=ledger_transfers.customer_id))
 	 OR (invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=ledger_transfers.invoice_id AND o.customer_id=ledger_transfers.customer_id
 	   AND (o.currency=ledger_transfers.currency
 	     OR ledger_transfers.book='general' AND o.currency <> ALL(` + registryCurrencies + `)
-	       AND (ledger_transfers.credit_grant_id IS NOT NULL AND EXISTS(SELECT 1 FROM billing.credit_grants g
+	       AND (ledger_transfers.credit_grant_id IS NOT NULL AND EXISTS(SELECT 1 FROM billing.credit_lots g
 	           JOIN billing.ledger_transfers s ON s.merchant_id=g.merchant_id AND s.credit_grant_id=g.id
 	           WHERE g.merchant_id=$1 AND g.id=ledger_transfers.credit_grant_id AND g.paid_currency=ledger_transfers.currency AND s.book='units' AND s.invoice_id=o.id)
 	         OR ledger_transfers.credit_grant_id IS NULL AND EXISTS(SELECT 1 FROM billing.ledger_transfers s
-	           JOIN billing.credit_grants g ON g.merchant_id=s.merchant_id AND g.id=s.credit_grant_id
+	           JOIN billing.credit_lots g ON g.merchant_id=s.merchant_id AND g.id=s.credit_grant_id
 	           WHERE s.merchant_id=$1 AND s.source='order_line' AND s.source_id=ledger_transfers.invoice_line_id::text AND s.book='units'
 	             AND g.paid_currency=ledger_transfers.currency)))))
 	 OR (invoice_line_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.id=ledger_transfers.invoice_line_id AND l.invoice_id=ledger_transfers.invoice_id))

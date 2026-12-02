@@ -163,17 +163,17 @@ WITH scope AS (
     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
       AND (sqlc.narg(customer_id)::uuid IS NULL OR c.id = sqlc.narg(customer_id)::uuid)
     UNION
-    SELECT o.customer_id FROM billing.customer_contacts me
-    JOIN billing.customer_contacts o ON o.merchant_id = me.merchant_id AND lower(o.email) = lower(me.email)
-    WHERE me.merchant_id = sqlc.arg(merchant_id)::uuid AND me.customer_id = sqlc.narg(customer_id)::uuid AND me.email IS NOT NULL
+    SELECT o.id FROM billing.customers me
+    JOIN billing.customers o ON o.merchant_id = me.merchant_id AND lower(o.contact_email) = lower(me.contact_email)
+    WHERE me.merchant_id = sqlc.arg(merchant_id)::uuid AND me.id = sqlc.narg(customer_id)::uuid AND me.contact_email IS NOT NULL
 ), live AS (
     SELECT s.id, s.customer_id, s.product_id, s.tier_group, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
-           CASE WHEN t.price_id IS NOT NULL THEN t.amount END AS provider_amount, CASE WHEN t.price_id IS NOT NULL THEN t.currency END AS provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.email), '') AS email,
+           CASE WHEN t.price_id IS NOT NULL THEN t.amount END AS provider_amount, CASE WHEN t.price_id IS NOT NULL THEN t.currency END AS provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.contact_email), '') AS email,
            ARRAY(SELECT pe.entitlement::text FROM billing.product_entitlements pe
                  WHERE pe.merchant_id = s.merchant_id AND pe.product_id = s.product_id AND pe.removed_at IS NULL)::text[] AS entitlements
     FROM billing.subscriptions s
     JOIN scope ON scope.customer_id = s.customer_id
-    LEFT JOIN billing.customer_contacts cc ON cc.merchant_id = s.merchant_id AND cc.customer_id = s.customer_id
+    JOIN billing.customers cc ON cc.merchant_id = s.merchant_id AND cc.id = s.customer_id
     -- Its terms at at: the version of its provider schedule in force then.
     LEFT JOIN LATERAL (
         (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,

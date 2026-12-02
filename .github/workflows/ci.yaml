@@ -443,6 +443,7 @@ jobs:
       # The browser job checks them; the journeys load the builds.
       - name: Build the browser artifacts
         run: bash scripts/check.sh browser-build
+      # PgBouncer and browser dependencies both use the runner package manager.
       - name: Services are ready
         run: bash scripts/ci-services.sh ready
       - name: Install the browser used by public client cases

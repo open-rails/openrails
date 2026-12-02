@@ -113,6 +113,9 @@ func announceInvoiceChange(ctx context.Context, d *db.DB, s merchantconfig.Setti
 		return fmt.Errorf("lock delinquency customer: %w", err)
 	}
 	a, err := load(ctx, q, after.MerchantID, s, Key{after.CustomerID, after.Currency}, now)
+	if errors.Is(err, merchantconfig.ErrTierPending) {
+		return nil // The pass announces it once its tier is known.
+	}
 	if err != nil {
 		return err
 	}
@@ -212,6 +215,9 @@ func Pass(ctx context.Context, d *db.DB, now time.Time) error {
 				return err
 			}
 			a, err := load(ctx, q, mid.UUID(), s, Key{c.CustomerID, c.Currency}, now)
+			if errors.Is(err, merchantconfig.ErrTierPending) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -262,11 +268,22 @@ func MerchantPolicyChange(ctx context.Context, d *db.DB, previous, current merch
 	}
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := d.NewWithPgxTx(tx).Gen(ctx)
-		before, err := loadAll(ctx, q, mid.UUID(), previous, nil, now)
+		load := func(s merchantconfig.Settings) ([]*account, error) {
+			return loadAllWithTier(ctx, q, mid.UUID(), s, nil, now, func(in gen.ListCustomerPolicyInputsRow) (string, error) {
+				key := merchantconfig.TierAccount{CustomerID: in.CustomerID, Currency: in.Currency}
+				inputs, err := merchantconfig.PaymentTierInputs(ctx, q, mid.UUID(), []merchantconfig.TierAccount{key})
+				if err != nil {
+					return "", err
+				}
+				payment := inputs[key]
+				return s.TrustTier(in.Currency, in.Tier, payment.NetPaidAmount, payment.FirstPaidAt, now), nil
+			})
+		}
+		before, err := load(previous)
 		if err != nil {
 			return err
 		}
-		after, err := loadAll(ctx, q, mid.UUID(), current, nil, now)
+		after, err := load(current)
 		if err != nil {
 			return err
 		}
