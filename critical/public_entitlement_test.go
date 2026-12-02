@@ -576,6 +576,7 @@ func TestPublicEntitlements(t *testing.T) {
 			require.NoError(t, err)
 			invoice, err := a.alpha.CreateInvoice(t.Context(), "gated-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 			require.NoError(t, err, "a customer holding the key is invoiced")
+			whileHeld := a.clock.Now().Add(30 * time.Minute)
 			// The key lapses before the money arrives outside OpenRails.
 			a.clock.Advance(2 * time.Hour)
 			_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "bank-gated"})
@@ -583,6 +584,12 @@ func TestPublicEntitlements(t *testing.T) {
 			read, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
 			require.NoError(t, err)
 			require.NotEqual(t, billing.InvoicePaid, read.Status)
+			// Money the customer paid while holding the key buys it, recorded late.
+			_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "bank-gated-on-time", PaidAt: &whileHeld})
+			require.NoError(t, err, "the key is checked when the customer paid")
+			read, err = a.alpha.GetInvoice(t.Context(), invoice.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.InvoicePaid, read.Status)
 		})
 	})
 }

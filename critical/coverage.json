@@ -6475,7 +6475,7 @@
     {
       "id": "OR-J27-S24",
       "journey": "J27",
-      "name": "A tier change into a product with required entitlements, and a staff-recorded payment of an invoice for one, are refused entitlement_required when the customer does not hold them, as a purchase is"
+      "name": "A tier change into a product with required entitlements, and a staff-recorded payment of an invoice for one, are refused entitlement_required when the customer does not hold them, as a purchase is; a recorded payment is checked at the time the customer paid"
     },
     {
       "id": "OR-J06-S156",
