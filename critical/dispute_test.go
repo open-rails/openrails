@@ -1181,9 +1181,9 @@ func disputeMastercardLag(t *testing.T) {
 func recordSales(t *testing.T, a *authorityWorld, base billing.PaymentID, day time.Time, brand string, n int, deleted bool) {
 	t.Helper()
 	_, err := a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
-		` (merchant_id, channel, rail, psp_id, transaction_id, amount, list_amount, currency, status, purchased_at, customer_id, invoice_id, money_movement, card_brand, deleted_at)
+		` (merchant_id, channel, rail, psp_id, transaction_id, amount, currency, occurred_at, customer_id, invoice_id, card_brand, deleted_at)
 		SELECT b.merchant_id, b.channel, b.rail, b.psp_id, 'recorded-' || $3::text || '-' || ($5::boolean)::text || '-' || to_char($4::timestamptz, 'YYYYMMDD') || '-' || g,
-			b.amount, b.list_amount, b.currency, 'succeeded', $4::timestamptz, b.customer_id, b.invoice_id, 'rail', $3::text, CASE WHEN $5::boolean THEN $4::timestamptz END
+			b.amount, b.currency, $4::timestamptz, b.customer_id, b.invoice_id, $3::text, CASE WHEN $5::boolean THEN $4::timestamptz END
 		FROM `+pgx.Identifier{a.schema, "payments"}.Sanitize()+` b, generate_series(1, $6::int) g
 		WHERE b.merchant_id = $1 AND b.id = $2`,
 		a.alpha.MerchantID().UUID(), base.UUID(), brand, day, deleted, n)

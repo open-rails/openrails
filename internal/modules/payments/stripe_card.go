@@ -104,28 +104,26 @@ func LinkStripeInvoicePayment(ctx context.Context, database *db.DB, invoiceID, c
 	if err != nil {
 		return err
 	}
-	metadata := map[string]any{"stripe_invoice_id": invoiceID}
+	metadata := map[string]any{}
 	if chargeID = strings.TrimSpace(chargeID); chargeID != "" {
 		metadata["stripe_charge_id"] = chargeID
 	}
 	if paymentIntentID = strings.TrimSpace(paymentIntentID); paymentIntentID != "" {
 		metadata["stripe_payment_intent_id"] = paymentIntentID
 	}
+	aliases := compactStrings(chargeID, paymentIntentID)
+	if len(aliases) == 0 {
+		return nil
+	}
 	encoded, err := json.Marshal(metadata)
 	if err != nil {
 		return fmt.Errorf("marshal stripe invoice payment metadata: %w", err)
 	}
-
 	if err := database.Gen(ctx).MergeStripePaymentMetadata(ctx, gen.MergeStripePaymentMetadataParams{MerchantID: mid.UUID(), PspID: pspID,
 		Patch:         encoded,
 		TransactionID: invoiceID,
 	}); err != nil {
 		return fmt.Errorf("link stripe invoice payment metadata: %w", err)
-	}
-
-	aliases := compactStrings(chargeID, paymentIntentID)
-	if len(aliases) == 0 {
-		return nil
 	}
 
 	source, err := database.Gen(ctx).GetStripeAliasCardSnapshot(ctx, gen.GetStripeAliasCardSnapshotParams{MerchantID: mid.UUID(), PspID: pspID, TransactionIds: aliases})

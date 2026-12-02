@@ -617,7 +617,7 @@ func (h *NMIUpgradeIntentHandler) recordPaidProration(ctx context.Context, in ge
 	if err != nil {
 		return err
 	}
-	payment := &models.Payment{ID: p.NewPaymentID, CustomerID: customer, SubscriptionID: &p.OldSubscriptionID, Rail: models.Rail(in.Rail), PspID: in.PspID, TransactionID: receipt.TransactionID(), Amount: p.ProrationAmount, ListAmount: p.RecurringAmount, Currency: p.Currency, Status: "succeeded", MoneyMovement: models.MoneyMovementRail, PurchasedAt: p.PeriodStart, Metadata: map[string]any{"upgrade_intent_id": in.ID.String()}}
+	payment := &models.Payment{ID: p.NewPaymentID, CustomerID: customer, SubscriptionID: &p.OldSubscriptionID, Rail: models.Rail(in.Rail), PspID: in.PspID, TransactionID: receipt.TransactionID(), Amount: p.ProrationAmount, Currency: p.Currency, OccurredAt: p.PeriodStart, Metadata: map[string]any{"upgrade_intent_id": in.ID.String()}}
 	if p.PaymentMethodID != uuid.Nil {
 		payment.PaymentMethodID = &p.PaymentMethodID
 	}
@@ -638,7 +638,7 @@ func (h *NMIUpgradeIntentHandler) recordPaidProration(ctx context.Context, in ge
 		if err != nil {
 			return err
 		}
-		if stored.CustomerID != customer || stored.SubscriptionID == nil || *stored.SubscriptionID != p.OldSubscriptionID || stored.PspID == nil || *stored.PspID != *in.PspID || stored.Rail != models.RailNMI || stored.TransactionID != receipt.TransactionID() || stored.Amount != p.ProrationAmount || stored.ListAmount != p.RecurringAmount || stored.Currency != p.Currency || stored.Status != "succeeded" || stored.MoneyMovement != models.MoneyMovementRail || stored.RefundedPaymentID != nil || !stored.PurchasedAt.Equal(p.PeriodStart) || stored.Metadata["upgrade_intent_id"] != in.ID.String() {
+		if stored.CustomerID != customer || stored.SubscriptionID == nil || *stored.SubscriptionID != p.OldSubscriptionID || stored.PspID == nil || *stored.PspID != *in.PspID || stored.Rail != models.RailNMI || stored.TransactionID != receipt.TransactionID() || stored.Amount != p.ProrationAmount || stored.Currency != p.Currency || !stored.IsCharge() || !stored.OccurredAt.Equal(p.PeriodStart) || stored.Metadata["upgrade_intent_id"] != in.ID.String() {
 			return errors.New("recorded proration contradicts the accepted tier change")
 		}
 		if err := recordProrationAttempt(ctx, d, in, p, customer, paymentattempts.Attempt{Approved: true, TransactionID: payment.TransactionID, PaymentID: &payment.ID}, h.Purchases.now()); err != nil {

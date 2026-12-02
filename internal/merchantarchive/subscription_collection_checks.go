@@ -94,7 +94,10 @@ func validateSubscriptionCollectionReference(ctx context.Context, q *gen.Queries
 	if err := subscriptions.ValidateInitialMembershipPayment(accepted, payment, models.Rail(op.Rail), transaction); err != nil {
 		return err
 	}
-	if payment.AttemptKind == nil || *payment.AttemptKind != payments.AttemptRenewal || payment.TokenType == nil || *payment.TokenType != payments.DefaultTokenType(op.Rail, p.Instrument.Custodian) {
+	if kind, err := payments.BillKind(ctx, q, op.MerchantID, payment.ID); err != nil || kind != payments.AttemptRenewal {
+		return errors.Join(errors.New("engine payment is not its renewal's"), err)
+	}
+	if payment.TokenType == nil || *payment.TokenType != payments.DefaultTokenType(op.Rail, p.Instrument.Custodian) {
 		return errors.New("engine payment lacks its recurring custody stamp")
 	}
 	history, err := q.ListRenewalAccessForArchive(ctx, gen.ListRenewalAccessForArchiveParams{MerchantID: op.MerchantID, SubscriptionID: t.SubscriptionID, PeriodStart: t.PeriodStart, RowLimit: 2})

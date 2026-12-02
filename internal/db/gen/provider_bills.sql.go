@@ -368,8 +368,7 @@ func (q *Queries) LockProviderBillIdentity(ctx context.Context, arg LockProvider
 const observedInvoiceCaptured = `-- name: ObservedInvoiceCaptured :one
 SELECT COALESCE(sum(amount), 0)::bigint FROM billing.payments
 WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
-  AND refunded_payment_id IS NULL AND money_movement = 'rail' AND amount > 0
-  AND status IN ('succeeded', 'refunded') AND deleted_at IS NULL
+  AND reversal_kind IS NULL AND channel = 'rail' AND amount > 0 AND deleted_at IS NULL
 `
 
 type ObservedInvoiceCapturedParams struct {

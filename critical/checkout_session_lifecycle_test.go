@@ -216,7 +216,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 			})
 		}
 	})
-	t.Run("OR-J08-S79/the-expiry-pass-releases-claims-on-an-unpaid-checkout", func(t *testing.T) {
+	t.Run("OR-J08-S79/the-expiry-pass-closes-an-unpaid-checkout", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
 		price := uniqueSale(t, a, "session-expiry")
@@ -227,8 +227,8 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &session))
 		path := "/v1/me/checkout-sessions/" + session.ID.String()
 		advanceTo(a.world, session.ExpiresAt.Add(time.Minute))
-		bill := billFor(t, a, "claim-after-session-expiry", price)
-		require.Equal(t, billing.InvoiceOpen, bill.Status, "an expired session releases its claim before the pass")
+		bill := billFor(t, a, "bill-after-session-expiry", price)
+		require.Equal(t, billing.InvoiceOpen, bill.Status, "a bill opens beside the expired session before the pass")
 		require.False(t, runPass(t, fleet))
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))

@@ -470,7 +470,7 @@ func TestSolanaContracts(t *testing.T) {
 		for _, held := range []bool{false, true} {
 			name := "still-buyable"
 			if held {
-				name = "claimed-by-a-bill"
+				name = "owned-by-then"
 			}
 			t.Run(name, func(t *testing.T) {
 				s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
@@ -500,8 +500,11 @@ func TestSolanaContracts(t *testing.T) {
 				require.NotEmpty(t, ref)
 				status, raw = s.request(t, http.MethodPost, path+"/expire", s.aliceToken, nil)
 				require.Equal(t, http.StatusOK, status, string(raw))
+				// An open bill holds nothing; owning the product does.
+				billFor(t, s.authorityWorld, "bill-before-transfer", price.ID)
 				if held {
-					billFor(t, s.authorityWorld, "claim-before-transfer", price.ID)
+					_, err := s.alpha.CreateProductAccess(t.Context(), "owned-before-transfer", []billing.CreateProductAccessParams{{CustomerID: customerOf(s.alice), ProductID: product.ID, Reason: billing.GrantReasonComp}})
+					require.NoError(t, err)
 				}
 				s.clock.Advance(time.Second)
 				signature, err := s.node.Pay(solanafake.Transfer{

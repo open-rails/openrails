@@ -1279,8 +1279,6 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 				continue
 			}
 			known := paymentsByTxnID[t.TransactionID]
-			// NMI same-ID partial refunds can mark the original "refunded"
-			// without a full reversal allocation. Status alone cannot clear this.
 			finding := Finding{Provider: provider, Type: FindingReversalUnlinked, SubjectKey: t.TransactionID, Severity: SeverityHigh, Status: FindingStatusRequiresReview, RequiresAdmin: true,
 				RemoteEvidence: remoteTxnEvidence(t), RecommendedAction: "provider reports a voided sale; reconcile its retained or missing billing allocation before collection resumes; observation does not create a refund"}
 			if known != nil {
@@ -1583,13 +1581,9 @@ func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, payments
 		original = sameID
 	}
 
-	// Already recorded? Either a dedicated refund row exists under the
-	// refund's own transaction id (negative amount / refunded link), or the
-	// original payment is already marked refunded.
-	if sameID != nil && (sameID.AmountCents < 0 || sameID.RefundedPaymentID != nil || sameID.Status == "refunded") {
-		return Finding{}, false
-	}
-	if sameID != nil && original != nil && sameID.ID == original.ID && original.Status == "refunded" {
+	// Already recorded? A refund row exists under the refund's own
+	// transaction id (negative amount / refunded link).
+	if sameID != nil && (sameID.AmountCents < 0 || sameID.RefundedPaymentID != nil) {
 		return Finding{}, false
 	}
 	if sameID != nil && sameID != original {
@@ -1597,10 +1591,6 @@ func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, payments
 		// entirely — treat as recorded to avoid double-counting.
 		return Finding{}, false
 	}
-	if original != nil && original.Status == "refunded" {
-		return Finding{}, false
-	}
-
 	f := Finding{
 		Provider:       provider,
 		Type:           FindingRefundUnrecorded,

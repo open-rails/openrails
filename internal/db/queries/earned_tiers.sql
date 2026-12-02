@@ -42,17 +42,12 @@ SELECT k.customer_id::uuid AS customer_id, k.currency::text AS currency,
 FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS k(customer_id uuid, currency text)
 LEFT JOIN LATERAL (
     SELECT sum(p.amount) AS net_paid_amount,
-        min(p.purchased_at) FILTER (WHERE p.reversal_kind IS NULL) AS first_paid_at
+        min(p.occurred_at) FILTER (WHERE p.reversal_kind IS NULL) AS first_paid_at
     FROM billing.payments p
     WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.customer_id = k.customer_id AND p.currency = k.currency
       AND p.deleted_at IS NULL AND (
-        (p.reversal_kind IS NULL AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
-          AND (p.channel = 'manual' OR p.money_movement = 'rail' AND p.psp_id IS NOT NULL))
-        OR (p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0
-          AND EXISTS (
-              SELECT 1 FROM billing.payments o WHERE o.merchant_id = p.merchant_id AND o.id = p.refunded_payment_id
-                AND (o.channel = 'manual' OR o.money_movement = 'rail' AND o.psp_id IS NOT NULL)))
-      )
+        (p.reversal_kind IS NULL AND p.amount > 0)
+        OR (p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0))
 ) t ON true;
 
 -- name: SetEarnedTiers :exec

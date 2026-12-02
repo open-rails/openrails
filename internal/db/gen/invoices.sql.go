@@ -12,35 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const claimOwnership = `-- name: ClaimOwnership :execrows
-INSERT INTO billing.ownership_claims (merchant_id, customer_id, claim_key, invoice_id, holder_type, holder_id, created_at, updated_at)
-VALUES ($1::uuid, $2::uuid, $3::text, $4::uuid,
-        'invoice', $4::uuid, $5::timestamptz, $5::timestamptz)
-ON CONFLICT (merchant_id, customer_id, claim_key) DO NOTHING
-`
-
-type ClaimOwnershipParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	ClaimKey   string
-	InvoiceID  uuid.UUID
-	Now        time.Time
-}
-
-func (q *Queries) ClaimOwnership(ctx context.Context, arg ClaimOwnershipParams) (int64, error) {
-	result, err := q.db.Exec(ctx, claimOwnership,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.ClaimKey,
-		arg.InvoiceID,
-		arg.Now,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const createCollectionAttempt = `-- name: CreateCollectionAttempt :exec
 INSERT INTO billing.collection_attempts (
     id, merchant_id, customer_id, invoice_id, checkout_session_id, rail, status, reference, amount, currency,
@@ -117,7 +88,7 @@ type CreateInvoiceParams struct {
 	Now            time.Time
 }
 
-// Invoices: bills, their lines, ownership claims and numbers.
+// Invoices: bills, their lines, what a customer holds and numbers.
 func (q *Queries) CreateInvoice(ctx context.Context, arg CreateInvoiceParams) error {
 	_, err := q.db.Exec(ctx, createInvoice,
 		arg.MerchantID,
@@ -607,35 +578,6 @@ func (q *Queries) GetOpenRenewalInvoice(ctx context.Context, arg GetOpenRenewalI
 	return i, err
 }
 
-const getOwnershipClaim = `-- name: GetOwnershipClaim :one
-SELECT merchant_id, customer_id, claim_key, invoice_id, checkout_session_id, holder_type, holder_id, created_at, updated_at FROM billing.ownership_claims
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND claim_key = $3::text
-`
-
-type GetOwnershipClaimParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	ClaimKey   string
-}
-
-func (q *Queries) GetOwnershipClaim(ctx context.Context, arg GetOwnershipClaimParams) (BillingOwnershipClaim, error) {
-	row := q.db.QueryRow(ctx, getOwnershipClaim, arg.MerchantID, arg.CustomerID, arg.ClaimKey)
-	var i BillingOwnershipClaim
-	err := row.Scan(
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.ClaimKey,
-		&i.InvoiceID,
-		&i.CheckoutSessionID,
-		&i.HolderType,
-		&i.HolderID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getRenewalInvoice = `-- name: GetRenewalInvoice :one
 SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, attempt_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id FROM billing.invoices
 WHERE merchant_id = $1::uuid AND origin = 'subscription' AND collection_owner = 'engine' AND subscription_bill_kind = 'renewal'
@@ -697,39 +639,6 @@ func (q *Queries) GetRenewalInvoice(ctx context.Context, arg GetRenewalInvoicePa
 		&i.CheckoutSessionID,
 	)
 	return i, err
-}
-
-const handOverOwnershipClaim = `-- name: HandOverOwnershipClaim :execrows
-UPDATE billing.ownership_claims
-SET holder_type = $1::text, holder_id = $2::uuid, updated_at = $3::timestamptz
-WHERE merchant_id = $4::uuid AND customer_id = $5::uuid
-  AND claim_key = $6::text AND invoice_id = $7::uuid AND holder_type = 'invoice'
-`
-
-type HandOverOwnershipClaimParams struct {
-	HolderType string
-	HolderID   uuid.UUID
-	Now        time.Time
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	ClaimKey   string
-	InvoiceID  uuid.UUID
-}
-
-func (q *Queries) HandOverOwnershipClaim(ctx context.Context, arg HandOverOwnershipClaimParams) (int64, error) {
-	result, err := q.db.Exec(ctx, handOverOwnershipClaim,
-		arg.HolderType,
-		arg.HolderID,
-		arg.Now,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.ClaimKey,
-		arg.InvoiceID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const inheritSubscriptionCheckout = `-- name: InheritSubscriptionCheckout :many
@@ -1098,107 +1007,93 @@ func (q *Queries) ListInvoicesPage(ctx context.Context, arg ListInvoicesPagePara
 	return items, nil
 }
 
-const listLiveOwnership = `-- name: ListLiveOwnership :many
+const listOwnershipHolders = `-- name: ListOwnershipHolders :many
 SELECT 'subscription'::text AS holder_type, s.id AS holder_id, s.product_id, s.tier_group,
-       s.status, s.current_period_ends_at
+       NULL::text AS claim_key, s.status
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid
   AND s.deleted_at IS NULL
   AND (s.product_id = ANY($3::uuid[]) OR s.tier_group = ANY($4::text[]))
   AND (s.status <> 'canceled' OR s.current_period_ends_at > $5::timestamptz OR s.deletion_scheduled_at IS NOT NULL)
 UNION ALL
-SELECT 'product_access'::text, a.id, a.product_id, NULL::text, 'active'::text, a.ends_at
+SELECT 'product_access'::text, a.id, a.product_id, p.tier_group, NULL::text, 'active'::text
 FROM billing.product_access a
+JOIN billing.products p ON p.merchant_id = a.merchant_id AND p.id = a.product_id
 WHERE a.merchant_id = $1::uuid AND a.customer_id = $2::uuid
-  AND a.product_id = ANY($3::uuid[])
-  AND a.source_type IN ('purchase', 'grant') AND a.ends_at IS NULL AND a.revoked_at IS NULL AND a.deleted_at IS NULL
-  AND a.starts_at <= $5::timestamptz
+  AND a.revoked_at IS NULL AND a.deleted_at IS NULL
+  AND (a.product_id = ANY($3::uuid[]) OR p.tier_group = ANY($4::text[]))
+  AND (a.source_type = 'purchase' AND (a.ends_at IS NULL OR a.ends_at > $5::timestamptz)
+       OR a.source_type = 'grant' AND a.ends_at IS NULL AND a.starts_at <= $5::timestamptz)
+UNION ALL
+SELECT 'checkout_session'::text, ca.checkout_session_id, l.product_id, NULL::text, l.claim_key, ca.status
+FROM billing.collection_attempts ca
+JOIN billing.checkout_session_lines l ON l.merchant_id = ca.merchant_id AND l.checkout_session_id = ca.checkout_session_id
+WHERE ca.merchant_id = $1::uuid AND ca.customer_id = $2::uuid
+  AND ca.status IN ('created', 'requires_action', 'processing') AND ca.deleted_at IS NULL
+  AND ca.created_at > $6::timestamptz AND ca.checkout_session_id <> $7::uuid
+  AND l.claim_key = ANY($8::text[])
+UNION ALL
+SELECT 'invoice'::text, ca.invoice_id, l.product_id, NULL::text, l.claim_key, ca.status
+FROM billing.collection_attempts ca
+JOIN billing.invoices i ON i.merchant_id = ca.merchant_id AND i.id = ca.invoice_id AND i.origin = 'merchant'
+JOIN billing.invoice_lines l ON l.merchant_id = ca.merchant_id AND l.invoice_id = ca.invoice_id
+WHERE ca.merchant_id = $1::uuid AND ca.customer_id = $2::uuid
+  AND ca.status IN ('created', 'requires_action', 'processing') AND ca.deleted_at IS NULL
+  AND ca.created_at > $6::timestamptz AND ca.invoice_id <> $7::uuid
+  AND l.claim_key = ANY($8::text[])
 `
 
-type ListLiveOwnershipParams struct {
+type ListOwnershipHoldersParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	ProductIds []uuid.UUID
 	TierGroups []string
 	Now        time.Time
+	Since      time.Time
+	ExceptID   uuid.UUID
+	ClaimKeys  []string
 }
 
-type ListLiveOwnershipRow struct {
-	HolderType          string
-	HolderID            uuid.UUID
-	ProductID           uuid.UUID
-	TierGroup           *string
-	Status              string
-	CurrentPeriodEndsAt *time.Time
+type ListOwnershipHoldersRow struct {
+	HolderType string
+	HolderID   uuid.UUID
+	ProductID  uuid.UUID
+	TierGroup  *string
+	ClaimKey   *string
+	Status     string
 }
 
-// What a customer holds of the given products or tier groups: live
-// subscriptions (a canceled one while still paid through or while its
-// provider schedule may still bill), and product access that never ends.
-func (q *Queries) ListLiveOwnership(ctx context.Context, arg ListLiveOwnershipParams) ([]ListLiveOwnershipRow, error) {
-	rows, err := q.db.Query(ctx, listLiveOwnership,
+// What holds the given products or tier groups for a customer: a live
+// subscription (a canceled one while paid through or while its provider may
+// still bill), purchased access until it ends, a grant that never ends, and a
+// payment in progress (an unsettled attempt started after since) of another
+// checkout session or bill buying one of the claim keys. Under the customer
+// lock it is current.
+func (q *Queries) ListOwnershipHolders(ctx context.Context, arg ListOwnershipHoldersParams) ([]ListOwnershipHoldersRow, error) {
+	rows, err := q.db.Query(ctx, listOwnershipHolders,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.ProductIds,
 		arg.TierGroups,
 		arg.Now,
+		arg.Since,
+		arg.ExceptID,
+		arg.ClaimKeys,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListLiveOwnershipRow
+	var items []ListOwnershipHoldersRow
 	for rows.Next() {
-		var i ListLiveOwnershipRow
+		var i ListOwnershipHoldersRow
 		if err := rows.Scan(
 			&i.HolderType,
 			&i.HolderID,
 			&i.ProductID,
 			&i.TierGroup,
-			&i.Status,
-			&i.CurrentPeriodEndsAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listOwnershipClaims = `-- name: ListOwnershipClaims :many
-SELECT merchant_id, customer_id, claim_key, invoice_id, checkout_session_id, holder_type, holder_id, created_at, updated_at FROM billing.ownership_claims
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND claim_key = ANY($3::text[])
-`
-
-type ListOwnershipClaimsParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	ClaimKeys  []string
-}
-
-func (q *Queries) ListOwnershipClaims(ctx context.Context, arg ListOwnershipClaimsParams) ([]BillingOwnershipClaim, error) {
-	rows, err := q.db.Query(ctx, listOwnershipClaims, arg.MerchantID, arg.CustomerID, arg.ClaimKeys)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingOwnershipClaim
-	for rows.Next() {
-		var i BillingOwnershipClaim
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.CustomerID,
 			&i.ClaimKey,
-			&i.InvoiceID,
-			&i.CheckoutSessionID,
-			&i.HolderType,
-			&i.HolderID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.Status,
 		); err != nil {
 			return nil, err
 		}
@@ -1283,26 +1178,6 @@ func (q *Queries) NextInvoiceNumber(ctx context.Context) (int64, error) {
 	var number int64
 	err := row.Scan(&number)
 	return number, err
-}
-
-const releaseInvoiceClaims = `-- name: ReleaseInvoiceClaims :execrows
-DELETE FROM billing.ownership_claims
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND invoice_id = $3::uuid AND holder_type = 'invoice'
-`
-
-type ReleaseInvoiceClaimsParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	InvoiceID  uuid.UUID
-}
-
-func (q *Queries) ReleaseInvoiceClaims(ctx context.Context, arg ReleaseInvoiceClaimsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseInvoiceClaims, arg.MerchantID, arg.CustomerID, arg.InvoiceID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const setCollectionAttemptStatus = `-- name: SetCollectionAttemptStatus :execrows
@@ -1516,14 +1391,12 @@ func (q *Queries) SetInvoicePending(ctx context.Context, arg SetInvoicePendingPa
 }
 
 const setPaymentSubscription = `-- name: SetPaymentSubscription :exec
-UPDATE billing.payments SET subscription_id = $1::uuid,
-    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('period_start', $2::text)
-WHERE merchant_id = $3::uuid AND id = $4::uuid AND subscription_id IS NULL AND deleted_at IS NULL
+UPDATE billing.payments SET subscription_id = $1::uuid
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND subscription_id IS NULL AND deleted_at IS NULL
 `
 
 type SetPaymentSubscriptionParams struct {
 	SubscriptionID uuid.UUID
-	PeriodStart    string
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
 }
@@ -1531,12 +1404,7 @@ type SetPaymentSubscriptionParams struct {
 // An invoice whose one line is a subscription: its payment is that
 // subscription's first, so refunds and disputes of it reach the subscription.
 func (q *Queries) SetPaymentSubscription(ctx context.Context, arg SetPaymentSubscriptionParams) error {
-	_, err := q.db.Exec(ctx, setPaymentSubscription,
-		arg.SubscriptionID,
-		arg.PeriodStart,
-		arg.MerchantID,
-		arg.ID,
-	)
+	_, err := q.db.Exec(ctx, setPaymentSubscription, arg.SubscriptionID, arg.MerchantID, arg.ID)
 	return err
 }
 
@@ -1721,6 +1589,36 @@ type VoidInvoiceParams struct {
 
 func (q *Queries) VoidInvoice(ctx context.Context, arg VoidInvoiceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, voidInvoice, arg.Now, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const voidOwnedInvoice = `-- name: VoidOwnedInvoice :execrows
+UPDATE billing.invoices
+SET status = 'void', payment_status = 'succeeded', payment_id = $1::uuid,
+    voided_at = $2::timestamptz, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid
+  AND collection_owner = 'engine' AND status = 'open' AND payment_id IS NULL
+`
+
+type VoidOwnedInvoiceParams struct {
+	PaymentID  uuid.UUID
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A payment settled a bill whose every line its customer owned by then: the
+// bill closes void holding that payment, which is refunded.
+func (q *Queries) VoidOwnedInvoice(ctx context.Context, arg VoidOwnedInvoiceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, voidOwnedInvoice,
+		arg.PaymentID,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}

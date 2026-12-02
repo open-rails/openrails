@@ -29,9 +29,9 @@ func makeNMIRefund(t *RemoteTransaction, local map[string]*LocalPayment, now tim
 	}
 	amount, convertErr := moneyutil.RailMinorToNative(t.Currency, minor)
 	if err != nil || convertErr != nil || minor <= 0 || amount > original.AmountNative ||
-		original.Status != "succeeded" || original.RefundedPaymentID != nil ||
+		original.Status != "" || original.RefundedPaymentID != nil ||
 		!strings.EqualFold(t.Currency, original.Currency) || t.OccurredAt.IsZero() ||
-		t.OccurredAt.Before(original.PurchasedAt) || t.OccurredAt.After(now) {
+		t.OccurredAt.Before(original.OccurredAt) || t.OccurredAt.After(now) {
 		f.RecommendedAction = "NMI refund amount, currency, date or original payment facts need review"
 		return f, true
 	}
@@ -39,7 +39,7 @@ func makeNMIRefund(t *RemoteTransaction, local map[string]*LocalPayment, now tim
 		if prior.RefundedPaymentID != nil && *prior.RefundedPaymentID == original.ID &&
 			prior.CustomerID == original.CustomerID && prior.AmountNative == -amount &&
 			strings.EqualFold(prior.Currency, original.Currency) && prior.Status == "succeeded" &&
-			prior.ReversalKind == payments.ReversalRefund && prior.PurchasedAt.Equal(t.OccurredAt.UTC().Truncate(time.Microsecond)) {
+			prior.ReversalKind == payments.ReversalRefund && prior.OccurredAt.Equal(t.OccurredAt.UTC().Truncate(time.Microsecond)) {
 			return Finding{}, false
 		}
 		f.RecommendedAction = "NMI refund ID is already recorded with different payment facts"

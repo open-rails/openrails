@@ -485,7 +485,7 @@ func invoiceCollectionCanonical(row gen.ListInvoiceCollectionsForArchiveRow) boo
 		row.PaymentInvoiceID != nil && *row.PaymentInvoiceID == p.InvoiceID && row.PaymentPspID != nil && *row.PaymentPspID == p.Instrument.PSPID &&
 		row.PaymentRail != nil && *row.PaymentRail == p.Rail && row.PaymentTransactionID != nil && *row.PaymentTransactionID == receipt.TransactionID() &&
 		row.PaymentAmount != nil && *row.PaymentAmount == charged && row.PaymentCurrency != nil && *row.PaymentCurrency == p.Currency &&
-		row.PaymentStatus != nil && *row.PaymentStatus == "succeeded" && row.OwedMatches && row.OwedPaid != nil && -*row.OwedPaid == p.Amount
+		row.PaymentStatus == nil && row.OwedMatches && row.OwedPaid != nil && -*row.OwedPaid == p.Amount
 }
 
 // destructiveArchiveBarrier refuses moving a merchant's book while a

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -65,39 +66,23 @@ type Session struct {
 	priceReferences map[uuid.UUID]billing.PriceID
 }
 
-// Preview prices the same lines as Create without taking any claims.
-func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, digest []byte) (*invoices.Quote, error) {
+// Preview prices the same lines as Create.
+func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.LineParams) (*invoices.Quote, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	q := s.database.Gen(ctx)
-	var holder uuid.UUID
-	if len(digest) != 0 {
-		prior, err := q.GetOpenCheckoutSessionByLines(ctx, gen.GetOpenCheckoutSessionByLinesParams{
-			MerchantID: mid.UUID(), CustomerID: customer, LinesDigest: digest,
-		})
-		switch {
-		case err == nil:
-			holder = prior.ID
-		case !db.IsNotFound(err):
-			return nil, err
-		}
-	}
-	now := s.now()
-	quote, err := s.invoices.Quote(ctx, q, mid.UUID(), customer, lines, holder, now)
-	if err != nil || len(digest) == 0 || holder != uuid.Nil {
-		return quote, err
-	}
-	prior, err := replaceableCheckout(ctx, q, mid.UUID(), customer, quote)
-	if err != nil || prior == nil {
-		return quote, err
-	}
-	return s.invoices.Quote(ctx, q, mid.UUID(), customer, lines, prior.ID, now)
+	return s.invoices.Quote(ctx, s.database.Gen(ctx), mid.UUID(), customer, lines, s.now())
 }
 
-// Create prices a purchase and reserves its ownership claims in one
-// transaction. Retries return the original checkout.
+// errRaced is a concurrent create of the same key or open lines: the create
+// runs again and answers that one.
+var errRaced = errors.New("checkout: a concurrent create committed first")
+
+// Create prices and freezes a purchase. It takes no lock and refuses only
+// lines the customer already owns; paying checks again under the customer
+// lock. A purchase with nothing to pay, or in a merchant's unit, is paid as
+// it is created, under that lock. Retries return the original checkout.
 func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -106,16 +91,27 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 	if in.CustomerID == uuid.Nil || (in.Key == "") != (len(in.Digest) == 0) {
 		return nil, false, apperr.Invalidf("a checkout requires a customer and a digest for its idempotency key")
 	}
-	merchantID := mid.UUID()
 	var id uuid.UUID
 	var found bool
 	var expiredAttempt *uuid.UUID
+	for range 2 {
+		id, found, expiredAttempt, err = s.create(ctx, mid.UUID(), in)
+		if !errors.Is(err, errRaced) {
+			break
+		}
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	s.abandonAttempt(ctx, expiredAttempt)
+	session, err := s.Get(ctx, billing.CheckoutSessionID(id), in.CustomerID)
+	return session, found, err
+}
+
+func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInput) (id uuid.UUID, found bool, expiredAttempt *uuid.UUID, err error) {
 	err = s.database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := s.database.NewWithPgxTx(tx).Gen(ctx)
 		if err := db.EnsureCustomerRowQ(ctx, q, merchantID, in.CustomerID); err != nil {
-			return err
-		}
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
 			return err
 		}
 		now := s.now()
@@ -137,6 +133,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 				return err
 			}
 		}
+		var lapsed *gen.BillingCheckoutSession
 		if len(in.LinesDigest) > 0 {
 			prior, err := q.GetOpenCheckoutSessionByLines(ctx, gen.GetOpenCheckoutSessionByLinesParams{
 				MerchantID: merchantID, CustomerID: in.CustomerID, LinesDigest: in.LinesDigest,
@@ -149,44 +146,22 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 				id, found = prior.ID, true
 				return attach(prior, true)
 			case err == nil:
-				expiredAttempt, err = expire(ctx, q, prior, now)
-				if err != nil {
-					return err
-				}
+				lapsed = &prior
 			case !db.IsNotFound(err):
 				return err
 			}
 		}
 		lines := in.Lines
 		if in.FromCart {
+			var err error
 			lines, err = s.invoices.TakeCart(ctx, q, merchantID, in.CustomerID)
 			if err != nil {
 				return err
 			}
 		}
-		quote, err := s.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, uuid.Nil, now)
+		quote, err := s.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, now)
 		if err != nil {
 			return err
-		}
-		if in.Origin == billing.CheckoutSessionOriginCustomer && !in.FromCart {
-			prior, err := replaceableCheckout(ctx, q, merchantID, in.CustomerID, quote)
-			if err != nil {
-				return err
-			}
-			if prior != nil {
-				current, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: prior.ID})
-				if err != nil {
-					return err
-				}
-				expiredAttempt, err = expire(ctx, q, current, now)
-				if err != nil {
-					return err
-				}
-				quote, err = s.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, uuid.Nil, now)
-				if err != nil {
-					return err
-				}
-			}
 		}
 		if i := quote.Refused(); i >= 0 {
 			return &invoices.LineError{Index: i, Refusal: *quote.Lines[i].Refusal}
@@ -195,12 +170,36 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 			return invoices.ErrTotalChanged
 		}
 		unit := invoices.InMerchantUnit(quote.Currency)
+		paidNow := quote.Total == 0 || unit
 		if in.CheckPayment != nil {
-			if unit || quote.Total == 0 {
+			if paidNow {
 				return apperr.Invalidf("this checkout completes without a provider payment").WithParam("payment")
 			}
 			if err := in.CheckPayment(ctx, quote); err != nil {
 				return err
+			}
+		}
+		if paidNow {
+			if quote.Total > 0 && in.Key == "" {
+				return apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "A checkout in a merchant's unit requires the Idempotency-Key header.")
+			}
+			// Paid as it is created: the payment's start, under the customer lock.
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
+				return err
+			}
+			if err := s.invoices.QuoteStillBuyable(ctx, q, merchantID, in.CustomerID, quote, now); err != nil {
+				return err
+			}
+		}
+		if lapsed != nil {
+			current, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: lapsed.ID})
+			if err != nil {
+				return err
+			}
+			if current.Status == string(billing.CheckoutSessionOpen) {
+				if expiredAttempt, err = expire(ctx, q, current, now); err != nil && !errors.Is(err, ErrNotExpirable) {
+					return err
+				}
 			}
 		}
 		params := gen.CreateCheckoutSessionParams{
@@ -222,76 +221,26 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 			params.IdempotencyKey = &in.Key
 		}
 		row, err := q.CreateCheckoutSession(ctx, params)
+		if db.IsNotFound(err) {
+			return errRaced
+		}
 		if err != nil {
 			return err
 		}
 		id = row.ID
-		if err := storeLines(ctx, q, row, quote, now); err != nil {
+		if err := storeLines(ctx, q, row, quote); err != nil {
 			return err
 		}
-		if quote.Total == 0 || unit {
-			if quote.Total > 0 && in.Key == "" {
-				return apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "A checkout in a merchant's unit requires the Idempotency-Key header.")
-			}
+		if paidNow {
 			_, err := s.complete(ctx, s.database.NewWithPgxTx(tx), row, nil, now)
 			return err
 		}
 		return attach(row, false)
 	})
-	if err != nil {
-		return nil, false, err
-	}
-	s.abandonAttempt(ctx, expiredAttempt)
-	session, err := s.Get(ctx, billing.CheckoutSessionID(id), in.CustomerID)
-	return session, found, err
+	return id, found, expiredAttempt, err
 }
 
-// replaceableCheckout recognizes the buyer's own unpaid session for one
-// unique product when they pick a different price.
-func replaceableCheckout(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, quote *invoices.Quote) (*gen.BillingCheckoutSession, error) {
-	if len(quote.Lines) != 1 {
-		return nil, nil
-	}
-	line := quote.Lines[0]
-	if line.Refusal == nil || line.Refusal.Code != invoices.RefusalAlreadyOwned || line.Refusal.OwnedBy == nil || line.Price == nil {
-		return nil, nil
-	}
-	id, err := billing.ParseCheckoutSessionID(*line.Refusal.OwnedBy)
-	if err != nil || id.IsZero() {
-		return nil, nil
-	}
-	row, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: merchantID, ID: id.UUID()})
-	if db.IsNotFound(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if row.CustomerID != customerID || row.Origin != string(billing.CheckoutSessionOriginCustomer) ||
-		row.Status != string(billing.CheckoutSessionOpen) || row.PaymentStatus == string(billing.PaymentIntentProcessing) {
-		return nil, nil
-	}
-	prior, err := q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{MerchantID: merchantID, CheckoutSessionID: row.ID})
-	if err != nil || len(prior) != 1 || prior[0].PriceID == line.Price.ID {
-		return nil, err
-	}
-	return &row, nil
-}
-
-func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, quote *invoices.Quote, now time.Time) error {
-	var keys []string
-	for _, line := range quote.Lines {
-		if line.ClaimKey != "" {
-			keys = append(keys, line.ClaimKey)
-		}
-	}
-	if len(keys) != 0 {
-		if err := q.ReleaseLapsedPurchaseClaims(ctx, gen.ReleaseLapsedPurchaseClaimsParams{
-			MerchantID: row.MerchantID, CustomerID: row.CustomerID, ClaimKeys: keys, Now: now,
-		}); err != nil {
-			return err
-		}
-	}
+func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, quote *invoices.Quote) error {
 	for i, line := range quote.Lines {
 		p := gen.CreateCheckoutSessionLineParams{
 			MerchantID: row.MerchantID, CheckoutSessionID: row.ID, Position: int32(i),
@@ -326,20 +275,6 @@ func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSess
 		}
 		if err := q.CreateCheckoutSessionLine(ctx, p); err != nil {
 			return err
-		}
-		if line.ClaimKey == "" {
-			continue
-		}
-		n, err := q.ClaimCheckoutOwnership(ctx, gen.ClaimCheckoutOwnershipParams{
-			MerchantID: row.MerchantID, CustomerID: row.CustomerID, ClaimKey: line.ClaimKey, CheckoutSessionID: row.ID, Now: now,
-		})
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return &invoices.LineError{Index: i, Refusal: billing.LineRefusal{
-				Code: invoices.RefusalAlreadyOwned, Message: "The customer already holds the product.",
-			}}
 		}
 	}
 	return nil
@@ -463,7 +398,7 @@ func (s *Service) abandonAttempt(ctx context.Context, id *uuid.UUID) {
 	}
 }
 
-// Expire closes an open purchase and releases its claims.
+// Expire closes an open purchase.
 func (s *Service) Expire(ctx context.Context, id billing.CheckoutSessionID, customer uuid.UUID) (*Session, error) {
 	if err := s.close(ctx, id.UUID(), customer, nil); err != nil {
 		return nil, err
@@ -484,8 +419,8 @@ func (s *Service) ExpireIfDue(ctx context.Context, session *Session) (*Session, 
 	return s.Get(ctx, billing.CheckoutSessionID(session.ID), session.CustomerID)
 }
 
-// ExpireDue closes due nonprocessing purchases with the same claim and attempt
-// handling as customer and merchant expiry.
+// ExpireDue closes due nonprocessing purchases with the same attempt handling
+// as customer and merchant expiry.
 func (s *Service) ExpireDue(ctx context.Context, now time.Time, batch int32) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -559,11 +494,6 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, now); err != nil {
 		return nil, err
 	}
-	if _, err := q.ReleaseCheckoutClaims(ctx, gen.ReleaseCheckoutClaimsParams{
-		MerchantID: row.MerchantID, CustomerID: row.CustomerID, CheckoutSessionID: row.ID,
-	}); err != nil {
-		return nil, err
-	}
 	if row.AttemptID != nil {
 		if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{
 			MerchantID: row.MerchantID, ID: *row.AttemptID, Status: "expired", Now: now,
@@ -629,8 +559,8 @@ func asInt(n *int32) *int {
 	return &v
 }
 
-// StillBuyable verifies the session's claims and entitlement conditions through
-// the same purchase rules an invoice uses.
+// StillBuyable refuses starting a payment of the session, under the customer
+// lock, by the same rules as an invoice's.
 func (s *Service) StillBuyable(ctx context.Context, q *gen.Queries, session *Session, at time.Time) error {
 	return s.invoices.CheckoutStillBuyable(ctx, q, session.BillingCheckoutSession, session.Lines, at)
 }

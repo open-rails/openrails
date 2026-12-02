@@ -27,10 +27,10 @@ proven NMI skip opens dunning; a clock alone reaches only `unverified`. Creation
 sets the first state directly (`createMembershipCore`). Every write of a
 subscription goes through `subscriptionlog.Write`, which records what it changed
 in the same transaction: status, paid-period, card and retry changes in
-`subscription_changes` (one row per change, by `kind`), cancel decisions, verification rows, released
-ownership claims, the stored-card check and a landed park.
+`subscription_changes` (one row per change, by `kind`), cancel decisions, verification rows, the
+stored-card check and a landed park.
 
-**Enrollment.** A customer buys a recurring price through a checkout session. Once paid, `invoices.Service.fulfil` calls `CreateMembershipTx` with frozen `InitialMembershipTerms` and records a recurring `mandates` row; it is engine-owned unless the provider enrolled it (`invoices.Charge.Enrolled`). `subscriptions_customer_id_tier_group_key` and its product twin allow one live engine-owned membership per tier group, and checkout's membership slot refuses one beside any live subscription of the product; a provider-owned subscription (a book's, an adoption's) lands beside what the customer holds, as its provider bills it either way. A calendar price fixes its anchor at the first payment ([billing intervals](../client.md#catalog)); the quote refuses trial prices.
+**Enrollment.** A customer buys a recurring price through a checkout session. Once paid, `invoices.Service.fulfil` calls `CreateMembershipTx` with frozen `InitialMembershipTerms` and records a recurring `mandates` row; it is engine-owned unless the provider enrolled it (`invoices.Charge.Enrolled`). `subscriptions_customer_id_tier_group_key` and its product twin allow one live engine-owned membership per tier group, and an engine change's membership slot (`intents.MembershipSlot`) refuses one beside any live subscription of the product, owned access, or another purchase whose payment is in progress ([ownership](checkout.md#ownership)); a provider-owned subscription (a book's, an adoption's) lands beside what the customer holds, as its provider bills it either way. A calendar price fixes its anchor at the first payment ([billing intervals](../client.md#catalog)); the quote refuses trial prices.
 
 **Engine renewal.** The hourly billing pass's `openrails.dunning` scan
 (`ListDueDunningMerchants`, then `ListDueDunningSubscriptions` in each
@@ -77,9 +77,11 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
   replays it; an unresolved provider outcome answers 202 `processing`, and one
   awaiting the customer `requires_action` (`next_action`), which `/confirm` finishes.
 - The unused credit counts only what the customer kept: refunds and
-  chargebacks of the period's charges (payments whose `period_start` names the
-  current period) shrink it by their share. Engine, NMI schedule and Solana
-  upgrades apply it; Stripe and CCBill work out their own proration.
+  chargebacks of the period's charges (those paying an invoice whose line's
+  service starts at the current period's start) shrink it by their share.
+  Engine, NMI schedule and Solana upgrades apply it; Stripe and CCBill work out
+  their own proration. A Solana upgrade credits only what its transfers paid
+  for the period, a pulled renewal's included (`GetSolanaPeriodPaidAmount`).
 
 ## Interfaces
 
@@ -194,7 +196,7 @@ Journeys:
 - OR-J17-S01–S15: cancel and resume (a Stripe resume a `stripe_resume_subscription` operation, refused with provider writes off, sent after the cancel before it, ordered by commit, and superseded by a later cancel; a cancel Stripe has not heard survives a converge), renewal custody, held delete, callbacks, customers' own cancels unheld while disarmed and outside the card-removal budget, and a staff one held.
 - OR-J17-S22, S23: a customer's cancel of a past-due Stripe subscription ends it at Stripe and is final, its resume refused before and after Stripe ends it; a cancel that finds the subscription delinquent at Stripe is made final before Stripe ends it.
 - OR-J18-S01–S06: preview, stale preview, customer action, fences, seats.
-- Related: OR-J04-S42, OR-J04-S70, OR-J34-S05/S06, OR-J27-S08, OR-J37-S64–S68.
+- Related: OR-J04-S42, OR-J04-S70, OR-J34-S05/S06, OR-J27-S08, OR-J37-S64–S68, OR-J37-S79 (an upgrade after a pulled renewal credits what the pull paid).
 
 Other tests: none; `internal/lifecycle`, `internal/modules/subscriptions` and
 `internal/modules/payment` have no package tests.

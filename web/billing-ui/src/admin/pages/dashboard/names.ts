@@ -153,7 +153,6 @@ export const DIM_NAMES: Record<string, string> = {
   token_type: "Card credential",
   customer_type: "Customer type",
   entitlement: "Entitlement",
-  discount_code: "Discount code",
   owner: "Collected by",
   kind: "Kind",
   network: "Card network",

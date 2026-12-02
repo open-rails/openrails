@@ -183,7 +183,7 @@ func ValidateValues(p Profile, values []*string) error {
 				if x < 1 || x > 1200 {
 					return bad()
 				}
-			case "subscriptions.quantity", "payments.quantity", "product_access.quantity":
+			case "subscriptions.quantity", "product_access.quantity":
 				if x < 1 {
 					return bad()
 				}

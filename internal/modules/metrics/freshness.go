@@ -42,7 +42,7 @@ WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[]) AND (
                AND (s.status <> 'canceled' OR COALESCE(s.ended_at, s.canceled_at) > $3))
     OR EXISTS (SELECT 1 FROM billing.payments y
                 WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL
-                  AND y.purchased_at >= $3 AND y.purchased_at < $4))`
+                  AND y.occurred_at >= $3 AND y.occurred_at < $4))`
 
 // knownAt reads the merchant's known-throughs at plan.AsOf and which stale
 // PSPs hold records in the plan's range.

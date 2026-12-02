@@ -165,7 +165,7 @@ func (e *Engine) confirmCCBillCallbackRebills(ctx context.Context, pspID uuid.UU
 	out := make([]Finding, 0, len(rows))
 	for _, p := range rows {
 		local := map[string]any{"payment_id": p.ID.String(), "customer_id": p.CustomerID.String(), "transaction_id": p.TransactionID,
-			"amount": strconv.FormatInt(p.Amount, 10), "currency": p.Currency, "received_at": p.CreatedAt.UTC(), "callback_timestamp": p.PurchasedAt.UTC()}
+			"amount": strconv.FormatInt(p.Amount, 10), "currency": p.Currency, "received_at": p.CreatedAt.UTC(), "callback_timestamp": p.OccurredAt.UTC()}
 		if p.SubscriptionID != nil {
 			local["subscription_id"] = p.SubscriptionID.String()
 		}

@@ -40,6 +40,16 @@ Each write type is a `Handler` (`Execute`, `Verify`, `CheckRelevance`,
    is read back and matched to the frozen terms; `--not-executed` needs the
    type's own non-execution proof.
 
+A payment is money that moved. A charge's `payments` row is written in the
+transaction that learns it settled (the intent's completion, a verified receipt
+or callback), never before the provider call: until then the attempt
+(`collection_attempts`, `payment_attempts`) is the only record, and a decline
+stays there. A crash between the call and the record leaves the operation
+unknown; `Verify` reads the provider and lands the one payment its pre-minted id
+names. A charge has no status; a reversal's is `pending`, `succeeded` or
+`failed`, and a charge reads refunded from its reversals. `payment.settled`
+publishes a rail charge once, as it is written.
+
 Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full rules):
 
 - **NMI** has no idempotency key. Local refusals and dial failures before a
@@ -340,7 +350,8 @@ Critical scenarios:
 - J28: OR-J28-S01 to S05, S08 (`TestCallbackContracts`), S06, S07 (`TestWebhookAccountClasses`), S17 to S23 (`TestCCBillWebhookToken`).
 - J29: OR-J29-S01, S04 (`TestProcessRecovery`), S02, S05, S06 (`TestUnresolvedMoneyContracts`), S07, S08, S40, S41 (`TestBackgroundJobs`), S37, S70 to S73 (`TestDueWork`).
 - J38: OR-J38-S86 to S94 (`TestCCBillCallbackEvidence`): unconfirmed CCBill callback rebills and doubtful lapses.
-- J37: OR-J37-S01 to S05, S63, S73 (`TestSolanaContracts`), S07, S09, S60 to S62, S72, S74 (`TestSolanaPulls`), S64 to S68 (`TestSolanaPlanChanges`), S06 (`TestBackgroundJobs`), S10 (`TestFXRates`), S70 (`TestInvoiceExpiryClock`), S77, S78 (`TestSolanaEndpoints`).
+- J09: OR-J09-S81 to S85 (`TestPaymentsAreMoneyThatMoved`): a decline writes no payment and the schema refuses a charge row with a status; a lost sale answer recovers from its attempt into one payment; a refunded sale reads refunded from its reversals; an NMI subscription purchase leaves one payment; the settlement feed publishes each rail charge once.
+- J37: OR-J37-S01 to S05, S63, S73 (`TestSolanaContracts`), S07, S09, S60 to S62, S72, S74 (`TestSolanaPulls`), S64 to S68, S79 (`TestSolanaPlanChanges`), S06 (`TestBackgroundJobs`), S10 (`TestFXRates`), S70 (`TestInvoiceExpiryClock`), S77, S78 (`TestSolanaEndpoints`).
 - Elsewhere: OR-J09-S05, S06 (lost and partial NMI sales), OR-J16-S04, OR-J20-S03, S70, OR-J26-S55, S66 (a rate-limited NMI renewal), OR-J31-S03, S04 (copied book, export with open work), OR-J34-S05, OR-J04-S43.
 
 Provider fakes: `nmimock`, `stripemock`, `ccbillmock`, `solanafake`. The only package tests here are `internal/reconcile/solana_discovery_test.go` and the fake's own `openrailstest/nmimock/nmimock_test.go`.

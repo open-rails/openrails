@@ -51,7 +51,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		c.readAll(t, ms...)
 
 		require.Eventually(t, func() bool {
-			return c.count(t, "payments", "status = 'succeeded' AND amount = 10000000 AND currency = 'USD'") == 2*members
+			return c.count(t, "payments", "reversal_kind IS NULL AND amount = 10000000 AND currency = 'USD'") == 2*members
 		}, time.Minute, 100*time.Millisecond, "each paid cycle is recorded, $10.00 exactly")
 		for _, m := range ms {
 			s := c.stored(t, m)
@@ -130,7 +130,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			return c.count(t, "payments", "status = 'succeeded'") >= 6 && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+			return c.count(t, "payments", "reversal_kind IS NULL") >= 6 && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "each ended schedule's three charges are read and every read settled")
 
 		annID := uuid.UUID(onlySubscription(t, c.a.alpha, ann.customer).ID)
@@ -142,7 +142,7 @@ func TestBatchedProviderReads(t *testing.T) {
 			id := uuid.UUID(onlySubscription(t, c.a.alpha, customer).ID)
 			require.Equal(t, 1, c.count(t, "provider_schedules", "subscription_id = $2 AND accepted_bill->>'Total' = '12000000' AND accepted_bill->>'Currency' = 'USD' AND cadence_hours = 168", id),
 				"the read records what NMI charges")
-			require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND status = 'succeeded' AND amount = 12000000", id), "each charge is a payment, $12.00 exactly")
+			require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL AND amount = 12000000", id), "each charge is a payment, $12.00 exactly")
 		}
 		require.Zero(t, c.count(t, "provider_schedules", "subscription_id IN ($2, $3)", annID, beaID), "an ended one's record bills nothing")
 		// Its history is what NMI charged: $12.00 a week from its start to its end.
@@ -275,7 +275,7 @@ func TestPSPHistoryRead(t *testing.T) {
 		searches := len(c.p.core.Searches())
 		quietFleet(t, c.a.world)
 		require.Eventually(t, func() bool {
-			return c.count(t, "payments", "transaction_id = $2 AND subscription_id IS NULL AND customer_id = $3 AND amount = 4000000 AND status = 'succeeded'",
+			return c.count(t, "payments", "transaction_id = $2 AND subscription_id IS NULL AND customer_id = $3 AND amount = 4000000 AND reversal_kind IS NULL",
 				before.TransactionID, m.customer.UUID()) == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the sale no subscription spans is its customer's payment, $4.00 exactly")
 		// Real NMI history is backdated to the provider's transaction.
@@ -510,7 +510,7 @@ func TestFirstRead(t *testing.T) {
 		invoices := pgx.Identifier{c.a.schema, "invoices"}.Sanitize()
 		for n, sale := range paid {
 			from := started.Add(time.Duration(n) * cycle)
-			require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2 AND subscription_id = $3 AND status = 'succeeded' AND amount = 10000000 AND currency = 'USD'"+
+			require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2 AND subscription_id = $3 AND reversal_kind IS NULL AND amount = 10000000 AND currency = 'USD'"+
 				" AND invoice_id IN (SELECT id FROM "+invoices+" WHERE merchant_id = $1 AND period_starts_at = $4 AND period_ends_at = $5)", sale.TransactionID, annID, from, from.Add(cycle)),
 				"charge %d pays [%s, %s)", n, from, from.Add(cycle))
 		}
@@ -521,7 +521,7 @@ func TestFirstRead(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'past_due' AND current_period_ends_at = $3 AND resumed_at IS NOT NULL", beaID, current),
 			"%+v", c.stored(t, bea))
 		require.True(t, entitled(t, c.a.alpha, bea.customer, "nmi:member"), "dunning keeps her access")
-		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND status = 'succeeded'", beaID), "a decline is no payment")
+		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", beaID), "a decline is no payment")
 
 		// Nothing proves a period of Cal's: read, he waits unverified.
 		k := c.stored(t, cal)
@@ -553,7 +553,7 @@ func TestFirstRead(t *testing.T) {
 		id := onlySubscription(t, c.a.alpha, m.customer).ID.UUID()
 		invoices := pgx.Identifier{c.a.schema, "invoices"}.Sanitize()
 		for _, sale := range charges {
-			require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2 AND subscription_id = $3 AND status = 'succeeded' AND amount = 10000000"+
+			require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2 AND subscription_id = $3 AND reversal_kind IS NULL AND amount = 10000000"+
 				" AND invoice_id IN (SELECT id FROM "+invoices+" WHERE merchant_id = $1 AND period_starts_at = $4 AND period_ends_at = $5)", sale.TransactionID, id, sale.At, sale.At.Add(7*claimDay)),
 				"%s pays the week it began", sale.TransactionID)
 		}
@@ -586,7 +586,7 @@ func TestDailyTransactionsRead(t *testing.T) {
 		searches := len(c.p.core.Searches())
 		runRegistered(t, fleet, "openrails.psp_transactions", 1)
 		require.Eventually(t, func() bool {
-			return c.count(t, "payments", "transaction_id = $2 AND subscription_id = $3 AND amount = 10000000 AND status = 'succeeded'", renewal.TransactionID, id) == 1
+			return c.count(t, "payments", "transaction_id = $2 AND subscription_id = $3 AND amount = 10000000 AND reversal_kind IS NULL", renewal.TransactionID, id) == 1
 		}, time.Minute, 100*time.Millisecond, "the renewal is the member's payment, $10.00 exactly")
 
 		for _, form := range c.p.core.Searches()[searches:] {

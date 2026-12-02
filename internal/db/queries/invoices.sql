@@ -1,4 +1,4 @@
--- Invoices: bills, their lines, ownership claims and numbers.
+-- Invoices: bills, their lines, what a customer holds and numbers.
 
 -- name: CreateInvoice :exec
 INSERT INTO billing.invoices (
@@ -168,8 +168,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 -- An invoice whose one line is a subscription: its payment is that
 -- subscription's first, so refunds and disputes of it reach the subscription.
 -- name: SetPaymentSubscription :exec
-UPDATE billing.payments SET subscription_id = sqlc.arg(subscription_id)::uuid,
-    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('period_start', sqlc.arg(period_start)::text)
+UPDATE billing.payments SET subscription_id = sqlc.arg(subscription_id)::uuid
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND subscription_id IS NULL AND deleted_at IS NULL;
 
 -- An attempt starts on an open invoice: one that takes payment, or awaits the
@@ -219,6 +218,15 @@ SET payment_id = sqlc.arg(payment_id)::uuid, payment_status = 'succeeded', updat
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status = 'void' AND payment_id IS NULL;
 
+-- name: VoidOwnedInvoice :execrows
+-- A payment settled a bill whose every line its customer owned by then: the
+-- bill closes void holding that payment, which is refunded.
+UPDATE billing.invoices
+SET status = 'void', payment_status = 'succeeded', payment_id = sqlc.arg(payment_id)::uuid,
+    voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND collection_owner = 'engine' AND status = 'open' AND payment_id IS NULL;
+
 -- name: VoidInvoice :execrows
 UPDATE billing.invoices
 SET status = 'void', payment_status = 'requires_payment_method', voided_at = sqlc.arg(now)::timestamptz,
@@ -243,54 +251,49 @@ SELECT merchant_id FROM (
 ORDER BY merchant_id
 LIMIT sqlc.arg(merchant_limit)::int;
 
--- name: ClaimOwnership :execrows
-INSERT INTO billing.ownership_claims (merchant_id, customer_id, claim_key, invoice_id, holder_type, holder_id, created_at, updated_at)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(claim_key)::text, sqlc.arg(invoice_id)::uuid,
-        'invoice', sqlc.arg(invoice_id)::uuid, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz)
-ON CONFLICT (merchant_id, customer_id, claim_key) DO NOTHING;
-
--- name: GetOwnershipClaim :one
-SELECT * FROM billing.ownership_claims
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND claim_key = sqlc.arg(claim_key)::text;
-
--- name: ListOwnershipClaims :many
-SELECT * FROM billing.ownership_claims
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND claim_key = ANY(sqlc.arg(claim_keys)::text[]);
-
--- name: HandOverOwnershipClaim :execrows
-UPDATE billing.ownership_claims
-SET holder_type = sqlc.arg(holder_type)::text, holder_id = sqlc.arg(holder_id)::uuid, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND claim_key = sqlc.arg(claim_key)::text AND invoice_id = sqlc.arg(invoice_id)::uuid AND holder_type = 'invoice';
-
--- name: ReleaseInvoiceClaims :execrows
-DELETE FROM billing.ownership_claims
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND invoice_id = sqlc.arg(invoice_id)::uuid AND holder_type = 'invoice';
-
 -- name: NextInvoiceNumber :one
 SELECT nextval('billing.invoice_number_seq'::regclass)::bigint AS number;
 
--- name: ListLiveOwnership :many
--- What a customer holds of the given products or tier groups: live
--- subscriptions (a canceled one while still paid through or while its
--- provider schedule may still bill), and product access that never ends.
+-- name: ListOwnershipHolders :many
+-- What holds the given products or tier groups for a customer: a live
+-- subscription (a canceled one while paid through or while its provider may
+-- still bill), purchased access until it ends, a grant that never ends, and a
+-- payment in progress (an unsettled attempt started after since) of another
+-- checkout session or bill buying one of the claim keys. Under the customer
+-- lock it is current.
 SELECT 'subscription'::text AS holder_type, s.id AS holder_id, s.product_id, s.tier_group,
-       s.status, s.current_period_ends_at
+       NULL::text AS claim_key, s.status
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid
   AND s.deleted_at IS NULL
   AND (s.product_id = ANY(sqlc.arg(product_ids)::uuid[]) OR s.tier_group = ANY(sqlc.arg(tier_groups)::text[]))
   AND (s.status <> 'canceled' OR s.current_period_ends_at > sqlc.arg(now)::timestamptz OR s.deletion_scheduled_at IS NOT NULL)
 UNION ALL
-SELECT 'product_access'::text, a.id, a.product_id, NULL::text, 'active'::text, a.ends_at
+SELECT 'product_access'::text, a.id, a.product_id, p.tier_group, NULL::text, 'active'::text
 FROM billing.product_access a
+JOIN billing.products p ON p.merchant_id = a.merchant_id AND p.id = a.product_id
 WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = sqlc.arg(customer_id)::uuid
-  AND a.product_id = ANY(sqlc.arg(product_ids)::uuid[])
-  AND a.source_type IN ('purchase', 'grant') AND a.ends_at IS NULL AND a.revoked_at IS NULL AND a.deleted_at IS NULL
-  AND a.starts_at <= sqlc.arg(now)::timestamptz;
+  AND a.revoked_at IS NULL AND a.deleted_at IS NULL
+  AND (a.product_id = ANY(sqlc.arg(product_ids)::uuid[]) OR p.tier_group = ANY(sqlc.arg(tier_groups)::text[]))
+  AND (a.source_type = 'purchase' AND (a.ends_at IS NULL OR a.ends_at > sqlc.arg(now)::timestamptz)
+       OR a.source_type = 'grant' AND a.ends_at IS NULL AND a.starts_at <= sqlc.arg(now)::timestamptz)
+UNION ALL
+SELECT 'checkout_session'::text, ca.checkout_session_id, l.product_id, NULL::text, l.claim_key, ca.status
+FROM billing.collection_attempts ca
+JOIN billing.checkout_session_lines l ON l.merchant_id = ca.merchant_id AND l.checkout_session_id = ca.checkout_session_id
+WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid AND ca.customer_id = sqlc.arg(customer_id)::uuid
+  AND ca.status IN ('created', 'requires_action', 'processing') AND ca.deleted_at IS NULL
+  AND ca.created_at > sqlc.arg(since)::timestamptz AND ca.checkout_session_id <> sqlc.arg(except_id)::uuid
+  AND l.claim_key = ANY(sqlc.arg(claim_keys)::text[])
+UNION ALL
+SELECT 'invoice'::text, ca.invoice_id, l.product_id, NULL::text, l.claim_key, ca.status
+FROM billing.collection_attempts ca
+JOIN billing.invoices i ON i.merchant_id = ca.merchant_id AND i.id = ca.invoice_id AND i.origin = 'merchant'
+JOIN billing.invoice_lines l ON l.merchant_id = ca.merchant_id AND l.invoice_id = ca.invoice_id
+WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid AND ca.customer_id = sqlc.arg(customer_id)::uuid
+  AND ca.status IN ('created', 'requires_action', 'processing') AND ca.deleted_at IS NULL
+  AND ca.created_at > sqlc.arg(since)::timestamptz AND ca.invoice_id <> sqlc.arg(except_id)::uuid
+  AND l.claim_key = ANY(sqlc.arg(claim_keys)::text[]);
 
 -- name: CreateCollectionAttempt :exec
 -- A card attempt starts created; a Solana one requires_action, with its

@@ -219,11 +219,6 @@ export function PaymentDetailPage() {
         {payment.reason ? (
           <Fact label={adminText("Reason")}>{payment.reason}</Fact>
         ) : null}
-        {payment.failure ? (
-          <Fact label={adminText("Failure")}>
-            {payment.failure.message || payment.failure.reason}
-          </Fact>
-        ) : null}
       </div>
 
       <Card>

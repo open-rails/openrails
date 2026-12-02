@@ -59,7 +59,7 @@ const (
 type Family string
 
 const (
-	FamPayments       Family = "payments"        // flow over billing.payments (purchased_at) and processor_fees (occurred_at)
+	FamPayments       Family = "payments"        // flow over billing.payments and processor_fees (occurred_at)
 	FamGrants         Family = "grants"          // flow over credit-purchase grant lots (created_at)
 	FamUsage          Family = "usage"           // flow over the event store's usage history (day)
 	FamUsageCharged   Family = "usage_charged"   // flow over usage history, one row per charge (day)
@@ -233,11 +233,21 @@ func typedDimValue(parse func(string) (fmt.Stringer, error)) func(string) (strin
 	}
 }
 
+// billKindSQL is what a charge's bill was, from its invoice inv (payments.BillKind):
+// initial (a sale, or a subscription's first bill or seat increase), renewal,
+// or unknown; money held on a checkout session is a sale's.
+func billKindSQL(p, inv string) string {
+	return `CASE WHEN ` + p + `.checkout_session_id IS NOT NULL OR ` + inv + `.origin IN ('checkout', 'merchant')
+		OR ` + inv + `.subscription_bill_kind IN ('initial', 'adjustment') THEN 'initial'
+		WHEN ` + inv + `.subscription_bill_kind = 'renewal' THEN 'renewal' ELSE 'unknown' END`
+}
+
 const (
-	// A sale row has no refunded_payment_id; a reversal (refund, chargeback,
-	// won dispute) names its sale and its reversal_kind. Settled rows count;
-	// a pending or failed refund does not.
-	settledRow     = `p.status IN ('succeeded','refunded')`
+	// A charge has no reversal_kind and exists only once its money moved; a
+	// reversal (refund, chargeback, won dispute) names its charge, its kind
+	// and its status. Charges and settled reversals count; a pending or
+	// failed refund does not.
+	settledRow     = `(NOT p.fee AND (p.reversal_kind IS NULL OR p.status = 'succeeded'))`
 	reversalKindOf = `CASE WHEN p.fee THEN 'fee' WHEN p.refunded_payment_id IS NULL THEN '%s'
 		WHEN p.reversal_kind = 'refund' THEN 'refund'
 		WHEN p.reversal_kind = 'chargeback' THEN 'chargeback'
@@ -294,9 +304,8 @@ var Dimensions = []Dimension{
 	{Name: "token_type", Description: "credential form presented at charge time: network_token | pan_via_proxy (custodian-held FPAN via proxy) | psp_token (the PSP's own stored credential) | unknown (legacy/non-card); authorization_rate by token_type = the network-token uplift", Values: []string{"network_token", "pan_via_proxy", "psp_token", "unknown"}},
 	{Name: "customer_type", Description: "who bought, when the checkout was created: new (a first purchase, never a subscriber) | returning (bought before, or subscribes now) | reactivated (subscribed before, to nothing now); on cash, the payment's own checkout's, empty for renewals", Values: []string{"", "new", "returning", "reactivated"}},
 	{Name: "entitlement", Description: "entitlement key string (e.g. premium)"},
-	{Name: "discount_code", Description: "discount code on the payment (empty = none)"},
 	{Name: "owner", Description: "who collects the subscription: engine (OpenRails) | nmi_schedule (NMI charges, OpenRails duns) | provider (Stripe Billing, CCBill) | none (no subscription)", Values: []string{"engine", "nmi_schedule", "provider", "none"}},
-	{Name: "kind", Description: "what was charged; on attempts verify ($0 card verification) | initial | upgrade | rebill (a cycle's first try) | dunning_retry | customer_retry | collection (a usage invoice's); on cash, payments and disputes (the disputed charge) initial | renewal | unknown (imported or pre-instrumentation rows)"},
+	{Name: "kind", Description: "what was charged; on attempts verify ($0 card verification) | initial | upgrade | rebill (a cycle's first try) | dunning_retry | customer_retry | collection (a usage invoice's); on cash, payments and disputes (the disputed charge) what its invoice billed: initial (a sale, or a subscription's first bill or seat increase) | renewal | unknown (a provider's bill no read dated)"},
 	{Name: "network", Description: "card network: visa | mastercard | amex | discover | jcb | diners | unionpay | other | unknown", Values: networkValues},
 	{Name: "refund_reason", Description: "why a refund was made (empty on other rows): requested_by_customer | duplicate | fraudulent | fraud_warning (an issuer's fraud report) | dispute_prevention (an RDR resolution) | charged_after_cancel | other | unknown", Values: refundReasonValues},
 	{Name: "dispute_kind", Description: "what a dispute case is: inquiry (nothing withdrawn) | chargeback | prevented (resolved before it was filed) | unknown", Values: []string{"inquiry", "chargeback", "prevented", "unknown"}},
@@ -436,7 +445,7 @@ func checkoutJoins() map[string]string {
 // paymentJoins are the payments family's joins: the price a payment's invoice
 // sold, and the checkout it is reported under.
 func paymentJoins() map[string]string {
-	out := map[string]string{"product_id": paymentPriceJoin, "price_id": paymentPriceJoin, "billing_cycle": paymentPriceJoin}
+	out := map[string]string{"product_id": paymentPriceJoin, "price_id": paymentPriceJoin, "billing_cycle": paymentPriceJoin, "kind": checkoutOf}
 	for d := range checkoutFacts("co") {
 		out[d] = checkoutOf
 	}
@@ -457,8 +466,7 @@ func paymentDimExprs() map[string]string {
 		"billing_cycle": billingCycleExpr,
 		"card_brand":    `COALESCE(p.card_brand, '')`,
 		"token_type":    `COALESCE(p.token_type, 'unknown')`,
-		"kind":          `COALESCE(p.attempt_kind, 'unknown')`,
-		"discount_code": `COALESCE(p.discount_code, '')`,
+		"kind":          billKindSQL("p", "paid_invoice"),
 		"cash_kind":     fmt.Sprintf(reversalKindOf, "payment"),
 		"payment_kind":  fmt.Sprintf(reversalKindOf, "sale"),
 		"network":       disputerules.NetworkSQL("p.card_brand"),
@@ -476,11 +484,11 @@ func paymentDimExprs() map[string]string {
 // chargeback when it became one, a fraud warning when it was reported. at
 // is the fact's instant; the range bounds each part on its own time index.
 func networkFacts(alias string) string {
-	return `(SELECT p.merchant_id, p.psp_id, p.rail, ` + disputerules.NetworkSQL("p.card_brand") + ` AS network, p.purchased_at AS at,
+	return `(SELECT p.merchant_id, p.psp_id, p.rail, ` + disputerules.NetworkSQL("p.card_brand") + ` AS network, p.occurred_at AS at,
 		1 AS sales, 0 AS chargebacks, 0 AS fraud_warnings
 	FROM billing.payments p
 	WHERE p.psp_id IS NOT NULL AND p.channel = 'rail' AND p.rail IN ('nmi', 'stripe', 'ccbill') AND p.deleted_at IS NULL
-		AND p.reversal_kind IS NULL AND p.money_movement = 'rail' AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
+		AND p.reversal_kind IS NULL AND p.amount > 0
 	UNION ALL
 	SELECT d.merchant_id, d.psp_id, d.rail, d.network, d.chargeback_at, 0, 1, 0
 	FROM billing.disputes d WHERE d.chargeback_at IS NOT NULL
@@ -697,7 +705,7 @@ var families = map[Family]familySpec{
 	FamPayments: {
 		Kind:      "flow",
 		From:      paymentsFrom,
-		TimeExpr:  `p.purchased_at`,
+		TimeExpr:  `p.occurred_at`,
 		DimJoins:  paymentJoins(),
 		DimExprs:  paymentDimExprs(),
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "account": paymentAccounts},
@@ -708,14 +716,15 @@ var families = map[Family]familySpec{
 		TimeExpr:  `COALESCE(d.chargeback_at, d.disputed_at)`,
 		BaseWhere: `d.kind <> 'fraud_warning'`,
 		DimJoins: map[string]string{
-			"kind": `LEFT JOIN billing.payments dp ON dp.merchant_id = d.merchant_id AND dp.id = d.payment_id`,
+			"kind": `LEFT JOIN billing.payments dp ON dp.merchant_id = d.merchant_id AND dp.id = d.payment_id
+				LEFT JOIN billing.invoices di ON di.merchant_id = dp.merchant_id AND di.id = dp.invoice_id`,
 		},
 		DimExprs: map[string]string{
 			"currency":       `COALESCE(d.currency, '')`,
 			"rail":           `d.rail`,
 			"psp":            `'psp_' || d.psp_id::text`,
 			"network":        `d.network`,
-			"kind":           `COALESCE(dp.attempt_kind, 'unknown')`,
+			"kind":           `CASE WHEN dp.id IS NULL THEN 'unknown' ELSE ` + billKindSQL("dp", "di") + ` END`,
 			"dispute_kind":   `d.kind`,
 			"dispute_reason": `d.reason`,
 			"outcome":        `d.status`,
@@ -1124,7 +1133,7 @@ var (
 	attemptDims  = []string{"currency", "rail", "psp", "owner", "kind", "card_entry", "source", "observed_via", "decline_cause", "reason", "response_code", "issuer_code", "avs_result", "cvv_result", "card_brand", "card_bin", "token_type", "advice_code", "network_advice_code", "visa_category", "network_transaction_id"}
 	purchaseDims = []string{"currency", "rail", "psp", "owner", "card_entry"}
 	cycleDims    = []string{"currency", "rail", "psp", "owner", "first_outcome", "first_decline_cause", "first_failure_reason", "miss_reason", "recovered_by", "recovery_attempt", "days_to_recover", "card_brand", "card_bin", "token_type", "network_transaction_id", "product_id", "product_group"}
-	cashDims     = append([]string{"currency", "rail", "psp", "account", "product_id", "price_id", "billing_cycle", "card_brand", "network", "kind", "discount_code"}, checkoutFactDims...)
+	cashDims     = append([]string{"currency", "rail", "psp", "account", "product_id", "price_id", "billing_cycle", "card_brand", "network", "kind"}, checkoutFactDims...)
 	disputeDims  = []string{"currency", "rail", "psp", "network", "kind", "dispute_kind", "dispute_reason", "outcome"}
 	networkDims  = []string{"rail", "psp"}
 	// A checkout's facts, on checkouts, sales and the cash they brought.

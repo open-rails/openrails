@@ -943,7 +943,7 @@ WHERE pa.merchant_id = $1::uuid
             AND r.amount < 0 AND r.reversal_kind = 'refund'
           LIMIT 1) refund ON true
       WHERE p.id = pa.payment_id AND p.merchant_id = pa.merchant_id AND p.deleted_at IS NULL
-        AND (p.status = 'refunded' OR refund.settled)
+        AND refund.settled
   )
 ORDER BY pa.id
 LIMIT $3::int
@@ -1338,7 +1338,7 @@ FROM billing.payments p
 WHERE p.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR p.customer_id = $2::uuid)
   AND p.deleted_at IS NULL
-  AND p.status = 'succeeded'
+  AND p.reversal_kind IS NULL
   AND p.amount > 0
   AND p.subscription_id IS NULL
   -- An invoice's lines name what they produced; a usage invoice's payment grants nothing.
@@ -1480,82 +1480,6 @@ func (q *Queries) ListUngrantedSubscriptions(ctx context.Context, arg ListUngran
 			&i.EndedAt,
 			&i.AccessDurationHoursSnapshot,
 			&i.ProviderAccessDefaultSnapshot,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUngrantedWalletPayments = `-- name: ListUngrantedWalletPayments :many
-SELECT DISTINCT p.id, p.customer_id, p.purchased_at,
-       (p.metadata->>'expiration_rfc3339')::timestamptz AS expires_at, l.product_id
-FROM billing.payments p
-JOIN billing.invoice_lines l ON l.invoice_id = p.invoice_id AND l.merchant_id = p.merchant_id AND l.product_id IS NOT NULL
-WHERE p.merchant_id = $1::uuid
-  AND ($2::uuid IS NULL OR p.customer_id = $2::uuid)
-  AND p.deleted_at IS NULL
-  AND p.rail = 'solana'
-  AND p.status = 'succeeded'
-  AND p.amount > 0
-  AND p.subscription_id IS NULL
-  AND p.metadata->>'expiration_rfc3339' IS NOT NULL
-  AND p.metadata->>'expiration_rfc3339' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
-  AND (p.metadata->>'expiration_rfc3339')::timestamptz > p.purchased_at
-  AND (p.metadata->>'expiration_rfc3339')::timestamptz >= $3::timestamptz
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.product_access pa
-      WHERE pa.merchant_id = p.merchant_id
-        AND ((pa.source_type = 'purchase' AND pa.source_id = p.id::text) OR pa.payment_id = p.id)
-  )
-  AND NOT EXISTS (SELECT 1 FROM billing.credit_lots c WHERE c.merchant_id = p.merchant_id AND c.payment_id = p.id)
-ORDER BY p.purchased_at, p.id
-LIMIT $4::int
-`
-
-type ListUngrantedWalletPaymentsParams struct {
-	MerchantID uuid.UUID
-	CustomerID *uuid.UUID
-	ScanSince  time.Time
-	RowLimit   int32
-}
-
-type ListUngrantedWalletPaymentsRow struct {
-	ID          uuid.UUID
-	CustomerID  uuid.UUID
-	PurchasedAt time.Time
-	ExpiresAt   time.Time
-	ProductID   *uuid.UUID
-}
-
-// derive.wallet.missing: succeeded Solana wallet payments with a stored access
-// window (metadata.expiration_rfc3339) and no access. The stored expiry makes the
-// window [purchased_at, expiration) unambiguous, so unlike derive.grant.missing
-// this auto-repairs.
-func (q *Queries) ListUngrantedWalletPayments(ctx context.Context, arg ListUngrantedWalletPaymentsParams) ([]ListUngrantedWalletPaymentsRow, error) {
-	rows, err := q.db.Query(ctx, listUngrantedWalletPayments,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.ScanSince,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListUngrantedWalletPaymentsRow
-	for rows.Next() {
-		var i ListUngrantedWalletPaymentsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.CustomerID,
-			&i.PurchasedAt,
-			&i.ExpiresAt,
-			&i.ProductID,
 		); err != nil {
 			return nil, err
 		}

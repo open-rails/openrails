@@ -635,7 +635,7 @@ func TestImportBook(t *testing.T) {
 		c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "sub-bob", nil)}})
 		c.readAll(t, m)
 		var paid time.Time
-		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT purchased_at FROM "+pgx.Identifier{c.a.schema, "payments"}.Sanitize()+" WHERE merchant_id = $1 AND transaction_id = $2",
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT occurred_at FROM "+pgx.Identifier{c.a.schema, "payments"}.Sanitize()+" WHERE merchant_id = $1 AND transaction_id = $2",
 			c.a.alpha.MerchantID().UUID(), sale.TransactionID).Scan(&paid))
 		c.post(t, dated(m.customer, c.now.Add(-10*claimDay)))
 		require.False(t, created(m.customer).After(paid.UTC()), "never after its first payment")

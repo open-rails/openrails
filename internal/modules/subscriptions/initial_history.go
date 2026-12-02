@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 // validateSolanaEnrollmentInvoice proves the first wallet payment from the
@@ -29,13 +28,13 @@ func validateSolanaEnrollmentInvoice(ctx context.Context, q *gen.Queries, mid uu
 	if err != nil {
 		return err
 	}
-	if p.CustomerID != t.CustomerID || p.InvoiceID == nil || *p.InvoiceID != o.ID || p.PspID == nil || *p.PspID != t.PSPID || models.DerefStr(p.Rail) != string(models.RailSolana) || p.TransactionID == "" || p.Amount != o.Total || p.Currency != o.Currency || !payments.PaymentStatusSucceeded(p.Status) || p.MoneyMovement != string(models.MoneyMovementRail) {
+	if p.CustomerID != t.CustomerID || p.InvoiceID == nil || *p.InvoiceID != o.ID || p.PspID == nil || *p.PspID != t.PSPID || models.DerefStr(p.Rail) != string(models.RailSolana) || p.TransactionID == "" || p.Amount != o.Total || p.Currency != o.Currency || p.ReversalKind != nil {
 		return errors.New("Solana enrollment has no matching successful wallet payment")
 	}
 	var receipt struct {
 		SubscriptionPDA string `json:"solana_subscription_pda"`
 	}
-	if json.Unmarshal(p.Metadata, &receipt) != nil || providerRef == "" || receipt.SubscriptionPDA != providerRef || !p.PurchasedAt.Equal(t.PeriodStart) {
+	if json.Unmarshal(p.Metadata, &receipt) != nil || providerRef == "" || receipt.SubscriptionPDA != providerRef || !p.OccurredAt.Equal(t.PeriodStart) {
 		return errors.New("Solana enrollment contradicts its verified subscription receipt")
 	}
 	lines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: mid, InvoiceIds: []uuid.UUID{o.ID}})
@@ -58,7 +57,7 @@ func (t InitialMembershipTerms) ValidateSubscriptionIdentity(sub *models.Subscri
 // ValidateInitialMembershipPayment checks original paid facts, not a current
 // catalog projection. Later membership changes cannot change this payment.
 func ValidateInitialMembershipPayment(t InitialMembershipTerms, p *models.Payment, rail models.Rail, transaction string) error {
-	if p == nil || p.ID != t.PaymentID || p.CustomerID != t.CustomerID || p.PspID == nil || *p.PspID != t.PSPID || p.SubscriptionID == nil || *p.SubscriptionID != t.SubscriptionID || p.Rail != rail || p.TransactionID != transaction || p.Amount != t.Amount || p.ListAmount != t.RecurringAmount || p.Currency != t.Currency || !payments.PaymentStatusSucceeded(p.Status) || p.MoneyMovement != models.MoneyMovementRail {
+	if p == nil || p.ID != t.PaymentID || p.CustomerID != t.CustomerID || p.PspID == nil || *p.PspID != t.PSPID || p.SubscriptionID == nil || *p.SubscriptionID != t.SubscriptionID || p.Rail != rail || p.TransactionID != transaction || p.Amount != t.Amount || p.Currency != t.Currency || !p.IsCharge() {
 		return errors.New("existing initial payment contradicts accepted enrollment")
 	}
 	return nil

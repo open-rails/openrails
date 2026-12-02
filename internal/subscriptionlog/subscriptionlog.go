@@ -1,9 +1,9 @@
 // Package subscriptionlog writes what a subscription write changed, in the
 // writer's transaction: its change log (status, card and retry changes), its
 // cancellations and the pending import end a decided cancel supersedes, its
-// verification, the ownership claims it releases, the stored-card check it
-// needs, the park it closes, its MRR (mrrhistory), its revenue schedules' end
-// (books) and its ended renewals (renewals). Every writer of
+// verification, the stored-card check it needs, the park it closes, its MRR
+// (mrrhistory), its revenue schedules' end (books) and its ended renewals
+// (renewals). Every writer of
 // billing.subscriptions goes through Write; a merchant archive restore writes
 // rows as archived and calls none of it.
 package subscriptionlog
@@ -110,11 +110,6 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if old == nil || old.Status != s.Status || !sameTime(old.DeletedAt, s.DeletedAt) {
 		if err := verification(ctx, q, s); err != nil {
 			return err
-		}
-	}
-	if old != nil && (old.Status != s.Status || !sameTime(old.DeletedAt, s.DeletedAt)) && (s.Status == "canceled" || s.DeletedAt != nil) {
-		if err := q.ReleaseOwnershipClaims(ctx, gen.ReleaseOwnershipClaimsParams{MerchantID: s.MerchantID, HolderType: "subscription", HolderIds: []uuid.UUID{s.ID}}); err != nil {
-			return fmt.Errorf("release ownership claims of %s: %w", s.ID, err)
 		}
 	}
 	if err := storedCardCheck(ctx, q, old, s); err != nil {

@@ -172,12 +172,12 @@ SELECT id FROM billing.payments
 WHERE merchant_id = $1::uuid
   AND psp_id = $2::uuid
   AND deleted_at IS NULL
-  AND status <> 'pending'
+  AND status IS DISTINCT FROM 'pending'
   AND (reversal_kind IS DISTINCT FROM 'chargeback' OR $3::boolean)
   AND cardinality($4::text[]) > 0
   AND transaction_id <> ALL($4::text[])
-  AND ($5::timestamptz IS NULL OR purchased_at >= $5::timestamptz)
-  AND ($6::timestamptz IS NULL OR purchased_at <= $6::timestamptz)
+  AND ($5::timestamptz IS NULL OR occurred_at >= $5::timestamptz)
+  AND ($6::timestamptz IS NULL OR occurred_at <= $6::timestamptz)
 `
 
 type ListExcessPaymentsForPSPParams struct {
@@ -271,8 +271,8 @@ SELECT id FROM billing.payments
 WHERE merchant_id = $1::uuid
   AND psp_id = $2::uuid
   AND deleted_at IS NULL
-  AND ($3::timestamptz IS NULL OR purchased_at >= $3::timestamptz)
-  AND ($4::timestamptz IS NULL OR purchased_at <= $4::timestamptz)
+  AND ($3::timestamptz IS NULL OR occurred_at >= $3::timestamptz)
+  AND ($4::timestamptz IS NULL OR occurred_at <= $4::timestamptz)
 `
 
 type ListPSPPaymentCandidatesParams struct {

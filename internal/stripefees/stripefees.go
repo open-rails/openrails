@@ -17,11 +17,11 @@ var refundRef = regexp.MustCompile(`^(re|pyr)_`)
 // through the rail (old nil on insert): a charge, or a refund with its own id.
 // A dispute's reversal is read as the dispute.
 func PaymentChanged(ctx context.Context, q *gen.Queries, old, p *gen.BillingPayment) error {
-	if p == nil || p.Rail == nil || *p.Rail != "stripe" || p.PspID == nil || p.MoneyMovement != "rail" || p.Status != "succeeded" ||
+	if p == nil || p.Rail == nil || *p.Rail != "stripe" || p.PspID == nil || !settled(p) ||
 		p.Amount == 0 || p.DeletedAt != nil || p.TransactionID == "" {
 		return nil
 	}
-	if old != nil && old.Status == "succeeded" && old.MoneyMovement == "rail" {
+	if old != nil && settled(old) {
 		return nil
 	}
 	kind := "payment"
@@ -37,6 +37,11 @@ func PaymentChanged(ctx context.Context, q *gen.Queries, old, p *gen.BillingPaym
 		}
 	}
 	return q.QueueStripeFeeRead(ctx, gen.QueueStripeFeeReadParams{MerchantID: p.MerchantID, PspID: *p.PspID, Ref: p.TransactionID, Kind: kind})
+}
+
+// settled is a charge (no status) or a reversal that succeeded.
+func settled(p *gen.BillingPayment) bool {
+	return p.Status == nil || *p.Status == "succeeded"
 }
 
 // DisputeChanged queues the fee read of a Stripe dispute (old nil on insert):

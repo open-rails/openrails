@@ -110,14 +110,6 @@ export function PaymentHistory({
                     <div data-testid="payment-item" className="font-medium">
                       {item.name}
                     </div>
-                    {p.status === "failed" && p.failure?.message ? (
-                      <div
-                        data-testid="payment-failure"
-                        className="text-xs text-destructive"
-                      >
-                        {p.failure.message}
-                      </div>
-                    ) : null}
                     {item.detail ? (
                       <div
                         data-testid="payment-period"

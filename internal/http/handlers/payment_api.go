@@ -4,7 +4,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 // PaymentToAPI is a payment on the wire; refunds, when not nil, are the
@@ -14,7 +14,7 @@ func PaymentToAPI(p *models.Payment, refunds []*models.Payment) billing.Payment 
 	var amountRefunded int64
 	out := make([]billing.Payment, 0, len(refunds))
 	for _, r := range refunds {
-		if r.Status == "succeeded" {
+		if r.Status == payments.PaymentStatusSucceededValue {
 			amountRefunded -= r.Amount
 		}
 		out = append(out, paymentView(r, 0))
@@ -27,20 +27,23 @@ func PaymentToAPI(p *models.Payment, refunds []*models.Payment) billing.Payment 
 }
 
 // paymentView is a payment on the wire, given the completed refunds against
-// it. A charge refunded in full reads refunded, in part partially_refunded.
+// it. A charge reads succeeded, or refunded in full or in part; a reversal
+// its own status.
 func paymentView(p *models.Payment, amountRefunded int64) billing.Payment {
 	out := billing.Payment{
 		ID:             billing.PaymentID(p.ID),
 		Kind:           paymentKind(p),
-		Status:         paymentStatus(p.Status),
+		Status:         billing.PaymentSucceeded,
 		Amount:         p.Amount,
 		AmountRefunded: amountRefunded,
 		Currency:       catalog.Currency(p.Currency),
 		CustomerID:     billing.CustomerID(p.CustomerID),
-		Quantity:       p.Quantity,
 		Channel:        billing.ChannelRail,
 		TransactionID:  p.TransactionID,
-		CreatedAt:      p.PurchasedAt,
+		CreatedAt:      p.OccurredAt,
+	}
+	if !p.IsCharge() {
+		out.Status = reversalStatus(p.Status)
 	}
 	if p.SubscriptionID != nil {
 		id := billing.SubscriptionID(*p.SubscriptionID)
@@ -86,40 +89,28 @@ func paymentView(p *models.Payment, amountRefunded int64) billing.Payment {
 			out.Reason = &reason
 		}
 	}
-	if out.Kind == billing.PaymentCharge && out.Status == billing.PaymentSucceeded && amountRefunded > 0 {
+	if out.Kind == billing.PaymentCharge && amountRefunded > 0 {
 		out.Status = billing.PaymentPartiallyRefunded
 		if amountRefunded >= p.Amount {
 			out.Status = billing.PaymentRefunded
 		}
 	}
-	if out.Status == billing.PaymentFailed {
-		code := ""
-		if p.FailureCode != nil {
-			code = *p.FailureCode
-		}
-		failure := decline.Classify(string(p.Rail), code).Reason.Failure()
-		out.Failure = &failure
-	}
 	return out
 }
 
 func paymentKind(p *models.Payment) billing.PaymentKind {
-	switch {
-	case p.ReversalKind != nil && *p.ReversalKind != "":
+	if p.ReversalKind != nil {
 		return billing.PaymentKind(*p.ReversalKind)
-	case p.RefundedPaymentID != nil || p.Amount < 0:
-		return billing.PaymentRefund
 	}
 	return billing.PaymentCharge
 }
 
-func paymentStatus(status string) billing.PaymentStatus {
+// reversalStatus is a refund, chargeback or won dispute's status.
+func reversalStatus(status string) billing.PaymentStatus {
 	switch status {
-	case "succeeded":
+	case payments.PaymentStatusSucceededValue:
 		return billing.PaymentSucceeded
-	case "refunded":
-		return billing.PaymentRefunded
-	case "failed":
+	case payments.PaymentStatusFailedValue:
 		return billing.PaymentFailed
 	}
 	return billing.PaymentPending

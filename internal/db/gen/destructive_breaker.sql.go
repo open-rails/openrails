@@ -186,8 +186,8 @@ SELECT EXISTS (
   UNION
   SELECT p.merchant_id,p.customer_id FROM billing.payments p
   JOIN billing.merchants m ON m.id=p.merchant_id
-  WHERE p.purchased_at>=$1::timestamptz AND p.status='succeeded'
-    AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
+  WHERE p.occurred_at>=$1::timestamptz AND p.reversal_kind IS NULL
+    AND p.amount>0 AND p.deleted_at IS NULL
     AND m.deleted_at IS NULL AND m.status='active'
  ) active GROUP BY merchant_id HAVING count(*)>=$2::bigint
 )::boolean AS reached

@@ -172,7 +172,7 @@ WITH d AS (
     SELECT d.id, LEAST(d.created_at,
         (SELECT min(s.started_at) FROM billing.subscriptions s
           WHERE s.merchant_id = $1::uuid AND s.customer_id = d.id AND s.deleted_at IS NULL),
-        (SELECT min(p.purchased_at) FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.customer_id = d.id),
+        (SELECT min(p.occurred_at) FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.customer_id = d.id),
         (SELECT min(a.starts_at) FROM billing.product_access a WHERE a.merchant_id = $1::uuid AND a.customer_id = d.id)) AS at
     FROM d
 )

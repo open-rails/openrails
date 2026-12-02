@@ -1066,7 +1066,7 @@ func (s *StripeWebhookService) preventionRefund(ctx context.Context, original *m
 	}
 	for _, r := range refunds {
 		if r.ReversalKind == nil || *r.ReversalKind != payments.ReversalRefund || r.Status != payments.PaymentStatusSucceededValue ||
-			-r.Amount != amount || !strings.EqualFold(r.Currency, currency) || r.PurchasedAt.Before(rec.DisputedAt.Add(-rdrRefundLead)) ||
+			-r.Amount != amount || !strings.EqualFold(r.Currency, currency) || r.OccurredAt.Before(rec.DisputedAt.Add(-rdrRefundLead)) ||
 			!strings.HasPrefix(r.TransactionID, "re_") || refundInitiatedByOpenRails(r) {
 			continue
 		}
@@ -1211,12 +1211,10 @@ func (s *StripeWebhookService) handleStripeDisputeWon(ctx context.Context, dispu
 			TransactionID:     recoveryID,
 			Metadata:          map[string]any{"reverses_payment_id": disputeReversal.ID.String()},
 			Amount:            -disputeReversal.Amount,
-			ListAmount:        original.ListAmount,
 			Currency:          original.Currency,
 			ReversalKind:      func() *string { k := payments.ReversalDisputeReversal; return &k }(),
 			Status:            payments.PaymentStatusSucceededValue,
-			MoneyMovement:     models.MoneyMovementRail, // Stripe returned the disputed funds.
-			PurchasedAt:       s.now(),
+			OccurredAt:        s.now(),
 			CreatedAt:         s.now(),
 		}
 		if err := s.PaymentService.Create(ctx, recovery); err != nil {

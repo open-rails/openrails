@@ -1,7 +1,7 @@
 // Package invoices is the purchase: frozen lines and totals bought by one
-// customer, ownership claims that keep two buys of one thing from both
-// succeeding, the merchant's gapless document numbers, and fulfilment when an
-// invoice is paid. Charging is purchase's: an invoice's attempts are purchase
+// customer, the ownership checks that keep a customer to one live copy of a
+// unique product, the merchant's gapless document numbers, and fulfilment
+// when an invoice is paid. Charging is purchase's: an invoice's attempts are purchase
 // attempts, and their provider intents settle the invoice through Paid.
 package invoices
 

@@ -425,26 +425,6 @@ func (q *Queries) RecordDefaultCardChanges(ctx context.Context, arg RecordDefaul
 	return err
 }
 
-const releaseEndedAccessClaims = `-- name: ReleaseEndedAccessClaims :exec
-DELETE FROM billing.ownership_claims c
-USING billing.product_access a
-WHERE c.merchant_id = $1::uuid AND c.holder_type = 'product_access' AND c.holder_id = a.id
-  AND a.merchant_id = c.merchant_id AND a.id = ANY($2::uuid[])
-  AND (a.revoked_at IS NOT NULL OR a.deleted_at IS NOT NULL)
-`
-
-type ReleaseEndedAccessClaimsParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-// Access windows revoked or deleted no longer hold their product or tier
-// group.
-func (q *Queries) ReleaseEndedAccessClaims(ctx context.Context, arg ReleaseEndedAccessClaimsParams) error {
-	_, err := q.db.Exec(ctx, releaseEndedAccessClaims, arg.MerchantID, arg.Ids)
-	return err
-}
-
 const releaseInactiveDefaults = `-- name: ReleaseInactiveDefaults :many
 UPDATE billing.customers c SET default_payment_method_id = NULL
 FROM billing.payment_methods pm
@@ -513,23 +493,6 @@ func (q *Queries) ReleaseLandedParks(ctx context.Context, arg ReleaseLandedParks
 		return nil, err
 	}
 	return items, nil
-}
-
-const releaseOwnershipClaims = `-- name: ReleaseOwnershipClaims :exec
-DELETE FROM billing.ownership_claims
-WHERE merchant_id = $1::uuid AND holder_type = $2::text AND holder_id = ANY($3::uuid[])
-`
-
-type ReleaseOwnershipClaimsParams struct {
-	MerchantID uuid.UUID
-	HolderType string
-	HolderIds  []uuid.UUID
-}
-
-// Holders that ended no longer hold their product or tier group.
-func (q *Queries) ReleaseOwnershipClaims(ctx context.Context, arg ReleaseOwnershipClaimsParams) error {
-	_, err := q.db.Exec(ctx, releaseOwnershipClaims, arg.MerchantID, arg.HolderType, arg.HolderIds)
-	return err
 }
 
 const reverseSubscriptionCancellation = `-- name: ReverseSubscriptionCancellation :exec

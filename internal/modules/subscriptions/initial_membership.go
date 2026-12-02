@@ -67,6 +67,9 @@ func (c *StaffChange) valid() bool {
 // Metadata records the change's staff member and reason on its payment.
 func (c *StaffChange) Metadata(into map[string]any) map[string]any {
 	if c != nil {
+		if into == nil {
+			into = map[string]any{}
+		}
 		into["changed_by"], into["staff_invoker"], into["reason"] = "staff", c.Invoker, c.Reason
 	}
 	return into

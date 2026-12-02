@@ -592,8 +592,9 @@ func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *
 		}
 		if current && sub.Status == models.StatusCanceled && sub.CanceledAt != nil && sub.EndedAt != nil && !sub.EndedAt.Before(p.PreviousPeriodEnd) && sub.CancelType != nil && (*sub.CancelType == models.CancelTypeUser || *sub.CancelType == models.CancelTypeMerchant) {
 			params.KeepCanceled = intents.EvidenceString(in, "cancel_revoked_access_at") == ""
-			// A replacement holding the slot (live, paid through now, awaiting its
-			// first payment or an unpaid invoice) means the late charge is refunded.
+			// A replacement holding the slot (live, paid through now, owned access,
+			// awaiting its first payment or another purchase being paid) means the
+			// late charge is refunded.
 			if params.KeepCanceled {
 				slot := intents.MembershipSlot{MerchantID: in.MerchantID, CustomerID: sub.CustomerID, ProductID: p.Renewal.ProductID, At: h.now()}
 				var held *apperr.Error

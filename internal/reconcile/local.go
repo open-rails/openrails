@@ -100,12 +100,13 @@ type LocalPayment struct {
 	AmountNative  int64
 	ReversalKind  string
 	Currency      string
-	Status        string
+	// Status is a reversal's; empty on a charge.
+	Status string
 	// UsageInvoiceID is the usage invoice an owed_payment settled.
 	UsageInvoiceID    *uuid.UUID
 	SubscriptionID    *uuid.UUID
 	RefundedPaymentID *uuid.UUID
-	PurchasedAt       time.Time
+	OccurredAt        time.Time
 }
 
 // LocalPaymentMethod is the slice of billing.payment_methods the diff engine
@@ -395,10 +396,10 @@ func (l *PGLocalStateLoader) PaymentsByTransactionIDs(ctx context.Context, provi
 			AmountCents:       row.Amount / moneyutil.MicrosPerCent,
 			AmountNative:      row.Amount,
 			Currency:          row.Currency,
-			Status:            string(row.Status),
+			Status:            models.DerefStr(row.Status),
 			SubscriptionID:    row.SubscriptionID,
 			RefundedPaymentID: row.RefundedPaymentID,
-			PurchasedAt:       row.PurchasedAt,
+			OccurredAt:        row.OccurredAt,
 		}
 		if row.ReversalKind != nil {
 			p.ReversalKind = *row.ReversalKind

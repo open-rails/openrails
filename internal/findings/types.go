@@ -41,7 +41,6 @@ var registry = []Spec{
 	{Type: "derive.grant.excess", Label: "Grant of a refunded payment", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
 	{Type: "derive.grant.missing", Label: "Paid without access", Severity: SeverityCritical, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
 	{Type: "derive.subscription.missing", Label: "Subscription grant restored", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPass, Alert: AlertNone},
-	{Type: "derive.wallet.missing", Label: "Wallet credit restored", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPass, Alert: AlertNone},
 
 	// Processor fees.
 	{Type: "fees.unread", Label: "Stripe fees unread", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},

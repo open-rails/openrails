@@ -465,32 +465,15 @@ func (s *CollectionAttemptService) creditSolanaPayable(ctx context.Context, d *d
 	}
 	payment := uuidutil.NewV7()
 	charge := invoices.Charge{PaymentID: payment, AttemptID: attempt.ID, PSPID: attempt.PspID, Rail: string(models.RailSolana),
-		TransactionID: t.Signature, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: landed,
-		Metadata: solanaPaymentMetadata(attempt, reference, t)}
+		TransactionID: t.Signature, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: landed}
 	ctx = db.WithPSPID(ctx, attempt.PspID)
 	if attempt.CheckoutSessionID != nil {
 		outcome, err := s.checkouts.Settle(ctx, d, *attempt.CheckoutSessionID, &charge)
 		return payment, outcome, err
 	}
+	// A bill whose every line the customer owns by then closes holding it.
 	outcome, err := s.invoices.Paid(ctx, d, *attempt.InvoiceID, charge)
-	if err == nil && outcome != invoices.OutcomePaid {
-		err = fmt.Errorf("invoice %s did not complete from its Solana transfer: %s", *attempt.InvoiceID, outcome)
-	}
 	return payment, outcome, err
-}
-
-// solanaPaymentMetadata is what a Solana payment records of its transfer.
-func solanaPaymentMetadata(session *models.CollectionAttempt, reference string, t solanamodule.ObservedTransfer) map[string]any {
-	return map[string]any{
-		"solana_reference":      reference,
-		"collection_attempt_id": session.ID.String(),
-		"solana_payer_wallet":   strings.TrimSpace(t.Payer),
-		"solana_token_symbol":   getStringField(session.RailState, "token_symbol"),
-		"solana_token_mint":     getStringField(session.RailState, "token_mint"),
-		"solana_token_amount":   strconv.FormatUint(getUint64Field(session.RailState, "token_amount"), 10),
-		"solana_received":       strconv.FormatUint(t.Amount, 10),
-		"solana_recipient":      getStringField(session.RailState, "recipient"),
-	}
 }
 
 // pollSolanaInvoiceNow asks the poller to read the attempt's reference at once:

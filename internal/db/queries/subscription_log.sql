@@ -63,11 +63,6 @@ ON CONFLICT (merchant_id, subscription_id, reason) DO NOTHING;
 DELETE FROM billing.psp_reads
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND reason = 'unverified';
 
--- name: ReleaseOwnershipClaims :exec
--- Holders that ended no longer hold their product or tier group.
-DELETE FROM billing.ownership_claims
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND holder_type = sqlc.arg(holder_type)::text AND holder_id = ANY(sqlc.arg(holder_ids)::uuid[]);
-
 -- name: GetSubscriptionDefaultCard :one
 -- The customer's default card, the card a priced card subscription without
 -- its own uses.
@@ -132,11 +127,3 @@ WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_
   AND c.merchant_id = pm.merchant_id AND c.id = pm.customer_id AND c.default_payment_method_id = pm.id
 RETURNING c.id AS customer_id;
 
--- name: ReleaseEndedAccessClaims :exec
--- Access windows revoked or deleted no longer hold their product or tier
--- group.
-DELETE FROM billing.ownership_claims c
-USING billing.product_access a
-WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.holder_type = 'product_access' AND c.holder_id = a.id
-  AND a.merchant_id = c.merchant_id AND a.id = ANY(sqlc.arg(ids)::uuid[])
-  AND (a.revoked_at IS NOT NULL OR a.deleted_at IS NOT NULL);

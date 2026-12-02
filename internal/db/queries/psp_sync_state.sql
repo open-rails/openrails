@@ -114,8 +114,8 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT
     (SELECT count(*) FROM billing.payments p
       WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid AND p.subscription_id IS NOT NULL
-        AND p.deleted_at IS NULL AND p.status = 'succeeded'
-        AND p.purchased_at > sqlc.arg(from_at)::timestamptz AND p.purchased_at <= sqlc.arg(through)::timestamptz)::bigint AS renewed,
+        AND p.deleted_at IS NULL AND p.reversal_kind IS NULL
+        AND p.occurred_at > sqlc.arg(from_at)::timestamptz AND p.occurred_at <= sqlc.arg(through)::timestamptz)::bigint AS renewed,
     (SELECT count(*) FROM billing.payment_attempts a
       WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.psp_id = sqlc.arg(psp_id)::uuid AND a.subscription_id IS NOT NULL
         AND a.outcome = 'declined'

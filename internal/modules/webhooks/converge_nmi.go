@@ -79,7 +79,7 @@ func (s *NMIConvergeService) Converge(ctx context.Context, reference string) (uu
 	}
 	now := s.now().UTC()
 
-	sub, err := resolveNMISubscriptionByReference(ctx, rail, s.SubscriptionService, s.PaymentService, reference)
+	sub, err := resolveNMISubscriptionByReference(ctx, rail, s.SubscriptionService, reference)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return s.convergeUnheld(ctx, rail, reference, now)
@@ -201,7 +201,7 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 		return uuid.Nil, fmt.Errorf("nmi converge: adopt %s: %w", reference, err)
 	}
 	s.Log.InfoContext(ctx, "nmi converge: adopted a live subscription; converging it as held", "rail", rail, "subscription_reference", reference, "customer_id", owners[0])
-	sub, err := resolveNMISubscriptionByReference(ctx, rail, s.SubscriptionService, s.PaymentService, reference)
+	sub, err := resolveNMISubscriptionByReference(ctx, rail, s.SubscriptionService, reference)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("nmi converge: load adopted %s: %w", reference, err)
 	}
@@ -210,9 +210,8 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 
 // resolveNMISubscriptionByReference resolves an NMI event reference to the
 // local subscription: rail subscription id first, then the order-id metadata
-// stamped at signup, then the signup attempt's payment metadata. Unresolved is
-// a db.IsNotFound error.
-func resolveNMISubscriptionByReference(ctx context.Context, rail string, subSvc *subscriptions.SubscriptionService, paySvc *payments.PaymentService, reference string) (*models.Subscription, error) {
+// stamped at signup. Unresolved is a db.IsNotFound error.
+func resolveNMISubscriptionByReference(ctx context.Context, rail string, subSvc *subscriptions.SubscriptionService, reference string) (*models.Subscription, error) {
 	if subSvc == nil {
 		return nil, fmt.Errorf("subscription service is required")
 	}
@@ -229,25 +228,8 @@ func resolveNMISubscriptionByReference(ctx context.Context, rail string, subSvc 
 	}
 
 	subscription, err = subSvc.GetByGatewayOrder(ctx, rail, ref)
-	if err == nil {
-		return subscription, nil
-	}
-	if !db.IsNotFound(err) {
+	if err != nil && !db.IsNotFound(err) {
 		return nil, fmt.Errorf("load subscription by NMI order metadata: %w", err)
 	}
-
-	if paySvc != nil {
-		attempt, lookupErr := paySvc.GetByNMISubscriptionOrder(ctx, ref)
-		if lookupErr != nil && !db.IsNotFound(lookupErr) {
-			return nil, fmt.Errorf("load NMI subscription attempt by order metadata: %w", lookupErr)
-		}
-		if lookupErr == nil && attempt != nil {
-			providerSubID := strings.TrimSpace(fmt.Sprint(attempt.Metadata["provider_subscription_id"]))
-			if providerSubID != "" {
-				return subSvc.GetByPSPSubscriptionID(ctx, rail, providerSubID)
-			}
-		}
-	}
-
-	return nil, sql.ErrNoRows
+	return subscription, err
 }

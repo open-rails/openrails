@@ -159,7 +159,7 @@ SELECT EXISTS (
            OR EXISTS (SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id = s.merchant_id AND c.id = s.checkout_session_id
                       AND c.status = 'complete' AND c.total > 0)
            OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = s.merchant_id AND y.subscription_id = s.id
-                      AND y.status IN ('succeeded', 'refunded') AND y.amount > 0)
+                      AND y.reversal_kind IS NULL AND y.amount > 0)
            OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.outcome = 'approved'))
 )::boolean;
 

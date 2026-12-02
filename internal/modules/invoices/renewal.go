@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/notificationinbox"
+	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -91,13 +92,12 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 		if r.Quantity != nil && *r.Quantity > 1 {
 			unit = r.Amount / int64(*r.Quantity)
 		}
-		// The subscription holds the ownership: the line names it, and no
-		// invoice claims it.
+		// The subscription holds the product: the line names it.
 		product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: r.ProductID})
 		if err != nil {
 			return gen.BillingInvoice{}, err
 		}
-		claim := claimKeyOf(product.ID, product.TierGroup)
+		claim := ownership.Key(product.ID, product.TierGroup)
 		line := uuidutil.NewV7()
 		if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{MerchantID: merchantID, ID: line, InvoiceID: id, CustomerID: r.CustomerID, Position: 0,
 			PriceID: r.PriceID, ProductID: r.ProductID, Description: r.Description, Quantity: quantity, UnitAmount: unit, Amount: r.Amount,

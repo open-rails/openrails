@@ -209,7 +209,7 @@ func raiseCustomerReview(ctx context.Context, d *db.DB, dispute gen.BillingDispu
 			return fmt.Errorf("read disputed charge refunds: %w", err)
 		}
 		for _, row := range rows {
-			if row.Status == "succeeded" && row.ReversalKind != nil && *row.ReversalKind == "refund" {
+			if row.Status != nil && *row.Status == "succeeded" && row.ReversalKind != nil && *row.ReversalKind == "refund" {
 				refunded -= row.Amount
 			}
 		}

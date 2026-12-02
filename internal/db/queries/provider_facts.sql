@@ -4,10 +4,10 @@
 -- cancel decision, its end, its record); an end of a canceled one, the last
 -- (its start, its cancel decision, its paid period, a charge).
 WITH charges AS (
-    SELECT min(p.purchased_at) AS first_at, max(p.purchased_at) AS last_at
+    SELECT min(p.occurred_at) AS first_at, max(p.occurred_at) AS last_at
       FROM billing.payments p
      WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.subscription_id = sqlc.arg(id)::uuid
-       AND p.deleted_at IS NULL AND p.status IN ('succeeded', 'refunded') AND p.amount > 0
+       AND p.deleted_at IS NULL AND p.reversal_kind IS NULL AND p.amount > 0
 )
 UPDATE billing.subscriptions s SET provider_read_at = sqlc.arg(read_at)::timestamptz,
     started_at = COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.ended_at, s.created_at, c.first_at)),

@@ -253,12 +253,6 @@ func (a *Access) UngrantedSubscriptions(ctx context.Context, customer *uuid.UUID
 	return a.q.ListUngrantedSubscriptions(ctx, gen.ListUngrantedSubscriptionsParams{MerchantID: a.merchant, CustomerID: customer, ScanSince: scanSince, HeldAt: a.now(), RowLimit: limit})
 }
 
-// UngrantedWalletPayments returns completed Solana wallet payments carrying a
-// stored access window with no access yet (`derive.wallet.missing`).
-func (a *Access) UngrantedWalletPayments(ctx context.Context, customer *uuid.UUID, scanSince time.Time, limit int32) ([]gen.ListUngrantedWalletPaymentsRow, error) {
-	return a.q.ListUngrantedWalletPayments(ctx, gen.ListUngrantedWalletPaymentsParams{MerchantID: a.merchant, CustomerID: customer, ScanSince: scanSince, RowLimit: limit})
-}
-
 // DeriveSubscriptionGrant grants a subscription that has no access its
 // product for [period start, + accepted access duration), or to the paid
 // period end for a provider default; the detection already gated its state.
@@ -305,19 +299,6 @@ func (a *Access) GrantSubscriptionWindow(ctx context.Context, customer, subscrip
 		w.Start = start.UTC()
 	}
 	return a.deriveAccessWindow(ctx, w)
-}
-
-// DeriveWalletGrant grants a Solana wallet payment that has no access
-// [purchased_at, expiration_rfc3339), source purchase, payment-linked so the
-// refund check sees it.
-func (a *Access) DeriveWalletGrant(ctx context.Context, pay gen.ListUngrantedWalletPaymentsRow) error {
-	if pay.ProductID == nil || !pay.ExpiresAt.After(pay.PurchasedAt) {
-		return nil
-	}
-	pid := pay.ID
-	exp := pay.ExpiresAt.UTC()
-	_, err := a.deriveAccessWindow(ctx, customerWindow{Customer: pay.CustomerID, Product: *pay.ProductID, Source: models.AccessSourcePurchase, SourceID: pay.ID.String(), Payment: &pid, Start: pay.PurchasedAt.UTC(), End: &exp})
-	return err
 }
 
 // customerWindow is one source's access window: the product for

@@ -107,28 +107,6 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		})
 	}
 
-	// derive.wallet.missing — a completed solana wallet payment with a stored
-	// access window and no grant. AUTO-repaired (the stored expiration is the
-	// window). A no-op for live payments; it fires on imported ones.
-	ungrantedWallet, err := access.UngrantedWalletPayments(ctx, customer, scanSince, convergeScanCap)
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan ungranted wallet payments: %w", err)
-	}
-	markTruncated(ctx, len(ungrantedWallet), "derive.wallet.missing")
-	for i := range ungrantedWallet {
-		w := ungrantedWallet[i]
-		out = append(out, ConvergeFinding{
-			Type:       "derive.wallet.missing",
-			Shape:      ShapeMissing,
-			Class:      ClassAuto,
-			Severity:   "high",
-			SubjectKey: "payment:" + w.ID.String(),
-			Provider:   "self",
-			Evidence:   map[string]any{"payment_id": billing.PaymentID(w.ID).String(), "customer_id": w.CustomerID.String(), "cause": "wallet_payment_without_grant"},
-			Repair:     func(ctx context.Context) error { return access.DeriveWalletGrant(ctx, w) },
-		})
-	}
-
 	refunded, err := access.RefundedSourceAccess(ctx, customer, convergeScanCap)
 	if err != nil {
 		return nil, fmt.Errorf("derive: scan access with refunded source: %w", err)
@@ -873,7 +851,7 @@ const (
 
 func (*derivePass) Standing() []string {
 	return []string{"derive.grant.missing", "derive.grant.excess",
-		"derive.subscription.missing", "derive.wallet.missing", "derive.grant_effect.mismatch", reconcile.FindingAccessUnjustified}
+		"derive.subscription.missing", "derive.grant_effect.mismatch", reconcile.FindingAccessUnjustified}
 }
 
 // Standing leaves out the stuck and abandoned provider operations, which

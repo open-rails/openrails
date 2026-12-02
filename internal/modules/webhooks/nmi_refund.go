@@ -142,7 +142,7 @@ func nmiRefundTime(report nmi.TransactionReport, original *models.Payment, trans
 				return time.Time{}, fmt.Errorf("NMI refund report amount conflicts with the notification")
 			}
 			at, valid := action.At()
-			if !valid || at.IsZero() || at.Before(original.PurchasedAt.Truncate(time.Second)) || at.After(now) {
+			if !valid || at.IsZero() || at.Before(original.OccurredAt.Truncate(time.Second)) || at.After(now) {
 				return time.Time{}, fmt.Errorf("NMI refund report has no valid occurrence date")
 			}
 			if !occurredAt.IsZero() {

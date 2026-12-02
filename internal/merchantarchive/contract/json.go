@@ -403,17 +403,16 @@ var jsonRules = map[string]jsonRule{
 		}),
 		"rebill_decline": object(map[string]jsonRule{"declined_at": textValue, "binding": receiptBindingJSON, "response_code": integerValue, "provider_reference": textValue, "issuer_code": textValue, "issuer_text": textValue, "card_bin": textValue, "response_text": textValue}),
 	})),
-	"payments.metadata":          metadataJSON,
-	"payments.discount_metadata": metadataJSON,
-	"payment_methods.capture":    nullable(captureJSON),
-	"payment_methods.metadata":   metadataJSON,
-	"owed_items.metadata":        metadataJSON,
+	"payments.metadata":        metadataJSON,
+	"payment_methods.capture":  nullable(captureJSON),
+	"payment_methods.metadata": metadataJSON,
+	"owed_items.metadata":      metadataJSON,
 	// Retained sale payloads include the terms the qualified receipt binds.
 	"provider_intents.nmi_sale.payload": object(map[string]jsonRule{
 		"order_captcha_subjects": array(textValue),
 		"order_attempt_id":       uuidValue,
 		"request_fingerprint":    sha256Value, "provider": textValue, "psp": textValue, "amount": moneyStringValue, "currency": textValue, "description": textValue, "user_id": uuidValue, "e2e_run_id": textValue,
-		"payment_method_id": uuidValue, "payment_id": uuidValue, "list_amount": moneyStringValue, "accepted_at": textValue,
+		"payment_method_id": uuidValue, "payment_id": uuidValue, "accepted_at": textValue,
 		"instrument":     frozenInstrumentJSON,
 		"client_network": clientNetworkDigest,
 		// A sale retains its payable and the card it saved.

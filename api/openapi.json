@@ -433,6 +433,7 @@
         ],
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
+          "already_owned",
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
@@ -1667,6 +1668,7 @@
         ],
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
+          "already_owned",
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
@@ -1741,6 +1743,7 @@
         ],
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
+          "already_owned",
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
@@ -26527,16 +26530,6 @@
               }
             ]
           },
-          "quantity": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "channel": {
             "type": "string",
             "enum": [
@@ -26577,16 +26570,6 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/CardDetails"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "failure": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/PaymentFailure"
               },
               {
                 "type": "null"
@@ -26655,13 +26638,11 @@
           "subscription_id",
           "invoice_id",
           "checkout_session_id",
-          "quantity",
           "channel",
           "rail",
           "psp_id",
           "transaction_id",
           "card",
-          "failure",
           "refunded_payment_id",
           "reason",
           "refund_reason",

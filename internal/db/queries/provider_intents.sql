@@ -493,7 +493,7 @@ JOIN billing.provider_intents i ON i.merchant_id=p.merchant_id AND i.psp_id=p.ps
 WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid
   AND p.subscription_id=sqlc.arg(subscription_id)::uuid
   AND p.psp_id=sqlc.arg(psp_id)::uuid
-  AND p.status='succeeded' AND p.deleted_at IS NULL;
+  AND p.reversal_kind IS NULL AND p.deleted_at IS NULL;
 
 -- name: HasUnattributedPaymentAfterRebillBoundary :one
 -- Existing provider-observed payments have no immutable accepted interval.
@@ -504,8 +504,8 @@ SELECT EXISTS (
  WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid
    AND p.subscription_id=sqlc.arg(subscription_id)::uuid
    AND p.psp_id=sqlc.arg(psp_id)::uuid
-   AND p.status='succeeded' AND p.deleted_at IS NULL
-   AND p.purchased_at>=sqlc.arg(period_start)::timestamptz
+   AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+   AND p.occurred_at>=sqlc.arg(period_start)::timestamptz
    AND NOT EXISTS (
      SELECT 1 FROM billing.provider_intents i
      WHERE i.merchant_id=p.merchant_id AND i.psp_id=p.psp_id
@@ -792,8 +792,8 @@ SELECT EXISTS (
         AND b.settled_at IS NOT NULL AND o.collection_owner='engine'
         AND p.psp_id=i.psp_id AND p.subscription_id=i.subscription_id
         AND p.transaction_id=i.result_evidence->>'transaction_id'
-        AND p.money_movement='rail' AND p.amount > 0 AND p.deleted_at IS NULL
-        AND p.status IN ('succeeded', 'refunded')
+        AND p.channel = 'rail' AND p.amount > 0 AND p.deleted_at IS NULL
+        AND p.reversal_kind IS NULL
     )
 );
 

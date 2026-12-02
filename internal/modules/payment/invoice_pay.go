@@ -635,7 +635,7 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 		payload := payments.NMISalePayload{
 			InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx),
 			CollectionAttemptID:    attemptID, RequestFingerprint: fingerprint, Provider: target.Rail, PSP: target.PSP,
-			Amount: attempt.Amount, ListAmount: attempt.Amount, Currency: attempt.Currency, Description: description,
+			Amount: attempt.Amount, Currency: attempt.Currency, Description: description,
 			UserID: document.customer.String(), PaymentID: uuidutil.NewV7(), AcceptedAt: now, InvoiceID: invoiceID, CheckoutSessionID: sessionID, Recurring: document.recurring,
 			ClientNetwork: network,
 		}
@@ -1166,9 +1166,9 @@ func (h *NMISaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, i
 		method = &p.PaymentMethodID
 	}
 	if success {
-		metadata := map[string]any{"order_reference": payments.NMISaleOrderReference(in.ID, p.E2ERunID)}
+		var metadata map[string]any
 		if stripe {
-			metadata["stripe_payment_intent_id"] = receipt.StripeEnginePaymentIntentID()
+			metadata = map[string]any{"stripe_payment_intent_id": receipt.StripeEnginePaymentIntentID()}
 		}
 		storing := receipt.TransactionID()
 		if stripe {

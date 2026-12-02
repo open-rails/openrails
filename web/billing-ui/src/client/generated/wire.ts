@@ -1992,13 +1992,11 @@ export type Payment = {
   subscription_id: string | null
   invoice_id: string | null
   checkout_session_id: string | null
-  quantity: number | null
   channel: "manual" | "rail"
   rail: "ccbill" | "nmi" | "solana" | "stripe" | null
   psp_id: string | null
   transaction_id: string
   card: CardDetails | null
-  failure: PaymentFailure | null
   refunded_payment_id: string | null
   reason: string | null
   refund_reason: "charged_after_cancel" | "dispute_prevention" | "duplicate" | "fraud_warning" | "fraudulent" | "other" | "requested_by_customer" | "unknown" | null
