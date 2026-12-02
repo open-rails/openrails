@@ -394,6 +394,6 @@ func TestCallbackContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, settled.Status)
 		require.NotNil(t, settled.Payment.PaymentID)
-		require.Len(t, p.effects(t), 1, "the provider charged once")
+		require.Len(t, p.core.Ledger(""), 1, "the provider charged once")
 	})
 }
