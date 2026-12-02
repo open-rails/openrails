@@ -254,24 +254,3 @@ func (q *Queries) SetSubscriptionsTierGroup(ctx context.Context, arg SetSubscrip
 	}
 	return items, nil
 }
-
-const stepPriceKeys = `-- name: StepPriceKeys :exec
-INSERT INTO billing.price_keys AS k (merchant_id, product_id, key, revision)
-SELECT $1::uuid, s.product_id, s.key, count(*)
-FROM unnest($2::uuid[], $3::text[]) AS s (product_id, key)
-GROUP BY s.product_id, s.key
-ON CONFLICT (merchant_id, product_id, key) DO UPDATE SET revision = k.revision + EXCLUDED.revision, updated_at = now()
-`
-
-type StepPriceKeysParams struct {
-	MerchantID uuid.UUID
-	ProductIds []uuid.UUID
-	Keys       []string
-}
-
-// Each version or PSP link of a price key written advances the key's revision
-// by one; a key's first version starts it.
-func (q *Queries) StepPriceKeys(ctx context.Context, arg StepPriceKeysParams) error {
-	_, err := q.db.Exec(ctx, stepPriceKeys, arg.MerchantID, arg.ProductIds, arg.Keys)
-	return err
-}

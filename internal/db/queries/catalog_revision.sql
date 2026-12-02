@@ -19,15 +19,6 @@ WHERE id = sqlc.arg(merchant_id)::uuid
   AND set_config('openrails.catalog_revision_merchant_ids',
       concat_ws(',', NULLIF(current_setting('openrails.catalog_revision_merchant_ids', true), ''), sqlc.arg(merchant_id)::text), true) IS NOT NULL;
 
--- name: StepPriceKeys :exec
--- Each version or PSP link of a price key written advances the key's revision
--- by one; a key's first version starts it.
-INSERT INTO billing.price_keys AS k (merchant_id, product_id, key, revision)
-SELECT sqlc.arg(merchant_id)::uuid, s.product_id, s.key, count(*)
-FROM unnest(sqlc.arg(product_ids)::uuid[], sqlc.arg(keys)::text[]) AS s (product_id, key)
-GROUP BY s.product_id, s.key
-ON CONFLICT (merchant_id, product_id, key) DO UPDATE SET revision = k.revision + EXCLUDED.revision, updated_at = now();
-
 -- name: GetPriceIdentityBasis :one
 -- What a new price version's identity is made of: its product's key and its
 -- revision, one past its key's last.

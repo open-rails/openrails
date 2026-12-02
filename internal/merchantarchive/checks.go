@@ -94,7 +94,6 @@ var excludedColumns = map[string]string{
 	"operator_findings":            "id merchant_id finding_type rail psp_id cause_key severity requires_review recommended_action last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id import_id episode opened_at previous_resolved_at alert_pending_at notified_episode acknowledged_episode acknowledged_at acknowledged_by snoozed_until snoozed_episode snoozed_severity snoozed_by",
 	"operator_finding_records":     "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
 
-	"price_keys":                    "merchant_id product_id key revision created_at updated_at",
 	"provider_listed_rebills":       "merchant_id psp_id transaction_key subscription_key amount listed_at",
 	"provider_catalog_objects":      "merchant_id psp_id kind ref product_ref name active deleted_at amount currency billing_interval_hours billing_interval_months observed_at observed_via created_at updated_at",
 	"parked_provider_subscriptions": "merchant_id id psp_id rail subscription_ref reason price_ref customer_ref import_owned evidence parked_at last_seen_at released_at released_by",

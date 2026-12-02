@@ -218,6 +218,21 @@
       "name": "A catalog's document (GetCatalogDocument) after console edits names each live key's live version, an archived key with two versions by its newest's id, a calendar price with no access, a CCBill provider price with its declared terms and a one-off with the interval it sells; applied back it changes, conflicts and warns nothing and creates or archives no price, and read again in process and over HTTP it is the same"
     },
     {
+      "id": "OR-J05-S19",
+      "journey": "J05",
+      "name": "Two concurrent edits of one price naming the key revision they read (an archive and a new version) admit one; the other is refused with revision_mismatch naming the key's revision, and only the winner's change is stored"
+    },
+    {
+      "id": "OR-J05-S20",
+      "journey": "J05",
+      "name": "A PSP link change in place (an archived provider price giving its billing option to a new key) moves the price key's revision without a new version; an edit naming the revision read before it is refused with revision_mismatch and changes nothing"
+    },
+    {
+      "id": "OR-J05-S21",
+      "journey": "J05",
+      "name": "A PSP link states its PSP's rail, kept in agreement by a composite foreign key, and carries only its rail's ids: a CCBill link with an NMI, Stripe or Solana id, or with neither CCBill id, is refused by the database"
+    },
+    {
       "id": "OR-J06-S01",
       "journey": "J06",
       "name": "Valid PSP routing binds the intended account environment and currency"

@@ -58,7 +58,7 @@ type Price struct {
 	Quantity *catalog.Quantity `json:"quantity,omitempty"`
 	// Revision numbers the terms within the key, from zero (the price's version).
 	Revision int64 `json:"revision"`
-	// KeyRevision is the price key's revision: every change to any version.
+	// KeyRevision is the price key's revision: its versions plus their edits.
 	KeyRevision int64           `json:"key_revision"`
 	ID          uuid.UUID       `json:"id"`
 	PublicID    billing.PriceID `json:"public_id"`

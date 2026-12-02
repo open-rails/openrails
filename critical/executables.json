@@ -121,6 +121,15 @@
     "OR-J05-S18": [
       "TestPublicCatalog/OR-J05-S18/the-catalog-document-applies-back-unchanged"
     ],
+    "OR-J05-S19": [
+      "TestPriceKeyEdits/OR-J05-S19/two-concurrent-edits-of-one-price-admit-one"
+    ],
+    "OR-J05-S20": [
+      "TestPriceKeyEdits/OR-J05-S20/an-edit-after-a-psp-link-change-is-refused"
+    ],
+    "OR-J05-S21": [
+      "TestPriceKeyEdits/OR-J05-S21/a-psp-link-states-its-rail-and-only-its-ids"
+    ],
     "OR-J06-S01": [
       "TestPSPControls/OR-J06-S01/routing-binds-the-verified-account-and-currency"
     ],
