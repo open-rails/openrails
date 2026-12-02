@@ -237,12 +237,9 @@ func AdoptProviderSchedule(ctx context.Context, d *db.DB, sub *models.Subscripti
 	if reason != "" {
 		return "", fmt.Errorf("%w: %s", ErrScheduleTerms, reason)
 	}
-	bill, err := scheduleBill(ctx, d.Gen(ctx), sub, price, terms.currency, terms.amount, sub.Quantity, terms.hours)
-	if err != nil {
-		return "", err
-	}
 	source := providerScheduleSource(models.Rail(sub.Rail), sub.RailSubscriptionID)
-	return source, observed.DeclareSchedule(ctx, d, source, bill, *record.NextBillingAt, terms.hours, terms.months, at)
+	return source, observed.AcceptTerms(ctx, d, source, observed.Terms{SubscriptionID: sub.ID, PriceID: price.ID, Amount: terms.amount, Currency: terms.currency,
+		FromDue: *record.NextBillingAt, Hours: terms.hours, Months: terms.months}, at)
 }
 
 func sameDay(a, b time.Time) bool {

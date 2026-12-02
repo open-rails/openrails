@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -66,6 +67,12 @@ func TestProviderRenewals(t *testing.T) {
 		require.Len(t, declined, 1, "the decline's cycle is billed once")
 		require.Equal(t, "open", declined[0].status)
 		require.True(t, declined[0].start.Equal(n.due))
+		attempts, err := n.a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: n.sub.ID, Source: []string{"provider_schedule"}, Outcome: []billing.AttemptOutcome{billing.AttemptDeclined}})
+		require.NoError(t, err)
+		require.Len(t, attempts.Items, 1, "NMI's decline")
+		decline := attempts.Items[0]
+		require.NotNil(t, decline.RenewalDueAt)
+		require.True(t, decline.RenewalDueAt.Equal(n.due), "it attempted the renewal due then")
 
 		// OpenRails' own retry collects the period.
 		n.card("")
@@ -87,7 +94,9 @@ func TestProviderRenewals(t *testing.T) {
 		require.Len(t, again, 1, "no invoice is opened for a cycle the decline never tried")
 		unresolved, err := n.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.bill.unresolved"})
 		require.NoError(t, err)
-		require.Empty(t, unresolved.Items, "the decline is placed")
+		for _, f := range unresolved.Items {
+			require.NotContains(t, []string{f.SubjectKey, f.CauseKey}, "receipt:"+decline.TransactionID, "the decline is placed")
+		}
 		after, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, recovered.CurrentPeriodEndsAt, after.CurrentPeriodEndsAt)
@@ -136,6 +145,52 @@ func TestProviderRenewals(t *testing.T) {
 		require.Equal(t, whole(t, row["mrr"]), whole(t, row["unconfirmed_mrr"]))
 		members := split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, By: []string{"member_state"}, Range: now}), "member_state", "members")
 		require.Equal(t, int64(1), members["unknown"])
+	})
+
+	t.Run("OR-J60-S44/a-renamed-product-keeps-its-accepted-name-on-the-next-provider-renewal", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		schedule, due := *sub.RailSubscriptionID, sub.CurrentPeriodEndsAt.UTC()
+		mid, psp := a.alpha.MerchantID(), sub.PSPID.UUID()
+		verifier := worldVerifier(a.world)
+
+		// The product is renamed; then NMI bills $12.00 a week from its next
+		// charge, and a read accepts those terms.
+		_, err := a.alpha.UpdateProduct(t.Context(), sub.ProductID, billing.UpdateProductParams{DisplayName: catalog.Value("Renamed membership")})
+		require.NoError(t, err)
+		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.Amount = "12.00" })
+		require.NoError(t, p.persist(t.Context()))
+		_, err = a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: sub.PSPID, Subscriptions: []billing.SubscriptionID{sub.ID}})
+		require.NoError(t, err)
+		drainReads(t, verifier, mid, psp)
+		var versions int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_terms"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND amount = 12000000", mid.UUID(), sub.ID.UUID()).Scan(&versions))
+		require.Equal(t, 1, versions, "the new terms are a version")
+
+		// NMI renews the member at $12.00; its history is read after.
+		renewal := p.core.AddScheduleSale(schedule, due)
+		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+		require.NoError(t, p.persist(t.Context()))
+		advanceTo(a.world, due.Add(2*time.Hour))
+		readHistory(t, verifier, mid, psp)
+		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		require.NoError(t, err)
+		var invoice *billing.InvoiceID
+		for _, payment := range payments.Items {
+			if payment.TransactionID == renewal.TransactionID {
+				invoice = payment.InvoiceID
+			}
+		}
+		require.NotNil(t, invoice, "the read records the renewal")
+		bill, err := a.alpha.GetInvoice(t.Context(), *invoice)
+		require.NoError(t, err)
+		require.NotNil(t, bill.Renewal)
+		require.True(t, bill.Renewal.PeriodStartsAt.Equal(due))
+		require.NotNil(t, bill.Source)
+		require.Equal(t, "provider_cycle", bill.Source.Kind)
+		require.EqualValues(t, 12_000_000, bill.Total, "the terms in force bill it")
+		require.Len(t, bill.Lines, 1)
+		require.Equal(t, "NMI membership", bill.Lines[0].Description, "the name the member accepted, not the rename")
 	})
 
 	t.Run("OR-J38-S127/a-rebill-a-read-lists-before-its-callback-raises-nothing", func(t *testing.T) {

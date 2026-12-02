@@ -28,8 +28,8 @@ type History struct {
 }
 
 // HistoricalBill places an NMI or CCBill receipt made before the
-// subscription's first accepted schedule cycle, or on a terminal subscription
-// that has no accepted schedule. A recurring charge pays the cycle it starts,
+// subscription's first accepted terms, or on a terminal subscription that has
+// none. A recurring charge pays the cycle it starts,
 // so the bill covers one accepted cadence from the charge (the price's,
 // without a schedule) on the subscription's price, at the provider's amount.
 // It binds no cycle, so it renews nothing, grants nothing and infers no
@@ -69,15 +69,15 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 	if err != nil {
 		return History{}, err
 	}
-	schedules, err := q.ListProviderSchedules(ctx, gen.ListProviderSchedulesParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, ProviderReference: sub.RailSubscriptionID})
+	versions, err := q.ListProviderTerms(ctx, gen.ListProviderTermsParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
 	if err != nil {
 		return History{}, err
 	}
 	var hours, months int
 	switch {
-	case len(schedules) > 0:
-		first := schedules[0]
-		if !at.Truncate(24 * time.Hour).Before(first.FirstDueAt.UTC().Truncate(24 * time.Hour)) {
+	case len(versions) > 0:
+		first := versions[0]
+		if !at.Truncate(24 * time.Hour).Before(first.FromDueAt.UTC().Truncate(24 * time.Hour)) {
 			return History{}, nil
 		}
 		hours, months = int(first.CadenceHours), int(first.CadenceMonths)

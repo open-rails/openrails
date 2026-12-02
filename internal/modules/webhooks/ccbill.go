@@ -836,14 +836,8 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 			return fmt.Errorf("failed to update subscription: %w", err)
 		}
 
-		schedule := bill
-		schedule.Payment, schedule.Settled, schedule.SettlementSource = nil, false, ""
-		schedule.Total = recurringAmount
-		schedule.Lines = append([]observed.Line(nil), bill.Lines...)
-		cadenceHours := recurringDays * 24
-		schedule.Lines[0].Amount, schedule.Lines[0].UnitAmount = recurringAmount, recurringAmount
-		schedule.Lines[0].BillingIntervalHours = &cadenceHours
-		if err := observed.DeclareSchedule(ctx, txdb, "ccbill_upgrade:"+ccBillSubID, schedule, *periodEnd, cadenceHours, 0, now); err != nil {
+		if err := observed.AcceptTerms(ctx, txdb, "ccbill_upgrade:"+ccBillSubID, observed.Terms{SubscriptionID: subscription.ID, PriceID: newPrice.ID,
+			Amount: recurringAmount, Currency: bill.Currency, FromDue: *periodEnd, Hours: recurringDays * 24}, now); err != nil {
 			return fmt.Errorf("record accepted CCBill upgrade schedule: %w", err)
 		}
 

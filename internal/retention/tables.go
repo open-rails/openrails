@@ -37,7 +37,7 @@ var Tables = map[string]Table{
 	"credit_lots":             {Permanent, permanent},
 	"payments":                {Permanent, permanent},
 	"disputes":                {Permanent, permanent},
-	"provider_schedules":      {Permanent, permanent},
+	"provider_terms":          {Permanent, permanent},
 	"usage_receipts":          {Permanent, permanent},
 	"usage_card_prints":       {Permanent, permanent},
 	"running_charges":         {Permanent, permanent},

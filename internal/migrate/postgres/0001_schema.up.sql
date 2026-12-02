@@ -2625,31 +2625,31 @@ CREATE UNIQUE INDEX provider_intents_subscription_id_tier_change_subscription_ke
 CREATE INDEX provider_intents_updated_at_idx ON billing.provider_intents (merchant_id, updated_at)
     WHERE status IN ('succeeded', 'failed_terminal', 'superseded', 'expired') AND intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater');
 
-CREATE TABLE billing.provider_schedules (
+CREATE TABLE billing.provider_terms (
     merchant_id uuid NOT NULL,
     subscription_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    initial_invoice_id uuid,
-    accepted_version bigint NOT NULL CHECK (accepted_version > 0),
-    source_reference text NOT NULL CHECK (octet_length(source_reference) BETWEEN 1 AND 512),
-    provider_reference text NOT NULL CHECK (octet_length(provider_reference) BETWEEN 1 AND 512),
-    first_due_at timestamptz NOT NULL,
-    cadence_hours integer NOT NULL CHECK (cadence_hours >= 0),
+    version bigint NOT NULL CHECK (version > 0),
+    source text NOT NULL CHECK (octet_length(source) BETWEEN 1 AND 512),
+    from_due_at timestamptz NOT NULL,
+    anchor_at timestamptz NOT NULL,
+    cadence_hours integer NOT NULL CHECK (cadence_hours >= 0 AND cadence_hours % 24 = 0),
     cadence_months integer NOT NULL CHECK (cadence_months BETWEEN 0 AND 1200),
-    accepted_bill jsonb NOT NULL,
+    price_id uuid NOT NULL,
+    amount bigint NOT NULL CHECK (amount > 0),
+    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, subscription_id, source_reference),
-    CONSTRAINT provider_schedules_merchant_id_subscription_id_accepted_ver_key UNIQUE (merchant_id, subscription_id, accepted_version),
-    CONSTRAINT provider_schedules_merchant_id_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT provider_schedules_merchant_id_initial_invoice_id_fkey FOREIGN KEY (merchant_id, initial_invoice_id) REFERENCES billing.invoices (merchant_id, id),
-    CONSTRAINT provider_schedules_merchant_id_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id),
-    CONSTRAINT provider_schedules_merchant_id_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id),
-    CONSTRAINT provider_schedules_check CHECK ((cadence_hours > 0) <> (cadence_months > 0))
+    PRIMARY KEY (merchant_id, subscription_id, version),
+    CONSTRAINT provider_terms_source_key UNIQUE (merchant_id, subscription_id, source),
+    CONSTRAINT provider_terms_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id),
+    CONSTRAINT provider_terms_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT provider_terms_cadence_check CHECK ((cadence_hours > 0) <> (cadence_months > 0)),
+    CONSTRAINT provider_terms_anchor_check CHECK (anchor_at <= from_due_at AND (cadence_months > 0 OR anchor_at = from_due_at))
 );
-COMMENT ON TABLE billing.provider_schedules IS 'A provider-run subscription''s recurring terms, one immutable version per change: from its first due, the cadence and the accepted bill (its total and currency for all seats) a renewal must match. Each version is in force from its first due until the next one''s (before the first, the first): the subscription''s terms then, while it bills the subscription''s price. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.provider_terms IS 'A provider-run subscription''s recurring terms, one immutable version per change: from its first due, what each cycle bills for all its seats (amount and currency, on price_id) and its cadence. Each version is in force from its first due until the next one''s (before the first, the first): the subscription''s terms then, while it bills the subscription''s price. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.provider_terms.source IS 'What accepted the version, unique per subscription: its initial invoice (order:<invoice>), the provider''s record, a renewal or an upgrade. A replay keeps its version.';
+COMMENT ON COLUMN billing.provider_terms.anchor_at IS 'The boundary its cadence counts from: from_due_at, or the original day a calendar cadence keeps across shorter months.';
 
-CREATE INDEX provider_schedules_due_idx ON billing.provider_schedules (merchant_id, subscription_id, first_due_at, accepted_version);
+CREATE INDEX provider_terms_due_idx ON billing.provider_terms (merchant_id, subscription_id, from_due_at, version);
 
 CREATE TABLE billing.webhook_events (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

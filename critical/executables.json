@@ -3733,6 +3733,9 @@
     "OR-J60-S43": [
       "TestOneReadsRun/OR-J60-S43/a-reads-run-that-begins-while-another-reads-the-psp-waits-for-it"
     ],
+    "OR-J60-S44": [
+      "TestProviderRenewals/OR-J60-S44/a-renamed-product-keeps-its-accepted-name-on-the-next-provider-renewal"
+    ],
     "OR-J59-S12": [
       "TestReturningCustomer/OR-J59-S12/a-return-after-a-paid-subscription-is-a-reactivation"
     ],

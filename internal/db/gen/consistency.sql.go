@@ -207,17 +207,15 @@ WITH scope AS (
     JOIN billing.customers cc ON cc.merchant_id = s.merchant_id AND cc.id = s.customer_id
     -- Its terms at at: the version of its provider schedule in force then.
     LEFT JOIN LATERAL (
-        (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,
-                (ps.accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, ps.cadence_months, ps.cadence_hours, 0 AS pick
-         FROM billing.provider_schedules ps
-         WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id AND ps.first_due_at <= $4::timestamptz
-         ORDER BY ps.first_due_at DESC, ps.accepted_version DESC LIMIT 1)
+        (SELECT pt.amount, pt.currency, pt.price_id, pt.cadence_months, pt.cadence_hours, 0 AS pick
+         FROM billing.provider_terms pt
+         WHERE pt.merchant_id = s.merchant_id AND pt.subscription_id = s.id AND pt.from_due_at <= $4::timestamptz
+         ORDER BY pt.from_due_at DESC, pt.version DESC LIMIT 1)
         UNION ALL
-        (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,
-                (ps.accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, ps.cadence_months, ps.cadence_hours, 1 AS pick
-         FROM billing.provider_schedules ps
-         WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id
-         ORDER BY ps.first_due_at, ps.accepted_version LIMIT 1)
+        (SELECT pt.amount, pt.currency, pt.price_id, pt.cadence_months, pt.cadence_hours, 1 AS pick
+         FROM billing.provider_terms pt
+         WHERE pt.merchant_id = s.merchant_id AND pt.subscription_id = s.id
+         ORDER BY pt.from_due_at, pt.version LIMIT 1)
         ORDER BY pick LIMIT 1
     ) t ON t.price_id = s.price_id
     WHERE s.merchant_id = $1::uuid AND s.deleted_at IS NULL

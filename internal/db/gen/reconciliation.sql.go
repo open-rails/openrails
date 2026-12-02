@@ -1521,7 +1521,7 @@ LEFT JOIN billing.operator_finding_records f ON f.merchant_id = s.merchant_id AN
 WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.deleted_at IS NULL
   AND s.rail IN ('nmi', 'ccbill') AND s.collection_policy <> 'engine' AND s.price_id IS NOT NULL AND s.rail_subscription_id IS NOT NULL
   AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_schedules ps WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.provider_terms pt WHERE pt.merchant_id = s.merchant_id AND pt.subscription_id = s.id)
   AND 'subscription:' || s.id::text > $3::text
 ORDER BY 2
 LIMIT $4::int
@@ -2256,9 +2256,9 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
        subscriptions.access_duration_hours_snapshot, subscriptions.provider_access_default_snapshot,
        scheduled.price_id AS scheduled_price_id,
        price.currency AS price_currency,
-       COALESCE((SELECT ps.source_reference FROM billing.provider_schedules ps
-                 WHERE ps.merchant_id = subscriptions.merchant_id AND ps.subscription_id = subscriptions.id
-                 ORDER BY ps.accepted_version DESC LIMIT 1), '')::text AS accepted_schedule_source,
+       COALESCE((SELECT pt.source FROM billing.provider_terms pt
+                 WHERE pt.merchant_id = subscriptions.merchant_id AND pt.subscription_id = subscriptions.id
+                 ORDER BY pt.version DESC LIMIT 1), '')::text AS accepted_schedule_source,
        EXISTS (SELECT 1 FROM billing.provider_intents ri
                WHERE ri.merchant_id = subscriptions.merchant_id AND ri.subscription_id = subscriptions.id
                  AND ri.intent_type = 'nmi_upgrade'

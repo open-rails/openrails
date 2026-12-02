@@ -5883,6 +5883,11 @@
       "name": "One run reads a PSP at a time: while a psp_reads run holds the PSP's NMI read of a schedule's record, another run of the PSP's job that begins, even one whose job was queued before it, snoozes rather than reading beside it, and NMI is asked for the record once; once NMI answers, the first run reads the schedule"
     },
     {
+      "id": "OR-J60-S44",
+      "journey": "J60",
+      "name": "An NMI member's product is renamed, then NMI's record bills $12.00 a week from its next charge and a read accepts it as a new version; the renewal NMI charges is billed on those terms and its line keeps the name the member accepted, never the rename"
+    },
+    {
       "id": "OR-J61-S01",
       "journey": "J61",
       "name": "A book lands customers, card references, provider subscriptions unverified awaiting their provider's read with no start or period, ended ones canceled with no defaulted reason, comps and their access, records each source id, queues a read of what it created, and books no money and no provider write"

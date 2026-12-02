@@ -1374,21 +1374,22 @@ type BillingProviderIntent struct {
 	BlockedBy *string
 }
 
-// A provider-run subscription's recurring terms, one immutable version per change: from its first due, the cadence and the accepted bill (its total and currency for all seats) a renewal must match. Each version is in force from its first due until the next one's (before the first, the first): the subscription's terms then, while it bills the subscription's price. Retention: permanent, never pruned.
-type BillingProviderSchedule struct {
-	MerchantID        uuid.UUID
-	SubscriptionID    uuid.UUID
-	CustomerID        uuid.UUID
-	PspID             uuid.UUID
-	InitialInvoiceID  *uuid.UUID
-	AcceptedVersion   int64
-	SourceReference   string
-	ProviderReference string
-	FirstDueAt        time.Time
-	CadenceHours      int32
-	CadenceMonths     int32
-	AcceptedBill      []byte
-	CreatedAt         time.Time
+// A provider-run subscription's recurring terms, one immutable version per change: from its first due, what each cycle bills for all its seats (amount and currency, on price_id) and its cadence. Each version is in force from its first due until the next one's (before the first, the first): the subscription's terms then, while it bills the subscription's price. Retention: permanent, never pruned.
+type BillingProviderTerm struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	Version        int64
+	// What accepted the version, unique per subscription: its initial invoice (order:<invoice>), the provider's record, a renewal or an upgrade. A replay keeps its version.
+	Source    string
+	FromDueAt time.Time
+	// The boundary its cadence counts from: from_due_at, or the original day a calendar cadence keeps across shorter months.
+	AnchorAt      time.Time
+	CadenceHours  int32
+	CadenceMonths int32
+	PriceID       uuid.UUID
+	Amount        int64
+	Currency      string
+	CreatedAt     time.Time
 }
 
 // Tokens a merchant's user directory uses to push customer contacts to /scim/v2; only each token's SHA-256 is stored, and revoking deletes the row.

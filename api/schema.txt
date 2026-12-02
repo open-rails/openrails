@@ -1993,36 +1993,6 @@ table billing.provider_intents
   index CREATE UNIQUE INDEX provider_intents_subscription_id_tier_change_subscription_key ON billing.provider_intents USING btree (merchant_id, subscription_id) WHERE ((intent_type = ANY (ARRAY['nmi_upgrade'::text, 'stripe_tier_change'::text, 'initial_membership'::text])) AND (subscription_id IS NOT NULL) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
   index CREATE INDEX provider_intents_updated_at_idx ON billing.provider_intents USING btree (merchant_id, updated_at) WHERE ((status = ANY (ARRAY['succeeded'::text, 'failed_terminal'::text, 'superseded'::text, 'expired'::text])) AND (intent_type = ANY (ARRAY['nmi_delete_subscription'::text, 'stripe_cancel_subscription'::text, 'stripe_resume_subscription'::text, 'ccbill_cancel_subscription'::text, 'nmi_payment_method_update'::text, 'nmi_payment_source_update'::text, 'nmi_schedule_pause'::text, 'nmi_card_vault'::text, 'network_token'::text, 'stripe_archive_price'::text, 'stripe_archive_product'::text, 'solana_sunset_plan'::text, 'account_updater'::text])))
 
-table billing.provider_schedules
-  column merchant_id uuid NOT NULL
-  column subscription_id uuid NOT NULL
-  column customer_id uuid NOT NULL
-  column psp_id uuid NOT NULL
-  column initial_invoice_id uuid
-  column accepted_version bigint NOT NULL
-  column source_reference text NOT NULL
-  column provider_reference text NOT NULL
-  column first_due_at timestamp with time zone NOT NULL
-  column cadence_hours integer NOT NULL
-  column cadence_months integer NOT NULL
-  column accepted_bill jsonb NOT NULL
-  column created_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint provider_schedules_accepted_version_check CHECK ((accepted_version > 0))
-  constraint provider_schedules_cadence_hours_check CHECK ((cadence_hours >= 0))
-  constraint provider_schedules_cadence_months_check CHECK (((cadence_months >= 0) AND (cadence_months <= 1200)))
-  constraint provider_schedules_check CHECK (((cadence_hours > 0) <> (cadence_months > 0)))
-  constraint provider_schedules_merchant_id_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
-  constraint provider_schedules_merchant_id_initial_invoice_id_fkey FOREIGN KEY (merchant_id, initial_invoice_id) REFERENCES billing.invoices(merchant_id, id)
-  constraint provider_schedules_merchant_id_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id)
-  constraint provider_schedules_merchant_id_subscription_id_accepted_ver_key UNIQUE (merchant_id, subscription_id, accepted_version)
-  constraint provider_schedules_merchant_id_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id)
-  constraint provider_schedules_pkey PRIMARY KEY (merchant_id, subscription_id, source_reference)
-  constraint provider_schedules_provider_reference_check CHECK (((octet_length(provider_reference) >= 1) AND (octet_length(provider_reference) <= 512)))
-  constraint provider_schedules_source_reference_check CHECK (((octet_length(source_reference) >= 1) AND (octet_length(source_reference) <= 512)))
-  index CREATE INDEX provider_schedules_due_idx ON billing.provider_schedules USING btree (merchant_id, subscription_id, first_due_at, accepted_version)
-  index CREATE UNIQUE INDEX provider_schedules_merchant_id_subscription_id_accepted_ver_key ON billing.provider_schedules USING btree (merchant_id, subscription_id, accepted_version)
-  index CREATE UNIQUE INDEX provider_schedules_pkey ON billing.provider_schedules USING btree (merchant_id, subscription_id, source_reference)
-
 table billing.provisioning_tokens
   column merchant_id uuid NOT NULL
   column id uuid NOT NULL DEFAULT uuidv7()
