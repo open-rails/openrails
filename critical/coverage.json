@@ -4958,6 +4958,11 @@
       "name": "Under access_while_renewal_held: suspend, a merchant-side NMI renewal refusal ends access at the allowance, adds no dunning and is not sent again on the next billing pass"
     },
     {
+      "id": "OR-J14-S74",
+      "journey": "J14",
+      "name": "A per-seat invoice purchase renews at its purchased unit price times its seats: three $10 seats pay $30 at checkout and $30 at each engine renewal"
+    },
+    {
       "id": "OR-J04-S90",
       "journey": "J04",
       "name": "A submitted renewal with an unknown answer keeps access under suspend, including a late submission, then follows payment or dunning"

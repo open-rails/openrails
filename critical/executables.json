@@ -3154,6 +3154,9 @@
     "OR-J14-S72": [
       "TestNMIEngineRenewalRecovery/OR-J14-S72/suspend-ends-access-at-the-allowance-after-a-merchant-refusal"
     ],
+    "OR-J14-S74": [
+      "TestRenewalAgreements/OR-J14-S74/seats-renew-at-their-purchased-unit-price"
+    ],
     "OR-J04-S90": [
       "TestSubmittedRenewalGrace/OR-J04-S90/a-sent-renewal-keeps-access-until-its-answer"
     ],
