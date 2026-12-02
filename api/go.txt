@@ -3486,12 +3486,10 @@ pkg openrails/billing, type Payment struct, CreatedAt time.Time `json:"created_a
 pkg openrails/billing, type Payment struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type Payment struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
 pkg openrails/billing, type Payment struct, CustomerID CustomerID `json:"customer_id"`
-pkg openrails/billing, type Payment struct, Failure *PaymentFailure `json:"failure"`
 pkg openrails/billing, type Payment struct, ID PaymentID `json:"id"`
 pkg openrails/billing, type Payment struct, InvoiceID *InvoiceID `json:"invoice_id"`
 pkg openrails/billing, type Payment struct, Kind PaymentKind `json:"kind"`
 pkg openrails/billing, type Payment struct, PSPID *PSPID `json:"psp_id"`
-pkg openrails/billing, type Payment struct, Quantity *int `json:"quantity"`
 pkg openrails/billing, type Payment struct, Rail *Rail `json:"rail"`
 pkg openrails/billing, type Payment struct, Reason *string `json:"reason"`
 pkg openrails/billing, type Payment struct, RefundReason *RefundReason `json:"refund_reason"`
