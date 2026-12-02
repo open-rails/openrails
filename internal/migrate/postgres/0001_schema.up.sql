@@ -655,7 +655,7 @@ CREATE TABLE billing.destructive_holds (
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT destructive_holds_clear_check CHECK (
         (clear_through_sequence IS NULL AND cleared_by_issuer IS NULL AND cleared_by_id IS NULL AND clear_reason IS NULL AND (cleared_at IS NULL OR scope <> 'erasure'))
-        OR (cleared_at IS NOT NULL AND clear_through_sequence IS NOT NULL AND clear_through_sequence >= 0 AND cleared_by_issuer IS NOT NULL AND btrim(cleared_by_issuer) <> '' AND cleared_by_id IS NOT NULL AND btrim(cleared_by_id) <> '' AND clear_reason IS NOT NULL AND btrim(clear_reason) <> '' AND (cleared_by_issuer IS DISTINCT FROM actor_issuer OR cleared_by_id IS DISTINCT FROM actor_id))
+        OR (cleared_at IS NOT NULL AND clear_through_sequence IS NOT NULL AND clear_through_sequence >= 0 AND cleared_by_issuer IS NOT NULL AND btrim(cleared_by_issuer) <> '' AND cleared_by_id IS NOT NULL AND btrim(cleared_by_id) <> '' AND clear_reason IS NOT NULL AND btrim(clear_reason) <> '' AND (cleared_by_id IS DISTINCT FROM actor_id OR (actor_issuer <> 'openrails:unqualified' AND cleared_by_issuer IS DISTINCT FROM actor_issuer)))
     )
 );
 COMMENT ON TABLE billing.destructive_holds IS 'Trips of the destructive-action breaker (merchant and deployment quotas) and erasure holds, with how each ended. Retention: permanent, never pruned.';
