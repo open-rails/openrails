@@ -9,13 +9,20 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// writeRefusal answers a typed service refusal (#983) by its status and code.
-// Any other error is an internal failure: a stable message, the cause logged
-// against the request id, never raw driver text.
+// writeRefusal answers a typed service refusal by its status and code, and
+// merchant configuration out of reach (Vault) as a retryable 503. Any other
+// error is an internal failure: a stable message, the cause logged against
+// the request id, never raw driver text.
 func writeRefusal(r *httprequest.Request, err error, internalMessage string) {
+	if errors.Is(err, merchantdocs.ErrUnavailable) {
+		r.SetHeader("Retry-After", strconv.FormatInt(int64(merchantdocs.UnavailableRetryAfter/time.Second), 10))
+		r.APIError(api.Coded(billing.CodeServiceUnavailable, "merchant configuration is unavailable").WithCause(err))
+		return
+	}
 	setRetryAfter(r, err)
 
 	if out := refusalOf(err); out != nil {

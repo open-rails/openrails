@@ -102,7 +102,9 @@ func configurationRevision(key string) (int64, error) {
 	return strconv.ParseInt(n, 10, 64)
 }
 
-func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name string, next any, cas int64, write func() (int64, error)) (Set, error) {
+// admittedWrite writes next as document name at revision cas: write is the
+// source write, given a context bounded by sourceWait.
+func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name string, next any, cas int64, write func(context.Context) (int64, error)) (Set, error) {
 	if !c.Writable() {
 		return Set{}, ErrReadOnly
 	}
@@ -115,12 +117,14 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 	c.mu.Unlock()
 	// Read the durable source, never an old cached value, before deciding this is
 	// cosmetic, a replay, or a new admission.
-	before, err := c.source.Load(ctx, id)
+	before, err := waitOnSource(ctx, func(ctx context.Context) (Set, error) { return c.source.Load(ctx, id) })
 	if err != nil {
 		return Set{}, err
 	}
 	current, revision := documentValue(before, name)
-	put := func() error { return c.recorded(ctx, id, name, before, next, write) }
+	put := func() error {
+		return c.recorded(ctx, id, name, before, next, func() (int64, error) { return waitOnSource(ctx, write) })
+	}
 	changes, err := configurationChanges(key, name, current, next)
 	if err != nil {
 		return Set{}, err

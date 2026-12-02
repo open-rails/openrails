@@ -203,8 +203,6 @@ func writePSPError(r *httprequest.Request, err error) {
 		r.SetHeader("Retry-After", strconv.FormatInt(seconds, 10))
 		r.APIError(api.NewAPIError(http.StatusTooManyRequests, api.ErrorTypeRateLimit, billing.CodePSPProbeLimited, err.Error()).
 			WithMetadata(map[string]any{"retry_after_seconds": seconds}))
-	case errors.Is(err, merchants.ErrConfigUnavailable):
-		r.ErrorCode(billing.CodeServiceUnavailable, "merchant configuration unavailable")
 	default:
 		writeRefusal(r, err, "PSP operation failed")
 	}

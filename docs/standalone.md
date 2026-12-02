@@ -414,7 +414,7 @@ refused as `subject=vault.login` and Vault stays unused until it is fixed.
 
 Once loaded, an outage is ridden out from each replica's cache: purchase,
 renewals and webhooks keep working for every merchant already loaded; a merchant
-first used during the outage fails until Vault returns.
+first used during the outage fails until Vault returns. Configuration reads answer from the cache; an edit, which reads and writes Vault, answers `503 service_unavailable` with `Retry-After` within 10 seconds.
 
 **Authenticating.** OpenRails authenticates once, as itself; merchant isolation
 is the path. A supervisor logs in, renews and re-authenticates when renewal is

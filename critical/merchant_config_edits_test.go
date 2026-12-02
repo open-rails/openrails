@@ -3,10 +3,16 @@
 package critical_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +35,91 @@ func merchantConfigState(t *testing.T, a *authorityWorld) map[string]any {
 // vaultCLISettings points the operator CLI at the world's Vault.
 func vaultCLISettings(a *authorityWorld) map[string]any {
 	return map[string]any{"vault": map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount}}
+}
+
+// vaultGate sits between the engine and Vault and holds the requests hold
+// names until release, or until their caller gives up.
+type vaultGate struct {
+	mu    sync.Mutex
+	held  func(*http.Request) bool
+	opens chan struct{}
+}
+
+func (g *vaultGate) hold(held func(*http.Request) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.held, g.opens = held, make(chan struct{})
+}
+
+func (g *vaultGate) release() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.held != nil {
+		close(g.opens)
+		g.held = nil
+	}
+}
+
+// pass reports whether r goes on to Vault.
+func (g *vaultGate) pass(r *http.Request) bool {
+	g.mu.Lock()
+	held, opens := g.held, g.opens
+	g.mu.Unlock()
+	if held == nil || !held(r) {
+		return true
+	}
+	select {
+	case <-opens:
+		return true
+	case <-r.Context().Done():
+		return false
+	}
+}
+
+// gateVault routes the world's Vault client through a gate.
+func gateVault(t *testing.T, w *world) *vaultGate {
+	t.Helper()
+	gate := &vaultGate{}
+	target, err := url.Parse(w.deps.Vault.Address())
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	server := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if gate.pass(r) {
+			proxy.ServeHTTP(out, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(gate.release)
+	client, err := w.deps.Vault.Clone()
+	require.NoError(t, err)
+	client.SetToken(w.deps.Vault.Token())
+	require.NoError(t, client.SetAddress(server.URL))
+	w.deps.Vault = client
+	return gate
+}
+
+// timedEdit is one configuration edit as alpha's staff, with its
+// Retry-After and how long it took to answer.
+func timedEdit(t *testing.T, a *authorityWorld, method, path string, body any) (status int, raw []byte, retryAfter string, took time.Duration) {
+	t.Helper()
+	data, err := json.Marshal(body)
+	require.NoError(t, err)
+	request, err := http.NewRequestWithContext(t.Context(), method, a.server.URL+path, bytes.NewReader(data))
+	require.NoError(t, err)
+	present(a.tb, a.auth, request, a.alphaKey.Secret)
+	request.Header.Set("Content-Type", "application/json")
+	started := time.Now()
+	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	raw, err = io.ReadAll(response.Body)
+	require.NoError(t, err)
+	return response.StatusCode, raw, response.Header.Get("Retry-After"), time.Since(started)
 }
 
 func TestMerchantConfigEdits(t *testing.T) {
@@ -90,5 +181,37 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.Len(t, written, 1, "the write is recorded once, by the CLI, not again by the engine's reload")
 		require.Equal(t, billing.LogSourceCLI, written[0].Source)
 		require.NotEqual(t, billing.LogActorVault, written[0].Actor)
+	})
+
+	t.Run("OR-J06-S145/with-vault-out-of-reach-reads-answer-from-memory-and-edits-answer-503-with-retry-after-within-the-bound", func(t *testing.T) {
+		var gate *vaultGate
+		a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
+		before := merchantConfigState(t, a)
+		refused := func(method, path string, body any) {
+			t.Helper()
+			status, raw, retryAfter, took := timedEdit(t, a, method, path, body)
+			require.Equal(t, http.StatusServiceUnavailable, status, "%s %s: %s", method, path, raw)
+			require.Contains(t, string(raw), `"code":"service_unavailable"`)
+			require.Equal(t, "5", retryAfter)
+			require.Less(t, took, 15*time.Second, "%s %s answers within the bound", method, path)
+			started := time.Now()
+			require.Equal(t, before, merchantConfigState(t, a), "reads answer from memory")
+			require.Less(t, time.Since(started), time.Second)
+		}
+
+		// Vault answers nothing.
+		gate.hold(func(*http.Request) bool { return true })
+		refused(http.MethodPatch, "/v1/merchant/configuration", map[string]any{"display_name": "Recovered shop"})
+		refused(http.MethodPost, "/v1/merchant/alert-webhooks", map[string]any{"name": "operations", "url": "https://alerts.example/hook"})
+		gate.release()
+
+		// Vault answers reads but no write.
+		gate.hold(func(r *http.Request) bool { return r.Method != http.MethodGet })
+		refused(http.MethodPatch, "/v1/merchant/configuration", map[string]any{"display_name": "Recovered shop"})
+		gate.release()
+
+		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"display_name": "Recovered shop"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, "Recovered shop", merchantConfigState(t, a)["display_name"])
 	})
 }
