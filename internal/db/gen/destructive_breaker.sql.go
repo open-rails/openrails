@@ -79,38 +79,6 @@ func (q *Queries) BreakerMerchantSpend(ctx context.Context, arg BreakerMerchantS
 	return i, err
 }
 
-const destructiveAnyMerchantActivityAtLeast = `-- name: DestructiveAnyMerchantActivityAtLeast :one
-SELECT EXISTS (
- SELECT 1 FROM (
-  SELECT s.merchant_id,s.customer_id FROM billing.subscriptions s
-  JOIN billing.prices p ON p.merchant_id=s.merchant_id AND p.id=s.price_id
-  JOIN billing.merchants m ON m.id=s.merchant_id
-  WHERE s.status IN ('active','past_due') AND s.deleted_at IS NULL AND p.amount>0
-    AND m.deleted_at IS NULL AND m.status='active'
-  UNION
-  SELECT p.merchant_id,p.customer_id FROM billing.payments p
-  JOIN billing.merchants m ON m.id=p.merchant_id
-  WHERE p.purchased_at>=$1::timestamptz AND p.status='succeeded'
-    AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
-    AND m.deleted_at IS NULL AND m.status='active'
- ) active GROUP BY merchant_id HAVING count(*)>=$2::bigint
-)::boolean AS reached
-`
-
-type DestructiveAnyMerchantActivityAtLeastParams struct {
-	Since    time.Time
-	Required int64
-}
-
-// Whether some active merchant has at least `required` active customers,
-// reading only as many as that decides.
-func (q *Queries) DestructiveAnyMerchantActivityAtLeast(ctx context.Context, arg DestructiveAnyMerchantActivityAtLeastParams) (bool, error) {
-	row := q.db.QueryRow(ctx, destructiveAnyMerchantActivityAtLeast, arg.Since, arg.Required)
-	var reached bool
-	err := row.Scan(&reached)
-	return reached, err
-}
-
 const endRecoveredDestructiveHold = `-- name: EndRecoveredDestructiveHold :one
 UPDATE billing.destructive_holds SET cleared_at=$1::timestamptz
 WHERE merchant_id=$2::uuid AND id=$3::uuid AND cleared_at IS NULL AND scope<>'erasure'

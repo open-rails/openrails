@@ -1658,7 +1658,7 @@
       "type Args struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tCustomerID uuid.UUID `json:\"customer_id\" river:\"unique\"`\n\tCurrency   string    `json:\"currency\" river:\"unique\"`\n\tAt         time.Time `json:\"at\" river:\"unique\"`\n}"
     ],
     "internal/billingfact": [
-      "type SendArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\"`\n\tMessageID  uuid.UUID `json:\"message_id\"`\n}"
+      "type SendArgs struct {\n\tMerchantID  uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tMessageID   uuid.UUID `json:\"message_id\" river:\"unique\"`\n\tActorIssuer string    `json:\"actor_issuer,omitempty\"`\n\tActorID     string    `json:\"actor_id,omitempty\"`\n\tCredential  string    `json:\"credential,omitempty\"`\n}"
     ],
     "internal/billingimport": [
       "type endRow struct {\n\tID             uuid.UUID  `json:\"id\"`\n\tEndedAt        *time.Time `json:\"ended_at\"`\n\tCanceledAt     *time.Time `json:\"canceled_at\"`\n\tCancelType     string     `json:\"cancel_type\"`\n\tCancelFeedback string     `json:\"cancel_feedback\"`\n}",
@@ -1817,7 +1817,7 @@
       "type HyperSwitchMethodDeletePayload struct {\n\tCustomerID      uuid.UUID                 `json:\"customer_id\"`\n\tPaymentMethodID uuid.UUID                 `json:\"payment_method_id\"`\n\tInstrument      charge.FrozenInstrument   `json:\"instrument\"`\n\tBinding         charge.HyperSwitchBinding `json:\"binding\"`\n\tEnvironment     string                    `json:\"environment\"`\n\tDetachOnly      bool                      `json:\"detach_only\"`\n}",
       "type InvoiceCollectionPayload struct {\n\tInvoiceCaptchaSubjects []string `json:\"order_captcha_subjects,omitempty\"`\n\n\tInitiator           charge.Initiator           `json:\"initiator\"`\n\tInvoiceID           uuid.UUID                  `json:\"order_id\"`\n\tCustomerID          uuid.UUID                  `json:\"customer_id\"`\n\tPaymentID           uuid.UUID                  `json:\"payment_id\"`\n\tPaymentMethodID     uuid.UUID                  `json:\"payment_method_id\"`\n\tRail                string                     `json:\"rail\"`\n\tInstrument          charge.FrozenInstrument    `json:\"instrument\"`\n\tHyperSwitch         *charge.HyperSwitchBinding `json:\"hyperswitch,omitempty\"`\n\tCurrency            string                     `json:\"currency\"`\n\tAmount              int64                      `json:\"amount\"`\n\tAmountMinor         moneyutil.Cents            `json:\"amount_minor\"`\n\tProviderCustomerRef string                     `json:\"provider_customer_ref\"`\n\tDescription         string                     `json:\"description\"`\n}",
       "type NMICardVaultPayload struct {\n\tUserID          string    `json:\"user_id\"`\n\tPaymentMethodID uuid.UUID `json:\"payment_method_id\"`\n\tCard            nmiCard   `json:\"card\"`\n}",
-      "type NMIDeletePayload struct {\n\tUserID             string `json:\"user_id\"`\n\tRailSubscriptionID string `json:\"rail_subscription_id\"`\n}",
+      "type NMIDeletePayload struct {\n\tUserID             string `json:\"user_id\"`\n\tRailSubscriptionID string `json:\"rail_subscription_id\"`\n\n\tChargeback string `json:\"chargeback,omitempty\"`\n}",
       "type NMIPaymentMethodDeletePayload struct {\n\tBillingEntryOnly bool      `json:\"billing_entry_only\"`\n\tUserID           string    `json:\"user_id\"`\n\tPaymentMethodID  uuid.UUID `json:\"payment_method_id\"`\n\tRailCustomerRef  string    `json:\"rail_customer_ref,omitempty\"`\n\tRailMethodRef    string    `json:\"rail_method_ref,omitempty\"`\n}",
       "type NMIPaymentSourceUpdatePayload struct {\n\tUserID             string     `json:\"user_id\"`\n\tRailSubscriptionID string     `json:\"rail_subscription_id,omitempty\"`\n\tNewPaymentMethodID uuid.UUID  `json:\"new_payment_method_id\"`\n\tNewRailCustomerRef string     `json:\"new_vault_id\"`\n\tNewPspID           uuid.UUID  `json:\"new_psp_id\"`\n\tOldPaymentMethodID *uuid.UUID `json:\"old_payment_method_id,omitempty\"`\n\tOldRailCustomerRef string     `json:\"old_vault_id,omitempty\"`\n\n\tFollow bool `json:\"follow,omitempty\"`\n\n\tVerifiedTransactionID string `json:\"verified_transaction_id,omitempty\"`\n}",
       "type NMISchedulePausePayload struct {\n\tRailSubscriptionID string `json:\"rail_subscription_id\"`\n\tPaused             bool   `json:\"paused\"`\n}",
@@ -1875,7 +1875,7 @@
       "type ChannelRef struct {\n\tType      ChannelType `json:\"type\"`\n\tWebhookID *uuid.UUID  `json:\"webhook_id,omitempty\"`\n}",
       "type DeliveryArgs struct {\n\tMerchantID uuid.UUID     `json:\"merchant_id\"`\n\tHold       *HoldAlert    `json:\"hold,omitempty\"`\n\tFinding    *FindingAlert `json:\"finding,omitempty\"`\n\tPSP        *PSPAlert     `json:\"psp,omitempty\"`\n\tChannel    *ChannelRef   `json:\"channel,omitempty\"`\n}",
       "type FindingAlert struct {\n\tID       uuid.UUID `json:\"id\"`\n\tEpisode  int32     `json:\"episode\"`\n\tSeverity string    `json:\"severity\"`\n\tChannel  string    `json:\"channel\"`\n}",
-      "type HoldAlert struct {\n\tID       uuid.UUID `json:\"id\"`\n\tScope    string    `json:\"scope\"`\n\tOpenedAt time.Time `json:\"opened_at\"`\n}",
+      "type HoldAlert struct {\n\tID          uuid.UUID `json:\"id\"`\n\tScope       string    `json:\"scope\"`\n\tOpenedAt    time.Time `json:\"opened_at\"`\n\tActorIssuer string    `json:\"actor_issuer,omitempty\"`\n\tActorID     string    `json:\"actor_id,omitempty\"`\n\tCredential  string    `json:\"credential,omitempty\"`\n}",
       "type PSPAlert struct {\n\tID           uuid.UUID  `json:\"id\"`\n\tKey          string     `json:\"key\"`\n\tRail         string     `json:\"rail\"`\n\tCause        string     `json:\"cause\"`\n\tSeverity     string     `json:\"severity\"`\n\tStaleSince   time.Time  `json:\"stale_since\"`\n\tKnownThrough *time.Time `json:\"known_through,omitempty\"`\n\tRecovered    bool       `json:\"recovered,omitempty\"`\n\tRenewed      int64      `json:\"renewed,omitempty\"`\n\tFailed       int64      `json:\"failed,omitempty\"`\n\tCanceled     int64      `json:\"canceled,omitempty\"`\n\tUnconfirmed  int64      `json:\"unconfirmed,omitempty\"`\n}"
     ],
     "internal/modules/catalog": [
@@ -2740,6 +2740,7 @@
       "context": "context",
       "controls": "github.com/open-rails/openrails/internal/controls",
       "db": "github.com/open-rails/openrails/internal/db",
+      "destructive": "github.com/open-rails/openrails/internal/destructive",
       "errors": "errors",
       "eventlog": "github.com/open-rails/openrails/internal/eventlog",
       "fmt": "fmt",
@@ -4320,8 +4321,10 @@
       "clockwork": "github.com/jonboulle/clockwork",
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
+      "destructive": "github.com/open-rails/openrails/internal/destructive",
       "entitlements": "github.com/open-rails/openrails/internal/modules/entitlements",
       "errors": "errors",
+      "externalwrite": "github.com/open-rails/openrails/internal/externalwrite",
       "fmt": "fmt",
       "hex": "encoding/hex",
       "http": "net/http",
@@ -4669,6 +4672,7 @@
       "context": "context",
       "decline": "github.com/open-rails/openrails/internal/decline",
       "errors": "errors",
+      "externalwrite": "github.com/open-rails/openrails/internal/externalwrite",
       "fmt": "fmt",
       "http": "net/http",
       "io": "io",

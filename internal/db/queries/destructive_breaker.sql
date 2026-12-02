@@ -33,16 +33,3 @@ ORDER BY opened_at,id;
 UPDATE billing.destructive_holds SET cleared_at=sqlc.arg(now)::timestamptz
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND cleared_at IS NULL AND scope<>'erasure'
 RETURNING *;
-
--- Whether some merchant has at least the required number of customers with
--- settled provider sales, for the deployment quota's largest-merchant floor.
--- name: DestructiveAnyMerchantActivityAtLeast :one
-SELECT EXISTS (
- SELECT 1 FROM billing.payments p
- JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE m.status='active' AND m.deleted_at IS NULL
- AND p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
- AND p.channel='rail' AND p.money_movement='rail'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
- GROUP BY p.merchant_id HAVING count(DISTINCT p.customer_id)>=sqlc.arg(required)::bigint
-)::boolean AS reached;

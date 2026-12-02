@@ -893,7 +893,7 @@ func TestCustomerMessages(t *testing.T) {
 			setCfgMerchant(&w.cfg, "alpha", merchant)
 		})
 		a.setLimits(func(l *destructive.Limits) {
-			l.EmailMerchant.Hour = destructive.Quota{Floor: 1, Per: 1_000_000}
+			l.EmailMerchant.Hour = 1
 		})
 		_, err := a.alphaRemote.CreateTestMessage(t.Context(), billing.CreateTestMessageParams{EventType: receiptEvent})
 		require.NoError(t, err)

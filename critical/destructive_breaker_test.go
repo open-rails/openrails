@@ -243,10 +243,9 @@ func TestDestructiveBreaker(t *testing.T) {
 	})
 
 	t.Run("OR-J34-S46/a-burst-spread-over-merchants-trips-the-deployment-and-refuses-every-merchant", func(t *testing.T) {
-		// Three an hour per merchant; the deployment's own floor of one is
-		// lifted to twice that.
+		// Three writes an hour per merchant and six across the deployment.
 		w := newWorld(t, withGamma, func(w *world) {
-			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(3), flat(1) }
+			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = 3, 6 }
 		})
 		gamma, err := declaredMerchant(w.engine, "gamma")
 		require.NoError(t, err)
@@ -259,7 +258,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Equal(t, gamma.MerchantID(), hold.MerchantID)
 		require.Equal(t, "hour", hold.Window)
 		require.EqualValues(t, 6, hold.Observed)
-		require.EqualValues(t, 6, hold.Ceiling, "twice the largest merchant's quota")
+		require.EqualValues(t, 6, hold.Ceiling)
 		require.Len(t, trips(t, gamma), 1)
 
 		// Beta, under its own quota, is refused too, and opens no trip of
@@ -287,7 +286,7 @@ func TestDestructiveBreaker(t *testing.T) {
 
 		// Days on, staff trip the merchant's breaker minutes before it is due.
 		advanceTo(a.world, deleteAt.Add(-10*time.Minute))
-		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(2) })
+		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = 2 })
 		dispatches(t, a.world, a.alpha, 2, "provider-fill")
 		heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, "provider-held"))
 		hold := onlyTrip(t, a.alpha)
@@ -420,7 +419,7 @@ func TestDestructiveBreaker(t *testing.T) {
 			a := newAuthorityWorldWithAuth(t, func(c *authkit.Config) {
 				operator = c.Roles.Root.Role("breaker-operator", mustPermission(t, string(billing.RootConfigManage)), mustPermission(t, string(billing.RootAdminRateLimitsUnlock)))
 			}, withGamma, func(w *world) {
-				w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(2), flat(4) }
+				w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = 2, 4 }
 			})
 			gamma, err := declaredMerchant(a.engine, "gamma")
 			require.NoError(t, err)
@@ -455,12 +454,11 @@ func TestDestructiveBreaker(t *testing.T) {
 		})
 	})
 
-	t.Run("OR-J34-S50/external-quotas-scale-with-active-customers", func(t *testing.T) {
-		// Ten active customers allow four provider writes an hour (one per three)
-		// and five a day (one per two).
+	t.Run("OR-J34-S50/external-write-quotas-use-fixed-rolling-windows", func(t *testing.T) {
+		// The hour and day limits remain fixed with ten active customers.
 		a, journal := newNMIWorld(t, func(w *world) {
 			w.limits = func(l *destructive.Limits) {
-				l.Merchant = destructive.Windows{Hour: destructive.Quota{Floor: 1, Per: 3}, Day: destructive.Quota{Floor: 1, Per: 2}}
+				l.Merchant = destructive.Windows{Hour: 4, Day: 5}
 			}
 		})
 		engineMembers(t, a, journal, 10)
@@ -472,7 +470,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, holds.Items)
 
-		// The day's quota is exactly what its customers allow.
+		// The sixth write exceeds the rolling day limit.
 		heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, "sixth-provider"))
 		hold := onlyTrip(t, a.alpha)
 		require.Equal(t, "day", hold.Window)
@@ -510,7 +508,7 @@ func TestDestructiveBreaker(t *testing.T) {
 	t.Run("OR-J34-S52/every-merchant-lists-the-deployments-open-trip-and-when-it-ends", func(t *testing.T) {
 		// Two an hour per merchant, four for the deployment.
 		w := newWorld(t, withGamma, func(w *world) {
-			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(2), flat(4) }
+			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = 2, 4 }
 		})
 		gamma, err := declaredMerchant(w.engine, "gamma")
 		require.NoError(t, err)
@@ -557,9 +555,9 @@ func TestDestructiveBreaker(t *testing.T) {
 	t.Run("OR-J34-S53/charges-and-notifications-have-independent-dispatch-limits", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			w.limits = func(l *destructive.Limits) {
-				l.ChargeMerchant.Hour = flat(1)
-				l.EmailMerchant.Hour = flat(1)
-				l.Merchant.Hour = flat(1)
+				l.ChargeMerchant.Hour = 1
+				l.EmailMerchant.Hour = 1
+				l.Merchant.Hour = 1
 			}
 		})
 		send := func(class destructive.Class, key string) error {
@@ -583,7 +581,7 @@ func TestDestructiveBreaker(t *testing.T) {
 
 	t.Run("OR-J34-S54/an-admin-refund-burst-stops-before-the-provider", func(t *testing.T) {
 		a, gateway := newPaymentWorld(t)
-		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(2) })
+		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = 2 })
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, saleInput(t, a, gateway), map[string]string{"Idempotency-Key": "refund-burst-sale"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var invoice billing.Invoice

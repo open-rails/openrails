@@ -3673,7 +3673,7 @@
       "TestDestructiveBreaker/OR-J34-S49/only-the-right-person-resets-a-trip-and-a-reset-restarts-its-windows/deployment"
     ],
     "OR-J34-S50": [
-      "TestDestructiveBreaker/OR-J34-S50/external-quotas-scale-with-active-customers"
+      "TestDestructiveBreaker/OR-J34-S50/external-write-quotas-use-fixed-rolling-windows"
     ],
     "OR-J34-S51": [
       "TestDestructiveBreaker/OR-J34-S51/concurrent-external-writes-admit-exactly-what-fits"

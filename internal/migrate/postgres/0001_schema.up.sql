@@ -2449,8 +2449,6 @@ CREATE INDEX payments_created_at_id_idx ON billing.payments (merchant_id, create
 CREATE INDEX payments_customer_id_created_at_id_idx ON billing.payments (merchant_id, customer_id, created_at DESC, id DESC);
 CREATE INDEX payments_destructive_run_id_idx ON billing.payments (merchant_id, destructive_run_id)
     WHERE destructive_run_id IS NOT NULL;
-CREATE INDEX payments_destructive_scale_idx ON billing.payments (merchant_id, customer_id, purchased_at)
-    WHERE channel = 'rail' AND money_movement = 'rail' AND status = 'succeeded' AND amount > 0 AND refunded_payment_id IS NULL AND deleted_at IS NULL;
 CREATE UNIQUE INDEX payments_ledger_transfer_id_key ON billing.payments (merchant_id, ledger_transfer_id)
     WHERE ledger_transfer_id IS NOT NULL AND deleted_at IS NULL;
 CREATE INDEX payments_metadata_nmi_order_idx ON billing.payments (merchant_id, (metadata ->> 'nmi_subscription_order_id'::text))

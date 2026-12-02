@@ -624,7 +624,7 @@ products:
 		// beta's two and gamma's first fill it, and gamma's second, under its
 		// own quota, trips the deployment at gamma.
 		a := newAuthorityWorld(t, withGamma, func(w *world) {
-			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(2), flat(4) }
+			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = 2, 4 }
 		})
 		gamma, err := declaredMerchant(a.engine, "gamma")
 		require.NoError(t, err)

@@ -2205,7 +2205,7 @@
     {
       "id": "OR-J34-S50",
       "journey": "J34",
-      "name": "Provider-write quotas scale with active customers across rolling hour and day windows"
+      "name": "Provider writes use fixed rolling hour and day limits even when the merchant has active customers"
     },
     {
       "id": "OR-J34-S51",

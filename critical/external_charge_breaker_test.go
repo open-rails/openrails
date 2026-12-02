@@ -16,7 +16,7 @@ import (
 func TestExternalChargeBreaker(t *testing.T) {
 	t.Run("OR-J34-S55/the-next-new-charge-waits-before-reaching-the-gateway", func(t *testing.T) {
 		a, gateway := newPaymentWorld(t)
-		a.setLimits(func(l *destructive.Limits) { l.ChargeMerchant.Hour = flat(1) })
+		a.setLimits(func(l *destructive.Limits) { l.ChargeMerchant.Hour = 1 })
 		input := saleInput(t, a, gateway)
 		submit := func(key string, request billing.CreateMyInvoiceParams) billing.Invoice {
 			t.Helper()

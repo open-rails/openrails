@@ -820,15 +820,15 @@ Reading needs `merchant:pending-actions:read`, deciding `merchant:pending-action
 
 OpenRails checks the destructive-action breaker just before it makes an irreversible external write. A provider charge, refund, subscription cancellation or vault deletion uses this check. So does merchant email and configured outbound operator notification delivery. Local access revocations, cancellations, catalog edits and versioned configuration changes use their normal authorization, audit and recovery paths. If one local command queues several external writes, the breaker checks each external write before it runs.
 
-The same PostgreSQL breaker checks both the merchant's and the deployment's rolling one-hour and 24-hour windows, with separate budgets for charges, notifications and destructive provider writes. A provider operation with a durable idempotency key spends once per logical write. A subsequent dispatch still checks for an open hold. A send whose transport may deliver again on retry, such as SMTP, spends once per dispatch attempt. With hosted payments the gate protects the issuance of payment authority OpenRails sends to the provider. Provider-owned schedules and payment authority already issued continue at the provider.
+The same PostgreSQL breaker checks both the merchant's and the deployment's rolling one-hour and 24-hour windows, with separate budgets for charges, notifications and destructive provider writes. A provider operation with a durable idempotency key spends once per logical write. A subsequent dispatch still checks for an open hold. A send whose transport may deliver again on retry, such as SMTP, spends once per dispatch attempt. With hosted payments the gate protects the issuance of new payment authority by OpenRails. Provider-owned schedules and payment authority already issued continue at the provider.
 
-For each window, the quota is the greater of the floor and the applicable share of active customers. Deployment quotas are also at least twice the largest merchant's quota for the same activity and window.
+The deployment uses fixed limits for each activity. Merchant counts are independent, and the deployment limit covers all merchants in the billing schema.
 
 | Activity | Merchant hour | Merchant day | Deployment hour | Deployment day |
 | --- | ---: | ---: | ---: | ---: |
-| Refunds, provider cancellations and deletes | 20 or 1 per 50 active | 50 or 1 per 20 | 100 or 1 per 100 | 250 or 1 per 40 |
-| Charges | 100 or 1 per 5 | 1,000 or 1 per 1 | 500 or 1 per 10 | 5,000 or 1 per 2 |
-| Outbound notifications | 250 or 1 per 2 | 2,500 or 1 per 1 | 1,000 or 1 per 4 | 10,000 or 1 per 2 |
+| Refunds, provider cancellations and deletes | 20 | 50 | 100 | 250 |
+| Charges | 100 | 1,000 | 500 | 5,000 |
+| Outbound notifications | 250 | 2,500 | 1,000 | 10,000 |
 
 Declined-card vault cleanup has its own budget. Contact erasure has a separate queue and clearance policy.
 

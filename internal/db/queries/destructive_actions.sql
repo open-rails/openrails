@@ -112,31 +112,6 @@ SELECT COALESCE(CASE
    AND status<>'reversed' AND (finished_at IS NULL OR finished_at>sqlc.narg(undo_since)::timestamptz)) THEN 'maintenance_runs'
 END,'')::text AS barrier;
 
--- Size the quota from settled rail sales. Local subscription and remittance
--- records carry business state without establishing provider activity.
--- name: DestructiveMerchantActivityAtLeast :one
-SELECT count(*)::bigint AS active FROM (
- SELECT DISTINCT p.customer_id FROM billing.payments p
- JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND m.status='active' AND m.deleted_at IS NULL
- AND p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
- AND p.channel='rail' AND p.money_movement='rail'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
- ORDER BY p.customer_id LIMIT sqlc.arg(required)::bigint
-) AS customers;
-
--- Count each customer once per merchant, up to the number that decides quota.
--- name: DestructiveDeploymentActivityAtLeast :one
-SELECT count(*)::bigint AS active FROM (
- SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
- JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE m.status='active' AND m.deleted_at IS NULL
- AND p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
- AND p.channel='rail' AND p.money_movement='rail'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
- ORDER BY p.merchant_id,p.customer_id LIMIT sqlc.arg(required)::bigint
-) AS customers;
-
 -- name: FindPendingDestructiveAction :one
 SELECT * FROM billing.destructive_actions
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND target=sqlc.arg(target)::text

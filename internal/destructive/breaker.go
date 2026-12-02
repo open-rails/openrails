@@ -237,8 +237,7 @@ type measurement struct {
 	observed, limit int64
 }
 
-// measure counts recent admissions after the last operator reset. A quota
-// above its floor reads only as many active customers as it needs.
+// measure counts recent admissions after the last operator reset.
 func (a *Admissions) measure(ctx context.Context, q *gen.Queries, sc breakerScope, now time.Time, units int64) (measurement, error) {
 	reset, err := q.DestructiveScopeClearEpoch(ctx, sc.key())
 	if err != nil {
@@ -249,18 +248,11 @@ func (a *Admissions) measure(ctx context.Context, q *gen.Queries, sc breakerScop
 		return measurement{}, err
 	}
 	windows := a.windows(sc)
-	for _, w := range []struct {
-		name  string
-		count int64
-		quota Quota
-	}{{"hour", hourly, windows.Hour}, {"day", daily, windows.Day}} {
-		limit, err := a.quota(ctx, q, sc, w.name, w.quota, w.count+units, now)
-		if err != nil {
-			return measurement{}, err
-		}
-		if w.count+units > limit {
-			return measurement{over: true, window: w.name, observed: w.count, limit: limit}, nil
-		}
+	if hourly+units > windows.Hour {
+		return measurement{over: true, window: "hour", observed: hourly, limit: windows.Hour}, nil
+	}
+	if daily+units > windows.Day {
+		return measurement{over: true, window: "day", observed: daily, limit: windows.Day}, nil
 	}
 	return measurement{}, nil
 }
@@ -285,21 +277,13 @@ func (a *Admissions) endsAt(ctx context.Context, q *gen.Queries, h gen.BillingDe
 		return nil, err
 	}
 	windows := a.windows(sc)
-	hourLimit, err := a.quota(ctx, q, sc, "hour", windows.Hour, hourly+1, now)
-	if err != nil {
-		return nil, err
-	}
-	dayLimit, err := a.quota(ctx, q, sc, "day", windows.Day, daily+1, now)
-	if err != nil {
-		return nil, err
-	}
-	if hourly+1 <= hourLimit && daily+1 <= dayLimit {
+	if hourly+1 <= windows.Hour && daily+1 <= windows.Day {
 		return &now, nil
 	}
 	// With nothing more counted, binary search the first minute both windows fit.
 	over := func(at time.Time) (bool, error) {
 		hourly, daily, err := counts(at)
-		return hourly+1 > hourLimit || daily+1 > dayLimit, err
+		return hourly+1 > windows.Hour || daily+1 > windows.Day, err
 	}
 	lo, hi := now, now.Add(24*time.Hour+time.Minute)
 	if held, err := over(hi); err != nil || held {
@@ -346,52 +330,4 @@ func (a *Admissions) windows(sc breakerScope) Windows {
 		return deployment
 	}
 	return merchant
-}
-
-// merchantQuota is a merchant's quota of class for window.
-func (a *Admissions) merchantQuota(class Class, window string) Quota {
-	w := a.windows(breakerScope{class: class, merchant: uuid.Max})
-	if window == "day" {
-		return w.Day
-	}
-	return w.Hour
-}
-
-// quota is a window's limit as far as deciding need requires: its floor when
-// need fits under it, else read from the scope's active customers (and for
-// the deployment, from twice the largest merchant's quota). Under need it is
-// the exact limit; at or above need, only proven to admit it.
-func (a *Admissions) quota(ctx context.Context, q *gen.Queries, sc breakerScope, window string, quota Quota, need int64, now time.Time) (int64, error) {
-	if need <= quota.Floor {
-		return quota.Floor, nil
-	}
-	since := now.Add(-30 * 24 * time.Hour)
-	var active int64
-	var err error
-	if sc.merchant != uuid.Nil {
-		active, err = q.DestructiveMerchantActivityAtLeast(ctx, gen.DestructiveMerchantActivityAtLeastParams{MerchantID: sc.merchant, Since: since, Required: quota.required(need)})
-	} else {
-		active, err = q.DestructiveDeploymentActivityAtLeast(ctx, gen.DestructiveDeploymentActivityAtLeastParams{Since: since, Required: quota.required(need)})
-	}
-	if err != nil {
-		return 0, err
-	}
-	limit := quota.at(active)
-	if limit >= need || sc.merchant != uuid.Nil {
-		return limit, nil
-	}
-	per := a.merchantQuota(sc.class, window)
-	half := ceil(need, 2)
-	limit = max(limit, 2*per.Floor)
-	if limit >= need {
-		return limit, nil
-	}
-	reached, err := q.DestructiveAnyMerchantActivityAtLeast(ctx, gen.DestructiveAnyMerchantActivityAtLeastParams{Since: since, Required: per.required(half)})
-	if err != nil {
-		return 0, err
-	}
-	if reached {
-		return 2 * half, nil
-	}
-	return limit, nil
 }
