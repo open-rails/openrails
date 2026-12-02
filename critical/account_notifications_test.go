@@ -12,11 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/authtest"
-	"github.com/open-rails/authkit/notify"
-	notifypg "github.com/open-rails/authkit/notify/postgres"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/user-intelligence/notify"
+	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,8 +39,8 @@ func accountInbox(t *testing.T, destination **notifypg.Store) func(*world) {
 	}
 }
 
-// accountTestPublisher isolates billing producer behavior against canonical AuthKit
-// persistence. Host/client authorization is covered by the real host inbox journeys.
+// accountTestPublisher isolates billing producer behavior against the inbox's real
+// persistence (User Intelligence). Host/client authorization is the host's to test.
 // The test binds provenance from the trusted merchant transaction, never payloads.
 type accountTestPublisher struct{ store *notifypg.Store }
 

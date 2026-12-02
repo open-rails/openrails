@@ -23,8 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
-	"github.com/open-rails/openrails/internal/modules/money/books"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -128,7 +127,7 @@ func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer i
 		}
 		// Owed a funded balance already repaid is not billed again: an invoice
 		// claims at most the owed no other invoice claims.
-		owed, err := s.moneyLedger(q, merchantID).OutstandingOwed(ctx, customerID, cur)
+		owed, err := s.balances(q, merchantID).Owed(ctx, customerID, cur)
 		if err != nil {
 			return err
 		}
@@ -204,7 +203,7 @@ func lockUsageInvoice(ctx context.Context, q *gen.Queries, merchantID, id uuid.U
 }
 
 // VoidUsageInvoice voids an unpaid usage invoice and writes off what it still
-// claimed, so the ledger stops counting it as owed.
+// claimed, so the balance stops counting it as owed.
 func (s *MoneyService) VoidUsageInvoice(ctx context.Context, id uuid.UUID) error {
 	return s.destructiveUsageInvoice(ctx, id, destructive.WaiveInvoice)
 }
@@ -275,11 +274,8 @@ func (s *MoneyService) destructiveUsageInvoice(ctx context.Context, id uuid.UUID
 			return false, ErrUsageActionNotAllowed
 		}
 		if due > 0 {
-			if _, err = s.moneyLedger(q, mid.UUID()).WriteOffOwed(ctx, invoice.CustomerID, normalizeCurrency(invoice.Currency), due,
-				ledger.Coord{Operation: ledger.OpInvoiceVoid, Source: "invoice_void", SourceID: id.String()}, &id); err != nil {
-				return false, err
-			}
-			err = books.New(q, mid.UUID()).WaiveUsage(ctx, invoice, due, s.now())
+			_, err = s.balances(q, mid.UUID()).WriteOff(ctx, invoice.CustomerID, normalizeCurrency(invoice.Currency), due,
+				balance.Coord{Operation: balance.OpInvoiceVoid, Source: "invoice_void", SourceID: id.String()}, &id)
 		}
 		return true, err
 	})
@@ -341,32 +337,22 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 		if in.PaidAt != nil {
 			paidAt = in.PaidAt.UTC().Truncate(time.Microsecond)
 		}
-		// The money arrives (DR external_receipts / CR unapplied_cash),
-		// then the owed payment settles the arrears liability (DR
-		// units_sold / CR customer_owed) at the remittance's unique
-		// coordinate.
+		// The remittance is recorded, then pays the owed at its unique key.
 		id := uuidutil.NewV7()
-		if e := books.New(q, mid.UUID()).Receive(ctx, books.Receipt{Payment: id, Customer: invoice.CustomerID, Invoice: &in.InvoiceID, Amount: in.Amount, Currency: invoice.Currency, At: paidAt}); e != nil {
-			return e
-		}
-		coord := ledger.Coord{Operation: ledger.OpManualInvoicePayment, Source: "manual_invoice_payment", SourceID: in.TransactionID}
-		tr, e := s.moneyLedger(q, mid.UUID()).PayOwed(ctx, invoice.CustomerID, normalizeCurrency(invoice.Currency), in.Amount, coord, &in.InvoiceID)
-		if e != nil {
-			return e
-		}
-		if tr.Amount != in.Amount || tr.InvoiceID == nil || *tr.InvoiceID != in.InvoiceID {
-			return billing.ErrIdempotencyKeyReused
-		}
-		if e := books.New(q, mid.UUID()).CollectUsage(ctx, books.UsageCollection{Payment: id, Customer: invoice.CustomerID, Invoice: &in.InvoiceID,
-			Currency: invoice.Currency, Amount: in.Amount, At: paidAt}); e != nil {
-			return e
-		}
 		if e := q.InsertInvoicePayment(ctx, gen.InsertInvoicePaymentParams{ID: id, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: in.InvoiceID,
-			LedgerTransferID: tr.ID, Channel: string(models.ChannelManual), TransactionID: in.TransactionID, Amount: in.Amount, Currency: invoice.Currency, PaidAt: paidAt, Now: now}); e != nil {
+			Channel: string(models.ChannelManual), TransactionID: in.TransactionID, Amount: in.Amount, Currency: invoice.Currency, PaidAt: paidAt, Now: now}); e != nil {
 			if db.IsUniqueViolation(e) {
 				return billing.ErrIdempotencyKeyReused
 			}
 			return e
+		}
+		coord := balance.Coord{Operation: balance.OpManualInvoicePayment, Source: "manual_invoice_payment", SourceID: in.TransactionID}
+		tr, e := s.balances(q, mid.UUID()).Pay(ctx, invoice.CustomerID, normalizeCurrency(invoice.Currency), in.Amount, coord, &in.InvoiceID, &id)
+		if e != nil {
+			return e
+		}
+		if -tr.Owed != in.Amount || tr.InvoiceID == nil || *tr.InvoiceID != in.InvoiceID || tr.PaymentID == nil || *tr.PaymentID != id {
+			return billing.ErrIdempotencyKeyReused
 		}
 		if e := paymentlog.Inserted(ctx, q, mid.UUID(), id); e != nil {
 			return e

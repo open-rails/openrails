@@ -13,7 +13,7 @@ func withCustomer(list ...billing.ErrorCode) []billing.ErrorCode {
 	return codes(append(list, customerErrors...)...)
 }
 
-// creditsRoutes is a customer's prepaid money: credit grants, the ledger and
+// creditsRoutes is a customer's prepaid money: credit grants, its movements and
 // balances.
 var creditsRoutes = []Route{
 	{Method: POST, Path: "/v1/admin/credit-grants", Group: Admin, Auth: AuthMerchant, Name: "CreateCreditGrants", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,

@@ -183,11 +183,11 @@ func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
 	}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles each imported subscription")
 }
 
-// noMoney: an import books no payment, invoice, ledger entry or provider
-// write.
+// noMoney: an import books no payment, invoice, balance movement or
+// provider write.
 func (c *claimWorld) noMoney(t *testing.T) {
 	t.Helper()
-	for _, table := range []string{"payments", "invoices", "ledger_transfers", "provider_intents"} {
+	for _, table := range []string{"payments", "invoices", "balance_transactions", "provider_intents"} {
 		require.Zero(t, c.count(t, table, "true"), "an import writes no %s", table)
 	}
 	require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
@@ -991,7 +991,7 @@ func TestImportBook(t *testing.T) {
 		}
 		require.Zero(t, c.count(t, "provider_intents", "true"), "nothing is stopped at NMI")
 		require.Empty(t, c.p.core.Calls())
-		require.Zero(t, c.count(t, "merchant_controls", "destructive_armed"), "the book never arms destructive actions")
+		require.False(t, destructiveArmed(t, c.a.world, c.a.alpha.MerchantID()), "the book never arms destructive actions")
 
 		// Armed, the read that ends it applies the book's newest end.
 		setWritePosture(t, c.a.world, "limited", c.a.alpha.MerchantID())
@@ -1324,7 +1324,7 @@ func (c *claimWorld) heldCancel(t *testing.T, n int) ([]claimed, []billing.Subsc
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		return c.count(t, "psp_reads", "true") == 0
 	}, 3*time.Minute, 100*time.Millisecond, "the deleted schedules' reads finish")
-	require.Zero(t, c.count(t, "merchant_controls", "destructive_armed"), "nothing armed destructive actions")
+	require.False(t, destructiveArmed(t, c.a.world, c.a.alpha.MerchantID()), "nothing armed destructive actions")
 	for _, m := range members {
 		require.Equal(t, "unverified", c.stored(t, m).Status, "the switch holds the cancel")
 		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "a held cancel keeps access")

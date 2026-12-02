@@ -5,7 +5,10 @@ import type {
   MetricsCell,
   QueryMetricsParams,
   MetricsResult,
+  RevenueReport,
+  RevenueReportLine,
 } from "#orck/admin/lib/api/metrics"
+import { currencyScale, unitsToDecimal } from "#orck/admin/lib/format"
 
 import { calendarDate, metricsRange, type DashboardRange } from "./range"
 
@@ -140,3 +143,100 @@ export const monthlyCsv = (rows: MonthlyRow[]) => ({
     r.churn ?? "",
   ]),
 })
+
+// REVENUE_FIGURES are a revenue report's figures in their columns' order.
+export const REVENUE_FIGURES: RevenueReportLine["figure"][] = [
+  "subscription_revenue",
+  "one_time_revenue",
+  "usage_revenue",
+  "breakage_revenue",
+  "refunds",
+  "chargebacks",
+  "revenue_adjustments",
+  "deferred_revenue_opening",
+  "deferred_revenue_closing",
+  "credit_opening",
+  "credit_closing",
+  "credits_sold",
+  "usage_owed_opening",
+  "usage_owed_closing",
+  "processor_fees",
+]
+
+// The figures that add up to net revenue.
+const NET_FIGURES = REVENUE_FIGURES.slice(0, 7)
+
+export interface RevenueRow {
+  currency: string
+  product: string | null
+  figures: Partial<Record<RevenueReportLine["figure"], bigint>>
+  net: bigint
+}
+
+// revenueRows pivots a report into one row per currency and product.
+export function revenueRows(report: RevenueReport): RevenueRow[] {
+  const rows = new Map<string, RevenueRow>()
+  for (const line of report.lines) {
+    const key = `${line.currency}|${line.product_id ?? ""}`
+    let row = rows.get(key)
+    if (!row) {
+      row = {
+        currency: line.currency,
+        product: line.product_id,
+        figures: {},
+        net: 0n,
+      }
+      rows.set(key, row)
+    }
+    const amount = BigInt(line.amount)
+    row.figures[line.figure] = (row.figures[line.figure] ?? 0n) + amount
+    if (NET_FIGURES.includes(line.figure)) row.net += amount
+  }
+  return [...rows.values()]
+}
+
+// revenueDecimal is an exact major-unit decimal; an amount that cannot be
+// written exactly aborts the export rather than writing a wrong figure.
+export function revenueDecimal(amount: bigint, currency: string): string {
+  const scale = currencyScale(currency)
+  const decimal =
+    scale === undefined ? null : unitsToDecimal(amount.toString(), scale)
+  if (decimal === null)
+    throw new Error(`${currency} amount ${amount} cannot be exported exactly`)
+  return decimal
+}
+
+// revenueCsv is a report's CSV: a row per currency and product, a column per
+// figure and net revenue, in major units.
+export function revenueCsv(report: RevenueReport) {
+  return {
+    header: [
+      "month",
+      "currency",
+      "product_id",
+      ...REVENUE_FIGURES,
+      "net_revenue",
+    ],
+    rows: revenueRows(report).map((row) => [
+      report.month,
+      row.currency,
+      row.product ?? "",
+      ...REVENUE_FIGURES.map((f) =>
+        revenueDecimal(row.figures[f] ?? 0n, row.currency)
+      ),
+      revenueDecimal(row.net, row.currency),
+    ]),
+  }
+}
+
+// recentMonths are the last n accounting months (YYYY-MM), newest first.
+export function recentMonths(n: number, now = new Date()): string[] {
+  const out: string[] = []
+  for (let i = 0; i < n; i++) {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1))
+    out.push(
+      `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`
+    )
+  }
+  return out
+}

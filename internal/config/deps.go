@@ -3,8 +3,8 @@ package config
 import (
 	"context"
 
-	"github.com/open-rails/authkit/notify"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/user-intelligence/notify"
 )
 
 // NotificationRecipient is a source identity, not proof that the account may
@@ -15,7 +15,7 @@ type NotificationRecipient struct {
 	Issuer     string
 }
 
-// NotificationChannel connects billing to an account inbox. Recipient returns
+// NotificationChannel connects billing to the host's inbox. Recipient returns
 // false for identities intentionally outside the destination's namespace. An
 // error leaves the billing transaction retryable. The sink must not perform
 // network delivery inside ApplyTx: a remote implementation enqueues locally.

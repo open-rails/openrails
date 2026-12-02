@@ -283,11 +283,6 @@
       "name": "Successful one-off charge commits exact payment invoice access and event"
     },
     {
-      "id": "OR-J34-S55",
-      "journey": "J34",
-      "name": "A charge limit of one admits one checkout and replays its receipt. The next charge stays pending before reaching the provider, and replay still books one charge"
-    },
-    {
       "id": "OR-J09-S02",
       "journey": "J09",
       "name": "Required customer action resolves once through confirmation"
@@ -728,6 +723,21 @@
       "name": "A chargeback of expired credit moves its original lot's units from expiry to refunded; winning the dispute restores them to expiry"
     },
     {
+      "id": "OR-J22-S64",
+      "journey": "J22",
+      "name": "A customer's balance is its credit lots and their append-only balance transactions: after spends across lots, an expiry and a partial refund the balances row, each lot's remaining units and the transactions agree with the public reads, and none of them can be rewritten"
+    },
+    {
+      "id": "OR-J22-S65",
+      "journey": "J22",
+      "name": "A spend, an expiry and a refund racing on one customer commit one at a time in lock order and never overdraw its balance, while another customer's spend never waits for them"
+    },
+    {
+      "id": "OR-J22-S66",
+      "journey": "J22",
+      "name": "A unit's scale is written on each of its lots: a restart on a file that rescales a unit with lots keeps their scale, while a unit only prices name takes the file's"
+    },
+    {
       "id": "OR-J22-S03",
       "journey": "J22",
       "name": "Usage before a lot's lapse posts through the lapse and spends the lot before what is left expires"
@@ -735,7 +745,7 @@
     {
       "id": "OR-J22-S04",
       "journey": "J22",
-      "name": "Credit ledger and financial event roll back together"
+      "name": "Credit balances and financial events roll back together; a concurrent replay leaves one grant and balance-audit names a balance that disagrees with its transactions"
     },
     {
       "id": "OR-J23-S04",
@@ -880,7 +890,7 @@
     {
       "id": "OR-J24-S33",
       "journey": "J24",
-      "name": "Usage without a grant opens no window of any reset kind, so a late buyer gets the whole capacity and unpaid use starts no session; usage while a grant has lapsed is not enforced but counts in the windows the grant opened while they last, which the returning grant reads"
+      "name": "Usage without a grant opens no window of any reset kind, so a late buyer gets the whole capacity and unpaid use starts no session; usage while a grant has lapsed is not enforced but counts in the windows the grant reached while they last, which the returning grant reads"
     },
     {
       "id": "OR-J24-S34",
@@ -1155,7 +1165,7 @@
     {
       "id": "OR-J31-S02",
       "journey": "J31",
-      "name": "Wrong tenant occupied target or corrupt archive fails atomically"
+      "name": "A billing restore whose balance or credit lot disagrees with its balance transactions, or that is unfinished, is refused at commit and leaves the destination usable"
     },
     {
       "id": "OR-J31-S03",
@@ -1203,6 +1213,11 @@
       "name": "A restore refuses a destination holding rows of any merchant table of the schema, a table added later included, and takes it once emptied"
     },
     {
+      "id": "OR-J31-S18",
+      "journey": "J31",
+      "name": "A merchant that approved a proposal exports its book and restores it: the approval run stays with the deployment where it ran, and the destination holds only its own restore receipt"
+    },
+    {
       "id": "OR-J32-S01",
       "journey": "J32",
       "name": "Provision find list and rename merchant retain stable identity"
@@ -1210,17 +1225,17 @@
     {
       "id": "OR-J32-S02",
       "journey": "J32",
-      "name": "Concurrent or too-early rename respects ownership and cooldown"
+      "name": "Concurrent renames claim a name once, and a merchant renames again at once"
     },
     {
       "id": "OR-J32-S03",
       "journey": "J32",
-      "name": "Delete or retire refuses active obligations and closes authority"
+      "name": "Unused merchant deletion refuses a used merchant or another group, and a staff deletion closes authority until restored"
     },
     {
       "id": "OR-J32-S04",
       "journey": "J32",
-      "name": "Unused merchant retirement releases exact group and retries preserve a reclaimed name owner"
+      "name": "Unused merchant deletion deletes its exact group and retries preserve a reclaimed name owner"
     },
     {
       "id": "OR-J32-S05",
@@ -1248,9 +1263,19 @@
       "name": "A merchant whose billing still runs (a live or pending subscription, subscription access still paid for, an open invoice, an unfinished provider operation) is not soft-deleted, so its customers keep reaching it to cancel, pay and use what they paid for; wound down, it deletes and its routes refuse"
     },
     {
+      "id": "OR-J32-S10",
+      "journey": "J32",
+      "name": "A renamed merchant answers only at its new name: its former name resolves nothing and is free to claim"
+    },
+    {
+      "id": "OR-J32-S11",
+      "journey": "J32",
+      "name": "Deleting an unused merchant deletes its AuthKit group and records permission_group_deleted_at; a staff-deleted merchant's group is deleted by the pending group deletions, after which it cannot be restored, and one restored first keeps its group"
+    },
+    {
       "id": "OR-J34-S01",
       "journey": "J34",
-      "name": "An external write beyond the ceiling opens a hold with the actor and target, emits one finding and event, and leaves local access corrections available"
+      "name": "A merchant's breaker trip records the original actor, target and refused action, and refuses it again while tripped"
     },
     {
       "id": "OR-J34-S02",
@@ -1580,7 +1605,7 @@
     {
       "id": "OR-J23-S16",
       "journey": "J23",
-      "name": "An overrun settles past capacity unclamped, refuses requests until a refill, and records reached_at once"
+      "name": "An overrun settles past capacity unclamped and refuses requests until a refill; no limits_reached measure counts it"
     },
     {
       "id": "OR-J23-S17",
@@ -1705,7 +1730,7 @@
     {
       "id": "OR-J23-S54",
       "journey": "J23",
-      "name": "A payment recorded by a replica still serving older trust rules keeps the customer's last tier and queues its refresh; a customer whose first tier is pending has its view refused alone while one batch settles both customers' usage; a replica serving the active rules refreshes both at once"
+      "name": "A payment recorded by a replica still serving older trust rules keeps the customer's last tier and queues its refresh; a customer whose first tier is pending has its view refused alone (503 trust_tier_pending) while one batch settles both customers' usage, a failed request of his included; a replica serving the active rules refreshes both at once"
     },
     {
       "id": "OR-J23-S55",
@@ -1831,6 +1856,16 @@
       "id": "OR-J06-S147",
       "journey": "J06",
       "name": "A merchant document refused in Vault, whether it fails its checks or does not decode, keeps its served revision and names refused_revision; an edit merged into the served revision, one naming it and an alert-webhook create answer 409 revision_mismatch and leave it newest, and only an update naming refused_revision replaces it with the served document and the edit"
+    },
+    {
+      "id": "OR-J06-S148",
+      "journey": "J06",
+      "name": "A new merchant's row is readonly, rebills held and disarmed, with no change recorded, and its posture, rebill hold and destructive gate read it so"
+    },
+    {
+      "id": "OR-J06-S149",
+      "journey": "J06",
+      "name": "Each switch change (writes, rebills held, destructive armed) lands on the merchant's row, takes effect at its gate and is recorded in the history with its actor, source, reason and before and after"
     },
     {
       "id": "OR-J06-S14",
@@ -2170,12 +2205,12 @@
     {
       "id": "OR-J34-S32",
       "journey": "J34",
-      "name": "An unstarted local audit reservation leaves the external-write capacity available"
+      "name": "A reservation that never starts, left by a crash or refused at its start, stops holding budget"
     },
     {
       "id": "OR-J34-S33",
       "journey": "J34",
-      "name": "A reserved local access revocation can start and finish during an external hold"
+      "name": "A reservation started past its life is admitted against the budget again"
     },
     {
       "id": "OR-J34-S39",
@@ -2195,7 +2230,7 @@
     {
       "id": "OR-J34-S43",
       "journey": "J34",
-      "name": "A restore waits while a prune is running and can replay immediately once it finishes"
+      "name": "A prune or approval run left running by a crash holds nothing: the merchant's restore replays and its book exports"
     },
     {
       "id": "OR-J34-S44",
@@ -2205,7 +2240,7 @@
     {
       "id": "OR-J34-S34",
       "journey": "J34",
-      "name": "A provider card deletion counts once at dispatch for either a staff or customer request, and the next delete past quota is held"
+      "name": "A card removal counts once against the merchant's quota whoever asks: a staff removal as its admitted action, a customer's own as its operation; the next past the quota is refused"
     },
     {
       "id": "OR-J34-S37",
@@ -2215,22 +2250,22 @@
     {
       "id": "OR-J34-S45",
       "journey": "J34",
-      "name": "Local customer cancellations finish when their total exceeds the merchant external-write quota"
+      "name": "A burst of customers' own cancels past the merchant's hourly quota is refused 429 with Retry-After and trips the merchant's breaker once: one merchant-scope trip naming the triggering customer and target, one critical finding, one host event and one operator alert; another merchant is untouched"
     },
     {
       "id": "OR-J34-S46",
       "journey": "J34",
-      "name": "External writes across merchants trip the deployment breaker. The trip is visible across merchants and local access corrections continue"
+      "name": "Host revocations spread over three merchants, each under its own quota, trip the deployment's breaker, whose quota is never under twice the largest merchant's; the trip is recorded where it opened, refuses a merchant still under its own quota and is listed there too"
     },
     {
       "id": "OR-J34-S47",
       "journey": "J34",
-      "name": "A queued irreversible NMI delete waits during an external hold. A local access revocation succeeds, and the remote delete runs once after recovery"
+      "name": "While a merchant's breaker is tripped a customer's own cancel and a staff refund are refused 429 before reaching the provider, and a queued irreversible NMI delete waits pending, still once the hour rolls back under quota, then runs once a day after the trip"
     },
     {
       "id": "OR-J34-S48",
       "journey": "J34",
-      "name": "A trip ends by itself once its window rolls back under quota: the next action is admitted, the trip ends with no person, its finding resolves and the host hears it cleared; a reset of the ended trip answers 409"
+      "name": "A trip holds a day whatever its windows do: listed with its release a day after the trip, it still refuses once its hour and nearly its day rolled back under quota; at its release the next action is admitted, the trip ends then with no person, its finding resolves and the host hears it cleared, and a reset of the ended trip answers 409; a person's reset of the next trip releases it at once"
     },
     {
       "id": "OR-J34-S49",
@@ -2240,27 +2275,22 @@
     {
       "id": "OR-J34-S50",
       "journey": "J34",
-      "name": "Provider writes use fixed rolling hour and day limits even when the merchant has active customers"
+      "name": "A day's ordinary churn, a price change's burst of customer cancels included, within the quotas its active customers allow is admitted with no trip or finding; the day's quota is exactly what they allow"
     },
     {
       "id": "OR-J34-S51",
       "journey": "J34",
-      "name": "Concurrent external writes admit exactly the capacity available, and one trip records the held requests"
+      "name": "Concurrent customer cancels at the edge of the merchant's quota admit exactly what fits: the rest are refused 429, only the admitted take effect, and one trip opens"
     },
     {
       "id": "OR-J34-S52",
       "journey": "J34",
-      "name": "The deployment's open trip is listed and read by id at every merchant, not only where it opened, each saying where it opened and when its windows roll back under quota, as long as it holds; a reviewer at another merchant resets it, after which only the merchant where it opened lists it and the action it refused is admitted"
+      "name": "The deployment's open trip is listed and read by id at every merchant, not only where it opened, each saying where it opened and that it releases a day after the trip, as long as it holds; a reviewer at another merchant resets it, after which only the merchant where it opened lists it and the action it refused is admitted"
     },
     {
-      "id": "OR-J34-S53",
+      "id": "OR-J34-S56",
       "journey": "J34",
-      "name": "A charge hold leaves notification and provider deletion capacity available. An admitted operation spends once and its next send still checks the hold"
-    },
-    {
-      "id": "OR-J34-S54",
-      "journey": "J34",
-      "name": "An authorized admin can send only the refunds that fit the merchant quota. The next refund waits upstream of the provider and its initiator cannot reset the hold"
+      "name": "An approved system write that trips the breaker is the approver's: the person who approved it cannot reset the trip, the merchant's configuration manager can, and the held write then runs at its next attempt"
     },
     {
       "id": "OR-J16-S30",
@@ -2995,7 +3025,7 @@
     {
       "id": "OR-J22-S10",
       "journey": "J22",
-      "name": "A credit lot's view equals its ledger counters after spend, expiry, refund and restore, and the ledger audit names a lot whose counters drift"
+      "name": "A credit lot's view equals its balance transactions after spend, expiry, refund and restore, and balance-audit names a lot whose remaining units drift"
     },
     {
       "id": "OR-J22-S11",
@@ -3008,49 +3038,9 @@
       "name": "Two credit lots that lapsed before their expiry ran expire only what each still holds after the usage settled at the first lapse"
     },
     {
-      "id": "OR-J40-S01",
-      "journey": "J40",
-      "name": "Every account type has one book and class; the general ledger refuses a merchant unit"
-    },
-    {
-      "id": "OR-J40-S02",
-      "journey": "J40",
-      "name": "A transfer across books, across currencies or naming another customer's account is refused"
-    },
-    {
-      "id": "OR-J40-S03",
-      "journey": "J40",
-      "name": "ledger-audit catches injected counter and rollup corruption"
-    },
-    {
-      "id": "OR-J40-S04",
-      "journey": "J40",
-      "name": "A credit lot whose deposit did not post is not spendable until convergence posts it once"
-    },
-    {
       "id": "OR-J40-S06",
       "journey": "J40",
-      "name": "Concurrent top-ups of customers with and without pending usage all commit"
-    },
-    {
-      "id": "OR-J40-S08",
-      "journey": "J40",
-      "name": "A ledger transfer and an MRR change in either statement order, in two transactions held at commit, both commit"
-    },
-    {
-      "id": "OR-J40-S09",
-      "journey": "J40",
-      "name": "Two first checkouts in a currency a catalog apply opened overlap; a posting nothing opened for raises a finding; two checkouts and a usage collection in opposite lock orders all commit"
-    },
-    {
-      "id": "OR-J40-S23",
-      "journey": "J40",
-      "name": "An event queued before or after a ledger transfer, in two transactions held at commit, both commit"
-    },
-    {
-      "id": "OR-J40-S24",
-      "journey": "J40",
-      "name": "One transaction posting for two merchants in either order, two held at commit, both commit"
+      "name": "Concurrent top-ups of customers with and without pending usage all commit, and balance-audit passes"
     },
     {
       "id": "OR-J40-S40",
@@ -3100,7 +3090,7 @@
     {
       "id": "OR-J42-S08",
       "journey": "J42",
-      "name": "A prune records a maintenance result and an MRR correction, and removes the affected subscription's scheduled churn"
+      "name": "A prune records a maintenance result, with the one instant every row it hid carries as deleted_at, and an MRR correction, and removes the affected subscription's scheduled churn"
     },
     {
       "id": "OR-J42-S11",
@@ -3520,37 +3510,37 @@
     {
       "id": "OR-J48-S13",
       "journey": "J48",
-      "name": "An invoice priced in a merchant's unit, paid from lots bought in dollars and euros, has one revenue schedule per paid currency, each funded with exactly the lots' money its spends released: an item recognised at once, a 30-day pass ratably over its window; applying the invoice again makes nothing new, and the schedules move with a billing archive, whose export refuses a leg naming the invoice in money no lot paid it with"
+      "name": "An invoice priced in a merchant's unit, paid from lots bought in dollars and euros, earns its spends' lot money per paid currency over each line's service (an item at once, a 30-day pass over its window); recording its service again changes nothing, and the lots move with a billing archive"
     },
     {
       "id": "OR-J48-S14",
       "journey": "J48",
-      "name": "A chargeback of a pack whose units paid for a 30-day pass takes the consumed share of its cash from the pass's schedule as a price reduction with catch-up; winning the dispute restores it, its contra and deferred parts each under its own label, and recognition resumes at the restored price"
+      "name": "A chargeback of a pack whose units paid for a 30-day pass takes its consumed units' money as contra at the chargeback while the pass keeps its revenue; the won dispute gives it back"
     },
     {
       "id": "OR-J48-S15",
       "journey": "J48",
-      "name": "A unit-priced line paid only with given units has no revenue schedule and moves nothing in the general ledger"
+      "name": "A unit-priced line paid only with given units earns no revenue and defers nothing"
     },
     {
       "id": "OR-J48-S16",
       "journey": "J48",
-      "name": "Money of a lot released into a unit-priced line's schedule after it was made adds to its funding when the invoice is applied again, also when a chargeback took some back and the funding returns to a level it reached before; ledger-audit fails money released under a schedule that does not exist"
+      "name": "A unit-priced line earns its spends' lot money, and a chargeback of the pack that paid it takes the consumed share as contra"
     },
     {
       "id": "OR-J48-S17",
       "journey": "J48",
-      "name": "A $15 refund at Stripe of a $20 pack of 400 GOLD whose 200 GOLD paid for a 30-day pass takes the 200 left and $5 of the pass's schedule against refunds, as a price reduction with catch-up"
+      "name": "A $15 refund at Stripe of a $20 pack of 400 GOLD whose 200 GOLD paid for a 30-day pass withdraws the 200 left and takes the spent units' money as refunds"
     },
     {
       "id": "OR-J48-S18",
       "journey": "J48",
-      "name": "A full chargeback of a pack whose units paid $5 of usage and a $10 pass takes the $15 it spent pro rata: the pass's schedule to zero and $5 against usage revenue"
+      "name": "A full chargeback of a pack whose units paid $5 of usage and a $10 pass takes what they earned as contra"
     },
     {
       "id": "OR-J48-S19",
       "journey": "J48",
-      "name": "A statue paid from a dollar lot and a euro lot: a chargeback of the euro pack reduces the statue's euro schedule alone, and the dollar schedule stands"
+      "name": "A statue paid from a dollar lot and a euro lot: a chargeback of the euro pack is contra in euros alone, and the dollar revenue stands"
     },
     {
       "id": "OR-J53-S01",
@@ -3600,12 +3590,12 @@
     {
       "id": "OR-J53-S10",
       "journey": "J53",
-      "name": "Over a known history (a subscription, a one-time purchase, a partial refund, a chargeback and its won dispute, Stripe's fees) in a New York merchant, recognized_revenue by month and account equals the general ledger's income-statement transfers grouped by New York months, cash by kind equals the payments and the fees, deferred revenue as each month ends equals the transfers before its end, and the waterfall predicts what the recognition job posts"
+      "name": "Over a known history (a subscription, a one-time purchase, a partial refund, a chargeback and its won dispute, Stripe's fees) in a New York merchant, recognized_revenue by month and account, cash by kind equal to the payments and the fees, deferred revenue as each month ends, and scheduled revenue read ahead equal to what July then recognises"
     },
     {
       "id": "OR-J53-S11",
       "journey": "J53",
-      "name": "Credit bought, spent and lapsed is credits sold, usage revenue and breakage, its money held at the pack's rate until it lapses; usage owed beyond the balance is usage revenue and receivable until remitted (owed as the day it accrued ended), then cash; each equals the books"
+      "name": "Credit bought, spent and lapsed is credits sold, usage revenue and breakage, its money held at the pack's rate until it lapses; usage owed beyond the balance is usage revenue and owed until remitted (owed as the day it accrued ended), then cash"
     },
     {
       "id": "OR-J53-S12",
@@ -3623,6 +3613,11 @@
       "name": "Alice, Bob, Carol and Erin subscribe monthly before the three months ending at last month's start; Erin cancels before them, Alice three days in, Bob renews three times and Carol's renewal is lost; Dave cancels five days before the range: renewals_due counts Bob's and Dave's renewals, scheduled_renewal_loss Dave's, expected_cancel_rate is Alice of three (Erin's cancel, scheduled as the months began, in no rate), expected_involuntary_rate Carol of three, expected_rebill_rate 3/4, and expected_renewal_revenue Bob's renewal kept at the cancel rate to it and paid at 3/4; the rate columns and the forecast name those months, and the overview's forecast reads the same"
     },
     {
+      "id": "OR-J53-S15",
+      "journey": "J53",
+      "name": "A New York merchant's June and July (an annual and a monthly plan, a lifetime purchase partly refunded, a credit pack spent, lapsed and charged back with a second pack drawn, usage owed repaid by a gift, Stripe's fees) read through the revenue measures and GET /v1/metrics/revenue-report, and each month's report reads the same after August's activity"
+    },
+    {
       "id": "OR-J53-S16",
       "journey": "J53",
       "name": "Five customers on two NMI accounts: in a month two cancel and one moves from one account to the other in one movement; voluntary churn by PSP is each account's own, the move churn on neither, under a PSP filter and by month too, while the overall rate is two customers of five"
@@ -3636,6 +3631,11 @@
       "id": "OR-J53-S18",
       "journey": "J53",
       "name": "A member's only renewal history in the three months before the next 30 days is two unobserved renewals: expected_rebill_rate is null, expected_involuntary_rate and expected_cancel_rate are known and zero, so expected_renewal_revenue is the renewal due in full, known, and the overview's forecast reads the same"
+    },
+    {
+      "id": "OR-J53-S19",
+      "journey": "J53",
+      "name": "Recognised revenue, deferred revenue and credit balances, credits sold, cash with its fees and scheduled revenue are computed on read: every measure by each dimension, by time and not, in two zones, plans by index over the billing record with no book, and a past month and balance read the same once later activity lands"
     },
     {
       "id": "OR-J53-S20",
@@ -3725,7 +3725,7 @@
     {
       "id": "OR-J46-S01",
       "journey": "J46",
-      "name": "A Stripe chargeback records one dispute with its network, reason family, code and due date, books one reversal, ends the subscription and its access, blocks the card and asks staff to review the customer; replays change nothing"
+      "name": "A Stripe chargeback records one dispute with its network, reason family and code, books one reversal, ends the subscription and its access, blocks the card and asks staff to review the customer; replays change nothing"
     },
     {
       "id": "OR-J46-S06",
@@ -3735,7 +3735,7 @@
     {
       "id": "OR-J46-S09",
       "journey": "J46",
-      "name": "Mastercard's ratio divides a month's chargebacks by the previous month's sales, Visa's by the month's own"
+      "name": "Mastercard's ratio divides a month's chargebacks by the previous month's sales, Visa's by the month's own, each read from the payments and cases"
     },
     {
       "id": "OR-J46-S10",
@@ -3780,7 +3780,7 @@
     {
       "id": "OR-J46-S13",
       "journey": "J46",
-      "name": "The network rollup is derived and leaves no row in an archive: a restored book rebuilds it from its payments, disputes and fraud reports, equal to the source's, and its program standings with it"
+      "name": "Program standings are read from the records, so an archive carries no count: a restored book's standings, read from its restored payments and cases, equal the source's"
     },
     {
       "id": "OR-J46-S03",
@@ -3790,7 +3790,7 @@
     {
       "id": "OR-J46-S12",
       "journey": "J46",
-      "name": "The dispute metrics equal the records: disputes by kind, reason, outcome and the disputed charge's kind, the win rate, the chargeback rate by network, the VAMP ratio with Visa's lines and ECM's with Mastercard's, fraud reports by outcome and refunds by reason; a card merchant's overview carries the dispute programs widget, whose read answers"
+      "name": "The dispute metrics equal the records: disputes by kind, reason, outcome and the disputed charge's kind, the win rate, the chargeback rate by network, the VAMP ratio with Visa's lines and ECM's with Mastercard's, fraud warnings by outcome and refunds by reason; a card merchant's overview carries the dispute programs widget, whose read answers"
     },
     {
       "id": "OR-J46-S02",
@@ -3800,7 +3800,7 @@
     {
       "id": "OR-J46-S07",
       "journey": "J46",
-      "name": "An actionable early fraud warning is a fraud report Visa counts once; without waiting for the merchant's destructive arming it refunds the charge in full once (fraud_warning, fraudulent at Stripe), ends what it paid for and blocks the card whatever events repeat it; one an event calls unactionable is not acted on; a charge in dispute is not refunded; a charge with nothing left to refund is still ended; a credit purchase is refundable after its credits were spent; recording reports only refunds nothing; below a full posture the response waits with one alerting finding and runs when the posture is raised"
+      "name": "An actionable early fraud warning is a fraud_warning case Visa counts once, naming its refund; without waiting for the merchant's destructive arming it refunds the charge in full once (fraud_warning, fraudulent at Stripe), ends what it paid for and blocks the card whatever events repeat it; one an event calls unactionable is not acted on; a charge in dispute is not refunded; a charge with nothing left to refund is still ended; a credit purchase is refundable after its credits were spent; recording reports only refunds nothing; below a full posture the response waits with one alerting finding and runs when the posture is raised"
     },
     {
       "id": "OR-J46-S17",
@@ -3873,6 +3873,11 @@
       "name": "A chargeback's shortfall comes out of the customer's other live credit lots, soonest expiry first, paid or given, credit without expiry last; a chargeback the balance cannot cover takes what is left, records it and leaves nothing owed"
     },
     {
+      "id": "OR-J46-S31",
+      "journey": "J46",
+      "name": "The dispute monitor and the VAMP and ECM ratios read a PSP's payments and cases on read: no table keeps network counts, records written straight to the tables are what they count, and a deleted sale or an inquiry counts in no ratio"
+    },
+    {
       "id": "OR-J43-S08",
       "journey": "J43",
       "name": "An operation's attempting entry is written before its provider call and outlives the process dying mid-call; recovery only appends"
@@ -3905,7 +3910,7 @@
     {
       "id": "OR-J43-S13",
       "journey": "J43",
-      "name": "A parked or stale claim never counts as sent: a stale executor marks nothing, and a park of an admitted attempt clears its mark"
+      "name": "A parked or stale claim never counts as sent: a stale executor marks nothing, a second executor holding an attempt already marked marks nothing, and a park of an admitted attempt clears its mark"
     },
     {
       "id": "OR-J43-S14",
@@ -4005,7 +4010,7 @@
     {
       "id": "OR-J41-S01",
       "journey": "J41",
-      "name": "A monthly plan bought mid-month posts its cash to its PSP's clearing account, defers it, and recognises at the month boundary and the period end"
+      "name": "A monthly plan bought mid-month recognises at the month boundary and its end, in pinned micros"
     },
     {
       "id": "OR-J41-S02",
@@ -4020,7 +4025,7 @@
     {
       "id": "OR-J41-S04",
       "journey": "J41",
-      "name": "A Stripe invoice with non-cash credit, NMI and CCBill rebills and a Solana pull in USDC book cash to their PSPs and recognise from payment"
+      "name": "A Stripe invoice with non-cash credit, NMI and CCBill rebills and a Solana pull in USDC recognise their service from payment; the non-cash part is a revenue adjustment and a discount line reduces the others"
     },
     {
       "id": "OR-J41-S05",
@@ -4028,54 +4033,39 @@
       "name": "A seat increase defers its charge over the rest of the period"
     },
     {
-      "id": "OR-J41-S06",
-      "journey": "J41",
-      "name": "An idle recognition pass takes no schedule; a replayed boundary or invoice posts once"
-    },
-    {
       "id": "OR-J41-S07",
       "journey": "J41",
-      "name": "An external payment books to external_receipts; a payment beyond its bill stays unapplied"
+      "name": "An external payment pays its bill; a payment beyond its bill earns nothing"
     },
     {
       "id": "OR-J41-S08",
       "journey": "J41",
-      "name": "An immediate cancellation without a refund forfeits the remainder"
+      "name": "An immediate cancellation without a refund earns the rest at the cancellation"
     },
     {
       "id": "OR-J41-S09",
       "journey": "J41",
-      "name": "A usage invoice's card and remitted payments book their cash and apply it to the usage receivable"
+      "name": "A usage invoice's card and remitted payments settle what is owed"
     },
     {
       "id": "OR-J41-S10",
       "journey": "J41",
-      "name": "Revoked access ends its schedule; an undone revocation takes the forfeit back"
+      "name": "Revoked access ends its line's service and earns the rest there"
     },
     {
       "id": "OR-J41-S11",
       "journey": "J41",
-      "name": "A late payment on an expired invoice whose product another invoice holds stays unapplied"
+      "name": "A late payment on an expired invoice whose product another invoice holds earns nothing"
     },
     {
       "id": "OR-J41-S12",
       "journey": "J41",
-      "name": "A purchase is applied over the access its grant gives; a replay applies an invoice with no schedule"
-    },
-    {
-      "id": "OR-J41-S13",
-      "journey": "J41",
-      "name": "A prune that hides booked money or a recognising subscription raises a finding"
+      "name": "A purchase earns over the access its grant gives, once granted"
     },
     {
       "id": "OR-J41-S14",
       "journey": "J41",
-      "name": "An end before the schedule exists reaches it: a charge after a cancellation is forfeited at payment"
-    },
-    {
-      "id": "OR-J41-S15",
-      "journey": "J41",
-      "name": "ledger-audit fails unscheduled revenue at any date, warns of a provider's tax and skips a merchant's own unit"
+      "name": "An end before the line was paid reaches it: a charge after a cancellation earns all at payment"
     },
     {
       "id": "OR-J41-S16",
@@ -4095,27 +4085,17 @@
     {
       "id": "OR-J41-S20",
       "journey": "J41",
-      "name": "A chargeback reduces its schedule and the won dispute restores it, its deferral forfeited at once"
-    },
-    {
-      "id": "OR-J41-S21",
-      "journey": "J41",
-      "name": "A refund row written past the poster commits; ledger-audit names it and raises a finding"
+      "name": "A chargeback reduces its line and the won dispute restores it, what the chargeback took of earned revenue back to chargebacks and the rest earned at once"
     },
     {
       "id": "OR-J41-S22",
       "journey": "J41",
-      "name": "A duplicate capture's refund returns it from unapplied cash"
-    },
-    {
-      "id": "OR-J41-S23",
-      "journey": "J41",
-      "name": "The first unposted receipt fails ledger-audit and a refund of it still posts with a sign finding"
+      "name": "A duplicate capture's refund earns nothing and takes nothing"
     },
     {
       "id": "OR-J41-S24",
       "journey": "J41",
-      "name": "A usage invoice's refund is contra revenue, its payment's cash having settled the receivable; its chargeback reopens the owed, receivable again, with no contra"
+      "name": "A usage invoice's refund is contra revenue; its chargeback reopens the owed, with no contra"
     },
     {
       "id": "OR-J41-S25",
@@ -4135,17 +4115,17 @@
     {
       "id": "OR-J41-S28",
       "journey": "J41",
-      "name": "An end undone after a refund reinstates no forfeit it never made"
+      "name": "A partial refund at the instant access is revoked takes unrecognised revenue first"
     },
     {
       "id": "OR-J41-S29",
       "journey": "J41",
-      "name": "A refund the rail confirms later is dated in the general ledger when it settled, its credit lot's money with its own; the lot's units left the balance when it was requested"
+      "name": "A refund the rail confirms later is dated when it settled; the lot's units left the balance when it was requested"
     },
     {
       "id": "OR-J41-S30",
       "journey": "J41",
-      "name": "A timed line refunded before its access is granted is not unscheduled"
+      "name": "A timed line refunded before its access is granted earns nothing"
     },
     {
       "id": "OR-J41-S31",
@@ -4153,19 +4133,9 @@
       "name": "A reversal that drew zero units retains that decision through a recovery, a fresh grant or purchase, and replay."
     },
     {
-      "id": "OR-J41-S32",
-      "journey": "J41",
-      "name": "A reversal whose postings, its own and its lot's, move other cash than its amount fails ledger-audit and raises a finding"
-    },
-    {
-      "id": "OR-J41-S33",
-      "journey": "J41",
-      "name": "A usage invoice payment posts correctly and a reversal of it stored without posting fails the audit"
-    },
-    {
       "id": "OR-J41-S34",
       "journey": "J41",
-      "name": "A refund after an early end forfeited revenue takes the forfeit first, and the end undone reinstates only what is left of it"
+      "name": "A refund after an early end is contra"
     },
     {
       "id": "OR-J41-S35",
@@ -4176,16 +4146,6 @@
       "id": "OR-J41-S36",
       "journey": "J41",
       "name": "A provider's discount on a bill with a credit line reduces the other lines alone: the lot keeps its own price"
-    },
-    {
-      "id": "OR-J41-S37",
-      "journey": "J41",
-      "name": "A refund of a pack of a merchant's unit the books never booked withdraws its units at once, records its share, books its cash against the payment and raises books.credit.unbooked"
-    },
-    {
-      "id": "OR-J41-S38",
-      "journey": "J41",
-      "name": "A refund of a money lot the books never booked withdraws its units to units_refunded at once, records its share, books its cash against the payment and raises books.credit.unbooked"
     },
     {
       "id": "OR-J40-S10",
@@ -4200,17 +4160,17 @@
     {
       "id": "OR-J40-S12",
       "journey": "J40",
-      "name": "A gift's spend grosses usage up against promotional credit; owed is receivable and is repaid at face from a gift and from a bonus pack"
+      "name": "Owed repaid from credit below its face is a revenue adjustment, from a gift and from a bonus pack; a gift's spend is no revenue"
     },
     {
       "id": "OR-J40-S13",
       "journey": "J40",
-      "name": "A refund of unspent credit returns its deferred money, a chargeback of spent credit is contra-revenue, and a won dispute reverses it"
+      "name": "A refund of unspent credit takes no revenue, a chargeback of spent credit is contra revenue, and a won dispute reverses it"
     },
     {
       "id": "OR-J40-S14",
       "journey": "J40",
-      "name": "An archive preserves the ledger amounts of a partly spent pack and a pack whose price never deferred"
+      "name": "An archive moves a partly spent pack and a gift with their lots, transactions and revenue"
     },
     {
       "id": "OR-J40-S15",
@@ -4223,29 +4183,14 @@
       "name": "Partial recoveries restore the exact cash and reverse the original contra amounts. Credit and debt keep their balances."
     },
     {
-      "id": "OR-J40-S17",
-      "journey": "J40",
-      "name": "Owed that accrued partly before the credit books is repaid through the receivable first and the rest as revenue, from a gift and a pack"
-    },
-    {
       "id": "OR-J40-S18",
       "journey": "J40",
-      "name": "Refunds in pieces strand no deferred money, and a merchant-unit lot refunds its units in the unit and its money in its paid currency"
-    },
-    {
-      "id": "OR-J40-S25",
-      "journey": "J40",
-      "name": "A credit lot applied beyond its payment's cash fails ledger-audit, as a bill's lines would"
-    },
-    {
-      "id": "OR-J40-S26",
-      "journey": "J40",
-      "name": "A credit lot whose payment brought no cash defers nothing, raises books.credit.unapplied and commits"
+      "name": "Refunds in pieces strand no credit money, and a merchant-unit lot refunds its units in the unit and its money in its paid currency"
     },
     {
       "id": "OR-J40-S42",
       "journey": "J40",
-      "name": "A refund of fully spent credit records zero units. Replay leaves a later purchase intact and the cash booked once."
+      "name": "A refund of fully spent credit records zero units. Replay leaves a later purchase intact and the cash counted once."
     },
     {
       "id": "OR-J04-S80",
@@ -4285,7 +4230,7 @@
     {
       "id": "OR-J04-S88",
       "journey": "J04",
-      "name": "Through PgBouncer, concurrent external writes share the merchant capacity, and local revocations continue under the hold"
+      "name": "Behind PgBouncer, a usage policy lock waits for its holder on a direct session, a merchant pull lease admits one holder, and four concurrent revocations at a merchant allowed two an hour revoke at most two and trip it once; the trip refuses even a revoke the hour has room for until a person resets it, after which exactly two fit and the next trips again"
     },
     {
       "id": "OR-J04-S89",
@@ -4345,7 +4290,7 @@
     {
       "id": "OR-J06-S83",
       "journey": "J06",
-      "name": "A held provider card delete records one staff alert. Local customer cancellations continue while later provider deletes wait"
+      "name": "Customer cancels and card removals share the merchant's destructive-action quota: past it a removal and a cancel are refused 429, one critical breaker finding records the trip, and staff are alerted once however many refusals follow"
     },
     {
       "id": "OR-J06-S84",
@@ -4385,7 +4330,7 @@
     {
       "id": "OR-J19-S10",
       "journey": "J19",
-      "name": "A local price migration records every subscriber in one audit command and reaches the cohort in pages"
+      "name": "A migration of 101 NMI schedule subscribers admits every one before reading any, blocks the first page with its creation and the rest by its page job, records cancel_at_period_end without canceling any, and a second migration past the merchant's hourly quota is refused whole"
     },
     {
       "id": "OR-J19-S11",
@@ -4490,7 +4435,7 @@
     {
       "id": "OR-J19-S15",
       "journey": "J19",
-      "name": "A local price migration archives and schedules its full cohort when the merchant external-write breaker holds"
+      "name": "A migration is one destructive action whatever its subscribers and the source it archives (its provider writes are each gated as they execute): with the hour's quota spent it is refused whole, nothing recorded or archived; with room for one it succeeds with no trip"
     },
     {
       "id": "OR-J19-S16",
@@ -4575,7 +4520,7 @@
     {
       "id": "OR-J40-S20",
       "journey": "J40",
-      "name": "Usage owed beyond the balance is usage revenue receivable as it posts; a card collection and remittances settle the receivable in the general ledger"
+      "name": "Usage owed beyond the balance is usage revenue as it posts; a card collection and remittances settle what is owed"
     },
     {
       "id": "OR-J40-S21",
@@ -4585,27 +4530,17 @@
     {
       "id": "OR-J40-S22",
       "journey": "J40",
-      "name": "Units owed equal the general-ledger usage receivable after a usage posting, a running charge, a remittance, a gift's repayment, an allowance and a waiver, and after a chargeback whose reopened owed is billed at once and collected again, even once usage terms are withdrawn"
-    },
-    {
-      "id": "OR-J40-S27",
-      "journey": "J40",
-      "name": "A running charge's owed is receivable as it posts and credit repays it at face; a collection settles the receivable and counts owed from before the books as revenue, which ledger-audit warns of until then"
+      "name": "What is owed equals the usage_receivable balance after a usage posting, a running charge, a remittance, a gift's repayment, an uncollectible invoice and a waiver, and after a chargeback whose reopened owed is billed at once and collected again, even once usage terms are withdrawn"
     },
     {
       "id": "OR-J40-S28",
       "journey": "J40",
-      "name": "A chargeback of a usage invoice's payment owes again what it paid, in both books, once, and its card's rounding change is a loss; the reopened owed is billed and collected again, and the dispute won after that gives the loss back and is the customer's credit at face for the rest, with nothing left unapplied"
+      "name": "A chargeback of a usage invoice's payment owes again what it paid, once, and its card's rounding change is a loss; the reopened owed is billed and collected again, and the dispute won after that gives the loss back and is the customer's credit at face for the rest"
     },
     {
       "id": "OR-J40-S29",
       "journey": "J40",
       "name": "A merchant's refund of a usage invoice's payment, made through OpenRails or observed from the provider, records and leaves its owed settled; a chargeback after a refund owes again only what the refund left, keeps it if the refund settles later, and its won dispute settles it and gives the loss back"
-    },
-    {
-      "id": "OR-J40-S50",
-      "journey": "J40",
-      "name": "Every books measure (recognized_revenue, balance, credits_sold, cash with its fees, scheduled_revenue) by each of its dimensions, by time and not, in two zones, plans with no sequential scan of payments, revenue schedules or the books' rollups and no read of ledger_transfers, and a month and a balance read in the past read the same once later postings land"
     },
     {
       "id": "OR-J40-S66",
@@ -4615,17 +4550,7 @@
     {
       "id": "OR-J40-S64",
       "journey": "J40",
-      "name": "The books' derived state is written by Go: no SQL function keeps counters, rollups, lots, paid totals or network activity, the ledger and credit tables carry only their guards (the balance invariant, append-only facts), and a counter or rollup never goes back or is deleted, whoever writes it"
-    },
-    {
-      "id": "OR-J40-S65",
-      "journey": "J40",
-      "name": "Rollups are kept at commit: a posting in a savepoint rolled back leaves no rollup and one released keeps its own; a posting in a host's transaction writes its rollups as it posts and ledger-audit is clean"
-    },
-    {
-      "id": "OR-J40-S63",
-      "journey": "J40",
-      "name": "Recording a payment reads its and its reversals' general-ledger legs without a scan of the merchant's legs per leg: among 400 imported payments the read touches fewer buffers than there are payments, under a custom or a generic plan, before the tables are analyzed"
+      "name": "A balance's derived state is written by Go: no SQL function keeps balances, lots or processor fees, the tables carry only their guards (facts immutable, remaining units only fall, emptied once, balances never negative), and a guard holds whoever writes"
     },
     {
       "id": "OR-J47-S01",
@@ -5098,6 +5023,16 @@
       "name": "A posting credits an earlier period's volume fall before it spends a later period's rise, which draws the fall's lot: nothing owed in USD, nothing forgiven in a merchant's unit"
     },
     {
+      "id": "OR-J24-S91",
+      "journey": "J24",
+      "name": "Every reset kind places its window as before, and only the starts the clock and subscription cannot place are stored: a first-use window's, each next tile's, and a staff reset's, from which the next admission counts"
+    },
+    {
+      "id": "OR-J24-S92",
+      "journey": "J24",
+      "name": "Usage after a grant lapsed counts in each window its access reached, whether or not it was used: the week and lifetime, and the rolling hour only while it reaches back to the grant; it opens no first-use window or session"
+    },
+    {
       "id": "OR-J25-S47",
       "journey": "J25",
       "name": "Usage that leaves a balance at its low amount sends balance.low once"
@@ -5201,11 +5136,6 @@
       "id": "OR-J39-S30",
       "journey": "J39",
       "name": "Erasing a customer over SCIM clears its notification facts from the event log and keeps its billing facts and other customers' facts; a reader's cursor resting on an erased fact reads on, and a replay of an erased fact publishes nothing and queues no message"
-    },
-    {
-      "id": "OR-J39-S31",
-      "journey": "J39",
-      "name": "A merchant email hold pauses the queued receipt without spending an attempt, keeps its billing fact visible and refuses a test email. The receipt sends once when capacity returns."
     },
     {
       "id": "OR-J39-S32",
@@ -5750,7 +5680,7 @@
     {
       "id": "OR-J38-S124",
       "journey": "J38",
-      "name": "A merchant's Issues page shows the deployment's breaker trip another merchant opened: that all merchants together reached the deployment's limit, that this merchant's refunds, revokes and cancels are paused too, and until about when, an hour on from the actions that filled it; staff who only read configuration see no Clear hold, and looking writes nothing"
+      "name": "A merchant's Issues page shows the deployment's breaker trip another merchant opened: that all merchants together reached the deployment's limit, that this merchant's refunds, revokes and cancels are paused too, and until about when, a day on from the trip; staff who only read configuration see no Clear hold, and looking writes nothing"
     },
     {
       "id": "OR-J38-S122",
@@ -5760,7 +5690,7 @@
     {
       "id": "OR-J23-S51",
       "journey": "J23",
-      "name": "Calendar product quotas share a meter, retain usage on upgrade, and keep holds and delayed captures on a retryable reset"
+      "name": "Calendar product quotas share a meter, retain usage on upgrade, and keep holds and delayed captures on a retryable reset that names its reason"
     },
     {
       "id": "OR-J23-S52",

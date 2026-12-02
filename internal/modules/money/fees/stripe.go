@@ -1,4 +1,4 @@
-// Package fees posts the processor fees a PSP charged to the general ledger.
+// Package fees records the processor fees a PSP charged (processor_fees).
 // Stripe reports each fee on a balance transaction of the charge, refund,
 // or dispute it belongs to.
 package fees
@@ -26,19 +26,15 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 const (
-	// CoordSource names a fee's coordinate: its source id is the balance
-	// transaction's, so each posts once whoever reads it.
-	CoordSource = books.StripeBalanceTransaction
 	// UnreadFindingType is the finding a read that keeps failing raises; the
 	// read waits until it is resolved.
-	UnreadFindingType = "books.fee.unread"
+	UnreadFindingType = "fees.unread"
 
 	readBatch   = 100
 	unreadAfter = 8
@@ -50,12 +46,11 @@ var errNotYet = errors.New("stripe has no balance transaction for it yet")
 
 // StripeReader reads the fees of the Stripe charges, refunds and disputes
 // queued in stripe_fee_reads, as the billing pass's stripe_fees scan. Each fee
-// posts once, at its balance transaction: DR processor_fees (chargeback_fees
-// for a dispute) / CR cash_clearing of the PSP, in the transaction's own
+// is recorded once, at its balance transaction, in that transaction's own
 // currency, the account's settlement currency, which may differ from the
-// charge's; a negative fee posts the other way. A read that fails waits,
-// doubling from a minute to a day; after eight failures it waits for its
-// books.fee.unread finding to be resolved. It only ever reads (a read-only
+// charge's; a fee given back is negative. A read that fails waits, doubling
+// from a minute to a day; after eight failures it waits for its fees.unread
+// finding to be resolved. It only ever reads (a read-only
 // client): a fee never holds up the money movement it belongs to.
 type StripeReader struct {
 	DB     *db.DB
@@ -64,10 +59,9 @@ type StripeReader struct {
 	Log    *slog.Logger
 }
 
-// Pass reads every fee read due now. Each merchant's general ledger is
-// opened once per pass in each currency its fees name.
+// Pass reads every fee read due now.
 func (r *StripeReader) Pass(ctx context.Context) error {
-	seen, opened := map[string]bool{}, map[string]bool{}
+	seen := map[string]bool{}
 	failed := failures.New("Stripe fee reads")
 	// One line a pass for the reads that failed: each row records its own.
 	defer func() {
@@ -90,7 +84,7 @@ func (r *StripeReader) Pass(ctx context.Context) error {
 				continue
 			}
 			seen[key], fresh = true, fresh+1
-			if err := r.read(ctx, row, opened, failed); err != nil {
+			if err := r.read(ctx, row, failed); err != nil {
 				return err
 			}
 		}
@@ -100,14 +94,14 @@ func (r *StripeReader) Pass(ctx context.Context) error {
 	}
 }
 
-// read posts one object's fees and settles its row; only a database failure
-// is the pass's.
-func (r *StripeReader) read(ctx context.Context, row gen.ListDueStripeFeeReadsRow, opened map[string]bool, failed *failures.Tally) error {
+// read records one object's fees and settles its row; only a database
+// failure is the pass's.
+func (r *StripeReader) read(ctx context.Context, row gen.ListDueStripeFeeReadsRow, failed *failures.Tally) error {
 	mid := billing.MerchantID(row.MerchantID)
 	ctx = merchant.WithID(ctx, mid)
 	transactions, err := r.balanceTransactions(ctx, row)
 	if err == nil {
-		err = r.post(ctx, row, transactions, opened)
+		err = r.record(ctx, row, transactions)
 	}
 	if err == nil {
 		return r.DB.RunInMerchantScope(ctx, mid, "stripe fee read", func(ctx context.Context) error {
@@ -151,7 +145,7 @@ func unread(ctx context.Context, q *gen.Queries, row gen.ListDueStripeFeeReadsRo
 	if err != nil {
 		return err
 	}
-	action := "OpenRails cannot read this Stripe object's balance transactions, so its processor fees are not in the general ledger. It has stopped trying: check the PSP's credentials and that the object exists, then approve this finding to read it again."
+	action := "OpenRails cannot read this Stripe object's balance transactions, so its processor fees are not recorded. It has stopped trying: check the PSP's credentials and that the object exists, then approve this finding to read it again."
 	_, err = findings.Raise(ctx, q, findings.Observation{
 		MerchantID: row.MerchantID, FindingType: UnreadFindingType, SubjectKey: row.PspID.String() + "/" + row.Ref,
 		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
@@ -167,28 +161,17 @@ type balanceTransaction struct {
 	Created  int64  `json:"created"`
 }
 
-// post posts the fees of one object's balance transactions in one
-// transaction, once the merchant's general ledger is open in their
-// currencies.
-func (r *StripeReader) post(ctx context.Context, row gen.ListDueStripeFeeReadsRow, transactions []balanceTransaction, opened map[string]bool) error {
-	var currencies []string
-	for _, bt := range transactions {
-		if key := row.MerchantID.String() + "/" + strings.ToUpper(bt.Currency); bt.Fee != 0 && !opened[key] {
-			opened[key] = true
-			currencies = append(currencies, strings.ToUpper(bt.Currency))
-		}
-	}
-	if len(currencies) > 0 {
-		books.Prepare(ctx, r.DB.DataPool(), r.Log, row.MerchantID, currencies...)
-	}
-	typ := books.ProcessorFee
+// record records the fees of one object's balance transactions in one
+// transaction.
+func (r *StripeReader) record(ctx context.Context, row gen.ListDueStripeFeeReadsRow, transactions []balanceTransaction) error {
+	kind := "processing"
 	if row.Kind == "dispute" {
-		typ = books.ChargebackFee
+		kind = "dispute"
 	}
 	return r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		ledger := books.New(r.DB.NewWithPgxTx(tx).Gen(ctx), row.MerchantID)
+		q := r.DB.NewWithPgxTx(tx).Gen(ctx)
 		for _, bt := range transactions {
-			if err := PostFee(ctx, ledger, row.PspID, typ, bt.ID, bt.Fee, bt.Currency, bt.Created); err != nil {
+			if err := RecordFee(ctx, q, row.MerchantID, row.PspID, row.Ref, kind, bt.ID, bt.Fee, bt.Currency, bt.Created); err != nil {
 				return err
 			}
 		}
@@ -196,31 +179,23 @@ func (r *StripeReader) post(ctx context.Context, row gen.ListDueStripeFeeReadsRo
 	})
 }
 
-// PostFee posts one Stripe balance transaction's fee once, at the balance
-// transaction: typ (processor_fee, or chargeback_fee for a dispute) DR its
-// expense / CR the PSP's cash clearing, the other way round for a negative
-// fee, in the transaction's currency at its creation. A zero fee posts
-// nothing.
-func PostFee(ctx context.Context, ledger *books.Books, psp uuid.UUID, typ books.TransferType, id string, fee int64, currency string, created int64) error {
+// RecordFee records one Stripe balance transaction's fee once: kind
+// processing or dispute, in the transaction's currency at its creation,
+// negative when given back. A zero fee records nothing.
+func RecordFee(ctx context.Context, q *gen.Queries, merchant, psp uuid.UUID, ref, kind, id string, fee int64, currency string, created int64) error {
 	if fee == 0 {
 		return nil
-	}
-	expense := books.ProcessorFees
-	if typ == books.ChargebackFee {
-		expense = books.ChargebackFees
 	}
 	currency = strings.ToUpper(currency)
 	amount, err := moneyutil.RailMinorToNative(currency, moneyutil.Cents(absMinor(fee)))
 	if err != nil {
 		return fmt.Errorf("stripe fees: balance transaction %s: %w", id, err)
 	}
-	debit, credit := books.Ref{Type: expense}, books.Ref{Type: books.CashClearing, PSP: &psp}
 	if fee < 0 {
-		debit, credit = credit, debit
+		amount = -amount
 	}
-	if _, _, err := ledger.Post(ctx, books.Posting{Debit: debit, Credit: credit, Amount: amount, Currency: currency, Type: typ,
-		Coord:       books.Coord{Operation: books.Operation(typ), Source: CoordSource, SourceID: id},
-		EffectiveAt: time.Unix(created, 0).UTC()}); err != nil {
+	if err := q.InsertProcessorFee(ctx, gen.InsertProcessorFeeParams{MerchantID: merchant, PspID: psp, BalanceTransaction: id, Ref: ref,
+		Kind: kind, Amount: amount, Currency: currency, OccurredAt: time.Unix(created, 0).UTC()}); err != nil {
 		return fmt.Errorf("stripe fees: balance transaction %s: %w", id, err)
 	}
 	return nil

@@ -316,7 +316,7 @@ func TestUsageLimits(t *testing.T) {
 		applyLimits(t, a.betaRemote, "schema_version: 1\nlimits:\n  weekly: {product: basic, meter: rated-spend, unit: USD, capacity: 7, reset: {kind: week}}\nproducts:\n  basic: {display_name: Basic}\n")
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
 		grantLimitProduct(t, a.alphaRemote, alice, "pro", 24*30)
-		params := billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "same-key"}
+		params := billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "same-key", Reason: "support ticket"}
 		alpha, err := a.alphaRemote.ResetCustomerLimit(t.Context(), alice, params)
 		require.NoError(t, err)
 		require.EqualValues(t, 5000, alpha.Capacity)
@@ -332,7 +332,7 @@ func TestUsageLimits(t *testing.T) {
 		require.EqualValues(t, 7, beta.Capacity)
 		require.NotEqual(t, alpha.WindowStartsAt, beta.WindowStartsAt)
 		require.Equal(t, *alpha, customerLimit(t, a.alphaRemote, alice, "weekly"), "the other merchant reset its own boundary")
-		_, err = a.betaRemote.ResetCustomerLimit(t.Context(), alice, billing.ResetCustomerLimitParams{Limit: "five_hour", SourceID: "foreign"})
+		_, err = a.betaRemote.ResetCustomerLimit(t.Context(), alice, billing.ResetCustomerLimitParams{Limit: "five_hour", SourceID: "foreign", Reason: "support ticket"})
 		requireCode(t, err, billing.CodeLimitNotFound)
 		require.Empty(t, mustLimits(t, a.alphaRemote, bob), "a customer's capacity is its own")
 
@@ -443,7 +443,7 @@ limits:
 		a.clock.Advance(10 * time.Microsecond)
 		resetAt := a.clock.Now()
 		path := "/v1/admin/customers/" + customer.String() + "/limit-resets"
-		params := billing.ResetCustomerLimitParams{Limit: "proplus_week", SourceID: "new-allowance"}
+		params := billing.ResetCustomerLimitParams{Limit: "proplus_week", SourceID: "new-allowance", Reason: "outage credit"}
 		reset := func() billing.CustomerLimit {
 			status, raw := a.request(t, http.MethodPost, path, a.alphaKey.Secret, params)
 			require.Equal(t, http.StatusOK, status, string(raw))
@@ -451,6 +451,10 @@ limits:
 			require.NoError(t, json.Unmarshal(raw, &result))
 			return result
 		}
+		// Staff say why: a reset without a reason is refused and restarts nothing.
+		_, err := a.alphaRemote.ResetCustomerLimit(t.Context(), customer, billing.ResetCustomerLimitParams{Limit: "proplus_week", SourceID: "no-reason"})
+		require.Equal(t, ptr("reason"), requireCode(t, err, billing.CodeInvalidParam).Param)
+		require.Equal(t, upgraded.WindowStartsAt, customerLimit(t, a.alpha, customer, "proplus_week").WindowStartsAt)
 		fresh := reset()
 		require.Equal(t, upgraded.Capacity, fresh.Capacity)
 		require.Equal(t, ptr(resetAt), fresh.WindowStartsAt)
@@ -458,8 +462,8 @@ limits:
 		require.Zero(t, fresh.Used)
 		require.EqualValues(t, 9, fresh.Held)
 		require.EqualValues(t, 91, fresh.Remaining)
-		_, err := a.alphaRemote.ResetCustomerLimit(t.Context(), customer,
-			billing.ResetCustomerLimitParams{Limit: "free_month", SourceID: params.SourceID})
+		_, err = a.alphaRemote.ResetCustomerLimit(t.Context(), customer,
+			billing.ResetCustomerLimitParams{Limit: "free_month", SourceID: params.SourceID, Reason: params.Reason})
 		requireCode(t, err, billing.CodeIdempotencyKeyReused)
 
 		// This capture belongs to the previous boundary even though the reset

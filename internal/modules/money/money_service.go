@@ -25,26 +25,25 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/credits"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/modules/money/owed"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// creditLots binds the merchant's credit lots to the query handle on the
-// service clock.
-func (s *MoneyService) creditLots(q *gen.Queries, tenantID uuid.UUID) *credits.Lots {
-	lots := credits.New(q, tenantID, s.now)
+// creditLots binds the merchant's balances to the query handle on the
+// service clock, its spends drawing the lots a posting's instant allows.
+func (s *MoneyService) creditLots(q *gen.Queries, tenantID uuid.UUID) *balance.Book {
+	lots := balance.New(q, tenantID, s.now)
 	lots.DrawLiveAt(s.lotsLiveAt())
 	return lots
 }
 
-// moneyLedger binds the double-entry money ledger to the query handle +
-// merchant (for direct transfers like owed accrual/settlement).
-func (s *MoneyService) moneyLedger(q *gen.Queries, tenantID uuid.UUID) *ledger.Ledger {
-	return ledger.New(q, tenantID)
+// balances binds the merchant's balances to the query handle on the service
+// clock.
+func (s *MoneyService) balances(q *gen.Queries, tenantID uuid.UUID) *balance.Book {
+	return balance.New(q, tenantID, s.now)
 }
 
 func derefStr(s *string) string {
@@ -155,7 +154,7 @@ func (s *MoneyService) GetBalanceForCustomer(ctx context.Context, customer ident
 // AdmissionCapacity is the affordability snapshot consumed by the SQL
 // service-admit gate.
 type AdmissionCapacity struct {
-	// Balance is the ledger account; Pending is usage not yet posted, at its
+	// Balance is the balances row; Pending is usage not yet posted, at its
 	// provisional prices; Accrued is running charges' accrual since their
 	// last posting.
 	Balance, Pending, Accrued int64
@@ -170,7 +169,7 @@ type AdmissionCapacity struct {
 	OutstandingOwed int64
 }
 
-// Unposted is what the ledger has not taken: pending usage and accrual.
+// Unposted is what the balance has not taken: pending usage and accrual.
 func (c AdmissionCapacity) Unposted() int64 { return satAdd(c.Pending, c.Accrued) }
 
 func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, accrued int64) AdmissionCapacity {
@@ -184,7 +183,7 @@ func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, accrued int64) Ad
 	}
 }
 
-// ListBalanceTransactions lists a customer's ledger movements in one currency,
+// ListBalanceTransactions lists a customer's balance transactions in one currency,
 // newest first.
 func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer identity.CustomerID, params billing.BalanceTransactionListParams) (billing.ListPage[billing.BalanceTransaction], error) {
 	var page billing.ListPage[billing.BalanceTransaction]
@@ -196,7 +195,7 @@ func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer ide
 		if err != nil {
 			return page, err
 		}
-		rows, err := s.db.Gen(ctx).ListLedgerTransfersByIDs(ctx, gen.ListLedgerTransfersByIDsParams{MerchantID: tid.UUID(), CustomerID: customer.UUID(), Ids: uuidutil.Of(params.IDs)})
+		rows, err := s.db.Gen(ctx).ListBalanceTransactionsByIDs(ctx, gen.ListBalanceTransactionsByIDsParams{MerchantID: tid.UUID(), CustomerID: customer.UUID(), Ids: uuidutil.Of(params.IDs)})
 		if err != nil {
 			return page, err
 		}
@@ -205,7 +204,7 @@ func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer ide
 			return page, err
 		}
 		for _, r := range rows {
-			item := balanceTransactionFromTransfer(r)
+			item := balanceTransactionFrom(r)
 			item.Usage = receipts[r.ID]
 			page.Items = append(page.Items, item)
 		}
@@ -227,7 +226,7 @@ func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer ide
 	if err != nil {
 		return page, err
 	}
-	rows, err := s.db.Gen(ctx).ListLedgerTransfersByCustomer(ctx, gen.ListLedgerTransfersByCustomerParams{
+	rows, err := s.db.Gen(ctx).ListBalanceTransactionsByCustomer(ctx, gen.ListBalanceTransactionsByCustomerParams{
 		MerchantID: tid.UUID(), CustomerID: customer.UUID(), Currency: cur,
 		AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit),
 	})
@@ -240,7 +239,7 @@ func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer ide
 	}
 	items := make([]billing.BalanceTransaction, 0, len(rows))
 	for _, r := range rows {
-		item := balanceTransactionFromTransfer(r)
+		item := balanceTransactionFrom(r)
 		item.Usage = receipts[r.ID]
 		items = append(items, item)
 	}
@@ -279,16 +278,16 @@ type DepositParams struct {
 	// Funding is where the units came from; zero is a grant, and a replay
 	// that leaves it zero matches whatever the lot recorded. A purchase here
 	// is change from a charge, paid at face.
-	Funding credits.FundingSource
+	Funding balance.FundingSource
 	// RepayOwed applies the new credit to outstanding owed first.
 	RepayOwed bool
 	// Internal fulfillment terms: duration is anchored to the first grant, including on replay.
 	expiryHours int
 }
 
-func (p DepositParams) funding() credits.FundingSource {
+func (p DepositParams) funding() balance.FundingSource {
 	if p.Funding == "" {
-		return credits.Grant
+		return balance.Grant
 	}
 	return p.Funding
 }
@@ -381,7 +380,13 @@ func countDepositUnits(ctx context.Context, q *gen.Queries, items ...DepositPara
 	for _, item := range items {
 		codes = append(codes, normalizeCurrency(item.Currency))
 	}
-	return ledger.New(q, mid.UUID()).CountUnits(ctx, codes...)
+	book := balance.New(q, mid.UUID(), nil)
+	for _, code := range codes {
+		if _, err := book.UnitScale(ctx, code); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ensureCustomer upserts the billing.customers row for a payable customer id
@@ -401,9 +406,8 @@ func ensureCustomer(ctx context.Context, q *gen.Queries, tenantID, tsid uuid.UUI
 	return db.EnsureCustomerRowQ(ctx, q, tenantID, tsid)
 }
 
-// depositTx records a money-in as a credit lot and posts its deposit (DR
-// units_sold / CR customer_units). Idempotent on (merchant, customer,
-// source_id) via the lot lookup. Runs under the customers-row lock so deposits
+// depositTx records a money-in as a credit lot with its deposit. Idempotent
+// on (merchant, customer, source_id) via the lot lookup. Runs under the customers-row lock so deposits
 // serialize per customer.
 func (s *MoneyService) depositTx(ctx context.Context, d *db.DB, params DepositParams) (*models.MoneyTransaction, error) {
 	q := d.Gen(ctx)
@@ -476,14 +480,14 @@ func (s *MoneyService) depositTx(ctx context.Context, d *db.DB, params DepositPa
 	}
 
 	funding := params.funding()
-	if !funding.Valid() || funding == credits.Recurring {
+	if !funding.Valid() || funding == balance.Recurring {
 		return nil, fmt.Errorf("a deposit is a grant, a promotion, an import or change from a charge")
 	}
 	invoker := params.Invoker
 	if invoker == "" {
 		invoker = customerID.String() // the customer funded its own balance
 	}
-	issue := credits.Issue{
+	issue := balance.Issue{
 		Customer: customerID, Unit: cur, Units: params.Amount, Funding: funding,
 		Source: params.Source, SourceID: derefStr(params.SourceID), Invoker: invoker,
 		Description: params.Description, StartsAt: now, ExpiresAt: expiresAt,
@@ -495,7 +499,7 @@ func (s *MoneyService) depositTx(ctx context.Context, d *db.DB, params DepositPa
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "22003" {
-			return nil, apperr.Invalidf("amount exceeds what the ledger can hold").WithParam("amount")
+			return nil, apperr.Invalidf("amount exceeds what a balance can hold").WithParam("amount")
 		}
 		return nil, err
 	}
@@ -573,7 +577,7 @@ func (s *MoneyService) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Quer
 	}
 	applied, err = s.creditLots(q, tenantID).Spend(ctx, customerID, cur, amount, invokerID, "", key.Coord())
 	if err != nil {
-		if errors.Is(err, credits.ErrInsufficientCredits) {
+		if errors.Is(err, balance.ErrInsufficientCredits) {
 			return 0, false, ErrInsufficientCredits
 		}
 		return 0, false, err
@@ -609,13 +613,12 @@ func (s *MoneyService) lockBalance(ctx context.Context, q *gen.Queries, customer
 	return s.deriveBalance(ctx, q, tenantID, customerID, cur)
 }
 
-// deriveBalance reads a balance: the customer's ledger account, its pending
+// deriveBalance reads a balance: the customer's balances row, its pending
 // usage and what its running charges accrued, all in PostgreSQL. A posting
 // reads the accrual as of the instant it posts through.
 func (s *MoneyService) deriveBalance(ctx context.Context, q *gen.Queries, tenantID, customerID uuid.UUID, cur string) (*models.MoneyBalance, error) {
-	l := ledger.New(q, tenantID)
-	// A balance read never creates the account: no account = zero balance.
-	acc, found, err := l.CustomerBalanceAccountID(ctx, customerID, cur)
+	// A balance read never opens one: none is a zero balance.
+	row, found, err := s.balances(q, tenantID).Get(ctx, customerID, cur)
 	if err != nil {
 		return nil, err
 	}
@@ -624,14 +627,12 @@ func (s *MoneyService) deriveBalance(ctx context.Context, q *gen.Queries, tenant
 	if !found {
 		return out, nil
 	}
-	if out.Balance, err = l.Balance(ctx, acc); err != nil {
-		return nil, err
-	}
-	row, err := ledger.ReadUnposted(ctx, q, tenantID, customerID, cur, now, s.accruedAsOf())
+	out.Balance = row.Amount
+	unposted, err := balance.ReadUnposted(ctx, q, tenantID, customerID, cur, now, s.accruedAsOf())
 	if err != nil {
 		return nil, err
 	}
-	out.Pending, out.Accrued = row.Pending, row.Accrued
+	out.Pending, out.Accrued = unposted.Pending, unposted.Accrued
 	return out, nil
 }
 

@@ -427,10 +427,10 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   ).toBeInViewport({ ratio: 1 })
   await page.getByRole("button", { name: "Clear hold" }).click()
   const clear = page.getByRole("dialog")
-  await clear.getByLabel("Reason (required)").fill("Reviewed the provider writes")
+  await clear.getByLabel("Reason (required)").fill("Reviewed the revokes")
   await clear.getByRole("button", { name: "Clear hold" }).click()
   await expect(page.getByText("Hold cleared")).toBeVisible()
-  await expect(page.getByText("Activity holds")).toHaveCount(0)
+  await expect(page.getByText("Holds on refunds and cancels")).toHaveCount(0)
 
   await open(page, `/subscriptions/${fx.subscription}`)
   await expect(
@@ -1774,21 +1774,18 @@ test("console-duplicate-records-approve-needs-customer-manage", async ({
 test("console-holds-show-the-deployments-trip-and-when-it-ends", async ({
   page,
 }) => {
-  const fx = await fixture<{ filled: string }>(page)
+  const fx = await fixture<{ tripped: string }>(page)
   // Another merchant tripped the deployment's breaker: this merchant's
-  // refunds and cancels are held too, until its hour rolls back.
+  // refunds and cancels are held too, for a day from the trip.
   await open(page, "/ops")
-  await expect(page.getByText("Activity holds")).toBeVisible()
-  const hold = page.locator(
-    '[data-hold-scope="deployment"][data-hold-activity="actions"]'
-  )
+  await expect(page.getByText("Holds on refunds and cancels")).toBeVisible()
+  const hold = page.locator('[data-hold-scope="deployment"]')
   await expect(hold).toContainText(
-    "All merchants together reached the deployment's limit of 4 refunds, provider cancellations or deletions in an hour. They are paused at every merchant until about"
+    "All merchants together reached the deployment's limit of 4 refunds, revokes or cancels in an hour. They are paused at every merchant until about"
   )
   const ends = await hold.getByTestId("hold-ends-at").getAttribute("datetime")
-  const after = (Date.parse(ends ?? "") - Date.parse(fx.filled)) / 1000
-  expect(after).toBeGreaterThan(3600)
-  expect(after).toBeLessThanOrEqual(3660)
+  const after = (Date.parse(ends ?? "") - Date.parse(fx.tripped)) / 1000
+  expect(after).toBe(86400)
   // Reading its configuration alone, no one here clears it.
   await expect(page.getByRole("button", { name: "Clear hold" })).toHaveCount(0)
 })

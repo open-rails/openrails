@@ -24,7 +24,7 @@ const (
 	// FindingCustomerReview asks staff to review a customer a chargeback was
 	// filed against: only the disputed card is blocked.
 	FindingCustomerReview reconcile.FindingType = "life.disputes.customer_review"
-	// FindingUnknownCharge is a dispute or fraud report on a charge OpenRails
+	// FindingUnknownCharge is a dispute or fraud warning on a charge OpenRails
 	// has no record of.
 	FindingUnknownCharge reconcile.FindingType = "life.disputes.unknown_charge"
 )
@@ -124,11 +124,13 @@ func (s *Service) ListPrograms(ctx context.Context, params billing.DisputeProgra
 }
 
 // standings evaluates the month containing at as it stands now: projected
-// while it runs, whole once it has ended.
+// while it runs, whole once it has ended. It reads the records of the days
+// the evaluation spans, never a stored count.
 func (s *Service) standings(ctx context.Context, mid billing.MerchantID, only *uuid.UUID, at time.Time) ([]billing.DisputeStanding, error) {
 	q := s.DB.Gen(ctx)
 	month := time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, time.UTC)
 	evaluatedAt := s.now()
+	from, to := disputerules.Span(month, evaluatedAt)
 	psps, err := q.ListPSPsForMerchant(ctx, mid.UUID())
 	if err != nil {
 		return nil, fmt.Errorf("list PSPs: %w", err)
@@ -137,8 +139,7 @@ func (s *Service) standings(ctx context.Context, mid billing.MerchantID, only *u
 	if err != nil {
 		return nil, fmt.Errorf("list PSPs with disputes: %w", err)
 	}
-	rows, err := q.ListNetworkActivity(ctx, gen.ListNetworkActivityParams{MerchantID: mid.UUID(), PspID: only,
-		FromAt: month.AddDate(0, -2, 0), ToAt: month.AddDate(0, 1, 0)})
+	rows, err := q.ListNetworkActivity(ctx, gen.ListNetworkActivityParams{MerchantID: mid.UUID(), PspID: only, FromAt: from, ToAt: to})
 	if err != nil {
 		return nil, fmt.Errorf("read network activity: %w", err)
 	}
@@ -186,10 +187,10 @@ func (s *Service) standings(ctx context.Context, mid billing.MerchantID, only *u
 func days(rows []gen.ListNetworkActivityRow, psp uuid.UUID, network billing.CardNetwork) map[time.Time]disputerules.Activity {
 	out := map[time.Time]disputerules.Activity{}
 	for _, r := range rows {
-		if r.PspID != psp || (network != "" && r.Network != string(network)) {
+		if r.PspID != psp || (network != "" && disputerules.Network(r.Brand) != network) {
 			continue
 		}
-		a := disputerules.Activity{Sales: r.Sales, Chargebacks: r.Chargebacks, FraudChargebacks: r.FraudChargebacks, FraudReports: r.FraudReports}
+		a := disputerules.Activity{Sales: r.Sales, Chargebacks: r.Chargebacks, FraudChargebacks: r.FraudChargebacks, FraudReports: r.FraudWarnings}
 		if r.Currency == "USD" {
 			a.SalesAmountUSD, a.FraudChargebackAmountUSD = r.SalesAmount, r.FraudChargebackAmount
 		}

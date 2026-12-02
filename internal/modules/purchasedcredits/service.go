@@ -17,8 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/credits"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/modules/money/owed"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -68,7 +67,12 @@ func (s *Service) Fund(ctx context.Context, p Params) (uuid.UUID, error) {
 	var result uuid.UUID
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		balance, _, err := s.lockBalance(ctx, q, mid.UUID(), p.CustomerID.UUID(), p.Currency)
+		book := balance.New(q, mid.UUID(), s.now)
+		// A unit's first lot takes the units lock before the customer's.
+		if _, err := book.UnitScale(ctx, p.Currency); err != nil {
+			return err
+		}
+		held, _, err := s.lockBalance(ctx, q, mid.UUID(), p.CustomerID.UUID(), p.Currency)
 		if err != nil {
 			return err
 		}
@@ -100,19 +104,19 @@ func (s *Service) Fund(ctx context.Context, p Params) (uuid.UUID, error) {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if balance > math.MaxInt64-p.Amount {
+		if held > math.MaxInt64-p.Amount {
 			return fmt.Errorf("credit purchase would overflow balance")
 		}
 		// A recurring price's line delivers its cycle's credit.
-		funding := credits.Purchase
+		funding := balance.Purchase
 		if line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil {
-			funding = credits.Recurring
+			funding = balance.Recurring
 		}
 		var description *string
 		if p.Description != "" {
 			description = &p.Description
 		}
-		grant, err := credits.New(q, mid.UUID(), s.now).Issue(ctx, credits.Issue{
+		grant, err := book.Issue(ctx, balance.Issue{
 			Customer: p.CustomerID.UUID(), Unit: p.Currency, Units: p.Amount, Funding: funding,
 			PaidAmount: &p.PaidAmount, PaidCurrency: &payment.Currency,
 			Source: "payment", SourceID: p.PaymentID.String(), Invoker: p.CustomerID.String(),
@@ -135,7 +139,7 @@ func (s *Service) Fund(ctx context.Context, p Params) (uuid.UUID, error) {
 	return result, err
 }
 
-// Service posts purchased benefits and their reversals to the existing ledgers.
+// Service issues purchased credit to customers' balances.
 type Service struct {
 	db    *db.DB
 	clock clockwork.Clock
@@ -160,24 +164,20 @@ func sameExpiry(a, b *time.Time) bool {
 }
 
 // lockBalance takes the customer's spend lock and reads its balance in the
-// currency and what the ledger has not taken of it: pending usage and
+// currency and what the balance has not taken of it: pending usage and
 // running charges' accrual.
 func (s *Service) lockBalance(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID, currency string) (int64, int64, error) {
-	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid, ID: customer}); err != nil {
+	book := balance.New(q, mid, s.now)
+	if err := book.LockCustomer(ctx, customer); err != nil {
 		return 0, 0, err
 	}
-	l := ledger.New(q, mid)
-	account, found, err := l.CustomerBalanceAccountID(ctx, customer, currency)
+	row, found, err := book.Get(ctx, customer, currency)
 	if err != nil || !found {
 		return 0, 0, err
 	}
-	balance, err := l.Balance(ctx, account)
+	unposted, err := balance.ReadUnposted(ctx, q, mid, customer, currency, s.now(), nil)
 	if err != nil {
 		return 0, 0, err
 	}
-	unposted, err := ledger.ReadUnposted(ctx, q, mid, customer, currency, s.now(), nil)
-	if err != nil {
-		return 0, 0, err
-	}
-	return balance, unposted.Pending + unposted.Accrued, nil
+	return row.Amount, unposted.Pending + unposted.Accrued, nil
 }

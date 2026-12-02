@@ -161,7 +161,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 			chart("disputes-by-reason", "Disputes by reason", "bar", series([]string{"disputes"}, "dispute_reason")),
 			chart("dispute-win-rate", "Dispute win rate", "line", series([]string{"dispute_win_rate"})),
 			chart("disputes-by-charge", "Disputes on initial charges and renewals", "bar", series([]string{"disputes"}, "kind")),
-			chart("fraud-reports", "Fraud reports by what was done", "bar", series([]string{"fraud_reports"}, "outcome")),
+			chart("fraud-warnings", "Fraud warnings by what was done", "bar", series([]string{"fraud_warnings"}, "outcome")),
 		)
 	}
 	l.section("payment-health", "Payment health", tiles, charts...)
@@ -209,7 +209,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 		charts = append(charts,
 			chart("outstanding-credit", "Outstanding credit, in money and in units", "line", metrics.Query{Measures: []string{"balance"}, By: []string{"time", "account"}, Grain: "auto",
 				Filters: map[string][]string{"account": {"deferred_revenue_credit", "customer_units"}}}),
-			fixed("breakage", "Breakage from expired credit by month", "bar", metrics.Query{Measures: []string{"recognized_revenue"}, By: []string{"time", "transfer_type"},
+			fixed("breakage", "Breakage from expired credit by month", "bar", metrics.Query{Measures: []string{"recognized_revenue"}, By: []string{"time"},
 				Grain: "month", Range: &metrics.QueryRange{Last: "12m"}, Filters: map[string][]string{"account": {"breakage_revenue"}}}),
 			chart("depletion-risk", "Customers at depletion risk", "line", series([]string{"customers_at_depletion_risk"})),
 		)

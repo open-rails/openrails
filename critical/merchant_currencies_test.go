@@ -284,20 +284,24 @@ func TestMerchantCurrencies(t *testing.T) {
 		require.Contains(t, customerUnits(t, a, a.aliceToken), billing.MerchantCurrency{Code: "GOLD", Name: "Gold bars", Symbol: "🪙", Scale: 0})
 	})
 
-	t.Run("OR-J05-S11/a-catalog-that-names-a-unit-counts-it", func(t *testing.T) {
+	t.Run("OR-J05-S11/a-unit-only-prices-name-takes-a-rescaled-files-scale-on-restart", func(t *testing.T) {
 		a := unitWorld(t)
 		potion, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "potion", DisplayName: "Potion", Ownership: catalog.OwnershipConsumable})
 		require.NoError(t, err)
 		_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: potion.ID, Key: "gold", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50}})
 		require.NoError(t, err)
-		require.Equal(t, 0, countedScale(t, a.world, a.alpha.MerchantID(), "GOLD"), "a price in GOLD counts it, though no balance holds any")
+		var lots int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "credit_lots"}.Sanitize()+" WHERE merchant_id = $1 AND unit = 'GOLD'",
+			a.alpha.MerchantID().UUID()).Scan(&lots))
+		require.Zero(t, lots, "a price records no scale: only a lot does")
 
-		// A restart on a file that rescales it keeps the price's scale.
+		// A restart on a file that rescales it serves the file's scale: no
+		// stored amount was written at the old one.
 		alpha := cfgMerchant(a.cfg, "alpha")
 		alpha.Currencies = []billing.MerchantCurrency{{Code: "GOLD", Name: "Gold bars", Scale: 2}, creditsUnit}
 		setCfgMerchant(&a.cfg, "alpha", alpha)
 		a.restart(t)
-		require.Contains(t, customerUnits(t, a, a.aliceToken), billing.MerchantCurrency{Code: "GOLD", Name: "Gold bars", Symbol: "GOLD", Scale: 0}, "50 whole coins, never 0.50")
+		require.Contains(t, customerUnits(t, a, a.aliceToken), billing.MerchantCurrency{Code: "GOLD", Name: "Gold bars", Symbol: "GOLD", Scale: 2}, "no lot holds GOLD")
 	})
 
 	t.Run("OR-J05-S12/a-units-first-count-reads-its-declaration-where-it-is-stored", func(t *testing.T) {
@@ -320,15 +324,15 @@ func TestMerchantCurrencies(t *testing.T) {
 
 		_, err = a.alphaRemote.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Currency: "GOLD", Amount: 400, Source: "critical", SourceID: "gold"}})
 		require.NoError(t, err)
-		require.Equal(t, 2, countedScale(t, a.world, a.alpha.MerchantID(), "GOLD"), "the units book counts GOLD as Vault declares it, not as a stale copy does")
+		require.Equal(t, 2, countedScale(t, a.world, a.alpha.MerchantID(), "GOLD"), "the first lot records GOLD as Vault declares it, not as a stale copy does")
 	})
 }
 
-// countedScale is the scale the units book recorded unit at for merchant.
+// countedScale is the scale merchant's lots in unit were written at.
 func countedScale(t *testing.T, w *world, merchant billing.MerchantID, unit string) int {
 	t.Helper()
 	var scale int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT scale FROM "+pgx.Identifier{w.schema, "ledger_units"}.Sanitize()+" WHERE merchant_id = $1 AND unit = $2",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+pgx.Identifier{w.schema, "credit_lots"}.Sanitize()+" WHERE merchant_id = $1 AND unit = $2",
 		merchant.UUID(), unit).Scan(&scale))
 	return scale
 }

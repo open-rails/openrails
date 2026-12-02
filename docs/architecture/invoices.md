@@ -47,7 +47,7 @@ customer asking again for the same lines (not from a cart) gets the open invoice
 back (`FindOrCreate`, `lines_digest`, `invoices_open_lines_key`); their own unpaid
 one-line invoice of another price of the product is canceled for the new one. A
 cart invoice empties the cart in the same transaction (`takeCart`). A zero total
-completes at once. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (`payFromBalance`): each line draws the live lots, soonest expiry first, one `credit_spend` per lot at (`invoice`, `invoice_line`, line) naming the invoice, after the customer's pending usage and running charges posted (lots are spent in time order), and a balance short of the total is `insufficient_credits` with nothing written. It has no payment (`invoices_complete_payment_check`), takes no `payment` or pay URL, and keeps the request's `Idempotency-Key`, which is required, so a retry answers it. Lifetimes: a customer's purchase expires after `invoices.CustomerTTL` (24 h, Stripe Checkout's); a merchant invoice is a bill and never expires, though its pay URL does (`paymentpage.Plan`: an hour, 30 minutes to 24 hours).
+completes at once. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (`payFromBalance`): each line draws the live lots, soonest expiry first, one `spend` per lot at (`order`, `order_line`, line) naming the invoice, after the customer's pending usage and running charges posted (lots are spent in time order), and a balance short of the total is `insufficient_credits` with nothing written. It has no payment (`invoices_complete_payment_check`), takes no `payment` or pay URL, and keeps the request's `Idempotency-Key`, which is required, so a retry answers it. Lifetimes: a customer's purchase expires after `invoices.CustomerTTL` (24 h, Stripe Checkout's); a merchant invoice is a bill and never expires, though its pay URL does (`paymentpage.Plan`: an hour, 30 minutes to 24 hours).
 
 **Pay.** `payment.InvoiceAttemptService.PayInvoice` (`internal/modules/payment/invoice_pay.go`)
 takes exactly one payment:
@@ -72,7 +72,7 @@ handed to what they produced, the receipt notice and `invoice.completed`. A defi
 decline (`Declined`) reopens the invoice with `last_payment_error`; a challenge
 (`Pending`) waits for `POST …/confirm`, which reads the provider (`ConfirmInvoice`).
 
-**Books.** Storing a payment books its money in the general ledger (`cash_received` into `unapplied_cash`). When an invoice completes, by `Paid`, `RecordRemittance`, a renewal (`RenewalPaid`) or a provider's bill (`observed.Record`), `books.ApplyInvoice` applies its money to its lines (`cash_applied`, and `revenue_adjusted` for a provider's non-cash settlement) and gives each line a revenue schedule over the service it sells: a subscription's period, an access window, or delivery at once. A late or second payment stays unapplied. An invoice in a merchant's own unit has no payment: its lines' spends released each lot's money into `deferred_revenue` in the lot's paid currency, naming the schedule `books.CreditLineSchedule(line, currency)`, and applying it creates one schedule per currency, funded with exactly that (`applyUnitInvoice`); money released into it later adds to its funding, and `ledger-audit` fails a release with no schedule. See [books](books.md#cash-and-revenue-recognition).
+**Service.** When an invoice completes, by `Paid`, `RecordRemittance`, a renewal (`RenewalPaid`) or a provider's bill (`observed.Record`), `servicelog.Record` writes once on each paid line the service it sells (`service_starts_at`, `service_ends_at`): a subscription's period, an access window, or delivery at once at the payment. A line that buys credit sells none: its money is its lot's. A timed line waits until its access is granted. An immediate cancellation or a revocation writes `service_ended_at`, only ever earlier (`servicelog.EndSubscription`, `servicelog.EndAccess`). Revenue is computed from these lines and the invoice's payments on read; an invoice in a merchant's own unit earns its spends' lot money in each lot's paid currency. See [revenue and balances](revenue.md).
 
 **Close.** A customer can cancel only an invoice with origin `customer`; usage
 invoices cannot be canceled by customers, and merchant-created invoices can be
@@ -225,8 +225,7 @@ Checks:
 Retention classes (`retention.Tables`): `invoices` rows (unpaid closed invoices that
 never started an attempt go 397 days after closing, `DeleteClosedUnpaidInvoices`, so a checkout's abandonment can be compared with the same month a year before),
 `invoice_attempts` rows (expired never-sent attempts after 90 days), `invoice_lines`
-with their invoice, `carts` 30 days after the last change, `ownership_claims` state,
-`revenue_schedules` permanent.
+with their invoice, `carts` 30 days after the last change, `ownership_claims` state.
 None is partitioned. Carts stay out of the merchant archive, and a live invoice
 attempt refuses an export (`preflightChecks`).
 

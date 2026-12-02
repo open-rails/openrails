@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/money/credits"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
@@ -42,9 +41,9 @@ const convergeScanCap = 5000
 // DERIVE runs before CON: sources must be truthful before access is derived,
 // and the final consistency checks read what DERIVE left.
 
-// derivePass is the DERIVE plane (source → access, credit lot → deposit): it
-// grants what stored sources are owed through entitlements.Access and checks
-// access and lots against the source ledger.
+// derivePass is the DERIVE plane (source → access): it grants what stored
+// sources are owed through entitlements.Access and checks access against its
+// sources.
 type derivePass struct{ e *ConvergeEngine }
 
 func (*derivePass) Plane() string { return "DERIVE" }
@@ -53,21 +52,8 @@ func (*derivePass) Plane() string { return "DERIVE" }
 // when the scope names none.
 func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, error) {
 	customer := scope.Customer
-	// derive.grant_effect.missing — a credit lot without its deposit. Repair =
-	// the lot's Materialize (idempotent).
 	access := entitlements.NewAccess(p.e.DB.Gen(ctx), scope.Merchant.UUID(), p.e.Now)
 	var out []ConvergeFinding
-	lots := credits.New(p.e.DB.Gen(ctx), scope.Merchant.UUID(), p.e.Now)
-	unposted, err := lots.MissingDeposits(ctx, customer, convergeScanCap)
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan unposted credit lots: %w", err)
-	}
-	markTruncated(ctx, len(unposted), "derive.grant_effect.missing")
-	for i := range unposted {
-		lot := unposted[i]
-		out = append(out, creditLotFinding("derive.grant_effect.missing", ShapeMissing, lot, "",
-			func(ctx context.Context) error { return p.lockedMaterializeLot(ctx, scope, lot) }))
-	}
 
 	// derive.grant.excess — a live window whose backing payment was refunded.
 	// Surface-only ADMIN, not gated: a refund that keeps access (goodwill) is
@@ -248,31 +234,6 @@ func latestTime(a, b *time.Time) *time.Time {
 		return a
 	}
 	return b
-}
-
-// creditLotFinding is a credit lot's derive finding, kind credit.
-func creditLotFinding(kind string, shape Shape, lot gen.BillingCreditLot, cause string, repair func(context.Context) error) ConvergeFinding {
-	evidence := map[string]any{"grant_id": lot.ID.String(), "kind": "credit", "customer_id": lot.CustomerID.String()}
-	if cause != "" {
-		evidence["cause"] = cause
-	}
-	return ConvergeFinding{
-		Type: kind, Shape: shape, Class: ClassAuto, Severity: "high",
-		SubjectKey: "grant_effect:" + lot.ID.String(), Provider: "self", Evidence: evidence, Repair: repair,
-	}
-}
-
-// lockedMaterializeLot posts a lot's missing deposit or clawback under the
-// customer's spend lock, so it serializes with spends and other repairs.
-func (p *derivePass) lockedMaterializeLot(ctx context.Context, scope Scope, lot gen.BillingCreditLot) error {
-	ctx = merchant.WithID(ctx, scope.Merchant)
-	return p.e.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		lots := credits.New(gen.New(tx), scope.Merchant.UUID(), p.e.Now)
-		if err := lots.LockCustomer(ctx, lot.CustomerID); err != nil {
-			return err
-		}
-		return lots.Materialize(ctx, lot.ID)
-	})
 }
 
 // Subscription repair shares the customer's lock with refund revocation.
@@ -910,7 +871,7 @@ const (
 )
 
 func (*derivePass) Standing() []string {
-	return []string{"derive.grant_effect.missing", "derive.grant.missing", "derive.grant.excess",
+	return []string{"derive.grant.missing", "derive.grant.excess",
 		"derive.subscription.missing", "derive.wallet.missing", "derive.grant_effect.mismatch", reconcile.FindingAccessUnjustified}
 }
 

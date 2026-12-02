@@ -53,7 +53,7 @@ func Verify(ctx context.Context, q *gen.Queries, reader billing.MerchantGroupRea
 	if err != nil {
 		return fmt.Errorf("read merchant binding: %w", err)
 	}
-	if row.Slug != slug || row.Status != "active" || row.DeletedAt != nil || row.RetiredAt != nil || row.PermissionGroupID == nil || *row.PermissionGroupID != binding.ID.String() || row.TenantID == nil || row.TenantID.String() != binding.TenantID {
+	if row.Slug != slug || row.Status != "active" || row.DeletedAt != nil || row.PermissionGroupID == nil || *row.PermissionGroupID != binding.ID.String() || row.TenantID == nil || row.TenantID.String() != binding.TenantID {
 		return errors.New("declared merchant binding does not match the existing live billing identity")
 	}
 	group, err := reader.LookupMerchantGroup(ctx, binding)
@@ -83,8 +83,8 @@ func Bind(ctx context.Context, pool *pgxpool.Pool, database billing.DatabaseConf
 	if err != nil {
 		return fmt.Errorf("lock existing merchant: %w", err)
 	}
-	if row.Status != "active" || row.DeletedAt != nil || row.RetiredAt != nil {
-		return errors.New("merchant binding requires a live, unretired billing identity")
+	if row.Status != "active" || row.DeletedAt != nil {
+		return errors.New("merchant binding requires a live billing identity")
 	}
 	if conflictingBinding(binding, row.PermissionGroupID, row.TenantID) {
 		return errors.New("merchant already has a conflicting binding")

@@ -27,14 +27,12 @@ var excludedTables = map[string]string{
 	"eventlog_streams":             "deployment cursor identity; never import source cursors",
 	"destructive_actions":          "deployment command admissions; never imported, re-exported or reset by merchant restore",
 	"destructive_holds":            "deployment incident authority and clears; never imported or reset by merchant restore",
-	"external_write_admissions":    "deployment breaker spend; never imported or reset by merchant restore",
+	"maintenance_runs":             "the deployment's maintenance receipts: a restore writes its own, and prunes, approvals and purges stay where they ran",
 	"notification_issue_revisions": "account-notification ordering transferred explicitly, not financial history",
-	"merchants":                    "destination identity is explicitly provisioned",
-	"merchant_slug_aliases":        "former names are directory identity, not billing history",
+	"merchants":                    "destination identity is explicitly provisioned; its operator controls are never moved: export sets the source's writes readonly, restore the destination's",
 	"run_leases":                   "deployment-wide leases on running work; the destination's runs take their own",
 	"solana_crankers":              "the deployment's Solana cranker pins",
 	"book_identity":                "the deployment's database and event store identity",
-	"merchant_controls":            "operator controls: export sets the source's writes readonly, restore the destination's; never moved",
 	"psp_sync_state":               "the source's reads and webhooks: a restore opens a stale episode until the destination reads", "webhook_health_daily": "telemetry",
 	"usage_deliveries":           "outstanding event-store delivery: an archive requires a complete usage snapshot",
 	"leases":                     "gate leases: a live one refuses the archive, and gates sync new ones at the destination",
@@ -55,15 +53,12 @@ var excludedTables = map[string]string{
 	"solana_pay_references":      "transient Solana Pay watch state; pending references refuse the archive",
 	"solana_pay_receipts":        "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
-	"network_activity_daily":        "derived: rebuilt from the payments, disputes and fraud_reports restored (paymentlog.Rebuild)",
 	"customer_tiers":                "derived: evaluated from the payments restored (paymentlog.Rebuild)",
 	"imports":                       "import working state: the destination imports its book and pulls its PSPs again",
 	"import_records":                "import working state: what each source id landed as; the destination imports again",
 	"provider_catalog_objects":      "provider observations; the destination observes again",
 	"provider_listed_rebills":       "provider observations: the rebills a CCBill read listed; the destination reads again",
 	"parked_provider_subscriptions": "converge working state: the next provider event parks again",
-	"ledger_type_totals":            "derived: rebuilt from the transfers restored (books.RebuildRollups), and the restore check proves it",
-	"ledger_daily":                  "derived: rebuilt from the transfers restored (books.RebuildRollups), and the restore check proves it",
 }
 
 // Explicit exclusions cover only these reviewed columns. A later column is
@@ -73,13 +68,11 @@ var excludedColumns = map[string]string{
 	"eventlog_streams":             "merchant_id epoch position head_id pruned_through pruned_id recorded_at",
 	"destructive_actions":          "merchant_id id admission_sequence kind target action_key request_digest origin actor_issuer actor_id actor_key credential units admitted_at state started_at finished_at completion_sequence result",
 	"destructive_holds":            "merchant_id id scope scope_key actor_issuer actor_id credential action_kind target window_name observed requested ceiling opened_at cleared_at clear_through_sequence cleared_by_issuer cleared_by_id clear_reason",
-	"external_write_admissions":    "merchant_id class operation_key kind target admitted_at admission_sequence",
+	"maintenance_runs":             "merchant_id id kind actor psp_id started_at finished_at status coverage expected_rows affected note summary inventory_manifest inventory_total_rows",
 	"book_identity":                "singleton system_identifier database_oid schema_oid armed_by armed_at book_id tagging_started_at event_store_id event_store_attached_at",
-	"merchant_controls":            "merchant_id writes rebills_held destructive_armed first_pull_completed_at inbox_restore_required changed_by reason changed_at",
 	"run_leases":                   "key holder expires_at claimed_at",
 	"solana_crankers":              "name public_key pinned_at",
-	"merchants":                    "id slug status permission_group_id tenant_id created_at updated_at deleted_at retired_at group_release_completed_at catalog_revision slug_changed_at tier_rules_revision tier_rules_digest tier_rules_generation",
-	"merchant_slug_aliases":        "slug merchant_id expires_at created_at",
+	"merchants":                    "id slug status permission_group_id created_at updated_at deleted_at permission_group_deleted_at catalog_revision tier_rules_revision tier_rules_digest tier_rules_generation tenant_id writes rebills_held destructive_armed first_pull_completed_at inbox_restore_required",
 	"psp_sync_state":               "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
 	"webhook_health_daily":         "merchant_id psp_id custodian_id day_at rejected drift",
 	"usage_deliveries":             "merchant_id id lease_id customer_ids events created_at",
@@ -106,9 +99,6 @@ var excludedColumns = map[string]string{
 
 	"price_keys":                    "merchant_id product_id key revision created_at updated_at",
 	"customer_tiers":                "merchant_id customer_id currency earned_tier next_tier_at rules_generation",
-	"network_activity_daily":        "merchant_id psp_id rail network currency day_at sales sales_amount refunds refund_amount chargebacks chargeback_amount fraud_chargebacks fraud_chargeback_amount fraud_reports fraud_report_amount",
-	"ledger_type_totals":            "merchant_id book currency account_type psp_id credits_posted debits_posted",
-	"ledger_daily":                  "merchant_id book currency account_type bucket_at transfer_type psp_id product_id credits debits",
 	"provider_listed_rebills":       "merchant_id psp_id transaction_key subscription_key amount listed_at",
 	"provider_catalog_objects":      "merchant_id psp_id kind ref product_ref name active deleted_at amount currency billing_interval_hours billing_interval_months observed_at observed_via created_at updated_at",
 	"parked_provider_subscriptions": "merchant_id id psp_id rail subscription_ref reason price_ref customer_ref import_owned evidence parked_at last_seen_at released_at released_by",
@@ -131,15 +121,11 @@ var omittedColumns = map[string]string{
 	"psps": "credentials_validated_at webhook_endpoint_id webhook_digest credential_fingerprint credential_duplicate_at live",
 	// unverified_reason is our read evidence: the restored row awaits its
 	// provider until the destination reads it.
-	"subscriptions":    "destructive_run_class lifecycle_rev row_version rail_subscription_key unverified_reason",
-	"payments":         "destructive_run_class",
-	"invoice_attempts": "destructive_run_class",
-	"product_access":   "destructive_run_class",
-	"maintenance_runs": "run_class coverage affected note summary inventory_manifest inventory_total_rows",
+	"subscriptions": "lifecycle_rev row_version rail_subscription_key unverified_reason",
 	// The breaker's sent attempt and admission: the destination's breaker
 	// counts its own. An approval is the source operator's: the destination's
 	// approves anew.
-	"provider_intents": "destructive_run_class destructive_action_id sent_attempt approved_at approved_by originator_issuer originator_id",
+	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by admitted_at",
 	"price_migrations": "destructive_action_id",
 	// Derived from the lines: a restored open invoice is not found by it.
 	"invoices": "lines_digest",
@@ -319,12 +305,10 @@ var preflightChecks = []rowCheck{
 	// would drop.
 	{"leases", fmt.Sprintf("closed_at IS NULL AND last_sync_at > now() - make_interval(secs => %d)", int(limits.LeaseLifetime/time.Second))},
 	{"webhook_events", "completed_at IS NULL"},
-	{"maintenance_runs", "status='running' OR kind NOT IN ('billing_restore','prune','approval','merchant_purge')"},
-	{"maintenance_runs", "kind IN ('prune','approval','merchant_purge') AND (coverage IS NOT NULL OR affected IS NOT NULL OR summary IS NOT NULL OR inventory_manifest IS NOT NULL OR inventory_total_rows IS NOT NULL)"},
 }
 
 func preflight(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
-	if err := destructiveArchiveBarrier(ctx, tx, id, false); err != nil {
+	if err := destructiveArchiveBarrier(ctx, tx, id); err != nil {
 		return err
 	}
 	for _, c := range preflightChecks {
@@ -345,8 +329,8 @@ var registryCurrencies = func() string {
 	return "ARRAY[" + strings.Join(codes, ",") + "]::text[]"
 }()
 
-// referenceChecks: the ledger intentionally has no control-plane FKs. Archive
-// restoration still refuses missing/cross-customer retained business references.
+// referenceChecks: archive restoration refuses missing or cross-customer
+// retained business references the foreign keys do not cover.
 var referenceChecks = []rowCheck{
 	// Current available prices obey the same product/price contract as ordinary
 	// catalog writes; incompatible archived history remains portable.
@@ -402,26 +386,6 @@ var referenceChecks = []rowCheck{
                AND m.rail_customer_ref=provider_intents.payload->'instrument'->>'rail_customer_ref'
                AND m.status IN ('removed','closed','replaced')
                AND m.park_reason IS NOT DISTINCT FROM ('removed:' || provider_intents.id::text))))`},
-	// A general-ledger leg of an invoice in a merchant's unit is in the paid
-	// currency of a lot that paid it: of the lot it names (a spend, a
-	// reversal's share), else of one that paid its line (a recognition).
-	{"ledger_transfers", `(customer_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=ledger_transfers.customer_id))
-	 OR (credit_grant_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.credit_lots g
-   WHERE g.merchant_id=$1 AND g.id=ledger_transfers.credit_grant_id AND g.customer_id=ledger_transfers.customer_id))
-	 OR (invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=ledger_transfers.invoice_id AND o.customer_id=ledger_transfers.customer_id
-	   AND (o.currency=ledger_transfers.currency
-	     OR ledger_transfers.book='general' AND o.currency <> ALL(` + registryCurrencies + `)
-	       AND (ledger_transfers.credit_grant_id IS NOT NULL AND EXISTS(SELECT 1 FROM billing.credit_lots g
-	           JOIN billing.ledger_transfers s ON s.merchant_id=g.merchant_id AND s.credit_grant_id=g.id
-	           WHERE g.merchant_id=$1 AND g.id=ledger_transfers.credit_grant_id AND g.paid_currency=ledger_transfers.currency AND s.book='units' AND s.invoice_id=o.id)
-	         OR ledger_transfers.credit_grant_id IS NULL AND EXISTS(SELECT 1 FROM billing.ledger_transfers s
-	           JOIN billing.credit_lots g ON g.merchant_id=s.merchant_id AND g.id=s.credit_grant_id
-	           WHERE s.merchant_id=$1 AND s.source='order_line' AND s.source_id=ledger_transfers.invoice_line_id::text AND s.book='units'
-	             AND g.paid_currency=ledger_transfers.currency)))))
-	 OR (invoice_line_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.id=ledger_transfers.invoice_line_id AND l.invoice_id=ledger_transfers.invoice_id))
-	 OR (product_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.products p WHERE p.merchant_id=$1 AND p.id=ledger_transfers.product_id))
-	 OR (revenue_schedule_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.revenue_schedules s WHERE s.merchant_id=$1 AND s.id=ledger_transfers.revenue_schedule_id
-	     AND s.invoice_line_id=ledger_transfers.invoice_line_id AND s.customer_id=ledger_transfers.customer_id AND s.currency=ledger_transfers.currency))`},
 	// Restore preserves historical denormalized tiers, but a live subscription
 	// must still agree with its product, as required by the ordinary tier
 	// derivation and product-update guards. Include remaining paid access.
@@ -432,12 +396,12 @@ var referenceChecks = []rowCheck{
 	{"usage_totals", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_totals.customer_id)
 	 OR NOT EXISTS(SELECT 1 FROM billing.usage_card_prints p WHERE p.merchant_id=$1 AND p.print=usage_totals.print)`},
 	{"usage_receipts", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_receipts.customer_id)`},
-	{"ledger_transfers", `source_id LIKE 'order_collection:%' AND
-	 (source<>'invoice_charge' OR operation<>'invoice_payment' OR transfer_type<>'owed_payment' OR
+	{"balance_transactions", `source_id LIKE 'order_collection:%' AND
+	 (source<>'invoice_charge' OR operation<>'invoice_payment' OR type<>'owed_payment' OR
 	 NOT EXISTS(SELECT 1 FROM billing.payments a WHERE a.merchant_id=$1
-	 AND a.ledger_transfer_id=ledger_transfers.id
-	 AND a.customer_id=ledger_transfers.customer_id AND a.invoice_id=ledger_transfers.invoice_id
-	 AND a.currency=ledger_transfers.currency AND a.status='succeeded'))`},
+	 AND a.id=balance_transactions.payment_id
+	 AND a.customer_id=balance_transactions.customer_id AND a.invoice_id=balance_transactions.invoice_id
+	 AND a.currency=balance_transactions.currency AND a.status='succeeded'))`},
 	{"provider_intents", `(subscription_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id=$1 AND s.id=provider_intents.subscription_id))
 	 OR (payment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=provider_intents.payment_id))
 	 OR (price_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=provider_intents.price_id))`},
@@ -520,15 +484,14 @@ func invoiceCollectionCanonical(row gen.ListInvoiceCollectionsForArchiveRow) boo
 		row.PaymentInvoiceID != nil && *row.PaymentInvoiceID == p.InvoiceID && row.PaymentPspID != nil && *row.PaymentPspID == p.Instrument.PSPID &&
 		row.PaymentRail != nil && *row.PaymentRail == p.Rail && row.PaymentTransactionID != nil && *row.PaymentTransactionID == receipt.TransactionID() &&
 		row.PaymentAmount != nil && *row.PaymentAmount == charged && row.PaymentCurrency != nil && *row.PaymentCurrency == p.Currency &&
-		row.PaymentStatus != nil && *row.PaymentStatus == "succeeded" && row.LedgerMatches && row.LedgerAmount != nil && *row.LedgerAmount == p.Amount
+		row.PaymentStatus != nil && *row.PaymentStatus == "succeeded" && row.OwedMatches && row.OwedPaid != nil && -*row.OwedPaid == p.Amount
 }
 
 // destructiveArchiveBarrier refuses moving a merchant's book while a
 // destructive action may still take effect or an incident it would escape is
-// open; deployment admission and hold history never travel with it. A restore
-// also waits for a prune or approval that can still write changes.
-func destructiveArchiveBarrier(ctx context.Context, tx pgx.Tx, id billing.MerchantID, restoring bool) error {
-	table, err := gen.New(tx).DestructiveArchiveBarrier(ctx, gen.DestructiveArchiveBarrierParams{MerchantID: id.UUID(), Restoring: restoring})
+// open; deployment admission and hold history never travel with it.
+func destructiveArchiveBarrier(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
+	table, err := gen.New(tx).DestructiveArchiveBarrier(ctx, id.UUID())
 	if err != nil {
 		return err
 	}

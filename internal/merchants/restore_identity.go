@@ -48,9 +48,9 @@ func (s *Service) restoreIdentity(ctx context.Context, id billing.MerchantID, sl
 	}
 
 	// The UUID, group and live-name unique indexes arbitrate concurrent
-	// provisions; the name guard refuses another merchant's former name. Never
-	// UPDATE on conflict: a UUID is not permission to replace another binding,
-	// resurrect a retired row, or rename an existing destination.
+	// provisions. Never UPDATE on conflict: a UUID is not permission to replace
+	// another binding, resurrect a deleted row, or rename an existing
+	// destination.
 	q := gen.New(s.pool)
 	_, err := q.InsertRestoredMerchant(ctx, gen.InsertRestoredMerchantParams{ID: id.UUID(), Slug: slug, GroupID: groupID})
 	if isUniqueViolation(err) {
@@ -65,7 +65,7 @@ func (s *Service) restoreIdentity(ctx context.Context, id billing.MerchantID, sl
 			return nil, false, fmt.Errorf("merchants: create restore destination: %w", err)
 		}
 	}
-	row, err := q.GetUnretiredLiveMerchant(ctx, id.UUID())
+	row, err := q.GetLiveMerchant(ctx, id.UUID())
 	m, err := toMerchant(row.ID, row.Slug, row.Status, row.PermissionGroupID, err)
 	if errors.Is(err, billing.ErrMerchantNotFound) {
 		return nil, false, ErrMerchantRestoreConflict

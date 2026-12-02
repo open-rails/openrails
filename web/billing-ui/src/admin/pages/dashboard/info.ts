@@ -380,7 +380,6 @@ const UNSPLIT: Record<string, string> = {
   usage_charged: "usage is metered per customer, not per product.",
   usage_units: "usage is metered per customer, not per product.",
   active_customers: "usage is metered per customer, not per product.",
-  limits_reached: "usage is metered per customer, not per product.",
   customers_at_depletion_risk:
     "usage is metered per customer, not per product.",
 }

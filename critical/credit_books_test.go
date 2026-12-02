@@ -18,18 +18,17 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money/credits"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
-// A credit lot's money in the general ledger: a paid lot defers its price
-// and releases it at its rate as its units move; a gift grosses usage up
-// against promotional credit. Amounts are micros of USD.
+// A credit lot's money, read from its units' movements: a paid lot is worth
+// its price at its rate, recognised as its units are spent or lapse; a gift
+// is worth nothing. Amounts are micros of USD.
 func TestCreditBooks(t *testing.T) {
 	t.Run("OR-J40-S10/a-pack-releases-its-price-at-its-rate-and-the-last-credit-the-remainder", packReleasesAtItsRate)
 	t.Run("OR-J40-S11/credit-expiry-releases-the-unspent-value-to-breakage", creditBreakage)
-	t.Run("OR-J40-S12/a-gift-spend-grosses-up-and-owed-is-repaid-at-face", giftSpendAndRepaidOwed)
+	t.Run("OR-J40-S12/owed-repaid-from-credit-below-its-face-is-a-revenue-adjustment", giftSpendAndRepaidOwed)
 	t.Run("OR-J40-S13/refunds-of-unspent-and-spent-credit-and-a-won-dispute", creditRefundsAndWonDispute)
 }
 
@@ -95,14 +94,14 @@ func paymentLot(t *testing.T, client *openrails.Client, customer billing.Custome
 	return billing.CreditGrantID{}
 }
 
-// spend draws the customer's lots as every spend does (credits.Lots.Spend),
-// soonest expiry first, at its own coordinate.
+// spend draws the customer's lots as every spend does (balance.Book.Spend),
+// soonest expiry first, at its own key.
 func (s *creditShop) spend(t *testing.T, amount int64, key string) {
 	t.Helper()
 	w := s.a.world
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-		_, err := credits.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, s.customer.UUID(), "USD", amount, s.customer.String(), "critical",
-			ledger.Coord{Operation: ledger.OpCapture, Source: "critical", SourceID: key})
+		_, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, s.customer.UUID(), "USD", amount, s.customer.String(), "critical",
+			moneybalance.Coord{Operation: moneybalance.OpCapture, Source: "critical", SourceID: key})
 		return err
 	}))
 }
@@ -119,87 +118,58 @@ func (s *creditShop) usage(t *testing.T, amount int64, request string) {
 	require.False(t, runPass(t, s.fleet))
 }
 
-// lotMoney is a lot's money deferred and released.
-func lotMoney(t *testing.T, w *world, lot billing.CreditGrantID) (deferred, released int64) {
+// lotTransactions is the amounts of a lot's balance transactions of one type,
+// in the order they were made.
+func lotTransactions(t *testing.T, w *world, lot billing.CreditGrantID, typ string) []int64 {
 	t.Helper()
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT deferred_credited, deferred_debited FROM "+booksTable(w, "credit_lots")+" WHERE merchant_id=$1 AND id=$2",
-		w.alpha.MerchantID().UUID(), lot.UUID()).Scan(&deferred, &released))
-	return deferred, released
-}
-
-// lotLegs is the amounts of a lot's general-ledger legs of one type, in the
-// order they posted.
-func lotLegs(t *testing.T, w *world, lot billing.CreditGrantID, typ string) []int64 {
-	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT amount FROM "+booksTable(w, "ledger_transfers")+" WHERE merchant_id=$1 AND credit_grant_id=$2 AND book='general' AND transfer_type=$3 ORDER BY created_at, id",
+	rows, err := w.pool.Query(t.Context(), "SELECT amount FROM "+booksTable(w, "balance_transactions")+" WHERE merchant_id=$1 AND lot_id=$2 AND type=$3 ORDER BY created_at, id",
 		w.alpha.MerchantID().UUID(), lot.UUID(), typ)
 	require.NoError(t, err)
-	defer rows.Close()
-	var out []int64
-	for rows.Next() {
-		var amount int64
-		require.NoError(t, rows.Scan(&amount))
-		out = append(out, amount)
-	}
-	require.NoError(t, rows.Err())
+	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	require.NoError(t, err)
 	return out
 }
 
-// glBalance is a general-ledger account type's credits less debits.
-func glBalance(t *testing.T, w *world, accountType string) int64 {
-	t.Helper()
-	total := booksTotal(t, w, "general", accountType)
-	return total[0] - total[1]
-}
-
+// booksAudited is balance-audit's verdict on alpha: every lot's remaining
+// units and every balance are what their transactions say.
 func booksAudited(t *testing.T, w *world) {
 	t.Helper()
-	require.Contains(t, hostCLI(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Ledger integrity OK")
+	require.Contains(t, hostCLI(t, w, "balance-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Balance integrity OK")
 }
 
-// $50 buys 55 credits: each credit is worth $50/55. Releases are cumulative
-// at that rate, so 11 credits release exactly $10 and the last credit what
-// rounding left.
+// $50 buys 55 credits: each credit is worth $50/55. What they release is
+// cumulative at that rate, so 11 credits release exactly $10 and the last
+// credit what rounding left.
 func packReleasesAtItsRate(t *testing.T) {
 	s := newCreditShop(t)
 	w := s.a.world
-	payment, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
+	_, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
 	balance(t, s.a.alpha, s.customer, 55_000_000, 0, 55_000_000)
 	read, err := s.a.alpha.GetCreditGrant(t.Context(), lot)
 	require.NoError(t, err)
 	require.EqualValues(t, 50_000_000, *read.PaidAmount)
-
-	// Its price is deferred from the payment's cash, received unapplied.
-	require.Equal(t, []int64{50_000_000}, lotLegs(t, w, lot, "cash_applied"))
-	deferred, released := lotMoney(t, w, lot)
-	require.EqualValues(t, 50_000_000, deferred)
-	require.Zero(t, released)
-	require.EqualValues(t, 50_000_000, glBalance(t, w, "deferred_revenue_credit"))
-	require.Zero(t, glBalance(t, w, "unapplied_cash"), "the payment bought only the pack")
-	require.EqualValues(t, -50_000_000, glBalance(t, w, "cash_clearing"), "the card's cash sits in its PSP's clearing account")
-	var cashPayment string
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT source_id FROM "+booksTable(w, "ledger_transfers")+
-		" WHERE merchant_id=$1 AND book='general' AND transfer_type='cash_received'", w.alpha.MerchantID().UUID()).Scan(&cashPayment))
-	require.Equal(t, payment.UUID().String(), cashPayment)
+	require.Equal(t, []int64{55_000_000}, lotTransactions(t, w, lot, "deposit"))
+	require.EqualValues(t, 50_000_000, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)), "its price is deferred whole")
+	require.EqualValues(t, 50_000_000, creditsSoldIn(t, s.a.alpha, window(w), "USD"))
 
 	// One credit, then ten: 909,090 then 9,090,910, exactly $10 in all.
 	s.spend(t, 1_000_000, "one")
+	require.Equal(t, map[string]int64{"usage_revenue": 909_090}, revenueIn(t, s.a.alpha, window(w), "USD"))
 	s.spend(t, 10_000_000, "ten")
-	require.Equal(t, []int64{909_090, 9_090_910}, lotLegs(t, w, lot, "credit_released"))
-	_, released = lotMoney(t, w, lot)
-	require.EqualValues(t, 10_000_000, released, "11 credits release exactly $10")
-	require.EqualValues(t, 10_000_000, glBalance(t, w, "usage_revenue"))
+	require.Equal(t, map[string]int64{"usage_revenue": 10_000_000}, revenueIn(t, s.a.alpha, window(w), "USD"), "11 credits release exactly $10")
+	require.EqualValues(t, 40_000_000, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)), "44 credits at $50/55")
 
 	// 43 more, then the last: it releases what rounding left, one micro
 	// more than the first.
 	s.spend(t, 43_000_000, "forty-three")
+	require.Equal(t, map[string]int64{"usage_revenue": 49_090_909}, revenueIn(t, s.a.alpha, window(w), "USD"))
 	s.spend(t, 1_000_000, "last")
-	require.Equal(t, []int64{909_090, 9_090_910, 39_090_909, 909_091}, lotLegs(t, w, lot, "credit_released"))
-	deferred, released = lotMoney(t, w, lot)
-	require.Equal(t, deferred, released, "a spent lot has released its whole price")
-	require.EqualValues(t, 50_000_000, glBalance(t, w, "usage_revenue"))
-	require.Zero(t, glBalance(t, w, "deferred_revenue_credit"))
 	balance(t, s.a.alpha, s.customer, 0, 0, 0)
+	require.Equal(t, map[string]int64{"usage_revenue": 50_000_000}, revenueIn(t, s.a.alpha, window(w), "USD"), "the whole price, the last credit carrying the remainder")
+	require.Zero(t, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)))
+	require.EqualValues(t, 50_000_000, creditsSoldIn(t, s.a.alpha, window(w), "USD"))
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 55_000_000, billing.BalanceTransactionSpend: -55_000_000},
+		balanceMoves(t, s.a.alpha, s.customer, "USD"))
 	booksAudited(t, w)
 }
 
@@ -211,32 +181,33 @@ func creditBreakage(t *testing.T) {
 	a, w := s.a, s.a.world
 	_, short := s.buy(t, s.pack(t, "pack-11", 11_000_000, 10_000_000, 1), 10_000_000, "pack-11")
 	s.spend(t, 1_000_000, "before-the-lapse")
-	require.Equal(t, []int64{909_090}, lotLegs(t, w, short, "credit_released"))
+	require.Equal(t, map[string]int64{"usage_revenue": 909_090}, revenueIn(t, a.alpha, window(w), "USD"))
 	gift, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000,
 		Source: "critical", SourceID: "lapsing-gift", ExpiresAt: ptr(a.clock.Now().Add(time.Hour))}})
 	require.NoError(t, err)
 
 	// Both lapse and are expired, as the credit-expiry pass and admission do. The
-	// pack's 10 credits left are worth $9.090910; the gift deferred nothing.
+	// pack's 10 credits left are worth $9.090910; the gift is worth nothing.
 	a.clock.Advance(49 * time.Hour)
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-		expired, err := credits.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), "USD")
+		expired, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), "USD")
 		require.EqualValues(t, 15_000_000, expired)
 		return err
 	}))
-	require.Equal(t, []int64{9_090_910}, lotLegs(t, w, short, "credit_breakage"))
-	require.Empty(t, lotLegs(t, w, gift[0].ID, "credit_breakage"), "a gift has no money to break")
-	deferred, released := lotMoney(t, w, short)
-	require.Equal(t, deferred, released)
-	require.EqualValues(t, 9_090_910, glBalance(t, w, "breakage_revenue"))
-
+	require.Equal(t, []int64{-10_000_000}, lotTransactions(t, w, short, "expire"))
+	require.Equal(t, []int64{-5_000_000}, lotTransactions(t, w, gift[0].ID, "expire"))
+	require.Equal(t, map[string]int64{"usage_revenue": 909_090, "breakage_revenue": 9_090_910}, revenueIn(t, a.alpha, window(w), "USD"),
+		"one credit spent at the rate, the ten lapsed are breakage; the gift breaks nothing")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 16_000_000, billing.BalanceTransactionSpend: -1_000_000,
+		billing.BalanceTransactionExpire: -15_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
 	booksAudited(t, w)
 }
 
-// Usage owed beyond the balance is usage revenue receivable. A gift repays
-// it at face against promotional credit, and a gift's spend grosses usage up
-// the same way; a pack's bonus repays at face too, its money at its rate and
-// promotional credit the rest.
+// Usage owed beyond the balance is usage revenue as it accrues. Credit that
+// repays it below its face gave a discount: a gift repays at face with no
+// money, a revenue adjustment of the whole, and a pack's bonus credit the
+// difference between its face and its money. A gift's spend is no revenue.
 func giftSpendAndRepaidOwed(t *testing.T) {
 	s := newPostingShop(t)
 	a, w := s.a, s.a.world
@@ -248,36 +219,28 @@ func giftSpendAndRepaidOwed(t *testing.T) {
 	s.usage(t, 3_000_000, "owed-before-the-gift")
 	gift, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
-	require.EqualValues(t, 3_000_000, booksTotal(t, w, "general", "usage_receivable")[1], "the owed usage accrued receivable")
-	require.Equal(t, []int64{3_000_000}, lotLegs(t, w, gift[0].ID, "promotional_credit_applied"), "the gift repaid it at face")
-	require.Zero(t, glBalance(t, w, "usage_receivable"))
-	require.EqualValues(t, 3_000_000, glBalance(t, w, "usage_revenue"))
+	require.Equal(t, []int64{-3_000_000}, lotTransactions(t, w, gift[0].ID, "owed_repayment"), "the gift repaid it at face")
+	require.Equal(t, map[string]int64{"usage_revenue": 3_000_000, "revenue_adjustments": -3_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
+	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 	balance(t, a.alpha, s.customer, 2_000_000, 0, 2_000_000)
 
-	// $13 of usage: the gift's $2 pays part, grossed up; $11 is owed. The
-	// pack bought next repays the $11 at face: $10 of its money for 11
-	// credits, $1 promotional.
+	// $13 of usage: the gift's $2 pays part; $11 is owed. The pack bought
+	// next repays the $11 at face with $10 of its money for 11 credits: $1
+	// of discount.
 	s.usage(t, 13_000_000, "beyond-the-gift")
 	_, pack := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-	require.Equal(t, []int64{3_000_000, 2_000_000}, lotLegs(t, w, gift[0].ID, "promotional_credit_applied"), "the gift's spend grossed usage up")
-	require.Equal(t, []int64{10_000_000}, lotLegs(t, w, pack, "usage_repaid"))
-	require.Equal(t, []int64{1_000_000}, lotLegs(t, w, pack, "promotional_credit_applied"))
-	require.Empty(t, lotLegs(t, w, pack, "credit_released"))
-	deferred, released := lotMoney(t, w, pack)
-	require.EqualValues(t, 50_000_000, deferred)
-	require.EqualValues(t, 10_000_000, released)
+	require.Equal(t, []int64{-11_000_000}, lotTransactions(t, w, pack, "owed_repayment"))
 	balance(t, a.alpha, s.customer, 44_000_000, 0, 44_000_000)
-
-	require.Zero(t, glBalance(t, w, "usage_receivable"), "the receivable is repaid")
-	require.EqualValues(t, [2]int64{14_000_000, 14_000_000}, booksTotal(t, w, "general", "usage_receivable"))
-	require.EqualValues(t, 16_000_000, glBalance(t, w, "usage_revenue"), "$14 accrued and the gift's $2 grossed up")
-	require.EqualValues(t, -6_000_000, glBalance(t, w, "promotional_credit"))
-	require.EqualValues(t, 40_000_000, glBalance(t, w, "deferred_revenue_credit"))
+	require.Equal(t, map[string]int64{"usage_revenue": 14_000_000, "revenue_adjustments": -4_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
+		"$14 accrued, less the gift's $3 and the bonus credit's $1 that repaid it; the gift's spend is no revenue")
+	require.EqualValues(t, 10_000_000, netRevenueIn(t, a.alpha, window(w), "USD"))
+	require.EqualValues(t, 40_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
+	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)), "the owed is repaid")
 	booksAudited(t, w)
 }
 
-// A $25 refund of a $50 pack withdraws its unspent half and their deferred
-// money; once the rest is spent, a $25 chargeback takes consumed credit,
+// A $25 refund of a $50 pack withdraws its unspent half, whose money its cash
+// returns; once the rest is spent, a $25 chargeback takes consumed credit,
 // contra-revenue; winning the dispute reverses it.
 func creditRefundsAndWonDispute(t *testing.T) {
 	s := newCreditShop(t)
@@ -289,38 +252,29 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	balance(t, a.alpha, s.customer, 16_500_000, 0, 16_500_000)
-	require.Equal(t, []int64{25_000_000}, lotLegs(t, w, lot, "refund_deferred"), "27.5 unspent credits were worth $25")
-	require.Empty(t, lotLegs(t, w, lot, "refund_recognized"))
-	var units int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE book='units' AND transfer_type='credit_adjustment' AND amount=27500000)"+
-		" FROM "+booksTable(w, "ledger_transfers")+" WHERE merchant_id=$1 AND credit_grant_id=$2", w.alpha.MerchantID().UUID(), lot.UUID()).Scan(&units))
-	require.Equal(t, 1, units, "the withdrawn credits go to units_removed")
-	require.EqualValues(t, [2]int64{27_500_000, 0}, booksTotal(t, w, "units", "units_removed"))
+	require.Equal(t, []int64{-27_500_000}, lotTransactions(t, w, lot, "refund"), "27.5 unspent credits were worth $25")
+	require.Equal(t, map[string]int64{"usage_revenue": 10_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "the refund took deferred money only")
+	require.EqualValues(t, 15_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "16.5 credits left are worth $15")
 
 	// The rest is spent: 16.5 credits release the $15 left.
 	s.spend(t, 16_500_000, "the-rest")
-	require.Equal(t, []int64{10_000_000, 15_000_000}, lotLegs(t, w, lot, "credit_released"))
+	require.Equal(t, map[string]int64{"usage_revenue": 25_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 
 	// A $25 chargeback finds only consumed credit.
 	charge, intent := (&mixedSale{a: a, p: s.p}).charge(t, payment)
 	dispute := stripemock.Object{"id": "dp_credit_books", "object": "dispute", "amount": 2500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
 	m := &mixedSale{a: a, p: s.p}
 	m.notice(t, "evt_credit_books_dispute", "charge.dispute.created", dispute)
-	require.Equal(t, []int64{25_000_000}, lotLegs(t, w, lot, "chargeback_recognized"))
-	require.Empty(t, lotLegs(t, w, lot, "chargeback_deferred"))
-	require.EqualValues(t, -25_000_000, glBalance(t, w, "chargebacks"))
-	deferred, released := lotMoney(t, w, lot)
-	require.Equal(t, deferred, released)
+	require.Equal(t, []int64{-27_500_000}, lotTransactions(t, w, lot, "refund"), "nothing was left to withdraw")
+	require.Equal(t, map[string]int64{"usage_revenue": 25_000_000, "chargebacks": -25_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 
-	// Winning the dispute restores the contra-revenue. The unit entries stay.
+	// Winning the dispute restores the contra-revenue. The withdrawal stays.
 	dispute["status"] = "won"
 	m.notice(t, "evt_credit_books_dispute_won", "charge.dispute.closed", dispute)
-	require.Equal(t, []int64{25_000_000}, lotLegs(t, w, lot, "dispute_won"))
-	require.Zero(t, glBalance(t, w, "chargebacks"))
-	require.EqualValues(t, -25_000_000, glBalance(t, w, "cash_clearing"), "the half refunded is gone; the disputed half came back")
-	require.Zero(t, glBalance(t, w, "deferred_revenue_credit"))
-	require.EqualValues(t, 25_000_000, glBalance(t, w, "usage_revenue"))
-	require.EqualValues(t, [2]int64{27_500_000, 0}, booksTotal(t, w, "units", "units_removed"))
 	balance(t, a.alpha, s.customer, 0, 0, 0)
+	require.Equal(t, map[string]int64{"usage_revenue": 25_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
+	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 55_000_000, billing.BalanceTransactionSpend: -27_500_000,
+		billing.BalanceTransactionRefund: -27_500_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
 	booksAudited(t, w)
 }

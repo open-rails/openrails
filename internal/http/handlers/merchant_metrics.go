@@ -138,3 +138,27 @@ func MerchantMetricsBatch(r *httprequest.Request) {
 		r.InternalError("metrics batch failed", err)
 	}
 }
+
+// MerchantRevenueReport handles GET /v1/metrics/revenue-report: an
+// accounting month's revenue figures, read on the deployment's clock.
+func MerchantRevenueReport(r *httprequest.Request) {
+	svc := r.State.MetricsService
+	if svc == nil {
+		r.ErrorCode(billing.CodeServiceUnavailable, "metrics service not configured")
+		return
+	}
+	var params billing.GetRevenueReportParams
+	if !r.BindQuery(&params) {
+		return
+	}
+	report, err := svc.RevenueReport(r.Request.Context(), params.Month, r.Clock.Now().UTC())
+	if errors.Is(err, metrics.ErrRevenueMonth) {
+		r.APIError(api.NewAPIError(http.StatusBadRequest, api.ErrorTypeInvalidRequest, billing.CodeInvalidParam, err.Error()).WithParam("month"))
+		return
+	}
+	if err != nil {
+		r.InternalError("revenue report failed", err)
+		return
+	}
+	r.JSON(http.StatusOK, report)
+}

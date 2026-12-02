@@ -30,12 +30,12 @@ func (q *Queries) CatalogApplicationsAfterRevisionExist(ctx context.Context, arg
 	return exists, err
 }
 
-const checkBillingRestoreLedger = `-- name: CheckBillingRestoreLedger :exec
-SELECT billing.check_billing_restore_ledger($1::uuid)
+const checkBillingRestoreBalances = `-- name: CheckBillingRestoreBalances :exec
+SELECT billing.check_billing_restore_balances($1::uuid)
 `
 
-func (q *Queries) CheckBillingRestoreLedger(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, checkBillingRestoreLedger, merchantID)
+func (q *Queries) CheckBillingRestoreBalances(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, checkBillingRestoreBalances, merchantID)
 	return err
 }
 

@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money/books"
+	"github.com/open-rails/openrails/internal/servicelog"
 )
 
 // Changed records what a write of the access windows changed.
@@ -20,7 +20,7 @@ func Changed(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, access [
 	if len(access) == 0 {
 		return nil
 	}
-	if err := books.SyncAccessEnds(ctx, q, merchantID, access); err != nil {
+	if err := servicelog.EndAccess(ctx, q, merchantID, access); err != nil {
 		return err
 	}
 	if err := q.ReleaseEndedAccessClaims(ctx, gen.ReleaseEndedAccessClaimsParams{MerchantID: merchantID, Ids: access}); err != nil {

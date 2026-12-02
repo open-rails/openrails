@@ -236,6 +236,7 @@ Revenue, sales and the dashboard, read-only, with `RouteGroups.Metrics`.
 | POST | `/v1/metrics/batch` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | `QueryMetricsBatchParams` | 200 `application/x-ndjson` of `MetricsBatchAnswer` |  |
 | GET | `/v1/metrics/schema` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | — | 200 `MetricsSchema` |  |
 | GET | `/v1/metrics/dispute-programs` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | — | 200 `ListPage<DisputeStanding>` |  |
+| GET | `/v1/metrics/revenue-report` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | — | 200 `RevenueReport` |  |
 | GET | `/v1/metrics/dashboard` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | — | 200 `Dashboard` |  |
 
 ## Access
