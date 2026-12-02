@@ -1,6 +1,6 @@
 # Credits
 
-A customer's prepaid balance in a currency is a set of credit lots: staff grants, credit packs and deposits a customer buys, and the credit a recurring plan delivers each paid cycle. Usage and running charges spend the lots soonest expiry first; a lot expires at its deadline. When a payment that bought prepaid credit is reversed, settlement removes up to the matching amount of credit from the customer's available balance. Each lot is a `credit_lots` row; every movement of its units is a `balance_transactions` row naming it in `lot_id`, and the customer's `balances` row moves with it ([revenue and balances](revenue.md)). A paid lot's money is recognised on read as its units move.
+A customer's prepaid balance in a currency is a set of credit lots: staff grants, credit packs and deposits a customer buys, and the credit a recurring plan delivers each paid cycle. Usage and running charges spend the lots soonest expiry first; a lot expires at its deadline. When a payment that bought prepaid credit is reversed, settlement removes up to the matching amount of credit from the customer's available balance. Each lot is a `credit_lots` row; every movement of its units is a `balance_transactions` row naming it in `lot_id`, and the customer's `money_accounts` row moves with it ([revenue and balances](revenue.md)). A paid lot's money is recognised on read as its units move.
 
 ## Concepts
 
@@ -126,7 +126,7 @@ Checks:
 The credit expiry pass uses `credit_lots_expiry_due_idx`; daily usage postings use `money_accounts_usage_post_due_at_idx`. Running accrual schedules checks only for affected balances. A balance reads its `money_accounts` row, its pending amounts and its running charges' rows. Lot reads are per customer and currency, and read a lot's columns, not its transactions: exhausted lots leave `credit_lots_live_idx`.
 
 Checks:
-- `ListDueCreditExpiries` and `ListDueUsagePending` filter on the due instant and page in key order.
+- `ListDueCreditExpiries` and `ListDueUsagePostings` filter on the due instant and page in key order.
 
 ### 8. Abuse protection
 Customers buy credit only through checkout (`POST /v1/me/invoices`: the `purchase` bucket and card-testing checks). `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `UpdateCustomer`, `ResetCustomerLimit`, `CreateCreditGrants` and `CreateProductAccess`; going over locks the invoker out for an hour. An application acting as itself is not metered. Lease syncs are server-to-server; they, the customer's balance reads and its low-balance line are in no bucket.

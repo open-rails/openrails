@@ -111,7 +111,7 @@ Checks:
 ### 7. Work scales with activity
 The daily posting reads only customers due (`money_accounts_usage_post_due_at_idx`), in keyset pages of 200: about one posting per active customer a day, each reading that customer's running totals (its open periods' posted rows and what its leases settled since) and its unposted running charges (`running_charges_unposted_idx`); a period whose price fell in a merchant's unit also reads the receipts cut since its start (`usage_receipts_customer_idx`). The usage pass reads due accounts (`money_accounts_usage_due_at_idx`) and due collections (`next_collection_attempt_at`). A sync reads its customers' period positions, lot lapses and its views' limit rows in one query each; a balance and a posting never read the store's rollups (OR-J25-S43, OR-J24-S52). Running totals stay bounded by open periods and the leases since the last posting: a posting folds what it took into one row per period, meter cell and print.
 Checks:
-- `UsagePostingWorker.Pass` pages `ListDueUsagePending`; an idle pass reads no row.
+- `UsagePostingWorker.Pass` pages `ListDueUsagePostings`; an idle pass reads no row.
 - OR-J26-S40 and OR-J26-S52 bound the usage pass.
 
 ### 8. Abuse protection

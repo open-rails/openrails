@@ -46,8 +46,13 @@ func (s Settings) EffectiveTier(assigned, earned *string, pending bool) (string,
 	if earned != nil {
 		tier = *earned
 	}
+	// A stale earned tier the rules no longer declare ranks as the default.
+	earnedRank := s.tierRank(tier)
+	if !slices.Contains(s.TierOrder, tier) {
+		earnedRank = 0
+	}
 	switch {
-	case assigned != nil && s.tierRank(*assigned) > s.tierRank(tier):
+	case assigned != nil && s.tierRank(*assigned) > earnedRank:
 		return *assigned, billing.TrustLevelExplicit, nil
 	case tier == DefaultTrustLevel:
 		return tier, billing.TrustLevelDefault, nil
