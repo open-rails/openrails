@@ -195,6 +195,15 @@ func (q *Queries) ListLiveMerchantsByGroupIDs(ctx context.Context, groupIds []st
 	return items, nil
 }
 
+const lockMerchantCreator = `-- name: LockMerchantCreator :exec
+SELECT pg_advisory_lock(hashtextextended('openrails.merchant_creation:' || $1::text, 0))
+`
+
+func (q *Queries) LockMerchantCreator(ctx context.Context, ownerUserID string) error {
+	_, err := q.db.Exec(ctx, lockMerchantCreator, ownerUserID)
+	return err
+}
+
 const lockMerchantManifestBootstrap = `-- name: LockMerchantManifestBootstrap :exec
 SELECT pg_advisory_lock($1::bigint)
 `

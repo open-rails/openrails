@@ -9,6 +9,7 @@ import (
 	"github.com/open-rails/authkit/iam"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 )
 
 // MerchantCreationConfig declares a hosted deployment's policy for merchant
@@ -77,7 +78,8 @@ func (c *ControlPlane) holdsRootRole(ctx context.Context, userID, role string) (
 }
 
 // EnforceMerchantCreationPolicy applies the declared creation policy to a new
-// merchant a user claims: the name claim rules, then the admission gate.
+// merchant a user claims: the name claim rules, a verified email, then the
+// admission gate. Hold LockMerchantCreator from it until the merchant exists.
 // No-op without a declared policy or for an operator (empty ownerUserID).
 func (c *ControlPlane) EnforceMerchantCreationPolicy(ctx context.Context, name, ownerUserID string) error {
 	ownerUserID = strings.TrimSpace(ownerUserID)
@@ -87,10 +89,39 @@ func (c *ControlPlane) EnforceMerchantCreationPolicy(ctx context.Context, name, 
 	if err := c.authorizeNameClaim(ctx, name, ownerUserID); err != nil || c.merchantCreation == nil {
 		return err
 	}
+	u, err := c.client.User(ctx, iam.UserByID(ownerUserID))
+	if err != nil {
+		return fmt.Errorf("resolve creating user: %w", err)
+	}
+	if !u.EmailVerified {
+		return billing.ErrMerchantCreationEmailUnverified
+	}
 	if admit := c.merchantCreation.Admission; admit != nil {
 		if err := admit(ctx, billing.NormalizeMerchantSlug(name), ownerUserID); err != nil {
 			return fmt.Errorf("%w: %w", billing.ErrMerchantCreationRefused, err)
 		}
 	}
 	return nil
+}
+
+// LockMerchantCreator serializes ownerUserID's merchant claims, so an
+// allowance counted by the admission gate still holds when the merchant is
+// created: concurrent claims are admitted one at a time. The release closes
+// the lock's session. A claim without a user or a creation policy takes none.
+func (c *ControlPlane) LockMerchantCreator(ctx context.Context, ownerUserID string) (func(), error) {
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	if c == nil || c.merchantCreation == nil || ownerUserID == "" {
+		return func() {}, nil
+	}
+	pooled, err := c.pool.Raw().Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("merchant creation: acquire lock connection: %w", err)
+	}
+	conn := pooled.Hijack()
+	release := func() { _ = conn.Close(context.WithoutCancel(ctx)) }
+	if err := gen.New(conn).LockMerchantCreator(ctx, ownerUserID); err != nil {
+		release()
+		return nil, fmt.Errorf("merchant creation: lock %s: %w", ownerUserID, err)
+	}
+	return release, nil
 }

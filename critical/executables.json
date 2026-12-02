@@ -867,6 +867,12 @@
     "OR-J32-S11": [
       "TestMerchantHost/OR-J32-S11/deleting-a-merchant-deletes-its-permission-group"
     ],
+    "OR-J32-S14": [
+      "TestMerchantHost/OR-J32-S14/a-users-concurrent-claims-create-no-more-merchants-than-the-free-allowance"
+    ],
+    "OR-J32-S15": [
+      "TestMerchantHost/OR-J32-S15/under-a-creation-policy-a-user-whose-email-is-unverified-claims-no-merchant"
+    ],
     "OR-J34-S01": [
       "TestDestructiveControls/OR-J34-S01/ceiling-persists-original-actor-target-and-denied-effect"
     ],
