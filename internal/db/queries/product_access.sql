@@ -442,35 +442,6 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY s.current_period_ends_at, s.id
 LIMIT sqlc.arg(row_limit)::int;
 
--- derive.wallet.missing: succeeded Solana wallet payments with a stored access
--- window (metadata.expiration_rfc3339) and no access. The stored expiry makes the
--- window [occurred_at, expiration) unambiguous, so unlike derive.grant.missing
--- this auto-repairs.
--- name: ListUngrantedWalletPayments :many
-SELECT DISTINCT p.id, p.customer_id, p.occurred_at,
-       (p.metadata->>'expiration_rfc3339')::timestamptz AS expires_at, l.product_id
-FROM billing.payments p
-JOIN billing.invoice_lines l ON l.invoice_id = p.invoice_id AND l.merchant_id = p.merchant_id AND l.product_id IS NOT NULL
-WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR p.customer_id = sqlc.narg(customer_id)::uuid)
-  AND p.deleted_at IS NULL
-  AND p.rail = 'solana'
-  AND p.reversal_kind IS NULL
-  AND p.amount > 0
-  AND p.subscription_id IS NULL
-  AND p.metadata->>'expiration_rfc3339' IS NOT NULL
-  AND p.metadata->>'expiration_rfc3339' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
-  AND (p.metadata->>'expiration_rfc3339')::timestamptz > p.occurred_at
-  AND (p.metadata->>'expiration_rfc3339')::timestamptz >= sqlc.arg(scan_since)::timestamptz
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.product_access pa
-      WHERE pa.merchant_id = p.merchant_id
-        AND ((pa.source_type = 'purchase' AND pa.source_id = p.id::text) OR pa.payment_id = p.id)
-  )
-  AND NOT EXISTS (SELECT 1 FROM billing.credit_lots c WHERE c.merchant_id = p.merchant_id AND c.payment_id = p.id)
-ORDER BY p.occurred_at, p.id
-LIMIT sqlc.arg(row_limit)::int;
-
 -- name: ListInitialMembershipAccess :many
 -- The source's grants starting before the accepted initial period ends, as
 -- granted: later revocations and bounds do not rewrite this initial history.

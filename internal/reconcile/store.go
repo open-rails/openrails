@@ -322,9 +322,9 @@ const FindingAccessUnjustified = "derive.access.unjustified"
 // Extend the sets here, not the queries, when a type joins a gauge.
 var (
 	// OrphanedFindingTypes: paying without access (money collected,
-	// entitlement absent or wrongly revoked). derive.subscription.missing and
-	// derive.wallet.missing are auto-repaired in the same sweep and never sit
-	// open, so only the admin-side derive.grant.missing counts.
+	// entitlement absent or wrongly revoked). derive.subscription.missing is
+	// auto-repaired in the same sweep and never sits open, so only the
+	// admin-side derive.grant.missing counts.
 	OrphanedFindingTypes = []string{
 		"derive.grant.missing",
 	}
