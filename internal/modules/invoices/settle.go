@@ -71,6 +71,13 @@ type Enrolled struct {
 	PriceID *uuid.UUID
 }
 
+// ProviderBills reports a first payment that opened a subscription its
+// provider bills whether or not OpenRails records it (a CCBill sale): it
+// lands beside what the customer holds, and the duplicate finding takes over.
+func (c *Charge) ProviderBills() bool {
+	return c != nil && c.Enrolled != nil && models.ProviderCollectionPolicy(c.Rail) != models.CollectionPolicyEngine
+}
+
 // lineage is the agreement references the charge leaves on the card.
 func (c *Charge) lineage() *paycharge.Mandate {
 	if c.Cites != nil {
@@ -217,7 +224,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 		return OutcomeRefunded, intents.RefundLatePayment(ctx, d, payment, s.Clock)
 	}
 	var owned []intents.OwnedLine
-	if payment != nil && (invoice.Origin == string(billing.InvoiceOriginMerchant) || invoice.Origin == string(billing.InvoiceOriginCheckout)) {
+	if payment != nil && !charge.ProviderBills() && (invoice.Origin == string(billing.InvoiceOriginMerchant) || invoice.Origin == string(billing.InvoiceOriginCheckout)) {
 		taken, err := Owned(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Lines, now)
 		if err != nil {
 			return "", err
