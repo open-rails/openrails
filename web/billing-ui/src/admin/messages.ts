@@ -1082,8 +1082,8 @@ export const billingAdminMessages = {
   "Clear this hold?": "Clear this hold?",
   "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.":
     "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.",
-  "The waiting contact erasures run. Someone other than the person whose erasure it stopped must clear it.":
-    "The waiting contact erasures run. Someone other than the person whose erasure it stopped must clear it.",
+  "The waiting contact erasures run. Someone other than the person who asked for the erasure it stopped must clear it.":
+    "The waiting contact erasures run. Someone other than the person who asked for the erasure it stopped must clear it.",
   "Reason (required)": "Reason (required)",
   "Hold cleared": "Hold cleared",
   "Clearing…": "Clearing…",
