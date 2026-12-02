@@ -53,12 +53,12 @@ UPDATE billing.psp_reads
 SET due_at = sqlc.arg(due_at)::timestamptz, attempts = attempts + 1, last_read_at = sqlc.arg(read_at)::timestamptz, last_error = sqlc.narg(last_error)::text, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]);
 
--- name: ExpeditePSPVerifications :many
--- An operator refresh makes the merchant's queued verifications due now and
--- answers their PSPs, each once.
+-- name: ExpeditePSPReads :many
+-- An operator refresh makes the merchant's queued reads due now, a failed
+-- one's backoff included, and answers their PSPs, each once.
 WITH expedited AS (
     UPDATE billing.psp_reads SET due_at = LEAST(due_at, sqlc.arg(now)::timestamptz), updated_at = now()
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND reason = 'unverified'
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     RETURNING psp_id
 )
 SELECT DISTINCT psp_id FROM expedited ORDER BY psp_id;
