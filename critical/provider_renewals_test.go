@@ -318,8 +318,8 @@ func TestProviderRenewals(t *testing.T) {
 }
 
 // ccbillRebill is alice's CCBill membership, imported paid through a day
-// past its start, an hour into the day after its paid-through: its rebill is
-// due.
+// past its start, ten days ago, an hour into the day after its paid-through:
+// its rebill is due.
 type ccbillRebill struct {
 	a        *authorityWorld
 	customer billing.CustomerID
@@ -331,12 +331,13 @@ type ccbillRebill struct {
 func newCCBillRebill(t *testing.T) *ccbillRebill {
 	t.Helper()
 	a := ccbillWebhookWorld(t, func(w *world) {
-		now := w.clock.Now().UTC()
+		// Ten days back: its rebills land before the database's now.
+		now := w.clock.Now().UTC().Add(-10 * 24 * time.Hour)
 		at := now.Truncate(24 * time.Hour).Add(time.Hour)
 		if at.After(now) {
 			at = at.Add(-24 * time.Hour)
 		}
-		w.clock.Advance(at.Sub(now))
+		w.clock.Advance(at.Sub(w.clock.Now()))
 	})
 	price := ccbillMemberPrice(t, a.alpha)
 	c := &ccbillRebill{a: a, customer: customerOf(a.alice)}

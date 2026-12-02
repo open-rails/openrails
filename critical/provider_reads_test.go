@@ -77,7 +77,9 @@ func TestProviderReads(t *testing.T) {
 		require.Nil(t, currency, "CCBill states no currency for the decline, so the attempt records none")
 		require.Zero(t, amount, "nor the price's amount")
 		require.NotNil(t, due, "the decline attempted a renewal")
-		renewals, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID})
+		// The import's sale was CCBill's rebill of the period before: the
+		// decline's renewal is the one due since.
+		renewals, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID, DueSince: now})
 		require.NoError(t, err)
 		require.Len(t, renewals.Items, 1)
 		require.True(t, renewals.Items[0].DueAt.Equal(*due))
