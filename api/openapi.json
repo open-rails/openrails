@@ -18616,7 +18616,6 @@
                 "type": "string",
                 "enum": [
                   "billing_address",
-                  "card",
                   "ip"
                 ]
               },
@@ -18626,16 +18625,6 @@
             ]
           },
           "billing_country": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "card_country": {
             "oneOf": [
               {
                 "type": "string"
@@ -18677,7 +18666,6 @@
           "country",
           "country_source",
           "billing_country",
-          "card_country",
           "ip_country",
           "language",
           "attribution"
@@ -20063,10 +20051,6 @@
             "type": "string",
             "format": "date-time"
           },
-          "last_seen_at": {
-            "type": "string",
-            "format": "date-time"
-          },
           "settings": {
             "$ref": "#/components/schemas/CustomerSettings"
           },
@@ -20097,7 +20081,6 @@
           "id",
           "contact",
           "created_at",
-          "last_seen_at",
           "settings",
           "balances",
           "default_payment_method_id",

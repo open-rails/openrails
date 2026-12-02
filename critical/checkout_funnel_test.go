@@ -397,7 +397,6 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, "FR", *facts.IPCountry)
 		require.Equal(t, "FR", *facts.Country)
 		require.Equal(t, billing.CountrySourceIP, *facts.CountrySource)
-		require.Nil(t, facts.CardCountry, "card country is not recorded yet")
 		billingDE := &billing.BillingDetails{Address: &billing.BillingAddress{Country: ptr("de")}}
 		status, _ := payCheckout(t, a, invoice, billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billingDE}, "funnel-country-pay", map[string]string{"CF-IPCountry": "US", "CF-Connecting-IP": client, "X-Forwarded-For": viaCloudflare(client)})
 		require.Equal(t, http.StatusOK, status)

@@ -160,7 +160,6 @@ type BillingCheckoutSession struct {
 	OpenedAt             *time.Time
 	SubmittedAt          *time.Time
 	BillingCountry       *string
-	CardCountry          *string
 	IpCountry            *string
 	Language             *string
 	AttributionSource    *string
@@ -292,9 +291,8 @@ type BillingCustomer struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 	// The trusted issuer of the subject id, fixed at creation; NULL for the host's own users.
-	Issuer     *string
-	CreatedAt  time.Time
-	LastSeenAt time.Time
+	Issuer    *string
+	CreatedAt time.Time
 	// The staff-assigned billing policy by name; NULL follows the tier, then the default.
 	BillingPolicy *string
 	// When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.

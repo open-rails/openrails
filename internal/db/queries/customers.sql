@@ -2,15 +2,6 @@
 -- issuer's stable UUID subject, issuer NULL for the host's own users. The same
 -- person can have independent billing relationships with merchants.
 
--- name: EnsureCustomer :one
--- Refresh only the selected merchant's row. A new row is the host's own
--- user's (NULL issuer); an existing row keeps its issuer, which is identity.
-INSERT INTO billing.customers (id, merchant_id)
-VALUES (sqlc.arg(id), sqlc.arg(merchant_id))
-ON CONFLICT (merchant_id, id) DO UPDATE SET
-  last_seen_at = now()
-RETURNING *;
-
 -- name: CreateCustomer :exec
 -- A customer's first authenticated request makes its row with the issuer of
 -- its subject (NULL: the host's own users). An existing row is unchanged.

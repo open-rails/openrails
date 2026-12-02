@@ -98,7 +98,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		require.EqualValues(t, 1, provider.calls.Load())
 		after, err := a.alpha.GetCustomer(t.Context(), customer)
 		require.NoError(t, err)
-		require.Equal(t, before.LastSeenAt, after.LastSeenAt, "reading proof must not refresh or admit the customer")
+		require.Equal(t, before.CreatedAt, after.CreatedAt, "reading proof must not admit the customer again")
 		other := billing.CustomerID(uuid.MustParse(a.bob.ID))
 		present(t, a.auth, request, a.bobToken)
 		missing, err := provider.Authenticate(request)
