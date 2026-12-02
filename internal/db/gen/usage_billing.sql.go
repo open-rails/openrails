@@ -51,7 +51,7 @@ ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
     usage_billing_anchor = COALESCE(a.usage_billing_anchor, EXCLUDED.usage_billing_anchor),
     usage_next_bill_at = COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at),
     usage_due_at = LEAST(a.usage_due_at, COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at))
-RETURNING merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, default_payment_method_id, collection_revoked_at, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, created_at, updated_at
+RETURNING merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, created_at, updated_at
 `
 
 type EnsureUsageBillingAccountParams struct {
@@ -84,8 +84,6 @@ func (q *Queries) EnsureUsageBillingAccount(ctx context.Context, arg EnsureUsage
 		&i.BalanceOpenedAt,
 		&i.BillingMode,
 		&i.CreditLimitAmount,
-		&i.DefaultPaymentMethodID,
-		&i.CollectionRevokedAt,
 		&i.AssignedTier,
 		&i.EarnedTier,
 		&i.TierNextAt,

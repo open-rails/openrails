@@ -2869,6 +2869,15 @@
     "OR-J26-S65": [
       "TestUsageBillingContracts/OR-J26-S65/customer-balances-show-the-admitted-mode-prepaid-without-a-card-and-arrears-with-one"
     ],
+    "OR-J26-S70": [
+      "TestUsageBillingContracts/OR-J26-S70/eur-usage-is-collected-on-the-one-default-card"
+    ],
+    "OR-J26-S71": [
+      "TestUsageBillingContracts/OR-J26-S71/one-revocation-bills-and-holds-every-currency-until-the-default-is-set-again"
+    ],
+    "OR-J26-S72": [
+      "TestUsageBillingContracts/OR-J26-S72/a-usdc-account-stays-prepaid-with-a-default-card-and-no-card-is-charged"
+    ],
     "OR-J26-S73": [
       "TestUsageBillingContracts/OR-J26-S73/a-restored-account-keeps-its-due-date-and-bills-once"
     ],
@@ -3724,6 +3733,12 @@
     ],
     "OR-J12-S83": [
       "TestCustomerAddress/OR-J12-S83/a-customers-own-card-payment-reaches-nmi-with-its-address-and-a-renewal-without"
+    ],
+    "OR-J12-S84": [
+      "TestPaymentMethodContracts/OR-J12-S84/one-default-pays-a-usd-and-a-eur-subscription-without-a-card-of-their-own"
+    ],
+    "OR-J12-S85": [
+      "TestPaymentMethodContracts/OR-J12-S85/a-default-change-is-refused-when-a-following-subscription-is-on-another-psp-account"
     ],
     "OR-J07-S18": [
       "TestDirectoryAuthority/OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log"

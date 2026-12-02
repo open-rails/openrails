@@ -209,7 +209,6 @@ export const en = {
     fallbackBrand: "Card",
     expires: "Expires {date}",
     usedBy: "Used by {names}",
-    defaultFor: "Default for {currencies}",
     makeDefault: "Make default",
     defaultUpdated: "Default card updated.",
     remove: "Remove",

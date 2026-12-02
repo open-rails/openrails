@@ -397,7 +397,6 @@ export const billingAdminMessages = {
   Declines: "Declines",
   "Default price": "Default price",
   "Default rate": "Default rate",
-  "Default · ": "Default · ",
   "Define the event fields OpenRails will aggregate. Your host still reports each event through the usage API.":
     "Define the event fields OpenRails will aggregate. Your host still reports each event through the usage API.",
   "Define usage streams and the default rates charged when usage is recorded. Applications report the events separately.":

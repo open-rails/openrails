@@ -75,7 +75,7 @@ import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import { cn } from "#orck/admin/lib/utils"
 
 import { CustomerInvoiceProfileSection } from "./invoice-profile"
-import { DefaultCardBadges } from "./default-card-badges"
+import { DefaultCardBadge } from "./default-card-badge"
 import { SharedCardNote } from "./shared-cards"
 import { CustomerCreditSupportSection } from "./credits"
 import { SpendingLimits } from "./spending-limits"
@@ -522,7 +522,7 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
                   <AdminMessage id={" · exp "} />
                   {formatCardExpiry(pm.card)}
                 </p>
-                <DefaultCardBadges currencies={pm.default_currencies ?? []} />
+                {pm.default && <DefaultCardBadge />}
                 {canUpdate && pm.rail === "nmi" && pm.status !== "removed" && (
                   <Button
                     size="sm"

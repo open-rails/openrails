@@ -166,13 +166,13 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 
 -- name: ResumeStoppedUsageCollection :execrows
 -- A customer designating a collection card did what a stopped or parked
--- collection waited for: its usage invoices are due again at once.
--- Uncollectible ones need the merchant, and live collections belong to their
--- verifier.
+-- collection waited for: its usage invoices in every currency are due again
+-- at once. Uncollectible ones need the merchant, and live collections belong
+-- to their verifier.
 UPDATE billing.invoices
 SET next_collection_attempt_at = GREATEST(sqlc.arg(now)::timestamptz, due_at),
     updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND origin = 'usage' AND status = 'open' AND amount_paid < total
   AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at IS NULL;
@@ -185,13 +185,13 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 ORDER BY accrued_at
 LIMIT 1;
 
--- name: ListOpenUsageInvoicesOfCurrency :many
--- The customer's open usage invoices in the currency, oldest first: at most a
--- few, each a closed billing window.
+-- name: ListOpenUsageInvoices :many
+-- The customer's open usage invoices in every currency, oldest first in
+-- each: at most a few, each a closed billing window.
 SELECT * FROM billing.invoices
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND origin = 'usage' AND status = 'open' AND amount_paid < total
-ORDER BY created_at, id
+ORDER BY currency, created_at, id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: PayUsageInvoice :one

@@ -513,7 +513,14 @@ func (s *MoneyService) capacityFloor(ctx context.Context, q *gen.Queries, mercha
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, err
 	}
-	arrears := err == nil && billingMode(settings) == BillingModeArrears && settings.CollectionRevokedAt == nil
+	arrears := err == nil && billingMode(settings) == BillingModeArrears
+	if arrears {
+		c, err := readCollection(ctx, q, merchantID, customer)
+		if err != nil {
+			return 0, 0, err
+		}
+		arrears = !c.revoked
+	}
 	floor, _ = capacityFloors(arrears, ownCreditLimit(settings), owed, overdraft)
 	return floor, owed, nil
 }

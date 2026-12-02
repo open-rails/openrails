@@ -1280,10 +1280,10 @@ const listAtRiskSubscriptionsPage = `-- name: ListAtRiskSubscriptionsPage :many
 SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.resumed_at, sub.provider_read_at FROM billing.subscriptions sub
 WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-                 LEFT JOIN billing.money_accounts ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
-                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
+                 LEFT JOIN billing.customers dc ON dc.merchant_id = s.merchant_id AND dc.id = s.customer_id
+                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
-                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
+                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, dc.default_payment_method_id) END
                  LEFT JOIN unnest($1::uuid[], $2::text[]) AS d (customer_id, currency)
                      ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
@@ -1448,10 +1448,10 @@ const listAtRiskSubscriptionsPageByCanceledAt = `-- name: ListAtRiskSubscription
 SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.resumed_at, sub.provider_read_at FROM billing.subscriptions sub
 WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-                 LEFT JOIN billing.money_accounts ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
-                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
+                 LEFT JOIN billing.customers dc ON dc.merchant_id = s.merchant_id AND dc.id = s.customer_id
+                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
-                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
+                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, dc.default_payment_method_id) END
                  LEFT JOIN unnest($1::uuid[], $2::text[]) AS d (customer_id, currency)
                      ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
@@ -1615,10 +1615,10 @@ const listAtRiskSubscriptionsPageByPeriodEnd = `-- name: ListAtRiskSubscriptions
 SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.resumed_at, sub.provider_read_at FROM billing.subscriptions sub
 WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-                 LEFT JOIN billing.money_accounts ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
-                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
+                 LEFT JOIN billing.customers dc ON dc.merchant_id = s.merchant_id AND dc.id = s.customer_id
+                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
-                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
+                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, dc.default_payment_method_id) END
                  LEFT JOIN unnest($1::uuid[], $2::text[]) AS d (customer_id, currency)
                      ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
@@ -1782,10 +1782,10 @@ const listAtRiskSubscriptionsPageByStart = `-- name: ListAtRiskSubscriptionsPage
 SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.resumed_at, sub.provider_read_at FROM billing.subscriptions sub
 WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-                 LEFT JOIN billing.money_accounts ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
-                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
+                 LEFT JOIN billing.customers dc ON dc.merchant_id = s.merchant_id AND dc.id = s.customer_id
+                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
-                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
+                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, dc.default_payment_method_id) END
                  LEFT JOIN unnest($1::uuid[], $2::text[]) AS d (customer_id, currency)
                      ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
@@ -3241,9 +3241,8 @@ func (q *Queries) ListSubscriptionsByPSPSubIDs(ctx context.Context, arg ListSubs
 
 const listSubscriptionsFollowingDefault = `-- name: ListSubscriptionsFollowingDefault :many
 SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at FROM billing.subscriptions s
-JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid
-  AND p.currency = $3::text
+  AND s.price_id IS NOT NULL
   AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe') AND s.collection_policy IN ('engine', 'nmi_schedule')
   AND s.deleted_at IS NULL
   AND (s.status IN ('active', 'past_due', 'awaiting_method')
@@ -3257,14 +3256,13 @@ FOR NO KEY UPDATE OF s
 type ListSubscriptionsFollowingDefaultParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	Currency   string
 }
 
-// A customer's card subscriptions in one currency that follow their default
-// card and still use it: live ones, and canceled ones whose recurring
-// agreement a resume would charge under. Locked for the move, in id order.
+// A customer's card subscriptions that follow their default card and still
+// use it: live ones, and canceled ones whose recurring agreement a resume
+// would charge under. Locked for the move, in id order.
 func (q *Queries) ListSubscriptionsFollowingDefault(ctx context.Context, arg ListSubscriptionsFollowingDefaultParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, listSubscriptionsFollowingDefault, arg.MerchantID, arg.CustomerID, arg.Currency)
+	rows, err := q.db.Query(ctx, listSubscriptionsFollowingDefault, arg.MerchantID, arg.CustomerID)
 	if err != nil {
 		return nil, err
 	}

@@ -52,10 +52,11 @@ SELECT
     COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
               WHERE p.merchant_id = a.merchant_id AND p.customer_id = a.customer_id AND p.currency = a.currency), 0)::bigint AS pending,
     -- A revoked collection agreement leaves only the balance to spend.
-    CASE WHEN a.collection_revoked_at IS NULL THEN COALESCE(a.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
+    CASE WHEN c.collection_revoked_at IS NULL THEN COALESCE(a.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(a.credit_limit_amount, 0)::bigint AS credit_limit_amount,
     GREATEST(a.owed, 0)::bigint AS outstanding_owed
 FROM billing.money_accounts a
+JOIN billing.customers c ON c.merchant_id = a.merchant_id AND c.id = a.customer_id
 WHERE a.merchant_id = $1::uuid
   AND a.customer_id = $2::uuid
   AND a.currency = $3::text
@@ -93,7 +94,7 @@ func (q *Queries) GetAdmissionCapacity(ctx context.Context, arg GetAdmissionCapa
 
 const getMoneyAccount = `-- name: GetMoneyAccount :one
 
-SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, default_payment_method_id, collection_revoked_at, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, created_at, updated_at FROM billing.money_accounts
+SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, created_at, updated_at FROM billing.money_accounts
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3
 LIMIT 1
 `
@@ -121,8 +122,6 @@ func (q *Queries) GetMoneyAccount(ctx context.Context, arg GetMoneyAccountParams
 		&i.BalanceOpenedAt,
 		&i.BillingMode,
 		&i.CreditLimitAmount,
-		&i.DefaultPaymentMethodID,
-		&i.CollectionRevokedAt,
 		&i.AssignedTier,
 		&i.EarnedTier,
 		&i.TierNextAt,
@@ -359,7 +358,7 @@ func (q *Queries) ListCustomersBalances(ctx context.Context, arg ListCustomersBa
 }
 
 const listCustomersMoneyAccounts = `-- name: ListCustomersMoneyAccounts :many
-SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, default_payment_method_id, collection_revoked_at, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, created_at, updated_at FROM billing.money_accounts
+SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, created_at, updated_at FROM billing.money_accounts
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
 ORDER BY customer_id, currency
 LIMIT $3::int
@@ -390,8 +389,6 @@ func (q *Queries) ListCustomersMoneyAccounts(ctx context.Context, arg ListCustom
 			&i.BalanceOpenedAt,
 			&i.BillingMode,
 			&i.CreditLimitAmount,
-			&i.DefaultPaymentMethodID,
-			&i.CollectionRevokedAt,
 			&i.AssignedTier,
 			&i.EarnedTier,
 			&i.TierNextAt,
@@ -414,38 +411,31 @@ func (q *Queries) ListCustomersMoneyAccounts(ctx context.Context, arg ListCustom
 	return items, nil
 }
 
-const listDefaultPaymentMethodsByCustomers = `-- name: ListDefaultPaymentMethodsByCustomers :many
-SELECT customer_id, currency, default_payment_method_id::uuid AS default_payment_method_id
-FROM billing.money_accounts
-WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-  AND default_payment_method_id IS NOT NULL
+const listMoneyAccountCurrencies = `-- name: ListMoneyAccountCurrencies :many
+SELECT currency FROM billing.money_accounts
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
+ORDER BY currency
 `
 
-type ListDefaultPaymentMethodsByCustomersParams struct {
-	MerchantID  uuid.UUID
-	CustomerIds []uuid.UUID
+type ListMoneyAccountCurrenciesParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
 }
 
-type ListDefaultPaymentMethodsByCustomersRow struct {
-	CustomerID             uuid.UUID
-	Currency               string
-	DefaultPaymentMethodID uuid.UUID
-}
-
-// Each customer's default card per currency.
-func (q *Queries) ListDefaultPaymentMethodsByCustomers(ctx context.Context, arg ListDefaultPaymentMethodsByCustomersParams) ([]ListDefaultPaymentMethodsByCustomersRow, error) {
-	rows, err := q.db.Query(ctx, listDefaultPaymentMethodsByCustomers, arg.MerchantID, arg.CustomerIds)
+// Every currency the customer has an account in.
+func (q *Queries) ListMoneyAccountCurrencies(ctx context.Context, arg ListMoneyAccountCurrenciesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listMoneyAccountCurrencies, arg.MerchantID, arg.CustomerID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListDefaultPaymentMethodsByCustomersRow
+	var items []string
 	for rows.Next() {
-		var i ListDefaultPaymentMethodsByCustomersRow
-		if err := rows.Scan(&i.CustomerID, &i.Currency, &i.DefaultPaymentMethodID); err != nil {
+		var currency string
+		if err := rows.Scan(&currency); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, currency)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -454,8 +444,8 @@ func (q *Queries) ListDefaultPaymentMethodsByCustomers(ctx context.Context, arg 
 }
 
 const listMoneyAccountsByCustomer = `-- name: ListMoneyAccountsByCustomer :many
-SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, default_payment_method_id, collection_revoked_at, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, created_at, updated_at FROM billing.money_accounts
-WHERE merchant_id = $1 AND customer_id = $2 AND billing_mode IS NOT NULL
+SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, created_at, updated_at FROM billing.money_accounts
+WHERE merchant_id = $1 AND customer_id = $2 AND (billing_mode IS NOT NULL OR usage_billing_anchor IS NOT NULL)
 ORDER BY currency
 `
 
@@ -464,7 +454,8 @@ type ListMoneyAccountsByCustomerParams struct {
 	CustomerID uuid.UUID
 }
 
-// The customer's accounts a settings write chose a billing mode for.
+// The customer's accounts a settings write chose a billing mode for, or that
+// usage billing anchored.
 func (q *Queries) ListMoneyAccountsByCustomer(ctx context.Context, arg ListMoneyAccountsByCustomerParams) ([]BillingMoneyAccount, error) {
 	rows, err := q.db.Query(ctx, listMoneyAccountsByCustomer, arg.MerchantID, arg.CustomerID)
 	if err != nil {
@@ -483,8 +474,6 @@ func (q *Queries) ListMoneyAccountsByCustomer(ctx context.Context, arg ListMoney
 			&i.BalanceOpenedAt,
 			&i.BillingMode,
 			&i.CreditLimitAmount,
-			&i.DefaultPaymentMethodID,
-			&i.CollectionRevokedAt,
 			&i.AssignedTier,
 			&i.EarnedTier,
 			&i.TierNextAt,
@@ -513,12 +502,13 @@ SELECT
     COALESCE(a.balance, 0)::bigint AS balance,
     COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
               WHERE p.merchant_id = $1::uuid AND p.customer_id = c.id AND p.currency = $2::text), 0)::bigint AS pending,
-    CASE WHEN a.collection_revoked_at IS NULL THEN COALESCE(a.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
+    CASE WHEN cu.collection_revoked_at IS NULL THEN COALESCE(a.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(a.credit_limit_amount, 0)::bigint AS credit_limit_amount,
     GREATEST(COALESCE(a.owed, 0), 0)::bigint AS outstanding_owed
 FROM unnest($3::uuid[]) AS c(id)
 LEFT JOIN billing.money_accounts a
   ON a.merchant_id = $1::uuid AND a.customer_id = c.id AND a.currency = $2::text
+LEFT JOIN billing.customers cu ON cu.merchant_id = $1::uuid AND cu.id = c.id
 `
 
 type ListViewCapacitiesParams struct {
@@ -566,7 +556,7 @@ func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacities
 }
 
 const lockMoneyAccount = `-- name: LockMoneyAccount :one
-SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, default_payment_method_id, collection_revoked_at, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, created_at, updated_at FROM billing.money_accounts
+SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, created_at, updated_at FROM billing.money_accounts
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3
 FOR NO KEY UPDATE
 `
@@ -591,8 +581,6 @@ func (q *Queries) LockMoneyAccount(ctx context.Context, arg LockMoneyAccountPara
 		&i.BalanceOpenedAt,
 		&i.BillingMode,
 		&i.CreditLimitAmount,
-		&i.DefaultPaymentMethodID,
-		&i.CollectionRevokedAt,
 		&i.AssignedTier,
 		&i.EarnedTier,
 		&i.TierNextAt,
@@ -606,60 +594,6 @@ func (q *Queries) LockMoneyAccount(ctx context.Context, arg LockMoneyAccountPara
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const restoreMoneyCollection = `-- name: RestoreMoneyCollection :execrows
-UPDATE billing.money_accounts
-SET collection_revoked_at = NULL, updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND customer_id = $3::uuid AND currency = $4::text
-  AND collection_revoked_at IS NOT NULL
-`
-
-type RestoreMoneyCollectionParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// A new collection agreement in the currency: the merchant's billing mode
-// applies again.
-func (q *Queries) RestoreMoneyCollection(ctx context.Context, arg RestoreMoneyCollectionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, restoreMoneyCollection,
-		arg.Now,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const revokeMoneyCollection = `-- name: RevokeMoneyCollection :exec
-UPDATE billing.money_accounts
-SET collection_revoked_at = $1::timestamptz, updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND customer_id = $3::uuid AND currency = $4::text
-  AND billing_mode IS NOT NULL
-`
-
-type RevokeMoneyCollectionParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// The customer revoked its collection agreement in the currency.
-func (q *Queries) RevokeMoneyCollection(ctx context.Context, arg RevokeMoneyCollectionParams) error {
-	_, err := q.db.Exec(ctx, revokeMoneyCollection,
-		arg.Now,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-	)
-	return err
 }
 
 const setMoneyAccountAssignedTier = `-- name: SetMoneyAccountAssignedTier :exec
@@ -742,55 +676,4 @@ func (q *Queries) SetMoneyAccountCreditLimit(ctx context.Context, arg SetMoneyAc
 		arg.Currency,
 	)
 	return err
-}
-
-const setMoneyAccountDefaultPaymentMethod = `-- name: SetMoneyAccountDefaultPaymentMethod :many
-WITH prior AS (
-    SELECT default_payment_method_id FROM billing.money_accounts
-    WHERE merchant_id = $3::uuid AND customer_id = $4::uuid AND currency = $5::text
-    FOR NO KEY UPDATE
-)
-UPDATE billing.money_accounts ms
-SET default_payment_method_id = $1::uuid,
-    updated_at = $2
-FROM prior
-WHERE ms.merchant_id = $3::uuid
-  AND ms.customer_id = $4::uuid
-  AND ms.currency = $5::text
-RETURNING prior.default_payment_method_id AS prior_payment_method_id
-`
-
-type SetMoneyAccountDefaultPaymentMethodParams struct {
-	PaymentMethodID *uuid.UUID
-	Now             time.Time
-	MerchantID      uuid.UUID
-	CustomerID      uuid.UUID
-	Currency        string
-}
-
-// The customer's default card in the currency; returns the one it replaced.
-func (q *Queries) SetMoneyAccountDefaultPaymentMethod(ctx context.Context, arg SetMoneyAccountDefaultPaymentMethodParams) ([]*uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, setMoneyAccountDefaultPaymentMethod,
-		arg.PaymentMethodID,
-		arg.Now,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*uuid.UUID
-	for rows.Next() {
-		var prior_payment_method_id *uuid.UUID
-		if err := rows.Scan(&prior_payment_method_id); err != nil {
-			return nil, err
-		}
-		items = append(items, prior_payment_method_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }

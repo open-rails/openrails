@@ -212,7 +212,6 @@ export const es: BillingUiMessageBundle = {
     fallbackBrand: "Tarjeta",
     expires: "Caduca {date}",
     usedBy: "Usada por {names}",
-    defaultFor: "Predeterminada para {currencies}",
     makeDefault: "Usar como predeterminada",
     defaultUpdated: "Tarjeta predeterminada actualizada.",
     remove: "Eliminar",

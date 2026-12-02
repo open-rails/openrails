@@ -410,15 +410,15 @@ func (s *MoneyService) billPendingUsage(ctx context.Context, d *db.DB, customer 
 	return invoice != nil, nil
 }
 
-// canCollectUsage reports whether usage can be collected from row's customer:
-// collection is not revoked and its default card is chargeable under a live
-// unscheduled mandate.
-func (s *MoneyService) canCollectUsage(ctx context.Context, q *gen.Queries, row gen.BillingMoneyAccount) (bool, error) {
-	if row.CollectionRevokedAt != nil || row.DefaultPaymentMethodID == nil {
+// canCollectUsage reports whether row's usage can be collected from its
+// customer (c): collection is not revoked, the currency is fiat and the
+// default card is chargeable under a live unscheduled mandate.
+func (s *MoneyService) canCollectUsage(ctx context.Context, q *gen.Queries, row gen.BillingMoneyAccount, c customerCollection) (bool, error) {
+	if c.revoked || c.card == nil || !cardCurrency(row.Currency) {
 		return false, nil
 	}
 	method, err := s.collectionMethodFor(ctx, q, row.MerchantID, row.CustomerID, row.Currency, usageCollectionEnqueue{
-		paymentMethodID: row.DefaultPaymentMethodID, initiator: charge.InitiatorMerchant, read: true,
+		paymentMethodID: c.card, initiator: charge.InitiatorMerchant, read: true,
 	})
 	if errors.Is(err, ErrDefaultPaymentMethodInvalid) || errors.Is(err, ErrDefaultPaymentMethodRequired) || errors.Is(err, charge.ErrAgreementRequired) {
 		return false, nil
@@ -433,8 +433,10 @@ func (s *MoneyService) canCollectUsage(ctx context.Context, q *gen.Queries, row 
 // row's customer under: under usage terms arrears whenever usage can be
 // collected, even on a credit line of 0; revoked collection is prepaid.
 func (s *MoneyService) usageAdmissionBillingMode(ctx context.Context, row gen.BillingMoneyAccount) (string, error) {
-	if row.CollectionRevokedAt != nil {
-		return BillingModePrepaid, nil
+	q := s.db.Gen(ctx)
+	c, err := readCollection(ctx, q, row.MerchantID, row.CustomerID)
+	if err != nil || c.revoked {
+		return BillingModePrepaid, err
 	}
 	cfg, cur, err := s.usageBillingConfig(ctx, row.Currency)
 	if err != nil {
@@ -446,7 +448,7 @@ func (s *MoneyService) usageAdmissionBillingMode(ctx context.Context, row gen.Bi
 	if cur == nil {
 		return BillingModePrepaid, nil
 	}
-	collectible, err := s.canCollectUsage(ctx, s.db.Gen(ctx), row)
+	collectible, err := s.canCollectUsage(ctx, q, row, c)
 	if errors.Is(err, charge.ErrNoRoute) {
 		return BillingModePrepaid, nil
 	}
@@ -486,16 +488,20 @@ func (s *MoneyService) GetAdmissionBillingMode(ctx context.Context, customer ide
 // usageAdmissionCapacity resolves capacity's credit line (creditLimit) and,
 // under the merchant's usage_billing terms, its billing mode: arrears while
 // the customer can be collected from, else prepaid. Without terms the
-// customer's own mode stands, and a prepaid customer's line is unread.
+// customer's own mode stands, and a prepaid customer's line is unread. A
+// customer that revoked collection is prepaid in every currency.
 func (s *MoneyService) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, customer identity.CustomerID, currency string, capacity AdmissionCapacity) (AdmissionCapacity, error) {
 	cfg, cur, err := s.usageBillingConfig(ctx, currency)
 	if err != nil {
 		return capacity, err
 	}
-	if cfg != nil && cur == nil {
+	prepaid := func() (AdmissionCapacity, error) {
 		capacity.BillingMode = BillingModePrepaid
 		capacity.CreditLimit = 0
 		return capacity, nil
+	}
+	if cfg != nil && cur == nil {
+		return prepaid()
 	}
 	if cfg == nil && capacity.BillingMode != BillingModeArrears {
 		return capacity, nil
@@ -503,6 +509,13 @@ func (s *MoneyService) usageAdmissionCapacity(ctx context.Context, q *gen.Querie
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return capacity, err
+	}
+	c, err := readCollection(ctx, q, mid.UUID(), customer.UUID())
+	if err != nil {
+		return capacity, err
+	}
+	if c.revoked {
+		return prepaid()
 	}
 	row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -522,7 +535,7 @@ func (s *MoneyService) usageAdmissionCapacity(ctx context.Context, q *gen.Querie
 		return capacity, fmt.Errorf("usage minimum invoice exceeds the credit limit for %s", currency)
 	}
 	capacity.BillingMode = BillingModeArrears
-	collectible, err := s.canCollectUsage(ctx, q, row)
+	collectible, err := s.canCollectUsage(ctx, q, row, c)
 	if err != nil {
 		return capacity, err
 	}

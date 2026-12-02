@@ -56,7 +56,7 @@ INSERT INTO billing.customers (id, merchant_id)
 VALUES ($1, $2)
 ON CONFLICT (merchant_id, id) DO UPDATE SET
   last_seen_at = now()
-RETURNING id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at
+RETURNING id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at
 `
 
 type EnsureCustomerParams struct {
@@ -94,6 +94,8 @@ func (q *Queries) EnsureCustomer(ctx context.Context, arg EnsureCustomerParams) 
 		&i.ContactProvisionedAt,
 		&i.ContactDirectoryUpdatedAt,
 		&i.ContactUpdatedAt,
+		&i.DefaultPaymentMethodID,
+		&i.CollectionRevokedAt,
 	)
 	return i, err
 }
@@ -135,7 +137,7 @@ func (q *Queries) EnsureCustomerRows(ctx context.Context, arg EnsureCustomerRows
 }
 
 const getCustomer = `-- name: GetCustomer :one
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
 WHERE merchant_id = $1 AND id = $2
 `
 
@@ -169,12 +171,37 @@ func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Billi
 		&i.ContactProvisionedAt,
 		&i.ContactDirectoryUpdatedAt,
 		&i.ContactUpdatedAt,
+		&i.DefaultPaymentMethodID,
+		&i.CollectionRevokedAt,
 	)
 	return i, err
 }
 
+const getCustomerCollection = `-- name: GetCustomerCollection :one
+SELECT default_payment_method_id, collection_revoked_at FROM billing.customers
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+`
+
+type GetCustomerCollectionParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+type GetCustomerCollectionRow struct {
+	DefaultPaymentMethodID *uuid.UUID
+	CollectionRevokedAt    *time.Time
+}
+
+// The customer's default card and whether it revoked collection.
+func (q *Queries) GetCustomerCollection(ctx context.Context, arg GetCustomerCollectionParams) (GetCustomerCollectionRow, error) {
+	row := q.db.QueryRow(ctx, getCustomerCollection, arg.MerchantID, arg.CustomerID)
+	var i GetCustomerCollectionRow
+	err := row.Scan(&i.DefaultPaymentMethodID, &i.CollectionRevokedAt)
+	return i, err
+}
+
 const listCustomers = `-- name: ListCustomers :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at FROM billing.customers c
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers c
 WHERE c.merchant_id = $1
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -226,6 +253,8 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 			&i.ContactProvisionedAt,
 			&i.ContactDirectoryUpdatedAt,
 			&i.ContactUpdatedAt,
+			&i.DefaultPaymentMethodID,
+			&i.CollectionRevokedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -238,7 +267,7 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 }
 
 const listCustomersByIDRange = `-- name: ListCustomersByIDRange :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
 WHERE merchant_id = $1::uuid AND id BETWEEN $2::uuid AND $3::uuid
 ORDER BY created_at DESC, id DESC
 LIMIT $4::int
@@ -289,6 +318,8 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 			&i.ContactProvisionedAt,
 			&i.ContactDirectoryUpdatedAt,
 			&i.ContactUpdatedAt,
+			&i.DefaultPaymentMethodID,
+			&i.CollectionRevokedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -301,7 +332,7 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 }
 
 const listCustomersByIDs = `-- name: ListCustomersByIDs :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY created_at DESC, id DESC
 `
@@ -342,7 +373,47 @@ func (q *Queries) ListCustomersByIDs(ctx context.Context, arg ListCustomersByIDs
 			&i.ContactProvisionedAt,
 			&i.ContactDirectoryUpdatedAt,
 			&i.ContactUpdatedAt,
+			&i.DefaultPaymentMethodID,
+			&i.CollectionRevokedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCustomersDefaultPaymentMethods = `-- name: ListCustomersDefaultPaymentMethods :many
+SELECT id AS customer_id, default_payment_method_id::uuid AS default_payment_method_id
+FROM billing.customers
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+  AND default_payment_method_id IS NOT NULL
+`
+
+type ListCustomersDefaultPaymentMethodsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomersDefaultPaymentMethodsRow struct {
+	CustomerID             uuid.UUID
+	DefaultPaymentMethodID uuid.UUID
+}
+
+// The named customers' default cards; a customer without one is absent.
+func (q *Queries) ListCustomersDefaultPaymentMethods(ctx context.Context, arg ListCustomersDefaultPaymentMethodsParams) ([]ListCustomersDefaultPaymentMethodsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersDefaultPaymentMethods, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomersDefaultPaymentMethodsRow
+	for rows.Next() {
+		var i ListCustomersDefaultPaymentMethodsRow
+		if err := rows.Scan(&i.CustomerID, &i.DefaultPaymentMethodID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -392,7 +463,7 @@ func (q *Queries) ListMemberCustomerIDs(ctx context.Context, arg ListMemberCusto
 }
 
 const listMemberCustomers = `-- name: ListMemberCustomers :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at FROM billing.customers c
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers c
 WHERE c.merchant_id = $1::uuid
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -453,6 +524,8 @@ func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustome
 			&i.ContactProvisionedAt,
 			&i.ContactDirectoryUpdatedAt,
 			&i.ContactUpdatedAt,
+			&i.DefaultPaymentMethodID,
+			&i.CollectionRevokedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -501,6 +574,30 @@ func (q *Queries) ListMerchantsForCustomerSubject(ctx context.Context, subject u
 	return items, nil
 }
 
+const lockCustomerCollection = `-- name: LockCustomerCollection :one
+SELECT default_payment_method_id, collection_revoked_at FROM billing.customers
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+FOR NO KEY UPDATE
+`
+
+type LockCustomerCollectionParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+type LockCustomerCollectionRow struct {
+	DefaultPaymentMethodID *uuid.UUID
+	CollectionRevokedAt    *time.Time
+}
+
+// GetCustomerCollection under the customer's spend lock (LockCustomerForSpend).
+func (q *Queries) LockCustomerCollection(ctx context.Context, arg LockCustomerCollectionParams) (LockCustomerCollectionRow, error) {
+	row := q.db.QueryRow(ctx, lockCustomerCollection, arg.MerchantID, arg.CustomerID)
+	var i LockCustomerCollectionRow
+	err := row.Scan(&i.DefaultPaymentMethodID, &i.CollectionRevokedAt)
+	return i, err
+}
+
 const recordCustomerSignIn = `-- name: RecordCustomerSignIn :exec
 UPDATE billing.customers SET signed_in_at = now()
 WHERE merchant_id = $1 AND id = $2 AND signed_in_at IS NULL
@@ -515,5 +612,59 @@ type RecordCustomerSignInParams struct {
 // writes nothing.
 func (q *Queries) RecordCustomerSignIn(ctx context.Context, arg RecordCustomerSignInParams) error {
 	_, err := q.db.Exec(ctx, recordCustomerSignIn, arg.MerchantID, arg.ID)
+	return err
+}
+
+const restoreCustomerCollection = `-- name: RestoreCustomerCollection :execrows
+UPDATE billing.customers SET collection_revoked_at = NULL
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+  AND collection_revoked_at IS NOT NULL
+`
+
+type RestoreCustomerCollectionParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// A default card set again: the merchant's billing modes apply again.
+func (q *Queries) RestoreCustomerCollection(ctx context.Context, arg RestoreCustomerCollectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, restoreCustomerCollection, arg.MerchantID, arg.CustomerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const revokeCustomerCollection = `-- name: RevokeCustomerCollection :exec
+UPDATE billing.customers SET collection_revoked_at = $1::timestamptz
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+`
+
+type RevokeCustomerCollectionParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// The customer revoked its collection agreement: every balance spends only
+// what it holds until a default card is set again.
+func (q *Queries) RevokeCustomerCollection(ctx context.Context, arg RevokeCustomerCollectionParams) error {
+	_, err := q.db.Exec(ctx, revokeCustomerCollection, arg.Now, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
+const setCustomerDefaultPaymentMethod = `-- name: SetCustomerDefaultPaymentMethod :exec
+UPDATE billing.customers SET default_payment_method_id = $1::uuid
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+`
+
+type SetCustomerDefaultPaymentMethodParams struct {
+	PaymentMethodID *uuid.UUID
+	MerchantID      uuid.UUID
+	CustomerID      uuid.UUID
+}
+
+func (q *Queries) SetCustomerDefaultPaymentMethod(ctx context.Context, arg SetCustomerDefaultPaymentMethodParams) error {
+	_, err := q.db.Exec(ctx, setCustomerDefaultPaymentMethod, arg.PaymentMethodID, arg.MerchantID, arg.CustomerID)
 	return err
 }

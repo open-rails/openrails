@@ -45,7 +45,7 @@ export type Agreement = {
 export type AgreementRevocation = {
   agreement: Agreement
   subscription: Subscription | null
-  usage_invoice: Invoice | null
+  usage_invoices: Invoice[]
 }
 
 export type AgreementSubscription = {
@@ -669,14 +669,14 @@ export type Customer = {
   last_seen_at: string
   settings: CustomerSettings
   balances: Balance[]
-  default_payment_methods: DefaultPaymentMethod[]
+  default_payment_method_id: string | null
   trust_levels: EffectiveTrustLevel[]
 }
 
 export type CustomerAccount = {
   id: string
   balances: Balance[]
-  default_payment_methods: DefaultPaymentMethod[]
+  default_payment_method_id: string | null
   low_balance_lines: EffectiveLowBalanceLine[]
 }
 
@@ -883,7 +883,6 @@ export type DeclaredSubscription = {
 }
 
 export type DefaultPaymentMethod = {
-  currency: string
   payment_method_id: string
 }
 
@@ -1514,7 +1513,6 @@ export type Mandate = {
   psp_id: string
   kind: "card_on_file" | "recurring" | "unscheduled"
   subscription_id: string | null
-  currency: string | null
   status: "active" | "ended" | "requires_reconsent" | "revoked"
   end_reason: "brand_changed" | "closed" | "customer_revoked" | "disputed" | "payment_method_removed" | "replaced" | "subscription_ended" | null
   ended_at: string | null
@@ -2080,7 +2078,7 @@ export type PaymentMethod = {
   default_eligible: boolean
   mandates: Mandate[]
   subscriptions: PaymentMethodSubscription[]
-  default_currencies: string[]
+  default: boolean
   created_at: string
 }
 

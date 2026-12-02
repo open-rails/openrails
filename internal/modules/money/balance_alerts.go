@@ -128,19 +128,18 @@ func (s *MoneyService) viewBalance(ctx context.Context, q *gen.Queries, bal *mod
 	if v.owed, err = s.balances(q, bal.MerchantID).Owed(ctx, bal.CustomerID, bal.Currency); err != nil {
 		return v, err
 	}
-	// An account with no billing mode is prepaid, whatever the usage terms.
+	// An account no settings write chose a mode for is prepaid unless usage
+	// terms extend it credit, as admission reads it.
 	settings, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: bal.MerchantID, CustomerID: bal.CustomerID, Currency: bal.Currency})
-	var limit int64
-	switch {
-	case err == nil && settings.BillingMode != nil:
-		capacity, err := s.usageAdmissionCapacity(ctx, q, identity.CustomerID(bal.CustomerID), bal.Currency, AdmissionCapacity{BillingMode: *settings.BillingMode, CreditLimit: ownCreditLimit(settings), OutstandingOwed: v.owed})
-		if err != nil {
-			return v, err
-		}
-		v.arrears, limit = capacity.BillingMode == BillingModeArrears && settings.CollectionRevokedAt == nil, capacity.CreditLimit
-	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return v, err
 	}
+	capacity, err := s.usageAdmissionCapacity(ctx, q, identity.CustomerID(bal.CustomerID), bal.Currency, AdmissionCapacity{BillingMode: billingMode(settings), CreditLimit: ownCreditLimit(settings), OutstandingOwed: v.owed})
+	if err != nil {
+		return v, err
+	}
+	var limit int64
+	v.arrears, limit = capacity.BillingMode == BillingModeArrears, capacity.CreditLimit
 	v.floor, v.spendFloor = capacityFloors(v.arrears, limit, v.owed, lines.overdraft)
 	rows, err := q.ListSpendableCreditLots(ctx, gen.ListSpendableCreditLotsParams{
 		MerchantID: bal.MerchantID, CustomerID: bal.CustomerID, Currency: bal.Currency, AsOf: bal.AsOf,

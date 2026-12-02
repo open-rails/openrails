@@ -15,12 +15,10 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
-// CustomerMoney is a customer's money per currency: its balance in every
-// currency it holds money, settings or debt in, and the card that collects
-// each currency's invoices.
+// CustomerMoney is a customer's money: its balance in every currency it holds
+// money, settings or debt in.
 type CustomerMoney struct {
 	Balances []billing.Balance
-	Defaults []billing.DefaultPaymentMethod
 }
 
 // CustomersMoney reads the named customers' money: their balances and
@@ -36,7 +34,7 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 	}
 	out := make(map[uuid.UUID]*CustomerMoney, len(customers))
 	for _, id := range customers {
-		out[id] = &CustomerMoney{Balances: []billing.Balance{}, Defaults: []billing.DefaultPaymentMethod{}}
+		out[id] = &CustomerMoney{Balances: []billing.Balance{}}
 	}
 	if len(customers) == 0 {
 		return out, nil
@@ -68,10 +66,6 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 		settingsByKey := map[key]gen.BillingMoneyAccount{}
 		for _, row := range settings {
 			settingsByKey[key{row.CustomerID, row.Currency}] = row
-			if row.DefaultPaymentMethodID != nil {
-				m := out[row.CustomerID]
-				m.Defaults = append(m.Defaults, billing.DefaultPaymentMethod{Currency: catalog.Currency(row.Currency), PaymentMethodID: billing.PaymentMethodID(*row.DefaultPaymentMethodID)})
-			}
 		}
 		now := instant(s.now())
 		for _, c := range currencies {

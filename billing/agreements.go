@@ -9,13 +9,14 @@ import (
 // Agreement is one charge agreement a customer gave a merchant: a mandate
 // that lets the merchant charge a saved card without the customer present.
 // A recurring one covers one subscription's renewals; an unscheduled one
-// covers charges for usage in one currency. The customer revokes each on its
-// own, unilaterally.
+// covers charges for usage on the customer's default card, in every currency.
+// The customer revokes each on its own, unilaterally.
 type Agreement struct {
 	ID     MandateID     `json:"id"`
 	Kind   MandateKind   `json:"kind"`
 	Status MandateStatus `json:"status"`
-	// Currency is what the agreement charges in.
+	// Currency is what a recurring agreement charges in; empty for an
+	// unscheduled one.
 	Currency catalog.Currency `json:"currency"`
 	// PaymentMethodID and Card are the card it charges; null once the card
 	// of an ended agreement was deleted.
@@ -43,16 +44,17 @@ type AgreementSubscription struct {
 
 // AgreementRevocation answers a revoke: the agreement, now revoked; for a
 // recurring one its subscription, canceled at the period's end; for an
-// unscheduled one the open usage invoice of what was owed until then, which
-// the customer pays themselves (null when nothing was owed).
+// unscheduled one the open usage invoices of what was owed until then, one
+// per currency, which the customer pays themselves (empty when nothing was
+// owed).
 type AgreementRevocation struct {
-	Agreement    Agreement     `json:"agreement"`
-	Subscription *Subscription `json:"subscription"`
-	UsageInvoice *Invoice      `json:"usage_invoice"`
+	Agreement     Agreement     `json:"agreement"`
+	Subscription  *Subscription `json:"subscription"`
+	UsageInvoices []Invoice     `json:"usage_invoices"`
 }
 
 // MandateHostEvent is mandate.revoked: which agreement the customer revoked
-// and what it covered.
+// and what it covered (Currency is empty for an unscheduled one).
 type MandateHostEvent struct {
 	MandateID      MandateID        `json:"mandate_id"`
 	Kind           MandateKind      `json:"kind"`

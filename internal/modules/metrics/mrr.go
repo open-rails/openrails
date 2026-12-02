@@ -736,10 +736,10 @@ func riskNowSQL(m, at, customers, currencies string) string {
 	return `(SELECT sm.merchant_id, sm.subscription_id, sm.customer_id, sm.currency, sm.mrr, rr.reasons
     FROM billing.subscription_mrr sm
     JOIN billing.subscriptions s ON s.merchant_id = sm.merchant_id AND s.id = sm.subscription_id
-    LEFT JOIN billing.money_accounts ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = sm.currency
-     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
+    LEFT JOIN billing.customers cust ON cust.merchant_id = s.merchant_id AND cust.id = s.customer_id
+     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.rail IN ('nmi', 'stripe')
     LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
-     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
+     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, cust.default_payment_method_id) END
     LEFT JOIN unnest(` + customers + `::uuid[], ` + currencies + `::text[]) AS d (customer_id, currency)
      ON d.customer_id = sm.customer_id AND d.currency = sm.currency
     CROSS JOIN LATERAL (SELECT sm.risk

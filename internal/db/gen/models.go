@@ -194,6 +194,10 @@ type BillingCustomer struct {
 	ContactDirectoryUpdatedAt *time.Time
 	// The last write to the kept directory contact, served as SCIM meta.lastModified. NULL until a contact is kept.
 	ContactUpdatedAt *time.Time
+	// Collects the customer's usage invoices in every fiat currency and pays its card subscriptions that have no card of their own.
+	DefaultPaymentMethodID *uuid.UUID
+	// When the customer revoked its collection agreement; each balance then spends only what it holds until a default card is set again.
+	CollectionRevokedAt *time.Time
 }
 
 // A merchant's saved staff-dashboard layout (which widgets, where); a merchant without a row sees the built-in overview.
@@ -647,10 +651,9 @@ type BillingMandate struct {
 	// The gateway account its references belong to; a charge through another account never cites them.
 	PspID uuid.UUID
 	Rail  string
-	// recurring covers one subscription, unscheduled collection in one currency, card_on_file one-click reuse.
+	// recurring covers one subscription, unscheduled the customer's collection on its default card, card_on_file one-click reuse.
 	Kind           string
 	SubscriptionID *uuid.UUID
-	Currency       *string
 	// requires_reconsent: merchant-initiated charges wait for fresh consent.
 	Status    string
 	EndReason *string
@@ -739,10 +742,6 @@ type BillingMoneyAccount struct {
 	BillingMode *string
 	// The account's own arrears credit line, 0 allowing no arrears; NULL follows its billing policy's cap, else the merchant's usage terms.
 	CreditLimitAmount *int64
-	// Collects the customer's invoices and pays its card subscriptions in this currency that have no card of their own.
-	DefaultPaymentMethodID *uuid.UUID
-	// When the customer revoked collection in this currency; admission then spends only the balance until a new default card.
-	CollectionRevokedAt *time.Time
 	// The trust tier staff assigned; NULL for none.
 	AssignedTier *string
 	// The last tier earned under the merchant's rules; it serves while a refresh is due. NULL until first computed.

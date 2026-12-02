@@ -1474,7 +1474,7 @@ pkg openrails/billing, type Agreement struct, Subscription *AgreementSubscriptio
 pkg openrails/billing, type AgreementRevocation struct
 pkg openrails/billing, type AgreementRevocation struct, Agreement Agreement `json:"agreement"`
 pkg openrails/billing, type AgreementRevocation struct, Subscription *Subscription `json:"subscription"`
-pkg openrails/billing, type AgreementRevocation struct, UsageInvoice *Invoice `json:"usage_invoice"`
+pkg openrails/billing, type AgreementRevocation struct, UsageInvoices []Invoice `json:"usage_invoices"`
 pkg openrails/billing, type AgreementSubscription struct
 pkg openrails/billing, type AgreementSubscription struct, Amount int64 `json:"amount,string"`
 pkg openrails/billing, type AgreementSubscription struct, BillingIntervalHours *int `json:"billing_interval_hours"`
@@ -1928,14 +1928,14 @@ pkg openrails/billing, type Customer struct
 pkg openrails/billing, type Customer struct, Balances []Balance `json:"balances"`
 pkg openrails/billing, type Customer struct, Contact *CustomerContact `json:"contact"`
 pkg openrails/billing, type Customer struct, CreatedAt time.Time `json:"created_at"`
-pkg openrails/billing, type Customer struct, DefaultPaymentMethods []DefaultPaymentMethod `json:"default_payment_methods"`
+pkg openrails/billing, type Customer struct, DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
 pkg openrails/billing, type Customer struct, ID CustomerID `json:"id"`
 pkg openrails/billing, type Customer struct, LastSeenAt time.Time `json:"last_seen_at"`
 pkg openrails/billing, type Customer struct, Settings CustomerSettings `json:"settings"`
 pkg openrails/billing, type Customer struct, TrustLevels []EffectiveTrustLevel `json:"trust_levels"`
 pkg openrails/billing, type CustomerAccount struct
 pkg openrails/billing, type CustomerAccount struct, Balances []Balance `json:"balances"`
-pkg openrails/billing, type CustomerAccount struct, DefaultPaymentMethods []DefaultPaymentMethod `json:"default_payment_methods"`
+pkg openrails/billing, type CustomerAccount struct, DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
 pkg openrails/billing, type CustomerAccount struct, ID CustomerID `json:"id"`
 pkg openrails/billing, type CustomerAccount struct, LowBalanceLines []EffectiveLowBalanceLine `json:"low_balance_lines"`
 pkg openrails/billing, type CustomerConfig struct
@@ -2105,7 +2105,6 @@ pkg openrails/billing, type DeclaredSubscription struct, SourceID string `json:"
 pkg openrails/billing, type DeclineCause string
 pkg openrails/billing, type DeclineReason string
 pkg openrails/billing, type DefaultPaymentMethod struct
-pkg openrails/billing, type DefaultPaymentMethod struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type DefaultPaymentMethod struct, PaymentMethodID PaymentMethodID `json:"payment_method_id"`
 pkg openrails/billing, type DeleteProductParams struct
 pkg openrails/billing, type DeleteProductParams struct, ExpectedRevision *int64 `form:"expected_revision"`
@@ -2806,7 +2805,6 @@ pkg openrails/billing, type Mandate struct
 pkg openrails/billing, type Mandate struct, AcceptedAt *time.Time `json:"accepted_at"`
 pkg openrails/billing, type Mandate struct, CardBrand *string `json:"card_brand"`
 pkg openrails/billing, type Mandate struct, CreatedAt time.Time `json:"created_at"`
-pkg openrails/billing, type Mandate struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type Mandate struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type Mandate struct, EndReason *MandateEndReason `json:"end_reason"`
 pkg openrails/billing, type Mandate struct, EndedAt *time.Time `json:"ended_at"`
@@ -3560,7 +3558,7 @@ pkg openrails/billing, type PaymentMethod struct, Card *CardDetails `json:"card"
 pkg openrails/billing, type PaymentMethod struct, ContactCardholderAt *time.Time `json:"contact_cardholder_at"`
 pkg openrails/billing, type PaymentMethod struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type PaymentMethod struct, CustomerID CustomerID `json:"customer_id"`
-pkg openrails/billing, type PaymentMethod struct, DefaultCurrencies []catalog.Currency `json:"default_currencies"`
+pkg openrails/billing, type PaymentMethod struct, Default bool `json:"default"`
 pkg openrails/billing, type PaymentMethod struct, DefaultEligible bool `json:"default_eligible"`
 pkg openrails/billing, type PaymentMethod struct, Health PaymentMethodHealth `json:"health"`
 pkg openrails/billing, type PaymentMethod struct, ID PaymentMethodID `json:"id"`

@@ -686,6 +686,7 @@ CREATE TRIGGER destructive_holds_no_delete BEFORE DELETE ON billing.destructive_
 -- Customers
 -- ---------------------------------------------------------------------------
 
+-- customers_id_default_payment_method_id_fkey references payment_methods and is added after it.
 CREATE TABLE billing.customers (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -708,6 +709,8 @@ CREATE TABLE billing.customers (
     contact_provisioned_at timestamptz,
     contact_directory_updated_at timestamptz,
     contact_updated_at timestamptz,
+    default_payment_method_id uuid,
+    collection_revoked_at timestamptz,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT customers_invoice_profile_check CHECK (
         (invoice_collection_method IS NULL) = (invoice_net_terms_days IS NULL)
@@ -736,6 +739,8 @@ COMMENT ON COLUMN billing.customers.contact_active IS 'SCIM active, shown but ne
 COMMENT ON COLUMN billing.customers.contact_provisioned_at IS 'The User''s SCIM meta.created. NULL when no SCIM client holds it.';
 COMMENT ON COLUMN billing.customers.contact_directory_updated_at IS 'The last directory report, dated by the OpenRails clock for SCIM and erasure, by as_of for imports, or by the sign-in claims. Undated claims leave this NULL.';
 COMMENT ON COLUMN billing.customers.contact_updated_at IS 'The last write to the kept directory contact, served as SCIM meta.lastModified. NULL until a contact is kept.';
+COMMENT ON COLUMN billing.customers.default_payment_method_id IS 'Collects the customer''s usage invoices in every fiat currency and pays its card subscriptions that have no card of their own.';
+COMMENT ON COLUMN billing.customers.collection_revoked_at IS 'When the customer revoked its collection agreement; each balance then spends only what it holds until a default card is set again.';
 
 CREATE INDEX customers_billing_policy_idx ON billing.customers (merchant_id, billing_policy)
     WHERE billing_policy IS NOT NULL;
@@ -1231,6 +1236,9 @@ $$;
 CREATE TRIGGER guard_payment_method_status BEFORE UPDATE OF status, replaced_by_id ON billing.payment_methods
     FOR EACH ROW EXECUTE FUNCTION billing.guard_payment_method_status();
 
+ALTER TABLE billing.customers ADD CONSTRAINT customers_id_default_payment_method_id_fkey
+    FOREIGN KEY (merchant_id, id, default_payment_method_id) REFERENCES billing.payment_methods (merchant_id, customer_id, id) ON DELETE SET NULL (default_payment_method_id) DEFERRABLE INITIALLY DEFERRED;
+
 CREATE TABLE billing.payment_method_versions (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL,
@@ -1307,8 +1315,6 @@ CREATE TABLE billing.money_accounts (
     balance_opened_at timestamptz,
     billing_mode text CHECK (billing_mode IN ('prepaid', 'arrears')),
     credit_limit_amount bigint CHECK (credit_limit_amount >= 0),
-    default_payment_method_id uuid,
-    collection_revoked_at timestamptz,
     assigned_tier text CHECK (assigned_tier <> ''),
     earned_tier text CHECK (earned_tier <> ''),
     tier_next_at timestamptz,
@@ -1322,7 +1328,6 @@ CREATE TABLE billing.money_accounts (
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id, currency),
     CONSTRAINT money_accounts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT money_accounts_customer_id_default_payment_method_id_fkey FOREIGN KEY (merchant_id, customer_id, default_payment_method_id) REFERENCES billing.payment_methods (merchant_id, customer_id, id) ON DELETE SET NULL (default_payment_method_id),
     CONSTRAINT money_accounts_owed_currency_check CHECK (owed = 0
         OR currency IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR')),
     CONSTRAINT money_accounts_balance_opened_check CHECK (balance_opened_at IS NOT NULL OR (balance = 0 AND owed = 0))
@@ -1333,8 +1338,6 @@ COMMENT ON COLUMN billing.money_accounts.owed IS 'What the customer owes in arre
 COMMENT ON COLUMN billing.money_accounts.balance_opened_at IS 'When the customer first held or owed in the currency, NULL before: the anchor of its anniversary usage periods.';
 COMMENT ON COLUMN billing.money_accounts.billing_mode IS 'Prepaid or billed in arrears; NULL until a settings write chooses it, read as prepaid.';
 COMMENT ON COLUMN billing.money_accounts.credit_limit_amount IS 'The account''s own arrears credit line, 0 allowing no arrears; NULL follows its billing policy''s cap, else the merchant''s usage terms.';
-COMMENT ON COLUMN billing.money_accounts.default_payment_method_id IS 'Collects the customer''s invoices and pays its card subscriptions in this currency that have no card of their own.';
-COMMENT ON COLUMN billing.money_accounts.collection_revoked_at IS 'When the customer revoked collection in this currency; admission then spends only the balance until a new default card.';
 COMMENT ON COLUMN billing.money_accounts.assigned_tier IS 'The trust tier staff assigned; NULL for none.';
 COMMENT ON COLUMN billing.money_accounts.earned_tier IS 'The last tier earned under the merchant''s rules; it serves while a refresh is due. NULL until first computed.';
 COMMENT ON COLUMN billing.money_accounts.tier_next_at IS 'When the earned tier is next evaluated: its next age threshold, or when a refresh fell due. Set with no earned tier, its first evaluation is pending.';
@@ -1375,13 +1378,12 @@ CREATE TRIGGER immutable_money_accounts_truncate BEFORE TRUNCATE ON billing.mone
 CREATE FUNCTION billing.subscription_payment_method_id(p_merchant uuid, p_customer uuid, p_own uuid, p_price uuid, p_rail text, p_policy text) RETURNS uuid
 LANGUAGE sql STABLE PARALLEL SAFE AS $$
 SELECT COALESCE(p_own, (
-    SELECT ms.default_payment_method_id
-    FROM billing.prices p
-    JOIN billing.money_accounts ms ON ms.merchant_id = p.merchant_id AND ms.customer_id = p_customer AND ms.currency = p.currency
-    WHERE p.merchant_id = p_merchant AND p.id = p_price
-      AND p_rail IN ('nmi', 'stripe') AND p_policy IN ('engine', 'nmi_schedule')))
+    SELECT c.default_payment_method_id
+    FROM billing.customers c
+    WHERE c.merchant_id = p_merchant AND c.id = p_customer
+      AND p_price IS NOT NULL AND p_rail IN ('nmi', 'stripe') AND p_policy IN ('engine', 'nmi_schedule')))
 $$;
-COMMENT ON FUNCTION billing.subscription_payment_method_id(p_merchant uuid, p_customer uuid, p_own uuid, p_price uuid, p_rail text, p_policy text) IS 'The card a subscription charges: its own (payment_method_id), else on a card subscription its customer''s default for its price''s currency.';
+COMMENT ON FUNCTION billing.subscription_payment_method_id(p_merchant uuid, p_customer uuid, p_own uuid, p_price uuid, p_rail text, p_policy text) IS 'The card a subscription charges: its own (payment_method_id), else on a priced card subscription its customer''s default card.';
 
 -- ---------------------------------------------------------------------------
 -- Subscriptions
@@ -2872,7 +2874,6 @@ CREATE TABLE billing.mandates (
     rail text NOT NULL,
     kind text NOT NULL CHECK (kind IN ('recurring', 'unscheduled', 'card_on_file')),
     subscription_id uuid,
-    currency text CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     status text NOT NULL CHECK (status IN ('active', 'requires_reconsent', 'revoked', 'ended')),
     end_reason text,
     ended_at timestamptz,
@@ -2890,7 +2891,7 @@ CREATE TABLE billing.mandates (
     CONSTRAINT mandates_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
     CONSTRAINT mandates_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id),
     CONSTRAINT mandates_live_method_check CHECK (status IN ('revoked', 'ended') OR payment_method_id IS NOT NULL),
-    CONSTRAINT mandates_scope_check CHECK ((kind = 'recurring') = (subscription_id IS NOT NULL) AND (kind = 'unscheduled') = (currency IS NOT NULL)),
+    CONSTRAINT mandates_scope_check CHECK ((kind = 'recurring') = (subscription_id IS NOT NULL)),
     CONSTRAINT mandates_end_check CHECK ((status IN ('revoked', 'ended')) = (end_reason IS NOT NULL) AND (end_reason IS NULL) = (ended_at IS NULL)),
     CONSTRAINT mandates_end_reason_check CHECK (
         end_reason IN ('replaced', 'brand_changed', 'closed', 'customer_revoked', 'subscription_ended', 'payment_method_removed', 'disputed')
@@ -2900,7 +2901,7 @@ CREATE TABLE billing.mandates (
 COMMENT ON TABLE billing.mandates IS 'A customer''s consent to later charges on a saved card while absent (renewals, usage collection, one-click reuse), with the network references proving it. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.mandates.payment_method_id IS 'NULL only after an ended or revoked mandate''s card was deleted.';
 COMMENT ON COLUMN billing.mandates.psp_id IS 'The gateway account its references belong to; a charge through another account never cites them.';
-COMMENT ON COLUMN billing.mandates.kind IS 'recurring covers one subscription, unscheduled collection in one currency, card_on_file one-click reuse.';
+COMMENT ON COLUMN billing.mandates.kind IS 'recurring covers one subscription, unscheduled the customer''s collection on its default card, card_on_file one-click reuse.';
 COMMENT ON COLUMN billing.mandates.status IS 'requires_reconsent: merchant-initiated charges wait for fresh consent.';
 COMMENT ON COLUMN billing.mandates.card_brand IS 'The card brand the agreement was established on.';
 COMMENT ON COLUMN billing.mandates.initial_transaction_id IS 'The provider''s id of the storing transaction (NMI transactionid, Stripe pi_ or seti_); written once.';
@@ -2916,7 +2917,7 @@ CREATE INDEX mandates_payment_method_id_idx ON billing.mandates (merchant_id, pa
     WHERE payment_method_id IS NOT NULL;
 CREATE UNIQUE INDEX mandates_recurring_live_key ON billing.mandates (merchant_id, subscription_id)
     WHERE kind = 'recurring' AND status IN ('active', 'requires_reconsent');
-CREATE UNIQUE INDEX mandates_unscheduled_live_key ON billing.mandates (merchant_id, customer_id, currency)
+CREATE UNIQUE INDEX mandates_unscheduled_live_key ON billing.mandates (merchant_id, customer_id)
     WHERE kind = 'unscheduled' AND status IN ('active', 'requires_reconsent');
 
 CREATE FUNCTION billing.guard_mandate_update() RETURNS trigger

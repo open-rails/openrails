@@ -35,7 +35,7 @@ import (
 var (
 	ErrCustomerPaymentUnsupported    = errors.New("customer-present payment is not supported for this rail")
 	ErrUsageNotCollectible           = errors.New("the usage invoice takes no collection now")
-	ErrDefaultPaymentMethodRequired  = errors.New("no default payment method for the currency")
+	ErrDefaultPaymentMethodRequired  = errors.New("no default payment method")
 	ErrDefaultPaymentMethodInvalid   = errors.New("the default payment method cannot pay this invoice")
 	ErrCollectionInProgress          = errors.New("a collection of the invoice is in progress")
 	ErrCollectionOutcomeUnknown      = errors.New("the invoice's collection outcome is unknown; resolve the operation before another attempt")
@@ -57,9 +57,8 @@ type UsageCollection struct {
 	Operation gen.BillingProviderIntent
 }
 
-// DefaultPaymentMethodCurrencies is, per card of one customer, the currencies
-// it is their default for.
-func (s *MoneyService) DefaultPaymentMethodCurrencies(ctx context.Context, customer identity.CustomerID) (map[uuid.UUID][]string, error) {
+// DefaultPaymentMethod is the customer's default card, nil without one.
+func (s *MoneyService) DefaultPaymentMethod(ctx context.Context, customer identity.CustomerID) (*uuid.UUID, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -70,17 +69,34 @@ func (s *MoneyService) DefaultPaymentMethodCurrencies(ctx context.Context, custo
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Gen(ctx).ListMoneyAccountsByCustomer(ctx, gen.ListMoneyAccountsByCustomerParams{MerchantID: mid.UUID(), CustomerID: customer.UUID()})
+	c, err := readCollection(ctx, s.db.Gen(ctx), mid.UUID(), customer.UUID())
+	return c.card, err
+}
+
+// customerCollection is a customer's collection agreement: its default card,
+// and whether it revoked collection.
+type customerCollection struct {
+	card    *uuid.UUID
+	revoked bool
+}
+
+// readCollection reads the customer's collection agreement; a customer with
+// no row has none.
+func readCollection(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID) (customerCollection, error) {
+	row, err := q.GetCustomerCollection(ctx, gen.GetCustomerCollectionParams{MerchantID: merchantID, CustomerID: customer})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return customerCollection{}, nil
+	}
 	if err != nil {
-		return nil, err
+		return customerCollection{}, err
 	}
-	out := make(map[uuid.UUID][]string)
-	for _, row := range rows {
-		if id := row.DefaultPaymentMethodID; id != nil {
-			out[*id] = append(out[*id], row.Currency)
-		}
-	}
-	return out, nil
+	return customerCollection{card: row.DefaultPaymentMethodID, revoked: row.CollectionRevokedAt != nil}, nil
+}
+
+// cardCurrency reports whether a card can collect in currency: card rails
+// charge fiat only, so a crypto or merchant-unit account has no default card.
+func cardCurrency(currency string) bool {
+	return moneyutil.RequireFiatCurrency(currency) == nil
 }
 
 // CollectDueUsageInvoice queues the scheduled collection of a usage invoice whose
@@ -390,7 +406,7 @@ func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchant
 		}
 		custody = &binding
 	}
-	instrument, err := collectionInstrument(ctx, q, *method, psp, invoice.Currency, opts.initiator)
+	instrument, err := collectionInstrument(ctx, q, *method, psp, opts.initiator)
 	if err != nil {
 		return usageCharge{}, err
 	}
@@ -468,24 +484,20 @@ func (s *MoneyService) QuoteDueUsageCollection(ctx context.Context, d *db.DB, cu
 
 // collectionMethodFor resolves the customer-owned saved method the collection
 // charges: the explicitly bound one (a retry or the customer's payment) or
-// the customer's default for the currency. The account that vaulted the
-// instrument takes the money. The row is read under a shared lock so the
-// instrument the operation freezes cannot be remapped before it commits;
-// a read (opts.read) takes none.
+// the customer's default card, which a non-fiat currency has none of. The
+// account that vaulted the instrument takes the money. The row is read under
+// a shared lock so the instrument the operation freezes cannot be remapped
+// before it commits; a read (opts.read) takes none.
 func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, opts usageCollectionEnqueue) (*gen.BillingPaymentMethod, error) {
 	id := opts.paymentMethodID
 	if id == nil {
-		settingsRow, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: merchantID, CustomerID: customerID, Currency: currency})
-		if errors.Is(err, pgx.ErrNoRows) {
-			if opts.manual {
-				return nil, ErrDefaultPaymentMethodRequired
-			}
-			return nil, nil
-		}
+		c, err := readCollection(ctx, q, merchantID, customerID)
 		if err != nil {
 			return nil, fmt.Errorf("load collection settings: %w", err)
 		}
-		id = settingsRow.DefaultPaymentMethodID
+		if cardCurrency(currency) {
+			id = c.card
+		}
 		if id == nil {
 			if opts.manual {
 				return nil, ErrDefaultPaymentMethodRequired
@@ -516,7 +528,7 @@ func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, 
 		return nil, ErrCustomerPaymentUnsupported
 	}
 	if opts.initiator == charge.InitiatorMerchant {
-		if err := requireCollectionAgreement(ctx, q, charge.CustodyOf(s.db), method, currency, opts.read); err != nil {
+		if err := requireCollectionAgreement(ctx, q, charge.CustodyOf(s.db), method, opts.read); err != nil {
 			if opts.manual && errors.Is(err, charge.ErrAgreementRequired) {
 				return nil, fmt.Errorf("%w: %w", ErrDefaultPaymentMethodInvalid, err)
 			}
@@ -526,19 +538,19 @@ func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, 
 	return &method, nil
 }
 
-// requireCollectionAgreement refuses a merchant-initiated collection in
-// currency on a card without the customer's active unscheduled mandate for it
-// on the account that charges it: never given, or waiting for consent after
-// the card was reissued under another brand.
-func requireCollectionAgreement(ctx context.Context, q *gen.Queries, custody *merchants.Service, method gen.BillingPaymentMethod, currency string, read bool) error {
+// requireCollectionAgreement refuses a merchant-initiated collection on a
+// card without the customer's active unscheduled mandate on it, on the
+// account that charges it: never given, or waiting for consent after the
+// card was reissued under another brand.
+func requireCollectionAgreement(ctx context.Context, q *gen.Queries, custody *merchants.Service, method gen.BillingPaymentMethod, read bool) error {
 	psp, err := charge.RoutePSP(ctx, custody, method)
 	if err != nil {
 		return err
 	}
 	if read {
-		_, err = mandates.ReadForCollection(ctx, q, method.MerchantID, method.CustomerID, currency, method.ID, psp)
+		_, err = mandates.ReadForCollection(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp)
 	} else {
-		_, err = mandates.ForCollection(ctx, q, method.MerchantID, method.CustomerID, currency, method.ID, psp)
+		_, err = mandates.ForCollection(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp)
 	}
 	return err
 }
@@ -558,14 +570,14 @@ func stopCollectionForAgreement(ctx context.Context, d *db.DB, invoice gen.Billi
 }
 
 // collectionInstrument freezes a collection's card and the mandate it cites:
-// a merchant-initiated collection runs under the currency's active
+// a merchant-initiated collection runs under the customer's active
 // unscheduled mandate; a customer-present payment cites the card's
 // unscheduled lineage, or stores it.
-func collectionInstrument(ctx context.Context, q *gen.Queries, method gen.BillingPaymentMethod, psp uuid.UUID, currency string, initiator charge.Initiator) (charge.FrozenInstrument, error) {
+func collectionInstrument(ctx context.Context, q *gen.Queries, method gen.BillingPaymentMethod, psp uuid.UUID, initiator charge.Initiator) (charge.FrozenInstrument, error) {
 	instrument := charge.FreezeInstrument(method, psp)
 	var err error
 	if initiator == charge.InitiatorMerchant {
-		instrument.Mandate, err = mandates.ForCollection(ctx, q, method.MerchantID, method.CustomerID, currency, method.ID, psp)
+		instrument.Mandate, err = mandates.ForCollection(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp)
 		return instrument, err
 	}
 	instrument.Mandate, err = mandates.Citable(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp, method.Rail, charge.AgreementCardOnFile)

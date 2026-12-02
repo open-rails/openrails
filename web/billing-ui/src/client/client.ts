@@ -789,22 +789,18 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     },
 
     /**
-     * Makes the card the default for one currency: it pays the currency's
-     * usage invoices and every subscription in it without its own card.
+     * Makes the card the customer's default: it pays their usage invoices in
+     * every fiat currency and every subscription without its own card.
      */
     async setDefaultPaymentMethod(input: {
-      currency: string
       paymentMethodId: string
     }): Promise<void> {
-      await send(
-        `/me/default-payment-methods/${id(input.currency.toUpperCase())}`,
-        {
-          method: "PUT",
-          body: {
-            payment_method_id: input.paymentMethodId,
-          } satisfies wire.SetDefaultPaymentMethodParams,
-        }
-      )
+      await send("/me/default-payment-method", {
+        method: "PUT",
+        body: {
+          payment_method_id: input.paymentMethodId,
+        } satisfies wire.SetDefaultPaymentMethodParams,
+      })
     },
 
     /** Charges and refunds, newest first. `rail` filters by rail. */

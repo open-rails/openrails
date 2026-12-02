@@ -51,7 +51,7 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		require.Equal(t, before.ID, after.ID)
 		require.Equal(t, before.Contact, after.Contact)
 		require.Equal(t, before.Settings, after.Settings)
-		require.Equal(t, before.DefaultPaymentMethods, after.DefaultPaymentMethods)
+		require.Equal(t, before.DefaultPaymentMethodID, after.DefaultPaymentMethodID)
 		require.Len(t, after.Balances, 1)
 		require.EqualValues(t, 12_000_000, after.Balances[0].BalanceAmount)
 		page, err := w.alpha.ListCustomers(t.Context(), billing.CustomerListParams{IDs: []billing.CustomerID{customer, foreign}})

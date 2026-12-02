@@ -88,16 +88,14 @@ func balanceTransactionFrom(r gen.BillingBalanceTransaction) billing.BalanceTran
 
 func settingsFromGen(r gen.BillingMoneyAccount) *models.MoneyAccount {
 	return &models.MoneyAccount{
-		MerchantID:           r.MerchantID,
-		CustomerID:           r.CustomerID,
-		Currency:             r.Currency,
-		BillingMode:          billingMode(r),
-		DefaultPaymentMethod: r.DefaultPaymentMethodID,
-		CreditLimitAmount:    ownCreditLimit(r),
-		TrustLevel:           r.AssignedTier,
-		CollectionRevokedAt:  r.CollectionRevokedAt,
-		CreatedAt:            r.CreatedAt,
-		UpdatedAt:            r.UpdatedAt,
+		MerchantID:        r.MerchantID,
+		CustomerID:        r.CustomerID,
+		Currency:          r.Currency,
+		BillingMode:       billingMode(r),
+		CreditLimitAmount: ownCreditLimit(r),
+		TrustLevel:        r.AssignedTier,
+		CreatedAt:         r.CreatedAt,
+		UpdatedAt:         r.UpdatedAt,
 	}
 }
 

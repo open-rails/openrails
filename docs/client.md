@@ -157,7 +157,7 @@ An issuer of your own can mint RFC 9068 tokens (`typ: at+jwt`) for the billing r
 | Method | Use it to |
 |---|---|
 | `ListCustomers` | page or search customers (`search` matches email, username or name); `IDs` reads up to 100 |
-| `GetCustomer` | read one: settings, balances, arrears, default cards, contact |
+| `GetCustomer` | read one: settings, balances, arrears, default card, contact |
 | `UpdateCustomer` | set credit limits, trust levels, billing policy, invoice profile, low-balance lines, and usage-billing overrides. Currency settings merge by currency. |
 | `EraseCustomer` | erase a deleted account's personal data while keeping its billing. An unknown customer is a no-op. |
 | `GetBalance` | its balance in one currency (`GetBalanceParams.Currency`): available, accrued, rate and when it runs out |
@@ -644,7 +644,7 @@ A refund through CCBill or Solana is `refund_unsupported`. After an upgrade, ref
 
 **Disputes.** The processor handles the case and dispute correspondence. OpenRails records confirmed debits and recoveries, and a chargeback triggers the fixed policy for the access and saved card tied to the reversed payment. Each chargeback raises a customer review finding. An unmatched NMI entry waits for an operator to identify the charge with `openrails disputes attach`. Stripe early fraud warnings use the separate `fraud_warning_refund` setting. [Dispute accounting and payment protection](architecture/refunds.md#dispute-cases-and-payment-protection).
 
-**Saved cards.** A method is `{id, rail, psp_id, status, card, billing_details, health, mandates, default_currencies, …}`; only `active` ones are charged. Renewals and usage collection charge the subscription's own card, else the customer's default card for that currency; with neither, or with no active recurring agreement, the renewal waits for the customer (`awaiting_method`) and never charges another card. A charge agreement is the customer's permission to charge a card without them present (`recurring` for one subscription, `unscheduled` for usage); the customer revokes one at `POST /v1/me/agreements/{id}/revoke`, which cancels the subscription at period end or stops usage collection, and the merchant gets `mandate.revoked`. A card reissued under another brand waits for the customer's consent before it is charged again. A HyperSwitch-custodied card is saved in two steps: `POST /v1/me/payment-methods` answers a `capture` next action, then `/{id}/confirm` with the custodian's token.
+**Saved cards.** A method is `{id, rail, psp_id, status, card, billing_details, health, mandates, default, …}`; only `active` ones are charged. A customer has one default card (`PUT /v1/me/default-payment-method`), in every currency; a crypto or merchant-unit balance has none. Renewals and usage collection charge the subscription's own card, else the customer's default card; with neither, or with no active recurring agreement, the renewal waits for the customer (`awaiting_method`) and never charges another card. A default whose subscriptions sit on another PSP account than the card's is refused (`409 payment_method_psp_mismatch`). A charge agreement is the customer's permission to charge a card without them present (`recurring` for one subscription, `unscheduled` for usage, one per customer); the customer revokes one at `POST /v1/me/agreements/{id}/revoke`, which cancels the subscription at period end, or bills the usage owed in every currency (`usage_invoices`), stops its collection and keeps each balance to what it holds until a default card is set again, and the merchant gets `mandate.revoked`. A card reissued under another brand waits for the customer's consent before it is charged again. A HyperSwitch-custodied card is saved in two steps: `POST /v1/me/payment-methods` answers a `capture` next action, then `/{id}/confirm` with the custodian's token.
 
 ## Credits
 
@@ -891,8 +891,8 @@ Until it posts, usage is pending: `GetBalance`'s `PendingAmount` at the prices i
 
 **Usage billing** follows the merchant's `usage_billing` terms: a merchant with
 them turns owed usage and running charges into a usage invoice on the customer's
-monthly date, or when debt reaches the credit limit, and charges the default card
-for the currency; one without has none. No host setting turns it on or off, and
+monthly date, or when debt reaches the credit limit, and charges the default card;
+one without has none. No host setting turns it on or off, and
 it needs only PostgreSQL: metered prices need the event store, running charges
 do not. A
 customer spends on credit only with a valid default card and its agreement.
