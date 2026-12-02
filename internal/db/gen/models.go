@@ -1326,24 +1326,6 @@ type BillingProviderIntent struct {
 	BlockedBy *string
 }
 
-// A provider-run subscription's recurring terms, one immutable version per change: from its first due, what each cycle bills for all its seats (amount and currency, on price_id) and its cadence. Each version is in force from its first due until the next one's (before the first, the first): the subscription's terms then, while it bills the subscription's price. Retention: permanent, never pruned.
-type BillingProviderTerm struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	Version        int64
-	// What accepted the version, unique per subscription: its initial invoice (order:<invoice>), the provider's record, a renewal or an upgrade. A replay keeps its version.
-	Source    string
-	FromDueAt time.Time
-	// The boundary its cadence counts from: from_due_at, or the original day a calendar cadence keeps across shorter months.
-	AnchorAt      time.Time
-	CadenceHours  int32
-	CadenceMonths int32
-	PriceID       uuid.UUID
-	Amount        int64
-	Currency      string
-	CreatedAt     time.Time
-}
-
 // Tokens a merchant's user directory uses to push customer contacts to /scim/v2; only each token's SHA-256 is stored, and revoking deletes the row.
 type BillingProvisioningToken struct {
 	MerchantID uuid.UUID
@@ -1645,9 +1627,18 @@ type BillingSubscription struct {
 	ResumedAt *time.Time
 	// When a read of its provider last settled the subscription: a webhook's or verification's converge, a pull's decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).
 	ProviderReadAt *time.Time
+	// With the other terms_ columns, the recurring terms a provider-run subscription's provider last stated (NULL without; an engine-run one bills its price): from terms_due_at, each cycle bills terms_amount in terms_currency for all its seats on terms_price_id, every terms_cadence_hours or terms_cadence_months counted from terms_anchor_at (terms_due_at, or the day a calendar cadence keeps). terms_source is what accepted them (order:<invoice>, the provider's record, a renewal, an upgrade). The terms they replaced are terms changes; the terms in force at a due are the earliest terms change taking effect after it, else these.
+	TermsSource        *string
+	TermsPriceID       *uuid.UUID
+	TermsAmount        *int64
+	TermsCurrency      *string
+	TermsCadenceHours  *int32
+	TermsCadenceMonths *int32
+	TermsAnchorAt      *time.Time
+	TermsDueAt         *time.Time
 }
 
-// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), and an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
+// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), and new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms changes are permanent.
 type BillingSubscriptionChange struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
@@ -1681,6 +1672,14 @@ type BillingSubscriptionChange struct {
 	FromPriceID             *uuid.UUID
 	ToPriceID               *uuid.UUID
 	PriceMigrationID        *uuid.UUID
+	FromSource              *string
+	FromAmount              *int64
+	FromCurrency            *string
+	FromCadenceHours        *int32
+	FromCadenceMonths       *int32
+	FromAnchorAt            *time.Time
+	FromDueAt               *time.Time
+	ToDueAt                 *time.Time
 }
 
 // The price terms each usage print was accepted under, frozen so a later price change never re-rates past usage. Retention: permanent, never pruned.

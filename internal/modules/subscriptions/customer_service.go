@@ -218,9 +218,6 @@ func (s *CustomerSubscriptionService) enrichSubscriptionResponses(ctx context.Co
 		if err := LoadScheduledChanges(ctx, s.SubscriptionService.Database(), subscriptionsOf(responses)); err != nil {
 			return err
 		}
-		if err := LoadProviderTerms(ctx, s.SubscriptionService.Database(), subscriptionsOf(responses), at); err != nil {
-			return err
-		}
 	}
 	ids := make([]uuid.UUID, 0, 2*len(responses))
 	for _, resp := range responses {

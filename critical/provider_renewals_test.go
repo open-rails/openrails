@@ -271,9 +271,9 @@ func TestProviderRenewals(t *testing.T) {
 		require.NoError(t, err)
 		drainReads(t, verifier, mid, psp)
 		var versions int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_terms"}.Sanitize()+
-			" WHERE merchant_id = $1 AND subscription_id = $2 AND amount = 12000000", mid.UUID(), sub.ID.UUID()).Scan(&versions))
-		require.Equal(t, 1, versions, "the new terms are a version")
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
+			" WHERE merchant_id = $1 AND id = $2 AND terms_amount = 12000000", mid.UUID(), sub.ID.UUID()).Scan(&versions))
+		require.Equal(t, 1, versions, "the new terms are the subscription's")
 
 		// NMI renews the member at $12.00; its history is read after.
 		renewal := p.core.AddScheduleSale(schedule, due)

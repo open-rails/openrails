@@ -269,6 +269,11 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		m.CancelType = &ct
 	}
 	m.UnverifiedReason = s.UnverifiedReason
+	if s.TermsSource != nil {
+		// Its CHECK sets every terms column or none.
+		m.ProviderTerms = &ProviderTerms{Source: *s.TermsSource, PriceID: *s.TermsPriceID, Amount: *s.TermsAmount, Currency: *s.TermsCurrency,
+			Hours: int(*s.TermsCadenceHours), Months: int(*s.TermsCadenceMonths)}
+	}
 	m.RememberLifecycle()
 	return m, nil
 }

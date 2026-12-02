@@ -964,7 +964,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 
 | Table | Deleted |
 |---|---|
-| `subscription_changes`, `payment_attempts` | 25 months |
+| `subscription_changes`, `payment_attempts` | 25 months; a subscription's `terms` changes are permanent |
 | `provider_intents` | instruction-only intents 25 months after they last changed; the rest are permanent |
 | `operator_findings` | resolved ones, 12 months after resolved and last seen |
 | kept provider facts (an orphan record's event or charge body) | dropped when placed; 540 days after last seen otherwise |

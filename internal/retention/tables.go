@@ -36,7 +36,6 @@ var Tables = map[string]Table{
 	"credit_lots":             {Permanent, permanent},
 	"payments":                {Permanent, permanent},
 	"disputes":                {Permanent, permanent},
-	"provider_terms":          {Permanent, permanent},
 	"usage_receipts":          {Permanent, permanent},
 	"usage_card_prints":       {Permanent, permanent},
 	"running_charges":         {Permanent, permanent},
@@ -49,7 +48,7 @@ var Tables = map[string]Table{
 	"scheduled_changes":       {Permanent, permanent},
 	"mrr_log":                 {Permanent, permanent},
 
-	"subscription_changes":     {Rows, "rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only."},
+	"subscription_changes":     {Rows, "rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms changes are permanent."},
 	"provider_intents":         {Rows, "finished intents that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an intent that moved or refused money, enrolled a membership or erased a card is permanent."},
 	"operator_findings":        {Rows, "resolved findings are deleted 12 months (366 days) after they were resolved and last seen."},
 	"operator_finding_records": {Rows, "deleted with their finding; a kept body is dropped when its record is placed, and 540 days after it was last seen, its open record then clearing."},

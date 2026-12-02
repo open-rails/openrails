@@ -49,7 +49,6 @@ var ownedTables = []string{
 	"products",
 	"provider_intents",
 	"provider_catalog_objects",
-	"provider_terms",
 	"psp_customers",
 	"provisioning_tokens",
 	"psp_sync_state",

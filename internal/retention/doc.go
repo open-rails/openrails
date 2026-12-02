@@ -11,7 +11,7 @@
 //   - rows: deleted by the hourly cleanup;
 //   - state: one row per thing that exists.
 //
-// Row periods: subscription_changes and payment_attempts 25 months;
+// Row periods: subscription_changes (but terms changes) and payment_attempts 25 months;
 // instruction-only
 // provider_intents 25 months after they last changed (the rest are
 // permanent); resolved operator_findings 12 months, a kept provider fact's

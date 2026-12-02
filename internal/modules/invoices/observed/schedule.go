@@ -33,10 +33,10 @@ type Terms struct {
 	Hours, Months int
 }
 
-// AcceptTerms records the terms as the subscription's next version, under
-// source. Versions are immutable and accepted in order: a second confirmed
-// change for the same future cycle supersedes the first, and a replay of a
-// source keeps its version and must state its terms.
+// AcceptTerms makes the terms the subscription's, under source; those they
+// replace become a terms change taking effect at their first due. A second
+// confirmed change for the same future cycle supersedes the first, and a
+// replay of a source keeps its terms and must state them.
 func AcceptTerms(ctx context.Context, d *db.DB, source string, t Terms, now time.Time) error {
 	t.FromDue = t.FromDue.UTC().Truncate(time.Microsecond)
 	anchor := t.FromDue
@@ -70,19 +70,22 @@ func AcceptTerms(ctx context.Context, d *db.DB, source string, t Terms, now time
 	if _, err := q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{MerchantID: mid.UUID(), ID: t.SubscriptionID}); err != nil {
 		return err
 	}
-	if _, err := q.InsertProviderTerms(ctx, gen.InsertProviderTermsParams{MerchantID: mid.UUID(), SubscriptionID: t.SubscriptionID, Source: source,
-		FromDueAt: t.FromDue, AnchorAt: anchor, CadenceHours: hours, CadenceMonths: months, PriceID: t.PriceID, Amount: t.Amount, Currency: currency, Now: now}); err != nil {
-		return err
-	}
-	stored, err := q.GetProviderTerms(ctx, gen.GetProviderTermsParams{MerchantID: mid.UUID(), SubscriptionID: t.SubscriptionID, Source: source})
+	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: mid.UUID(), SubscriptionIds: []uuid.UUID{t.SubscriptionID}})
 	if err != nil {
 		return err
 	}
-	if stored.PriceID != t.PriceID || stored.Amount != t.Amount || stored.Currency != currency || !stored.FromDueAt.Equal(t.FromDue) || !stored.AnchorAt.Equal(anchor) ||
-		stored.CadenceHours != hours || stored.CadenceMonths != months {
-		return ErrConflict
+	for _, stored := range versions {
+		if stored.Source != source {
+			continue
+		}
+		if stored.PriceID != t.PriceID || stored.Amount != t.Amount || stored.Currency != currency || !stored.FromDueAt.Equal(t.FromDue) || !stored.AnchorAt.Equal(anchor) ||
+			stored.CadenceHours != hours || stored.CadenceMonths != months {
+			return ErrConflict
+		}
+		return nil
 	}
-	return nil
+	return q.AcceptSubscriptionTerms(ctx, gen.AcceptSubscriptionTermsParams{MerchantID: mid.UUID(), SubscriptionID: t.SubscriptionID, Source: source,
+		DueAt: t.FromDue, AnchorAt: anchor, CadenceHours: hours, CadenceMonths: months, PriceID: t.PriceID, Amount: t.Amount, Currency: currency, Now: now})
 }
 
 // ValidTimebase reports whether a version's anchor counts its cadence to its
@@ -190,11 +193,11 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 		}
 		return recorded(ctx, q, placed)
 	}
-	versions, err := q.ListProviderTerms(ctx, gen.ListProviderTermsParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
 	if err != nil {
 		return Bill{}, err
 	}
-	var terms gen.BillingProviderTerm
+	var terms gen.ListSubscriptionTermsRow
 	var due time.Time
 	var paidDues []time.Time
 	matches, paid := 0, false
@@ -254,7 +257,7 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 // cycleBill is the bill of the cycle due at due on terms: their amount on
 // their price, named and owned as the subscription's last bill of the
 // price's product named and owned it.
-func cycleBill(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.BillingProviderTerm, due time.Time) (Bill, error) {
+func cycleBill(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.ListSubscriptionTermsRow, due time.Time) (Bill, error) {
 	hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
 	anchor, offset, err := termsTimebase(terms)
 	if err != nil {
@@ -280,7 +283,7 @@ func cycleBill(ctx context.Context, q *gen.Queries, sub *models.Subscription, te
 // renewalLine is a renewal's line on terms. Its name, ownership and access
 // are the subscription's last line of the product: what was accepted, never
 // a rename since.
-func renewalLine(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.BillingProviderTerm) (Line, error) {
+func renewalLine(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.ListSubscriptionTermsRow) (Line, error) {
 	price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: terms.PriceID})
 	if err != nil {
 		return Line{}, err
@@ -331,7 +334,7 @@ func (e *CyclePaidError) Unwrap() error { return ErrCyclePaid }
 // firstUnsettledCycle is the index, from the version's first, of its earliest
 // cycle after the subscription's latest paid renewal, whoever collected it (a
 // provider receipt or OpenRails' own decline recovery).
-func firstUnsettledCycle(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.BillingProviderTerm) (int, error) {
+func firstUnsettledCycle(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.ListSubscriptionTermsRow) (int, error) {
 	hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
 	anchor, offset, err := termsTimebase(terms)
 	if err != nil {
@@ -383,7 +386,7 @@ func cycleSourceKey(subscriptionID uuid.UUID, termsSource string, due time.Time)
 // unattributed cash pays the oldest open bill. Receipts of one batch replay in
 // time order, so catch-up charges each settle their own cycle. When every
 // executed cycle is settled the charge is an extra capture of the newest one.
-func approvedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt ScheduleReceipt) (time.Time, error) {
+func approvedReceiptCycle(terms gen.ListSubscriptionTermsRow, unpaid int, receipt ScheduleReceipt) (time.Time, error) {
 	first, offset, err := termsTimebase(terms)
 	if err != nil {
 		return time.Time{}, err
@@ -425,7 +428,7 @@ func approvedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt Sch
 // day the provider names, when it is an unpaid day of the accepted cadence,
 // else the unpaid cycle whose window holds the attempt. A decline of a cycle
 // of the version already paid is ErrCyclePaid, with that cycle's due.
-func declinedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt ScheduleReceipt) (time.Time, error) {
+func declinedReceiptCycle(terms gen.ListSubscriptionTermsRow, unpaid int, receipt ScheduleReceipt) (time.Time, error) {
 	first, offset, err := termsTimebase(terms)
 	if err != nil {
 		return time.Time{}, err
@@ -464,7 +467,7 @@ func declinedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt Sch
 // termsTimebase is a version's anchor and the index of its first due on it:
 // a calendar version keeps its original day, one counting from its first due
 // is at index 0.
-func termsTimebase(terms gen.BillingProviderTerm) (time.Time, int, error) {
+func termsTimebase(terms gen.ListSubscriptionTermsRow) (time.Time, int, error) {
 	hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
 	if !validCadence(hours, months) || terms.FromDueAt.IsZero() || ValidTimebase(terms.AnchorAt, terms.FromDueAt, hours, months) != nil {
 		return time.Time{}, 0, ErrConflict
@@ -475,7 +478,7 @@ func termsTimebase(terms gen.BillingProviderTerm) (time.Time, int, error) {
 
 // CalendarScheduleAnchor proves a future amendment boundary on the original
 // immutable calendar agreement; a clamped February date never replaces its day.
-func CalendarScheduleAnchor(terms gen.BillingProviderTerm, boundary time.Time) (*time.Time, error) {
+func CalendarScheduleAnchor(terms gen.ListSubscriptionTermsRow, boundary time.Time) (*time.Time, error) {
 	anchor, offset, err := termsTimebase(terms)
 	if err != nil || terms.CadenceMonths == 0 {
 		return nil, ErrConflict
@@ -494,7 +497,7 @@ func NextScheduledDue(ctx context.Context, q *gen.Queries, sub *models.Subscript
 	if sub == nil || sub.RailSubscriptionID == "" {
 		return time.Time{}, false, nil
 	}
-	versions, err := q.ListAcceptedProviderTerms(ctx, gen.ListAcceptedProviderTermsParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
 	if err != nil {
 		return time.Time{}, false, err
 	}

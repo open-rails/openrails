@@ -204,19 +204,13 @@ func (w *PGLocalWriter) AcceptReadSchedule(ctx context.Context, sub *models.Subs
 	return err
 }
 
-// acceptProviderSchedule answers the source reference of the subscription's
-// latest schedule version, accepting the terms the provider's record states
-// as a new one when they are not that version's; "" when it has none and the
-// record cannot be accepted (the finding says why).
+// acceptProviderSchedule answers the source of the subscription's terms,
+// accepting the terms the provider's record states when they differ; "" when
+// it has none and the record cannot be accepted (the finding says why).
 func (w *PGLocalWriter) acceptProviderSchedule(ctx context.Context, sub *models.Subscription, entry *RemoteSubscription, exhaustive bool, prices map[uuid.UUID]gen.BillingPrice, causes scheduleCauses, now time.Time) (string, error) {
-	q := w.DB.Gen(ctx)
-	existing, err := q.ListAcceptedProviderTerms(ctx, gen.ListAcceptedProviderTermsParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
-	if err != nil {
-		return "", err
-	}
 	accepted := ""
-	if latest := latestTerms(existing); latest != nil {
-		accepted = latest.Source
+	if sub.ProviderTerms != nil {
+		accepted = sub.ProviderTerms.Source
 	}
 	if entry == nil {
 		if accepted != "" || !exhaustive {
@@ -229,7 +223,8 @@ func (w *PGLocalWriter) acceptProviderSchedule(ctx context.Context, sub *models.
 	}
 	price, ok := prices[sub.PriceID]
 	if !ok {
-		if price, err = q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID}); err != nil {
+		var err error
+		if price, err = w.DB.Gen(ctx).GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID}); err != nil {
 			return "", fmt.Errorf("load price: %w", err)
 		}
 		prices[sub.PriceID] = price
@@ -241,28 +236,28 @@ func (w *PGLocalWriter) acceptProviderSchedule(ctx context.Context, sub *models.
 		}
 		return "", causes.add(sub, reason)
 	}
-	if latest := latestTerms(existing); latest != nil && terms.of(*latest, price.ID) {
+	if terms.of(sub.ProviderTerms, price.ID) {
 		return accepted, nil
 	}
-	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := w.DB.NewWithPgxTx(tx)
 		locked, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID)
 		if err != nil {
 			return err
 		}
-		versions, err := d.Gen(ctx).ListProviderTerms(ctx, gen.ListProviderTermsParams{MerchantID: locked.MerchantID, SubscriptionID: locked.ID})
-		if err != nil {
-			return err
-		}
-		// The first version takes the record's own name; a later one its
+		// The first terms take the record's own name; later ones their
 		// acceptance order.
 		accepted = providerScheduleSource(locked.Rail, locked.RailSubscriptionID)
-		if latest := latestTerms(versions); latest != nil {
-			if terms.of(*latest, locked.PriceID) {
+		if latest := locked.ProviderTerms; latest != nil {
+			if terms.of(latest, locked.PriceID) {
 				accepted = latest.Source
 				return nil
 			}
-			accepted = fmt.Sprintf("%s#%d", accepted, latest.Version+1)
+			versions, err := d.Gen(ctx).ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: locked.MerchantID, SubscriptionIds: []uuid.UUID{locked.ID}})
+			if err != nil {
+				return err
+			}
+			accepted = fmt.Sprintf("%s#%d", accepted, len(versions)+1)
 		}
 		return observed.AcceptTerms(ctx, d, accepted, observed.Terms{SubscriptionID: locked.ID, PriceID: price.ID, Amount: terms.amount, Currency: terms.currency,
 			FromDue: *entry.NextBillingAt, Hours: terms.hours, Months: terms.months}, now)
@@ -273,17 +268,6 @@ func (w *PGLocalWriter) acceptProviderSchedule(ctx context.Context, sub *models.
 	return accepted, nil
 }
 
-// latestTerms is the version accepted last; nil for none.
-func latestTerms(versions []gen.BillingProviderTerm) *gen.BillingProviderTerm {
-	var latest *gen.BillingProviderTerm
-	for i := range versions {
-		if latest == nil || versions[i].Version > latest.Version {
-			latest = &versions[i]
-		}
-	}
-	return latest
-}
-
 // recurringTerms are what a provider's recurring record charges each cycle
 // for all its seats, over exactly one of hours (whole days) and months.
 type recurringTerms struct {
@@ -292,10 +276,9 @@ type recurringTerms struct {
 	hours, months int
 }
 
-// of reports whether version is of these terms billing price.
-func (t recurringTerms) of(version gen.BillingProviderTerm, price uuid.UUID) bool {
-	return version.Amount == t.amount && version.Currency == t.currency && int(version.CadenceHours) == t.hours && int(version.CadenceMonths) == t.months &&
-		version.PriceID == price
+// of reports whether p are these terms billing price.
+func (t recurringTerms) of(p *models.ProviderTerms, price uuid.UUID) bool {
+	return p != nil && p.Amount == t.amount && p.Currency == t.currency && p.Hours == t.hours && p.Months == t.months && p.PriceID == price
 }
 
 // providerTerms are the terms the provider's live recurring record states,

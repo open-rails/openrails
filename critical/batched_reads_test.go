@@ -142,11 +142,11 @@ func TestBatchedProviderReads(t *testing.T) {
 		// payments at that.
 		for _, customer := range live {
 			id := uuid.UUID(onlySubscription(t, c.a.alpha, customer).ID)
-			require.Equal(t, 1, c.count(t, "provider_terms", "subscription_id = $2 AND amount = 12000000 AND currency = 'USD' AND cadence_hours = 168", id),
+			require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND terms_amount = 12000000 AND terms_currency = 'USD' AND terms_cadence_hours = 168", id),
 				"the read records what NMI charges")
 			require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL AND amount = 12000000", id), "each charge is a payment, $12.00 exactly")
 		}
-		require.Zero(t, c.count(t, "provider_terms", "subscription_id IN ($2, $3)", annID, beaID), "an ended one's record bills nothing")
+		require.Zero(t, c.count(t, "subscriptions", "id IN ($2, $3) AND terms_source IS NOT NULL", annID, beaID), "an ended one's record bills nothing")
 		// Its history is what NMI charged: $12.00 a week from its start to its end.
 		const annMRR, beaMRR = int64(52_000_000), int64(43_333_333)
 		for _, m := range []struct {
@@ -435,7 +435,7 @@ func TestReadLinksCardAndAcceptsTerms(t *testing.T) {
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND payment_method_id IS NULL", id))
-		require.Zero(t, c.count(t, "provider_terms", "subscription_id = $2", id))
+		require.Zero(t, c.count(t, "subscriptions", "id = $2 AND terms_source IS NOT NULL", id))
 
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		quietFleet(t, c.a.world)
@@ -445,7 +445,7 @@ func TestReadLinksCardAndAcceptsTerms(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "payment_methods", "customer_id = $2 AND rail_customer_ref = $3 AND card_last4 = '4242' AND id = (SELECT payment_method_id FROM "+
 			pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $4)", m.customer.UUID(), m.vault, id), "the vault's card, as NMI holds it")
 		require.Eventually(t, func() bool {
-			return c.count(t, "provider_terms", "subscription_id = $2", id) == 1
+			return c.count(t, "subscriptions", "id = $2 AND terms_source IS NOT NULL", id) == 1
 		}, time.Minute, 100*time.Millisecond, "NMI's recurring terms are accepted")
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
 	})
@@ -511,7 +511,7 @@ func TestFirstRead(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, got.Entitlements["nmi:member"], "entitled through the period at %s", at)
 		}
-		require.Equal(t, 1, c.count(t, "provider_terms", "subscription_id = $2 AND from_due_at = $3", annID, next), "NMI's terms are accepted from its next charge")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND terms_due_at = $3", annID, next), "NMI's terms are accepted from its next charge")
 		// Each of her charges is a payment of the cycle it began, $10.00 exactly.
 		invoices := pgx.Identifier{c.a.schema, "invoices"}.Sanitize()
 		for n, sale := range paid {

@@ -3771,6 +3771,9 @@
     "OR-J60-S46": [
       "TestProviderRenewals/OR-J60-S46/a-ccbill-decline-and-its-paid-retry-are-one-renewal"
     ],
+    "OR-J60-S47": [
+      "TestProviderTermVersions/OR-J60-S47/the-cleanup-keeps-a-terms-change-past-the-change-logs-25-months-and-its-period-keeps-those-terms"
+    ],
     "OR-J59-S12": [
       "TestReturningCustomer/OR-J59-S12/a-return-after-a-paid-subscription-is-a-reactivation"
     ],

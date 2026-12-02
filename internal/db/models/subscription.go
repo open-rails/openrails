@@ -177,9 +177,7 @@ type Subscription struct {
 	// ahead of its paid period's end: set, the cancel is final. Written only by
 	// MarkSubscriptionProviderEnded; a row leaving canceled drops it.
 	ProviderEndedAt *time.Time `json:"provider_ended_at,omitempty"`
-	// ProviderTerms are its provider terms now (the version of its provider
-	// schedule in force, on its price), set by subscriptions.LoadProviderTerms;
-	// nil without. Read only here.
+	// ProviderTerms are the terms its provider last stated; nil without.
 	ProviderTerms *ProviderTerms `json:"-"`
 
 	// LifecycleRev is the lifecycle revision the row was read at; a lifecycle
@@ -367,11 +365,12 @@ func (s *Subscription) HistoryDecision() string {
 }
 
 // ProviderTerms are what a provider charges each cycle for all a
-// subscription's seats: Amount in Currency's native units, over exactly one
-// of IntervalMonths and IntervalHours.
+// subscription's seats on PriceID: Amount in Currency's native units, every
+// Hours or Months, accepted under Source.
 type ProviderTerms struct {
-	Amount         int64
-	Currency       string
-	IntervalMonths *int
-	IntervalHours  *int
+	Source        string
+	PriceID       uuid.UUID
+	Amount        int64
+	Currency      string
+	Hours, Months int
 }

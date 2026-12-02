@@ -1003,7 +1003,7 @@ const (
 // renewal's currency is its first attempt's stated one, else its provider
 // terms' in force at its due, else its price's.
 var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id, COALESCE(f.psp_id, s.psp_id) AS psp_id, COALESCE(f.rail, s.rail) AS rail,
-		COALESCE(f.owner, s.collection_policy) AS owner, d.due_at, COALESCE(t.currency, v.currency, pr.currency) AS currency,
+		COALESCE(f.owner, s.collection_policy) AS owner, d.due_at, COALESCE(t.currency, v.from_currency, s.terms_currency, pr.currency) AS currency,
 		m.occurred_at AS missed_at, m.decision AS miss_reason
 		FROM (SELECT a.merchant_id, a.subscription_id, a.renewal_due_at AS due_at FROM billing.payment_attempts a WHERE a.renewal_due_at IS NOT NULL
 			UNION SELECT c.merchant_id, c.subscription_id, c.from_current_period_ends_at FROM billing.subscription_changes c WHERE c.kind = 'renewal_missed') d
@@ -1015,15 +1015,9 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id, COALES
 		LEFT JOIN LATERAL (SELECT a.currency FROM billing.payment_attempts a
 			WHERE a.merchant_id = d.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at AND a.currency IS NOT NULL
 			ORDER BY a.attempted_at, a.id LIMIT 1) t ON true
-		LEFT JOIN LATERAL (
-			(SELECT pt.currency, 0 AS pick FROM billing.provider_terms pt
-				WHERE pt.merchant_id = d.merchant_id AND pt.subscription_id = d.subscription_id AND pt.from_due_at <= d.due_at
-				ORDER BY pt.from_due_at DESC, pt.version DESC LIMIT 1)
-			UNION ALL
-			(SELECT pt.currency, 1 AS pick FROM billing.provider_terms pt
-				WHERE pt.merchant_id = d.merchant_id AND pt.subscription_id = d.subscription_id
-				ORDER BY pt.from_due_at, pt.version LIMIT 1)
-			ORDER BY pick LIMIT 1) v ON true
+		LEFT JOIN LATERAL (SELECT c.from_currency FROM billing.subscription_changes c
+			WHERE c.merchant_id = d.merchant_id AND c.subscription_id = d.subscription_id AND c.kind = 'terms' AND c.to_due_at > d.due_at
+			ORDER BY c.to_due_at, c.id LIMIT 1) v ON true
 		LEFT JOIN billing.subscription_changes m ON m.merchant_id = d.merchant_id AND m.subscription_id = d.subscription_id
 			AND m.kind = 'renewal_missed' AND m.from_current_period_ends_at = d.due_at
 	UNION ALL

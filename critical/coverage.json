@@ -5943,6 +5943,11 @@
       "name": "CCBill's declined rebill and the retry that pays it are dated from their cycle's start, not the paid-through: the membership's one renewal holds both attempts, first declined, collected"
     },
     {
+      "id": "OR-J60-S47",
+      "journey": "J60",
+      "name": "A provider-run subscription's terms change is permanent: the cleanup deletes every other subscription change past 25 months and keeps a terms change recorded 800 days ago, and a later read's restated MRR history still values the period before its current terms at the replaced ones ($12.00 a week from its start, not today's $10.00)"
+    },
+    {
       "id": "OR-J61-S01",
       "journey": "J61",
       "name": "A book lands customers, card references, provider subscriptions unverified awaiting their provider's read with no start or period, ended ones canceled with no defaulted reason, comps and their access, records each source id, queues a read of what it created, and books no money and no provider write"

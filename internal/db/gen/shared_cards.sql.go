@@ -14,30 +14,17 @@ import (
 
 const listSharedCardSubscriptions = `-- name: ListSharedCardSubscriptions :many
 SELECT s.id, s.customer_id, s.status, s.started_at, s.quantity,
-       CASE WHEN t.price_id IS NOT NULL THEN t.amount END AS provider_amount, CASE WHEN t.price_id IS NOT NULL THEN t.currency END AS provider_currency,
+       CASE WHEN s.terms_price_id = s.price_id THEN s.terms_amount END AS provider_amount, CASE WHEN s.terms_price_id = s.price_id THEN s.terms_currency END AS provider_currency,
        p.id AS product_id, p.display_name AS product_name, pr.amount AS price_amount, pr.currency AS price_currency
 FROM billing.subscriptions s
 JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
 LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-LEFT JOIN LATERAL (
-    (SELECT pt.amount, pt.currency, pt.price_id, pt.cadence_months, pt.cadence_hours, 0 AS pick
-     FROM billing.provider_terms pt
-     WHERE pt.merchant_id = s.merchant_id AND pt.subscription_id = s.id AND pt.from_due_at <= $1::timestamptz
-     ORDER BY pt.from_due_at DESC, pt.version DESC LIMIT 1)
-    UNION ALL
-    (SELECT pt.amount, pt.currency, pt.price_id, pt.cadence_months, pt.cadence_hours, 1 AS pick
-     FROM billing.provider_terms pt
-     WHERE pt.merchant_id = s.merchant_id AND pt.subscription_id = s.id
-     ORDER BY pt.from_due_at, pt.version LIMIT 1)
-    ORDER BY pick LIMIT 1
-) t ON t.price_id = s.price_id
-WHERE s.merchant_id = $2::uuid AND s.customer_id = ANY($3::uuid[])
+WHERE s.merchant_id = $1::uuid AND s.customer_id = ANY($2::uuid[])
   AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
 ORDER BY s.customer_id, COALESCE(s.started_at, s.created_at), s.id
 `
 
 type ListSharedCardSubscriptionsParams struct {
-	At          time.Time
 	MerchantID  uuid.UUID
 	CustomerIds []uuid.UUID
 }
@@ -60,7 +47,7 @@ type ListSharedCardSubscriptionsRow struct {
 // each grants and the amounts its terms read: its provider's, else its
 // price's.
 func (q *Queries) ListSharedCardSubscriptions(ctx context.Context, arg ListSharedCardSubscriptionsParams) ([]ListSharedCardSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, listSharedCardSubscriptions, arg.At, arg.MerchantID, arg.CustomerIds)
+	rows, err := q.db.Query(ctx, listSharedCardSubscriptions, arg.MerchantID, arg.CustomerIds)
 	if err != nil {
 		return nil, err
 	}

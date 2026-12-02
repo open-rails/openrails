@@ -110,8 +110,8 @@ WITH due AS (
 ), cy AS (
     SELECT s.id AS subscription_id, s.customer_id, COALESCE(f.psp_id, s.psp_id) AS psp_id, COALESCE(f.rail, s.rail) AS rail,
            COALESCE(f.owner, s.collection_policy) AS owner, d.due_at::timestamptz AS due_at,
-           COALESCE(t.amount, v.amount, pr.amount * COALESCE(s.quantity, 1), 0)::bigint AS amount,
-           COALESCE(t.currency, v.currency, pr.currency, '')::text AS currency,
+           COALESCE(t.amount, v.from_amount, s.terms_amount, pr.amount * COALESCE(s.quantity, 1), 0)::bigint AS amount,
+           COALESCE(t.currency, v.from_currency, s.terms_currency, pr.currency, '')::text AS currency,
            m.occurred_at AS missed_at, m.decision AS miss_reason
       FROM due d
       JOIN billing.subscriptions s ON s.merchant_id = $11::uuid AND s.id = d.subscription_id
@@ -123,15 +123,9 @@ WITH due AS (
                           WHERE a.merchant_id = s.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at
                             AND a.currency IS NOT NULL
                           ORDER BY a.attempted_at, a.id LIMIT 1) t ON true
-      LEFT JOIN LATERAL (
-          (SELECT pt.amount, pt.currency, 0 AS pick FROM billing.provider_terms pt
-            WHERE pt.merchant_id = s.merchant_id AND pt.subscription_id = s.id AND pt.from_due_at <= d.due_at
-            ORDER BY pt.from_due_at DESC, pt.version DESC LIMIT 1)
-          UNION ALL
-          (SELECT pt.amount, pt.currency, 1 AS pick FROM billing.provider_terms pt
-            WHERE pt.merchant_id = s.merchant_id AND pt.subscription_id = s.id
-            ORDER BY pt.from_due_at, pt.version LIMIT 1)
-          ORDER BY pick LIMIT 1) v ON true
+      LEFT JOIN LATERAL (SELECT c.from_amount, c.from_currency FROM billing.subscription_changes c
+                          WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'terms' AND c.to_due_at > d.due_at
+                          ORDER BY c.to_due_at, c.id LIMIT 1) v ON true
       LEFT JOIN billing.subscription_changes m ON m.merchant_id = s.merchant_id AND m.subscription_id = d.subscription_id
            AND m.kind = 'renewal_missed' AND m.from_current_period_ends_at = d.due_at
     UNION ALL

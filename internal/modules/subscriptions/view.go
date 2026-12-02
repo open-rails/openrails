@@ -62,8 +62,8 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 	return out
 }
 
-// TermsOf is what sub bills each cycle: its provider terms (LoadProviderTerms),
-// else price's for its seats; nil when neither states them (no price, or one
+// TermsOf is what sub bills each cycle: its provider terms on its price, else
+// price's for its seats; nil when neither states them (no price, or one
 // without a cycle). MonthlyAmount counts as mrrhistory.TermsMRR does.
 func TermsOf(sub *models.Subscription, price *models.Price) *billing.SubscriptionTerms {
 	seats := 1
@@ -73,8 +73,8 @@ func TermsOf(sub *models.Subscription, price *models.Price) *billing.Subscriptio
 	var out billing.SubscriptionTerms
 	var perSeat int64
 	switch t := sub.ProviderTerms; {
-	case t != nil:
-		out = billing.SubscriptionTerms{Amount: t.Amount, Currency: catalog.Currency(t.Currency), IntervalMonths: positive(t.IntervalMonths), IntervalHours: positive(t.IntervalHours), Source: billing.SubscriptionTermsProvider}
+	case t != nil && t.PriceID == sub.PriceID:
+		out = billing.SubscriptionTerms{Amount: t.Amount, Currency: catalog.Currency(t.Currency), IntervalMonths: positive(&t.Months), IntervalHours: positive(&t.Hours), Source: billing.SubscriptionTermsProvider}
 		perSeat = mrrhistory.PerSeat(t.Amount, int64(seats))
 	case price != nil:
 		out = billing.SubscriptionTerms{Amount: price.Amount * int64(seats), Currency: catalog.Currency(price.Currency), IntervalMonths: positive(price.ProviderBillingMonths()), IntervalHours: positive(price.ProviderBillingInterval()), Source: billing.SubscriptionTermsPrice}

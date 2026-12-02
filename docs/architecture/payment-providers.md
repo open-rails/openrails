@@ -106,7 +106,7 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
 Money-moving types include `nmi_sale`, `subscription_collection`,
 `manual_rebill`, `order_collection`, `stripe_tier_change`, `nmi_refund` and
 `solana_pull`. Provider-run renewals are invoices with `collection_owner`
-`nmi_schedule` or `provider`, matched to the versions of `provider_terms` and
+`nmi_schedule` or `provider`, matched to the subscription's terms and
 keyed by the provider bill they record (`invoices.source_kind`,
 `source_key`): a receipt recorded before replays to its invoice
 ([provider-managed invoices](../client.md#invoices-and-checkout)).
@@ -193,7 +193,7 @@ keyed by the provider bill they record (`invoices.source_kind`,
   with one approval run recorded per approve call.
 - **Orphans**: a live provider subscription on an unmapped price or an unlinked customer is kept as a record of its cause's finding (`price.unmapped:<psp>:<ref>`, `customer.unlinked:<psp>:<ref>`, [findings](findings.md)). One whose customer already holds its product lands beside it: its provider bills it either way, and two live ones raise a duplicate. Fixing the cause releases it in the same transaction (`blocks.Release`), which converges each record again; its insert clears the record when it lands by any path (`subscriptionlog`). While the PSP's latest import has staged it unlanded and is not applied, the import's review holds it and no record does.
 - **Late landings**: a subscription converge or a pull's `create_subscription` lands after it began keeps its provider's start (Stripe's `start_date`; none stated, its first period's start, the earliest evidence) and is announced to no one; its access runs over the provider's period, held from when it is granted when that period's start is unknown.
-- **Provider attempts**: a provider schedule's charges are recorded as its renewals' attempts (`payment_attempts.renewal_due_at`) in the currency and amount the provider states (CCBill DataLink's in USD, its accounting currency); one stating neither, such as CCBill's `RenewalFailure`, is recorded with neither, its renewal billing the price, and dated when the provider says. Each renewal falls one cycle of the price after the last; without a price only the first is placed. A renewal's bill (`invoices.source_kind` `provider_cycle`) is on the terms version in force at its due (`provider_terms`), named and owned as the subscription's last bill of that product: a product renamed since keeps its accepted name. A paused Stripe subscription is not ended: nothing is decided from it until Stripe resumes or ends it.
+- **Provider attempts**: a provider schedule's charges are recorded as its renewals' attempts (`payment_attempts.renewal_due_at`) in the currency and amount the provider states (CCBill DataLink's in USD, its accounting currency); one stating neither, such as CCBill's `RenewalFailure`, is recorded with neither, its renewal billing the price, and dated when the provider says. Each renewal falls one cycle of the price after the last; without a price only the first is placed. A renewal's bill (`invoices.source_kind` `provider_cycle`) is on the terms in force at its due (the earliest `terms` subscription change taking effect after it, else the subscription's `terms_*` columns), named and owned as the subscription's last bill of that product: a product renamed since keeps its accepted name. A paused Stripe subscription is not ended: nothing is decided from it until Stripe resumes or ends it.
 - **Customer convergence**: `openrails.customer_converge` commits with the
   mutation that changed the customer (`internal/convergejob`).
 
@@ -302,7 +302,7 @@ Checks:
 
 ### 6. Data lifecycle
 
-In `internal/retention` (`tables.go`; `OutboxIntentTypes` in `retention.go`), instruction-only operations go 25 months after they last changed; `webhook_events` and released parks after 90 days; resolved findings after 12 months; money-moving operations, the invoices provider bills record and provider terms are permanent. None is partitioned.
+In `internal/retention` (`tables.go`; `OutboxIntentTypes` in `retention.go`), instruction-only operations go 25 months after they last changed; `webhook_events` and released parks after 90 days; resolved findings after 12 months; money-moving operations, the invoices provider bills record and `terms` subscription changes are permanent. None is partitioned.
 
 Checks:
 - Each table comment's `Retention:` sentence matches its `tables.go` rule (`State` tables carry none).

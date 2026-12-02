@@ -41,11 +41,6 @@ func ValidateValues(p Profile, values []*string) error {
 			return fmt.Errorf("price identifier disagrees with its key or version")
 		}
 	}
-	if p.Name == "provider_terms" {
-		if err := validateProviderTermsValues(p, values); err != nil {
-			return err
-		}
-	}
 	if p.Name == "prices" {
 		publicID := value(p, values, "public_id")
 		if publicID == nil {

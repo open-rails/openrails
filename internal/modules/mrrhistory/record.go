@@ -464,13 +464,13 @@ func termsAt(vs []version, price uuid.UUID, at time.Time) *Terms {
 // loadVersions reads every version of the named subscriptions' provider
 // terms, in the order they govern.
 func loadVersions(ctx context.Context, q *gen.Queries, merchant uuid.UUID, ids []uuid.UUID) (map[uuid.UUID][]version, error) {
-	rows, err := q.ListProviderTermVersions(ctx, gen.ListProviderTermVersionsParams{MerchantID: merchant, SubscriptionIds: sortedUnique(ids)})
+	rows, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: merchant, SubscriptionIds: sortedUnique(ids)})
 	if err != nil {
 		return nil, fmt.Errorf("mrr: read provider terms: %w", err)
 	}
 	out := map[uuid.UUID][]version{}
 	for _, v := range rows {
-		out[v.SubscriptionID] = append(out[v.SubscriptionID], version{from: v.FirstDueAt, price: v.PriceID,
+		out[v.SubscriptionID] = append(out[v.SubscriptionID], version{from: v.FromDueAt, price: v.PriceID,
 			terms: termsOf(v.Amount, v.Currency, v.CadenceMonths, v.CadenceHours)})
 	}
 	return out, nil

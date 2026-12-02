@@ -192,7 +192,7 @@ Checks:
 - `internal/merchantarchive/contract/dunning_policy.go` validates them on restore.
 
 ### 6. Data lifecycle
-In `internal/retention/tables.go`, `payment_attempts` and `subscription_changes` are `rows` (25 months) and `subscriptions` is `state`. No partitioned table is read. Delinquency stores nothing: a restored merchant's is computed from its invoices, and the pass tells onsets within the lookback, which `host_outbox`'s 90-day retention outlasts.
+In `internal/retention/tables.go`, `payment_attempts` and `subscription_changes` (but its `terms` changes) are `rows` (25 months) and `subscriptions` is `state`. No partitioned table is read. Delinquency stores nothing: a restored merchant's is computed from its invoices, and the pass tells onsets within the lookback, which `host_outbox`'s 90-day retention outlasts.
 
 Checks:
 - Each table comment carries its `Retention:` sentence.

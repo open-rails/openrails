@@ -211,11 +211,10 @@ func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subs
 		!(t.Source == CCBillRenewal && t.CycleDays > 0 || t.Source == CCBillRebill) {
 		return false, nil
 	}
-	q := d.Gen(ctx)
-	versions, err := q.ListProviderTerms(ctx, gen.ListProviderTermsParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
-	if err != nil || len(versions) > 0 {
-		return false, err
+	if sub.ProviderTerms != nil {
+		return false, nil
 	}
+	q := d.Gen(ctx)
 	row, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID})
 	if err != nil {
 		return false, err
