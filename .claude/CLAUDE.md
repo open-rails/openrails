@@ -112,11 +112,13 @@ through `host-four`; these are placeholders, not customer or repository names.
 ## Money
 - All amounts are **micros** (millionths of a currency unit) for USD; every currency's
   scale is in the registry (`GET /v1/config`'s `currencies`; a merchant's own units, such as
-  credits or in-game coins, are in `GET /v1/me/config` and never in the general ledger). Not cents, not millicents.
+  credits or in-game coins, are in `GET /v1/me/config` and never revenue). Not cents, not millicents.
 - In Go an `int64`, on the wire a decimal string named `amount` beside a `currency`;
   never a currency in a field name.
-- A double-entry ledger is the source of truth for money; a separate grant ledger tracks
-  credit lots. FX is forbidden inside the ledger (no cross-currency transfers).
+- Money's record is payments and invoices with their lines' service periods; credit balances
+  are lots and an append-only `balance_transactions` log; revenue, deferred revenue and credit
+  liability are computed on read; OpenRails keeps no general ledger. No FX: money never moves
+  between currencies.
 - Every provider money boundary has a test pinning the exact value sent on the wire
   (micros, cents or major units), beside a typed conversion.
 
@@ -193,7 +195,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   data re-imported); never write a data migration, backfill or compatibility shim. Numbered
   migrations start at v1.0.0, when `0001` becomes immutable.
 - The database holds data and its invariants only: tables, CHECKs, foreign and tenant keys,
-  the ledger's balance check and append-only guards. Business logic and derived state (MRR
+  non-negative balances and append-only guards. Business logic and derived state (MRR
   history, risk, rollups, totals) are written by Go in the domain transaction, never by
   triggers or SQL functions; the metrics' aggregations stay SQL queries built in Go.
 - `New` applies the migrations; the pool it runs with owns every object (another owner is
@@ -217,9 +219,9 @@ through `host-four`; these are placeholders, not customer or repository names.
   with its `invoice_lines` (`il_`), provider-run renewals included (`billing.Invoice`'s doc);
   an `invoice_attempts` row (`iat_`) is a provider attempt; a host
   charges its own metered price with a `running_charges` row.
-- Spellings matched against stored or provider records keep their old words: NMI's `orderid` and order references, Stripe metadata `order_id`/`order_attempt_id`, intent payload keys, the `waive_order` destructive kind, idempotency and derived-id namespaces, ledger and books sources (`order`, `order_line`), and the spend scope value `payer` (hashed into spend window keys). Never rename them; River kinds and Go names are free to rename.
+- Spellings matched against stored or provider records keep their old words: NMI's `orderid` and order references, Stripe metadata `order_id`/`order_attempt_id`, intent payload keys, the `waive_order` destructive kind, idempotency and derived-id namespaces, balance transaction sources (`order`, `order_line`), and the spend scope value `payer` (hashed into spend window keys). Never rename them; River kinds and Go names are free to rename.
 - A new table also goes in the merchant archive's `ownedTables` (the restore reads its emptiness from it).
-- Usage events live in ClickHouse (`Deps.ClickHouse`, `internal/eventstore`, its own embedded migrations): raw events for 90 days, the 15-minute history and limit counters. Money stays in PostgreSQL: intake prices each item once into `usage_totals`, which is the balance's pending; a posting (daily at midnight in `accounting.timezone`, and before any other movement of the balance) books usage and running charges together: each period's total price less what it already posted (its posted `usage_totals` row), as ledger transfers and one immutable `usage_receipts` row per posting. A running charge's stop posts nothing; the next posting takes it. No posting reads ClickHouse. Whether `Deps.ClickHouse` is set decides usage: without it the event-backed routes (`Route.EventStore`), catalog declarations and settings answer 409 `event_store_required`.
+- Usage events live in ClickHouse (`Deps.ClickHouse`, `internal/eventstore`, its own embedded migrations): raw events for 90 days, the 15-minute history and limit counters. Money stays in PostgreSQL: intake prices each item once into `usage_totals`, which is the balance's pending; a posting (daily at midnight in `accounting.timezone`, and before any other movement of the balance) posts usage and running charges together: each period's total price less what it already posted (its posted `usage_totals` row), as balance transactions and one immutable `usage_receipts` row per posting. A running charge's stop posts nothing; the next posting takes it. No posting reads ClickHouse. Whether `Deps.ClickHouse` is set decides usage: without it the event-backed routes (`Route.EventStore`), catalog declarations and settings answer 409 `event_store_required`.
 - User-facing records soft-delete: `deleted_at`, and reads filter `deleted_at IS NULL`.
   Hard deletes only for privacy erasure and derived or short-lived rows.
 - Abuse state (rate limits, lockouts, captcha, card-testing counts, replay ids) and
