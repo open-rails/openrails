@@ -3820,6 +3820,12 @@
     "OR-J04-S100": [
       "TestInvoicePaymentBrowser/OR-J04-S100/a-second-buy-button-click-reopens-the-customers-open-checkout"
     ],
+    "OR-J04-S101": [
+      "TestHostDeps/OR-J04-S101/a-config-file-the-operator-names-that-does-not-exist-refuses-boot"
+    ],
+    "OR-J04-S102": [
+      "TestHostDeps/OR-J04-S102/OPENRAILS_CONFIG-names-the-configuration-file-when-config-is-unset"
+    ],
     "OR-J16-S80": [
       "TestResumedCollection/OR-J16-S80/a-renewal-declined-during-a-pause-is-dunned-from-the-first-own-attempt"
     ],

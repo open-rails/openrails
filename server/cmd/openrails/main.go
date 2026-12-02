@@ -69,7 +69,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.SetVersionTemplate(build.String() + "\n")
 
 	rootCmd.PersistentFlags().
-		StringP("config", "c", "config.yaml", "Path to config file")
+		StringP("config", "c", "", "Path to config file (default: OPENRAILS_CONFIG, else config.yaml)")
 
 	serverCmd := &cobra.Command{
 		Use:   "run-server",

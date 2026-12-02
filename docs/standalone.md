@@ -153,7 +153,8 @@ In production set an https `public_url`, mount a real signing key and `totp.key`
 Each key of `config.yaml` but a policy section ([below](#configuration-reference)) can come from three places; the later wins:
 
 1. `config.yaml` (`--config`/`-c`, else `OPENRAILS_CONFIG`, else `config.yaml`
-   in the working directory or `config/`).
+   in the working directory or `config/`). A file named by the flag or the
+   variable must exist; the default `config.yaml` is optional.
 2. Mounted secret files: a file named like the key's environment variable under
    `/vault/secrets` (`VAULT_SECRETS_PATH` names another directory). Vault Agent,
    a Kubernetes Secret or CSI renders them.

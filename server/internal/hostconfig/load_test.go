@@ -14,7 +14,11 @@ func isolate(t *testing.T) (configPath, secrets string) {
 	dir, secrets := t.TempDir(), t.TempDir()
 	t.Setenv("VAULT_SECRETS_PATH", secrets)
 	t.Setenv("PUBLIC_URL", "http://localhost:3053")
-	return filepath.Join(dir, "config.yaml"), secrets
+	configPath = filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(configPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return configPath, secrets
 }
 
 // One database section holds the connection and the engine's schemas; a key

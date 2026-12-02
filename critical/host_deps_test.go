@@ -4,8 +4,11 @@ package critical_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -40,6 +43,65 @@ func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe 
 }
 
 func TestHostDeps(t *testing.T) {
+	t.Run("OR-J04-S101/a-config-file-the-operator-names-that-does-not-exist-refuses-boot", func(t *testing.T) {
+		w := newWorld(t)
+		binary := os.Getenv("OPENRAILS_CRITICAL_CLI_BINARY")
+		require.NotEmpty(t, binary)
+		dir := t.TempDir()
+		env := []string{
+			"DATABASE_URL=" + os.Getenv("OPENRAILS_CRITICAL_DSN"),
+			"DATABASE_SCHEMA=" + w.schema,
+			"PUBLIC_URL=http://localhost:3053",
+			"VAULT_SECRETS_PATH=" + t.TempDir(),
+		}
+		command := exec.CommandContext(t.Context(), binary, "migrate", "status")
+		command.Dir, command.Env = dir, env
+		out, err := command.CombinedOutput()
+		require.NoError(t, err, "the implicit config.yaml is optional: %s", out)
+		for _, flag := range []string{"--config", "-c", ""} {
+			missing := filepath.Join(dir, "missing.yaml")
+			args := []string{"migrate", "status"}
+			if flag != "" {
+				args = append([]string{flag, missing}, args...)
+			}
+			command := exec.CommandContext(t.Context(), binary, args...)
+			command.Dir, command.Env = dir, env
+			if flag == "" {
+				command.Env = append(env, "OPENRAILS_CONFIG="+missing)
+			}
+			out, err := command.CombinedOutput()
+			require.Error(t, err, "%s: a named file must exist: %s", flag, out)
+			require.Contains(t, string(out), missing)
+		}
+	})
+	t.Run("OR-J04-S102/OPENRAILS_CONFIG-names-the-configuration-file-when-config-is-unset", func(t *testing.T) {
+		w := newWorld(t)
+		binary := os.Getenv("OPENRAILS_CRITICAL_CLI_BINARY")
+		require.NotEmpty(t, binary)
+		path := filepath.Join(t.TempDir(), "settings.yaml")
+		data, err := json.Marshal(map[string]any{
+			"database":   map[string]string{"url": os.Getenv("OPENRAILS_CRITICAL_DSN"), "schema": w.schema},
+			"public_url": "http://localhost:3053",
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, data, 0600))
+		dir := t.TempDir()
+		command := exec.CommandContext(t.Context(), binary, "migrate", "status")
+		command.Dir = dir
+		command.Env = []string{"OPENRAILS_CONFIG=" + path, "VAULT_SECRETS_PATH=" + t.TempDir()}
+		out, err := command.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		require.Contains(t, string(out), "(schema "+w.schema+")")
+
+		require.NoError(t, os.Mkdir(filepath.Join(command.Dir, "config"), 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(command.Dir, "config", "settings.yaml"), data, 0600))
+		command = exec.CommandContext(t.Context(), binary, "migrate", "status")
+		command.Dir = dir
+		command.Env = []string{"OPENRAILS_CONFIG=settings.yaml", "VAULT_SECRETS_PATH=" + t.TempDir()}
+		out, err = command.CombinedOutput()
+		require.NoError(t, err, "named relative files are also found under config/: %s", out)
+		require.Contains(t, string(out), "(schema "+w.schema+")")
+	})
 	t.Run("OR-J04-S72/boots-on-a-pool-without-a-connection-string", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			// The host builds its pool from settings, not a URL: nothing
