@@ -55,8 +55,9 @@ func (c *ControlPlane) holdsMerchantOwner(ctx context.Context, group, userID str
 	return ok && role == MerchantOwner, nil
 }
 
-// MerchantHasMembers reports whether any subject (a user, an API key, an
-// application) holds a role in the merchant group.
+// MerchantHasMembers reports whether any user or remote application holds a
+// role in the merchant group. AuthKit keeps an owner among them in a live
+// group, so a group a user claimed always has one.
 func (c *ControlPlane) MerchantHasMembers(ctx context.Context, group string) (bool, error) {
 	if group == "" {
 		return false, nil

@@ -42,6 +42,7 @@ func ReconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, app
 		return err
 	}
 	pass.settle()
+	notManifest := pass.notManifest
 	if len(pass.unprovisioned) > 0 {
 		rt.Go("merchant manifest", func(ctx context.Context) {
 			err := retry.Forever(ctx, func(ctx context.Context) error {
@@ -70,7 +71,7 @@ func ReconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, app
 	}
 	var declared []billing.MerchantID
 	for _, slug := range slugs {
-		if pass.notManifest[slug] {
+		if notManifest[slug] {
 			continue // another's merchant holds the name
 		}
 		if m, err := rt.Merchants.GetBySlug(ctx, slug); err == nil {

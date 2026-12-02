@@ -229,9 +229,6 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merch
 			if tn, err = provisionMerchantIdentity(ctx, req.Database, req.ControlPlane, slug, mt); err != nil {
 				return nil, err
 			}
-			if err := gen.New(req.Database.Qx(ctx)).MarkMerchantManifestBound(ctx, uuid.UUID(tn.ID)); err != nil {
-				return nil, fmt.Errorf("merchant bootstrap: mark %q bound: %w", slug, err)
-			}
 			id = tn.ID
 		}
 	}
@@ -296,7 +293,7 @@ func provisionMerchantIdentity(ctx context.Context, database *db.DB, cp *control
 	if err := billing.ValidateMerchantSlug(slug); err != nil {
 		return nil, err
 	}
-	tn, err := cp.CreateMerchant(ctx, slug, "", func(ctx context.Context, tx pgx.Tx, group iam.GroupRef) error {
+	tn, err := cp.CreateManifestMerchant(ctx, slug, func(ctx context.Context, tx pgx.Tx, group iam.GroupRef) error {
 		return configureMerchantRemoteApplication(ctx, cp, group, mt.RemoteApplication, authkit.InTx(tx))
 	})
 	if err != nil {
