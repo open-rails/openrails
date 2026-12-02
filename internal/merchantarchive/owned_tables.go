@@ -83,8 +83,6 @@ var ownedTables = []string{
 	"subscription_changes",
 	"subscription_verifications",
 	"stored_card_checks",
-	"stripe_fee_reads",
-	"processor_fees",
 	"subscription_mrr",
 	"subscriptions",
 	"usage_card_prints",

@@ -160,7 +160,6 @@ export const REVENUE_FIGURES: RevenueReportLine["figure"][] = [
   "credits_sold",
   "usage_owed_opening",
   "usage_owed_closing",
-  "processor_fees",
 ]
 
 // The figures that add up to net revenue.

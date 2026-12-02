@@ -2010,7 +2010,7 @@
       "TestForwardRevenue/OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-less-scheduled-cancels-at-the-cancel-and-rebill-rates-of-the-three-months-before"
     ],
     "OR-J53-S15": [
-      "TestRevenueReport/OR-J53-S15/a-new-york-merchants-june-and-july-from-plans-a-purchase-credits-owed-and-fees"
+      "TestRevenueReport/OR-J53-S15/a-new-york-merchants-june-and-july-from-plans-a-purchase-credits-and-owed-with-no-fees"
     ],
     "OR-J53-S16": [
       "TestChurnByPSP/OR-J53-S16/churn-per-psp-is-each-psps-subscriptions-and-a-move-between-psps-is-churn-on-neither"
@@ -2533,12 +2533,6 @@
     ],
     "OR-J40-S06": [
       "TestBalanceGuards/OR-J40-S06/concurrent-top-ups-of-customers-with-and-without-pending-usage-all-commit"
-    ],
-    "OR-J40-S40": [
-      "TestProcessorFees/OR-J40-S40/a-stripe-charge-fee-and-a-dispute-fee-post-once-exactly"
-    ],
-    "OR-J40-S41": [
-      "TestProcessorFees/OR-J40-S41/a-prevention-refund-reads-through-its-dispute"
     ],
     "OR-J41-S01": [
       "TestRevenueRecognition/OR-J41-S01/a-monthly-plan-bought-mid-month-recognises-at-the-boundary-and-the-end"
@@ -3395,7 +3389,7 @@
       "TestImportThroughput/OR-J55-S26/a-fresh-merchants-first-thousand-landed-rows-analyze-the-tables-books-fill"
     ],
     "OR-J40-S66": [
-      "TestProcessorFees/OR-J40-S66/a-payout-notice-needs-no-read-and-keeps-the-payment-fee"
+      "TestStripePayoutNotice/OR-J40-S66/a-payout-notice-needs-no-read-and-the-schema-keeps-no-payouts-or-fees"
     ],
     "OR-J40-S64": [
       "TestBalanceGuards/OR-J40-S64/a-balances-derived-state-is-written-by-go-the-schema-keeps-only-guards"

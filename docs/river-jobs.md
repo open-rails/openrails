@@ -71,7 +71,6 @@ Each `openrails.billing_pass` job runs these scans in order within its own River
 | `openrails.usage_invoices` | Due usage bills and collections. [Source](../internal/river/jobs_usage_invoices.go) |
 | `openrails.stored_card_refresh_due` | Stored cards due for account updater checks before renewal. [Source](../internal/river/jobs_stored_card_refresh.go) |
 | `openrails.operation_wakes` | Live provider operations more than an hour overdue that need another wake. [Source](../internal/river/jobs_operation_wakes.go) |
-| `openrails.stripe_fees` | Stripe charges, refunds and disputes whose processor fees are yet to be read (`stripe_fee_reads`, indexed on `due_at`): each object's Stripe balance transactions are read and each fee is recorded once in `processor_fees`. A failed read waits and is read again; after eight failures it waits for its `fees.unread` finding to be fixed. [Source](../internal/modules/money/fees/stripe.go) |
 
 ## Inspect a running deployment
 

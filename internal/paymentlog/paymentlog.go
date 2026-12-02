@@ -1,6 +1,6 @@
 // Package paymentlog keeps what a write of a payment changes beside it, in
-// the write's transaction: the customer's earned tier, the host's
-// payment.settled and the Stripe fee reads. Every insert, update and delete
+// the write's transaction: the customer's earned tier and the host's
+// payment.settled. Every insert, update and delete
 // of a payment calls it with the row before and after; a restore refreshes
 // the tiers (Rebuild).
 package paymentlog
@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/stripefees"
 )
 
 // Changed keeps what one payment's write changed: old is the row before it
@@ -35,7 +34,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPayme
 			return fmt.Errorf("paymentlog: payment.settled: %w", err)
 		}
 	}
-	return stripefees.PaymentChanged(ctx, q, old, updated)
+	return nil
 }
 
 func merchantOf(old, updated *gen.BillingPayment) uuid.UUID {

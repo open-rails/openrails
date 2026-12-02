@@ -15,7 +15,7 @@ import (
 // and July 2026, every revenue source read through public figures: what an
 // accountant's monthly report shows.
 func TestRevenueReport(t *testing.T) {
-	t.Run("OR-J53-S15/a-new-york-merchants-june-and-july-from-plans-a-purchase-credits-owed-and-fees", revenueReport)
+	t.Run("OR-J53-S15/a-new-york-merchants-june-and-july-from-plans-a-purchase-credits-and-owed-with-no-fees", revenueReport)
 }
 
 // An annual calendar plan ($120) and a lifetime purchase ($30, $5 of it
@@ -23,8 +23,8 @@ func TestRevenueReport(t *testing.T) {
 // owed and repaid by a $5 gift; an 11-credit pack ($10, 30 days) with one
 // credit spent that lapses on 11 July and is charged back on 20 July, its
 // credits taken from a second pack ($10 for 10, bought 1 July) and the gift;
-// a monthly plan ($10) bought on 5 July; Stripe's fees on every charge and
-// the dispute.
+// a monthly plan ($10) bought on 5 July. Stripe takes its fees on every
+// charge and the dispute; no figure counts them.
 func revenueReport(t *testing.T) {
 	york, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
@@ -69,14 +69,14 @@ func revenueReport(t *testing.T) {
 	a.clock.Advance(time.Date(2026, time.July, 12, 0, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
 	expireLapsed(t, s)
 	a.clock.Advance(time.Date(2026, time.July, 20, 12, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
-	// Stripe holds the dispute, with its $15 fee, for the fee read.
+	// Stripe holds the dispute, with its $15 fee.
 	disputed, _ := (&mixedSale{a: a, p: s.p}).charge(t, packA)
 	s.p.core.ChargeDispute("dp_s15_pack", disputed, "needs_response", "fraudulent")
 	s.chargeback(t, packA, "dp_s15_pack", 1000)
 	balance(t, a.alpha, s.customer, 1_000_000, 0, 1_000_000)
 
-	// At New York's 1 August itself July's shares post, and the fee reads:
-	// nothing has earned past the month the report closes.
+	// At New York's 1 August itself July's shares post: nothing has earned
+	// past the month the report closes.
 	passAt(t, a, fleet, time.Date(2026, time.August, 1, 4, 0, 0, 0, time.UTC))
 
 	// By month in New York, the plans and the purchase. The annual plan is a
@@ -119,10 +119,6 @@ func revenueReport(t *testing.T) {
 		billing.BalanceTransactionExpire: -10_000_000, billing.BalanceTransactionRefund: -11_000_000, billing.BalanceTransactionOwedAccrual: 3_000_000,
 		billing.BalanceTransactionOwedRepayment: -3_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
 
-	// Stripe's 2.9% + 30¢ on $120, $30 and three $10 charges, and the
-	// dispute's $15.
-	require.EqualValues(t, -21_720_000, feesIn(t, a.alpha, run, "USD"))
-
 	// The accountant's reports: each month's plans and purchase, deferred
 	// revenue as it opens and closes, per product.
 	june, julyReport := reportFigures(t, a, "2026-06"), reportFigures(t, a, "2026-07")
@@ -134,6 +130,9 @@ func revenueReport(t *testing.T) {
 		billing.RevenueFigureSubscriptionRevenue: 18_676_522, billing.RevenueFigureDeferredRevenueOpening: 113_138_889,
 		billing.RevenueFigureDeferredRevenueClosing: 104_462_367,
 	}, planFigures(julyReport))
+	for _, figures := range []map[billing.RevenueFigure]int64{june, julyReport} {
+		require.NotContains(t, figures, billing.RevenueFigure("processor_fees"), "Stripe's fees are no figure of the report")
+	}
 	_, err = a.alpha.GetRevenueReport(t.Context(), billing.GetRevenueReportParams{Month: "2026-7"})
 	require.Error(t, err, "a month is YYYY-MM")
 

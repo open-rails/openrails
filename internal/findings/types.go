@@ -43,9 +43,6 @@ var registry = []Spec{
 	{Type: "derive.subscription.missing", Label: "Subscription grant restored", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPass, Alert: AlertNone},
 	{Type: "derive.wallet.missing", Label: "Wallet credit restored", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPass, Alert: AlertNone},
 
-	// Processor fees.
-	{Type: "fees.unread", Label: "Stripe fees unread", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
-
 	// Lifecycle: OpenRails' own operation.
 	{Type: "life.alerts.undeliverable", Label: "Alerts cannot be delivered", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseType, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
 	{Type: "life.cadence.unknown", Label: "Price without a billing cadence", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},

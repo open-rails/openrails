@@ -116,12 +116,8 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingOpera
 	// while its finding is (a dismissed proposal seen again stays dismissed).
 	cleared := status == StatusAutoFixed || !IsOpen(row.Status)
 	if cleared {
-		rows, err := q.ClearFindingSubjectOf(ctx, gen.ClearFindingSubjectOfParams{MerchantID: row.MerchantID, FindingID: row.ID, SubjectKey: subject})
-		if err != nil {
+		if _, err := q.ClearFindingSubjectOf(ctx, gen.ClearFindingSubjectOfParams{MerchantID: row.MerchantID, FindingID: row.ID, SubjectKey: subject}); err != nil {
 			return row, fmt.Errorf("clear %s subject %q: %w", o.FindingType, subject, err)
-		}
-		if err := requeueReads(ctx, q, row.MerchantID, rows); err != nil {
-			return row, err
 		}
 	}
 	err = q.UpsertFindingSubject(ctx, gen.UpsertFindingSubjectParams{
@@ -150,10 +146,9 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingOpera
 }
 
 // SubjectsCleared settles records a statement just cleared (each row moved
-// from open to cleared): every finding's open count drops by its records, an
-// open finding whose last record cleared closes (auto_vanished), and a parked
-// Stripe fee read whose unread record a person cleared is read
-// again. Every writer that clears records calls it in the same transaction.
+// from open to cleared): every finding's open count drops by its records, and
+// an open finding whose last record cleared closes (auto_vanished). Every
+// writer that clears records calls it in the same transaction.
 func SubjectsCleared(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingOperatorFindingRecord) error {
 	if len(rows) == 0 {
 		return nil
@@ -174,7 +169,7 @@ func SubjectsCleared(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, 
 	if err := q.ShiftFindingSubjectCounts(ctx, gen.ShiftFindingSubjectCountsParams{MerchantID: merchantID, FindingIds: ids, Deltas: shift}); err != nil {
 		return fmt.Errorf("count cleared finding subjects: %w", err)
 	}
-	return requeueReads(ctx, q, merchantID, rows)
+	return nil
 }
 
 // Closed clears the open records of findings a statement just closed (moved
@@ -197,32 +192,6 @@ func ResolveConfig(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, fi
 	return CloseWith(ctx, q, merchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
 		return q.ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: merchantID, FindingType: findingType, SubjectKey: subject})
 	})
-}
-
-// Unread fee reads park behind this finding. Clearing one requeues its read.
-const feeUnreadType = "fees.unread"
-
-func requeueReads(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingOperatorFindingRecord) error {
-	var psps []uuid.UUID
-	var refs []string
-	for _, r := range rows {
-		if r.FindingType != feeUnreadType {
-			continue
-		}
-		psp, ref, ok := strings.Cut(r.SubjectKey, "/")
-		id, err := uuid.Parse(psp)
-		if !ok || err != nil || ref == "" {
-			continue
-		}
-		psps, refs = append(psps, id), append(refs, ref)
-	}
-	if len(refs) == 0 {
-		return nil
-	}
-	if err := q.RequeueParkedStripeFeeReads(ctx, gen.RequeueParkedStripeFeeReadsParams{MerchantID: merchantID, PspIds: psps, Refs: refs}); err != nil {
-		return fmt.Errorf("requeue stripe fee reads: %w", err)
-	}
-	return nil
 }
 
 func sortedUnique(ids []uuid.UUID) []uuid.UUID {

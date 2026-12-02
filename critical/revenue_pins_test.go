@@ -14,8 +14,8 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// Public reads of the money figures: recognised revenue, balances, credits
-// sold and fees through the metrics API, and a customer's balance
+// Public reads of the money figures: recognised revenue, balances and credits
+// sold through the metrics API, and a customer's balance
 // transactions. They pin what the scenarios also read from stored rows.
 
 // window spans the world's clock and the database's, ninety days back and
@@ -90,18 +90,6 @@ func heldAsDayEnds(t *testing.T, client *openrails.Client, account, currency, da
 func creditsSoldIn(t *testing.T, client *openrails.Client, r *billing.MetricsRange, currency string) int64 {
 	t.Helper()
 	return split(t, metricTable(t, client, billing.QueryMetricsParams{Measures: []string{"credits_sold"}, By: []string{"currency"}, Range: r}), "currency", "credits_sold")[currency]
-}
-
-// feesIn is the processor fees cash read in currency over r: negative, as
-// they left the cash.
-func feesIn(t *testing.T, client *openrails.Client, r *billing.MetricsRange, currency string) int64 {
-	t.Helper()
-	var total int64
-	for _, row := range metricTable(t, client, billing.QueryMetricsParams{Measures: []string{"cash"}, Range: r,
-		Filters: map[string][]string{"cash_kind": {"fee"}, "currency": {currency}}}) {
-		total += whole(t, row["cash"])
-	}
-	return total
 }
 
 // balanceMoves sums a customer's balance transactions in currency by type,

@@ -3043,16 +3043,6 @@
       "name": "Concurrent top-ups of customers with and without pending usage all commit, and balance-audit passes"
     },
     {
-      "id": "OR-J40-S40",
-      "journey": "J40",
-      "name": "A Stripe charge's fee and a dispute fee post once, exactly; a fee read again posts nothing new; a won dispute's and a refund's returned fees post back; a read that keeps failing waits for its finding and is read again once it is fixed; and a fee settled in another currency than the charge posts in that currency"
-    },
-    {
-      "id": "OR-J40-S41",
-      "journey": "J40",
-      "name": "A dispute's prevention refund is read through its dispute, never as a refund, even when it is booked after the dispute was read; the dispute's later change still posts its fees"
-    },
-    {
       "id": "OR-J42-S01",
       "journey": "J42",
       "name": "New, expansion, contraction, churn and reactivation are each recorded once at the customer level, normalised to a month (calendar and named cadences divided by their months, a week 52/12, other windows 730.485 hours) and per currency"
@@ -3590,7 +3580,7 @@
     {
       "id": "OR-J53-S10",
       "journey": "J53",
-      "name": "Over a known history (a subscription, a one-time purchase, a partial refund, a chargeback and its won dispute, Stripe's fees) in a New York merchant, recognized_revenue by month and account, cash by kind equal to the payments and the fees, deferred revenue as each month ends, and scheduled revenue read ahead equal to what July then recognises"
+      "name": "Over a known history (a subscription, a one-time purchase, a partial refund, a chargeback and its won dispute, Stripe's fees) in a New York merchant, recognized_revenue by month and account, cash by kind equal to the payments, gross of Stripe's fees, with no fee kind, deferred revenue as each month ends, and scheduled revenue read ahead equal to what July then recognises"
     },
     {
       "id": "OR-J53-S11",
@@ -3615,7 +3605,7 @@
     {
       "id": "OR-J53-S15",
       "journey": "J53",
-      "name": "A New York merchant's June and July (an annual and a monthly plan, a lifetime purchase partly refunded, a credit pack spent, lapsed and charged back with a second pack drawn, usage owed repaid by a gift, Stripe's fees) read through the revenue measures and GET /v1/metrics/revenue-report, and each month's report reads the same after August's activity"
+      "name": "A New York merchant's June and July (an annual and a monthly plan, a lifetime purchase partly refunded, a credit pack spent, lapsed and charged back with a second pack drawn, usage owed repaid by a gift, Stripe's fees) read through the revenue measures and GET /v1/metrics/revenue-report, which has no fees line, and each month's report reads the same after August's activity"
     },
     {
       "id": "OR-J53-S16",
@@ -3635,7 +3625,7 @@
     {
       "id": "OR-J53-S19",
       "journey": "J53",
-      "name": "Recognised revenue, deferred revenue and credit balances, credits sold, cash with its fees and scheduled revenue are computed on read: every measure by each dimension, by time and not, in two zones, plans by index over the billing record with no book, and a past month and balance read the same once later activity lands"
+      "name": "Recognised revenue, deferred revenue and credit balances, credits sold, cash and scheduled revenue are computed on read: every measure by each dimension, by time and not, in two zones, plans by index over the billing record with no book, and a past month and balance read the same once later activity lands"
     },
     {
       "id": "OR-J53-S20",
@@ -4545,12 +4535,12 @@
     {
       "id": "OR-J40-S66",
       "journey": "J40",
-      "name": "A Stripe payout notice is acknowledged without a provider payout read; the charge fee posts and a fresh database has no payout queue or bank accounts"
+      "name": "A Stripe payout notice is acknowledged without a provider payout read, and a fresh database has no payout queue, bank accounts, processor fees or fee reads"
     },
     {
       "id": "OR-J40-S64",
       "journey": "J40",
-      "name": "A balance's derived state is written by Go: no SQL function keeps balances, lots or processor fees, the tables carry only their guards (facts immutable, remaining units only fall, emptied once, balances never negative), and a guard holds whoever writes"
+      "name": "A balance's derived state is written by Go: no SQL function keeps balances or lots, the tables carry only their guards (facts immutable, remaining units only fall, emptied once, balances never negative), and a guard holds whoever writes"
     },
     {
       "id": "OR-J47-S01",

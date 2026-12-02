@@ -25,7 +25,7 @@ var reportFigures = []billing.RevenueFigure{
 	billing.RevenueFigureBreakageRevenue, billing.RevenueFigureRefunds, billing.RevenueFigureChargebacks,
 	billing.RevenueFigureRevenueAdjustments, billing.RevenueFigureDeferredRevenueOpening, billing.RevenueFigureDeferredRevenueClosing,
 	billing.RevenueFigureCreditOpening, billing.RevenueFigureCreditClosing, billing.RevenueFigureCreditsSold,
-	billing.RevenueFigureUsageOwedOpening, billing.RevenueFigureUsageOwedClosing, billing.RevenueFigureProcessorFees,
+	billing.RevenueFigureUsageOwedOpening, billing.RevenueFigureUsageOwedClosing,
 }
 
 var balanceFigures = map[string][2]billing.RevenueFigure{
@@ -34,21 +34,15 @@ var balanceFigures = map[string][2]billing.RevenueFigure{
 	"usage_receivable":        {billing.RevenueFigureUsageOwedOpening, billing.RevenueFigureUsageOwedClosing},
 }
 
-const (
-	reportCreditsSoldSQL = `SELECT cl.paid_currency, COALESCE('prod_' || cl.product_id::text, ''), sum(cl.paid_amount)::bigint
+const reportCreditsSoldSQL = `SELECT cl.paid_currency, COALESCE('prod_' || cl.product_id::text, ''), sum(cl.paid_amount)::bigint
 FROM billing.credit_lots cl
 WHERE cl.merchant_id = $1 AND cl.created_at >= $2 AND cl.created_at < $3 AND cl.paid_amount IS NOT NULL
 GROUP BY 1, 2`
-	reportFeesSQL = `SELECT pf.currency, sum(pf.amount)::bigint
-FROM billing.processor_fees pf
-WHERE pf.merchant_id = $1 AND pf.occurred_at >= $2 AND pf.occurred_at < $3
-GROUP BY 1`
-)
 
 // RevenueReport is the merchant's figures for an accounting month (YYYY-MM)
 // with the clock at now: recognised revenue by account, deferred revenue,
-// unspent credit and usage owed as it opens and closes, credits sold and
-// processor fees, per currency and product.
+// unspent credit and usage owed as it opens and closes, and credits sold, per
+// currency and product.
 func (s *Service) RevenueReport(ctx context.Context, month string, now time.Time) (*billing.RevenueReport, error) {
 	start, err := time.Parse("2006-01", strings.TrimSpace(month))
 	if err != nil {
@@ -93,31 +87,14 @@ func (s *Service) RevenueReport(ctx context.Context, month string, now time.Time
 		if err != nil {
 			return err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var currency, product string
 			var amount int64
 			if err := rows.Scan(&currency, &product, &amount); err != nil {
-				rows.Close()
 				return err
 			}
 			sums[key{currency, product, billing.RevenueFigureCreditsSold}] += amount
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		rows, err = tx.Query(ctx, reportFeesSQL, mid.UUID(), from, to)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var currency string
-			var amount int64
-			if err := rows.Scan(&currency, &amount); err != nil {
-				return err
-			}
-			sums[key{currency, "", billing.RevenueFigureProcessorFees}] += amount
 		}
 		return rows.Err()
 	})

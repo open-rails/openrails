@@ -70,7 +70,7 @@ const MEASURE_INFO: Record<string, string> = {
     "Subscriptions that moved to another plan in the window, of those on a plan as it began.",
   nrr: "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.",
   recognized_revenue: "Revenue earned in the window.",
-  cash: "Cash collected in the window, less refunds, chargebacks and fees.",
+  cash: "Cash collected in the window, less refunds and chargebacks.",
   members:
     "Everyone holding access: from a subscription, a grant or comp, or a purchase. Each person counts once, in the first state that holds.",
   subscriber_churn_rate:
