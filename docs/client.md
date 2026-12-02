@@ -991,14 +991,6 @@ you dedupe by for as long as their effects last, not only 90 days.
 `EventReader()` adapts the client to the helpers module's
 `eventlog.Reader`, so one consumer runs in process and remote.
 
-A process on OpenRails' database can wait instead of polling: each commit that
-records facts sends a PostgreSQL notification on the channel
-`<schema>.eventlog`, `<schema>` being `DatabaseConfig.Schema`, with the
-payload `openrails <merchant id>`. `LISTEN` on it
-and read from your cursor when your merchant's stream moves. A notification
-carries no fact and is lost while nobody listens, so also read on start and on
-a timer.
-
 The envelope: `id`, `merchant_id`, `source`, `type`, `version`, `occurred_at`,
 `recorded_at`, `subject` and `data`, money as decimal strings. Host events are
 the `billing.HostEventType` constants: `invoice.completed`, `invoice.expired`,
