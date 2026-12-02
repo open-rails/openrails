@@ -114,11 +114,12 @@ func recoveryList() *river.JobListParams {
 		rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled)
 }
 
-// blockedReads counts alpha's queued PSP reads waiting on cause.
+// blockedReads counts alpha's subscriptions whose queued PSP read waits on
+// cause: one read settles each of its rows (one per reason it was queued).
 func blockedReads(t *testing.T, w *world, cause string) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND blocked_by = $2",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(DISTINCT subscription_id) FROM "+pgx.Identifier{w.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND blocked_by = $2",
 		w.alpha.MerchantID().UUID(), cause).Scan(&n))
 	return n
 }

@@ -251,7 +251,7 @@ func TestBatchedProviderReads(t *testing.T) {
 // After an import's subscriptions are read, the PSP's history is read back
 // once in date windows and each charge placed by NMI's attachment rule.
 func TestPSPHistoryRead(t *testing.T) {
-	t.Run("OR-J60-S18/a-charge-no-subscription-holds-is-its-customers-payment-and-one-on-an-unknown-vault-is-recorded-nowhere", func(t *testing.T) {
+	t.Run("OR-J60-S18/a-charge-no-subscription-holds-is-its-customers-payment-and-one-on-an-unknown-vault-waits-for-its-vault", func(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-60 * claimDay)
 		m := c.schedule(t, start, c.now.Add(claimDay))
@@ -297,9 +297,13 @@ func TestPSPHistoryRead(t *testing.T) {
 
 		// One finding of the cause on the PSP; each charge is a record of it.
 		require.Equal(t, 1, c.count(t, "operator_finding_records", "finding_type = 'life.history.unplaced' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+before.TransactionID))
+		// A charge on a vault no customer holds waits for the vault's link: a
+		// record of the vault's finding, recorded nowhere until then.
 		require.Eventually(t, func() bool {
-			return c.count(t, "operator_finding_records", "finding_type = 'life.history.unplaced' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+foreign.TransactionID) == 1
-		}, time.Minute, 100*time.Millisecond, "a charge on a vault no customer holds is a finding")
+			return c.count(t, "operator_finding_records", "finding_type = 'life.customer.unlinked' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+foreign.TransactionID) == 1
+		}, time.Minute, 100*time.Millisecond, "a charge on a vault no customer holds waits for its vault")
+		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'life.customer.unlinked' AND cause_key = $2 AND resolved_at IS NULL",
+			"customer.unlinked:"+pspIDOf(t, c.a.alpha, "nmi").UUID().String()+":"+stranger))
 		require.Zero(t, c.count(t, "payments", "transaction_id = $2", foreign.TransactionID), "and recorded nowhere")
 		require.Equal(t, 1, c.count(t, "payments", "transaction_id <> $2 AND subscription_id IS NOT NULL", before.TransactionID), "the schedule's own charge is its subscription's")
 

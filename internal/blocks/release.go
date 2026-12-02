@@ -219,7 +219,7 @@ type Waiting struct {
 }
 
 // Impact is the merchant's operations blocked on cause, by type, and its
-// reads blocked on it.
+// subscriptions whose read is blocked on it.
 func Impact(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause) (Waiting, error) {
 	rows, err := q.CountBlockedOperations(ctx, gen.CountBlockedOperationsParams{MerchantID: merchantID, Cause: string(cause)})
 	if err != nil {
