@@ -46,7 +46,7 @@ const (
 // cursor and records them; the cursor moves only past a window read and
 // recorded. It reads back until NMI answers nothing for historyQuiet before
 // the earliest window holding a transaction, or to historyFloor.
-func nmiHistoryStep(ctx context.Context, d *db.DB, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) (time.Duration, error) {
+func nmiHistoryStep(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) (time.Duration, error) {
 	q := d.Gen(ctx)
 	now = now.Truncate(time.Second)
 	setMark := func(domain string, at time.Time) error {
@@ -89,7 +89,7 @@ func nmiHistoryStep(ctx context.Context, d *db.DB, client *nmi.NMIClient, mercha
 		}); err != nil {
 			return 0, fmt.Errorf("nmi history [%s, %s): %w", from.Format(time.RFC3339), cursor.Format(time.RFC3339), err)
 		}
-		if err := recordNMIHistory(ctx, d, client, merchantID, psp, txns, true, now); err != nil {
+		if err := recordNMIHistory(ctx, d, lc, client, merchantID, psp, txns, true, now); err != nil {
 			return 0, err
 		}
 		if len(txns) > 0 {
@@ -123,8 +123,9 @@ type nmiCharge struct {
 // report filtered by each candidate's schedule ties it to, else its
 // customer's payment with a finding. A schedule it names that OpenRails does
 // not hold, on a known customer's vault, is a finding naming its charges;
-// one on a vault no customer holds is recorded nowhere.
-func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merchantID, psp uuid.UUID, raw []nmi.QueryTransaction, skipRecorded bool, now time.Time) error {
+// one on a vault no customer holds is recorded nowhere. A renewal charge it
+// records renews its live subscription (renewFromRecordedCharges).
+func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, merchantID, psp uuid.UUID, raw []nmi.QueryTransaction, skipRecorded bool, now time.Time) error {
 	q := d.Gen(ctx)
 	byID := map[string]*nmiCharge{}
 	var order []string
@@ -294,6 +295,9 @@ func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merc
 		}
 		if err := recordScheduleAttempts(attempts.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
 			return err
+		}
+		if err := renewFromRecordedCharges(ctx, d, lc, sub, txns, now); err != nil {
+			return fmt.Errorf("renew %s from its charges: %w", billing.SubscriptionID(sub), err)
 		}
 		settled = append(settled, sub)
 	}

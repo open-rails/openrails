@@ -81,12 +81,7 @@ WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid
   AND (s.status IN ('unverified', 'past_due', 'awaiting_method')
        OR (s.status = 'active'
            AND ((s.rail = 'nmi' AND s.current_period_ends_at < $3::timestamptz)
-                OR (s.rail <> 'nmi' AND s.current_period_ends_at < $4::timestamptz))
-           AND NOT EXISTS (
-               SELECT 1 FROM billing.payments p
-               WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
-                 AND p.deleted_at IS NULL AND p.status = 'succeeded'
-                 AND p.purchased_at >= s.current_period_ends_at)))
+                OR (s.rail <> 'nmi' AND s.current_period_ends_at < $4::timestamptz))))
   AND (COALESCE(s.current_period_ends_at, '0001-01-01 00:00:00+00'::timestamptz), s.id) > ($5::timestamptz, $6::uuid)
 ORDER BY COALESCE(s.current_period_ends_at, '0001-01-01 00:00:00+00'::timestamptz), s.id
 LIMIT $7::int
@@ -108,9 +103,9 @@ type ListCatchUpSubscriptionsRow struct {
 }
 
 // What a catch-up reads: the PSP's provider-billed subscriptions the overdue
-// detector skipped while it was stale (a renewal past its rail's deadline with
-// no payment since), its unverified ones and those in dunning, whose ends wait
-// for it, oldest period first, a page after the (period end, id) cursor.
+// detector skipped while it was stale (a paid period ended before its rail's
+// deadline), its unverified ones and those in dunning, whose ends wait for
+// it, oldest period first, a page after the (period end, id) cursor.
 func (q *Queries) ListCatchUpSubscriptions(ctx context.Context, arg ListCatchUpSubscriptionsParams) ([]ListCatchUpSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listCatchUpSubscriptions,
 		arg.MerchantID,

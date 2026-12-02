@@ -356,8 +356,9 @@ func (r *run) messages(ctx context.Context, sub *models.Subscription, notices []
 	return nil
 }
 
-// overdue is the billing pass's overdue renewals: provider-billed rows unpaid
-// past their rail's deadline, whose provider OpenRails asks.
+// overdue is the billing pass's overdue renewals: provider-billed rows whose
+// paid period ended before their rail's deadline, whose provider OpenRails
+// asks.
 func (r *run) overdue(ctx context.Context) error {
 	if r.f.Dunning == nil {
 		return nil
@@ -368,7 +369,7 @@ func (r *run) overdue(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			r.change(sub, *row.CurrentPeriodEndsAt, "unverified", "its renewal is overdue with no payment: OpenRails asks its provider, access kept", r.passBlockers(billing.ForecastChange))
+			r.change(sub, *row.CurrentPeriodEndsAt, "unverified", "its renewal is overdue: OpenRails asks its provider, access kept", r.passBlockers(billing.ForecastChange))
 			return nil
 		})
 	})

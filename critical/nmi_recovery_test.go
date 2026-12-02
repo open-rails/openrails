@@ -673,3 +673,131 @@ func TestNMIRecovery(t *testing.T) {
 		p.money(t, 1, 1000)
 	})
 }
+
+// A charge a read of NMI records renews a live schedule only as a
+// verification read would: dated from its period's end and paying past it.
+// The due pass trusts only the period: a recorded payment is no renewal.
+func TestRecordedRenewals(t *testing.T) {
+	t.Run("OR-J60-S42/a-renewal-charge-a-read-records-renews-its-subscription-and-an-earlier-charge-renews-nothing", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		schedule, started, due := *sub.RailSubscriptionID, sub.CurrentPeriodStartsAt.UTC(), sub.CurrentPeriodEndsAt.UTC()
+		next := due.Add(7 * 24 * time.Hour)
+		mid, psp := a.alpha.MerchantID(), sub.PSPID.UUID()
+		verifier := worldVerifier(a.world)
+
+		// NMI renews the member at the period's end; its history is read after.
+		renewal := p.core.AddScheduleSale(schedule, due)
+		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = next })
+		require.NoError(t, p.persist(t.Context()))
+		advanceTo(a.world, due.Add(2*time.Hour))
+		readHistory(t, verifier, mid, psp)
+
+		renewed := readStateOf(t, a, sub.ID)
+		require.Equal(t, readState{status: billing.SubscriptionActive, start: due, end: next, payments: 2, changes: renewed.changes}, renewed,
+			"the renewal NMI charged pays the next weekly period")
+		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		require.NoError(t, err)
+		i := slices.IndexFunc(payments.Items, func(p billing.Payment) bool { return p.TransactionID == renewal.TransactionID })
+		require.GreaterOrEqual(t, i, 0, "the read records NMI's renewal")
+		require.EqualValues(t, 10_000_000, payments.Items[i].Amount)
+		require.Equal(t, billing.PaymentSucceeded, payments.Items[i].Status)
+		var windows int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "product_access")+
+			" WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'subscription' AND source_id = $3 AND starts_at <= $4 AND ends_at >= $5 AND revoked_at IS NULL AND deleted_at IS NULL",
+			mid.UUID(), sub.CustomerID.UUID(), sub.ID.UUID().String(), due, next).Scan(&windows))
+		require.Positive(t, windows, "its access covers the renewed period")
+		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: next.Add(-time.Hour)})
+		require.NoError(t, err)
+		require.True(t, access.Entitlements["nmi:member"])
+		ahead := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"renewals_due"}, Range: &billing.MetricsRange{Next: "168h"},
+			Filters: map[string][]string{"currency": {"USD"}}}))
+		require.EqualValues(t, 10_000_000, whole(t, ahead["renewals_due"]), "its next renewal is due when the renewed period ends")
+
+		// Read again, the history and the same transactions, it changes nothing.
+		readHistory(t, verifier, mid, psp)
+		require.NoError(t, verifier.ReadTransactionsWindow(t.Context(), mid, psp, started.Add(-time.Hour), a.clock.Now()))
+		require.Equal(t, renewed, readStateOf(t, a, sub.ID), "a second read changes nothing")
+
+		// A charge NMI's index shows only now, dated before the paid period's
+		// end, is the member's payment and renews nothing.
+		p.core.AddScheduleSale(schedule, due.Add(-2*24*time.Hour))
+		require.NoError(t, p.persist(t.Context()))
+		require.NoError(t, verifier.ReadTransactionsWindow(t.Context(), mid, psp, started.Add(-time.Hour), a.clock.Now()))
+		late := readStateOf(t, a, sub.ID)
+		require.Equal(t, renewed.payments+1, late.payments, "the late charge is recorded")
+		late.payments = renewed.payments
+		require.Equal(t, renewed, late, "and renews nothing")
+		require.Empty(t, p.charges(), "nothing is charged")
+	})
+
+	t.Run("OR-J15-S122/a-payment-recorded-since-the-period-end-is-no-renewal-the-due-pass-asks-nmi", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		schedule, started, due := *sub.RailSubscriptionID, sub.CurrentPeriodStartsAt.UTC(), sub.CurrentPeriodEndsAt.UTC()
+		next := due.Add(7 * 24 * time.Hour)
+		renewal := p.core.AddScheduleSale(schedule, due)
+		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = next })
+		require.NoError(t, p.persist(t.Context()))
+		advanceTo(a.world, due.Add(25*time.Hour))
+
+		// A pull's backfill records NMI's renewal as a payment and leaves the
+		// period to the renewal path, which has not run.
+		rt := embedded.Graph(a.engine).Runtime
+		id, psp := sub.ID.UUID(), sub.PSPID.UUID()
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			_, err := (&reconcile.PGLocalWriter{DB: rt.DB, Now: a.clock.Now}).BackfillPayment(ctx, reconcile.BackfillPaymentAction{PspID: &psp, Rail: "nmi",
+				TransactionID: renewal.TransactionID, AmountCents: 1000, Currency: "USD", PurchasedAt: due, SubscriptionID: &id, CustomerID: sub.CustomerID.UUID()})
+			return err
+		}))
+		paid := readStateOf(t, a, sub.ID)
+		require.Equal(t, readState{status: billing.SubscriptionActive, start: started, end: due, payments: 2, changes: paid.changes}, paid,
+			"the payment is recorded and the period has not advanced")
+
+		// Past NMI's deadline the due pass asks NMI, whose read renews it.
+		fleet := quietFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		require.Eventually(t, func() bool {
+			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(next)
+		}, 20*time.Second, 20*time.Millisecond, "the read renews the period the payment paid")
+		var asked int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "subscription_changes")+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND to_status = 'unverified'", a.alpha.MerchantID().UUID(), id).Scan(&asked))
+		require.Positive(t, asked, "the due pass asked NMI: a payment is no renewal")
+		require.Equal(t, 2, readStateOf(t, a, sub.ID).payments, "the renewal is recorded once")
+		require.Empty(t, p.charges(), "nothing is charged")
+	})
+}
+
+// readState is what a read may change of a subscription: its status, its
+// paid period, its payments and its recorded changes.
+type readState struct {
+	status            billing.SubscriptionStatus
+	start, end        time.Time
+	payments, changes int
+}
+
+func readStateOf(t *testing.T, a *authorityWorld, id billing.SubscriptionID) readState {
+	t.Helper()
+	sub, err := a.alpha.GetSubscription(t.Context(), id)
+	require.NoError(t, err)
+	require.NotNil(t, sub.CurrentPeriodStartsAt)
+	require.NotNil(t, sub.CurrentPeriodEndsAt)
+	s := readState{status: sub.Status, start: sub.CurrentPeriodStartsAt.UTC(), end: sub.CurrentPeriodEndsAt.UTC()}
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM "+booksTable(a.world, "payments")+" WHERE merchant_id = $1 AND subscription_id = $2), "+
+		"(SELECT count(*) FROM "+booksTable(a.world, "subscription_changes")+" WHERE merchant_id = $1 AND subscription_id = $2)",
+		a.alpha.MerchantID().UUID(), id.UUID()).Scan(&s.payments, &s.changes))
+	return s
+}
+
+// readHistory reads the PSP's history back to its end, as its job does.
+func readHistory(t *testing.T, v *reconcile.Verifier, mid billing.MerchantID, psp uuid.UUID) {
+	t.Helper()
+	for range 20 {
+		wait, err := v.ReadHistory(t.Context(), mid, psp)
+		require.NoError(t, err)
+		if wait == 0 {
+			return
+		}
+	}
+	t.Fatal("the history read is not done after 20 runs")
+}

@@ -3478,6 +3478,9 @@
     "OR-J60-S41": [
       "TestProviderTermVersions/OR-J60-S41/a-provider-price-change-mid-history-keeps-earlier-periods-at-the-old-amount-and-later-ones-at-the-new"
     ],
+    "OR-J60-S42": [
+      "TestRecordedRenewals/OR-J60-S42/a-renewal-charge-a-read-records-renews-its-subscription-and-an-earlier-charge-renews-nothing"
+    ],
     "OR-J59-S12": [
       "TestReturningCustomer/OR-J59-S12/a-return-after-a-paid-subscription-is-a-reactivation"
     ],
@@ -3623,6 +3626,9 @@
     ],
     "OR-J15-S121": [
       "TestSharedCards/OR-J15-S121/customers-sharing-a-card-are-listed-while-two-of-them-subscribe"
+    ],
+    "OR-J15-S122": [
+      "TestRecordedRenewals/OR-J15-S122/a-payment-recorded-since-the-period-end-is-no-renewal-the-due-pass-asks-nmi"
     ],
     "OR-J38-S121": [
       "TestMerchantConsole/OR-J38-S121/console-duplicate-records-cancel-and-refund-or-dismiss"

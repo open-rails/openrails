@@ -71,7 +71,7 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 			return nil
 		}
 		var err error
-		wait, err = nmiHistoryStep(ctx, v.DB, client, mid.UUID(), psp, now)
+		wait, err = nmiHistoryStep(ctx, v.DB, v.lifecycle(), client, mid.UUID(), psp, now)
 		return err
 	})
 	if until, ok := BackoffUntil(err); ok {

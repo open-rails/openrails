@@ -97,8 +97,9 @@ admitted ([subscriptions](subscriptions.md)); an expired wait ends
 (`ExpireAwaitingMethod`), and so does a case the advice deferred to its renewal
 (`EndAdviceDeferred`); a stale row parks `unverified` (`ApplyLocalUnknown`);
 or the provider is asked by id (`AskProviderPastGrace`). A second scan asks about
-provider-billed renewals unpaid past their rail's deadline, 24 hours for an NMI
-schedule and 48 for Stripe and CCBill (`AskProviderOverdueRenewal`). A row
+provider-billed subscriptions whose paid period ended before their rail's
+deadline, 24 hours for an NMI schedule and 48 for Stripe and CCBill
+(`AskProviderOverdueRenewal`). A row
 whose processing fails raises `life.due_pass.refused`; a row left unchanged is
 due again at the next pass, and one still due a day past its due day is in the
 pass's overdue report (`openrails_job_progress`).

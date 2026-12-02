@@ -97,9 +97,6 @@ type SubscriptionState struct {
 // ChargeEvidence is the first-party billing evidence (billing.payments +
 // dunning bookkeeping) a plane can attach.
 type ChargeEvidence struct {
-	// RenewalPaymentAfterPeriodEnd: a completed payment at/after the lapsed
-	// period end — billing DID happen; the renewal/advance path owns the row.
-	RenewalPaymentAfterPeriodEnd bool
 	// NonRetryableDecline: a recorded non-retryable decline for the current
 	// period (a certainty leg). No sweep plane produces it yet
 	// (FailMembership decides inline at charge time), but the law encodes it.
@@ -322,10 +319,10 @@ func DunsDecline(sub *models.Subscription, d Decision) bool {
 //     boundary and no decline → adopt end (never lifting past_due); declared
 //     failure → past_due within the window, cancel beyond; roster dead or
 //     absent from an exhaustive roster → cancel.
-//  2. First-party evidence (LIFE law): a lapsed active row with a renewal
-//     payment recorded → no-op (the advance path owns it); otherwise parked
-//     after PeriodGrace. A lapse is never dunning: only a seen decline opens
-//     it (the provider may have billed, unobserved). A stalled past_due row
+//  2. First-party evidence (LIFE law): a lapsed active row parks after
+//     PeriodGrace; a payment is no renewal until the renewal path advances
+//     its period. A lapse is never dunning: only a seen decline opens it (the
+//     provider may have billed, unobserved). A stalled past_due row
 //     (grace elapsed, no retry) parks unless a certainty leg (non-retryable
 //     decline / dunning exhausted) justifies the cancel.
 //  3. Nothing → no-op. An `unknown` row without a snapshot stays unknown.
@@ -701,10 +698,6 @@ func decideFromFirstParty(sub SubscriptionState, ev EvidenceBundle, now time.Tim
 	case string(models.StatusActive):
 		if sub.PeriodEnd == nil || !sub.PeriodEnd.Before(now) {
 			return Decision{Kind: TransitionNone}
-		}
-		if ev.Charge.RenewalPaymentAfterPeriodEnd {
-			// Billing DID happen — the renewal/advance path owns the row.
-			return Decision{Kind: TransitionNone, Reason: "renewal_payment_recorded"}
 		}
 		// No decline seen: the provider may have billed a renewal we have not
 		// observed yet. Dunning here could charge the period twice; the

@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
 )
@@ -27,14 +26,10 @@ func (s *SubscriptionLifecycleService) AskProviderPastGrace(ctx context.Context,
 }
 
 // AskProviderOverdueRenewal moves an active provider-billed row still on the
-// period that ended at periodEnd with no payment since. Reports whether it
-// moved.
+// period that ended at periodEnd: only a renewal advances it, and a payment
+// recorded since is none. Reports whether it moved.
 func (s *SubscriptionLifecycleService) AskProviderOverdueRenewal(ctx context.Context, d *db.DB, id uuid.UUID, periodEnd time.Time) (bool, error) {
-	return s.Decide(ctx, d, id, lifecycle.RenewalOverdue{}, EffectOptions{}, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
-		if locked.Status != models.StatusActive || locked.CollectionPolicy == models.CollectionPolicyEngine || !samePeriodEnd(&periodEnd, locked.CurrentPeriodEndsAt) {
-			return false, nil
-		}
-		paid, err := d.Gen(ctx).SubscriptionHasCompletedPayment(ctx, gen.SubscriptionHasCompletedPaymentParams{MerchantID: locked.MerchantID, SubscriptionID: locked.ID, Since: locked.CurrentPeriodEndsAt})
-		return !paid, err
+	return s.Decide(ctx, d, id, lifecycle.RenewalOverdue{}, EffectOptions{}, func(_ context.Context, _ *db.DB, locked *models.Subscription) (bool, error) {
+		return locked.Status == models.StatusActive && locked.CollectionPolicy != models.CollectionPolicyEngine && samePeriodEnd(&periodEnd, locked.CurrentPeriodEndsAt), nil
 	})
 }
