@@ -241,7 +241,7 @@ func (b *Book) SpendInto(ctx context.Context, customer uuid.UUID, currency strin
 	if err := b.LockCustomer(ctx, customer); err != nil {
 		return false, err
 	}
-	lots, err := b.q.ListSpendableCreditLots(ctx, gen.ListSpendableCreditLotsParams{
+	lots, err := b.q.LockSpendableCreditLots(ctx, gen.LockSpendableCreditLotsParams{
 		MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: b.now(), LiveAt: b.liveAt,
 	})
 	if err != nil {
@@ -377,11 +377,11 @@ func (b *Book) AdjustDown(ctx context.Context, customer uuid.UUID, currency stri
 	if _, err := b.SettleRunningCharges(ctx, customer, currency, now); err != nil {
 		return nil, err
 	}
-	live, err := b.q.ListSpendableCreditLots(ctx, gen.ListSpendableCreditLotsParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: now})
+	live, err := b.q.LockSpendableCreditLots(ctx, gen.LockSpendableCreditLotsParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: now})
 	if err != nil || len(live) == 0 {
 		return nil, err
 	}
-	if i := slices.IndexFunc(live, func(row gen.ListSpendableCreditLotsRow) bool { return row.ID == preferred }); i > 0 {
+	if i := slices.IndexFunc(live, func(row gen.LockSpendableCreditLotsRow) bool { return row.ID == preferred }); i > 0 {
 		original := live[i]
 		copy(live[1:i+1], live[:i])
 		live[0] = original
