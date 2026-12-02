@@ -1083,6 +1083,17 @@ func (c *Client) ImportBilling(ctx context.Context, params billing.DeclaredBilli
 	return &out, nil
 }
 
+// PreviewBillingImport evaluates a book with the normal import rules and
+// rolls back the result. It reports the source rows that would be created,
+// updated, skipped or blocked. Apply rechecks the current billing state.
+func (c *Client) PreviewBillingImport(ctx context.Context, params billing.DeclaredBilling) (*billing.BillingImportResult, error) {
+	var out billing.BillingImportResult
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/billing-import/preview", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CreatePSPImport pulls a PSP: OpenRails observes its catalog, pulls its
 // customers, saved cards, live subscriptions and transaction history (reads
 // only), and links them to customers by the import's rules. One import per

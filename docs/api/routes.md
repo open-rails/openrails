@@ -190,6 +190,7 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | GET | `/v1/merchant/billing-archive` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 200 `application/x-ndjson` |  |
 | POST | `/v1/merchant/billing-archive` | merchant | `merchant:config:manage`<br>`root:config:manage` | `application/x-ndjson` | 200 `BillingArchiveImport` |  |
 | POST | `/v1/merchant/billing-import` | merchant | `merchant:config:manage`<br>`root:config:manage` | `DeclaredBilling` | 200 `BillingImportResult` |  |
+| POST | `/v1/merchant/billing-import/preview` | merchant | `merchant:config:manage`<br>`root:config:manage` | `DeclaredBilling` | 200 `BillingImportResult` |  |
 | POST | `/v1/merchant/psp-imports` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreatePSPImportParams` | 202 `PSPImport` |  |
 | GET | `/v1/merchant/psp-imports` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<PSPImport>` |  |
 | GET | `/v1/merchant/psp-imports/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `PSPImport` |  |

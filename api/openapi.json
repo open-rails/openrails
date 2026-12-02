@@ -11727,6 +11727,71 @@
         ]
       }
     },
+    "/v1/merchant/billing-import/preview": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "PreviewBillingImport",
+        "description": "PreviewBillingImport evaluates a book with the normal import rules and rolls back the result. It reports the source rows that would be created, updated, skipped or blocked. Apply rechecks the current billing state.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeclaredBilling"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingImportResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "as_of_required",
+          "invalid_param",
+          "invalid_psp_reference",
+          "rate_limit_exceeded",
+          "resource_conflict"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/merchant/psp-imports": {
       "post": {
         "tags": [

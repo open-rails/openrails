@@ -14,6 +14,8 @@ How a merchant's existing customers, cards and subscriptions come into OpenRails
 
 ### Book
 
+Staff can upload a JSON book from Data › Provider imports. Preview runs the import under the usual merchant authority and rolls back the transaction, including staged provider reads. It reports the items the importer would create, update, skip or block. Apply evaluates the same file against billing state at the time of apply. Hosts can use `Client.PreviewBillingImport` or `POST /v1/merchant/billing-import/preview`.
+
 `internal/billingimport`, through `Client.ImportBilling` or `POST /v1/merchant/billing-import`. Card numbers in any reference refuse the book (`rejectDeclaredPANs`). Each post runs in one merchant transaction, holding the merchant's import lock, with its rows locked as they are decided.
 
 - **Customers, cards, PSP customers**: created when absent. A customer the book dates (`created_at`, its signup in the source) is created then: a later book only moves the date earlier, and no customer is created after its first record here (a subscription's start, a payment, a grant or access), which a provider read also enforces. A customer's `contact` (email, username, name) is kept on `customers` and dated by the book's `as_of`, as the directory's own reports are: a newer report wins, an erased contact stays erased, and a username another customer holds is left out (`username_taken`). A card or PSP customer another customer holds is refused alone (`foreign_customer`), never reassigned.
