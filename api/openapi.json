@@ -156,143 +156,7 @@
         ]
       }
     },
-    "/v1/me/invoices/preview": {
-      "post": {
-        "tags": [
-          "customer"
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PreviewMyInvoiceParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvoicePreview"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "customer",
-        "x-openrails-errors": [
-          "already_owned",
-          "invalid_param",
-          "invoice_line_unavailable",
-          "quantity_not_allowed",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:customer",
-          "request"
-        ]
-      }
-    },
     "/v1/me/invoices": {
-      "post": {
-        "tags": [
-          "customer"
-        ],
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateMyInvoiceParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Invoice"
-                }
-              }
-            }
-          },
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Invoice"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "customer",
-        "x-openrails-errors": [
-          "already_owned",
-          "billing_details_required",
-          "card_attempts_blocked",
-          "card_declined",
-          "customer_action_required",
-          "customer_email_required",
-          "customer_session_required",
-          "embed_origins_required",
-          "entitlement_required",
-          "idempotency_key_in_use",
-          "idempotency_key_required",
-          "idempotency_key_reused",
-          "insufficient_credits",
-          "invalid_param",
-          "invoice_line_unavailable",
-          "invoice_not_payable",
-          "invoice_payment_in_progress",
-          "invoice_total_changed",
-          "pay_url_unavailable",
-          "payment_failed",
-          "payment_method_stale",
-          "payment_option_unavailable",
-          "payment_provider_rejected",
-          "quantity_not_allowed",
-          "resource_conflict",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:customer",
-          "request"
-        ]
-      },
       "get": {
         "tags": [
           "customer"
@@ -583,15 +447,15 @@
           "idempotency_key_reused",
           "invalid_param",
           "invoice_not_payable",
-          "invoice_payment_in_progress",
-          "invoice_total_changed",
           "payment_failed",
+          "payment_in_progress",
           "payment_method_stale",
           "payment_option_unavailable",
           "payment_provider_rejected",
           "resource_conflict",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "total_changed"
         ],
         "x-openrails-error-sets": [
           "tier:customer",
@@ -690,52 +554,6 @@
         ],
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:customer"
-        ]
-      }
-    },
-    "/v1/me/invoices/{id}/cancel": {
-      "post": {
-        "tags": [
-          "customer"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Invoice"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "customer",
-        "x-openrails-errors": [
-          "invoice_not_cancelable",
           "resource_not_found",
           "service_unavailable"
         ],
@@ -896,7 +714,7 @@
         "x-openrails-errors": [
           "already_owned",
           "invalid_param",
-          "invoice_line_unavailable",
+          "line_unavailable",
           "quantity_not_allowed",
           "resource_not_found",
           "service_unavailable"
@@ -1054,7 +872,7 @@
           "idempotency_key_reused",
           "insufficient_credits",
           "invalid_param",
-          "invoice_line_unavailable",
+          "line_unavailable",
           "quantity_not_allowed",
           "resource_not_found",
           "service_unavailable"
@@ -1534,19 +1352,19 @@
           "idempotency_key_reused",
           "insufficient_credits",
           "invalid_param",
-          "invoice_line_unavailable",
           "invoice_not_payable",
-          "invoice_payment_in_progress",
-          "invoice_total_changed",
+          "line_unavailable",
           "pay_url_unavailable",
           "payment_failed",
+          "payment_in_progress",
           "payment_method_stale",
           "payment_option_unavailable",
           "payment_provider_rejected",
           "quantity_not_allowed",
           "resource_conflict",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "total_changed"
         ],
         "x-openrails-error-sets": [
           "tier:customer",
@@ -1692,7 +1510,7 @@
         "x-openrails-errors": [
           "already_owned",
           "invalid_param",
-          "invoice_line_unavailable",
+          "line_unavailable",
           "quantity_not_allowed",
           "resource_not_found",
           "service_unavailable"
@@ -1867,15 +1685,15 @@
           "idempotency_key_reused",
           "invalid_param",
           "invoice_not_payable",
-          "invoice_payment_in_progress",
-          "invoice_total_changed",
           "payment_failed",
+          "payment_in_progress",
           "payment_method_stale",
           "payment_option_unavailable",
           "payment_provider_rejected",
           "resource_conflict",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "total_changed"
         ],
         "x-openrails-error-sets": [
           "tier:customer",
@@ -1941,15 +1759,15 @@
           "idempotency_key_reused",
           "invalid_param",
           "invoice_not_payable",
-          "invoice_payment_in_progress",
-          "invoice_total_changed",
           "payment_failed",
+          "payment_in_progress",
           "payment_method_stale",
           "payment_option_unavailable",
           "payment_provider_rejected",
           "resource_conflict",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "total_changed"
         ],
         "x-openrails-error-sets": [
           "tier:customer",
@@ -2204,8 +2022,8 @@
         ],
         "x-openrails-auth": "application",
         "x-openrails-permission": {
-          "merchant": "merchant:checkout_sessions:manage",
-          "root": "root:checkout_sessions:manage"
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
         },
         "x-openrails-errors": [
           "already_owned",
@@ -2222,19 +2040,19 @@
           "idempotency_key_reused",
           "insufficient_credits",
           "invalid_param",
-          "invoice_line_unavailable",
           "invoice_not_payable",
-          "invoice_payment_in_progress",
-          "invoice_total_changed",
+          "line_unavailable",
           "pay_url_unavailable",
           "payment_failed",
+          "payment_in_progress",
           "payment_method_stale",
           "payment_option_unavailable",
           "payment_provider_rejected",
           "quantity_not_allowed",
           "resource_conflict",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "total_changed"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -2291,13 +2109,13 @@
         ],
         "x-openrails-auth": "application",
         "x-openrails-permission": {
-          "merchant": "merchant:checkout_sessions:manage",
-          "root": "root:checkout_sessions:manage"
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
         },
         "x-openrails-errors": [
           "already_owned",
           "invalid_param",
-          "invoice_line_unavailable",
+          "line_unavailable",
           "quantity_not_allowed",
           "resource_not_found",
           "service_unavailable"
@@ -2363,8 +2181,8 @@
         ],
         "x-openrails-auth": "application",
         "x-openrails-permission": {
-          "merchant": "merchant:checkout_sessions:manage",
-          "root": "root:checkout_sessions:manage"
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
         },
         "x-openrails-errors": [
           "idempotency_key_required",
@@ -2425,8 +2243,8 @@
         ],
         "x-openrails-auth": "application",
         "x-openrails-permission": {
-          "merchant": "merchant:checkout_sessions:manage",
-          "root": "root:checkout_sessions:manage"
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
         },
         "x-openrails-errors": [
           "checkout_session_not_expirable",
@@ -9135,8 +8953,8 @@
           "invoice_action_not_allowed",
           "invoice_has_recurring_line",
           "invoice_not_payable",
-          "invoice_payment_in_progress",
           "payment_exceeds_due",
+          "payment_in_progress",
           "resource_not_found",
           "service_unavailable"
         ],
@@ -16359,7 +16177,7 @@
               "enum": [
                 "merchant:catalog:manage",
                 "merchant:catalog:read",
-                "merchant:checkout_sessions:manage",
+                "merchant:checkout-sessions:manage",
                 "merchant:config:manage",
                 "merchant:config:read",
                 "merchant:customer:manage",
@@ -16377,7 +16195,7 @@
                 "root:admin-rate-limits:unlock",
                 "root:catalog:manage",
                 "root:catalog:read",
-                "root:checkout_sessions:manage",
+                "root:checkout-sessions:manage",
                 "root:config:manage",
                 "root:config:read",
                 "root:customer:manage",
@@ -18967,37 +18785,10 @@
           },
           "pay_url": {
             "$ref": "#/components/schemas/InvoicePayURLParams"
-          },
-          "attribution": {
-            "$ref": "#/components/schemas/InvoiceAttribution"
           }
         }
       },
       "CreateMyCheckoutSessionParams": {
-        "type": "object",
-        "properties": {
-          "lines": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/InvoiceLineParams"
-            }
-          },
-          "cart": {
-            "type": "boolean"
-          },
-          "expected_total": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "pay_url": {
-            "$ref": "#/components/schemas/MyInvoicePayURLParams"
-          },
-          "attribution": {
-            "$ref": "#/components/schemas/InvoiceAttribution"
-          }
-        }
-      },
-      "CreateMyInvoiceParams": {
         "type": "object",
         "properties": {
           "lines": {
@@ -21604,15 +21395,12 @@
               "invalid_settlement_status_request",
               "invoice_action_not_allowed",
               "invoice_has_recurring_line",
-              "invoice_line_unavailable",
-              "invoice_not_cancelable",
               "invoice_not_payable",
               "invoice_not_voidable",
-              "invoice_payment_in_progress",
-              "invoice_total_changed",
               "invoker_scoped_principal",
               "lease_not_found",
               "limit_not_found",
+              "line_unavailable",
               "merchant_config_read_only",
               "merchant_mismatch",
               "merchant_unit_unsupported",
@@ -21719,6 +21507,7 @@
               "subscription_paid_through",
               "subscription_resumable",
               "too_many_buckets",
+              "total_changed",
               "trial_unsupported_on_rail",
               "trust_tier_pending",
               "unknown_field",
@@ -29068,15 +28857,12 @@
               "invalid_settlement_status_request",
               "invoice_action_not_allowed",
               "invoice_has_recurring_line",
-              "invoice_line_unavailable",
-              "invoice_not_cancelable",
               "invoice_not_payable",
               "invoice_not_voidable",
-              "invoice_payment_in_progress",
-              "invoice_total_changed",
               "invoker_scoped_principal",
               "lease_not_found",
               "limit_not_found",
+              "line_unavailable",
               "merchant_config_read_only",
               "merchant_mismatch",
               "merchant_unit_unsupported",
@@ -29183,6 +28969,7 @@
               "subscription_paid_through",
               "subscription_resumable",
               "too_many_buckets",
+              "total_changed",
               "trial_unsupported_on_rail",
               "trust_tier_pending",
               "unknown_field",
@@ -34263,16 +34050,6 @@
       "type": "invalid_request_error",
       "meaning": "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid."
     },
-    "invoice_line_unavailable": {
-      "status": 422,
-      "type": "invalid_request_error",
-      "meaning": "A line cannot be bought; param names it and metadata.code says why."
-    },
-    "invoice_not_cancelable": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "Only an open checkout, or one awaiting the customer's action, can be canceled."
-    },
     "invoice_not_payable": {
       "status": 409,
       "type": "invalid_request_error",
@@ -34282,16 +34059,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "An open merchant invoice can be voided while its payment is idle or awaiting the customer."
-    },
-    "invoice_payment_in_progress": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "A payment on this invoice is unresolved; read the invoice."
-    },
-    "invoice_total_changed": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The invoice's total is not expected_total; preview it again."
     },
     "invoker_scoped_principal": {
       "status": 403,
@@ -34307,6 +34074,11 @@
       "status": 404,
       "type": "invalid_request_error",
       "meaning": "The catalog declares no limit under this key."
+    },
+    "line_unavailable": {
+      "status": 422,
+      "type": "invalid_request_error",
+      "meaning": "A line cannot be bought; param names it and metadata.code says why."
     },
     "merchant_config_read_only": {
       "status": 409,
@@ -34837,6 +34609,11 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The window at the interval holds more buckets than a series answers (a usage series: 1,000); shorten the window or widen the interval. param is interval."
+    },
+    "total_changed": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The total changed. Preview it again."
     },
     "trial_unsupported_on_rail": {
       "status": 400,
