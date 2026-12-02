@@ -250,11 +250,13 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	require.Equal(t, billing.CancelTypeChargeback, *ended.CancelType)
 	require.False(t, entitled(t, c.a.alpha, ann.customer, "nmi:member"), "the reversed charge's access ends")
 	require.Contains(t, cardStatuses(t, c.a, ann.customer), "disputed", "the card is never charged again")
+	// A succeeded operation keeps no payload; its origin and reason say why,
+	// and sent_attempt that the destructive-action breaker counted it.
 	require.Eventually(t, func() bool {
 		wakeJobs(t, fleet, "openrails.provider_operation")
-		return !c.p.core.ScheduleLive(ann.schedule) && c.count(t, "provider_intents", "subscription_id = $2 AND intent_type = 'nmi_delete_subscription' AND status = 'succeeded' AND payload->>'chargeback' = $3",
+		return !c.p.core.ScheduleLive(ann.schedule) && c.count(t, "provider_intents", "subscription_id = $2 AND intent_type = 'nmi_delete_subscription' AND status = 'succeeded' AND origin = 'provider' AND strpos(origin_reason, $3) > 0 AND sent_attempt IS NOT NULL",
 			charged.ID.UUID(), cases.Items[0].ID.String()) == 1
-	}, time.Minute, 200*time.Millisecond, "the notice deletes the charged schedule at NMI, disarmed, and the stop names the case")
+	}, time.Minute, 200*time.Millisecond, "the notice deletes the charged schedule at NMI, disarmed and through the breaker, and the stop names the case")
 	require.Zero(t, c.count(t, "merchant_controls", "destructive_armed"), "nothing armed destructive actions")
 
 	// Stopping the other schedule waits for arming.

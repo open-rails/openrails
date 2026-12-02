@@ -29,6 +29,8 @@ LIMIT sqlc.arg(row_limit)::int;
 UPDATE billing.provider_intents
 SET approved_at = sqlc.arg(now)::timestamptz,
     approved_by = sqlc.arg(approved_by)::text,
+    originator_issuer = sqlc.arg(originator_issuer)::text,
+    originator_id = sqlc.arg(originator_id)::text,
     next_attempt_at = CASE WHEN last_failure_reason IS NOT NULL AND status IN ('pending', 'unknown_needs_verify')
                            THEN LEAST(next_attempt_at, sqlc.arg(now)::timestamptz) ELSE next_attempt_at END,
     updated_at = now()

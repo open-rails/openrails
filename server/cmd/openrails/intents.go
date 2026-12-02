@@ -125,7 +125,7 @@ skipped. A later producer of the same intent may queue it again.
 				return fmt.Errorf("invalid --format %q", format)
 			}
 			return withIntentsListDB(c, merchantSlug, func(ctx context.Context, database *db.DB) error {
-				ctx = history.WithSource(destructive.BindAdmissions(ctx, destructive.NewAdmissions(database, nil, nil, intents.BreakerOperations())), billing.LogSourceCLI)
+				ctx = history.WithSource(destructive.BindAdmissions(ctx, destructive.NewAdmissions(database, nil, nil)), billing.LogSourceCLI)
 				out, err := intents.NewStore(database).Cancel(ctx, intents.CancelRequest{Filter: filter, By: by, Reason: reason, DryRun: dryRun})
 				if err != nil {
 					return err

@@ -283,6 +283,11 @@
       "name": "Successful one-off charge commits exact payment invoice access and event"
     },
     {
+      "id": "OR-J34-S55",
+      "journey": "J34",
+      "name": "A charge limit of one admits one checkout and replays its receipt. The next charge stays pending before reaching the provider, and replay still books one charge"
+    },
+    {
       "id": "OR-J09-S02",
       "journey": "J09",
       "name": "Required customer action resolves once through confirmation"
@@ -1245,7 +1250,7 @@
     {
       "id": "OR-J34-S01",
       "journey": "J34",
-      "name": "A merchant's breaker trip records the original actor, target and refused action, and refuses it again while tripped"
+      "name": "An external write beyond the ceiling opens a hold with the actor and target, emits one finding and event, and leaves local access corrections available"
     },
     {
       "id": "OR-J34-S02",
@@ -2155,12 +2160,12 @@
     {
       "id": "OR-J34-S32",
       "journey": "J34",
-      "name": "A reservation that never starts, left by a crash or refused at its start, stops holding budget"
+      "name": "An unstarted local audit reservation leaves the external-write capacity available"
     },
     {
       "id": "OR-J34-S33",
       "journey": "J34",
-      "name": "A reservation started past its life is admitted against the budget again"
+      "name": "A reserved local access revocation can start and finish during an external hold"
     },
     {
       "id": "OR-J34-S39",
@@ -2190,7 +2195,7 @@
     {
       "id": "OR-J34-S34",
       "journey": "J34",
-      "name": "A card removal counts once against the merchant's quota whoever asks: a staff removal as its admitted action, a customer's own as its operation; the next past the quota is refused"
+      "name": "A provider card deletion counts once at dispatch for either a staff or customer request, and the next delete past quota is held"
     },
     {
       "id": "OR-J34-S37",
@@ -2200,17 +2205,17 @@
     {
       "id": "OR-J34-S45",
       "journey": "J34",
-      "name": "A burst of customers' own cancels past the merchant's hourly quota is refused 429 with Retry-After and trips the merchant's breaker once: one merchant-scope trip naming the triggering customer and target, one critical finding, one host event and one operator alert; another merchant is untouched"
+      "name": "Local customer cancellations finish when their total exceeds the merchant external-write quota"
     },
     {
       "id": "OR-J34-S46",
       "journey": "J34",
-      "name": "Host revocations spread over three merchants, each under its own quota, trip the deployment's breaker, whose quota is never under twice the largest merchant's; the trip is recorded where it opened, refuses a merchant still under its own quota and is listed there too"
+      "name": "External writes across merchants trip the deployment breaker. The trip is visible across merchants and local access corrections continue"
     },
     {
       "id": "OR-J34-S47",
       "journey": "J34",
-      "name": "While a merchant's breaker is tripped a customer's own cancel and a staff refund are refused 429 before reaching the provider, and a queued irreversible NMI delete waits pending, then runs once after the trip ends"
+      "name": "A queued irreversible NMI delete waits during an external hold. A local access revocation succeeds, and the remote delete runs once after recovery"
     },
     {
       "id": "OR-J34-S48",
@@ -2225,17 +2230,27 @@
     {
       "id": "OR-J34-S50",
       "journey": "J34",
-      "name": "A day's ordinary churn, a price change's burst of customer cancels included, within the quotas its active customers allow is admitted with no trip or finding; the day's quota is exactly what they allow"
+      "name": "Provider writes use fixed rolling hour and day limits even when the merchant has active customers"
     },
     {
       "id": "OR-J34-S51",
       "journey": "J34",
-      "name": "Concurrent customer cancels at the edge of the merchant's quota admit exactly what fits: the rest are refused 429, only the admitted take effect, and one trip opens"
+      "name": "Concurrent external writes admit exactly the capacity available, and one trip records the held requests"
     },
     {
       "id": "OR-J34-S52",
       "journey": "J34",
       "name": "The deployment's open trip is listed and read by id at every merchant, not only where it opened, each saying where it opened and when its windows roll back under quota, as long as it holds; a reviewer at another merchant resets it, after which only the merchant where it opened lists it and the action it refused is admitted"
+    },
+    {
+      "id": "OR-J34-S53",
+      "journey": "J34",
+      "name": "A charge hold leaves notification and provider deletion capacity available. An admitted operation spends once and its next send still checks the hold"
+    },
+    {
+      "id": "OR-J34-S54",
+      "journey": "J34",
+      "name": "An authorized admin can send only the refunds that fit the merchant quota. The next refund waits upstream of the provider and its initiator cannot reset the hold"
     },
     {
       "id": "OR-J16-S30",
@@ -4255,7 +4270,7 @@
     {
       "id": "OR-J04-S88",
       "journey": "J04",
-      "name": "Behind PgBouncer, a usage policy lock waits for its holder on a direct session, a merchant pull lease admits one holder, and four concurrent revocations by an actor allowed two an hour revoke at most two and leave the actor held"
+      "name": "Through PgBouncer, concurrent external writes share the merchant capacity, and local revocations continue under the hold"
     },
     {
       "id": "OR-J04-S89",
@@ -4315,7 +4330,7 @@
     {
       "id": "OR-J06-S83",
       "journey": "J06",
-      "name": "Customer cancels and card removals share the merchant's destructive-action quota: past it a removal and a cancel are refused 429, one critical breaker finding records the trip, and staff are alerted once however many refusals follow"
+      "name": "A held provider card delete records one staff alert. Local customer cancellations continue while later provider deletes wait"
     },
     {
       "id": "OR-J06-S84",
@@ -4355,7 +4370,7 @@
     {
       "id": "OR-J19-S10",
       "journey": "J19",
-      "name": "A migration of 101 NMI schedule subscribers admits every one before reading any, blocks the first page with its creation and the rest by its page job, records cancel_at_period_end without canceling any, and a second migration past the merchant's hourly quota is refused whole"
+      "name": "A local price migration records every subscriber in one audit command and reaches the cohort in pages"
     },
     {
       "id": "OR-J19-S11",
@@ -4460,7 +4475,7 @@
     {
       "id": "OR-J19-S15",
       "journey": "J19",
-      "name": "A migration is one destructive action whatever its subscribers and the source it archives (its provider writes are each gated as they execute): with the hour's quota spent it is refused whole, nothing recorded or archived; with room for one it succeeds with no trip"
+      "name": "A local price migration archives and schedules its full cohort when the merchant external-write breaker holds"
     },
     {
       "id": "OR-J19-S16",
@@ -5171,6 +5186,11 @@
       "id": "OR-J39-S30",
       "journey": "J39",
       "name": "Erasing a customer over SCIM clears its notification facts from the event log and keeps its billing facts and other customers' facts; a reader's cursor resting on an erased fact reads on, and a replay of an erased fact publishes nothing and queues no message"
+    },
+    {
+      "id": "OR-J39-S31",
+      "journey": "J39",
+      "name": "A merchant email hold pauses the queued receipt without spending an attempt, keeps its billing fact visible and refuses a test email. The receipt sends once when capacity returns."
     },
     {
       "id": "OR-J37-S76",

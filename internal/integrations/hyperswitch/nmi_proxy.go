@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/externalwrite"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -28,6 +29,11 @@ func (c *Client) ProxyNMI(ctx context.Context, destination, methodID string, for
 	}
 	if c.readOnly {
 		return nil, errors.Join(ErrNotDispatched, ErrReadOnly)
+	}
+	if strings.EqualFold(strings.TrimSpace(string(form["type"])), "sale") {
+		if err := externalwrite.RequireCharge(ctx, ""); err != nil {
+			return nil, errors.Join(ErrNotDispatched, err)
+		}
 	}
 	if err := c.CheckProxyContract(ctx, destination); err != nil {
 		return nil, errors.Join(ErrNotDispatched, err)
