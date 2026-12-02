@@ -411,18 +411,27 @@ func TestTransactionPooler(t *testing.T) {
 			}
 		}
 		require.Len(t, active, len(r.grants)-counts[http.StatusNoContent], "each answer matches its grant")
-		// One by one, the rest are admitted only while the hour has room: an
-		// admitted one stopped at its start spent nothing, so its trip may
-		// already have ended.
-		var status int
-		var raw []byte
-		for _, grant := range active {
-			if status, _, raw = r.revoke(t, grant); status == http.StatusNoContent {
-				counts[status]++
+		// The burst tripped the merchant once, and the trip holds its day
+		// whatever the hour's count: a revoke that would fit is refused too.
+		hold := onlyTrip(t, r.alpha)
+		require.Equal(t, "merchant", hold.Scope)
+		status, _, raw := r.revoke(t, active[0])
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		// A person's reset restarts the hour: one by one, exactly two fit and
+		// the next trips the merchant again.
+		reviewer, err := r.alpha.ActingFor(holdReviewer)
+		require.NoError(t, err)
+		_, err = reviewer.ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the burst"})
+		require.NoError(t, err)
+		admitted := 0
+		for _, grant := range append(active, destructiveAccesses(t, r.authorityWorld, 3, "pooled-access")...) {
+			if status, _, raw = r.revoke(t, grant); status != http.StatusNoContent {
+				break
 			}
+			admitted++
 		}
 		require.Equal(t, http.StatusTooManyRequests, status, "a full hour trips the merchant: %s", raw)
-		require.Equal(t, 2, counts[http.StatusNoContent], "the hour admits exactly its two")
+		require.Equal(t, 2, admitted, "the hour admits exactly its two")
 		requireNoSettingSurvives(t)
 	})
 

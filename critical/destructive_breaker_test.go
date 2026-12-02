@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
@@ -694,7 +695,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Equal(t, a.alice.ID, trigger.ID)
 
 		// She cannot reset it; the merchant's configuration manager can, and
-		// the held cleanup then runs.
+		// the held cleanup runs at its next attempt.
 		clear := "/v1/merchant/destructive-holds/" + hold.ID.String() + "/clear"
 		reason := billing.ClearDestructiveHoldParams{Reason: "reviewed the approved cleanups"}
 		status, raw = a.request(t, http.MethodPost, clear, a.aliceToken, reason)
@@ -707,6 +708,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		_, _, clearedBy := holdEvidence(t, a, hold)
 		require.NotNil(t, clearedBy)
 		require.Equal(t, manager.ID, clearedBy.ID)
+		a.clock.Advance(intents.ParkRetryInterval)
 		runVaultDiscards(t, a)
 		require.Empty(t, p.core.Vaults())
 	})
