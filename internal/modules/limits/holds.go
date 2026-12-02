@@ -60,8 +60,7 @@ func (s Standing) Remaining() int64 { return subSat(subSat(s.Capacity, s.Settled
 // Holder reads where one customer's limits stand. What usage took of a
 // window is the event store's (Events, else the one bound to Q's
 // transaction), and Loaded, when set, is the customer's rows already read.
-// ExceptLease leaves one lease's in-flight report out of what it reads as
-// held.
+// ExceptLease leaves one lease's usage holds out of what it reads as held.
 type Holder struct {
 	Q           *gen.Queries
 	Events      *eventstore.Store
@@ -78,12 +77,12 @@ func (h Holder) ResetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
 	return h.resetsAt(ctx, c, s)
 }
 
-// Held is what live gates report in flight of a limit: only in its current
-// window (inFlight).
-func (h Holder) Held(ctx context.Context, key string, inFlight bool) (int64, error) {
+// Held is what live gates' usage holds claim of a limit: only in its current
+// window (current).
+func (h Holder) Held(ctx context.Context, key string, current bool) (int64, error) {
 	return h.Q.SumWindowHeld(ctx, gen.SumWindowHeldParams{
 		MerchantID: h.MerchantID, CustomerID: h.CustomerID, LimitKey: key, LeaseLiveSince: LeaseLiveSince(h.Now),
-		InFlight: inFlight, ExceptLease: h.ExceptLease,
+		CurrentWindow: current, ExceptLease: h.ExceptLease,
 	})
 }
 

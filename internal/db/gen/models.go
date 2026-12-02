@@ -603,7 +603,7 @@ type BillingInvoiceLine struct {
 	ServiceEndedAt *time.Time
 }
 
-// A connection from a host's usage gate (or batch job) that reports usage and in-flight work against limits; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
+// A connection from a host's usage gate (or batch job) that reports usage and usage holds against limits; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
 type BillingLease struct {
 	MerchantID uuid.UUID
 	// The UUID the client chose; lse_ on the wire.
@@ -616,17 +616,6 @@ type BillingLease struct {
 	ClosedAt *time.Time
 	// The latest settlements' receipts, oldest first.
 	Receipts []byte
-}
-
-// Work a gate has admitted but not yet settled, per lease and customer limit or spend window; other gates count it against the window's capacity. Retention: rows; each sync replaces its lease's rows, close clears them, and they go with the lease.
-type BillingLeaseInFlight struct {
-	MerchantID uuid.UUID
-	LeaseID    uuid.UUID
-	CustomerID uuid.UUID
-	LimitKey   string
-	Unit       string
-	Amount     int64
-	UpdatedAt  time.Time
 }
 
 // Window starts the clock and subscription cannot place: a session or first-use window's, and a staff reset's inside a calendar week or month. Usage is counted in the event store. Retention: rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at.
@@ -1953,6 +1942,17 @@ type BillingUsageDelivery struct {
 	CustomerIds []uuid.UUID
 	Events      []byte
 	CreatedAt   time.Time
+}
+
+// A gate's upper-bound claims on a customer's limit or spend window for work it admitted and has not settled, per lease; other gates count them against the window's capacity. Retention: rows; each sync replaces its lease's rows, close clears them, and they go with the lease.
+type BillingUsageHold struct {
+	MerchantID uuid.UUID
+	LeaseID    uuid.UUID
+	CustomerID uuid.UUID
+	LimitKey   string
+	Unit       string
+	Amount     int64
+	UpdatedAt  time.Time
 }
 
 // Queue of customers, per currency, with usage or running charges not yet posted to the balance, and when each is next due to post.

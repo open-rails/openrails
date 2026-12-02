@@ -989,7 +989,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `delivery_receipts` | two years (731 days) after created |
 | `idempotency_keys`, `solana_pay_references` | at expiry, after the 7-day watch |
 | `limit_windows` | a first-use window a day after `window_ends_at`; a staff reset 61 days after it |
-| `leases` (with their in-flight reports) | 61 days after the last sync |
+| `leases` (with their usage holds) | 61 days after the last sync |
 | `webhook_health_daily` | 13 months |
 | `run_leases` | 30 days after it expires |
 

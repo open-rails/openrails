@@ -771,7 +771,7 @@ The catalog declares a product allowance once under `limits`, with `product`, `m
 
 `reset.kind` accepts `week` and `month` for UTC calendar windows. Weeks start on Monday. Other supported windows are `fixed`, `billing_period`, `session`, `rolling`, `rate` and `lifetime`. Calendar allowances count usage before a product upgrade, so a higher tier sees the usage already counted in its window. `overrun: admit_while_positive` lets the crossing request finish. `require_estimate` admits only an estimate that fits.
 
-`ResetCustomerLimit` restarts the customer's calendar week or month of a limit now: usage admitted from then counts in the new window until the calendar window ends. Live holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another. `reason` (1 to 500 characters) says why; the staff action audit (the `admin_limit_reset` log record) keeps it with who reset the limit.
+`ResetCustomerLimit` restarts the customer's calendar week or month of a limit now: usage admitted from then counts in the new window until the calendar window ends. Live usage holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another. `reason` (1 to 500 characters) says why; the staff action audit (the `admin_limit_reset` log record) keeps it with who reset the limit.
 
 Refusals are verdicts, not errors:
 
@@ -783,12 +783,7 @@ Refusals are verdicts, not errors:
 | `failure_rate_limited` | a delegated invoker's failed usage passed its limit |
 | `delegated_spend_not_allowed` | only the customer's own credential spends its balance |
 
-**The Gate** admits in your process over any `*Client` whose credential holds
-`merchant:usage:manage` and `merchant:usage:read`. Each sync of its lease answers
-views: where each customer it serves stands on its limits, reserving nothing. A
-decision takes the request's cost from the view, less what the gate has in
-flight, with no network call; nothing is decided or held on OpenRails. A
-customer with no view waits for one `SyncLeases` round trip. Nothing tunes it.
+**The Gate** admits in your process over any `*Client` whose credential holds `merchant:usage:manage` and `merchant:usage:read`. Each sync of its lease answers views: where each customer it serves stands on its limits, reserving nothing. A decision takes the request's cost from the view, less what the gate itself holds (open tickets and unsettled usage), with no network call; nothing is decided on OpenRails. What a gate holds across a sync reaches the other gates' views as its usage holds. A customer with no view waits for one `SyncLeases` round trip. Nothing tunes it.
 
 A limit may be overshot by a small, bounded amount: what other gates (and batch jobs) admit for the customer within about four sync intervals, plus one request per gate. The balance sees other gates' usage once it settles; spending past zero posts as owed, or is forgiven in your own unit. While OpenRails is unreachable a gate keeps deciding on the views it had when the outage began, spending at most its share of what each had left (the remaining under the request's credit line and caps, less what running charges drain, divided by the merchant's live gates), so the gates together never spend more than was left; a request no share covers, or for a customer with no such view, is `openrails.ErrUnavailable`. A gate with nothing to do stops syncing and its lease lapses; its next request is decided on its last view, and the next waits for a sync. A request whose view OpenRails refuses (a currency or invoker type it does not take, or a billing policy it cannot resolve now) gets that error alone; the gate's other customers and usage go on.
 
@@ -840,7 +835,7 @@ if err := ticket.Capture(r.Context(), billing.CaptureUsage{Dimensions: map[strin
 | `Gate.Record` | report usage no ticket admitted |
 | `Gate.ListCustomerLimits` | a customer's lines less usage not yet sent, for display |
 | `Gate.Flush` | sync now and wait for settlement |
-| `Gate.Close` | send pending usage and close the lease, clearing its in-flight report |
+| `Gate.Close` | send pending usage and close the lease, clearing its usage holds |
 
 Usage is never refused for money: the work happened, and admission is the check
 before it. A Gate without an outbox keeps captured usage in memory until it is
@@ -853,7 +848,7 @@ gate with its own lease.
 | `ListCustomerLimits` | where the customer `CustomerLimitListParams` names stands on each limit, then a `balance` line per currency (`GET /v1/me/limits` is the customer's own) |
 | `ResetCustomerLimit` | restart the current calendar week or month now, with a reason; the limit keeps the product allowance |
 
-**Resource limits.** Each catalog limit names a meter, capacity and window, and belongs to one product or one trust tier. The gate enforces every applicable limit through the same Hold, Capture and Release path. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Product and tier changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active holds.
+**Resource limits.** Each catalog limit names a meter, capacity and window, and belongs to one product or one trust tier. The gate enforces every applicable limit through the same Admit, Capture and Release path. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Product and tier changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active usage holds.
 
 **Billing policies.** A billing policy sets what a customer may owe in its `policy_currency` and its collection, delinquency and failed-usage terms. Bindings select a named policy for a trust tier or merchant default. A customer's explicit policy assignment takes precedence. The balance check enforces available funds and arrears separately from resource quotas.
 

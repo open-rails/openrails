@@ -23,21 +23,21 @@ import (
 
 // fakeViews speaks the view protocol: limits count the event's "units";
 // with money, balance costs 1000 micros a unit. Usage settles in order, and
-// each sync replaces its lease's in-flight report.
+// each sync replaces its lease's usage holds.
 type fakeViews struct {
-	mu       sync.Mutex
-	merchant billing.MerchantID
-	limits   map[string]fakeLimit
-	money    bool
-	balance  int64
-	settled  map[fakeKey]int64
-	inFlight map[billing.LeaseID]map[fakeKey]int64
-	leases   map[billing.LeaseID]*fakeLease
-	down     bool
-	drop     int
-	perSync  int
-	syncs    []billing.SyncLeasesParams
-	clients  []*Client
+	mu         sync.Mutex
+	merchant   billing.MerchantID
+	limits     map[string]fakeLimit
+	money      bool
+	balance    int64
+	settled    map[fakeKey]int64
+	usageHolds map[billing.LeaseID]map[fakeKey]int64
+	leases     map[billing.LeaseID]*fakeLease
+	down       bool
+	drop       int
+	perSync    int
+	syncs      []billing.SyncLeasesParams
+	clients    []*Client
 	// broken customers' views are refused (as a policy that fails to
 	// resolve), deferred ones answered null; settleNone settles no new usage;
 	// slow delays answers.
@@ -76,7 +76,7 @@ type fakeLease struct {
 
 func newFakeViews(limits map[string]fakeLimit) *fakeViews {
 	return &fakeViews{merchant: billing.MerchantID(uuid.New()), limits: limits, settled: map[fakeKey]int64{},
-		inFlight: map[billing.LeaseID]map[fakeKey]int64{}, leases: map[billing.LeaseID]*fakeLease{}}
+		usageHolds: map[billing.LeaseID]map[fakeKey]int64{}, leases: map[billing.LeaseID]*fakeLease{}}
 }
 
 func (f *fakeViews) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -167,12 +167,12 @@ func (f *fakeViews) window(limit string, at time.Time) (int64, *time.Time, *time
 	return start.UnixMicro(), &start, &end
 }
 
-// usedLocked is what is settled, held and reported in flight of a limit's
-// current window, other than except's report.
+// usedLocked is what is settled and held of a limit's current window, other
+// than except's usage holds.
 func (f *fakeViews) usedLocked(customer billing.CustomerID, limit string, now time.Time, except billing.LeaseID) (settled, held int64) {
 	win, _, _ := f.window(limit, now)
 	settled = f.settled[fakeKey{customer, limit, win}]
-	for lease, lines := range f.inFlight {
+	for lease, lines := range f.usageHolds {
 		if lease != except && f.live(lease, now) {
 			held += lines[fakeKey{customer, limit, 0}]
 		}
@@ -268,13 +268,13 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 	res.Usage.ThroughN = lease.through
 	if p.Close || lease.closed {
 		lease.closed = true
-		delete(f.inFlight, p.LeaseID)
+		delete(f.usageHolds, p.LeaseID)
 	} else {
 		lines := map[fakeKey]int64{}
-		for _, l := range p.InFlight {
-			lines[fakeKey{l.CustomerID, l.Limit, 0}] += l.Amount
+		for _, h := range p.Holds {
+			lines[fakeKey{h.CustomerID, h.Limit, 0}] += h.Amount
 		}
-		f.inFlight[p.LeaseID] = lines
+		f.usageHolds[p.LeaseID] = lines
 	}
 	viewed := map[billing.CustomerID]bool{}
 	priced := map[string]bool{}
@@ -547,7 +547,7 @@ func TestGateSettlesOnceAfterALostReply(t *testing.T) {
 	})
 }
 
-func TestGateReportsOnlyTicketsOpenAcrossASync(t *testing.T) {
+func TestGateHoldsOnlyTicketsOpenAcrossASync(t *testing.T) {
 	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
@@ -562,26 +562,26 @@ func TestGateReportsOnlyTicketsOpenAcrossASync(t *testing.T) {
 		}
 		time.Sleep(3500 * time.Millisecond)
 		f.mu.Lock()
-		var reported int64
-		for _, l := range f.inFlight[g.g.lease] {
-			reported += l
+		var held int64
+		for _, l := range f.usageHolds[g.g.lease] {
+			held += l
 		}
 		f.mu.Unlock()
-		if reported != 7 {
-			t.Fatalf("reported %d in flight, want the long ticket's 7 only", reported)
+		if held != 7 {
+			t.Fatalf("held %d, want the long ticket's 7 only", held)
 		}
 		if err := long.Release(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(2500 * time.Millisecond)
 		f.mu.Lock()
-		reported = 0
-		for _, l := range f.inFlight[g.g.lease] {
-			reported += l
+		held = 0
+		for _, l := range f.usageHolds[g.g.lease] {
+			held += l
 		}
 		f.mu.Unlock()
-		if reported != 0 {
-			t.Fatalf("reported %d after release, want 0", reported)
+		if held != 0 {
+			t.Fatalf("held %d after release, want 0", held)
 		}
 	})
 }
@@ -806,11 +806,11 @@ func hasCode(err error, code billing.ErrorCode) bool {
 	return ok && got == code
 }
 
-func reportedOf(f *fakeViews, lease billing.LeaseID) int64 {
+func heldOf(f *fakeViews, lease billing.LeaseID) int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var total int64
-	for _, l := range f.inFlight[lease] {
+	for _, l := range f.usageHolds[lease] {
 		total += l
 	}
 	return total
@@ -953,7 +953,7 @@ func TestGateGivesUpOnAViewNoSyncAnswers(t *testing.T) {
 	})
 }
 
-func TestGateKeepsAViewWhileItHasWorkInFlight(t *testing.T) {
+func TestGateKeepsAViewWhileItHoldsUsage(t *testing.T) {
 	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 100}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
@@ -984,9 +984,9 @@ func TestGateKeepsAViewWhileItHasWorkInFlight(t *testing.T) {
 }
 
 // The sync that carries usage settles it, so no view counts it twice: a
-// captured ticket the last sync reported leaves the report in the sync that
+// captured ticket the last sync held leaves the usage holds in the sync that
 // carries its usage, and so does usage a lost reply makes the gate resend.
-func TestGateNeverReportsUsageItCarries(t *testing.T) {
+func TestGateNeverHoldsUsageItCarries(t *testing.T) {
 	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
@@ -994,7 +994,7 @@ func TestGateNeverReportsUsageItCarries(t *testing.T) {
 		defer closeGate(t, g)
 		customer := billing.CustomerID(uuid.New())
 		warm(t, g, customer)
-		carriedReported := func(id string) {
+		carriedNotHeld := func(id string) {
 			t.Helper()
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -1005,9 +1005,9 @@ func TestGateNeverReportsUsageItCarries(t *testing.T) {
 						continue
 					}
 					carried++
-					for _, l := range p.InFlight {
-						if l.Limit == "quota" && l.Amount > 0 {
-							t.Fatalf("a sync carrying %s also reported %d of quota in flight", id, l.Amount)
+					for _, h := range p.Holds {
+						if h.Limit == "quota" && h.Amount > 0 {
+							t.Fatalf("a sync carrying %s also held %d of quota", id, h.Amount)
 						}
 					}
 				}
@@ -1019,19 +1019,19 @@ func TestGateNeverReportsUsageItCarries(t *testing.T) {
 
 		long := mustAdmit(t, g, work(customer, "long", 7))
 		time.Sleep(3500 * time.Millisecond)
-		if got := reportedOf(f, g.g.lease); got != 7 {
-			t.Fatalf("reported %d, want the open ticket's 7", got)
+		if got := heldOf(f, g.g.lease); got != 7 {
+			t.Fatalf("held %d, want the open ticket's 7", got)
 		}
 		if err := long.Capture(t.Context(), capture(7)); err != nil {
 			t.Fatal(err)
 		}
 		flush(t, g)
-		carriedReported("long")
-		if got := reportedOf(f, g.g.lease); got != 0 {
-			t.Fatalf("reported %d once carried, want 0", got)
+		carriedNotHeld("long")
+		if got := heldOf(f, g.g.lease); got != 0 {
+			t.Fatalf("held %d once carried, want 0", got)
 		}
 
-		// A lost reply: the resend carries the usage again, reported nowhere.
+		// A lost reply: the resend carries the usage again, held nowhere.
 		f.set(func(f *fakeViews) { f.drop = 1 })
 		resent := mustAdmit(t, g, work(customer, "resent", 5))
 		time.Sleep(3500 * time.Millisecond)
@@ -1040,7 +1040,7 @@ func TestGateNeverReportsUsageItCarries(t *testing.T) {
 		}
 		time.Sleep(3 * time.Second)
 		flush(t, g)
-		carriedReported("resent")
+		carriedNotHeld("resent")
 		if got := f.settledOf(customer, "quota"); got != 13 {
 			t.Fatalf("settled %d, want 13: each item once", got)
 		}
@@ -1326,9 +1326,9 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	gate := newGateState(nil, nil)
 	gate.tickets[&Ticket{view: usd, takes: dollars.takes}] = struct{}{}
 	gate.tickets[&Ticket{view: eur, takes: euros.takes}] = struct{}{}
-	report := gate.inFlightLocked(nil, 1)
-	if len(report) != 1 || report[0].Limit != quota.Limit || report[0].Unit != "USD" || report[0].Amount != 100 {
-		t.Fatalf("want one 100-USD quota report, got %+v", report)
+	holds := gate.holdsLocked(nil, 1)
+	if len(holds) != 1 || holds[0].Limit != quota.Limit || holds[0].Unit != "USD" || holds[0].Amount != 100 {
+		t.Fatalf("want one 100-USD quota hold, got %+v", holds)
 	}
 }
 

@@ -12,18 +12,18 @@ import (
 	"github.com/google/uuid"
 )
 
-const clearLeaseInFlight = `-- name: ClearLeaseInFlight :exec
-DELETE FROM billing.lease_in_flight
+const clearUsageHolds = `-- name: ClearUsageHolds :exec
+DELETE FROM billing.usage_holds
 WHERE merchant_id = $1::uuid AND lease_id = $2::uuid
 `
 
-type ClearLeaseInFlightParams struct {
+type ClearUsageHoldsParams struct {
 	MerchantID uuid.UUID
 	LeaseID    uuid.UUID
 }
 
-func (q *Queries) ClearLeaseInFlight(ctx context.Context, arg ClearLeaseInFlightParams) error {
-	_, err := q.db.Exec(ctx, clearLeaseInFlight, arg.MerchantID, arg.LeaseID)
+func (q *Queries) ClearUsageHolds(ctx context.Context, arg ClearUsageHoldsParams) error {
+	_, err := q.db.Exec(ctx, clearUsageHolds, arg.MerchantID, arg.LeaseID)
 	return err
 }
 
@@ -64,13 +64,13 @@ func (q *Queries) CountLiveLeases(ctx context.Context, arg CountLiveLeasesParams
 	return live, err
 }
 
-const deleteLeaseInFlight = `-- name: DeleteLeaseInFlight :exec
-DELETE FROM billing.lease_in_flight
+const deleteUsageHold = `-- name: DeleteUsageHold :exec
+DELETE FROM billing.usage_holds
 WHERE merchant_id = $1::uuid AND lease_id = $2::uuid
   AND customer_id = $3::uuid AND limit_key = $4::text AND unit = $5::text
 `
 
-type DeleteLeaseInFlightParams struct {
+type DeleteUsageHoldParams struct {
 	MerchantID uuid.UUID
 	LeaseID    uuid.UUID
 	CustomerID uuid.UUID
@@ -78,8 +78,8 @@ type DeleteLeaseInFlightParams struct {
 	Unit       string
 }
 
-func (q *Queries) DeleteLeaseInFlight(ctx context.Context, arg DeleteLeaseInFlightParams) error {
-	_, err := q.db.Exec(ctx, deleteLeaseInFlight,
+func (q *Queries) DeleteUsageHold(ctx context.Context, arg DeleteUsageHoldParams) error {
+	_, err := q.db.Exec(ctx, deleteUsageHold,
 		arg.MerchantID,
 		arg.LeaseID,
 		arg.CustomerID,
@@ -126,49 +126,6 @@ func (q *Queries) InsertLease(ctx context.Context, arg InsertLeaseParams) (Billi
 	return i, err
 }
 
-const listLeaseInFlight = `-- name: ListLeaseInFlight :many
-SELECT customer_id, limit_key, unit, amount FROM billing.lease_in_flight
-WHERE merchant_id = $1::uuid AND lease_id = $2::uuid
-FOR UPDATE
-`
-
-type ListLeaseInFlightParams struct {
-	MerchantID uuid.UUID
-	LeaseID    uuid.UUID
-}
-
-type ListLeaseInFlightRow struct {
-	CustomerID uuid.UUID
-	LimitKey   string
-	Unit       string
-	Amount     int64
-}
-
-func (q *Queries) ListLeaseInFlight(ctx context.Context, arg ListLeaseInFlightParams) ([]ListLeaseInFlightRow, error) {
-	rows, err := q.db.Query(ctx, listLeaseInFlight, arg.MerchantID, arg.LeaseID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListLeaseInFlightRow
-	for rows.Next() {
-		var i ListLeaseInFlightRow
-		if err := rows.Scan(
-			&i.CustomerID,
-			&i.LimitKey,
-			&i.Unit,
-			&i.Amount,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRunningRatesOf = `-- name: ListRunningRatesOf :many
 SELECT customer_id, currency, SUM(rate_per_hour)::bigint AS rate_per_hour FROM billing.running_charges
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[]) AND stopped_at IS NULL
@@ -207,6 +164,49 @@ func (q *Queries) ListRunningRatesOf(ctx context.Context, arg ListRunningRatesOf
 	return items, nil
 }
 
+const listUsageHolds = `-- name: ListUsageHolds :many
+SELECT customer_id, limit_key, unit, amount FROM billing.usage_holds
+WHERE merchant_id = $1::uuid AND lease_id = $2::uuid
+FOR UPDATE
+`
+
+type ListUsageHoldsParams struct {
+	MerchantID uuid.UUID
+	LeaseID    uuid.UUID
+}
+
+type ListUsageHoldsRow struct {
+	CustomerID uuid.UUID
+	LimitKey   string
+	Unit       string
+	Amount     int64
+}
+
+func (q *Queries) ListUsageHolds(ctx context.Context, arg ListUsageHoldsParams) ([]ListUsageHoldsRow, error) {
+	rows, err := q.db.Query(ctx, listUsageHolds, arg.MerchantID, arg.LeaseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUsageHoldsRow
+	for rows.Next() {
+		var i ListUsageHoldsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.LimitKey,
+			&i.Unit,
+			&i.Amount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockLease = `-- name: LockLease :one
 
 SELECT merchant_id, id, created_at, last_sync_at, settled_through_n, closed_at, receipts FROM billing.leases
@@ -219,8 +219,8 @@ type LockLeaseParams struct {
 	ID         uuid.UUID
 }
 
-// A gate's lease: its usage stream, its in-flight report and the request
-// holds its gate admitted. Every statement names the merchant.
+// A gate's lease: its usage stream and its usage holds. Every statement
+// names the merchant.
 func (q *Queries) LockLease(ctx context.Context, arg LockLeaseParams) (BillingLease, error) {
 	row := q.db.QueryRow(ctx, lockLease, arg.MerchantID, arg.ID)
 	var i BillingLease
@@ -255,17 +255,17 @@ func (q *Queries) RenewLease(ctx context.Context, arg RenewLeaseParams) error {
 }
 
 const sumWindowHeld = `-- name: SumWindowHeld :one
-SELECT (CASE WHEN $1::boolean THEN COALESCE((SELECT LEAST(COALESCE(SUM(f.amount), 0), 9223372036854775807)
-    FROM billing.lease_in_flight f
-    JOIN billing.leases l ON l.merchant_id = f.merchant_id AND l.id = f.lease_id
-    WHERE f.merchant_id = $2::uuid AND f.customer_id = $3::uuid
-      AND f.limit_key = $4::text
+SELECT (CASE WHEN $1::boolean THEN COALESCE((SELECT LEAST(COALESCE(SUM(h.amount), 0), 9223372036854775807)
+    FROM billing.usage_holds h
+    JOIN billing.leases l ON l.merchant_id = h.merchant_id AND l.id = h.lease_id
+    WHERE h.merchant_id = $2::uuid AND h.customer_id = $3::uuid
+      AND h.limit_key = $4::text
       AND l.closed_at IS NULL AND l.last_sync_at > $5::timestamptz
-      AND ($6::uuid IS NULL OR f.lease_id <> $6::uuid)), 0) ELSE 0 END)::bigint AS held
+      AND ($6::uuid IS NULL OR h.lease_id <> $6::uuid)), 0) ELSE 0 END)::bigint AS held
 `
 
 type SumWindowHeldParams struct {
-	InFlight       bool
+	CurrentWindow  bool
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID
 	LimitKey       string
@@ -273,12 +273,12 @@ type SumWindowHeldParams struct {
 	ExceptLease    *uuid.UUID
 }
 
-// What live gates other than except_lease report in flight of a limit; only
-// a read of its current window counts it (in_flight). The total saturates:
-// reports of several leases may add up past bigint.
+// What the usage holds of live gates other than except_lease claim of a
+// limit; only a read of its current window counts them (current_window). The
+// total saturates: several leases' holds may add up past bigint.
 func (q *Queries) SumWindowHeld(ctx context.Context, arg SumWindowHeldParams) (int64, error) {
 	row := q.db.QueryRow(ctx, sumWindowHeld,
-		arg.InFlight,
+		arg.CurrentWindow,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.LimitKey,
@@ -326,15 +326,15 @@ func (q *Queries) UpdateLeaseSettlement(ctx context.Context, arg UpdateLeaseSett
 	return err
 }
 
-const upsertLeaseInFlight = `-- name: UpsertLeaseInFlight :exec
-INSERT INTO billing.lease_in_flight (merchant_id, lease_id, customer_id, limit_key, unit, amount, updated_at)
+const upsertUsageHold = `-- name: UpsertUsageHold :exec
+INSERT INTO billing.usage_holds (merchant_id, lease_id, customer_id, limit_key, unit, amount, updated_at)
 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::text,
     $5::text, $6::bigint, $7::timestamptz)
 ON CONFLICT (merchant_id, customer_id, limit_key, unit, lease_id)
 DO UPDATE SET amount = EXCLUDED.amount, updated_at = EXCLUDED.updated_at
 `
 
-type UpsertLeaseInFlightParams struct {
+type UpsertUsageHoldParams struct {
 	MerchantID uuid.UUID
 	LeaseID    uuid.UUID
 	CustomerID uuid.UUID
@@ -344,8 +344,8 @@ type UpsertLeaseInFlightParams struct {
 	Now        time.Time
 }
 
-func (q *Queries) UpsertLeaseInFlight(ctx context.Context, arg UpsertLeaseInFlightParams) error {
-	_, err := q.db.Exec(ctx, upsertLeaseInFlight,
+func (q *Queries) UpsertUsageHold(ctx context.Context, arg UpsertUsageHoldParams) error {
+	_, err := q.db.Exec(ctx, upsertUsageHold,
 		arg.MerchantID,
 		arg.LeaseID,
 		arg.CustomerID,

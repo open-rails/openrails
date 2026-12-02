@@ -237,21 +237,21 @@ func workReport(customer billing.CustomerID, id string, units int64) billing.Lea
 }
 
 func TestLeaseVersions(t *testing.T) {
-	t.Run("OR-J24-S18/a-lapsed-leases-report-counts-nowhere-until-it-syncs-again", func(t *testing.T) {
+	t.Run("OR-J24-S18/a-lapsed-leases-usage-holds-count-nowhere-until-it-syncs-again", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		grantQuota(t, w, customer)
 		lease := newLease()
-		report := quotaInFlight(customer, 300)
-		syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, InFlight: report})
+		holds := quotaHold(customer, 300)
+		syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Holds: holds})
 		require.EqualValues(t, 300, customerLimit(t, w.alpha, customer, "quota").Held)
 
-		// Past its lifetime the lease's report counts nowhere.
+		// Past its lifetime the lease's usage holds count nowhere.
 		w.clock.Advance(limits.LeaseLifetime + time.Second)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
 		// Its next sync makes it live again.
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, InFlight: report})
+		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Holds: holds})
 		require.True(t, out.Lease.ExpiresAt.After(w.clock.Now()))
 		require.EqualValues(t, 300, customerLimit(t, w.alpha, customer, "quota").Held)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
@@ -504,13 +504,13 @@ func TestLeaseVersions(t *testing.T) {
 				defer wg.Done()
 				lease := newLease()
 				for round := range 5 {
-					// Each gate settles, reports and asks for its customers in its
+					// Each gate settles, holds and asks for its customers in its
 					// own order.
 					params := billing.SyncLeasesParams{LeaseID: lease}
 					for i := range customers {
 						c := customers[(g+i+round)%len(customers)]
 						params.Views = append(params.Views, workView(c))
-						params.InFlight = append(params.InFlight, billing.InFlight{CustomerID: c, Limit: "quota", Unit: "units", Amount: 1})
+						params.Holds = append(params.Holds, billing.UsageHold{CustomerID: c, Limit: "quota", Unit: "units", Amount: 1})
 						params.Usage = append(params.Usage, workReport(c, fmt.Sprintf("use-%d-%d-%d", g, round, i), 1))
 					}
 					params.Usage = numbered(int64(round*len(customers))+1, params.Usage...)

@@ -26,7 +26,7 @@ import (
 
 // A view is where one customer stands on every limit its requests in one
 // currency may claim, read after the sync committed and leaving out the
-// syncing lease's own in-flight report, which its gate counts itself. It
+// syncing lease's own usage holds, which its gate counts itself. It
 // reserves nothing and takes no lock. Usage is read only through
 // UsageReader.
 //
@@ -34,7 +34,7 @@ import (
 // inserted, in one read-only snapshot taken before any event store read:
 // they cover every item whose receipt the sync answers, unless the store
 // never took it. An item another sync settles meanwhile is counted at worst
-// twice (its events and its in-flight line), and not at all only between
+// twice (its events and its usage hold), and not at all only between
 // that sync's commit and its insert. What other gates settled since is what
 // the gate measures as others' additions.
 

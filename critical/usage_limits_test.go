@@ -439,7 +439,7 @@ limits:
 
 		admitted := a.clock.Now()
 		heldLease := newLease()
-		syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: heldLease, InFlight: []billing.InFlight{{CustomerID: customer, Limit: "proplus_week", Unit: "units", Amount: 9}}})
+		syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: heldLease, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "proplus_week", Unit: "units", Amount: 9}}})
 		a.clock.Advance(10 * time.Microsecond)
 		resetAt := a.clock.Now()
 		path := "/v1/admin/customers/" + customer.String() + "/limit-resets"

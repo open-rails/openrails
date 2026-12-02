@@ -119,8 +119,8 @@ func reservation(customer billing.CustomerID, id string, amount int64) billing.A
 var computeUsage = billing.CaptureUsage{EventType: "compute", Dimensions: map[string]int64{"units": 1}}
 
 // decided is one request a gate of its own decided on a view it read for
-// it. An admitted request's limit windows are reported in flight before
-// admitOne returns; the balance never is.
+// it. An admitted request's usage holds on its limit windows are reported
+// before admitOne returns; the balance takes none.
 type decided struct {
 	g *openrails.Gate
 	*openrails.Ticket
@@ -132,7 +132,7 @@ func admitOne(t *testing.T, client *openrails.Client, p billing.AdmitParams) dec
 	ticket, err := g.Admit(t.Context(), p)
 	require.NoError(t, err)
 	if ticket.Allowed() {
-		inFlightReported()
+		holdsReported()
 	}
 	return decided{g, ticket}
 }
@@ -144,17 +144,17 @@ func (d decided) capture(t *testing.T, u billing.CaptureUsage) {
 	gateFlush(t, d.g)
 }
 
-// release gives the request's take back and returns once it is no longer
-// reported in flight.
+// release gives the request's take back and returns once its usage hold is
+// gone.
 func (d decided) release(t *testing.T) {
 	t.Helper()
 	require.NoError(t, d.Release(t.Context()))
-	inFlightReported()
+	holdsReported()
 }
 
-// inFlightReported waits for an active gate's report to catch up: it reports a
-// ticket once a sync has passed it, and it syncs every interval.
-func inFlightReported() { time.Sleep(2*limits.SyncInterval + 500*time.Millisecond) }
+// holdsReported waits for an active gate's usage holds to catch up: it
+// reports a ticket once a sync has passed it, and it syncs every interval.
+func holdsReported() { time.Sleep(2*limits.SyncInterval + 500*time.Millisecond) }
 
 func requireLimitReached(t *testing.T, d decided, limit string) *billing.Refusal {
 	t.Helper()
@@ -191,20 +191,20 @@ func fund(t *testing.T, client *openrails.Client, customer billing.CustomerID, i
 }
 
 func TestLimitDecisions(t *testing.T) {
-	t.Run("OR-J23-S52/absurd-usage-units-are-refused-and-absurd-in-flight-amounts-held-at-the-bound", func(t *testing.T) {
+	t.Run("OR-J23-S52/absurd-usage-units-are-refused-and-absurd-usage-holds-clamped-to-the-bound", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, unitPlan)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24)
 		const most, bound = int64(math.MaxInt64), int64(1) << 53 // limits.MaxUnits
-		// An in-flight report past limits.MaxUnits holds that much: a report
-		// lasts a moment, so the sync takes it rather than failing every
-		// customer the gate serves, and a view still answers.
+		// A usage hold past limits.MaxUnits claims that much: a hold lasts a
+		// moment, so the sync takes it rather than failing every customer the
+		// gate serves, and a view still answers.
 		for _, amount := range []int64{most, bound} {
-			syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), InFlight: []billing.InFlight{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: amount}}})
+			syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: amount}}})
 		}
 		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{workView(customer)}})
-		require.LessOrEqual(t, lineOf(t, viewOf(t, out, customer), "quota").Remaining, int64(0), "what is in flight fills the limit")
+		require.LessOrEqual(t, lineOf(t, viewOf(t, out, customer), "quota").Remaining, int64(0), "the usage holds fill the limit")
 
 		// A usage item counting more than limits.MaxUnits toward a limit is
 		// refused alone; the next settles.
@@ -316,8 +316,8 @@ func TestLimitDecisions(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 8000)
 
-		// An open ticket holds nothing of the balance on the server: its
-		// usage counts once it settles. The spend window counts it in flight.
+		// An open ticket takes no usage hold on the balance: its usage counts
+		// once it settles. The spend window counts its usage hold.
 		a := admitOne(t, w.alpha, reservation(customer, "a", 4000))
 		require.True(t, a.Allowed())
 		balance(t, w.alpha, customer, 8000, 0, 8000)
@@ -524,7 +524,7 @@ func TestLimitDecisions(t *testing.T) {
 		// Another gate's $20 of open requests fills the window while the line
 		// has room.
 		syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(),
-			InFlight: []billing.InFlight{{CustomerID: customer, Limit: window.Limit, Unit: window.Unit, Amount: 20_000_000}}})
+			Holds: []billing.UsageHold{{CustomerID: customer, Limit: window.Limit, Unit: window.Unit, Amount: 20_000_000}}})
 		set, window = view()
 		require.EqualValues(t, 20_000_000, window.Held)
 		require.LessOrEqual(t, window.Remaining, int64(0), "the window refuses")
