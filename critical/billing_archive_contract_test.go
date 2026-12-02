@@ -139,6 +139,10 @@ func TestBillingArchive(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		grants, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 12345, Source: "critical", SourceID: "archive-credit"}})
 		require.NoError(t, err)
+		lines := []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(15))}, {Currency: "USD", Amount: ptr(int64(0))}}
+		_, err = source.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: lines})
+		require.NoError(t, err)
+		declareContact(t, source.pool, source.schema, source.alpha.MerchantID(), customer, "archive-contact", "archive-contact@directory.invalid")
 		price := hostProduct(t, source.alpha, "archive-item")
 		product, err := source.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "archive-comp", DisplayName: "Archive comp", Entitlements: []string{"archive:comp"}})
 		require.NoError(t, err)
@@ -161,6 +165,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, before.Events)
 		archive := archiveBytes(t, source.alpha)
+		require.NotContains(t, string(archive), "archive-contact@directory.invalid")
 		var inbox *notifypg.Store
 		targetWorld, target := archiveTarget(t, source, accountInbox(t, &inbox))
 		// A destination backend has reserved numbers while serving its
@@ -199,6 +204,11 @@ func TestBillingArchive(t *testing.T) {
 		require.Empty(t, ordering.Ordering)
 		require.Empty(t, accountNotices(t, inbox, actor.alice.ID), "a financial restore must not replay old inbox messages")
 		balance(t, target, customer, 12345, 0, 12345)
+		restored, err := target.GetCustomer(t.Context(), customer)
+		require.NoError(t, err)
+		require.Equal(t, lines, restored.Settings.LowBalanceLines)
+		require.Nil(t, restored.Contact, "the destination directory provisions its own copy")
+		require.Len(t, restored.Balances, 1, "the EUR alert preference opens no EUR account")
 		after, err := target.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, after.Items, 1)

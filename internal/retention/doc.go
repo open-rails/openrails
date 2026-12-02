@@ -4,7 +4,7 @@
 // baseline states its class (tables.go lists them):
 //   - permanent: the ledger, credit lots, payments, owed usage, usage receipts
 //     and card prints, receipts, operation authorizations, refusals, running charges,
-//     maintenance runs and destructive before-images; also a collection attempt
+//     maintenance runs; also a collection attempt
 //     that reached a provider, and a cost observation while its operation is
 //     open;
 //   - rows: deleted by the hourly cleanup;
@@ -22,8 +22,8 @@
 // solana_pay_references at expiry (after the 7-day watch); limit_windows a day after
 // window_ends_at, 61 days once reached_at is set (lifetime and rate limits
 // stay; usage settled after a window ended counts toward none); leases with
-// their in-flight reports, and limit_adjustments, 61 days after the last
-// sync; usage_totals a day after their period's late usage window closes;
+// their in-flight reports 61 days after the last sync; limit_resets 61 days
+// after reset_at; usage_totals a day after their period's late usage window closes;
 // webhook_health_daily 13 months; provider_listed_rebills 90 days;
 // run_leases 30 days after they expire.
 //
@@ -42,6 +42,6 @@
 //
 // What integrators see: usage may be dated up to UsageIngestWindow back; a
 // lease answers resends for 61 days after its last sync; a spend window lasts
-// at most MaxSpendWindow; usage reports and series read the whole history by
+// the configured window; usage reports and series read the whole history by
 // event type and meter, and by invoker the raw events' 90 days.
 package retention

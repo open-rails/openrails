@@ -10,7 +10,7 @@ Who a merchant's customers are: their email, name and username. OpenRails bills 
   only for the kept copy. The API shape is `billing.CustomerContact`.
 - **Directory**: `identity.Directory`, what every reader calls: `Contacts(ctx, merchantID, ids)`, `Search(ctx, merchantID, query, limit)` (people the directory holds, customers or not) and `SearchCustomers` (only the merchant's customers). A customer without a contact is absent, never an error.
 - **Live directory**: `identity.Live` over `Deps.UserInfo` (AuthKit's `userinfo.Lookup`). Nothing is copied from it.
-- **Kept copy**: `identity.Kept` over `billing.customer_contacts`: what the merchant's import declared (a host's book, `LandBookContacts`, dated its `as_of`), and without a live directory what SCIM pushed and the customer gate recorded from a verified credential's claims (`Kept.Record`).
+- **Kept copy**: `identity.Kept` over the contact fields on `billing.customers`: what the merchant's import declared (a host's book, `LandBookContacts`, dated its `as_of`), and without a live directory what SCIM pushed and the customer gate recorded from a verified credential's claims (`Kept.Record`).
 - **Layered directory**: `identity.Layered`, a live directory with the merchant's kept copy behind it.
 - **Provisioning token**: a merchant's SCIM bearer secret (`orscim_…`), kept as its
   SHA-256 in `billing.provisioning_tokens`.
@@ -27,22 +27,22 @@ only for the kept copy with `RouteGroups.Programmatic` on
 
 | Deployment | Directory | Copy |
 |---|---|---|
-| Embedded with `Deps.UserInfo` | `identity.Layered`: `identity.Live` over the host's lookup | `customer_contacts`, what the merchant declared, for the customers the host's directory does not name; SCIM routes are 404 |
-| Embedded without | `identity.Kept` | `customer_contacts`, pushed over SCIM and recorded from customers' claims |
-| Standalone server | `identity.Layered`: `identity.Live` over `customerDirectory` (`server/server.go`) | in the server's AuthKit, which records a trusted issuer's token claims itself; behind it `customer_contacts`, what each merchant declared for its own customers |
+| Embedded with `Deps.UserInfo` | `identity.Layered`: `identity.Live` over the host's lookup | Kept contact fields, what the merchant declared, for the customers the host's directory does not name; SCIM routes are 404 |
+| Embedded without | `identity.Kept` | Kept contact fields, pushed over SCIM and recorded from customers' claims |
+| Standalone server | `identity.Layered`: `identity.Live` over `customerDirectory` (`server/server.go`) | in the server's AuthKit, which records a trusted issuer's token claims itself; behind it the kept contact fields each merchant declared for its own customers |
 
 The standalone server refuses a host `Engine.UserInfo` and installs `customerDirectory`, an `identity.IssuerLookup` over `ControlPlane.Customers`. A trusted issuer's customers are that merchant's group directory in AuthKit, which the issuer fills over AuthKit's SCIM (`/directory/scim/v2`) and AuthKit fills from its tokens' claims as it verifies them. The merchant's own customers (issuer `""`) are the server's accounts (`IssuerLookup.Accounts`, AuthKit's users) and the users its applications name in assertions (`CreateCustomerToken`, `assertedCustomers`). Every merchant shares the accounts, and any merchant can make a customer row for any id, so an account names a customer only once that customer signed in at the merchant itself (`signed_in_at`); any other is read from the merchant's applications, which AuthKit keeps under the asserting application's issuer, and one two applications hold differently is absent. OpenRails' own SCIM routes are not mounted there.
 
-**Live reads.** `Live.Contacts` reads each id's issuer from `billing.customers` (`ListCustomersByIDs`), asks each issuer's directory for its own subjects, 500 at a time (`liveBatch`), and keeps an answer only from the customer's own issuer. On the standalone server the host's own customers have two sources (`Live.sources`): the accounts for those who signed in at the merchant, then the merchant's applications for the rest. `Live.Search` searches the host's directory, then each issuer the merchant trusts (`IssuerLookup.Issuers`). A directory knows no merchant, so its first matches can all be people who are not the merchant's customers: `Live.SearchCustomers` matches the contacts of the merchant's own customers, newest first, 500 at a time, when it has at most 5,000 (`customerScan`); a larger merchant keeps the customers among up to 999 matches per issuer (`searchWindow`, asking for one more: AuthKit answers at most 1,000), and a search with more matches that finds fewer than its limit is refused (`ErrSearchTooBroad`, `400 invalid_param` on `search`). `Kept.SearchCustomers` joins the merchant's customers in SQL (`SearchCustomerContactsOfCustomers`). Both rank a contact whose username or email is the query first, then the newest customers, and the list keeps that order. A provider's username or email (the CCBill bridge, PSP import links) names whoever holds it exactly (`Holders`): the merchant's customers holding it when any does, else the people among the directory's matches it reads in full; no one when the merchant's customers cannot all be read (`ErrSearchTooBroad`).
+**Live reads.** `Live.Contacts` reads each id's issuer from `billing.customers` (`ListCustomersByIDs`), asks each issuer's directory for its own subjects, 500 at a time (`liveBatch`), and keeps an answer only from the customer's own issuer. On the standalone server the host's own customers have two sources (`Live.sources`): the accounts for those who signed in at the merchant, then the merchant's applications for the rest. `Live.Search` searches the host's directory, then each issuer the merchant trusts (`IssuerLookup.Issuers`). A directory knows no merchant, so its first matches can all be people who are not the merchant's customers: `Live.SearchCustomers` matches the contacts of the merchant's own customers, newest first, 500 at a time, when it has at most 5,000 (`customerScan`); a larger merchant keeps the customers among up to 999 matches per issuer (`searchWindow`, asking for one more: AuthKit answers at most 1,000), and a search with more matches that finds fewer than its limit is refused (`ErrSearchTooBroad`, `400 invalid_param` on `search`). `Kept.SearchCustomers` reads the merchant's customer rows in SQL (`SearchCustomerContactsOfCustomers`). Both rank a contact whose username or email is the query first, then the newest customers, and the list keeps that order. A provider's username or email (the CCBill bridge, PSP import links) names whoever holds it exactly (`Holders`): the merchant's customers holding it when any does, else the people among the directory's matches it reads in full; no one when the merchant's customers cannot all be read (`ErrSearchTooBroad`).
 
 **The copy behind a live directory.** `Layered` asks the live sources first and the copy only for the customers none of them names, in reads and searches alike: a customer a live source names is never shown or found by its kept contact, so a stale copy never stands in for a live contact. The copy holds only what was declared for that merchant's own customers, so it names no account to a merchant the account never signed in at; behind a live directory the customer gate records no claims into it (`recordContact` writes only to `identity.Kept` alone). `Layered.SearchCustomers` ranks both answers together, an exact username or email first, then the newest customers; a live search too broad to answer is refused whatever the copy holds.
 
 **SCIM writes.** `scim.Server` (`internal/scim`) serves Users only. `externalId` must be the user's id at the host, a UUID; it is the customer id and the SCIM `id`. Each write is one merchant transaction; `createUser` first ensures the customer row (`db.EnsureCustomerRowQ`), and updates go through `write` (`UpdateCustomerContact`).
 
-- OpenRails dates each SCIM write by its own clock and ignores `meta`; `directory_updated_at` holds that server date. Client dates order nothing.
-- `DELETE /Users/{id}` clears the values and `provisioned_at`, keeps the row and dates it by its arrival. A deleted User can be provisioned again. It also erases the customer's notification facts in the event log (`eventlog.EraseCustomer`) and message log (`EraseCustomerMessages`); billing stays. It is a destructive command (`destructive.EraseContact`) with a budget of its own; past it the contact still goes at once and the rest waits (guarantee 9).
+- OpenRails dates each SCIM write by its own clock and ignores `meta`; `contact_directory_updated_at` holds that server date. Client dates order nothing.
+- `DELETE /Users/{id}` clears the contact values and `contact_provisioned_at` and dates the erasure on the customer row. A deleted User can be provisioned again. It also erases the customer's notification facts in the event log (`eventlog.EraseCustomer`) and message log (`EraseCustomerMessages`); billing stays. It is a destructive command (`destructive.EraseContact`) with a budget of its own; past it the contact still goes at once and the rest waits (guarantee 9).
 - A PATCH of an attribute not kept (`name.givenName`, `name.familyName`, `phoneNumbers` or another schema's attributes) is accepted and changes nothing, as discovery advertises; the name is kept through `displayName` or `name.formatted`.
-- `userName` is unique per merchant, ignoring case, among provisioned rows (`customer_contacts_user_name_key`); a clash is `409 uniqueness`.
+- `userName` is unique per merchant, ignoring case, among provisioned rows (`customers_contact_user_name_key`); a clash is `409 uniqueness`.
 - Bulk applies each operation alone, in order, up to `MaxOperations` (1000) and `MaxPayloadSize` (1 MiB); `failOnErrors` stops early. A list pages by `startIndex` and `count` (at most `MaxResults`, 200) with one `eq` filter.
 - `active` is stored and shown, never enforced.
 
@@ -97,7 +97,7 @@ Checks:
 Does not apply: the directory holds no amounts.
 
 ### 4. Access control and tenant isolation
-Every contact query names its merchant, and the merchant comes from the credential. `customer_contacts` has `PRIMARY KEY (merchant_id, customer_id)` and a composite foreign key to `customers`. A provisioning token names no subject to the gate (`provisioningToken.Identity`), so no issuer binds it to another merchant, and it opens only the SCIM routes. An application needs the route's provisioning permission. A live read keeps only the customer's own issuer's answer.
+Every contact query names its merchant, and the merchant comes from the credential. Contact fields belong to the customer row keyed by `(merchant_id, id)`. A provisioning token names no subject to the gate (`provisioningToken.Identity`), so no issuer binds it to another merchant, and it opens only the SCIM routes. An application needs the route's provisioning permission. A live read keeps only the customer's own issuer's answer.
 
 A standalone server's accounts are not one merchant's: an account names a customer only once that customer signed in at the merchant itself, never for a row the merchant made through the API, an import or an archive, nor for an id its backend asserts.
 
@@ -107,7 +107,7 @@ Checks:
   `ResolveProvisioningToken`, which finds the merchant by the hash.
 - `Live.Contacts`, `Live.Search` and `searchDirectories` keep a contact only from a source that may name the customer (`Live.sources`): its own issuer's, and the server's accounts only with `signed_in_at`.
 - `Layered` reads the copy only for the customers no live source names (`Layered.unnamed`); every copy query names the merchant, and the gate records claims only into `identity.Kept` alone.
-- `merchantarchive` omits `customers.signed_in_at`.
+- `merchantarchive` omits `customers.signed_in_at` and the contact fields.
 - OR-J07-S17: on a standalone server, a merchant's declared contact names its customer to that merchant alone, never the account's, until the account signs in there.
 - OR-J07-S15: on a standalone server, a customer a merchant made shows no account contact and is not found by its account's username or email; it does once the account signs in there itself; a sign-in at one merchant names it to no other; an id the merchant's backend asserts never shows that account's contact.
 - OR-J07-S03: a provisioning token is refused on `/v1/admin/customers` and is
@@ -126,15 +126,11 @@ Checks:
 - `api/openapi.json` has no `/v1/app/scim` path.
 
 ### 6. Data lifecycle
-Both tables are `State` in
-`internal/retention/tables.go`. Erasure keeps an empty row on purpose. Neither table
-moves with the billing archive. A merchant purge deletes both.
+`customers` and `provisioning_tokens` are `State` in `internal/retention/tables.go`. Erasure clears the contact and keeps the directory clock so older claims cannot restore it. The billing archive leaves contact fields and provisioning tokens at the source. A merchant purge clears the contact fields and deletes the tokens.
 
 Checks:
-- `internal/retention/tables.go` has `customer_contacts` and
-  `provisioning_tokens`.
-- `internal/merchantarchive/checks.go` excludes both, with reasons and column lists.
-- `merchantOwnedTables` in `internal/merchants/purge.go` lists both (OR-J32-S06).
+- `internal/merchantarchive/checks.go` omits the contact columns and excludes `provisioning_tokens`.
+- OR-J32-S06 checks the contact inventory count and proves a purge clears the contact while preserving customer identities.
 
 ### 7. Work scales with activity
 No job runs: the copy changes only when a directory pushes or a customer's credential claims something it does not hold, and reads are per request. Live reads are batched, a customer search reads at most 5,000 customers or 1,000 matches per issuer, kept searches are capped (`maxSearch`, 1000), and a token's `last_used_at` written at most once a minute.
@@ -142,8 +138,7 @@ No job runs: the copy changes only when a directory pushes or a customer's crede
 Checks:
 - `internal/scim` and `internal/identity` register no River job.
 - `TouchProvisioningToken` only updates a row older than one minute.
-- `customer_contacts_provisioned_idx` matches `ListProvisionedContacts`' filter
-  and invoice.
+- `customers_contact_provisioned_idx` matches `ListProvisionedContacts`' filter and order.
 
 ### 8. Abuse protection
 SCIM routes are in no rate-limit bucket ([limits](../standalone.md#abuse-limits): a per-address
@@ -160,7 +155,7 @@ Checks:
 A `DELETE` erases only contact values, notification facts and the message log; the customer, its ledger and subscriptions stay. Each erasure is a destructive command, `destructive.EraseContact`, naming the token or application that asked, admitted to the merchant's own erasure scope (`destructive.AdmitErasure`, under the merchant's own lock): its budget (`ErasurePerHour`, `ErasurePerDay`, floors that rise to a fiftieth an hour and a tenth a day of the provisioned contacts) and its hold count and hold only erasures, and no other command counts toward or is held by them. The User leaves the directory and its contact's values go at once either way (`clearContact`): the directory can push them again. Within the budget, with nothing queued before it and no hold, the rest runs at once (`RunErasure`): the notification facts in the event log and the message log, which nothing restores. Otherwise that waits and is never refused: the answer is still `204`, and the first erasure past the budget opens the erasure hold. Waiting erasures run oldest first within the budget (`DrainErasures`, job `openrails.contact_erasures`, which every admitted erasure queues) once the hold is cleared: by a person holding `merchant:provisioning:manage` (`ClearErasureHold`) or a root operator holding `root:admin-rate-limits:unlock`. A new token is under the same hold. A User created again after its erasure is provisioned anew, and a waiting erasure leaves the new provisioning's contact alone. Erasures do not read the merchant's destructive arming, which governs automated cancels and provider deletes and is off for a new merchant.
 
 Checks:
-- `withdraw` and `RunErasure` write only `customer_contacts`, `eventlog_events` and `customer_messages`; `RunErasure` records its outcome in the same transaction.
+- `withdraw` clears contact fields on `customers`. `RunErasure` also clears the personal data in the customer's notifications, delivery receipts and invoice attribution and records its outcome in the same transaction.
 - Every budget query but `CountErasureUnits` leaves out `kind = 'erase_contact'`, and `holdKeys` fences an erasure with its scope's key alone.
 - OR-J07-S08: two erasures run at once, name the token and queue their drain; the third waits under an erasure hold, its contact already gone; a rotated token's erasure waits too; two actors' revocations still fit the merchant's limit, the third opening the merchant's hold; a configuration-only person cannot clear the erasure hold, a provisioning-only person can, and so can a root operator holding the unlock.
 - OR-J07-S09: a waiting erasure leaves no contact on a customer read, a search or a message, and the directory can provision the User again, even with an old client date.

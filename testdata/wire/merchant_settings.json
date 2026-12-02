@@ -6,15 +6,7 @@
       "collection_threshold_amount": "-9223372036854775808"
     },
     {
-      "name": "monthly",
-      "spend_windows": [
-        {
-          "key": "month",
-          "window_seconds": 2592000,
-          "limit": "9223372036854775807",
-          "currency": "USD"
-        }
-      ]
+      "name": "monthly"
     }
   ],
   "billing_policy_bindings": [

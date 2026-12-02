@@ -1,11 +1,11 @@
 # History
 
-Append-only history of what changed, who changed it and how, in one envelope: configuration history (`change_log`), every change to the catalog, to a merchant's configuration documents and to its controls, and operations history (`operation_log`), each phase of each provider operation, written before the call. A subscription's history reads the operations history beside its own transitions. What each system records is on its page: [catalog](catalog.md), [merchant configuration](merchant-configuration.md), [payment providers](payment-providers.md). Integration guide: [`ListChanges`](../client.md#merchant-configuration-and-psps).
+Append-only history of what changed, who changed it and how, in one envelope: configuration history (`merchant_config_changes`), every change to the catalog, to a merchant's configuration documents and to its controls, and operations history (`operation_log`), each phase of each provider operation, written before the call. A subscription's history reads the operations history beside its own transitions. What each system records is on its page: [catalog](catalog.md), [merchant configuration](merchant-configuration.md), [payment providers](payment-providers.md). Integration guide: [`ListChanges`](../client.md#merchant-configuration-and-psps).
 
 ## Concepts
 
 - **Entry** (`billing.LogEntry`, id `log_`): when (`occurred_at`), the actor (`billing.LogActor`: `staff:<invoker>` as the route gate admitted it, `customer:<invoker>`, `provider:<rail>`, or `system`, `file` and `vault` where no person acted), the source (`billing.LogSource`: `api`, `console`, `customer`, `catalog_apply`, `cli`, `reload`, `job`, `intent`, `webhook`, `provider_read`), the object (`billing.LogObjectType` and its id), the action (`billing.LogAction`), a versioned payload (`history.Version`), and an optional reason, request id and operation id.
-- **Configuration history** (`change_log`): products, price keys, meters and limits (`create`, `update`, `archive`, `unarchive`, `delete`, `key_add`, `key_remove`, `key_rename`, `move`), the merchant, messages, PSP and custodian documents, each changed field before and after, and the merchant's controls (`controls`: writes, rebills, destructive arming; `controls.Set`).
+- **Configuration history** (`merchant_config_changes`): products, price keys, meters and limits (`create`, `update`, `archive`, `unarchive`, `delete`, `key_add`, `key_remove`, `key_rename`, `move`), the merchant, messages, PSP and custodian documents, each changed field before and after, and the merchant's controls (`controls`: writes, rebills, destructive arming; `controls.Set`).
 - **Operations history** (`operation_log`): each phase of a provider operation (attempting before the call, then its result or a hold), with its address: rail, PSP or custodian, and subscription.
 
 ## How it works
@@ -37,7 +37,7 @@ Does not apply: the history records; the systems that agree with providers decid
 Does not apply: entries carry field values and evidence, not balances.
 
 ### 4. Access control and tenant isolation
-Each read route has its permission; every query in `change_log.sql` and `operation_log.sql` names `merchant_id`, and an entry's actor is the route gate's invoker, never a value the request names.
+Each read route has its permission; every query in `merchant_config_changes.sql` and `operation_log.sql` names `merchant_id`, and an entry's actor is the route gate's invoker, never a value the request names.
 
 Checks:
 - OR-J43-S05: configuration history lists one merchant's entries, to merchant configuration readers only.
@@ -50,10 +50,10 @@ Checks:
 - `go run ./scripts/contracts` shows no removed or changed line here.
 
 ### 6. Data lifecycle
-`change_log` is permanent and append-only (`immutable_change_log`, `immutable_change_log_truncate`): a merchant purge keeps it, the merchant archive moves it, and a restore adds the archive's entries to the destination's own, once per merchant. `operation_log` rows are deleted 25 months (761 days) after `occurred_at`, in the hourly cleanup's bounded batches; no update or truncate reaches one (`immutable_operation_log`, `immutable_operation_log_truncate`), and a delete is refused unless the cleanup or a merchant purge makes it (`retained_operation_log`). Neither is partitioned.
+`merchant_config_changes` is permanent and append-only (`immutable_merchant_config_changes`, `immutable_merchant_config_changes_truncate`): a merchant purge keeps it, the merchant archive moves it, and a restore adds the archive's entries to the destination's own, once per merchant. `operation_log` rows are deleted 25 months (761 days) after `occurred_at`, in the hourly cleanup's bounded batches; no update or truncate reaches one (`immutable_operation_log`, `immutable_operation_log_truncate`), and a delete is refused unless the cleanup or a merchant purge makes it (`retained_operation_log`). Neither is partitioned.
 
 Checks:
-- `internal/retention/tables.go` classes `change_log` `Permanent` and `operation_log` `Rows`; both are in `internal/merchantarchive/owned_tables.go`.
+- `internal/retention/tables.go` classes `merchant_config_changes` `Permanent` and `operation_log` `Rows`; both are in `internal/merchantarchive/owned_tables.go`.
 
 ### 7. Work scales with activity
 Entries are written by the change or the operation they record; nothing scans the history but the retention sweep, on `occurred_at`.
@@ -62,10 +62,10 @@ Entries are written by the change or the operation they record; nothing scans th
 Does not apply: the history has no entry point of its own; its read routes are staff routes.
 
 ### 9. Destructive-action safeguards
-Nothing deletes configuration history, and `openrails undo-run` restores neither log (`NeverRollbackableTables`).
+Configuration history is permanent. Operations history follows its retention policy.
 
 Checks:
-- `NeverRollbackableTables` lists `change_log` and `operation_log`.
+- `NeverRollbackableTables` lists `merchant_config_changes` and `operation_log`.
 
 ## Tests
 

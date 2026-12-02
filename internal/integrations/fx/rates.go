@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -87,7 +86,7 @@ func (r *Rates) Quote(ctx context.Context, from, to string) (*Quote, error) {
 }
 
 func (r *Rates) QuoteToUSD(ctx context.Context, currency string) (*Quote, error) {
-	return r.Quote(ctx, currency, money.DefaultCurrency)
+	return r.Quote(ctx, currency, "USD")
 }
 
 // Refresh reads every currency's table, refreshReads at a time: one request

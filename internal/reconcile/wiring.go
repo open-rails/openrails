@@ -27,9 +27,7 @@ func NewEngine(d *db.DB, cfg *billing.Config, contacts identity.Directory, fetch
 		Decisions: decisions,
 		// Evidence-staleness floor, read per run from the destructive policy.
 		Policy: destructive.New(d),
-		// Every enforce pass that overwrites subscription state opens a
-		// destructive run with before-images, so `openrails undo-run --run <id>`
-		// can put the book back.
+		// Enforced subscription changes retain a maintenance record.
 		Runs: &PGDestructiveRunRecorder{DB: d},
 		Log:  d.Log,
 	}

@@ -115,8 +115,7 @@ func TestBookAccess(t *testing.T) {
 		// The setup's provider price is a catalog change, the only
 		// destructive action so far.
 		require.Equal(t, 1, c.count(t, "destructive_actions", "kind = 'catalog_change'"))
-		admitted := c.count(t, "destructive_actions", "true")
-
+		actionsBeforeRead := c.count(t, "destructive_actions", "true")
 		fleet := quietFleet(t, c.a.world)
 		reads := func() {
 			require.Eventually(t, func() bool {
@@ -140,7 +139,7 @@ func TestBookAccess(t *testing.T) {
 			sub, bookEnd, paid), "the subscription's change log records it")
 		require.Equal(t, []string{"access:" + window.ID.String()}, shortenedRecords(t, c.a.world), "one finding of the read batch lists the window")
 		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.access.shortened' AND alert_pending_at IS NULL"), "it never alerts")
-		require.Equal(t, admitted, c.count(t, "destructive_actions", "true"), "settling a book's access is no destructive action")
+		require.Equal(t, actionsBeforeRead, c.count(t, "destructive_actions", "true"), "settling a book's access adds no destructive action")
 
 		// A later read dates it again and changes nothing.
 		settle(t, fleet, "openrails.psp_reads")
@@ -155,6 +154,7 @@ func TestBookAccess(t *testing.T) {
 		require.True(t, paid.Equal(churnAt(t, c.a.world, ann.customer)))
 		require.Equal(t, 1, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access'", sub))
 		require.Len(t, shortenedRecords(t, c.a.world), 1)
+		require.Equal(t, actionsBeforeRead, c.count(t, "destructive_actions", "true"), "rechecking settled access adds no destructive action")
 	})
 
 	t.Run("OR-J61-S31/an-imported-cancel-a-read-cannot-date-keeps-its-books-end", func(t *testing.T) {

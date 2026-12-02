@@ -25,16 +25,21 @@ import (
 	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
-// declaredLimit applies a document's fields to one product allowance.
+// declaredLimit applies a document's fields to one catalog limit.
 func declaredLimit(key string, current *limits.Definition, decl catalogwire.ApplyLimit) (limits.Definition, error) {
 	next := limits.Definition{Key: key, Overrun: catalogwire.OverrunRequireEstimate}
 	if current != nil {
 		next = *current
-	} else if !decl.Product.Set || !decl.Capacity.Set || !decl.Reset.Set {
-		return next, apperr.Invalidf("new limit %q requires product, capacity and reset", key)
+	} else if !decl.Meter.Set || !decl.Capacity.Set || !decl.Reset.Set {
+		return next, apperr.Invalidf("new limit %q requires meter, capacity and reset", key)
 	}
-	if decl.Product.Set {
-		next.Product = decl.Product.Value
+	switch {
+	case decl.Product.Set && decl.Tier.Set:
+		return next, apperr.Invalidf("limit %q requires exactly one of product or tier", key)
+	case decl.Product.Set:
+		next.Product, next.Tier = decl.Product.Value, ""
+	case decl.Tier.Set:
+		next.Product, next.ProductID, next.Tier = "", uuid.Nil, strings.TrimSpace(decl.Tier.Value)
 	}
 	if decl.Meter.Set {
 		next.Meter = decl.Meter.Value
@@ -42,7 +47,7 @@ func declaredLimit(key string, current *limits.Definition, decl catalogwire.Appl
 	if decl.Unit.Set {
 		next.Unit = decl.Unit.Value
 	}
-	if next.Unit == "" && next.Meter != "" {
+	if next.Unit == "" && next.Meter != "" && next.Meter != catalogwire.RatedSpendMeter {
 		next.Unit = strings.ReplaceAll(next.Meter, "-", "_")
 	}
 	if decl.Capacity.Set {
@@ -62,8 +67,11 @@ func validateLimit(d limits.Definition) error {
 	if err := syntax.ValidateLimitKey(d.Key); err != nil {
 		return apperr.Invalidf("%s", err).WithParam("key")
 	}
-	if d.Product == "" {
-		return apperr.Invalidf("limit %q requires a product", d.Key).WithParam("product")
+	if (d.Product == "") == (d.Tier == "") {
+		return apperr.Invalidf("limit %q requires exactly one of product or tier", d.Key)
+	}
+	if len(d.Tier) > 64 {
+		return apperr.Invalidf("limit %q tier exceeds 64 bytes", d.Key).WithParam("tier")
 	}
 	if d.Capacity < 0 {
 		return apperr.Invalidf("limit %q capacity cannot be negative", d.Key).WithParam("capacity")
@@ -74,14 +82,14 @@ func validateLimit(d limits.Definition) error {
 	if err := d.Reset.Validate(); err != nil {
 		return apperr.Invalidf("limit %q: %s", d.Key, err).WithParam("reset")
 	}
+	if d.Tier != "" && (d.Reset.Kind == catalogwire.ResetFixed || d.Reset.Kind == catalogwire.ResetSession) {
+		return apperr.Invalidf("limit %q uses a tier, which needs a window independent of first use or a subscription", d.Key).WithParam("reset")
+	}
 	if err := d.Overrun.Validate(); err != nil {
 		return apperr.Invalidf("limit %q: %s", d.Key, err).WithParam("overrun")
 	}
-	if syntax.LimitUnitCurrency(d.Unit) && d.Meter != "" {
-		return apperr.Invalidf("limit %q: a currency limit takes no meter", d.Key).WithParam("meter")
-	}
-	if !syntax.LimitUnitCurrency(d.Unit) && d.Meter == "" {
-		return apperr.Invalidf("limit %q: a named-unit limit requires a meter", d.Key).WithParam("meter")
+	if err := syntax.ValidateLimitMeasurement(d.Meter, d.Unit); err != nil {
+		return apperr.Invalidf("limit %q: %s", d.Key, err).WithParam("meter")
 	}
 	return nil
 }
@@ -90,15 +98,22 @@ func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, curre
 	if current != nil && bytes.Equal(catalogJSON(catalogLimitValues(*current)), catalogJSON(catalogLimitValues(next))) {
 		return nil
 	}
-	product, err := q.GetProductByKey(ctx, gen.GetProductByKeyParams{MerchantID: merchantID, Key: next.Product})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return apperr.Invalidf("limit %q names undeclared product %q", next.Key, next.Product).WithParam("product")
-	}
-	if err != nil {
-		return err
+	var productID *uuid.UUID
+	var tier *string
+	if next.Product != "" {
+		product, err := q.GetProductByKey(ctx, gen.GetProductByKeyParams{MerchantID: merchantID, Key: next.Product})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.Invalidf("limit %q names undeclared product %q", next.Key, next.Product).WithParam("product")
+		}
+		if err != nil {
+			return err
+		}
+		productID = &product.ID
+	} else {
+		tier = &next.Tier
 	}
 	var meterKey *string
-	if next.Meter != "" {
+	if next.Meter != catalogwire.RatedSpendMeter {
 		meters, err := q.ListCatalogMeters(ctx, merchantID)
 		if err != nil {
 			return err
@@ -112,7 +127,7 @@ func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, curre
 		}
 		meterKey = &next.Meter
 	}
-	if current != nil && (current.Unit != next.Unit || current.Meter != next.Meter || current.Product != next.Product || current.Reset != next.Reset) {
+	if current != nil && (current.Unit != next.Unit || current.Meter != next.Meter || current.Product != next.Product || current.Tier != next.Tier || current.Reset != next.Reset) {
 		used, err := q.CatalogLimitHasWindows(ctx, gen.CatalogLimitHasWindowsParams{MerchantID: merchantID, LimitKey: next.Key})
 		if err != nil {
 			return err
@@ -130,10 +145,10 @@ func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, curre
 			}
 		}
 		if used {
-			return apperr.Conflictf("limit %q already counts usage and keeps its product, measurement and window", next.Key).WithParam("key")
+			return apperr.Conflictf("limit %q already counts usage and keeps its audience, measurement and window", next.Key).WithParam("key")
 		}
 	}
-	params := gen.UpsertCatalogLimitParams{MerchantID: merchantID, LimitKey: next.Key, ProductID: product.ID, MeterKey: meterKey,
+	params := gen.UpsertCatalogLimitParams{MerchantID: merchantID, LimitKey: next.Key, ProductID: productID, Tier: tier, MeterKey: meterKey,
 		Capacity: next.Capacity, Unit: next.Unit, ResetKind: string(next.Reset.Kind), Overrun: string(next.Overrun)}
 	if next.Reset.WindowSeconds != 0 {
 		seconds := int32(next.Reset.WindowSeconds) // #nosec G115 -- bounded by catalog.MaxLimitWindowSeconds
@@ -143,7 +158,7 @@ func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, curre
 		anchor := string(next.Reset.Anchor)
 		params.ResetAnchor = &anchor
 	}
-	_, err = catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) { return q.UpsertCatalogLimit(ctx, params) })
+	_, err := catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) { return q.UpsertCatalogLimit(ctx, params) })
 	return err
 }
 
@@ -177,8 +192,14 @@ func (s *Service) applyCatalogLimits(ctx context.Context, doc catalogwire.Applic
 }
 
 func limitDeclaration(key string, params billing.SetLimitParams) (limits.Definition, error) {
-	decl := catalogwire.ApplyLimit{Product: catalogwire.Value(params.Product), Meter: catalogwire.Value(params.Meter),
-		Unit: catalogwire.Value(params.Unit), Capacity: catalogwire.Value(catalogwire.Capacity(params.Capacity)), Reset: catalogwire.Value(params.Reset)}
+	decl := catalogwire.ApplyLimit{Meter: catalogwire.Value(params.Meter), Unit: catalogwire.Value(params.Unit),
+		Capacity: catalogwire.Value(catalogwire.Capacity(params.Capacity)), Reset: catalogwire.Value(params.Reset)}
+	if params.Product != "" {
+		decl.Product = catalogwire.Value(params.Product)
+	}
+	if params.Tier != "" {
+		decl.Tier = catalogwire.Value(params.Tier)
+	}
 	if params.Overrun != "" {
 		decl.Overrun = catalogwire.Value(params.Overrun)
 	}
@@ -291,7 +312,7 @@ func (s *Service) ListLimits(ctx context.Context, page billing.PageRequest) (bil
 	return out, err
 }
 
-// GetLimit reads one product allowance.
+// GetLimit reads one metered limit.
 func (s *Service) GetLimit(ctx context.Context, key string) (*billing.Limit, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -318,11 +339,12 @@ func (s *Service) GetLimit(ctx context.Context, key string) (*billing.Limit, err
 }
 
 func limitView(d limits.Definition) billing.Limit {
-	var meter *string
-	if d.Meter != "" {
-		meter = &d.Meter
+	var productID *billing.ProductID
+	if d.ProductID != uuid.Nil {
+		id := billing.ProductID(d.ProductID)
+		productID = &id
 	}
-	return billing.Limit{Key: d.Key, ProductID: billing.ProductID(d.ProductID), ProductKey: d.Product, Meter: meter,
+	return billing.Limit{Key: d.Key, ProductID: productID, ProductKey: d.Product, Tier: d.Tier, Meter: d.Meter,
 		Unit: d.Unit, Capacity: d.Capacity, Reset: d.Reset, Overrun: d.Overrun, Revision: d.Revision,
 		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt}
 }

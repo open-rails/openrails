@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -94,14 +95,14 @@ var errUnpriced = &billing.StatusError{Status: http.StatusUnprocessableEntity, E
 	Code: billing.CodeUsageNotPriced, Message: "no rate card prices the request's usage"}}
 
 // costs is what r takes from each limit of a view, by key: a money limit the
-// request's money cost, a named-unit limit the units its counts make of r's
-// usage (none for a host-stated request).
-func (p *pricing) costs(lines []*lineState, r request) ([]int64, error) {
+// request's rated cost in the limit's currency, and a named-unit limit the
+// units its meter counts from usage.
+func (p *pricing) costs(lines []*lineState, r request, currency string, spendRates map[string]float64) ([]int64, error) {
 	out := make([]int64, len(lines))
 	var money int64
 	priced := false
 	for i, l := range lines {
-		if !l.money {
+		if l.key != catalog.BalanceLimit && l.meter != catalog.RatedSpendMeter {
 			if r.usage == nil || p == nil {
 				continue
 			}
@@ -124,6 +125,13 @@ func (p *pricing) costs(lines []*lineState, r request) ([]int64, error) {
 			priced = true
 		}
 		out[i] = money
+		if l.meter == catalog.RatedSpendMeter && l.unit != currency && money != 0 {
+			converted, err := fx.ConvertAtRate(currency, l.unit, money, spendRates[l.unit])
+			if err != nil {
+				return nil, unavailable(fmt.Errorf("rated spend %s to %s: %w", currency, l.unit, err))
+			}
+			out[i] = converted
+		}
 	}
 	return out, nil
 }

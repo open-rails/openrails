@@ -1,5 +1,5 @@
 // Package credits keeps the credit lots on customers' balances. A lot is a
-// credit_grants row; every movement of its units is a units-book transfer
+// credit_lots row; every movement of its units is a units-book transfer
 // naming it, and the ledger counts the legs on its balance account, so
 // remaining is units_credited - units_debited. A paid lot's money moves with
 // its units in the general ledger (books.MoveCredit).
@@ -111,9 +111,9 @@ func (in Issue) validate() error {
 }
 
 // Issue appends a lot and posts its deposit.
-func (l *Lots) Issue(ctx context.Context, in Issue) (gen.BillingCreditGrant, error) {
+func (l *Lots) Issue(ctx context.Context, in Issue) (gen.BillingCreditLot, error) {
 	if err := in.validate(); err != nil {
-		return gen.BillingCreditGrant{}, err
+		return gen.BillingCreditLot{}, err
 	}
 	starts := in.StartsAt
 	if starts.IsZero() {
@@ -121,7 +121,7 @@ func (l *Lots) Issue(ctx context.Context, in Issue) (gen.BillingCreditGrant, err
 	}
 	account, err := l.money.EnsureCustomerBalance(ctx, in.Customer, in.Unit)
 	if err != nil {
-		return gen.BillingCreditGrant{}, err
+		return gen.BillingCreditLot{}, err
 	}
 	var sourceID *string
 	if in.SourceID != "" {
@@ -151,12 +151,12 @@ func (l *Lots) Issue(ctx context.Context, in Issue) (gen.BillingCreditGrant, err
 }
 
 // Get reads a lot.
-func (l *Lots) Get(ctx context.Context, id uuid.UUID) (gen.BillingCreditGrant, error) {
+func (l *Lots) Get(ctx context.Context, id uuid.UUID) (gen.BillingCreditLot, error) {
 	return l.q.GetCreditLot(ctx, gen.GetCreditLotParams{MerchantID: l.merchant, ID: id})
 }
 
 // Remaining is a lot's units left on its balance.
-func Remaining(lot gen.BillingCreditGrant) int64 { return lot.UnitsCredited - lot.UnitsDebited }
+func Remaining(lot gen.BillingCreditLot) int64 { return lot.UnitsCredited - lot.UnitsDebited }
 
 // Materialize posts what a lot records and its ledger lacks: the deposit and
 // price deferral of a lot none of whose units posted. Idempotent; run it under the customer's
@@ -187,7 +187,7 @@ func (l *Lots) Materialize(ctx context.Context, id uuid.UUID) error {
 // deferPrice defers a paid lot's price from its payment, or an import's declared
 // price from opening balances. A bought lot recorded before its payment (a
 // charge's change) is deferred by Fund once the payment is.
-func (l *Lots) deferPrice(ctx context.Context, lot gen.BillingCreditGrant) error {
+func (l *Lots) deferPrice(ctx context.Context, lot gen.BillingCreditLot) error {
 	if lot.PaidAmount == nil {
 		return nil
 	}
@@ -229,23 +229,9 @@ func (l *Lots) move(ctx context.Context, lot uuid.UUID, kind books.CreditMoveKin
 	})
 }
 
-// SyncRefunding writes what the pending refunds of payment withdrew from the
-// lot it bought, if any: after a refund of it is reserved, released or
-// settled, in that transaction.
-func (l *Lots) SyncRefunding(ctx context.Context, payment uuid.UUID) error {
-	return l.q.SyncCreditGrantRefunding(ctx, gen.SyncCreditGrantRefundingParams{MerchantID: l.merchant, PaymentID: payment})
-}
-
 // MissingDeposits are lots none of whose units posted
 // (derive.grant_effect.missing); customer nil reads the whole merchant.
 // Repair = Materialize.
-func (l *Lots) MissingDeposits(ctx context.Context, customer *uuid.UUID, limit int32) ([]gen.BillingCreditGrant, error) {
+func (l *Lots) MissingDeposits(ctx context.Context, customer *uuid.UUID, limit int32) ([]gen.BillingCreditLot, error) {
 	return l.q.ListCreditLotsMissingDeposit(ctx, gen.ListCreditLotsMissingDepositParams{MerchantID: l.merchant, CustomerID: customer, RowLimit: limit})
-}
-
-// RefundingDrifts are purchased lots whose refunding units disagree with
-// their payment's pending refunds (derive.credit_refunding.mismatch). Repair
-// = SyncRefunding.
-func (l *Lots) RefundingDrifts(ctx context.Context, customer *uuid.UUID, limit int32) ([]gen.BillingCreditGrant, error) {
-	return l.q.ListCreditRefundingDrifts(ctx, gen.ListCreditRefundingDriftsParams{MerchantID: l.merchant, CustomerID: customer, RowLimit: limit})
 }

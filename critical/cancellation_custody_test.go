@@ -198,6 +198,7 @@ func TestCancellationCustody(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, approved.Data, 1)
 		require.Equal(t, billing.ProposalApproved, approved.Data[0].Outcome, "%+v", approved.Data[0])
+		require.NotNil(t, approved.RunID)
 		refundProposal(t, a, member)
 	})
 

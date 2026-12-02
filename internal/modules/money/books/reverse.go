@@ -3,12 +3,14 @@ package books
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -77,19 +79,9 @@ func PostReversal(ctx context.Context, d *db.DB, reversalID uuid.UUID, now time.
 	if err != nil || posted {
 		return err
 	}
-	// The credit lot the payment bought is first: its poster has moved its
-	// share already (books.ReverseCredit, books.RecoverCredit). The rest is
-	// this one's, all of it when the lot was never booked.
-	lot, err := q.GetLotReversalCash(ctx, gen.GetLotReversalCashParams{MerchantID: mid.UUID(), CustomerID: r.CustomerID, Currency: r.Currency, ReversalID: r.ID.String()})
-	if err != nil {
-		return err
-	}
-	amount := -r.Amount - lot.Returned
-	if r.Amount > 0 {
-		amount = r.Amount - lot.Restored
-	}
-	if amount <= 0 {
-		return nil
+	amount := r.Amount
+	if amount < 0 {
+		amount = -amount
 	}
 	usage := false
 	if p.InvoiceID != nil {
@@ -104,18 +96,31 @@ func PostReversal(ctx context.Context, d *db.DB, reversalID uuid.UUID, now time.
 		return err
 	}
 	w := reverser{b: New(q, mid.UUID()), q: q, d: d, merchant: mid.UUID(), reversal: r, cash: CashAccount(p), at: SettledAt(r), now: now.UTC().Truncate(time.Microsecond)}
+	var lot CreditLot
+	grant, err := q.GetPurchasedCreditGrant(ctx, gen.GetPurchasedCreditGrantParams{MerchantID: mid.UUID(), PaymentID: p.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		lot = CreditLotOf(grant)
+		if !lot.Booked() {
+			if err := w.b.unbookedCreditReversal(ctx, grant, p.ID, r.ID); err != nil {
+				return err
+			}
+		}
+	}
 	switch {
 	case *r.ReversalKind == "refund" && r.Amount < 0 && usage:
 		// A merchant's refund of usage it delivered reopens nothing owed:
 		// beyond what the payment left unapplied it is the usage's contra.
 		fromUnapplied := min(amount, max(pb.unapplied(), 0))
 		if fromUnapplied > 0 {
-			if err := w.post(ctx, Ref{Type: UnappliedCash}, w.cash, CashReturned, OpRefund, fromUnapplied, nil); err != nil {
+			if err := w.post(ctx, Ref{Type: UnappliedCash}, w.cash, CashReturned, OpRefund, fromUnapplied, nil, nil); err != nil {
 				return err
 			}
 		}
 		if contra := amount - fromUnapplied; contra > 0 {
-			return w.post(ctx, Ref{Type: Refunds}, w.cash, RefundRecognized, OpRefund, contra, nil)
+			return w.post(ctx, Ref{Type: Refunds}, w.cash, RefundRecognized, OpRefund, contra, nil, nil)
 		}
 		return nil
 	case usage:
@@ -124,11 +129,11 @@ func PostReversal(ctx context.Context, d *db.DB, reversalID uuid.UUID, now time.
 		// (ReopenUsage, ResettleUsage) before this would.
 		return nil
 	case *r.ReversalKind == "refund" && r.Amount < 0:
-		return w.reverse(ctx, refundReversal, amount, pb)
+		return w.reverse(ctx, refundReversal, amount, pb, lot)
 	case *r.ReversalKind == "chargeback" && r.Amount < 0:
-		return w.reverse(ctx, chargebackReversal, amount, pb)
+		return w.reverse(ctx, chargebackReversal, amount, pb, lot)
 	case *r.ReversalKind == "dispute_reversal" && r.Amount > 0:
-		return w.restore(ctx, amount, pb)
+		return w.restore(ctx, amount, pb, lot)
 	}
 	return nil
 }
@@ -151,6 +156,7 @@ func (t taken) total() int64 { return t.deferred + t.contra }
 type reversalLegs struct {
 	chargeback         bool
 	returned, reopened int64
+	credit             taken
 	schedules          map[uuid.UUID]taken
 }
 
@@ -160,8 +166,10 @@ type paymentBooks struct {
 	received int64
 	// applied is its cash applied to each schedule; other, applied to none
 	// (a credit line's lot, a usage receivable).
-	applied map[uuid.UUID]int64
-	other   int64
+	applied         map[uuid.UUID]int64
+	other           int64
+	creditHeld      int64
+	creditSchedules map[uuid.UUID]scheduleShare
 	// returned is what its reversals took from unapplied cash, net of what
 	// won disputes brought back.
 	returned int64
@@ -178,7 +186,7 @@ func paymentBooksOf(ctx context.Context, q *gen.Queries, merchant, payment uuid.
 
 // paymentBooksFrom sums the legs of a payment and its reversals.
 func paymentBooksFrom(payment uuid.UUID, rows []gen.ListPaymentBooksLegsRow) paymentBooks {
-	pb := paymentBooks{applied: map[uuid.UUID]int64{}, legs: map[string]*reversalLegs{}}
+	pb := paymentBooks{applied: map[uuid.UUID]int64{}, legs: map[string]*reversalLegs{}, creditSchedules: map[uuid.UUID]scheduleShare{}}
 	own := payment.String()
 	for _, row := range rows {
 		typ, op := TransferType(row.TransferType), Operation(row.Operation)
@@ -188,6 +196,9 @@ func paymentBooksFrom(payment uuid.UUID, rows []gen.ListPaymentBooksLegsRow) pay
 				pb.received += row.Amount
 			case typ == CashApplied && row.RevenueScheduleID != nil:
 				pb.applied[*row.RevenueScheduleID] += row.Amount
+			case typ == CashApplied && row.CreditGrantID != nil:
+				pb.other += row.Amount
+				pb.creditHeld += row.Amount
 			case typ == CashApplied, typ == UsageCollected:
 				// A usage payment's cash settling its receivable is applied
 				// too, to no schedule.
@@ -199,6 +210,35 @@ func paymentBooksFrom(payment uuid.UUID, rows []gen.ListPaymentBooksLegsRow) pay
 		if l == nil {
 			l = &reversalLegs{schedules: map[uuid.UUID]taken{}}
 			pb.legs[row.SourceID] = l
+		}
+		if row.CreditGrantID != nil {
+			if row.RevenueScheduleID == nil {
+				switch {
+				case op == OpCreditAdjustment:
+					// The rounding excess comes out of deferral with no cash.
+				case typ == RefundDeferred || typ == ChargebackDeferred:
+					l.credit.deferred += row.Amount
+					pb.creditHeld -= row.Amount
+				case typ == RefundRecognized || typ == ChargebackRecognized:
+					l.credit.contra += row.Amount
+					pb.creditHeld -= row.Amount
+				case typ == DisputeWon && op == OpDisputeWonDeferred:
+					// This money now stands unapplied, available to a later refund.
+					l.credit.deferred -= row.Amount
+					pb.returned -= row.Amount
+				case typ == DisputeWon && op == OpDisputeWon:
+					l.credit.contra -= row.Amount
+					pb.creditHeld += row.Amount
+				}
+				continue
+			}
+			switch typ {
+			case RefundDeferred, ChargebackDeferred, RefundRecognized, ChargebackRecognized:
+				pb.creditHeld -= row.Amount
+			case DisputeWon:
+				pb.creditHeld += row.Amount
+			}
+			pb.creditSchedules[*row.RevenueScheduleID] = shareOf(row.RevenueScheduleID, row.InvoiceID, row.InvoiceLineID)
 		}
 		var s taken
 		switch {
@@ -296,19 +336,45 @@ type reverser struct {
 // reverse takes amount from the payment: unapplied cash first, then each
 // schedule it funded, pro rata, cumulatively rounded. Anything left (money
 // the books never received) comes from unapplied cash too.
-func (w *reverser) reverse(ctx context.Context, k reversal, amount int64, pb paymentBooks) error {
+func (w *reverser) reverse(ctx context.Context, k reversal, amount int64, pb paymentBooks, lot CreditLot) error {
+	// An invoice may include both prepaid units and delivered service.
+	// Return the credit line's funding before moving to its other lines.
+	credit := min(amount, max(pb.creditHeld, 0))
+	if credit > 0 {
+		deferred := max(lot.Deferred()-lot.Worth(lot.Remaining), 0)
+		paid := min(credit, deferred)
+		if err := w.post(ctx, lot.deferredRef(), w.cash, k.deferred, k.op, paid, nil, &lot.ID); err != nil {
+			return err
+		}
+		if err := w.post(ctx, lot.deferredRef(), Ref{Type: k.contra}, k.deferred, OpCreditAdjustment, deferred-paid, nil, &lot.ID); err != nil {
+			return err
+		}
+		rest := credit - paid
+		shares, err := w.b.lotTakes(ctx, lot, rest)
+		if err != nil {
+			return err
+		}
+		for _, sh := range shares {
+			if err := w.adjust(ctx, sh.id, -sh.amount, 0, k, &lot.ID, &sh); err != nil {
+				return err
+			}
+			rest -= sh.amount
+		}
+		if err := w.post(ctx, Ref{Type: k.contra}, w.cash, k.recognized, k.op, rest, nil, &lot.ID); err != nil {
+			return err
+		}
+		amount -= credit
+	}
 	fromUnapplied := min(amount, max(pb.unapplied(), 0))
 	ids, held := bySchedule(pb.held())
 	parts := spread(min(amount-fromUnapplied, sum(held)), held)
 	fromUnapplied = amount - sum(parts)
-	if fromUnapplied > 0 {
-		if err := w.post(ctx, Ref{Type: UnappliedCash}, w.cash, CashReturned, k.op, fromUnapplied, nil); err != nil {
-			return err
-		}
+	if err := w.post(ctx, Ref{Type: UnappliedCash}, w.cash, CashReturned, k.op, fromUnapplied, nil, nil); err != nil {
+		return err
 	}
 	for i, id := range ids {
 		if parts[i] > 0 {
-			if err := w.adjust(ctx, id, -parts[i], 0, k); err != nil {
+			if err := w.adjust(ctx, id, -parts[i], 0, k, nil, nil); err != nil {
 				return err
 			}
 		}
@@ -316,31 +382,33 @@ func (w *reverser) reverse(ctx context.Context, k reversal, amount int64, pb pay
 	return nil
 }
 
-// restore brings back, pro rata, what the chargeback a won dispute reverses
-// took: to unapplied cash and to each schedule. A recovery its chargeback
-// accounts for none of (one the books never held) stays in unapplied cash.
-func (w *reverser) restore(ctx context.Context, amount int64, pb paymentBooks) error {
+// restore brings back what the chargeback took, including cash that had
+// been deferred on a credit lot. That cash stays unapplied.
+func (w *reverser) restore(ctx context.Context, amount int64, pb paymentBooks, lot CreditLot) error {
 	reversals, err := reversalsOf(ctx, w.q, w.merchant, *w.reversal.RefundedPaymentID)
 	if err != nil {
 		return err
 	}
 	c := pb.chargebackLegs(reversals, rowOf(w.reversal), amount)
-	ids, shares := bySchedule(c.totals())
-	legs := append([]int64{max(c.returned, 0)}, shares...)
-	parts := spread(min(amount, sum(legs)), legs)
-	if toUnapplied := amount - sum(parts[1:]); toUnapplied > 0 {
-		if err := w.post(ctx, w.cash, Ref{Type: UnappliedCash}, DisputeWon, OpDisputeWon, toUnapplied, nil); err != nil {
-			return err
-		}
+	part := c.share(min(amount, c.total()))
+	unapplied := amount - (part.total() - part.returned)
+	if err := w.post(ctx, w.cash, Ref{Type: UnappliedCash}, DisputeWon, OpDisputeWon, unapplied, nil, nil); err != nil {
+		return err
 	}
-	for i, id := range ids {
-		part := parts[i+1]
-		if part <= 0 {
-			continue
-		}
-		t := c.schedules[id]
-		contra := spread(part, []int64{max(t.contra, 0), max(t.deferred, 0)})[0]
-		if err := w.adjust(ctx, id, part, contra, chargebackReversal); err != nil {
+	if err := w.post(ctx, w.cash, Ref{Type: UnappliedCash}, DisputeWon, OpDisputeWonDeferred, part.credit.deferred, nil, &lot.ID); err != nil {
+		return err
+	}
+	if err := w.post(ctx, w.cash, Ref{Type: Chargebacks}, DisputeWon, OpDisputeWon, part.credit.contra, nil, &lot.ID); err != nil {
+		return err
+	}
+	ids, _ := bySchedule(part.totals())
+	for _, id := range ids {
+		t := part.schedules[id]
+		if fromCredit, ok := pb.creditSchedules[id]; ok {
+			if err := w.adjust(ctx, id, t.total(), t.contra, chargebackReversal, &lot.ID, &fromCredit); err != nil {
+				return err
+			}
+		} else if err := w.adjust(ctx, id, t.total(), t.contra, chargebackReversal, nil, nil); err != nil {
 			return err
 		}
 	}
@@ -471,6 +539,8 @@ func newLegs() *reversalLegs { return &reversalLegs{schedules: map[uuid.UUID]tak
 func (l *reversalLegs) add(o *reversalLegs) {
 	l.returned += o.returned
 	l.reopened += o.reopened
+	l.credit.deferred += o.credit.deferred
+	l.credit.contra += o.credit.contra
 	for id, t := range o.schedules {
 		s := l.schedules[id]
 		l.schedules[id] = taken{deferred: s.deferred + t.deferred, contra: s.contra + t.contra}
@@ -479,7 +549,8 @@ func (l *reversalLegs) add(o *reversalLegs) {
 
 // negated is a recovery's legs as what it brought back.
 func (l *reversalLegs) negated() *reversalLegs {
-	out := &reversalLegs{returned: -l.returned, reopened: -l.reopened, schedules: map[uuid.UUID]taken{}}
+	out := &reversalLegs{returned: -l.returned, reopened: -l.reopened,
+		credit: taken{deferred: -l.credit.deferred, contra: -l.credit.contra}, schedules: map[uuid.UUID]taken{}}
 	for id, t := range l.schedules {
 		out.schedules[id] = taken{deferred: -t.deferred, contra: -t.contra}
 	}
@@ -489,7 +560,8 @@ func (l *reversalLegs) negated() *reversalLegs {
 // less is what of a chargeback's legs recoveries bringing back brought leave,
 // never below nothing: each schedule's rest in the chargeback's own split.
 func (l *reversalLegs) less(brought *reversalLegs) *reversalLegs {
-	out := &reversalLegs{chargeback: true, returned: max(l.returned-brought.returned, 0), reopened: max(l.reopened-brought.reopened, 0), schedules: map[uuid.UUID]taken{}}
+	out := &reversalLegs{chargeback: true, returned: max(l.returned-brought.returned, 0), reopened: max(l.reopened-brought.reopened, 0),
+		credit: taken{deferred: max(l.credit.deferred-brought.credit.deferred, 0), contra: max(l.credit.contra-brought.credit.contra, 0)}, schedules: map[uuid.UUID]taken{}}
 	for id, t := range l.schedules {
 		rest := max(t.total()-brought.schedules[id].total(), 0)
 		if rest == 0 {
@@ -505,12 +577,13 @@ func (l *reversalLegs) less(brought *reversalLegs) *reversalLegs {
 func (l *reversalLegs) share(amount int64) *reversalLegs {
 	out := newLegs()
 	ids, shares := bySchedule(l.totals())
-	parts := spread(amount, append([]int64{max(l.returned, 0), max(l.reopened, 0)}, shares...))
+	parts := spread(amount, append([]int64{max(l.returned, 0), max(l.reopened, 0), max(l.credit.deferred, 0), max(l.credit.contra, 0)}, shares...))
 	out.returned, out.reopened = parts[0], parts[1]
+	out.credit = taken{deferred: parts[2], contra: parts[3]}
 	for k, id := range ids {
 		t := l.schedules[id]
-		contra := spread(parts[k+2], []int64{max(t.contra, 0), max(t.deferred, 0)})[0]
-		out.schedules[id] = taken{contra: contra, deferred: parts[k+2] - contra}
+		contra := spread(parts[k+4], []int64{max(t.contra, 0), max(t.deferred, 0)})[0]
+		out.schedules[id] = taken{contra: contra, deferred: parts[k+4] - contra}
 	}
 	return out
 }
@@ -528,7 +601,7 @@ func (l *reversalLegs) totals() map[uuid.UUID]int64 {
 
 // total is all a reversal took (negative: all a recovery restored).
 func (l *reversalLegs) total() int64 {
-	t := l.returned + l.reopened
+	t := l.returned + l.reopened + l.credit.total()
 	for _, s := range l.schedules {
 		t += s.total()
 	}
@@ -540,8 +613,17 @@ func (l *reversalLegs) total() int64 {
 // to recognised revenue). The schedule first recognises what its service
 // earned: up to the reversal while it serves, else to its end, where an
 // early end's forfeit waits for the job, after the reversal.
-func (w *reverser) adjust(ctx context.Context, id uuid.UUID, delta, contra int64, k reversal) error {
+func (w *reverser) adjust(ctx context.Context, id uuid.UUID, delta, contra int64, k reversal, credit *uuid.UUID, line *scheduleShare) error {
 	row, err := w.q.LockRevenueSchedule(ctx, gen.LockRevenueScheduleParams{MerchantID: w.merchant, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) && line != nil {
+		// A credit spend can fund an invoice line before its schedule
+		// exists. Post the same adjustment against that line's deferral.
+		row := gen.BillingRevenueSchedule{ID: id, InvoiceID: line.invoice, InvoiceLineID: line.line}
+		if delta < 0 {
+			return w.post(ctx, Ref{Type: DeferredRevenue}, w.cash, k.deferred, k.op, -delta, &row, credit)
+		}
+		return w.post(ctx, w.cash, Ref{Type: DeferredRevenue}, DisputeWon, OpDisputeWonDeferred, delta, &row, credit)
+	}
 	if err != nil {
 		return err
 	}
@@ -556,28 +638,28 @@ func (w *reverser) adjust(ctx context.Context, id uuid.UUID, delta, contra int64
 	}
 	if delta < 0 {
 		if contra > 0 {
-			if err := w.post(ctx, Ref{Type: k.contra}, w.cash, k.recognized, k.op, contra, &row); err != nil {
+			if err := w.post(ctx, Ref{Type: k.contra}, w.cash, k.recognized, k.op, contra, &row, credit); err != nil {
 				return err
 			}
 		}
 		if deferred > 0 {
-			if err := w.post(ctx, Ref{Type: DeferredRevenue}, w.cash, k.deferred, k.op, deferred, &row); err != nil {
+			if err := w.post(ctx, Ref{Type: DeferredRevenue}, w.cash, k.deferred, k.op, deferred, &row, credit); err != nil {
 				return err
 			}
 		}
 	} else {
 		if contra > 0 {
-			if err := w.post(ctx, w.cash, Ref{Type: Chargebacks}, DisputeWon, OpDisputeWon, contra, &row); err != nil {
+			if err := w.post(ctx, w.cash, Ref{Type: Chargebacks}, DisputeWon, OpDisputeWon, contra, &row, credit); err != nil {
 				return err
 			}
 		}
 		if deferred > 0 {
-			if err := w.post(ctx, w.cash, Ref{Type: DeferredRevenue}, DisputeWon, OpDisputeWonDeferred, deferred, &row); err != nil {
+			if err := w.post(ctx, w.cash, Ref{Type: DeferredRevenue}, DisputeWon, OpDisputeWonDeferred, deferred, &row, credit); err != nil {
 				return err
 			}
 		}
 		if earned > 0 {
-			if err := w.post(ctx, Ref{Type: DeferredRevenue}, Ref{Type: AccountType(row.RevenueAccount)}, RevenueRecognized, OpDisputeWon, earned, &row); err != nil {
+			if err := w.post(ctx, Ref{Type: DeferredRevenue}, Ref{Type: AccountType(row.RevenueAccount)}, RevenueRecognized, OpDisputeWon, earned, &row, nil); err != nil {
 				return err
 			}
 		}
@@ -631,11 +713,14 @@ func (b *Books) saveSchedule(ctx context.Context, id uuid.UUID, s schedule, loc 
 
 // post books one leg of the reversal, attributed to the schedule's line
 // when it moves one.
-func (w *reverser) post(ctx context.Context, debit, credit Ref, typ TransferType, op Operation, amount int64, row *gen.BillingRevenueSchedule) error {
+func (w *reverser) post(ctx context.Context, debit, credit Ref, typ TransferType, op Operation, amount int64, row *gen.BillingRevenueSchedule, lot *uuid.UUID) error {
+	if amount <= 0 {
+		return nil
+	}
 	p := Posting{
 		Debit: debit, Credit: credit, Amount: amount, Currency: w.reversal.Currency, Type: typ,
 		Coord:       Coord{Operation: op, Source: "payment", SourceID: w.reversal.ID.String()},
-		EffectiveAt: w.at, Customer: &w.reversal.CustomerID, Invoice: w.reversal.InvoiceID,
+		EffectiveAt: w.at, Customer: &w.reversal.CustomerID, Invoice: w.reversal.InvoiceID, CreditGrant: lot,
 	}
 	if row != nil {
 		p.Invoice, p.InvoiceLine, p.Product, p.RevenueSchedule = &row.InvoiceID, &row.InvoiceLineID, row.ProductID, &row.ID

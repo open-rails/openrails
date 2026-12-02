@@ -233,9 +233,13 @@ func (q *Queries) ListCreditLineReleases(ctx context.Context, arg ListCreditLine
 
 const listCreditLotRevenue = `-- name: ListCreditLotRevenue :many
 SELECT t.revenue_schedule_id, t.invoice_id, t.invoice_line_id, sum(CASE
-    WHEN t.transfer_type = 'credit_released' THEN t.amount
-    WHEN t.operation = 'purchased_credit_refund' AND t.source = 'money_recognized' THEN -t.amount
-    WHEN t.source LIKE 'money\_recognized\_%restore:%' THEN t.amount
+    WHEN t.transfer_type IN ('credit_released', 'credit_breakage', 'usage_repaid') THEN t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('refund', 'chargeback')
+        AND (t.revenue_schedule_id IS NOT NULL OR t.transfer_type IN ('refund_recognized', 'chargeback_recognized')) THEN -t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('dispute_won', 'dispute_won_deferred') AND t.revenue_schedule_id IS NOT NULL
+        AND t.transfer_type = 'dispute_won' THEN t.amount
+    WHEN t.source = 'payment' AND t.operation = 'dispute_won' AND t.revenue_schedule_id IS NULL AND t.transfer_type = 'dispute_won'
+        THEN t.amount
     ELSE 0 END)::bigint AS held
 FROM billing.ledger_transfers t
 WHERE t.merchant_id = $1::uuid AND t.credit_grant_id = $2::uuid AND t.book = 'general'
@@ -272,64 +276,6 @@ func (q *Queries) ListCreditLotRevenue(ctx context.Context, arg ListCreditLotRev
 			&i.InvoiceID,
 			&i.InvoiceLineID,
 			&i.Held,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listCreditReversalSchedules = `-- name: ListCreditReversalSchedules :many
-SELECT t.revenue_schedule_id, t.invoice_id, t.invoice_line_id,
-    COALESCE(sum(CASE WHEN t.source = 'money_recognized' AND t.transfer_type IN ('refund_recognized', 'chargeback_recognized') THEN t.amount
-        WHEN t.source <> 'money_recognized' AND c.account_type IN ('refunds', 'chargebacks') THEN -t.amount ELSE 0 END), 0)::bigint AS contra,
-    COALESCE(sum(CASE WHEN t.source = 'money_recognized' AND t.transfer_type IN ('refund_deferred', 'chargeback_deferred') THEN t.amount
-        WHEN t.source <> 'money_recognized' AND c.account_type = 'deferred_revenue' THEN -t.amount ELSE 0 END), 0)::bigint AS deferred
-FROM billing.ledger_transfers t
-JOIN billing.ledger_accounts c ON c.merchant_id = t.merchant_id AND c.id = t.credit_account_id
-WHERE t.merchant_id = $1::uuid AND t.credit_grant_id = $2::uuid AND t.book = 'general'
-  AND (t.operation = 'purchased_credit_refund' AND t.source = 'money_recognized' AND t.source_id = $3::text
-    OR t.source IN ('money_recognized_restore:' || $3::text, 'money_recognized_deferred_restore:' || $3::text))
-GROUP BY t.revenue_schedule_id, t.invoice_id, t.invoice_line_id
-ORDER BY t.revenue_schedule_id NULLS LAST
-`
-
-type ListCreditReversalSchedulesParams struct {
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
-	ReversalID    string
-}
-
-type ListCreditReversalSchedulesRow struct {
-	RevenueScheduleID *uuid.UUID
-	InvoiceID         *uuid.UUID
-	InvoiceLineID     *uuid.UUID
-	Contra            int64
-	Deferred          int64
-}
-
-// What one reversal of a lot's payment took, per revenue schedule and its
-// invoice line (NULL: usage revenue's contra), that its recoveries have not
-// brought back: of its recognised part (contra) and of its deferred part.
-func (q *Queries) ListCreditReversalSchedules(ctx context.Context, arg ListCreditReversalSchedulesParams) ([]ListCreditReversalSchedulesRow, error) {
-	rows, err := q.db.Query(ctx, listCreditReversalSchedules, arg.MerchantID, arg.CreditGrantID, arg.ReversalID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCreditReversalSchedulesRow
-	for rows.Next() {
-		var i ListCreditReversalSchedulesRow
-		if err := rows.Scan(
-			&i.RevenueScheduleID,
-			&i.InvoiceID,
-			&i.InvoiceLineID,
-			&i.Contra,
-			&i.Deferred,
 		); err != nil {
 			return nil, err
 		}
@@ -437,7 +383,7 @@ func (q *Queries) ListInvoiceApplications(ctx context.Context, arg ListInvoiceAp
 }
 
 const listInvoiceReceipts = `-- name: ListInvoiceReceipts :many
-SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.list_amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.discount_code, p.discount_reason, p.discount_metadata, p.metadata, p.purchased_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.attempt_kind, p.failure_code, p.failure_reason, p.reversal_kind, p.token_type, p.deleted_at, p.destructive_run_id, p.destructive_run_class, p.money_movement, p.invoice_id, p.ledger_transfer_id, p.quantity, p.refund_reason, p.payment_method_id FROM billing.payments p
+SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.list_amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.credit_adjustment_units, p.discount_code, p.discount_reason, p.discount_metadata, p.metadata, p.purchased_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.attempt_kind, p.failure_code, p.failure_reason, p.reversal_kind, p.token_type, p.deleted_at, p.destructive_run_id, p.destructive_run_class, p.money_movement, p.invoice_id, p.ledger_transfer_id, p.quantity, p.refund_reason, p.payment_method_id FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id
 WHERE p.merchant_id = $1::uuid AND p.invoice_id = $2::uuid
   AND p.amount > 0 AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL
@@ -474,6 +420,7 @@ func (q *Queries) ListInvoiceReceipts(ctx context.Context, arg ListInvoiceReceip
 			&i.Status,
 			&i.SubscriptionID,
 			&i.RefundedPaymentID,
+			&i.CreditAdjustmentUnits,
 			&i.DiscountCode,
 			&i.DiscountReason,
 			&i.DiscountMetadata,
@@ -607,8 +554,8 @@ func (q *Queries) ListProductAccessEnds(ctx context.Context, arg ListProductAcce
 const listScheduleLotMoney = `-- name: ListScheduleLotMoney :many
 SELECT t.revenue_schedule_id::uuid AS revenue_schedule_id, sum(CASE
     WHEN t.transfer_type = 'credit_released' THEN t.amount
-    WHEN t.operation = 'purchased_credit_refund' AND t.source = 'money_recognized' THEN -t.amount
-    WHEN t.source LIKE 'money\_recognized\_%restore:%' THEN t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('refund', 'chargeback') AND t.transfer_type IN ('refund_recognized', 'chargeback_recognized', 'refund_deferred', 'chargeback_deferred') THEN -t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('dispute_won', 'dispute_won_deferred') AND t.transfer_type = 'dispute_won' THEN t.amount
     ELSE 0 END)::bigint AS held
 FROM billing.ledger_transfers t
 WHERE t.merchant_id = $1::uuid AND t.book = 'general' AND t.revenue_schedule_id = ANY($2::uuid[])
@@ -688,8 +635,8 @@ func (q *Queries) ListScheduledInvoiceLines(ctx context.Context, arg ListSchedul
 const listUnscheduledCreditReleases = `-- name: ListUnscheduledCreditReleases :many
 SELECT t.invoice_id::uuid AS invoice_id, t.invoice_line_id::uuid AS invoice_line_id, t.currency, sum(CASE
     WHEN t.transfer_type = 'credit_released' THEN t.amount
-    WHEN t.operation = 'purchased_credit_refund' AND t.source = 'money_recognized' THEN -t.amount
-    WHEN t.source LIKE 'money\_recognized\_%restore:%' THEN t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('refund', 'chargeback') AND t.transfer_type IN ('refund_recognized', 'chargeback_recognized', 'refund_deferred', 'chargeback_deferred') THEN -t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('dispute_won', 'dispute_won_deferred') AND t.transfer_type = 'dispute_won' THEN t.amount
     ELSE 0 END)::bigint AS amount
 FROM billing.ledger_transfers t
 WHERE t.merchant_id = $1::uuid AND t.book = 'general' AND t.credit_grant_id IS NOT NULL
@@ -698,8 +645,8 @@ WHERE t.merchant_id = $1::uuid AND t.book = 'general' AND t.credit_grant_id IS N
 GROUP BY t.invoice_id, t.invoice_line_id, t.currency
 HAVING sum(CASE
     WHEN t.transfer_type = 'credit_released' THEN t.amount
-    WHEN t.operation = 'purchased_credit_refund' AND t.source = 'money_recognized' THEN -t.amount
-    WHEN t.source LIKE 'money\_recognized\_%restore:%' THEN t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('refund', 'chargeback') AND t.transfer_type IN ('refund_recognized', 'chargeback_recognized', 'refund_deferred', 'chargeback_deferred') THEN -t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('dispute_won', 'dispute_won_deferred') AND t.transfer_type = 'dispute_won' THEN t.amount
     ELSE 0 END) > 0
 ORDER BY t.invoice_id, t.invoice_line_id, t.currency
 `
@@ -861,42 +808,6 @@ func (q *Queries) PaymentBookedCash(ctx context.Context, arg PaymentBookedCashPa
 	var booked bool
 	err := row.Scan(&booked)
 	return booked, err
-}
-
-const resolvePrunedBooksFindings = `-- name: ResolvePrunedBooksFindings :many
-UPDATE billing.operator_findings
-   SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
- WHERE merchant_id = $1::uuid
-   AND finding_type IN ('books.payment.pruned', 'books.subscription.pruned')
-   AND cause_key = $2::text
-   AND status IN ('reconcile_required', 'requires_review')
-RETURNING id
-`
-
-type ResolvePrunedBooksFindingsParams struct {
-	MerchantID uuid.UUID
-	RunID      string
-}
-
-// A prune undone: the books' findings it raised close.
-func (q *Queries) ResolvePrunedBooksFindings(ctx context.Context, arg ResolvePrunedBooksFindingsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, resolvePrunedBooksFindings, arg.MerchantID, arg.RunID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const revenueRecognitionDueBefore = `-- name: RevenueRecognitionDueBefore :one

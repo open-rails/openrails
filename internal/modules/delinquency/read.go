@@ -50,12 +50,10 @@ func merchantPolicy(s merchantconfig.Settings, code string) Policy {
 	return p
 }
 
-// policyOf is a customer's policy in its currency at at: the merchant's with
-// its bound billing policy's overrides. A policy's floor is in its
-// policy_currency and holds only debt in it.
-func policyOf(s merchantconfig.Settings, in gen.ListCustomerPolicyInputsRow, at time.Time) (Policy, error) {
+// policyOf is the merchant policy with its bound policy's grace and floor.
+func policyOf(s merchantconfig.Settings, in gen.ListCustomerPolicyInputsRow, tier string) (Policy, error) {
 	p := merchantPolicy(s, in.Currency)
-	if bound, ok := s.AccountPolicy(in.Currency, in.BillingPolicy, in.Tier, in.NetPaidAmount, in.FirstPaidAt, at); ok {
+	if bound, ok := s.BoundAccountPolicy(in.BillingPolicy, tier); ok {
 		if bound.DelinquencyGraceDays != nil {
 			p.GraceDays = *bound.DelinquencyGraceDays
 		}
@@ -93,10 +91,16 @@ func settings(ctx context.Context, d *db.DB) (merchantconfig.Settings, error) {
 	return s, nil
 }
 
-// withPolicies binds each account's policy at at.
-func withPolicies(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, accounts []*account, at time.Time) error {
+func storedTier(in gen.ListCustomerPolicyInputsRow) (string, error) {
+	return merchantconfig.EffectiveTier(in.Tier, in.EarnedTier, in.TierWaiting)
+}
+
+// withPolicies binds each account's policy. An account whose first tier is
+// pending has none yet: it is left out, read as current, with no action on
+// it until its tier is known.
+func withPolicies(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, accounts []*account, tierOf func(gen.ListCustomerPolicyInputsRow) (string, error)) ([]*account, error) {
 	if len(accounts) == 0 {
-		return nil
+		return nil, nil
 	}
 	customers, currencies := make([]uuid.UUID, len(accounts)), make([]string, len(accounts))
 	for i, a := range accounts {
@@ -104,22 +108,31 @@ func withPolicies(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s m
 	}
 	rows, err := q.ListCustomerPolicyInputs(ctx, gen.ListCustomerPolicyInputsParams{MerchantID: merchantID, CustomerIds: customers, Currencies: currencies})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	inputs := make(map[Key]gen.ListCustomerPolicyInputsRow, len(rows))
 	for _, r := range rows {
 		inputs[Key{r.CustomerID, r.Currency}] = r
 	}
+	kept := accounts[:0]
 	for _, a := range accounts {
 		in, ok := inputs[a.Key]
 		if !ok {
 			in = gen.ListCustomerPolicyInputsRow{CustomerID: a.CustomerID, Currency: a.Currency}
 		}
-		if a.policy, err = policyOf(s, in, at); err != nil {
-			return err
+		tier, err := tierOf(in)
+		if errors.Is(err, merchantconfig.ErrTierPending) {
+			continue
 		}
+		if err != nil {
+			return nil, err
+		}
+		if a.policy, err = policyOf(s, in, tier); err != nil {
+			return nil, err
+		}
+		kept = append(kept, a)
 	}
-	return nil
+	return kept, nil
 }
 
 // loadInvoices is one customer's account in a currency at at, its policy
@@ -144,8 +157,12 @@ func load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantc
 	if err != nil {
 		return account{}, err
 	}
-	if err := withPolicies(ctx, q, merchantID, s, []*account{&a}, at); err != nil {
+	kept, err := withPolicies(ctx, q, merchantID, s, []*account{&a}, storedTier)
+	if err != nil {
 		return account{}, err
+	}
+	if len(kept) == 0 {
+		return account{}, merchantconfig.ErrTierPending
 	}
 	return a, nil
 }
@@ -153,6 +170,10 @@ func load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantc
 // loadAll is the accounts at at of the customers owing an overdue usage
 // invoice: of customers, or of every one when customers is nil.
 func loadAll(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, customers []uuid.UUID, at time.Time) ([]*account, error) {
+	return loadAllWithTier(ctx, q, merchantID, s, customers, at, storedTier)
+}
+
+func loadAllWithTier(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, customers []uuid.UUID, at time.Time, tierOf func(gen.ListCustomerPolicyInputsRow) (string, error)) ([]*account, error) {
 	if customers != nil && len(customers) == 0 {
 		return nil, nil
 	}
@@ -169,7 +190,7 @@ func loadAll(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s mercha
 		a := out[len(out)-1]
 		a.open = append(a.open, Invoice{ID: r.ID, DueAt: r.DueAt.UTC(), Due: r.Due, Open: r.Status == string(billing.InvoiceOpen), CreatedAt: r.CreatedAt.UTC()})
 	}
-	return out, withPolicies(ctx, q, merchantID, s, out, at)
+	return withPolicies(ctx, q, merchantID, s, out, tierOf)
 }
 
 // Read is the delinquency at at of the merchant's customers owing an overdue
