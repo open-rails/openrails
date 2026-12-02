@@ -34,21 +34,15 @@ UPDATE billing.destructive_holds SET cleared_at=sqlc.arg(now)::timestamptz
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND cleared_at IS NULL AND scope<>'erasure'
 RETURNING *;
 
--- Whether some active merchant has at least `required` active customers,
--- reading only as many as that decides.
+-- Whether some merchant has at least the required number of customers with
+-- settled provider sales, for the deployment quota's largest-merchant floor.
 -- name: DestructiveAnyMerchantActivityAtLeast :one
 SELECT EXISTS (
- SELECT 1 FROM (
-  SELECT s.merchant_id,s.customer_id FROM billing.subscriptions s
-  JOIN billing.prices p ON p.merchant_id=s.merchant_id AND p.id=s.price_id
-  JOIN billing.merchants m ON m.id=s.merchant_id
-  WHERE s.status IN ('active','past_due') AND s.deleted_at IS NULL AND p.amount>0
-    AND m.deleted_at IS NULL AND m.status='active'
-  UNION
-  SELECT p.merchant_id,p.customer_id FROM billing.payments p
-  JOIN billing.merchants m ON m.id=p.merchant_id
-  WHERE p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
-    AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
-    AND m.deleted_at IS NULL AND m.status='active'
- ) active GROUP BY merchant_id HAVING count(*)>=sqlc.arg(required)::bigint
+ SELECT 1 FROM billing.payments p
+ JOIN billing.merchants m ON m.id=p.merchant_id
+ WHERE m.status='active' AND m.deleted_at IS NULL
+ AND p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
+ AND p.channel='rail' AND p.money_movement='rail'
+ AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
+ GROUP BY p.merchant_id HAVING count(DISTINCT p.customer_id)>=sqlc.arg(required)::bigint
 )::boolean AS reached;

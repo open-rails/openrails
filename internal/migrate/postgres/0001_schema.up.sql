@@ -1606,8 +1606,6 @@ CREATE UNIQUE INDEX subscriptions_customer_id_tier_group_key ON billing.subscrip
     WHERE collection_policy = 'engine' AND tier_group IS NOT NULL AND deleted_at IS NULL AND (status IN ('active', 'pending', 'past_due', 'awaiting_method', 'unverified') OR deletion_scheduled_at IS NOT NULL);
 CREATE INDEX subscriptions_destructive_run_id_idx ON billing.subscriptions (merchant_id, destructive_run_id)
     WHERE destructive_run_id IS NOT NULL;
-CREATE INDEX subscriptions_destructive_scale_idx ON billing.subscriptions (merchant_id, customer_id, price_id)
-    WHERE status IN ('active', 'past_due') AND deleted_at IS NULL;
 CREATE INDEX subscriptions_ended_at_idx ON billing.subscriptions (merchant_id, ended_at)
     WHERE ended_at IS NOT NULL;
 CREATE INDEX subscriptions_gateway_order_id_idx ON billing.subscriptions (merchant_id, rail, (gateway_response ->> 'order_id'::text))
@@ -2452,7 +2450,7 @@ CREATE INDEX payments_customer_id_created_at_id_idx ON billing.payments (merchan
 CREATE INDEX payments_destructive_run_id_idx ON billing.payments (merchant_id, destructive_run_id)
     WHERE destructive_run_id IS NOT NULL;
 CREATE INDEX payments_destructive_scale_idx ON billing.payments (merchant_id, customer_id, purchased_at)
-    WHERE status = 'succeeded' AND amount > 0 AND refunded_payment_id IS NULL AND deleted_at IS NULL;
+    WHERE channel = 'rail' AND money_movement = 'rail' AND status = 'succeeded' AND amount > 0 AND refunded_payment_id IS NULL AND deleted_at IS NULL;
 CREATE UNIQUE INDEX payments_ledger_transfer_id_key ON billing.payments (merchant_id, ledger_transfer_id)
     WHERE ledger_transfer_id IS NOT NULL AND deleted_at IS NULL;
 CREATE INDEX payments_metadata_nmi_order_idx ON billing.payments (merchant_id, (metadata ->> 'nmi_subscription_order_id'::text))

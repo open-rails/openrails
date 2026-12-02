@@ -112,45 +112,30 @@ SELECT COALESCE(CASE
    AND status<>'reversed' AND (finished_at IS NULL OR finished_at>sqlc.narg(undo_since)::timestamptz)) THEN 'maintenance_runs'
 END,'')::text AS barrier;
 
--- Only read enough eligible memberships to decide this ceiling. Each source
--- stops at the threshold, so the final union holds at most twice that many IDs.
+-- Size the quota from settled rail sales. Local subscription and remittance
+-- records carry business state without establishing provider activity.
 -- name: DestructiveMerchantActivityAtLeast :one
 SELECT count(*)::bigint AS active FROM (
- (SELECT DISTINCT s.merchant_id,s.customer_id FROM billing.subscriptions s
- JOIN billing.prices p ON p.merchant_id=s.merchant_id AND p.id=s.price_id
- JOIN billing.merchants m ON m.id=s.merchant_id
- WHERE s.status IN ('active','past_due') AND s.deleted_at IS NULL AND p.amount>0
- AND m.deleted_at IS NULL AND m.status='active' AND s.merchant_id=sqlc.arg(merchant_id)::uuid
- ORDER BY s.merchant_id,s.customer_id LIMIT sqlc.arg(required)::bigint)
- UNION
- (SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
+ SELECT DISTINCT p.customer_id FROM billing.payments p
  JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
+ WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND m.status='active' AND m.deleted_at IS NULL
+ AND p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
+ AND p.channel='rail' AND p.money_movement='rail'
  AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
- AND m.deleted_at IS NULL AND m.status='active' AND p.merchant_id=sqlc.arg(merchant_id)::uuid
- ORDER BY p.merchant_id,p.customer_id LIMIT sqlc.arg(required)::bigint)
- LIMIT sqlc.arg(required)::bigint
-) AS memberships;
+ ORDER BY p.customer_id LIMIT sqlc.arg(required)::bigint
+) AS customers;
 
--- Only read enough eligible memberships to decide this ceiling. Each source
--- stops at the threshold, so the final union holds at most twice that many IDs.
+-- Count each customer once per merchant, up to the number that decides quota.
 -- name: DestructiveDeploymentActivityAtLeast :one
 SELECT count(*)::bigint AS active FROM (
- (SELECT DISTINCT s.merchant_id,s.customer_id FROM billing.subscriptions s
- JOIN billing.prices p ON p.merchant_id=s.merchant_id AND p.id=s.price_id
- JOIN billing.merchants m ON m.id=s.merchant_id
- WHERE s.status IN ('active','past_due') AND s.deleted_at IS NULL AND p.amount>0
- AND m.deleted_at IS NULL AND m.status='active'
- ORDER BY s.merchant_id,s.customer_id LIMIT sqlc.arg(required)::bigint)
- UNION
- (SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
+ SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
  JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
+ WHERE m.status='active' AND m.deleted_at IS NULL
+ AND p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
+ AND p.channel='rail' AND p.money_movement='rail'
  AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
- AND m.deleted_at IS NULL AND m.status='active'
- ORDER BY p.merchant_id,p.customer_id LIMIT sqlc.arg(required)::bigint)
- LIMIT sqlc.arg(required)::bigint
-) AS memberships;
+ ORDER BY p.merchant_id,p.customer_id LIMIT sqlc.arg(required)::bigint
+) AS customers;
 
 -- name: FindPendingDestructiveAction :one
 SELECT * FROM billing.destructive_actions
