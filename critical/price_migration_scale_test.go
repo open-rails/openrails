@@ -5,7 +5,6 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
-	"github.com/open-rails/openrails/internal/destructive"
 	"net/http"
 	"testing"
 	"time"
@@ -179,24 +178,14 @@ func TestPriceMigrationScale(t *testing.T) {
 			require.Nil(t, subs.Items[0].ScheduledChange)
 		}
 
-		// With the hour's one action spent, another migration of the same
-		// cohort is refused whole: nothing is recorded.
-		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(1) })
-		params.FallbackPolicy = billing.MigrationKeepGrandfathered
-		_, err = staff.CreatePriceMigration(t.Context(), params)
-		var refused *billing.StatusError
-		require.ErrorAs(t, err, &refused)
-		require.Equal(t, http.StatusTooManyRequests, refused.Status)
 		migrations, err := a.alpha.ListPriceMigrations(t.Context(), billing.PriceMigrationListParams{})
 		require.NoError(t, err)
 		require.Len(t, migrations.Items, 1)
 	})
 
 	t.Run("OR-J19-S15", func(t *testing.T) {
-		// A migration is one destructive action, whatever its subscribers and
-		// the source it archives: the irreversible provider writes it causes
-		// are each gated as they execute. With room for one action it is
-		// admitted; with the hour spent it is refused whole.
+		// A price migration records one local audit command. The external-write
+		// breaker governs any provider work queued separately.
 		for _, c := range []struct {
 			name  string
 			spent bool
@@ -206,27 +195,14 @@ func TestPriceMigrationScale(t *testing.T) {
 				bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "ceiling-bob")
 				target := migrationPrice(t, a, alice, "ceiling-target", 30_000_000)
 				if c.spent {
-					grants := accessGrants(t, a.alpha, 1, "ceiling-spent")
-					require.NoError(t, revokeAccess(t.Context(), a.alpha, grants[0]))
+					dispatches(t, a.world, a.alpha, 1, "price-migration-provider")
+					heldDispatch(t, providerDispatch(t.Context(), a.world, a.alpha, "provider-over-limit"))
 				}
 				migration, err := a.alphaRemote.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 				source, readErr := a.alpha.GetPrice(t.Context(), *alice.PriceID)
 				require.NoError(t, readErr)
 				migrations, listErr := a.alpha.ListPriceMigrations(t.Context(), billing.PriceMigrationListParams{})
 				require.NoError(t, listErr)
-				if c.spent {
-					var refused *billing.StatusError
-					require.ErrorAs(t, err, &refused)
-					require.Equal(t, http.StatusTooManyRequests, refused.Status)
-					require.Empty(t, migrations.Items, "refused whole: nothing is recorded")
-					require.False(t, source.Archived, "and nothing is archived")
-					for _, sub := range []*billing.Subscription{alice, bob} {
-						current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
-						require.NoError(t, err)
-						require.Nil(t, current.ScheduledChange)
-					}
-					return
-				}
 				require.NoError(t, err)
 				require.Equal(t, 2, migration.Scheduled)
 				require.Empty(t, migration.Warnings)
@@ -235,7 +211,12 @@ func TestPriceMigrationScale(t *testing.T) {
 				require.EqualValues(t, 3, migrationUnits(t, a.world, migration.ID), "its command names two subscribers and the source")
 				holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 				require.NoError(t, err)
-				require.Empty(t, holds.Items, "one action within a quota of one trips nothing")
+				if c.spent {
+					require.Len(t, holds.Items, 1)
+					require.Nil(t, holds.Items[0].ClearedAt)
+				} else {
+					require.Empty(t, holds.Items)
+				}
 			})
 		}
 	})

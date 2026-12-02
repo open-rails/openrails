@@ -4240,7 +4240,7 @@
     {
       "id": "OR-J04-S88",
       "journey": "J04",
-      "name": "Behind PgBouncer, a usage policy lock waits for its holder on a direct session, a merchant pull lease admits one holder, and four concurrent revocations by an actor allowed two an hour revoke at most two and leave the actor held"
+      "name": "Through PgBouncer, concurrent external writes share the merchant capacity, and local revocations continue under the hold"
     },
     {
       "id": "OR-J04-S89",
@@ -4340,7 +4340,7 @@
     {
       "id": "OR-J19-S10",
       "journey": "J19",
-      "name": "A migration of 101 NMI schedule subscribers admits every one before reading any, blocks the first page with its creation and the rest by its page job, records cancel_at_period_end without canceling any, and a second migration past the merchant's hourly quota is refused whole"
+      "name": "A local price migration records every subscriber in one audit command and reaches the cohort in pages"
     },
     {
       "id": "OR-J19-S11",
@@ -4445,7 +4445,7 @@
     {
       "id": "OR-J19-S15",
       "journey": "J19",
-      "name": "A migration is one destructive action whatever its subscribers and the source it archives (its provider writes are each gated as they execute): with the hour's quota spent it is refused whole, nothing recorded or archived; with room for one it succeeds with no trip"
+      "name": "A local price migration archives and schedules its full cohort when the merchant external-write breaker holds"
     },
     {
       "id": "OR-J19-S16",
