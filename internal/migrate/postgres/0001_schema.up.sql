@@ -2132,7 +2132,7 @@ CREATE SEQUENCE billing.invoice_number_seq START WITH 1001 CACHE 64;
 SELECT setval('billing.invoice_number_seq'::regclass, 1000);
 COMMENT ON SEQUENCE billing.invoice_number_seq IS 'Source of invoices.number, one per schema, starting at 1001. A number is taken when an invoice completes; nextval never blocks and is not rolled back, so numbers may skip or arrive out of order. Unique per merchant by invoices_number_key. A restore raises it past the restored numbers.';
 
--- invoices_attempt_id_fkey references invoice_attempts and is added after it.
+-- invoices_attempt_id_fkey references collection_attempts and is added after it.
 -- invoices_payment_id_fkey references payments and is added after it.
 CREATE TABLE billing.invoices (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -2281,7 +2281,7 @@ COMMENT ON COLUMN billing.invoices.origin IS 'customer (the customer''s own purc
 COMMENT ON COLUMN billing.invoices.status IS 'open (takes payment, or awaits the customer''s action on it), processing (the provider has its payment), complete (paid and fulfilled), canceled or expired (a purchase closed unpaid), void (a renewal its subscription''s end left unowed, or a usage invoice the merchant voided), uncollectible (a usage invoice the merchant wrote off; collecting it reopens it).';
 COMMENT ON COLUMN billing.invoices.number IS 'The invoice number, taken from invoice_number_seq when the invoice completes; unique per merchant, not consecutive.';
 COMMENT ON COLUMN billing.invoices.payment_method_id IS 'The card the latest attempt charged; a card the attempt saved from the customer''s token stays as evidence after it is removed.';
-COMMENT ON COLUMN billing.invoices.attempt_id IS 'The invoice attempt last started for the invoice.';
+COMMENT ON COLUMN billing.invoices.attempt_id IS 'The collection attempt last started for the invoice.';
 COMMENT ON COLUMN billing.invoices.expires_at IS 'When a customer''s unpaid purchase (origin customer) expires; no other invoice expires.';
 COMMENT ON COLUMN billing.invoices.payment_status IS 'The payment''s own status: requires_payment_method (none yet, or the last declined: last_payment_error), requires_action, processing or succeeded. A closed invoice paid late is succeeded with its payment refunded.';
 COMMENT ON COLUMN billing.invoices.pay_url_secret_hash IS 'sha256 of the pay URL''s secret; the secret is never stored. Set once on a merchant invoice; on a customer''s own invoice, again each time the customer asks for its pay URL, which ends the last.';
@@ -2477,7 +2477,7 @@ COMMENT ON COLUMN billing.customer_paid_totals.first_paid_at IS 'The earliest se
 ALTER TABLE billing.invoices ADD CONSTRAINT invoices_payment_id_fkey
     FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
 
-CREATE TABLE billing.invoice_attempts (
+CREATE TABLE billing.collection_attempts (
     id uuid NOT NULL DEFAULT uuidv7(),
     rail text NOT NULL,
     status text NOT NULL CHECK (status IN ('created', 'requires_action', 'processing', 'succeeded', 'failed', 'expired', 'canceled')),
@@ -2501,44 +2501,44 @@ CREATE TABLE billing.invoice_attempts (
     destructive_run_class text GENERATED ALWAYS AS (CASE WHEN destructive_run_id IS NOT NULL THEN 'destructive' ELSE NULL END) STORED,
     invoice_id uuid,
     PRIMARY KEY (merchant_id, id),
-    CONSTRAINT invoice_attempts_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
-    CONSTRAINT invoice_attempts_customer_id_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
-    CONSTRAINT invoice_attempts_customer_id_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id),
-    CONSTRAINT invoice_attempts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT invoice_attempts_destructive_run_id_destructive_run_class_fkey FOREIGN KEY (merchant_id, destructive_run_id, destructive_run_class) REFERENCES billing.maintenance_runs (merchant_id, id, run_class) ON DELETE RESTRICT,
-    CONSTRAINT invoice_attempts_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id)
+    CONSTRAINT collection_attempts_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
+    CONSTRAINT collection_attempts_customer_id_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
+    CONSTRAINT collection_attempts_customer_id_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id),
+    CONSTRAINT collection_attempts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
+    CONSTRAINT collection_attempts_destructive_run_id_destructive_run_class_fkey FOREIGN KEY (merchant_id, destructive_run_id, destructive_run_class) REFERENCES billing.maintenance_runs (merchant_id, id, run_class) ON DELETE RESTRICT,
+    CONSTRAINT collection_attempts_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id)
 );
-COMMENT ON TABLE billing.invoice_attempts IS 'One try at paying an invoice through one PSP (a card charge, a hosted payment, a Solana Pay transfer) and its status; an invoice has at most one live attempt. Retention: attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.';
-COMMENT ON COLUMN billing.invoice_attempts.deleted_at IS 'Set only by openrails prune; undo-run clears it.';
+COMMENT ON TABLE billing.collection_attempts IS 'One try at paying an invoice through one PSP (a card charge, a hosted payment, a Solana Pay transfer) and its status; an invoice has at most one live attempt. Retention: attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.';
+COMMENT ON COLUMN billing.collection_attempts.deleted_at IS 'Set only by openrails prune; undo-run clears it.';
 
-CREATE INDEX invoice_attempts_customer_id_idx ON billing.invoice_attempts (merchant_id, customer_id);
-CREATE INDEX invoice_attempts_destructive_run_id_idx ON billing.invoice_attempts (merchant_id, destructive_run_id)
+CREATE INDEX collection_attempts_customer_id_idx ON billing.collection_attempts (merchant_id, customer_id);
+CREATE INDEX collection_attempts_destructive_run_id_idx ON billing.collection_attempts (merchant_id, destructive_run_id)
     WHERE destructive_run_id IS NOT NULL;
-CREATE INDEX invoice_attempts_expires_at_abandoned_idx ON billing.invoice_attempts (merchant_id, expires_at)
+CREATE INDEX collection_attempts_expires_at_abandoned_idx ON billing.collection_attempts (merchant_id, expires_at)
     WHERE status = 'expired' AND deleted_at IS NULL AND payment_id IS NULL AND subscription_id IS NULL AND transaction_id IS NULL;
-CREATE INDEX invoice_attempts_expires_at_expirable_idx ON billing.invoice_attempts (merchant_id, expires_at)
+CREATE INDEX collection_attempts_expires_at_expirable_idx ON billing.collection_attempts (merchant_id, expires_at)
     WHERE expires_at IS NOT NULL AND deleted_at IS NULL AND status IN ('created', 'requires_action');
-CREATE INDEX invoice_attempts_invoice_id_idx ON billing.invoice_attempts (merchant_id, invoice_id)
+CREATE INDEX collection_attempts_invoice_id_idx ON billing.collection_attempts (merchant_id, invoice_id)
     WHERE invoice_id IS NOT NULL;
-CREATE UNIQUE INDEX invoice_attempts_invoice_id_live_key ON billing.invoice_attempts (merchant_id, invoice_id)
+CREATE UNIQUE INDEX collection_attempts_invoice_id_live_key ON billing.collection_attempts (merchant_id, invoice_id)
     WHERE invoice_id IS NOT NULL AND status IN ('created', 'requires_action', 'processing') AND deleted_at IS NULL;
-CREATE INDEX invoice_attempts_payment_id_idx ON billing.invoice_attempts (merchant_id, payment_id)
+CREATE INDEX collection_attempts_payment_id_idx ON billing.collection_attempts (merchant_id, payment_id)
     WHERE payment_id IS NOT NULL;
-CREATE INDEX invoice_attempts_psp_id_idx ON billing.invoice_attempts (merchant_id, psp_id);
-CREATE UNIQUE INDEX invoice_attempts_psp_id_reference_key ON billing.invoice_attempts (merchant_id, psp_id, reference)
+CREATE INDEX collection_attempts_psp_id_idx ON billing.collection_attempts (merchant_id, psp_id);
+CREATE UNIQUE INDEX collection_attempts_psp_id_reference_key ON billing.collection_attempts (merchant_id, psp_id, reference)
     WHERE reference IS NOT NULL AND deleted_at IS NULL;
-CREATE UNIQUE INDEX invoice_attempts_psp_id_transaction_id_key ON billing.invoice_attempts (merchant_id, psp_id, transaction_id)
+CREATE UNIQUE INDEX collection_attempts_psp_id_transaction_id_key ON billing.collection_attempts (merchant_id, psp_id, transaction_id)
     WHERE transaction_id IS NOT NULL AND deleted_at IS NULL;
-CREATE INDEX invoice_attempts_subscription_id_idx ON billing.invoice_attempts (merchant_id, subscription_id)
+CREATE INDEX collection_attempts_subscription_id_idx ON billing.collection_attempts (merchant_id, subscription_id)
     WHERE subscription_id IS NOT NULL;
-CREATE UNIQUE INDEX invoice_attempts_transaction_id_key ON billing.invoice_attempts (transaction_id)
+CREATE UNIQUE INDEX collection_attempts_transaction_id_key ON billing.collection_attempts (transaction_id)
     WHERE rail = 'solana' AND transaction_id IS NOT NULL AND deleted_at IS NULL;
 
 ALTER TABLE billing.invoices ADD CONSTRAINT invoices_attempt_id_fkey
-    FOREIGN KEY (merchant_id, attempt_id) REFERENCES billing.invoice_attempts (merchant_id, id) ON DELETE SET NULL (attempt_id) DEFERRABLE INITIALLY DEFERRED;
+    FOREIGN KEY (merchant_id, attempt_id) REFERENCES billing.collection_attempts (merchant_id, id) ON DELETE SET NULL (attempt_id) DEFERRABLE INITIALLY DEFERRED;
 
 -- Holds for every new row; rows that predate it are not checked.
-ALTER TABLE billing.invoice_attempts ADD CONSTRAINT invoice_attempts_invoice_terms_check
+ALTER TABLE billing.collection_attempts ADD CONSTRAINT collection_attempts_invoice_terms_check
     CHECK (invoice_id IS NOT NULL AND amount IS NOT NULL AND currency IS NOT NULL) NOT VALID;
 
 CREATE TABLE billing.product_access (
@@ -2953,7 +2953,7 @@ CREATE INDEX ownership_claims_invoice_id_idx ON billing.ownership_claims (mercha
 CREATE TABLE billing.solana_pay_references (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     reference text NOT NULL,
-    invoice_attempt_id uuid NOT NULL,
+    collection_attempt_id uuid NOT NULL,
     kind text NOT NULL CHECK (kind IN ('purchase', 'subscribe')),
     status text NOT NULL CHECK (status IN ('pending', 'confirmed', 'expired')),
     expires_at timestamptz NOT NULL,
@@ -2968,13 +2968,13 @@ CREATE TABLE billing.solana_pay_references (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, reference),
-    CONSTRAINT solana_pay_references_invoice_attempt_id_key UNIQUE (merchant_id, invoice_attempt_id),
-    CONSTRAINT solana_pay_references_invoice_attempt_id_fkey FOREIGN KEY (merchant_id, invoice_attempt_id) REFERENCES billing.invoice_attempts (merchant_id, id) ON DELETE CASCADE,
+    CONSTRAINT solana_pay_references_collection_attempt_id_key UNIQUE (merchant_id, collection_attempt_id),
+    CONSTRAINT solana_pay_references_collection_attempt_id_fkey FOREIGN KEY (merchant_id, collection_attempt_id) REFERENCES billing.collection_attempts (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT solana_pay_references_signature_check CHECK ((status = 'confirmed') = (signature IS NOT NULL)),
     CONSTRAINT solana_pay_references_window_check CHECK (watch_ends_at >= expires_at),
     CONSTRAINT solana_pay_references_built_check CHECK ((built_transaction IS NULL) = (built_valid_height IS NULL))
 );
-COMMENT ON TABLE billing.solana_pay_references IS 'One Solana Pay payment request per invoice attempt: the reference a buyer''s on-chain transfer must carry, and OpenRails'' watch of the chain for it. Retention: settled references are deleted after their 7-day watch window.';
+COMMENT ON TABLE billing.solana_pay_references IS 'One Solana Pay payment request per collection attempt: the reference a buyer''s on-chain transfer must carry, and OpenRails'' watch of the chain for it. Retention: settled references are deleted after their 7-day watch window.';
 
 CREATE INDEX solana_pay_references_next_poll_at_idx ON billing.solana_pay_references (next_poll_at);
 CREATE INDEX solana_pay_references_watch_ends_at_idx ON billing.solana_pay_references (watch_ends_at)
@@ -2984,7 +2984,7 @@ CREATE TABLE billing.solana_pay_receipts (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     reference text NOT NULL,
     signature text NOT NULL,
-    invoice_attempt_id uuid NOT NULL,
+    collection_attempt_id uuid NOT NULL,
     disposition text NOT NULL,
     review_reason text,
     recipient text NOT NULL,
@@ -2998,7 +2998,7 @@ CREATE TABLE billing.solana_pay_receipts (
     resolution text,
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, reference, signature),
-    CONSTRAINT solana_pay_receipts_invoice_attempt_id_fkey FOREIGN KEY (merchant_id, invoice_attempt_id) REFERENCES billing.invoice_attempts (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT solana_pay_receipts_collection_attempt_id_fkey FOREIGN KEY (merchant_id, collection_attempt_id) REFERENCES billing.collection_attempts (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT solana_pay_receipts_payment_id_fkey FOREIGN KEY (merchant_id, payment_id) REFERENCES billing.payments (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT solana_pay_receipts_disposition_check CHECK (
         (disposition = 'credited' AND payment_id IS NOT NULL AND (review_reason IS NULL OR review_reason = 'overpaid'))
@@ -3013,7 +3013,7 @@ COMMENT ON TABLE billing.solana_pay_receipts IS 'Every Solana transaction seen c
 
 CREATE INDEX solana_pay_receipts_created_at_idx ON billing.solana_pay_receipts (merchant_id, created_at)
     WHERE review_reason IS NOT NULL AND resolved_at IS NULL;
-CREATE INDEX solana_pay_receipts_invoice_attempt_id_idx ON billing.solana_pay_receipts (merchant_id, invoice_attempt_id);
+CREATE INDEX solana_pay_receipts_collection_attempt_id_idx ON billing.solana_pay_receipts (merchant_id, collection_attempt_id);
 CREATE UNIQUE INDEX solana_pay_receipts_signature_recipient_token_mint_key ON billing.solana_pay_receipts (signature, recipient, token_mint)
     WHERE disposition IN ('credited', 'review');
 
@@ -3109,7 +3109,7 @@ CREATE UNIQUE INDEX provider_intents_obligation_unreleased_key ON billing.provid
     WHERE intent_type IN ('subscription_collection', 'manual_rebill') AND status NOT IN ('failed_terminal', 'superseded', 'expired');
 CREATE UNIQUE INDEX provider_intents_open_subscription_collection_key ON billing.provider_intents (merchant_id, subscription_id)
     WHERE intent_type = 'subscription_collection' AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
-CREATE INDEX provider_intents_invoice_attempt_idx ON billing.provider_intents (merchant_id, (payload ->> 'order_attempt_id'::text))
+CREATE INDEX provider_intents_collection_attempt_idx ON billing.provider_intents (merchant_id, (payload ->> 'order_attempt_id'::text))
     WHERE payload ? 'order_attempt_id';
 -- An engine renewal finds the sale that paid an invoice's first period by the
 -- invoice it paid: one index read, not every past sale of the merchant.

@@ -375,7 +375,7 @@ func TestBackgroundJobs(t *testing.T) {
 		require.Equal(t, billing.InvoicePaymentRequiresAction, waiting.Payment.Status)
 		attempt := func() string {
 			var state string
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "invoice_attempts"}.Sanitize()+" WHERE invoice_id = $1", waiting.ID.UUID()).Scan(&state))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "collection_attempts"}.Sanitize()+" WHERE invoice_id = $1", waiting.ID.UUID()).Scan(&state))
 			return state
 		}
 		require.Contains(t, []string{"created", "requires_action"}, attempt())

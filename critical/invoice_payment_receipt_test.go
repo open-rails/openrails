@@ -37,7 +37,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, declinedKey)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var declinedReceipt billing.InvoicePaymentAttempt
+		var declinedReceipt billing.CollectionAttempt
 		require.NoError(t, json.Unmarshal(raw, &declinedReceipt))
 		require.Equal(t, "failed", declinedReceipt.State)
 		require.Nil(t, declinedReceipt.PaymentID)
@@ -80,7 +80,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.Nil(t, pending.Payment.PaymentID)
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, key)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var pendingReceipt billing.InvoicePaymentAttempt
+		var pendingReceipt billing.CollectionAttempt
 		require.NoError(t, json.Unmarshal(raw, &pendingReceipt))
 		require.Equal(t, "created", pendingReceipt.State)
 		require.Nil(t, pendingReceipt.PaymentID)
@@ -103,15 +103,15 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, key)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var receipt struct {
-			InvoiceID       billing.InvoiceID        `json:"invoice_id"`
-			CustomerID      billing.CustomerID       `json:"customer_id"`
-			AttemptID       billing.InvoiceAttemptID `json:"attempt_id"`
-			State           string                   `json:"state"`
-			PaymentID       *billing.PaymentID       `json:"payment_id"`
-			PaymentMethodID *billing.PaymentMethodID `json:"payment_method_id"`
-			PSPID           billing.PSPID            `json:"psp_id"`
-			Amount          int64                    `json:"amount,string"`
-			Currency        string                   `json:"currency"`
+			InvoiceID       billing.InvoiceID           `json:"invoice_id"`
+			CustomerID      billing.CustomerID          `json:"customer_id"`
+			AttemptID       billing.CollectionAttemptID `json:"attempt_id"`
+			State           string                      `json:"state"`
+			PaymentID       *billing.PaymentID          `json:"payment_id"`
+			PaymentMethodID *billing.PaymentMethodID    `json:"payment_method_id"`
+			PSPID           billing.PSPID               `json:"psp_id"`
+			Amount          int64                       `json:"amount,string"`
+			Currency        string                      `json:"currency"`
 		}
 		require.NoError(t, json.Unmarshal(raw, &receipt))
 		require.Equal(t, invoice.ID, receipt.InvoiceID)
@@ -128,17 +128,17 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 			require.NotContains(t, string(raw), private)
 		}
 		original := append([]byte(nil), raw...)
-		embedded, err := a.alpha.GetInvoicePaymentAttempt(t.Context(), "accepted-payment", invoice.ID)
+		embedded, err := a.alpha.GetInvoiceCollectionAttempt(t.Context(), "accepted-payment", invoice.ID)
 		require.NoError(t, err)
-		remote, err := a.alphaRemote.GetInvoicePaymentAttempt(t.Context(), "accepted-payment", invoice.ID)
+		remote, err := a.alphaRemote.GetInvoiceCollectionAttempt(t.Context(), "accepted-payment", invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, embedded, remote, "embedded and remote merchant clients return the same receipt")
 		require.Equal(t, receipt.AttemptID, remote.AttemptID)
-		_, err = a.betaRemote.GetInvoicePaymentAttempt(t.Context(), "accepted-payment", invoice.ID)
+		_, err = a.betaRemote.GetInvoiceCollectionAttempt(t.Context(), "accepted-payment", invoice.ID)
 		require.Error(t, err, "another merchant cannot read this receipt")
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, declinedKey)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var retainedDecline billing.InvoicePaymentAttempt
+		var retainedDecline billing.CollectionAttempt
 		require.NoError(t, json.Unmarshal(raw, &retainedDecline))
 		require.Equal(t, declinedReceipt, retainedDecline, "later payment must not replace the original decline receipt")
 		for range 2 {

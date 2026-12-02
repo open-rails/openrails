@@ -983,7 +983,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `subscription_changes`, `operation_log`, `payment_attempts`, `rebill_cycles` | 25 months |
 | `provider_intents` | instruction-only intents 25 months after they last changed; the rest are permanent |
 | `operator_findings` | resolved ones, 12 months after resolved and last seen |
-| `invoice_attempts`; `invoices`, `invoice_lines` | attempts that never reached a provider 90 days after `expires_at`; unpaid closed invoices with no attempt, 397 days |
+| `collection_attempts`; `invoices`, `invoice_lines` | attempts that never reached a provider 90 days after `expires_at`; unpaid closed invoices with no attempt, 397 days |
 | `parked_provider_subscriptions` | 90 days after release |
 | `carts` | 30 days after `last_changed_at` |
 | the event log | 90 days |

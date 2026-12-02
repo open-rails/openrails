@@ -78,7 +78,7 @@ The client retries only GETs; its one write resend, after `401 credential_expire
 is safe because the gate refused before the route ran. Pays and card saves carry an
 `Idempotency-Key`; `InvoicePayment` mints a new one after a failed pay, and the invoice
 refuses a second charge (`invoice_payment_in_progress`, `invoice_not_payable`).
-`getInvoicePaymentAttempt` reads a lost pay's outcome; no component calls it.
+`getInvoiceCollectionAttempt` reads a lost pay's outcome; no component calls it.
 
 Checks:
 - `send()` in `src/client/client.ts` sets one retry for GET and none for any other method.

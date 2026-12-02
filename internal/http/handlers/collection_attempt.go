@@ -7,17 +7,17 @@ import (
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
-func GetMyInvoicePaymentAttempt(r *httprequest.Request) {
+func GetMyInvoiceCollectionAttempt(r *httprequest.Request) {
 	actor := invoiceActor(r, false)
 	if actor == nil {
 		return
 	}
-	readInvoicePaymentAttempt(r, actor)
+	readInvoiceCollectionAttempt(r, actor)
 }
 
-func GetInvoicePaymentAttempt(r *httprequest.Request) { readInvoicePaymentAttempt(r, nil) }
+func GetInvoiceCollectionAttempt(r *httprequest.Request) { readInvoiceCollectionAttempt(r, nil) }
 
-func readInvoicePaymentAttempt(r *httprequest.Request, actor *billingservice.InvoiceActor) {
+func readInvoiceCollectionAttempt(r *httprequest.Request, actor *billingservice.InvoiceActor) {
 	id, ok := invoiceID(r)
 	if !ok {
 		return
@@ -30,7 +30,7 @@ func readInvoicePaymentAttempt(r *httprequest.Request, actor *billingservice.Inv
 	if svc == nil {
 		return
 	}
-	receipt, err := svc.GetInvoicePaymentAttempt(r.Request.Context(), actor, id, key)
+	receipt, err := svc.GetInvoiceCollectionAttempt(r.Request.Context(), actor, id, key)
 	if err != nil {
 		writeInvoiceError(r, err)
 		return

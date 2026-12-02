@@ -23,8 +23,8 @@ and collecting what is unpaid [collection and dunning](dunning.md).
 - **Ownership claim** (`ownership_claims`): one live holder per customer and
   `product:<id>` or `tier_group:<name>`, so two buys of one unique product cannot
   both succeed.
-- **Invoice attempt** (`iat_`, `invoice_attempts`): one try to pay on one PSP; at
-  most one live per invoice (`invoice_attempts_invoice_id_live_key`).
+- **Collection attempt** (`cat_`, `collection_attempts`): one try to pay on one PSP; at
+  most one live per invoice (`collection_attempts_invoice_id_live_key`).
 - **Cart** (`carts`): one per customer, at most `billing.MaxCartLines` (100)
   lines, priced live like a **preview** (`billing.InvoicePreview`): per-line
   refusals, the total and the payment options.
@@ -49,13 +49,13 @@ one-line invoice of another price of the product is canceled for the new one. A
 cart invoice empties the cart in the same transaction (`takeCart`). A zero total
 completes at once. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (`payFromBalance`): each line draws the live lots, soonest expiry first, one `credit_spend` per lot at (`invoice`, `invoice_line`, line) naming the invoice, after the customer's pending usage and running charges posted (lots are spent in time order), and a balance short of the total is `insufficient_credits` with nothing written. It has no payment (`invoices_complete_payment_check`), takes no `payment` or pay URL, and keeps the request's `Idempotency-Key`, which is required, so a retry answers it. Lifetimes: a customer's purchase expires after `invoices.CustomerTTL` (24 h, Stripe Checkout's); a merchant invoice is a bill and never expires, though its pay URL does (`paymentpage.Plan`: an hour, 30 minutes to 24 hours).
 
-**Pay.** `payment.InvoiceAttemptService.PayInvoice` (`internal/modules/payment/invoice_pay.go`)
+**Pay.** `payment.CollectionAttemptService.PayInvoice` (`internal/modules/payment/invoice_pay.go`)
 takes exactly one payment:
 
 - *Card* (NMI, Stripe, custodian-held): one transaction re-locks customer and
   invoice, rechecks `invoices.Payable` and `StillBuyable`, records the `nmi_sale`
-  provider intent with frozen terms, and creates and starts the invoice attempt,
-  whose id is `InvoiceAttemptID(merchant, invoice, key)`: one Idempotency-Key is one
+  provider intent with frozen terms, and creates and starts the collection attempt,
+  whose id is `CollectionAttemptID(merchant, invoice, key)`: one Idempotency-Key is one
   attempt, forever. The intent runs inline (`EnqueueOwnedAndExecute`), bounded
   by its lease independently of the caller's cancellation; `NMISaleIntentHandler` executes NMI and Stripe sales alike, and charges and
   saves a new card in one request.
@@ -79,7 +79,7 @@ invoices cannot be canceled by customers, and merchant-created invoices can be
 canceled only through the merchant route. Subscription invoices keep their
 refusal: cancel the subscription instead. `close` cancels or expires an open
 invoice, releases its claims and
-abandons a challenged attempt at the provider (`AbandonInvoiceAttempt`). Only a
+abandons a challenged attempt at the provider (`AbandonCollectionAttempt`). Only a
 customer's purchase has `expires_at`: one past it reads expired at once
 (`Invoice.AsOf`), the `openrails.invoice_expiry` scan of the hourly billing pass
 (`InvoiceExpiryWorker`) writes it, and the customer's own list leaves it out
@@ -117,12 +117,12 @@ pins `{id}` to the secret's invoice. Framing follows `checkout.embed_origins`.
 
 | Caller | Routes |
 |---|---|
-| Customer (`/v1/me`) | `GET/DELETE /v1/me/cart`, `PUT /v1/me/cart/lines/{price_id}`, `POST /v1/me/invoices/preview`, `POST/GET /v1/me/invoices`, `GET /v1/me/invoices/{id}`, `GET …/payment-attempt`, `POST …/pay`, `…/confirm`, `…/cancel`, `…/pay-url-failure` |
-| Merchant backend | `POST /v1/app/invoices/preview`, `POST /v1/app/invoices`, `POST /v1/app/invoices/{id}/cancel`, `GET /v1/app/invoices/{id}/payment-attempt` |
+| Customer (`/v1/me`) | `GET/DELETE /v1/me/cart`, `PUT /v1/me/cart/lines/{price_id}`, `POST /v1/me/invoices/preview`, `POST/GET /v1/me/invoices`, `GET /v1/me/invoices/{id}`, `GET …/collection-attempt`, `POST …/pay`, `…/confirm`, `…/cancel`, `…/pay-url-failure` |
+| Merchant backend | `POST /v1/app/invoices/preview`, `POST /v1/app/invoices`, `POST /v1/app/invoices/{id}/cancel`, `GET /v1/app/invoices/{id}/collection-attempt` |
 | Staff | `GET /v1/admin/invoices`, `GET /v1/admin/invoices/{id}`, `POST /v1/admin/payments` |
 | Wallet | `GET/POST /v1/invoices/{id}/solana-pay` |
 
-- Go: `Client.PreviewInvoice`, `CreateInvoice`, `CancelInvoice`, `GetInvoicePaymentAttempt`,
+- Go: `Client.PreviewInvoice`, `CreateInvoice`, `CancelInvoice`, `GetInvoiceCollectionAttempt`,
   `ListInvoices`, `GetInvoice`, `RecordExternalPayment`; `Engine.CheckoutPage`.
 - Configuration: `checkout_origin` (`openrails.Config.CheckoutOrigin`); merchant settings `checkout.embed_origins`.
 - Events: `invoice.completed` (fulfil on it), `invoice.payment_failed`,
@@ -133,7 +133,7 @@ pins `{id}` to the secret's invoice. Framing follows `checkout.embed_origins`.
 
 ### 1. Exactly-once provider calls
 A card sale is a `provider_intents` row (`nmi_sale`, `NMISaleIdempotencyKey`)
-committed with its invoice attempt before any provider call. `fenceSale` sets the
+committed with its collection attempt before any provider call. `fenceSale` sets the
 `sale_submitted` fence (`RecordProgressIfAbsent`) so one execution submits; after
 it only a read-back runs (`Verify`, or `recoverStripeSale` on Stripe), which never
 resends. A replayed key must match the stored invoice, attempt, customer and
@@ -143,7 +143,7 @@ money; it opens after the attempt commits, with Stripe idempotency key
 CCBill's page or signs in a wallet.
 
 Checks:
-- `payInvoice` enqueues the intent and `CreateInvoiceAttempt` in one `MerchantTx`; a
+- `payInvoice` enqueues the intent and `CreateCollectionAttempt` in one `MerchantTx`; a
   unique violation answers `invoice_payment_in_progress`.
 - `Verify` returns `Retryable` for an unsubmitted sale and never calls `RunSale`.
 - OR-J10-S01 (one debit per key), OR-J10-S03 (key reused for another request), OR-J10-S07 (a merchant invoice's key is unique per merchant, whichever customer), OR-J29-S02 (death after acceptance).
@@ -224,7 +224,7 @@ Checks:
 ### 6. Data lifecycle
 Retention classes (`retention.Tables`): `invoices` rows (unpaid closed invoices that
 never started an attempt go 397 days after closing, `DeleteClosedUnpaidInvoices`, so a checkout's abandonment can be compared with the same month a year before),
-`invoice_attempts` rows (expired never-sent attempts after 90 days), `invoice_lines`
+`collection_attempts` rows (expired never-sent attempts after 90 days), `invoice_lines`
 with their invoice, `carts` 30 days after the last change, `ownership_claims` state,
 `revenue_schedules` permanent.
 None is partitioned. Carts stay out of the merchant archive, and a live invoice
@@ -238,7 +238,7 @@ Checks:
 ### 7. Work scales with activity
 Payment runs in the request; settlement comes from intents and webhooks. The only
 scan is invoice expiry: `ListInvoiceExpiryMerchants` and `ListExpiredInvoices` read the
-partial indexes `invoices_expires_at_live_idx` and `invoice_attempts_expires_at_expirable_idx`,
+partial indexes `invoices_expires_at_live_idx` and `collection_attempts_expires_at_expirable_idx`,
 200 at a time (`invoiceExpiryBatch`); an idle pass costs one indexed read, and
 `DueBy` reports expiry a day overdue. Reads apply expiry themselves. Cleanup uses
 `invoices_closed_at_unpaid_idx` and `carts_last_changed_at_idx`.

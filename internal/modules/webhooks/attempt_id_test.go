@@ -13,19 +13,19 @@ func TestProviderAttemptID(t *testing.T) {
 		if got, ok := ccbillReservation(raw); !ok || got != id {
 			t.Errorf("ccbillReservation(%q) = %v, %v; want %v", raw, got, ok, id)
 		}
-		if got := parseInvoiceAttemptID(map[string]string{"order_attempt_id": raw}); got != id {
-			t.Errorf("parseInvoiceAttemptID(%q) = %v; want %v", raw, got, id)
+		if got := parseCollectionAttemptID(map[string]string{"order_attempt_id": raw}); got != id {
+			t.Errorf("parseCollectionAttemptID(%q) = %v; want %v", raw, got, id)
 		}
 	}
 	for _, raw := range []string{"", id.String(), "in_" + id.String(), "cat_" + uuid.Nil.String(), "iat_not-a-uuid"} {
 		if got, ok := ccbillReservation(raw); ok {
 			t.Errorf("ccbillReservation(%q) = %v; want refused", raw, got)
 		}
-		if got := parseInvoiceAttemptID(map[string]string{"order_attempt_id": raw}); got != uuid.Nil {
-			t.Errorf("parseInvoiceAttemptID(%q) = %v; want nil", raw, got)
+		if got := parseCollectionAttemptID(map[string]string{"order_attempt_id": raw}); got != uuid.Nil {
+			t.Errorf("parseCollectionAttemptID(%q) = %v; want nil", raw, got)
 		}
 	}
-	if got := parseInvoiceAttemptID(nil); got != uuid.Nil {
-		t.Errorf("parseInvoiceAttemptID(nil) = %v; want nil", got)
+	if got := parseCollectionAttemptID(nil); got != uuid.Nil {
+		t.Errorf("parseCollectionAttemptID(nil) = %v; want nil", got)
 	}
 }

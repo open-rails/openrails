@@ -114,7 +114,7 @@ func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid
 	if invoice.AttemptID == nil || !sameID(invoice.SubscriptionID, b.SubscriptionID) || invoice.PeriodStartsAt == nil || !invoice.PeriodStartsAt.Equal(b.PeriodStart) || invoice.PeriodEndsAt == nil || !invoice.PeriodEndsAt.Equal(b.PeriodEnd) {
 		return ErrConflict
 	}
-	attempt, err := q.GetInvoiceAttemptByID(ctx, gen.GetInvoiceAttemptByIDParams{MerchantID: merchantID, ID: *invoice.AttemptID})
+	attempt, err := q.GetCollectionAttemptByID(ctx, gen.GetCollectionAttemptByIDParams{MerchantID: merchantID, ID: *invoice.AttemptID})
 	if err != nil {
 		return err
 	}

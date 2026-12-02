@@ -447,12 +447,12 @@ var jsonRules = map[string]jsonRule{
 	"customers.invoice_tax":      nullable(emptyObject), "customers.invoice_billing_contacts": nullable(contactsJSON),
 	"usage_receipts.lines": array(object(map[string]jsonRule{"period_starts_at": textValue, "period_ends_at": textValue, "meter_key": textValue, "cell": textValue, "print": textValue,
 		"requests": integerValue, "quantity": integerValue, "stated": integerValue, "amount": integerValue, "forgiven": integerValue})),
-	"usage_receipts.charges":         array(object(map[string]jsonRule{"running_charge_id": uuidValue, "starts_at": textValue, "ends_at": textValue, "amount": integerValue})),
-	"usage_card_prints.card":         metadataJSON,
-	"event_store.usage_events.event": metadataJSON,
-	"invoice_attempts.metadata":      metadataJSON,
-	"invoice_attempts.rail_fields":   nullable(object(map[string]jsonRule{"rail": textValue, "psp": textValue, "payment_method_id": textValue, "token_symbol": textValue, "flow": textValue, "wallet": textValue, "email": textValue, "name_on_card": textValue, "first_name": textValue, "last_name": textValue, "address1": textValue, "city": textValue, "state": textValue, "zip": textValue, "country": textValue})),
-	"invoice_attempts.rail_state": nullable(object(map[string]jsonRule{
+	"usage_receipts.charges":          array(object(map[string]jsonRule{"running_charge_id": uuidValue, "starts_at": textValue, "ends_at": textValue, "amount": integerValue})),
+	"usage_card_prints.card":          metadataJSON,
+	"event_store.usage_events.event":  metadataJSON,
+	"collection_attempts.metadata":    metadataJSON,
+	"collection_attempts.rail_fields": nullable(object(map[string]jsonRule{"rail": textValue, "psp": textValue, "payment_method_id": textValue, "token_symbol": textValue, "flow": textValue, "wallet": textValue, "email": textValue, "name_on_card": textValue, "first_name": textValue, "last_name": textValue, "address1": textValue, "city": textValue, "state": textValue, "zip": textValue, "country": textValue})),
+	"collection_attempts.rail_state": nullable(object(map[string]jsonRule{
 		"operation_id": uuidValue, "flow": textValue, "return_url": textValue, "checkout_session_id": textValue, "checkout_url": textValue,
 		"token_symbol": textValue, "token_mint": textValue, "token_decimals": textValue, "recipient": textValue, "token_amount": moneyStringValue,
 		"token_price_usd": numberValue, "fx_rate": numberValue, "fx_currency": textValue, "quoted_at": textValue, "quote_expires_at": textValue,

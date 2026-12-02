@@ -248,9 +248,9 @@ FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
   AND origin = 'usage' AND status IN ('open', 'processing', 'uncollectible') AND amount_paid < total;
 
--- name: CountInvoiceAttempts :one
+-- name: CountCollectionAttempts :one
 -- An invoice's attempts so far: a scheduled collection's ordinal.
-SELECT count(*)::bigint FROM billing.invoice_attempts
+SELECT count(*)::bigint FROM billing.collection_attempts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid;
 
 -- name: InsertInvoicePayment :exec

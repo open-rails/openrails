@@ -26,7 +26,7 @@ import (
 // receipt. The only errors returned are ones worth retrying; anything that
 // would fail the same way again is recorded for review instead, so one bad
 // transfer never blocks the reference.
-func (s *InvoiceAttemptService) SettleSolanaTransfer(ctx context.Context, reference string, t solanamodule.ObservedTransfer) (*solanamodule.Receipt, error) {
+func (s *CollectionAttemptService) SettleSolanaTransfer(ctx context.Context, reference string, t solanamodule.ObservedTransfer) (*solanamodule.Receipt, error) {
 	if s.db == nil {
 		return nil, errors.New("purchase settlement database unavailable")
 	}
@@ -45,7 +45,7 @@ func (s *InvoiceAttemptService) SettleSolanaTransfer(ctx context.Context, refere
 			out = seen
 			return err
 		}
-		session, err := NewInvoiceAttemptRepo(d).GetByID(ctx, ref.InvoiceAttemptID)
+		session, err := NewCollectionAttemptRepo(d).GetByID(ctx, ref.CollectionAttemptID)
 		if err != nil {
 			return err
 		}
@@ -56,7 +56,7 @@ func (s *InvoiceAttemptService) SettleSolanaTransfer(ctx context.Context, refere
 			ExpectedAmount: getUint64Field(session.RailState, "token_amount"),
 			ReceivedAmount: t.Amount, Payer: t.Payer, LandedAt: t.LandedAt,
 		}
-		open := session.Status == models.InvoiceAttemptStatusCreated || session.Status == models.InvoiceAttemptStatusRequiresAction || session.Status == models.InvoiceAttemptStatusExpired
+		open := session.Status == models.CollectionAttemptStatusCreated || session.Status == models.CollectionAttemptStatusRequiresAction || session.Status == models.CollectionAttemptStatusExpired
 		if open && session.InvoiceID != nil {
 			// A transfer pays the invoice only on its current attempt while it
 			// takes payment; any other is money to review.
@@ -96,7 +96,7 @@ func (s *InvoiceAttemptService) SettleSolanaTransfer(ctx context.Context, refere
 // creditSolanaTransfer credits the purchase from its accepted terms, confirms
 // the reference and records the credit, all inside a savepoint: a transfer
 // already recorded elsewhere, or a purchase that refuses, leaves nothing.
-func (s *InvoiceAttemptService) creditSolanaTransfer(ctx context.Context, d *db.DB, session *models.InvoiceAttempt, receipt *solanamodule.Receipt, t solanamodule.ObservedTransfer, now time.Time) error {
+func (s *CollectionAttemptService) creditSolanaTransfer(ctx context.Context, d *db.DB, session *models.CollectionAttempt, receipt *solanamodule.Receipt, t solanamodule.ObservedTransfer, now time.Time) error {
 	return d.RunInTx(ctx, func(ctx context.Context, sp pgx.Tx) error {
 		inner := s.db.NewWithPgxTx(sp)
 		// One landed transfer settles at most one purchase, across merchants
@@ -128,10 +128,10 @@ func (s *InvoiceAttemptService) creditSolanaTransfer(ctx context.Context, d *db.
 // transactionIDConstraints are the unique indexes a transfer's transaction id
 // collides with when it already settled another payment or purchase.
 var transactionIDConstraints = map[string]bool{
-	"payments_channel_transaction_id_key":        true,
-	"payments_psp_id_transaction_id_key":         true,
-	"invoice_attempts_psp_id_transaction_id_key": true,
-	"invoice_attempts_transaction_id_key":        true,
+	"payments_channel_transaction_id_key":           true,
+	"payments_psp_id_transaction_id_key":            true,
+	"collection_attempts_psp_id_transaction_id_key": true,
+	"collection_attempts_transaction_id_key":        true,
 }
 
 // transientSettleError is a failure another attempt can get past: the
@@ -160,13 +160,13 @@ func transientSettleError(err error) bool {
 
 // ResolveSolanaPayReview closes a review receipt once an operator refunded
 // or otherwise settled its money.
-func (s *InvoiceAttemptService) ResolveSolanaPayReview(ctx context.Context, signature, resolution string) error {
+func (s *CollectionAttemptService) ResolveSolanaPayReview(ctx context.Context, signature, resolution string) error {
 	resolved, err := solanamodule.NewPayLedger(s.db).Resolve(ctx, strings.TrimSpace(signature), resolution, s.now())
 	if err != nil {
 		return err
 	}
 	if !resolved {
-		return fmt.Errorf("%w: no open Solana Pay review for signature %s", ErrInvoiceAttemptNotFound, signature)
+		return fmt.Errorf("%w: no open Solana Pay review for signature %s", ErrCollectionAttemptNotFound, signature)
 	}
 	return nil
 }

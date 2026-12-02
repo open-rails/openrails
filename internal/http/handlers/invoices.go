@@ -424,7 +424,7 @@ func writeInvoiceError(r *httprequest.Request, err error) {
 		writePaymentMethodStale(r)
 	case errors.Is(err, billing.ErrIdempotencyKeyReused):
 		r.ErrorCode(billing.CodeIdempotencyKeyReused, "")
-	case errors.Is(err, payment.ErrInvoiceAttemptValidation):
+	case errors.Is(err, payment.ErrCollectionAttemptValidation):
 		r.APIError(api.Coded(billing.CodeInvalidParam, err.Error()))
 	default:
 		writeRefusal(r, err, "invoice request failed")

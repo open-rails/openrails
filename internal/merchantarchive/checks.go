@@ -99,8 +99,8 @@ var excludedColumns = map[string]string{
 	"psp_reads":                     "merchant_id subscription_id psp_id reason due_at attempts last_error created_at updated_at",
 	"imports":                       "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
 	"import_records":                "merchant_id id import_id kind source_id psp_id provider_ref customer_id object_id state reason customer_ref subscription_ref occurred_at facts data linked_via manual_customer_id manual_price_id pending_end created_at updated_at",
-	"solana_pay_references":         "merchant_id reference invoice_attempt_id kind status expires_at watch_ends_at next_poll_at signature seen_until scan_stack scan_below built_transaction built_valid_height created_at updated_at",
-	"solana_pay_receipts":           "merchant_id reference signature invoice_attempt_id disposition review_reason recipient token_mint expected_amount received_amount payer landed_at payment_id resolved_at resolution created_at",
+	"solana_pay_references":         "merchant_id reference collection_attempt_id kind status expires_at watch_ends_at next_poll_at signature seen_until scan_stack scan_below built_transaction built_valid_height created_at updated_at",
+	"solana_pay_receipts":           "merchant_id reference signature collection_attempt_id disposition review_reason recipient token_mint expected_amount received_amount payer landed_at payment_id resolved_at resolution created_at",
 	"operator_findings":             "id merchant_id finding_type rail psp_id cause_key severity status recommended_action first_seen_run last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id import_id dismissed_at episode opened_at previous_resolved_at subject_count alert_pending_at notified_episode acknowledged_episode acknowledged_at acknowledged_by snoozed_until snoozed_episode snoozed_severity snoozed_by last_subject_key",
 	"operator_finding_records":      "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
 	"destructive_run_before_images": "id merchant_id destructive_run_id table_name row_id before captured_at restored_at destructive_run_class after_lifecycle_rev",
@@ -132,11 +132,11 @@ var omittedColumns = map[string]string{
 	"psps": "credentials_validated_at webhook_endpoint_id webhook_digest credential_fingerprint credential_duplicate_at live",
 	// unverified_reason is our read evidence: the restored row awaits its
 	// provider until the destination reads it.
-	"subscriptions":    "destructive_run_class lifecycle_rev row_version rail_subscription_key unverified_reason",
-	"payments":         "destructive_run_class",
-	"invoice_attempts": "destructive_run_class",
-	"product_access":   "destructive_run_class",
-	"maintenance_runs": "run_class coverage affected note summary inventory_manifest inventory_total_rows",
+	"subscriptions":       "destructive_run_class lifecycle_rev row_version rail_subscription_key unverified_reason",
+	"payments":            "destructive_run_class",
+	"collection_attempts": "destructive_run_class",
+	"product_access":      "destructive_run_class",
+	"maintenance_runs":    "run_class coverage affected note summary inventory_manifest inventory_total_rows",
 	// The breaker's sent attempt and admission: the destination's breaker
 	// counts its own. An approval is the source operator's: the destination's
 	// approves anew.
@@ -304,7 +304,7 @@ type rowCheck struct{ table, predicate string }
 // preflightChecks are states the archive cannot carry.
 var preflightChecks = []rowCheck{
 	{"destructive_run_before_images", "true"},
-	{"invoice_attempts", "status NOT IN ('succeeded','failed','expired','canceled')"},
+	{"collection_attempts", "status NOT IN ('succeeded','failed','expired','canceled')"},
 	// A request still running under a live claim has an outcome the archive
 	// would miss; settled, failed and lapsed claims are not moved (#1099).
 	{"idempotency_keys", "status='processing' AND lease_expires_at > now()"},

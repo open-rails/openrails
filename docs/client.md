@@ -545,7 +545,7 @@ Paying in the customer's own API (`POST /v1/me/invoices` with `payment`, or `/{i
 | `PreviewInvoice` | price lines, with refusals and the `payment_options` that can take them |
 | `CreateInvoice` | a bill for a customer: open until paid or canceled, it never expires; only that customer pays it, signed in or through `pay_url`; takes `idempotencyKey` |
 | `GetInvoice`, `ListInvoices` | read invoices: filter by customer, price, subscription, `origin` (`customer`, `merchant`, `subscription`, `usage`), status, overdue |
-| `GetInvoicePaymentAttempt` | the outcome of one pay attempt by its idempotency key, after a lost response |
+| `GetInvoiceCollectionAttempt` | the outcome of one pay attempt by its idempotency key, after a lost response |
 | `CancelInvoice` | withdraw an open invoice `CreateInvoice` made (settle an unresolved payment first) |
 | `WaiveInvoiceBalance` | void a usage invoice and write off what it owes |
 | `MarkInvoiceUncollectible` | stop collecting and keep the debt |
@@ -1233,7 +1233,7 @@ default: // no answer, or a 5xx: it may have committed; retry with the same key 
 
 ## Idempotency
 
-A route that can move money or grant something takes a key, and its method takes it as `idempotencyKey` after `ctx`: `CreateInvoice`, `ChangeSubscription`, `RefundPayment`, `CreateProductAccess`, `ApproveProposals`; `GetInvoicePaymentAttempt` reads an attempt by it. The same key and terms recover the operation; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, credit grants by customer and `SourceID`, external payments by `TransactionID`, lease usage by lease and item number, limit adjustments by `SourceID`. There is no response cache.
+A route that can move money or grant something takes a key, and its method takes it as `idempotencyKey` after `ctx`: `CreateInvoice`, `ChangeSubscription`, `RefundPayment`, `CreateProductAccess`, `ApproveProposals`; `GetInvoiceCollectionAttempt` reads an attempt by it. The same key and terms recover the operation; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, credit grants by customer and `SourceID`, external payments by `TransactionID`, lease usage by lease and item number, limit adjustments by `SourceID`. There is no response cache.
 
 ## Pagination
 
@@ -1298,7 +1298,7 @@ curl --fail-with-body -X POST "$OPENRAILS_API_URL/v1/app/entitlements/check" \
   amount is refused. Parse with `BigInt` or an exact decimal. `GET /v1/config`'s
   `currencies` gives each scale; a merchant's own units are in `GET /v1/me/config`'s `currencies`.
 - **Ids** are prefixed text accepted only in their own spelling (`prod_`, `sub_`,
-  `pay_`, `pm_`, `in_`, `psp_`, `iat_`, `lse_`, …); customers and merchants are
+  `pay_`, `pm_`, `in_`, `psp_`, `cat_`, `lse_`, …); customers and merchants are
   UUIDs; a price id is URL-encoded as a path segment.
 - **Times** are RFC 3339 UTC; absent values are `null`, empty lists `[]`.
   `DELETE` answers `204`.

@@ -156,7 +156,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		PaymentService:               r.PaymentService,
 		MoneyService:                 r.MoneyService,
 		RailCustomerService:          r.RailCustomerService,
-		InvoiceAttemptService:        r.InvoiceAttemptService,
+		CollectionAttemptService:     r.CollectionAttemptService,
 		Objects:                      r.ProviderObjects,
 		Importer:                     r.PSPImporter,
 		Log:                          r.Log,

@@ -128,7 +128,7 @@ test("OR-UI-01: exact cart, invoice ownership, account and customer policy", asy
     total: "29970000",
   })
   const receipt = await page.evaluate(
-    (id) => window.billing.getInvoicePaymentAttempt(id, "sdk-oneoff"),
+    (id) => window.billing.getInvoiceCollectionAttempt(id, "sdk-oneoff"),
     facts.invoice.id
   )
   expect(receipt).toMatchObject({

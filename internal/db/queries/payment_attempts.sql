@@ -25,7 +25,7 @@ INSERT INTO billing.payment_attempts (
 )
 ON CONFLICT DO NOTHING;
 
--- name: LatestPaymentInvoiceAttempt :one
+-- name: LatestPaymentCollectionAttempt :one
 -- The buyer's most recent attempt on one purchase target since a moment.
 SELECT purchase_id::uuid AS purchase_id, kind, outcome
 FROM billing.payment_attempts

@@ -55,7 +55,7 @@ func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingPr
 			if err != nil {
 				return err
 			}
-			if accepted.InvoiceAttemptID != terms.InvoiceAttemptID || accepted.UserID != terms.UserID || accepted.RequestFingerprint != terms.RequestFingerprint || accepted.PaymentMethodID != terms.PaymentMethodID || accepted.Instrument.PSPID != terms.Instrument.PSPID {
+			if accepted.CollectionAttemptID != terms.CollectionAttemptID || accepted.UserID != terms.UserID || accepted.RequestFingerprint != terms.RequestFingerprint || accepted.PaymentMethodID != terms.PaymentMethodID || accepted.Instrument.PSPID != terms.Instrument.PSPID {
 				return apperr.Conflictf("purchase key belongs to another accepted purchase")
 			}
 			row = previous
@@ -88,7 +88,7 @@ func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingPr
 		if err != nil {
 			return err
 		}
-		if accepted.InvoiceAttemptID != terms.InvoiceAttemptID || accepted.UserID != terms.UserID || accepted.RequestFingerprint != terms.RequestFingerprint || accepted.PaymentMethodID != terms.PaymentMethodID || accepted.Instrument.PSPID != terms.Instrument.PSPID {
+		if accepted.CollectionAttemptID != terms.CollectionAttemptID || accepted.UserID != terms.UserID || accepted.RequestFingerprint != terms.RequestFingerprint || accepted.PaymentMethodID != terms.PaymentMethodID || accepted.Instrument.PSPID != terms.Instrument.PSPID {
 			return apperr.Conflictf("purchase key belongs to another accepted purchase")
 		}
 		return nil

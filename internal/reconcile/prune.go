@@ -49,7 +49,7 @@ type PruneResult struct {
 	SubscriptionsSkipped   int // excess but it granted access
 	Payments               int
 	PaymentsSkipped        int // excess but with protected dependents
-	InvoiceAttempts        int // dependents soft-deleted with their subscription
+	CollectionAttempts     int // dependents soft-deleted with their subscription
 	ProductAccess          int
 	SubscriptionIDs        []uuid.UUID
 	SkippedSubscriptionIDs []uuid.UUID
@@ -104,7 +104,7 @@ func (e *ErrPruneCountMismatch) Error() string {
 //   - Applying requires a typed expected row count that must match.
 //   - A subscription that granted access is skipped (removing it would
 //     orphan its access; convergence revokes instead), as is a payment with
-//     protected dependents (access, credit lot, refund, invoice attempt).
+//     protected dependents (access, credit lot, refund, collection attempt).
 //
 // Dry-run writes nothing. Must run merchant-scoped.
 func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, provider Provider, binding PSPBinding, params PruneParams) (PruneResult, error) {
@@ -277,7 +277,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 		// all stamped with the run so the rollback restores them together.
 		if err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			tq := gen.New(tx)
-			cs, e := tq.PruneSoftDeleteInvoiceAttemptsBySubscription(ctx, gen.PruneSoftDeleteInvoiceAttemptsBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now, RunID: runID})
+			cs, e := tq.PruneSoftDeleteCollectionAttemptsBySubscription(ctx, gen.PruneSoftDeleteCollectionAttemptsBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now, RunID: runID})
 			if e != nil {
 				return e
 			}
@@ -296,7 +296,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 			if e := prunedRecognisingSubscription(ctx, tq, mid, subID, runID); e != nil {
 				return e
 			}
-			res.InvoiceAttempts += int(cs)
+			res.CollectionAttempts += int(cs)
 			res.ProductAccess += len(ent)
 			return nil
 		}); err != nil {
@@ -364,10 +364,10 @@ func prunedRecognisingSubscription(ctx context.Context, q *gen.Queries, mid, sub
 
 func affectedJSON(res PruneResult) []byte {
 	b, _ := json.Marshal(map[string]int{
-		"subscriptions":    res.Subscriptions,
-		"payments":         res.Payments,
-		"invoice_attempts": res.InvoiceAttempts,
-		"product_access":   res.ProductAccess,
+		"subscriptions":       res.Subscriptions,
+		"payments":            res.Payments,
+		"collection_attempts": res.CollectionAttempts,
+		"product_access":      res.ProductAccess,
 	})
 	return b
 }
@@ -386,11 +386,11 @@ func finishRunFailed(ctx context.Context, q *gen.Queries, merchantID, runID uuid
 
 // RollbackResult tallies one reversal.
 type RollbackResult struct {
-	RunID           uuid.UUID
-	Subscriptions   int64
-	Payments        int64
-	InvoiceAttempts int64
-	ProductAccess   int64
+	RunID              uuid.UUID
+	Subscriptions      int64
+	Payments           int64
+	CollectionAttempts int64
+	ProductAccess      int64
 }
 
 // RollbackDestructiveRun reverses one prune run by id: every row that run
@@ -458,8 +458,8 @@ func RollbackDestructiveRun(ctx context.Context, database *db.DB, runID uuid.UUI
 				return fmt.Errorf("restore payment %s: %w", r.ID, e)
 			}
 		}
-		if res.InvoiceAttempts, e = tq.RestoreInvoiceAttemptsByDestructiveRun(ctx, gen.RestoreInvoiceAttemptsByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now}); e != nil {
-			return fmt.Errorf("restore invoice attempts: %w", e)
+		if res.CollectionAttempts, e = tq.RestoreCollectionAttemptsByDestructiveRun(ctx, gen.RestoreCollectionAttemptsByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now}); e != nil {
+			return fmt.Errorf("restore collection attempts: %w", e)
 		}
 		access, e := tq.RestoreAccessByDestructiveRun(ctx, gen.RestoreAccessByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now})
 		if e != nil {

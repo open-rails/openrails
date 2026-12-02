@@ -215,7 +215,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 - External writes are `provider_intents` and their write-ahead `operation_log`; per-PSP state is
   `psp_customers` and `psp_refresh_watermarks`. Every bill is an `invoices` row (`in_`)
   with its `invoice_lines` (`il_`), provider-run renewals included (`billing.Invoice`'s doc);
-  an `invoice_attempts` row (`iat_`) is a provider attempt; a host
+  an `collection_attempts` row (`iat_`) is a provider attempt; a host
   charges its own metered price with a `running_charges` row.
 - Spellings matched against stored or provider records keep their old words: NMI's `orderid` and order references, Stripe metadata `order_id`/`order_attempt_id`, intent payload keys, the `waive_order` destructive kind, idempotency and derived-id namespaces, ledger and books sources (`order`, `order_line`), and the spend scope value `payer` (hashed into spend window keys). Never rename them; River kinds and Go names are free to rename.
 - A new table also goes in the merchant archive's `ownedTables` (the restore reads its emptiness from it).

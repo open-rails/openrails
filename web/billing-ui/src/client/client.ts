@@ -20,7 +20,7 @@ import {
   publicConfigSchema,
   listPageSchema,
   invoiceSchema,
-  invoicePaymentAttemptSchema,
+  collectionAttemptSchema,
   cartSchema,
   paymentMethodSchema,
   paymentSchema,
@@ -43,7 +43,7 @@ import {
   type NextAction,
   type Cart,
   type Invoice,
-  type InvoicePaymentAttempt,
+  type CollectionAttempt,
   type InvoicePaymentInput,
   type Payment,
   type PaymentMethod,
@@ -697,14 +697,14 @@ export function createBillingClient(options: BillingClientOptions = {}) {
 
     /** Read the exact original payInvoice key, without retrying payment. This
      * does not look up createInvoice payment keys or renewal/usage collections. */
-    getInvoicePaymentAttempt(
+    getInvoiceCollectionAttempt(
       invoiceId: string,
       idempotencyKey: string,
       signal?: AbortSignal
-    ): Promise<InvoicePaymentAttempt> {
+    ): Promise<CollectionAttempt> {
       return json(
-        invoicePaymentAttemptSchema,
-        `/me/invoices/${id(invoiceId)}/payment-attempt`,
+        collectionAttemptSchema,
+        `/me/invoices/${id(invoiceId)}/collection-attempt`,
         {
           headers: { "Idempotency-Key": idempotencyKey },
           signal,

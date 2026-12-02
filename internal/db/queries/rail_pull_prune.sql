@@ -61,7 +61,7 @@ SELECT EXISTS(
 ) AS has_grant;
 
 -- name: PaymentHasProtectedDependents :one
--- A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or invoice attempt is
+-- A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or collection attempt is
 -- retracted through convergence, never pruned.
 SELECT
   EXISTS(SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid)
@@ -69,11 +69,11 @@ SELECT
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_grants c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = sqlc.arg(payment_id)::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid AND r.deleted_at IS NULL)
-  OR EXISTS(SELECT 1 FROM billing.invoice_attempts cs WHERE cs.merchant_id = sqlc.arg(merchant_id)::uuid AND cs.payment_id = sqlc.arg(payment_id)::uuid AND cs.deleted_at IS NULL)
+  OR EXISTS(SELECT 1 FROM billing.collection_attempts cs WHERE cs.merchant_id = sqlc.arg(merchant_id)::uuid AND cs.payment_id = sqlc.arg(payment_id)::uuid AND cs.deleted_at IS NULL)
   AS protected;
 
--- name: PruneSoftDeleteInvoiceAttemptsBySubscription :execrows
-UPDATE billing.invoice_attempts
+-- name: PruneSoftDeleteCollectionAttemptsBySubscription :execrows
+UPDATE billing.collection_attempts
 SET deleted_at = sqlc.arg(now)::timestamptz,
     destructive_run_id = sqlc.arg(run_id)::uuid,
     updated_at = sqlc.arg(now)::timestamptz
@@ -135,8 +135,8 @@ SET deleted_at = NULL, destructive_run_id = NULL
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid
 RETURNING id, old.deleted_at AS old_deleted_at;
 
--- name: RestoreInvoiceAttemptsByDestructiveRun :execrows
-UPDATE billing.invoice_attempts
+-- name: RestoreCollectionAttemptsByDestructiveRun :execrows
+UPDATE billing.collection_attempts
 SET deleted_at = NULL, destructive_run_id = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid;
 

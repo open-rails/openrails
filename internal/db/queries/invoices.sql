@@ -237,7 +237,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- customer's action on an attempt that has since ended.
 -- Admission is durable before provider execution: a lost process must not make
 -- potentially billable work look like a cart that still needs a payment method.
--- name: StartInvoiceAttempt :execrows
+-- name: StartCollectionAttempt :execrows
 UPDATE billing.invoices
 SET status = 'processing', payment_status = 'processing', attempt_id = sqlc.arg(attempt_id)::uuid, payment_method_id = sqlc.narg(payment_method_id)::uuid,
     psp_id = sqlc.arg(psp_id)::uuid, last_payment_error = NULL, updated_at = sqlc.arg(now)::timestamptz
@@ -292,14 +292,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND collection_owner = 'engine' AND status = 'open' AND sqlc.arg(status)::text IN ('canceled', 'expired');
 
 -- name: ListInvoiceExpiryMerchants :many
--- The expiry's work queue: merchants with a live invoice or an invoice attempt
+-- The expiry's work queue: merchants with a live invoice or an collection attempt
 -- waiting on its customer past its expiry, in id order after a cursor.
 SELECT merchant_id FROM (
     SELECT merchant_id FROM billing.invoices
     WHERE collection_owner = 'engine' AND status = 'open' AND expires_at <= sqlc.arg(now)::timestamptz
       AND merchant_id > sqlc.arg(after_merchant_id)::uuid
     UNION
-    SELECT merchant_id FROM billing.invoice_attempts
+    SELECT merchant_id FROM billing.collection_attempts
     WHERE expires_at IS NOT NULL AND expires_at < sqlc.arg(now)::timestamptz
       AND deleted_at IS NULL AND status IN ('created', 'requires_action')
       AND merchant_id > sqlc.arg(after_merchant_id)::uuid
@@ -327,7 +327,7 @@ WHERE o.ctid IN (
     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.collection_owner = 'engine' AND c.status IN ('canceled', 'expired')
       AND c.payment_id IS NULL AND c.attempt_id IS NULL
       AND COALESCE(c.canceled_at, c.expired_at) < sqlc.arg(before)::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM billing.invoice_attempts a WHERE a.merchant_id = c.merchant_id AND a.invoice_id = c.id)
+      AND NOT EXISTS (SELECT 1 FROM billing.collection_attempts a WHERE a.merchant_id = c.merchant_id AND a.invoice_id = c.id)
     LIMIT sqlc.arg(row_limit)::int
 );
 
@@ -380,10 +380,10 @@ WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = sqlc.arg(c
   AND a.source_type IN ('purchase', 'grant') AND a.ends_at IS NULL AND a.revoked_at IS NULL AND a.deleted_at IS NULL
   AND a.starts_at <= sqlc.arg(now)::timestamptz;
 
--- name: CreateInvoiceAttempt :exec
+-- name: CreateCollectionAttempt :exec
 -- A card attempt starts created; a Solana one requires_action, with its
 -- reference.
-INSERT INTO billing.invoice_attempts (
+INSERT INTO billing.collection_attempts (
     id, merchant_id, customer_id, invoice_id, rail, status, reference, amount, currency,
     expires_at, rail_state, psp_id, created_at, updated_at
 ) VALUES (
@@ -393,13 +393,13 @@ INSERT INTO billing.invoice_attempts (
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 );
 
--- name: GetInvoiceAttempt :one
-SELECT * FROM billing.invoice_attempts
+-- name: GetCollectionAttempt :one
+SELECT * FROM billing.collection_attempts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND invoice_id IS NOT NULL AND deleted_at IS NULL;
 
--- name: SetInvoiceAttemptStatus :execrows
+-- name: SetCollectionAttemptStatus :execrows
 -- A terminal attempt never moves again.
-UPDATE billing.invoice_attempts
+UPDATE billing.collection_attempts
 SET status = sqlc.arg(status)::text,
     payment_id = COALESCE(sqlc.narg(payment_id)::uuid, payment_id),
     transaction_id = COALESCE(sqlc.narg(transaction_id)::text, transaction_id),

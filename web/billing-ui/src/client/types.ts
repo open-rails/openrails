@@ -511,7 +511,7 @@ export const invoiceSchema = z.object({
 export type Invoice = z.infer<typeof invoiceSchema>
 
 /** Exact original /invoices/{id}/pay request; reading never executes payment. */
-export const invoicePaymentAttemptSchema = z.object({
+export const collectionAttemptSchema = z.object({
   invoice_id: z.string(),
   customer_id: z.string(),
   attempt_id: z.string(),
@@ -522,7 +522,7 @@ export const invoicePaymentAttemptSchema = z.object({
   amount,
   currency: z.string(),
 })
-export type InvoicePaymentAttempt = z.infer<typeof invoicePaymentAttemptSchema>
+export type CollectionAttempt = z.infer<typeof collectionAttemptSchema>
 
 /** Why a line cannot be bought: `already_owned`, `entitlement_required`, `unavailable`, ... */
 export const invoiceLineRefusalSchema = z.object({

@@ -41,18 +41,18 @@ type InvoiceSolana struct {
 
 // payInvoiceSolana opens the key's Solana attempt on the invoice; a key already
 // used answers where its attempt stands.
-func (s *InvoiceAttemptService) payInvoiceSolana(ctx context.Context, in InvoicePayInput) (InvoiceCharge, error) {
+func (s *CollectionAttemptService) payInvoiceSolana(ctx context.Context, in InvoicePayInput) (InvoiceCharge, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
 	token := strings.ToUpper(strings.TrimSpace(in.Solana.TokenSymbol))
-	attemptID := InvoiceAttemptID(mid.UUID(), in.Invoice.ID, in.Key)
-	prior, err := s.db.Gen(ctx).GetInvoiceAttempt(ctx, gen.GetInvoiceAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
+	attemptID := CollectionAttemptID(mid.UUID(), in.Invoice.ID, in.Key)
+	prior, err := s.db.Gen(ctx).GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
 	switch {
 	case err == nil:
 		if prior.Rail != string(models.RailSolana) || prior.InvoiceID == nil || *prior.InvoiceID != in.Invoice.ID || !strings.EqualFold(railStateText(prior.RailState, "token_symbol"), token) {
-			return InvoiceCharge{}, fmt.Errorf("%w: %w", ErrInvoiceAttemptConflict, billing.ErrIdempotencyKeyReused)
+			return InvoiceCharge{}, fmt.Errorf("%w: %w", ErrCollectionAttemptConflict, billing.ErrIdempotencyKeyReused)
 		}
 		return InvoiceCharge{}, nil
 	case !db.IsNotFound(err):
@@ -78,7 +78,7 @@ func (s *InvoiceAttemptService) payInvoiceSolana(ctx context.Context, in Invoice
 // startInvoiceSolana quotes the invoice in token and opens attempt on it, the
 // invoice awaiting the wallet. replaces is the attempt whose quote expired, nil
 // for the invoice's first Solana attempt.
-func (s *InvoiceAttemptService) startInvoiceSolana(ctx context.Context, invoice *invoices.Invoice, attemptID, psp uuid.UUID, token string, replaces uuid.UUID) error {
+func (s *CollectionAttemptService) startInvoiceSolana(ctx context.Context, invoice *invoices.Invoice, attemptID, psp uuid.UUID, token string, replaces uuid.UUID) error {
 	if err := s.requireProviderWrites(ctx); err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func (s *InvoiceAttemptService) startInvoiceSolana(ctx context.Context, invoice 
 
 // openInvoiceSolana opens attempt on the invoice with its Solana terms and a
 // fresh reference, offered until validUntil: the invoice awaits the wallet.
-func (s *InvoiceAttemptService) openInvoiceSolana(ctx context.Context, invoice *invoices.Invoice, attemptID, psp uuid.UUID, state map[string]any, validUntil time.Time, replaces uuid.UUID) error {
+func (s *CollectionAttemptService) openInvoiceSolana(ctx context.Context, invoice *invoices.Invoice, attemptID, psp uuid.UUID, state map[string]any, validUntil time.Time, replaces uuid.UUID) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -135,16 +135,16 @@ func (s *InvoiceAttemptService) openInvoiceSolana(ctx context.Context, invoice *
 		}
 		// The expired attempt leaves first: an invoice has one live attempt.
 		if replaces != uuid.Nil {
-			if _, err := q.SetInvoiceAttemptStatus(ctx, gen.SetInvoiceAttemptStatusParams{MerchantID: mid.UUID(), ID: replaces, Status: string(models.InvoiceAttemptStatusExpired), Now: now}); err != nil {
+			if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: mid.UUID(), ID: replaces, Status: string(models.CollectionAttemptStatusExpired), Now: now}); err != nil {
 				return err
 			}
 		}
-		if err := q.CreateInvoiceAttempt(ctx, gen.CreateInvoiceAttemptParams{ID: attemptID, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: invoice.ID,
-			Rail: string(models.RailSolana), Status: string(models.InvoiceAttemptStatusRequiresAction), Reference: &reference, Amount: current.Total, Currency: current.Currency,
+		if err := q.CreateCollectionAttempt(ctx, gen.CreateCollectionAttemptParams{ID: attemptID, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: invoice.ID,
+			Rail: string(models.RailSolana), Status: string(models.CollectionAttemptStatusRequiresAction), Reference: &reference, Amount: current.Total, Currency: current.Currency,
 			ExpiresAt: solanaSettleDeadline(validUntil), RailState: raw, PspID: psp, Now: now}); err != nil {
 			return err
 		}
-		if n, err := q.StartInvoiceAttempt(ctx, gen.StartInvoiceAttemptParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PspID: psp, Now: now}); err != nil || n != 1 {
+		if n, err := q.StartCollectionAttempt(ctx, gen.StartCollectionAttemptParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PspID: psp, Now: now}); err != nil || n != 1 {
 			return errors.Join(err, invoices.ErrNotPayable)
 		}
 		n, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: mid.UUID(), ID: invoice.ID, AttemptID: attemptID, PaymentStatus: string(billing.InvoicePaymentRequiresAction), Now: now})
@@ -158,54 +158,54 @@ func (s *InvoiceAttemptService) openInvoiceSolana(ctx context.Context, invoice *
 // quoteSolana prices total in token: what the wallet sends and to whom, until
 // quote_expires_at. A mint with a transfer hook is refused: OpenRails builds
 // the transfer and resolves no hook accounts.
-func (s *InvoiceAttemptService) quoteSolana(ctx context.Context, total int64, currency, token string) (map[string]any, time.Time, error) {
+func (s *CollectionAttemptService) quoteSolana(ctx context.Context, total int64, currency, token string) (map[string]any, time.Time, error) {
 	if s.solanaTransactionService == nil || s.solanaPayService == nil {
-		return nil, time.Time{}, fmt.Errorf("%w: solana is unavailable", ErrInvoiceAttemptValidation)
+		return nil, time.Time{}, fmt.Errorf("%w: solana is unavailable", ErrCollectionAttemptValidation)
 	}
 	rail, err := solanamodule.RequireSolanaRailConfig(ctx, s.rails)
 	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("%w: %w", ErrInvoiceAttemptValidation, err)
+		return nil, time.Time{}, fmt.Errorf("%w: %w", ErrCollectionAttemptValidation, err)
 	}
 	if token == "" {
-		return nil, time.Time{}, fmt.Errorf("%w: token_symbol is required", ErrInvoiceAttemptValidation)
+		return nil, time.Time{}, fmt.Errorf("%w: token_symbol is required", ErrCollectionAttemptValidation)
 	}
 	if rail.Solana == nil {
-		return nil, time.Time{}, fmt.Errorf("%w: solana rail is not configured", ErrInvoiceAttemptValidation)
+		return nil, time.Time{}, fmt.Errorf("%w: solana rail is not configured", ErrCollectionAttemptValidation)
 	}
 	cfg, ok := rail.Solana.Tokens[token]
 	if !ok {
-		return nil, time.Time{}, fmt.Errorf("%w: unsupported token %s", ErrInvoiceAttemptValidation, token)
+		return nil, time.Time{}, fmt.Errorf("%w: unsupported token %s", ErrCollectionAttemptValidation, token)
 	}
 	if err := solanamodule.ValidateQuoteCurrency(currency, token, cfg.Mint); err != nil {
-		return nil, time.Time{}, fmt.Errorf("%w: %v", ErrInvoiceAttemptValidation, err)
+		return nil, time.Time{}, fmt.Errorf("%w: %v", ErrCollectionAttemptValidation, err)
 	}
 	if !strings.EqualFold(token, "SOL") {
 		if solanamodule.IsNativeSOLMint(cfg.Mint) {
-			return nil, time.Time{}, fmt.Errorf("%w: non-SOL token cannot use native SOL mint", ErrInvoiceAttemptValidation)
+			return nil, time.Time{}, fmt.Errorf("%w: non-SOL token cannot use native SOL mint", ErrCollectionAttemptValidation)
 		}
 		info, err := solanamodule.RequireMintInfo(ctx, s.solanaMintInfo, cfg.Mint)
 		if err != nil {
-			return nil, time.Time{}, fmt.Errorf("%w: %v", ErrInvoiceAttemptValidation, err)
+			return nil, time.Time{}, fmt.Errorf("%w: %v", ErrCollectionAttemptValidation, err)
 		}
 		if !info.Hook.IsZero() {
-			return nil, time.Time{}, fmt.Errorf("%w: %s has a transfer hook", ErrInvoiceAttemptValidation, token)
+			return nil, time.Time{}, fmt.Errorf("%w: %s has a transfer hook", ErrCollectionAttemptValidation, token)
 		}
 	}
 	decimals, err := solanamodule.RequireMintDecimals(ctx, s.solanaMints, cfg.Mint)
 	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("%w: %v", ErrInvoiceAttemptValidation, err)
+		return nil, time.Time{}, fmt.Errorf("%w: %v", ErrCollectionAttemptValidation, err)
 	}
 	quotedAt := s.now().UTC()
 	quote, err := solanamodule.CalculateTokenQuote(ctx, s.Log, token, cfg.Mint, decimals, moneyutil.Micros(total), currency, s.fxProvider, s.priceProvider, quotedAt)
 	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("%w: failed to calculate solana token quote: %v", ErrInvoiceAttemptValidation, err)
+		return nil, time.Time{}, fmt.Errorf("%w: failed to calculate solana token quote: %v", ErrCollectionAttemptValidation, err)
 	}
 	// The PSP's treasury is the Solana Pay recipient: the payment lands there.
 	recipient := strings.TrimSpace(rail.AccountID)
 	if recipient == "" {
-		return nil, time.Time{}, fmt.Errorf("%w: the Solana PSP has no treasury", ErrInvoiceAttemptValidation)
+		return nil, time.Time{}, fmt.Errorf("%w: the Solana PSP has no treasury", ErrCollectionAttemptValidation)
 	}
-	expires := quotedAt.Add(defaultInvoiceAttemptTTL)
+	expires := quotedAt.Add(defaultCollectionAttemptTTL)
 	state := map[string]any{"token_symbol": token, "token_mint": cfg.Mint, "token_decimals": strconv.Itoa(decimals), "recipient": recipient}
 	if err := setSolanaQuoteState(state, quote.Units, quote.TokenPriceUSD, quote.FXRate, quote.FXCurrency, quote.QuotedAt, expires); err != nil {
 		return nil, time.Time{}, err
@@ -215,7 +215,7 @@ func (s *InvoiceAttemptService) quoteSolana(ctx context.Context, total int64, cu
 
 // invoiceSolanaAction is what the customer completes for a Solana attempt: the
 // Solana Pay transaction request their wallet opens, with the quote it pays.
-func (s *InvoiceAttemptService) invoiceSolanaAction(invoice *invoices.Invoice, attempt gen.BillingInvoiceAttempt) *billing.NextAction {
+func (s *CollectionAttemptService) invoiceSolanaAction(invoice *invoices.Invoice, attempt gen.BillingCollectionAttempt) *billing.NextAction {
 	psp := billing.PSPID(attempt.PspID)
 	payload := map[string]string{
 		"token_symbol":     railStateText(attempt.RailState, "token_symbol"),
@@ -246,13 +246,13 @@ func (s *InvoiceAttemptService) invoiceSolanaAction(invoice *invoices.Invoice, a
 
 // InvoiceSolanaLabel is what a wallet shows before asking for the invoice's
 // transaction: what the invoice buys.
-func (s *InvoiceAttemptService) InvoiceSolanaLabel(ctx context.Context, invoiceID uuid.UUID) (string, error) {
-	invoice, attempt, err := s.solanaInvoiceAttempt(ctx, invoiceID)
+func (s *CollectionAttemptService) InvoiceSolanaLabel(ctx context.Context, invoiceID uuid.UUID) (string, error) {
+	invoice, attempt, err := s.solanaCollectionAttempt(ctx, invoiceID)
 	if err != nil {
 		return "", err
 	}
-	if attempt.Status == string(models.InvoiceAttemptStatusSucceeded) {
-		return "", ErrInvoiceAttemptAlreadyCompleted
+	if attempt.Status == string(models.CollectionAttemptStatusSucceeded) {
+		return "", ErrCollectionAttemptAlreadyCompleted
 	}
 	return invoice.Items(), nil
 }
@@ -260,12 +260,12 @@ func (s *InvoiceAttemptService) InvoiceSolanaLabel(ctx context.Context, invoiceI
 // BuildInvoiceSolanaTransaction answers a wallet's transaction request for the
 // invoice: the one transaction of its Solana attempt for account, after a fresh
 // quote (a new attempt) once the attempt's quote expired with nothing landed.
-func (s *InvoiceAttemptService) BuildInvoiceSolanaTransaction(ctx context.Context, invoiceID uuid.UUID, account string) (*solanamodule.PayTransactionResponse, error) {
-	invoice, attempt, err := s.solanaInvoiceAttempt(ctx, invoiceID)
+func (s *CollectionAttemptService) BuildInvoiceSolanaTransaction(ctx context.Context, invoiceID uuid.UUID, account string) (*solanamodule.PayTransactionResponse, error) {
+	invoice, attempt, err := s.solanaCollectionAttempt(ctx, invoiceID)
 	if err != nil {
 		return nil, err
 	}
-	session, err := models.InvoiceAttemptFromGen(attempt)
+	session, err := models.CollectionAttemptFromGen(attempt)
 	if err != nil {
 		return nil, err
 	}
@@ -273,66 +273,66 @@ func (s *InvoiceAttemptService) BuildInvoiceSolanaTransaction(ctx context.Contex
 		if err := s.reofferInvoiceSolanaSubscribe(ctx, invoice, session); err != nil {
 			return nil, err
 		}
-		if _, attempt, err = s.solanaInvoiceAttempt(ctx, invoiceID); err != nil {
+		if _, attempt, err = s.solanaCollectionAttempt(ctx, invoiceID); err != nil {
 			return nil, err
 		}
 	} else if ok && s.now().After(quote) {
 		if session.Reference != nil {
 			landed, err := s.solanaTransactionService.ReferenceHasOurTransfer(ctx, *session.Reference, railStateText(attempt.RailState, "recipient"), railStateText(attempt.RailState, "token_mint"), session.ID)
 			if errors.Is(err, solanamodule.ErrReferenceUndetermined) {
-				return nil, fmt.Errorf("%w: a transfer for this invoice may be in flight; try again shortly", ErrInvoiceAttemptConflict)
+				return nil, fmt.Errorf("%w: a transfer for this invoice may be in flight; try again shortly", ErrCollectionAttemptConflict)
 			}
 			if err != nil {
 				return nil, err
 			}
 			if landed {
-				return nil, fmt.Errorf("%w: a transfer for this invoice has landed and is being confirmed", ErrInvoiceAttemptConflict)
+				return nil, fmt.Errorf("%w: a transfer for this invoice has landed and is being confirmed", ErrCollectionAttemptConflict)
 			}
 		}
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
 		}
-		next := InvoiceAttemptID(mid.UUID(), invoice.ID, "requote:"+session.ID.String())
+		next := CollectionAttemptID(mid.UUID(), invoice.ID, "requote:"+session.ID.String())
 		if err := s.startInvoiceSolana(ctx, invoice, next, session.PspID, railStateText(attempt.RailState, "token_symbol"), session.ID); err != nil && !errors.Is(err, invoices.ErrInProgress) {
 			return nil, err
 		}
-		if _, attempt, err = s.solanaInvoiceAttempt(ctx, invoiceID); err != nil {
+		if _, attempt, err = s.solanaCollectionAttempt(ctx, invoiceID); err != nil {
 			return nil, err
 		}
 	}
 	return s.BuildSolanaPayTransaction(ctx, attempt.ID, account)
 }
 
-// solanaInvoiceAttempt is the invoice and its current attempt, which must be on
+// solanaCollectionAttempt is the invoice and its current attempt, which must be on
 // Solana.
-func (s *InvoiceAttemptService) solanaInvoiceAttempt(ctx context.Context, invoiceID uuid.UUID) (*invoices.Invoice, gen.BillingInvoiceAttempt, error) {
+func (s *CollectionAttemptService) solanaCollectionAttempt(ctx context.Context, invoiceID uuid.UUID) (*invoices.Invoice, gen.BillingCollectionAttempt, error) {
 	if s.invoices == nil {
-		return nil, gen.BillingInvoiceAttempt{}, errors.New("invoices are unavailable")
+		return nil, gen.BillingCollectionAttempt{}, errors.New("invoices are unavailable")
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return nil, gen.BillingInvoiceAttempt{}, err
+		return nil, gen.BillingCollectionAttempt{}, err
 	}
 	invoice, err := s.invoices.Get(ctx, invoiceID)
 	if db.IsNotFound(err) || errors.Is(err, invoices.ErrNotFound) {
-		return nil, gen.BillingInvoiceAttempt{}, ErrInvoiceAttemptNotFound
+		return nil, gen.BillingCollectionAttempt{}, ErrCollectionAttemptNotFound
 	}
 	if err != nil {
-		return nil, gen.BillingInvoiceAttempt{}, err
+		return nil, gen.BillingCollectionAttempt{}, err
 	}
 	if invoice.Status == string(billing.InvoiceComplete) {
-		return nil, gen.BillingInvoiceAttempt{}, ErrInvoiceAttemptAlreadyCompleted
+		return nil, gen.BillingCollectionAttempt{}, ErrCollectionAttemptAlreadyCompleted
 	}
 	if !invoice.AwaitsCustomer() || invoice.AttemptID == nil || invoices.Expired(invoice.BillingInvoice, s.now().UTC()) {
-		return nil, gen.BillingInvoiceAttempt{}, invoices.ErrNotPayable
+		return nil, gen.BillingCollectionAttempt{}, invoices.ErrNotPayable
 	}
-	attempt, err := s.db.Gen(ctx).GetInvoiceAttempt(ctx, gen.GetInvoiceAttemptParams{MerchantID: mid.UUID(), ID: *invoice.AttemptID})
+	attempt, err := s.db.Gen(ctx).GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: *invoice.AttemptID})
 	if err != nil {
-		return nil, gen.BillingInvoiceAttempt{}, err
+		return nil, gen.BillingCollectionAttempt{}, err
 	}
 	if attempt.Rail != string(models.RailSolana) {
-		return nil, gen.BillingInvoiceAttempt{}, ErrInvoiceAttemptNotSolana
+		return nil, gen.BillingCollectionAttempt{}, ErrCollectionAttemptNotSolana
 	}
 	return invoice, attempt, nil
 }
@@ -340,7 +340,7 @@ func (s *InvoiceAttemptService) solanaInvoiceAttempt(ctx context.Context, invoic
 // solanaInvoiceLive reports whether a transfer on session still pays its invoice
 // at now: the invoice takes payment, not past its expiry, and session is its
 // current attempt.
-func solanaInvoiceLive(ctx context.Context, d *db.DB, session *models.InvoiceAttempt, now time.Time) (bool, error) {
+func solanaInvoiceLive(ctx context.Context, d *db.DB, session *models.CollectionAttempt, now time.Time) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
@@ -355,7 +355,7 @@ func solanaInvoiceLive(ctx context.Context, d *db.DB, session *models.InvoiceAtt
 
 // creditSolanaInvoice settles the invoice a landed transfer paid, in the
 // settlement transaction: its payment, completion and fulfilment.
-func (s *InvoiceAttemptService) creditSolanaInvoice(ctx context.Context, d *db.DB, session *models.InvoiceAttempt, reference string, t solanamodule.ObservedTransfer) (uuid.UUID, error) {
+func (s *CollectionAttemptService) creditSolanaInvoice(ctx context.Context, d *db.DB, session *models.CollectionAttempt, reference string, t solanamodule.ObservedTransfer) (uuid.UUID, error) {
 	if s.invoices == nil {
 		return uuid.Nil, errors.New("invoice settlement is unavailable")
 	}
@@ -377,22 +377,22 @@ func (s *InvoiceAttemptService) creditSolanaInvoice(ctx context.Context, d *db.D
 }
 
 // solanaPaymentMetadata is what a Solana payment records of its transfer.
-func solanaPaymentMetadata(session *models.InvoiceAttempt, reference string, t solanamodule.ObservedTransfer) map[string]any {
+func solanaPaymentMetadata(session *models.CollectionAttempt, reference string, t solanamodule.ObservedTransfer) map[string]any {
 	return map[string]any{
-		"solana_reference":    reference,
-		"invoice_attempt_id":  session.ID.String(),
-		"solana_payer_wallet": strings.TrimSpace(t.Payer),
-		"solana_token_symbol": getStringField(session.RailState, "token_symbol"),
-		"solana_token_mint":   getStringField(session.RailState, "token_mint"),
-		"solana_token_amount": strconv.FormatUint(getUint64Field(session.RailState, "token_amount"), 10),
-		"solana_received":     strconv.FormatUint(t.Amount, 10),
-		"solana_recipient":    getStringField(session.RailState, "recipient"),
+		"solana_reference":      reference,
+		"collection_attempt_id": session.ID.String(),
+		"solana_payer_wallet":   strings.TrimSpace(t.Payer),
+		"solana_token_symbol":   getStringField(session.RailState, "token_symbol"),
+		"solana_token_mint":     getStringField(session.RailState, "token_mint"),
+		"solana_token_amount":   strconv.FormatUint(getUint64Field(session.RailState, "token_amount"), 10),
+		"solana_received":       strconv.FormatUint(t.Amount, 10),
+		"solana_recipient":      getStringField(session.RailState, "recipient"),
 	}
 }
 
 // pollSolanaInvoiceNow asks the poller to read the attempt's reference at once:
 // the customer says the wallet sent the transfer.
-func (s *InvoiceAttemptService) pollSolanaInvoiceNow(ctx context.Context, attempt gen.BillingInvoiceAttempt) error {
+func (s *CollectionAttemptService) pollSolanaInvoiceNow(ctx context.Context, attempt gen.BillingCollectionAttempt) error {
 	if attempt.Reference == nil {
 		return nil
 	}

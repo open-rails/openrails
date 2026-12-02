@@ -318,7 +318,7 @@ func cardFromMethod(ctx context.Context, q *gen.Queries, a Attempt, row *gen.Ins
 // purchaseFor continues the buyer's open purchase on this target, or opens a
 // new one. A purchase ends when its target is approved or it goes quiet.
 func purchaseFor(ctx context.Context, q *gen.Queries, a Attempt) (uuid.UUID, error) {
-	last, err := q.LatestPaymentInvoiceAttempt(ctx, gen.LatestPaymentInvoiceAttemptParams{
+	last, err := q.LatestPaymentCollectionAttempt(ctx, gen.LatestPaymentCollectionAttemptParams{
 		MerchantID: a.MerchantID, CustomerID: a.CustomerID, PurchaseTarget: a.Target, Since: a.At.Add(-purchaseGap),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -21,7 +21,7 @@ import (
 const KindInvoiceExpiry = "openrails.invoice_expiry"
 
 // InvoiceExpiryWorker expires customer purchases past their expiry, the only
-// invoices that have one, releasing their claims, and the invoice attempts
+// invoices that have one, releasing their claims, and the collection attempts
 // still waiting on their customer past theirs: it is their one expiry writer. It never touches an invoice whose payment is
 // processing: only the provider's answer ends that. It also removes card
 // saves left waiting for the bank's authentication.
@@ -35,7 +35,7 @@ type InvoiceExpiryWorker struct {
 // Each read is indexed on the expiry, so a pass costs what is due.
 const invoiceExpiryBatch = 200
 
-// DueBy reports an invoice or an invoice attempt past its expiry since before at.
+// DueBy reports an invoice or an collection attempt past its expiry since before at.
 func (w InvoiceExpiryWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
 	due, err := invoices.ExpiryMerchants(ctx, w.DB, at, uuid.Nil, 1)
 	return len(due) > 0, err
@@ -64,7 +64,7 @@ func (w InvoiceExpiryWorker) Pass(ctx context.Context) error {
 					return err
 				}
 				for {
-					n, err := w.DB.Gen(ctx).ExpireInvoiceAttempts(ctx, gen.ExpireInvoiceAttemptsParams{MerchantID: id, Now: now, RowLimit: invoiceExpiryBatch})
+					n, err := w.DB.Gen(ctx).ExpireCollectionAttempts(ctx, gen.ExpireCollectionAttemptsParams{MerchantID: id, Now: now, RowLimit: invoiceExpiryBatch})
 					if err != nil || n < invoiceExpiryBatch {
 						return err
 					}

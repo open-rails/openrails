@@ -13,7 +13,7 @@ var ownedTables = []string{
 	"change_log",
 	"credit_grants",
 	"credit_reversal_shares",
-	"invoice_attempts",
+	"collection_attempts",
 	"operation_log",
 	"custodians",
 	"customer_contacts",

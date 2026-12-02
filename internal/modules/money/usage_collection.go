@@ -260,7 +260,7 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer iden
 		method, psp, custody, instrument, due, amountMinor, providerCustomerRef := next.method, next.psp, next.custody, next.instrument, next.due, next.amountMinor, next.providerCustomerRef
 		key := opts.operationKey
 		if key == "" {
-			ordinal, err := q.CountInvoiceAttempts(ctx, gen.CountInvoiceAttemptsParams{MerchantID: tid.UUID(), InvoiceID: invoiceID})
+			ordinal, err := q.CountCollectionAttempts(ctx, gen.CountCollectionAttemptsParams{MerchantID: tid.UUID(), InvoiceID: invoiceID})
 			if err != nil {
 				return err
 			}

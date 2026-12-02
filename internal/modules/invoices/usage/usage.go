@@ -195,7 +195,7 @@ func StartCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, 
 	if err != nil {
 		return err
 	}
-	if err := q.CreateInvoiceAttempt(ctx, gen.CreateInvoiceAttemptParams{ID: operation, MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, InvoiceID: invoice.ID,
+	if err := q.CreateCollectionAttempt(ctx, gen.CreateCollectionAttemptParams{ID: operation, MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, InvoiceID: invoice.ID,
 		Rail: rail, Status: "processing", Amount: amount, Currency: invoice.Currency, ExpiresAt: now.AddDate(1, 0, 0), RailState: state, PspID: psp, Now: now}); err != nil {
 		return err
 	}
@@ -221,7 +221,7 @@ func EndCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt
 	if succeeded {
 		status = "succeeded"
 	}
-	if _, err := q.SetInvoiceAttemptStatus(ctx, gen.SetInvoiceAttemptStatusParams{MerchantID: merchantID, ID: attempt, Status: status, Now: now}); err != nil {
+	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: merchantID, ID: attempt, Status: status, Now: now}); err != nil {
 		return err
 	}
 	n, err := q.EndUsageCollection(ctx, gen.EndUsageCollectionParams{MerchantID: merchantID, ID: invoiceID, AttemptID: attempt, NextAttemptAt: next, Now: now})
@@ -240,7 +240,7 @@ func EndCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt
 // customer acts), or uncollectible when terminal.
 func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, attempt uuid.UUID, failure billing.PaymentFailure, terminal bool, next *time.Time, now time.Time) error {
 	q := d.Gen(ctx)
-	if _, err := q.SetInvoiceAttemptStatus(ctx, gen.SetInvoiceAttemptStatusParams{MerchantID: merchantID, ID: attempt, Status: "failed", Now: now}); err != nil {
+	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: merchantID, ID: attempt, Status: "failed", Now: now}); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(failure)

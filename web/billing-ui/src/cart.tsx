@@ -62,7 +62,7 @@ export function Cart({
   const [invoice, setInvoice] = React.useState<Invoice>()
   const [error, setError] = React.useState<string>()
   const [busy, setBusy] = React.useState(false)
-  // One key per invoice attempt: a retry answers the same invoice.
+  // One key per collection attempt: a retry answers the same invoice.
   const [key, setKey] = React.useState(() => crypto.randomUUID())
 
   React.useEffect(() => {

@@ -532,11 +532,11 @@ func (s *Service) attemptDone(ctx context.Context, q *gen.Queries, invoice *Invo
 	if charge == nil || charge.AttemptID == uuid.Nil {
 		return nil
 	}
-	params := gen.SetInvoiceAttemptStatusParams{MerchantID: invoice.MerchantID, ID: charge.AttemptID, Status: status, Now: now}
+	params := gen.SetCollectionAttemptStatusParams{MerchantID: invoice.MerchantID, ID: charge.AttemptID, Status: status, Now: now}
 	if status == "succeeded" {
 		params.PaymentID, params.TransactionID = &charge.PaymentID, &charge.TransactionID
 	}
-	_, err := q.SetInvoiceAttemptStatus(ctx, params)
+	_, err := q.SetCollectionAttemptStatus(ctx, params)
 	return err
 }
 
@@ -553,7 +553,7 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, attemptID u
 		return err
 	}
 	now := s.now()
-	if _, err := q.SetInvoiceAttemptStatus(ctx, gen.SetInvoiceAttemptStatusParams{MerchantID: invoice.MerchantID, ID: attemptID, Status: "failed", Now: now}); err != nil {
+	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: invoice.MerchantID, ID: attemptID, Status: "failed", Now: now}); err != nil {
 		return err
 	}
 	if invoice.AttemptID == nil || *invoice.AttemptID != attemptID || !invoice.Live() {
@@ -586,7 +586,7 @@ func (s *Service) Pending(ctx context.Context, invoiceID, attemptID uuid.UUID, s
 	if err != nil || n == 0 {
 		return err
 	}
-	if _, err := q.SetInvoiceAttemptStatus(ctx, gen.SetInvoiceAttemptStatusParams{MerchantID: mid.UUID(), ID: attemptID, Status: string(status), Now: now}); err != nil {
+	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: mid.UUID(), ID: attemptID, Status: string(status), Now: now}); err != nil {
 		return err
 	}
 	if status != billing.InvoicePaymentRequiresAction {

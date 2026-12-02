@@ -681,7 +681,7 @@ func (s *Service) closeLocked(ctx context.Context, d *db.DB, invoice *Invoice, s
 		awaiting = invoice.AttemptID
 	}
 	if invoice.AttemptID != nil {
-		if _, err := q.SetInvoiceAttemptStatus(ctx, gen.SetInvoiceAttemptStatusParams{MerchantID: invoice.MerchantID, ID: *invoice.AttemptID, Status: attemptClosed(status), Now: now}); err != nil {
+		if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: invoice.MerchantID, ID: *invoice.AttemptID, Status: attemptClosed(status), Now: now}); err != nil {
 			return nil, err
 		}
 	}
@@ -747,7 +747,7 @@ func (s *Service) ExpireDue(ctx context.Context, batch int32) (int, error) {
 }
 
 // ExpiryMerchants lists merchants after the cursor with a live invoice or an
-// invoice attempt waiting on its customer past its expiry.
+// collection attempt waiting on its customer past its expiry.
 func ExpiryMerchants(ctx context.Context, database *db.DB, now time.Time, after uuid.UUID, limit int32) ([]uuid.UUID, error) {
 	return database.GenDirectory().ListInvoiceExpiryMerchants(ctx, gen.ListInvoiceExpiryMerchantsParams{Now: now, AfterMerchantID: after, MerchantLimit: limit})
 }

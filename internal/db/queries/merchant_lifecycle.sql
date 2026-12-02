@@ -99,11 +99,11 @@ SELECT count(*) FROM billing.psp_customers WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsRailCustomers :exec
 DELETE FROM billing.psp_customers WHERE merchant_id = $1;
 
--- name: CountMerchantRowsInvoiceAttempts :one
-SELECT count(*) FROM billing.invoice_attempts WHERE merchant_id = $1;
+-- name: CountMerchantRowsCollectionAttempts :one
+SELECT count(*) FROM billing.collection_attempts WHERE merchant_id = $1;
 
--- name: PurgeMerchantRowsInvoiceAttempts :exec
-DELETE FROM billing.invoice_attempts WHERE merchant_id = $1;
+-- name: PurgeMerchantRowsCollectionAttempts :exec
+DELETE FROM billing.collection_attempts WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsOperationLog :one
 SELECT count(*) FROM billing.operation_log WHERE merchant_id = $1;

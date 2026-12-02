@@ -1,11 +1,11 @@
--- billing.invoice_attempts.
+-- billing.collection_attempts.
 
--- name: GetInvoiceAttemptByID :one
-SELECT * FROM billing.invoice_attempts WHERE invoice_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
+-- name: GetCollectionAttemptByID :one
+SELECT * FROM billing.collection_attempts WHERE collection_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
   AND deleted_at IS NULL;
 
--- name: UpdateInvoiceAttempt :execrows
-UPDATE billing.invoice_attempts SET
+-- name: UpdateCollectionAttempt :execrows
+UPDATE billing.collection_attempts SET
     customer_id = sqlc.arg(customer_id)::uuid,
     rail = sqlc.arg(rail)::text,
     status = sqlc.arg(status)::text,
@@ -21,19 +21,19 @@ UPDATE billing.invoice_attempts SET
     rail_state = sqlc.narg(rail_state),
     psp_id = sqlc.arg(psp_id)::uuid,
     updated_at = sqlc.arg(updated_at)
-WHERE invoice_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
+WHERE collection_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
   AND deleted_at IS NULL
   AND invoice_id IS NOT NULL
   AND customer_id=sqlc.arg(customer_id)::uuid AND rail=sqlc.arg(rail)::text
   AND amount IS NOT DISTINCT FROM sqlc.narg(amount)::bigint AND currency IS NOT DISTINCT FROM sqlc.narg(currency)::text
   AND psp_id=sqlc.arg(psp_id)::uuid;
 
--- name: BindSolanaInvoiceAttempt :execrows
-UPDATE billing.invoice_attempts SET
+-- name: BindSolanaCollectionAttempt :execrows
+UPDATE billing.collection_attempts SET
     reference = sqlc.arg(reference),
     rail_state = sqlc.arg(rail_state),
     updated_at = sqlc.arg(updated_at)
-WHERE invoice_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
+WHERE collection_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
   AND rail = 'solana'
   AND status = 'requires_action'
   AND (reference IS NULL OR reference = sqlc.arg(reference))
@@ -42,23 +42,23 @@ WHERE invoice_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
 
 -- Binds a verified landed Solana transaction to the one purchase it settles.
 -- Zero rows: the purchase is already settled by another transaction. A unique
--- violation (invoice_attempts_transaction_id_key): the transaction already
+-- violation (collection_attempts_transaction_id_key): the transaction already
 -- settles another purchase.
 -- name: ClaimSolanaInvoiceSignature :execrows
-UPDATE billing.invoice_attempts SET transaction_id = sqlc.arg(signature)::text
-WHERE invoice_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+UPDATE billing.collection_attempts SET transaction_id = sqlc.arg(signature)::text
+WHERE collection_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND rail = 'solana'
   AND deleted_at IS NULL
   AND (transaction_id IS NULL OR transaction_id = sqlc.arg(signature)::text);
 
--- name: ExpireInvoiceAttempts :execrows
+-- name: ExpireCollectionAttempts :execrows
 -- The invoice expiry's: attempts still waiting on their customer past their
 -- expiry, a bounded batch.
-UPDATE billing.invoice_attempts
+UPDATE billing.collection_attempts
 SET status = 'expired', updated_at = sqlc.arg(now)
 WHERE deleted_at IS NULL
   AND ctid IN (
-    SELECT cs.ctid FROM billing.invoice_attempts cs
+    SELECT cs.ctid FROM billing.collection_attempts cs
     WHERE cs.merchant_id = sqlc.arg(merchant_id)::uuid
       AND cs.expires_at IS NOT NULL AND cs.expires_at < sqlc.arg(now)::timestamptz
       AND cs.status IN ('created', 'requires_action')
@@ -76,7 +76,7 @@ FOR SHARE OF p,c;
 
 -- name: CountInvoiceFailedAttemptsByPSP :many
 -- An invoice's failed attempts, by the PSP each went through.
-SELECT psp_id, count(*)::int AS failed FROM billing.invoice_attempts
+SELECT psp_id, count(*)::int AS failed FROM billing.collection_attempts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid
   AND status = 'failed' AND deleted_at IS NULL
 GROUP BY psp_id;

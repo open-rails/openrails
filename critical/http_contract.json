@@ -1059,13 +1059,13 @@
     },
     {
       "method": "GET",
-      "path": "/v1/app/invoices/{id}/payment-attempt",
+      "path": "/v1/app/invoices/{id}/collection-attempt",
       "auth": "application",
       "feature": ""
     },
     {
       "method": "GET",
-      "path": "/v1/me/invoices/{id}/payment-attempt",
+      "path": "/v1/me/invoices/{id}/collection-attempt",
       "auth": "customer",
       "feature": ""
     }

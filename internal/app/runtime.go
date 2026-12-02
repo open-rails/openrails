@@ -238,8 +238,8 @@ type Runtime struct {
 	WebhookDispatcher            *webhooks.WebhookDispatcher
 	DeduplicationService         *webhooks.DeduplicationService
 
-	PurchaseService       *payment.PurchaseService
-	InvoiceAttemptService *payment.InvoiceAttemptService
+	PurchaseService          *payment.PurchaseService
+	CollectionAttemptService *payment.CollectionAttemptService
 	// Invoices are purchases (#1168).
 	Invoices *invoices.Service
 	// Idempotency claims request keys (#1099).

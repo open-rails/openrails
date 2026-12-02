@@ -367,4 +367,33 @@ func TestCallbackContracts(t *testing.T) {
 		require.Len(t, effects, 1)
 		require.EqualValues(t, 3000, effects[0].Amount)
 	})
+	t.Run("OR-J28-S24/a-hosted-payment-settles-with-an-earlier-attempt-prefix", func(t *testing.T) {
+		a, p := newPaymentWorld(t)
+		sale := saleInput(t, a, p)
+		in := billing.CreateMyInvoiceParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal,
+			Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, in,
+			map[string]string{"Idempotency-Key": "earlier-collection"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var invoice billing.Invoice
+		require.NoError(t, json.Unmarshal(raw, &invoice))
+		sessions := p.core.CheckoutSessions()
+		require.Len(t, sessions, 1)
+		sessionID := sessions[0]["id"].(string)
+		_, err := p.core.CompleteCheckoutSession(t.Context(), sessionID)
+		require.ErrorIs(t, err, stripemock.ErrNoWebhook)
+		completed := p.core.CheckoutSessions()[0]
+		metadata := completed["metadata"].(map[string]any)
+		id, ok := strings.CutPrefix(metadata["order_attempt_id"].(string), "cat_")
+		require.True(t, ok, "new hosted pages name a collection attempt")
+		metadata["order_attempt_id"] = "iat_" + id
+		body := stripeNotice(t, "evt_earlier_collection", "checkout.session.completed", completed)
+		status, response := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
+		require.Equal(t, http.StatusOK, status, response)
+		settled, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceComplete, settled.Status)
+		require.NotNil(t, settled.Payment.PaymentID)
+		require.Len(t, p.effects(t), 1, "the provider charged once")
+	})
 }

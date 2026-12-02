@@ -4,7 +4,7 @@
 // baseline states its class (tables.go lists them):
 //   - permanent: the ledger, credit lots, payments, owed usage, usage receipts
 //     and card prints, receipts, operation authorizations, refusals, running charges,
-//     maintenance runs and destructive before-images; also an invoice attempt
+//     maintenance runs and destructive before-images; also an collection attempt
 //     that reached a provider, and a cost observation while its operation is
 //     open;
 //   - rows: deleted by the hourly cleanup;
@@ -13,7 +13,7 @@
 // Row periods: subscription_changes, operation_log, payment_attempts and
 // rebill_cycles 25 months; instruction-only
 // provider_intents 25 months after they last changed (the rest are
-// permanent); resolved operator_findings 12 months; invoice_attempts that
+// permanent); resolved operator_findings 12 months; collection_attempts that
 // never reached a provider 90 days, and unpaid closed invoices with none 397
 // days;
 // parked_provider_subscriptions 90 days after release; carts 30 days idle;

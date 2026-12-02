@@ -510,7 +510,7 @@ func SolanaDueSubscriptionSourceFromDB(d *db.DB) SolanaDueSubscriptionSource {
 }
 
 // SolanaLocalRecordResolverFromDB resolves pull-intent memo ids. Invoice
-// transfers settle through their reference ledger and invoice attempts; the
+// transfers settle through their reference ledger and collection attempts; the
 // retired price-purchase backfill is not reconstructed. (nil,nil) leaves an
 // unmatched wallet scan for operator review.
 func SolanaLocalRecordResolverFromDB(d *db.DB) SolanaLocalRecordResolver {

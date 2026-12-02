@@ -4380,7 +4380,7 @@
     {
       "id": "OR-J04-S78",
       "journey": "J04",
-      "name": "InvoicePayment reads back a pay whose answer was lost with getInvoicePaymentAttempt under its key, and retries a pay that never arrived under the same key: one attempt"
+      "name": "InvoicePayment reads back a pay whose answer was lost with getInvoiceCollectionAttempt under its key, and retries a pay that never arrived under the same key: one attempt"
     },
     {
       "id": "OR-J04-S79",
@@ -4746,6 +4746,11 @@
       "id": "OR-J28-S22",
       "journey": "J28",
       "name": "A tokenless CCBill delivery that one PSP of the account refuses for want of its token is refused for all of them, never accepted under a sibling PSP without a token; the right token reaches its own PSP"
+    },
+    {
+      "id": "OR-J28-S24",
+      "journey": "J28",
+      "name": "A Stripe-hosted payment started with an earlier attempt prefix settles the same invoice and charge"
     },
     {
       "id": "OR-J28-S23",

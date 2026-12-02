@@ -6,7 +6,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 )
 
-// CCBillSale is a CCBill NewSaleSuccess for an invoice attempt, as CCBill
+// CCBillSale is a CCBill NewSaleSuccess for an collection attempt, as CCBill
 // reported it: the subscription CCBill now bills, its first transaction,
 // the FlexForm sold and the amounts in rail minor units.
 type CCBillSale struct {

@@ -28,7 +28,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND pay_url_secret_hash = sqlc.a
 
 -- name: CountInvoiceDeclines :one
 -- Card attempts on an invoice the provider declined.
-SELECT count(*) FROM billing.invoice_attempts
+SELECT count(*) FROM billing.collection_attempts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid AND status = 'failed'
   AND deleted_at IS NULL;
 

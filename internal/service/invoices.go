@@ -455,7 +455,7 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 	case invoice.Origin == string(billing.InvoiceOriginUsage):
 		charged, replayed, err = s.payUsage(work, actor, invoice, pay, key)
 	default:
-		_, attemptErr := rt.DB.Gen(work).GetInvoiceAttempt(work, gen.GetInvoiceAttemptParams{MerchantID: mid.UUID(), ID: payment.InvoiceAttemptID(mid.UUID(), invoice.ID, "pay:"+key)})
+		_, attemptErr := rt.DB.Gen(work).GetCollectionAttempt(work, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: payment.CollectionAttemptID(mid.UUID(), invoice.ID, "pay:"+key)})
 		replayed = attemptErr == nil
 		charged, err = s.payInvoice(work, rt, actor, invoice, pay, "pay:"+key)
 	}
@@ -757,7 +757,7 @@ func (s *Service) openInvoiceOptions(ctx context.Context, invoice *invoices.Invo
 	if err != nil || len(options) == 0 {
 		return options, err
 	}
-	failed, err := s.rt.InvoiceAttemptService.FailedAttempts(ctx, invoice.ID)
+	failed, err := s.rt.CollectionAttemptService.FailedAttempts(ctx, invoice.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -798,7 +798,7 @@ func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor 
 	if page, ok := paymentpage.FromContext(ctx); ok && !page.SavedPaymentMethods {
 		customer = uuid.Nil
 	}
-	options, err := s.rt.InvoiceAttemptService.CustomerInvoiceOptions(ctx, customer, prices, products)
+	options, err := s.rt.CollectionAttemptService.CustomerInvoiceOptions(ctx, customer, prices, products)
 	if err != nil {
 		return nil, err
 	}
@@ -854,7 +854,7 @@ func (s *Service) invoicePaymentUsable(ctx context.Context, quote *invoices.Quot
 	if pay.solana == nil && pay.hosted == nil && inexact != nil {
 		return invoices.ErrOptionMissing
 	}
-	options, err := s.rt.InvoiceAttemptService.CustomerInvoiceOptions(ctx, customer.UUID(), quote.Prices(), quote.Products())
+	options, err := s.rt.CollectionAttemptService.CustomerInvoiceOptions(ctx, customer.UUID(), quote.Prices(), quote.Products())
 	if err != nil {
 		return err
 	}
@@ -863,7 +863,7 @@ func (s *Service) invoicePaymentUsable(ctx context.Context, quote *invoices.Quot
 		if err != nil {
 			return err
 		}
-		_, err = s.rt.InvoiceAttemptService.NewCardBilling(ctx, *option, pay.card.Billing)
+		_, err = s.rt.CollectionAttemptService.NewCardBilling(ctx, *option, pay.card.Billing)
 		return err
 	}
 	if pay.solana != nil {
@@ -871,7 +871,7 @@ func (s *Service) invoicePaymentUsable(ctx context.Context, quote *invoices.Quot
 		return err
 	}
 	if pay.hosted != nil {
-		if err := s.rt.InvoiceAttemptService.CheckReturnURL(ctx, pay.hosted.ReturnURL); err != nil {
+		if err := s.rt.CollectionAttemptService.CheckReturnURL(ctx, pay.hosted.ReturnURL); err != nil {
 			return err
 		}
 		option, err := payment.HostedOption(options, pay.hosted.PSPID)
@@ -907,7 +907,7 @@ func (s *Service) invoicePaymentUsable(ctx context.Context, quote *invoices.Quot
 // invoiceCustomerAllowed refuses every customer of a merchant whose provider
 // writes are fenced.
 func (s *Service) invoiceCustomerAllowed(ctx context.Context, _ billing.CustomerID) error {
-	if err := s.rt.InvoiceAttemptService.TakesInvoices(ctx); err != nil {
+	if err := s.rt.CollectionAttemptService.TakesInvoices(ctx); err != nil {
 		if errors.Is(err, payment.ErrProviderWritesDisabled) {
 			return err
 		}
@@ -918,7 +918,7 @@ func (s *Service) invoiceCustomerAllowed(ctx context.Context, _ billing.Customer
 
 type invoiceRuntime struct {
 	Invoices    *invoices.Service
-	Attempts    *payment.InvoiceAttemptService
+	Attempts    *payment.CollectionAttemptService
 	Idempotency *idempotency.Store
 	DB          interface {
 		Gen(context.Context) *gen.Queries
@@ -930,10 +930,10 @@ func (s *Service) invoiceRuntime() (*invoiceRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	if rt.Invoices == nil || rt.InvoiceAttemptService == nil || rt.Idempotency == nil || rt.DB == nil || rt.PriceService == nil || rt.ProductService == nil || rt.PaymentMethodService == nil {
+	if rt.Invoices == nil || rt.CollectionAttemptService == nil || rt.Idempotency == nil || rt.DB == nil || rt.PriceService == nil || rt.ProductService == nil || rt.PaymentMethodService == nil {
 		return nil, errors.New("billing service: invoices unavailable")
 	}
-	return &invoiceRuntime{Invoices: rt.Invoices, Attempts: rt.InvoiceAttemptService, Idempotency: rt.Idempotency, DB: rt.DB}, nil
+	return &invoiceRuntime{Invoices: rt.Invoices, Attempts: rt.CollectionAttemptService, Idempotency: rt.Idempotency, DB: rt.DB}, nil
 }
 
 func invoiceDigest(v any) []byte {

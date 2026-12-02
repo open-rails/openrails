@@ -17,7 +17,7 @@ import type { BillingClient, InvoiceResult } from "./client/client"
 import { BillingError, isBillingError } from "./client/errors"
 import type {
   Invoice,
-  InvoicePaymentAttempt,
+  CollectionAttempt,
   InvoicePaymentInput,
   PaymentMethod,
 } from "./client/types"
@@ -428,10 +428,10 @@ export function InvoicePayment({
   // was taken under the key or it cannot be read now, and the key stays for
   // the retry.
   const recover = async (): Promise<InvoiceResult | undefined> => {
-    let attempt: InvoicePaymentAttempt
+    let attempt: CollectionAttempt
     let current: Invoice
     try {
-      attempt = await client.getInvoicePaymentAttempt(invoice.id, key)
+      attempt = await client.getInvoiceCollectionAttempt(invoice.id, key)
       current = await client.getInvoice(invoice.id)
     } catch {
       return undefined
