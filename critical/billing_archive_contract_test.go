@@ -194,15 +194,6 @@ func TestBillingArchive(t *testing.T) {
 		access, err := target.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"archive:comp"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["archive:comp"])
-		local, err := targetWorld.engine.LocalMerchant(target.MerchantID())
-		require.NoError(t, err)
-		_, err = local.ExportNotificationOrdering(t.Context())
-		require.ErrorContains(t, err, "ordering-state restoration")
-		// This fixture had no notification channel before moving its book.
-		require.NoError(t, local.RestoreNotificationOrdering(t.Context(), billing.NotificationOrderingSnapshot{MerchantID: target.MerchantID()}))
-		ordering, err := local.ExportNotificationOrdering(t.Context())
-		require.NoError(t, err)
-		require.Empty(t, ordering.Ordering)
 		require.Empty(t, accountNotices(t, inbox, actor.alice.ID), "a financial restore must not replay old inbox messages")
 		balance(t, target, customer, 12345, 0, 12345)
 		restored, err := target.GetCustomer(t.Context(), customer)
@@ -284,20 +275,18 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		merchants := pgx.Identifier{target.schema, "merchants"}.Sanitize()
 		var writes string
-		var rebillsHeld, destructiveArmed, inboxHeld bool
+		var rebillsHeld, destructiveArmed bool
 		readControls := func() error {
-			return target.pool.QueryRow(t.Context(), "SELECT writes, rebills_held, destructive_armed, inbox_restore_required FROM "+merchants+" WHERE id=$1", merchant).
-				Scan(&writes, &rebillsHeld, &destructiveArmed, &inboxHeld)
+			return target.pool.QueryRow(t.Context(), "SELECT writes, rebills_held, destructive_armed FROM "+merchants+" WHERE id=$1", merchant).
+				Scan(&writes, &rebillsHeld, &destructiveArmed)
 		}
 		require.NoError(t, readControls())
-		require.False(t, inboxHeld, "the prepared destination has a new merchant's controls")
 		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err, "the same destination emptied takes the restore")
 		require.NoError(t, readControls())
 		require.Equal(t, "readonly", writes)
 		require.True(t, rebillsHeld)
 		require.False(t, destructiveArmed)
-		require.True(t, inboxHeld)
 	})
 	t.Run("OR-J31-S18/a-merchant-that-approved-a-proposal-exports-and-restores", func(t *testing.T) {
 		// CCBill charged a member canceled before it: an advisory pull raises

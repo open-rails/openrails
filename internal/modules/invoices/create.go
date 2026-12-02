@@ -366,11 +366,12 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 				return err
 			}
 		}
+		before := invoice.BillingInvoice
 		invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
 		if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, billing.InvoiceHostEvent{}); err != nil {
 			return err
 		}
-		return notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID)
+		return notificationinbox.WithdrawInvoice(ctx, d, before)
 	})
 	if err != nil {
 		return nil, err

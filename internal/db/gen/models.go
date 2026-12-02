@@ -738,8 +738,6 @@ type BillingMerchant struct {
 	DestructiveArmed bool
 	// When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.
 	FirstPullCompletedAt *time.Time
-	// Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.
-	InboxRestoreRequired bool
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
@@ -793,8 +791,12 @@ type BillingMoneyAccount struct {
 	UsageDueAt *time.Time
 	// When its unposted usage and running charges next post: the end of the accounting-zone day of the oldest. NULL with none.
 	UsagePostDueAt *time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.
+	LowAlertedAt *time.Time
+	// When its depleted alert was told, nothing left to spend; NULL while armed: spending capacity back.
+	DepletedAlertedAt *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // Each change in a customer's MRR in one currency (new, expansion, contraction, churn, reactivation, correction): the history MRR reports sum. Retention: permanent, never pruned.
@@ -874,14 +876,11 @@ type BillingMrrRiskEpisode struct {
 	MrrAtExit      *int64
 }
 
-// A revision counter per customer inbox notice (e.g. a failed payment on one subscription), so its publishes and withdrawals reach the account inbox in order.
-type BillingNotificationIssueRevision struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	IssueKey    string
-	Revision    int64
-	Withdrawn   bool
-	SourceEvent *uuid.UUID
+// User Intelligence's inbox queue (notify/river): the last version it numbered for each customer notice OpenRails publishes or withdraws, by inbox recipient. Written only by the queue in the billing transaction; erased with its recipient.
+type BillingNotificationVersion struct {
+	Recipient uuid.UUID
+	ID        string
+	Version   int64
 }
 
 // History of every write OpenRails sends to a PSP or card vault: one row per phase (attempting, succeeded, failed...), the first written before the call. Retention: rows are deleted 25 months (761 days) after occurred_at.

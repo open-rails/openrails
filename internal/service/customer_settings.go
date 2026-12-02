@@ -317,8 +317,8 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 			return err
 		}
 		// A credit line moves what an arrears customer may spend, and may
-		// make it one: its watch follows, re-armed as by a funding.
-		if err := db.MarkBalanceChanged(ctx, q, mid, c.customer, string(limit.Currency), true, false); err != nil {
+		// make it one: its alerts are checked again.
+		if err := db.MarkBalanceChanged(ctx, q, mid, c.customer, string(limit.Currency)); err != nil {
 			return err
 		}
 	}

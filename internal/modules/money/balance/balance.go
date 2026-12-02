@@ -170,10 +170,6 @@ type Transaction struct {
 	At time.Time
 }
 
-// fundingTypes re-arm a customer's balance notices: money added to its
-// balance, and debt it paid.
-var fundingTypes = map[Type]bool{Deposit: true, OwedPayment: true}
-
 // LockCustomer takes the customer's spend lock (its customers row FOR NO KEY
 // UPDATE): every movement of its balance serializes on it. A no-op when the
 // transaction holds it.
@@ -238,8 +234,7 @@ func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingBalanceTrans
 		return gen.BillingBalanceTransaction{}, false, fmt.Errorf("balance: move %s's balance: %w", t.Customer, err)
 	}
 	if err := db.RecordBalanceChange(ctx, b.q, db.BalanceChange{
-		MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency,
-		Funded: fundingTypes[t.Type], Expired: t.Type == Expire,
+		MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Expired: t.Type == Expire,
 	}); err != nil {
 		return gen.BillingBalanceTransaction{}, false, err
 	}

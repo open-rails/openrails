@@ -140,7 +140,7 @@ func (s *MoneyService) upsertAccountSettingsTx(ctx context.Context, customer ide
 		return nil, err
 	}
 	// Billing mode can change the balance thresholds.
-	if err := db.MarkBalanceChanged(ctx, s.db.Gen(ctx), cur.MerchantID, cur.CustomerID, cur.Currency, false, false); err != nil {
+	if err := db.MarkBalanceChanged(ctx, s.db.Gen(ctx), cur.MerchantID, cur.CustomerID, cur.Currency); err != nil {
 		return nil, err
 	}
 	return s.GetAccountSettings(ctx, customer, currency)

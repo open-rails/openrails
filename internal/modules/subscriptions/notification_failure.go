@@ -42,6 +42,19 @@ func UnpaidEndOptions(ctx context.Context, d *db.DB, sub *models.Subscription) E
 	return EffectOptions{EndedReason: PremiumEndReasonExpired, Notice: billing.NotificationData{AmountDue: amount, Currency: currency}}
 }
 
+// retriesLeft is how many more times sub's renewal is retried while it is in
+// dunning on OpenRails' schedule; nil otherwise.
+func retriesLeft(ctx context.Context, d *db.DB, sub *models.Subscription) (*int, error) {
+	if !inDunningStatus(sub.Status) {
+		return nil, nil
+	}
+	view, err := dunningOf(ctx, d, sub, sub.Price)
+	if err != nil {
+		return nil, err
+	}
+	return view.RetriesLeft, nil
+}
+
 // subscriptionFailureNotice describes the committed collection decision. It
 // never derives a retry promise from a decline code alone.
 func subscriptionFailureNotice(sub *models.Subscription, failure *FailMembershipParams, held bool) billing.NotificationData {

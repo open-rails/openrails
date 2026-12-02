@@ -31,16 +31,6 @@ func (q *Queries) ActiveCustomerSubscriptionExists(ctx context.Context, arg Acti
 	return active, err
 }
 
-const clearInboxRestore = `-- name: ClearInboxRestore :exec
-UPDATE billing.merchants SET inbox_restore_required = false
-WHERE id = $1::uuid AND inbox_restore_required
-`
-
-func (q *Queries) ClearInboxRestore(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, clearInboxRestore, merchantID)
-	return err
-}
-
 const getNotificationFactForDelivery = `-- name: GetNotificationFactForDelivery :one
 SELECT data, occurred_at FROM billing.eventlog_events
 WHERE merchant_id=$1::uuid AND id=$2::text AND erased_at IS NULL
@@ -64,56 +54,24 @@ func (q *Queries) GetNotificationFactForDelivery(ctx context.Context, arg GetNot
 	return i, err
 }
 
-const inboxRestoreRequired = `-- name: InboxRestoreRequired :one
-SELECT EXISTS (SELECT 1 FROM billing.merchants
-WHERE id = $1::uuid AND inbox_restore_required)::boolean AS required
+const invoiceAwaitedCustomer = `-- name: InvoiceAwaitedCustomer :one
+SELECT EXISTS (SELECT 1 FROM billing.collection_attempts
+WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
+  AND status IN ('requires_action', 'failed'))::boolean AS awaited
 `
 
-// Whether a billing restore still blocks the merchant's inbox publication.
-func (q *Queries) InboxRestoreRequired(ctx context.Context, merchantID uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, inboxRestoreRequired, merchantID)
-	var required bool
-	err := row.Scan(&required)
-	return required, err
+type InvoiceAwaitedCustomerParams struct {
+	MerchantID uuid.UUID
+	InvoiceID  uuid.UUID
 }
 
-const listNotificationOrdering = `-- name: ListNotificationOrdering :many
-SELECT customer_id, issue_key, revision, withdrawn, source_event FROM billing.notification_issue_revisions
-WHERE merchant_id = $1::uuid ORDER BY customer_id, issue_key
-`
-
-type ListNotificationOrderingRow struct {
-	CustomerID  uuid.UUID
-	IssueKey    string
-	Revision    int64
-	Withdrawn   bool
-	SourceEvent *uuid.UUID
-}
-
-func (q *Queries) ListNotificationOrdering(ctx context.Context, merchantID uuid.UUID) ([]ListNotificationOrderingRow, error) {
-	rows, err := q.db.Query(ctx, listNotificationOrdering, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListNotificationOrderingRow
-	for rows.Next() {
-		var i ListNotificationOrderingRow
-		if err := rows.Scan(
-			&i.CustomerID,
-			&i.IssueKey,
-			&i.Revision,
-			&i.Withdrawn,
-			&i.SourceEvent,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+// Whether an attempt on the invoice awaited the customer or failed: durable
+// evidence of an authentication notice a later attempt no longer shows.
+func (q *Queries) InvoiceAwaitedCustomer(ctx context.Context, arg InvoiceAwaitedCustomerParams) (bool, error) {
+	row := q.db.QueryRow(ctx, invoiceAwaitedCustomer, arg.MerchantID, arg.InvoiceID)
+	var awaited bool
+	err := row.Scan(&awaited)
+	return awaited, err
 }
 
 const listRestoredProductSubscriptions = `-- name: ListRestoredProductSubscriptions :many
@@ -163,15 +121,6 @@ func (q *Queries) ListRestoredProductSubscriptions(ctx context.Context, arg List
 	return items, nil
 }
 
-const lockNotificationOrdering = `-- name: LockNotificationOrdering :exec
-SELECT pg_advisory_xact_lock(hashtextextended('openrails.notification_ordering:' || $1::uuid::text, 0))
-`
-
-func (q *Queries) LockNotificationOrdering(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, lockNotificationOrdering, merchantID)
-	return err
-}
-
 const notificationFactExists = `-- name: NotificationFactExists :one
 SELECT EXISTS (SELECT 1 FROM billing.eventlog_events
                WHERE merchant_id=$1::uuid AND id=$2::text)::boolean AS found
@@ -214,98 +163,6 @@ func (q *Queries) PremiumEndedNotificationExistsSince(ctx context.Context, arg P
 	var found bool
 	err := row.Scan(&found)
 	return found, err
-}
-
-const publishNotificationIssue = `-- name: PublishNotificationIssue :one
-INSERT INTO billing.notification_issue_revisions AS current (merchant_id, customer_id, issue_key, revision, withdrawn, source_event)
-VALUES ($1::uuid, $2::uuid, $3::text, 1, false, $4::uuid)
-ON CONFLICT (merchant_id, customer_id, issue_key) DO UPDATE SET
-    revision = CASE WHEN NOT current.withdrawn AND current.source_event IS NOT DISTINCT FROM EXCLUDED.source_event
-                    THEN current.revision ELSE current.revision + 1 END,
-    withdrawn = false, source_event = EXCLUDED.source_event
-RETURNING revision
-`
-
-type PublishNotificationIssueParams struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	IssueKey    string
-	SourceEvent *uuid.UUID
-}
-
-// An issue's next revision: unchanged when it already publishes this source
-// fact, else one more.
-func (q *Queries) PublishNotificationIssue(ctx context.Context, arg PublishNotificationIssueParams) (int64, error) {
-	row := q.db.QueryRow(ctx, publishNotificationIssue,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.IssueKey,
-		arg.SourceEvent,
-	)
-	var revision int64
-	err := row.Scan(&revision)
-	return revision, err
-}
-
-const requireInboxRestore = `-- name: RequireInboxRestore :execrows
-UPDATE billing.merchants SET inbox_restore_required = true WHERE id = $1::uuid
-`
-
-// A billing restore blocks the inbox until its ordering is restored.
-func (q *Queries) RequireInboxRestore(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, requireInboxRestore, merchantID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const restoreNotificationIssue = `-- name: RestoreNotificationIssue :one
-INSERT INTO billing.notification_issue_revisions AS current (merchant_id, customer_id, issue_key, revision, withdrawn, source_event)
-VALUES ($1::uuid, $2::uuid, $3::text, $4::bigint,
-        $5::boolean, $6::uuid)
-ON CONFLICT (merchant_id, customer_id, issue_key) DO UPDATE SET
-    revision = EXCLUDED.revision, withdrawn = EXCLUDED.withdrawn, source_event = EXCLUDED.source_event
-WHERE current.revision < EXCLUDED.revision
-   OR (current.revision = EXCLUDED.revision AND current.withdrawn = EXCLUDED.withdrawn
-       AND current.source_event IS NOT DISTINCT FROM EXCLUDED.source_event)
-RETURNING revision
-`
-
-type RestoreNotificationIssueParams struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	IssueKey    string
-	Revision    int64
-	Withdrawn   bool
-	SourceEvent *uuid.UUID
-}
-
-// Merges one issue of a source snapshot, never lowering a known revision: no
-// row when newer state differs.
-func (q *Queries) RestoreNotificationIssue(ctx context.Context, arg RestoreNotificationIssueParams) (int64, error) {
-	row := q.db.QueryRow(ctx, restoreNotificationIssue,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.IssueKey,
-		arg.Revision,
-		arg.Withdrawn,
-		arg.SourceEvent,
-	)
-	var revision int64
-	err := row.Scan(&revision)
-	return revision, err
-}
-
-const shareNotificationOrdering = `-- name: ShareNotificationOrdering :exec
-SELECT pg_advisory_xact_lock_shared(hashtextextended('openrails.notification_ordering:' || $1::uuid::text, 0))
-`
-
-// One merchant's account-notification ordering. Producers share it until they
-// commit; an ordering export or restore holds it alone.
-func (q *Queries) ShareNotificationOrdering(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, shareNotificationOrdering, merchantID)
-	return err
 }
 
 const subscriptionNotificationAccess = `-- name: SubscriptionNotificationAccess :one
@@ -353,25 +210,4 @@ func (q *Queries) SubscriptionNotificationAccess(ctx context.Context, arg Subscr
 	var i SubscriptionNotificationAccessRow
 	err := row.Scan(&i.Retained, &i.RetainedUntil, &i.ClosedAt)
 	return i, err
-}
-
-const withdrawNotificationIssue = `-- name: WithdrawNotificationIssue :one
-UPDATE billing.notification_issue_revisions SET revision = revision + 1, withdrawn = true, source_event = NULL
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND issue_key = $3::text AND NOT withdrawn
-RETURNING revision
-`
-
-type WithdrawNotificationIssueParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	IssueKey   string
-}
-
-// Withdraws a published issue; none when it never was or is withdrawn.
-func (q *Queries) WithdrawNotificationIssue(ctx context.Context, arg WithdrawNotificationIssueParams) (int64, error) {
-	row := q.db.QueryRow(ctx, withdrawNotificationIssue, arg.MerchantID, arg.CustomerID, arg.IssueKey)
-	var revision int64
-	err := row.Scan(&revision)
-	return revision, err
 }

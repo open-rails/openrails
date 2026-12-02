@@ -161,7 +161,6 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | --- | ---: | --- |
 | [admission_support.sql](../internal/db/queries/admission_support.sql) | 1 | `customers` |
 | [balance.sql](../internal/db/queries/balance.sql) | 5 | `balance_transactions`, `credit_lots`, `money_accounts` |
-| [balance_alerts.sql](../internal/db/queries/balance_alerts.sql) | 2 | `notification_issue_revisions` |
 | [carts.sql](../internal/db/queries/carts.sql) | 3 | `carts` |
 | [catalog_applications.sql](../internal/db/queries/catalog_applications.sql) | 2 | `catalog_applications`, `merchants` |
 | [catalog_definitions.sql](../internal/db/queries/catalog_definitions.sql) | 1 | `catalog_meters` |
@@ -206,7 +205,6 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [metering_catalog.sql](../internal/db/queries/metering_catalog.sql) | 3 | `catalog_meters`, `prices` |
 | [money_accounts.sql](../internal/db/queries/money_accounts.sql) | 7 | `money_accounts` |
 | [mrr.sql](../internal/db/queries/mrr.sql) | 12 | `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`, `mrr_risk_episodes`, `subscription_mrr` |
-| [notifications.sql](../internal/db/queries/notifications.sql) | 15 | `eventlog_events`, `merchants`, `notification_issue_revisions`, `product_access`, `subscriptions` |
 | [operation_log.sql](../internal/db/queries/operation_log.sql) | 2 | `operation_log` |
 | [parking.sql](../internal/db/queries/parking.sql) | 3 | `parked_provider_subscriptions`, `operator_findings` |
 | [payment_attempts.sql](../internal/db/queries/payment_attempts.sql) | 2 | `payment_attempts` |
@@ -264,7 +262,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `invoice_lines`, `invoices`, `leases`
 - `limit_windows`, `maintenance_runs`, `mandates`
 - `merchants`, `money_accounts`, `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`
-- `mrr_risk_episodes`, `notification_issue_revisions`, `operation_log`
+- `mrr_risk_episodes`, `notification_versions`, `operation_log`
 - `parked_provider_subscriptions`, `payment_attempts`, `payment_methods`, `payments`
 - `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `products`
 - `provider_bills`, `provider_catalog_objects`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`, `provider_schedules`, `provisioning_tokens`

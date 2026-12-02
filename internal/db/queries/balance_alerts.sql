@@ -1,19 +1,22 @@
--- name: OpenBalanceAlert :execrows
-INSERT INTO billing.notification_issue_revisions AS r (merchant_id, customer_id, issue_key, revision, withdrawn, source_event)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(issue_key)::text, 1, false, sqlc.arg(source_event)::uuid)
-ON CONFLICT (merchant_id, customer_id, issue_key) DO UPDATE
-SET revision=r.revision+1, withdrawn=false, source_event=EXCLUDED.source_event
-WHERE r.withdrawn;
-
--- name: CloseBalanceAlerts :exec
-UPDATE billing.notification_issue_revisions SET revision=revision+1, withdrawn=true, source_event=NULL
+-- name: GetBalanceAlerts :one
+-- An account's alert state, locked for its check: when each alert was told
+-- in its current crossing, NULL while armed.
+SELECT low_alerted_at, depleted_alerted_at FROM billing.money_accounts
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
-  AND issue_key=ANY(sqlc.arg(issue_keys)::text[]) AND NOT withdrawn;
+  AND currency=sqlc.arg(currency)::text
+FOR NO KEY UPDATE;
 
--- name: ListOpenBalanceAlerts :many
-SELECT issue_key FROM billing.notification_issue_revisions
+-- name: SetBalanceAlerts :exec
+UPDATE billing.money_accounts
+SET low_alerted_at=sqlc.narg(low_alerted_at)::timestamptz, depleted_alerted_at=sqlc.narg(depleted_alerted_at)::timestamptz
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
-  AND issue_key=ANY(sqlc.arg(issue_keys)::text[]) AND NOT withdrawn;
+  AND currency=sqlc.arg(currency)::text;
+
+-- name: RearmLowBalanceAlerts :exec
+-- A changed low line re-arms its currency's low alert.
+UPDATE billing.money_accounts SET low_alerted_at=NULL
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
+  AND currency=ANY(sqlc.arg(currencies)::text[]) AND low_alerted_at IS NOT NULL;
 
 -- name: LockBalanceCustomers :exec
 SELECT id FROM billing.customers

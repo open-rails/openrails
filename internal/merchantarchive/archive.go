@@ -309,12 +309,6 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 		if err := landReadonly(ctx, q, id, restoreNow); err != nil {
 			return err
 		}
-		// Hold the inbox in the same transaction as the restored book.
-		if n, err := q.RequireInboxRestore(ctx, id.UUID()); err != nil {
-			return err
-		} else if n != 1 {
-			return fmt.Errorf("restore: merchant %s inbox hold was not written", id)
-		}
 		// The archive carries no payment rollups: they are rebuilt from the
 		// payments it restored. Balances are proved at commit.
 		if err := paymentlog.Rebuild(ctx, q, id.UUID(), db.BusinessTimeOf(q, restoreNow)); err != nil {

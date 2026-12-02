@@ -5188,6 +5188,11 @@
       "name": "A customer's own low-balance line is an alert setting, not an account: it beats the merchant's line and clearing it inherits the merchant's again; a line in a currency the customer holds nothing in lists no balance there and decides no billing mode, so a credit line set later still opens that account in arrears"
     },
     {
+      "id": "OR-J25-S52",
+      "journey": "J25",
+      "name": "A low-balance alert is told once a crossing: a check while still low tells nothing, the balance back above its line re-arms it and the next crossing is told; a changed low line, a line changed back included, re-tells low at it and never depleted"
+    },
+    {
       "id": "OR-J25-S50",
       "journey": "J25",
       "name": "An expiring credit lot with a running charge sends the host a depletion event"
@@ -5411,6 +5416,31 @@
       "id": "OR-J39-S48",
       "journey": "J39",
       "name": "A message an outage holds fails send_failed once MaxWait old, and one the cap holds that long ends rate_limited"
+    },
+    {
+      "id": "OR-J39-S49",
+      "journey": "J39",
+      "name": "Two subscriptions failing on one expired card each show their payment and card notices; a card-updater replacement withdraws the card notices, the paid renewals withdraw the payment notices, and a later failure shows them again, unread"
+    },
+    {
+      "id": "OR-J39-S50",
+      "journey": "J39",
+      "name": "A failed renewal's payment notice carries the retries left; the next declined retry updates the same notice in place with one fewer and marks it unread, and emails nothing more"
+    },
+    {
+      "id": "OR-J39-S51",
+      "journey": "J39",
+      "name": "A provider renewal in dunning whose grace ends unanswered turns unverified and keeps its payment notice: an unverified renewal is no evidence"
+    },
+    {
+      "id": "OR-J39-S52",
+      "journey": "J39",
+      "name": "A renewal's authentication notice is withdrawn when its invoice closes after a retry reset the invoice's payment status: the attempt that awaited the customer is the evidence"
+    },
+    {
+      "id": "OR-J39-S53",
+      "journey": "J39",
+      "name": "A canceled subscription whose access ended shows its access-ended notice; restored by the provider's rebill, the notice is withdrawn"
     },
     {
       "id": "OR-J37-S76",

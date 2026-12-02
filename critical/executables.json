@@ -3300,6 +3300,9 @@
     "OR-J25-S51": [
       "TestLowBalanceAmounts/OR-J25-S51/a-customers-own-line-is-an-alert-setting-not-an-account"
     ],
+    "OR-J25-S52": [
+      "TestBalanceActions/OR-J25-S52/an-alert-is-told-once-a-crossing-and-re-arms-above-its-line-or-at-a-new-line"
+    ],
     "OR-J25-S50": [
       "TestBalanceActions/OR-J25-S50/a-lapsing-lot-with-a-running-charge-tells-the-host"
     ],
@@ -3457,6 +3460,21 @@
       "TestCustomerMessages/OR-J39-S48/an-outage-or-the-cap-ends-a-message-once-it-is-too-old-to-wait",
       "TestCustomerMessages/OR-J39-S48/an-outage-or-the-cap-ends-a-message-once-it-is-too-old-to-wait/outage",
       "TestCustomerMessages/OR-J39-S48/an-outage-or-the-cap-ends-a-message-once-it-is-too-old-to-wait/cap"
+    ],
+    "OR-J39-S49": [
+      "TestNoticesFollowState/OR-J39-S49/two-subscriptions-on-one-expired-card-show-and-clear-their-notices"
+    ],
+    "OR-J39-S50": [
+      "TestNoticesFollowState/OR-J39-S50/a-payment-notices-retry-count-updates-in-place-under-one-id"
+    ],
+    "OR-J39-S51": [
+      "TestNoticesFollowState/OR-J39-S51/a-payment-notice-stays-while-provider-dunning-turns-unverified"
+    ],
+    "OR-J39-S52": [
+      "TestNoticesFollowState/OR-J39-S52/a-renewals-authentication-notice-is-withdrawn-when-its-retried-invoice-closes"
+    ],
+    "OR-J39-S53": [
+      "TestNoticesFollowState/OR-J39-S53/a-restored-subscription-withdraws-its-access-ended-notice"
     ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"

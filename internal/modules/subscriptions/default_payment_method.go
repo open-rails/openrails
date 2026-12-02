@@ -358,7 +358,7 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 			return nil, nil, err
 		}
 		for _, currency := range currencies {
-			if err := db.MarkBalanceChanged(ctx, q, merchantID, c.Customer, currency, false, false); err != nil {
+			if err := db.MarkBalanceChanged(ctx, q, merchantID, c.Customer, currency); err != nil {
 				return nil, nil, err
 			}
 		}

@@ -15,7 +15,7 @@ OpenRails records each committed billing fact in an ordered, retained event log 
 
 **Reading.** Both tables are keyed by `merchant_id`: a stream row per merchant, its facts by position and unique by id. `eventlog.List` reads the merchant's rows of `eventlog_events` and `eventlog_streams` in one read snapshot through the helpers module's `eventlog.Log`. OpenRails keeps no reader state. A cursor below the stream's floor is `410 event_cursor_expired`; a malformed one, or one from another merchant or filter, is `400 invalid_cursor`. `CleanupExpiredDataWorker` calls `eventlog.Prune` (bounded batches; `AdvanceEventLogFloor` records the floor, so expiry is told apart from an empty page).
 
-**Balance notices.** `MoneyService.ApplyBalanceAction` checks the live balance in the transaction that changed it. An alert episode opens once in `notification_issue_revisions` and records the host event and customer notice atomically. Crossing both thresholds in one transaction produces the two host events and one depleted customer notice. Funding above a line re-arms its alert. A credit expiration that depletes a balance records reason `expired`. Running accrual schedules its own future check. Balance facts are sent through the configured customer email path.
+**Balance notices.** `MoneyService.ApplyBalanceAction` checks the live balance in the transaction that changed it. An alert is open while the balance is at or under its line. `tellBalanceAlerts` reads the account's alert state (`money_accounts.low_alerted_at`, `depleted_alerted_at`, locked with `GetBalanceAlerts`) and tells an open alert whose column is NULL, setting it, so a crossing is told once and the host event and customer notice commit together. A column is cleared, re-arming its alert, when the balance is back above that alert's line, by any movement (a funding, a give-back, a credit line), or when its own line changes (`RearmLowBalanceAlerts`); the depleted alert ignores the low line. While a lapsed lot awaits its expiry nothing re-arms: the expiry owns the crossing. Crossing both thresholds in one transaction produces the two host events and one depleted customer notice. A credit expiration that depletes a balance records reason `expired`. Running accrual schedules its own future check. Balance facts are sent through the configured customer email path.
 
 ## Interfaces
 
@@ -56,7 +56,7 @@ Checks:
 - `Client.EventReader` maps `invalid_cursor` and `event_cursor_expired` the same way for both clients.
 
 ### 6. Data lifecycle
-`internal/retention/tables.go` classes `eventlog_events` as rows (event retention) and `eventlog_streams` and `notification_issue_revisions` as state; each table comment states its class. None is partitioned. A customer's SCIM erasure clears its notification facts in the log (`eventlog.EraseCustomer`, under the stream's lock, so a fact committing beside it is cleared too) and keeps its host facts, which are billing; a merchant purge clears the merchant's notification facts under the same lock (`PurgeMerchantNotificationFacts`). Both keep each cleared fact's position and id so a cursor resting on it reads on; no read lists it.
+`internal/retention/tables.go` classes `eventlog_events` as rows (event retention) and `eventlog_streams` as state; each table comment states its class. None is partitioned. A customer's SCIM erasure clears its notification facts in the log (`eventlog.EraseCustomer`, under the stream's lock, so a fact committing beside it is cleared too) and keeps its host facts, which are billing; a merchant purge clears the merchant's notification facts under the same lock (`PurgeMerchantNotificationFacts`). Both keep each cleared fact's position and id so a cursor resting on it reads on; no read lists it.
 
 Checks:
 - `CleanupExpiredDataWorker.sweepDeployment` prunes the log in bounded batches, at `retention.EventLog`, 90 days.
@@ -82,6 +82,6 @@ Checks:
 
 - OR-J09-S01, OR-J09-S04, OR-J13-S01, OR-J14-S05 and OR-J22-S04 commit or roll back facts with their domain transaction; OR-J31-S01 restores into a new stream where source cursors answer `event_cursor_expired`.
 - OR-J39-S30: a customer's erasure clears its notification facts, keeps its billing facts and other customers', and a cursor resting on an erased fact reads on.
-- Balance notices: OR-J25-S04, OR-J25-S37, OR-J25-S40, OR-J25-S41, OR-J25-S42, OR-J25-S47, OR-J25-S48, OR-J25-S49.
+- Balance notices: OR-J25-S04, OR-J25-S37, OR-J25-S40, OR-J25-S41, OR-J25-S42, OR-J25-S47, OR-J25-S48, OR-J25-S49, OR-J25-S52 (told once a crossing, re-armed above its line or at a new line, depleted never re-told by the low line).
 - OR-J39-S35: cursors past retention expire before and after pruning; a caught-up cursor reads on, and a pruned fact's id can be recorded again.
 - Gaps: `internal/eventlog` has no tests of its own.

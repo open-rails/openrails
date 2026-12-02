@@ -293,7 +293,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 		}
 		// Each balance now spends only what it holds, watched as a prepaid one.
 		for _, currency := range currencies {
-			if err := db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency, false, false); err != nil {
+			if err := db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency); err != nil {
 				return err
 			}
 		}

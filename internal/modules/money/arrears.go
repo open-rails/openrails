@@ -109,7 +109,7 @@ func (s *MoneyService) ensureSettingsRowTx(ctx context.Context, q *gen.Queries, 
 		return err
 	}
 	// The new credit terms can change the balance thresholds.
-	return db.MarkBalanceChanged(ctx, q, tenantID, customerID, normalizeCurrency(currency), false, false)
+	return db.MarkBalanceChanged(ctx, q, tenantID, customerID, normalizeCurrency(currency))
 }
 
 // GetOutstandingOwed returns the customer's arrears exposure in currency, read

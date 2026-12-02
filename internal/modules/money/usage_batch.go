@@ -94,7 +94,7 @@ func (s *MoneyService) FinishUsageActions(ctx context.Context, q *gen.Queries, c
 			return err
 		}
 		for _, customer := range accounts {
-			if err := db.MarkBalanceChanged(ctx, q, merchantID, customer, currency, false, false); err != nil {
+			if err := db.MarkBalanceChanged(ctx, q, merchantID, customer, currency); err != nil {
 				return err
 			}
 		}

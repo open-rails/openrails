@@ -1,11 +1,12 @@
-// Package notificationinbox shares exact inbox withdrawals between
-// subscription, invoice and credit settlement paths. It never reads the recipient inbox.
+// Package notificationinbox publishes and withdraws billing notices in the
+// customer's account inbox. A notice is current state under a deterministic
+// key: it is published when the state that drives it changes and withdrawn
+// when that state clears, and the inbox's channel orders each key's versions.
+// OpenRails never reads the inbox and remembers nothing it published.
 package notificationinbox
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/google/uuid"
@@ -25,7 +26,7 @@ func PaymentIssueKinds() []string {
 
 func IsPaymentIssue(kind string) bool { return slices.Contains(PaymentIssueKinds(), kind) }
 
-// IssueKey is the exact inbox issue of one subject and kind.
+// IssueKey is the exact inbox notice of one subject and kind.
 func IssueKey(subject string, id uuid.UUID, kind string) string {
 	return subject + ":" + id.String() + ":" + kind
 }
@@ -58,68 +59,25 @@ func Recipient(ctx context.Context, d *db.DB, customer uuid.UUID) (*config.Notif
 	return channel, r, nil
 }
 
-// RequireOrdering admits one producer change to the merchant's notification
-// ordering: it shares the merchant's ordering lock until the transaction ends
-// and refuses while a billing archive restore awaits the ordering snapshot.
-func RequireOrdering(ctx context.Context, tx pgx.Tx, merchantID uuid.UUID) error {
-	q := gen.New(tx)
-	if err := q.ShareNotificationOrdering(ctx, merchantID); err != nil {
-		return err
-	}
-	pending, err := q.InboxRestoreRequired(ctx, merchantID)
-	if err != nil {
-		return err
-	}
-	if pending {
-		return fmt.Errorf("account notifications require explicit ordering-state restoration after the billing archive restore")
-	}
-	return nil
-}
-
-// LockOrdering holds the merchant's notification ordering alone until the
-// transaction ends: none of its producers commits meanwhile, and no other
-// merchant waits.
-func LockOrdering(ctx context.Context, tx pgx.Tx, merchantID uuid.UUID) error {
-	return gen.New(tx).LockNotificationOrdering(ctx, merchantID)
-}
-
+// Withdraw withdraws the customer's notices under keys in d's transaction. A
+// key never published is withdrawn all the same: the inbox keeps it as a
+// tombstone, so callers withdraw only when the state that drives it clears.
 func Withdraw(ctx context.Context, d *db.DB, customerID uuid.UUID, keys []string) error {
 	if d.Notifications() == nil || len(keys) == 0 {
 		return nil
 	}
 	keys = slices.Clone(keys)
-	slices.Sort(keys) // All writers take exact issue locks in the same order.
+	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	return d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		txdb := d.NewWithPgxTx(tx)
-		channel, recipient, err := Recipient(ctx, txdb, customerID)
+		channel, recipient, err := Recipient(ctx, d.NewWithPgxTx(tx), customerID)
 		if err != nil || channel == nil {
 			return err
 		}
-		mid, err := merchant.Require(ctx)
-		if err != nil {
-			return err
-		}
-		if err := RequireOrdering(ctx, tx, mid.UUID()); err != nil {
-			return err
-		}
 		for batch := range slices.Chunk(keys, notify.MaxMutations) {
-			withdrawals := make([]notify.Withdrawal, 0, len(batch))
-			for _, key := range batch {
-				// A delivered or queued publication always created this source
-				// row in the same transaction. Ordinary successful payments must
-				// not enqueue withdrawals for notices that never existed.
-				revision, err := gen.New(tx).WithdrawNotificationIssue(ctx, gen.WithdrawNotificationIssueParams{MerchantID: mid.UUID(), CustomerID: customerID, IssueKey: key})
-				if errors.Is(err, pgx.ErrNoRows) {
-					continue
-				}
-				if err != nil {
-					return fmt.Errorf("withdraw notification %s: %w", key, err)
-				}
-				withdrawals = append(withdrawals, notify.Withdrawal{RecipientID: recipient.ID, ID: key, Revision: revision})
-			}
-			if len(withdrawals) == 0 {
-				continue
+			withdrawals := make([]notify.Withdrawal, len(batch))
+			for i, key := range batch {
+				withdrawals[i] = notify.Withdrawal{RecipientID: recipient.ID, ID: key}
 			}
 			if err := channel.Sink.Withdraw(ctx, withdrawals, tx); err != nil {
 				return err
@@ -129,12 +87,39 @@ func Withdraw(ctx context.Context, d *db.DB, customerID uuid.UUID, keys []string
 	})
 }
 
-// WithdrawInvoice follows a settled, canceled, expired or void exact invoice.
-// No mutation is queued when that invoice has never emitted an inbox issue.
-func WithdrawInvoice(ctx context.Context, d *db.DB, customerID, invoiceID uuid.UUID) error {
-	keys := make([]string, 0, 4)
-	for _, kind := range PaymentIssueKinds() {
-		keys = append(keys, IssueKey("invoice", invoiceID, kind))
+// The kinds an invoice's notices take: its collection's, and a renewal's
+// authentication.
+var (
+	collectionKinds = []string{"payment_method_failed", "payment_method_update_required", "invoice_collection_stopped"}
+	authKind        = "payment_authentication_required"
+)
+
+// WithdrawInvoice withdraws the payment notices of an invoice that settled,
+// closed or was voided, of only the kinds its state could have published;
+// before is the invoice as it stood before that change. A failed collection
+// leaves its count; a renewal awaiting authentication, its status until an
+// attempt starts again, and the attempt that awaited after.
+func WithdrawInvoice(ctx context.Context, d *db.DB, before gen.BillingInvoice) error {
+	if d.Notifications() == nil {
+		return nil
 	}
-	return Withdraw(ctx, d, customerID, keys)
+	var kinds []string
+	if before.CollectionFailedAt != nil || before.CollectionFailureCount != nil && *before.CollectionFailureCount > 0 {
+		kinds = append(kinds, collectionKinds...)
+	}
+	awaited := before.PaymentStatus == string(billing.PaymentIntentRequiresAction)
+	if !awaited && before.Origin == string(billing.InvoiceOriginSubscription) {
+		var err error
+		if awaited, err = d.Gen(ctx).InvoiceAwaitedCustomer(ctx, gen.InvoiceAwaitedCustomerParams{MerchantID: before.MerchantID, InvoiceID: before.ID}); err != nil {
+			return err
+		}
+	}
+	if awaited {
+		kinds = append(kinds, authKind)
+	}
+	keys := make([]string, len(kinds))
+	for i, kind := range kinds {
+		keys[i] = IssueKey("invoice", before.ID, kind)
+	}
+	return Withdraw(ctx, d, before.CustomerID, keys)
 }

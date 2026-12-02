@@ -203,12 +203,13 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	}
 	result.Completed = n == 1
 	if result.Completed {
+		before := result.Invoice
 		result.Invoice.Status, result.Invoice.PaymentStatus = "paid", "succeeded"
 		result.Invoice.PaymentID = paymentID
 		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.paid", now, billing.InvoiceHostEvent{Number: &number, SettlementSource: bill.SettlementSource}); err != nil {
 			return result, err
 		}
-		if err := notificationinbox.WithdrawInvoice(ctx, d, result.Invoice.CustomerID, result.Invoice.ID); err != nil {
+		if err := notificationinbox.WithdrawInvoice(ctx, d, before); err != nil {
 			return result, err
 		}
 		if err := servicelog.Record(ctx, q, mid.UUID(), result.Invoice.ID, nil); err != nil {

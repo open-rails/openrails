@@ -438,15 +438,14 @@ func TestMerchantControls(t *testing.T) {
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
 			mid := client.MerchantID()
 			var writes string
-			var held, armed, inboxHeld bool
+			var held, armed bool
 			var firstPull *time.Time
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT writes, rebills_held, destructive_armed, first_pull_completed_at, inbox_restore_required FROM "+
-				pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE id = $1", mid.UUID()).Scan(&writes, &held, &armed, &firstPull, &inboxHeld))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT writes, rebills_held, destructive_armed, first_pull_completed_at FROM "+
+				pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE id = $1", mid.UUID()).Scan(&writes, &held, &armed, &firstPull))
 			require.Equal(t, "readonly", writes, "a new merchant writes nothing")
 			require.True(t, held, "its renewals wait")
 			require.False(t, armed, "its destructive actions are disarmed")
 			require.Nil(t, firstPull)
-			require.False(t, inboxHeld)
 			requireNewMerchantControls(t, client)
 			require.Empty(t, controlsHistory(t, client), "no change is recorded")
 			require.True(t, view.Posture(t.Context(), mid.UUID()).ReadOnly())

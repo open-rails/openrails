@@ -181,7 +181,7 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 	if err := txSvc.enrollUsageBilling(ctx, q, customer.UUID(), string(in.Currency)); err != nil {
 		return nil, false, err
 	}
-	if err := db.MarkBalanceChanged(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), false, false); err != nil {
+	if err := db.MarkBalanceChanged(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency)); err != nil {
 		return nil, false, err
 	}
 	charge, err = runningChargeFromRow(row, now)
@@ -288,7 +288,7 @@ func (s *MoneyService) StopRunningChargeInTx(ctx context.Context, txDB *db.DB, r
 	if err != nil {
 		return nil, err
 	}
-	if err := db.MarkBalanceChanged(ctx, q, merchantID.UUID(), customer.UUID(), row.Currency, false, false); err != nil {
+	if err := db.MarkBalanceChanged(ctx, q, merchantID.UUID(), customer.UUID(), row.Currency); err != nil {
 		return nil, err
 	}
 	return runningChargeFromRow(row, now)

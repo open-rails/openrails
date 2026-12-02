@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
+	notifyriver "github.com/open-rails/user-intelligence/notify/river"
 
 	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
 )
@@ -61,6 +62,28 @@ func TestBaselineHoldsDeliveryReceipts(t *testing.T) {
 	}
 	if len(want) != 9 || fmt.Sprint(names) != fmt.Sprint(want) {
 		t.Errorf("the status check allows %v; the store writes %v", names, want)
+	}
+}
+
+// The baseline holds the inbox queue's version table exactly as
+// river.SchemaV1 declares it: the queue writes it in the billing transaction.
+func TestBaselineHoldsNotificationVersions(t *testing.T) {
+	raw, err := fs.ReadFile(postgresmigrations.FS, "0001_schema.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, err := notifyriver.SchemaV1("billing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue = strings.ReplaceAll(queue, `"billing".`, "billing.")
+	table := "CREATE TABLE billing.notification_versions ("
+	held, want := tableBody(t, string(raw), table), tableBody(t, queue, table)
+	if fmt.Sprint(held) != fmt.Sprint(want) {
+		t.Errorf("the baseline's notification_versions is\n%q\nthe queue declares\n%q", held, want)
+	}
+	if strings.Count(queue, "CREATE ") != 1 {
+		t.Errorf("the queue's schema declares more than its table: copy it into the baseline")
 	}
 }
 
