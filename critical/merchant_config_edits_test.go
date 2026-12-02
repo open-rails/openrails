@@ -477,7 +477,12 @@ func TestMerchantConfigEdits(t *testing.T) {
 			return billing.Finding{}
 		}
 
-		// An operator meant to stop new payments on the PSP, misspelled.
+		// The PSP takes new payments (CreatePSP starts it off); an operator
+		// meant to stop them, misspelled.
+		on, err := a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+		require.NoError(t, err)
+		require.True(t, on.TakesNewPayments)
+		served := on.Revision
 		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { doc["takes_new_payment"] = false })
 		eventuallyRefused(t, a, "psps/stripe")
 		finding := notServed("psps/stripe")
@@ -487,7 +492,8 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		require.Equal(t, psp.ID, psps.Items[0].ID)
-		require.True(t, psps.Items[0].TakesNewPayments, "the previous revision serves, never one guessed from a typo")
+		require.Equal(t, served, psps.Items[0].Revision, "the previous revision serves")
+		require.True(t, psps.Items[0].TakesNewPayments, "never one guessed from a typo")
 
 		// A routing rule whose only condition is a field OpenRails does not
 		// read would route every purchase: the merchant document is refused.
