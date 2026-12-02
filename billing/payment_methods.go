@@ -1,10 +1,6 @@
 package billing
 
-import (
-	"time"
-
-	"github.com/open-rails/openrails/catalog"
-)
+import "time"
 
 // PaymentMethodListParams pages a customer's saved cards, newest first. IDs
 // instead reads 1 to MaxBatchItems of the customer's named cards in one page;
@@ -72,10 +68,10 @@ type PaymentMethod struct {
 	// Subscriptions are the subscriptions the card pays: as their own card,
 	// or as the default they follow.
 	Subscriptions []PaymentMethodSubscription `json:"subscriptions"`
-	// DefaultCurrencies are the currencies the card is the customer's default
-	// for (PUT /me/default-payment-methods/{currency}).
-	DefaultCurrencies []catalog.Currency `json:"default_currencies"`
-	CreatedAt         time.Time          `json:"created_at"`
+	// Default: the card is the customer's default (PUT
+	// /me/default-payment-method).
+	Default   bool      `json:"default"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // PaymentMethodSubscription is a subscription a card pays.
@@ -195,11 +191,11 @@ const (
 
 // Default payment method codes.
 const (
-	// CodeDefaultPaymentMethodRequired: the customer has no default card for
-	// the currency (400).
+	// CodeDefaultPaymentMethodRequired: the customer has no default card
+	// (400).
 	CodeDefaultPaymentMethodRequired ErrorCode = "default_payment_method_required"
 	// CodeDefaultPaymentMethodInvalid: the card cannot be the customer's
-	// default for the currency (400).
+	// default (400).
 	CodeDefaultPaymentMethodInvalid ErrorCode = "default_payment_method_invalid"
 )
 
@@ -208,17 +204,16 @@ const (
 // names it.
 const CodeBillingDetailsRequired ErrorCode = "billing_details_required"
 
-// SetDefaultPaymentMethodParams makes a saved card the customer's default for
-// one currency: it collects their invoices there and pays every card
-// subscription in it without a card of its own.
+// SetDefaultPaymentMethodParams makes a saved card the customer's default: it
+// collects their usage invoices in every fiat currency and pays every card
+// subscription without a card of its own.
 type SetDefaultPaymentMethodParams struct {
 	PaymentMethodID PaymentMethodID `json:"payment_method_id"`
 }
 
-// DefaultPaymentMethod is the customer's default card for one currency.
+// DefaultPaymentMethod is the customer's default card.
 type DefaultPaymentMethod struct {
-	Currency        catalog.Currency `json:"currency"`
-	PaymentMethodID PaymentMethodID  `json:"payment_method_id"`
+	PaymentMethodID PaymentMethodID `json:"payment_method_id"`
 }
 
 // ConfirmPaymentMethodParams finishes a pending card save. Capture is required

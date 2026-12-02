@@ -449,8 +449,8 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePriceIncreaseNoticeTooShort, 422, invalid, "effective_at is inside the merchant's notice window for a price increase."},
 
 	// Collection.
-	{CodeDefaultPaymentMethodRequired, 400, invalid, "The customer has no default card for the currency."},
-	{CodeDefaultPaymentMethodInvalid, 400, invalid, "The card cannot be the customer's default for the currency."},
+	{CodeDefaultPaymentMethodRequired, 400, invalid, "The customer has no default card."},
+	{CodeDefaultPaymentMethodInvalid, 400, invalid, "The card cannot be the customer's default."},
 
 	// Credits and admission.
 	{CodeCreditGrantNotFound, 404, invalid, "The credit grant does not exist."},

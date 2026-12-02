@@ -1,10 +1,6 @@
 package billing
 
-import (
-	"time"
-
-	"github.com/open-rails/openrails/catalog"
-)
+import "time"
 
 // MandateKind is the agreement a mandate records.
 type MandateKind string
@@ -12,7 +8,8 @@ type MandateKind string
 const (
 	// MandateRecurring covers one subscription's merchant-initiated renewals.
 	MandateRecurring MandateKind = "recurring"
-	// MandateUnscheduled covers merchant-initiated collection in one currency.
+	// MandateUnscheduled covers merchant-initiated collection on the
+	// customer's default card, one per customer, in every currency.
 	MandateUnscheduled MandateKind = "unscheduled"
 	// MandateCardOnFile is the customer's consent to reuse the card for
 	// one-click buys; it never covers a merchant-initiated charge.
@@ -59,9 +56,9 @@ type Mandate struct {
 	PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
 	PSPID           PSPID            `json:"psp_id"`
 	Kind            MandateKind      `json:"kind"`
-	// SubscriptionID scopes a recurring mandate; Currency an unscheduled one.
+	// SubscriptionID scopes a recurring mandate; an unscheduled one is the
+	// customer's collection on its default card.
 	SubscriptionID *SubscriptionID   `json:"subscription_id"`
-	Currency       *catalog.Currency `json:"currency"`
 	Status         MandateStatus     `json:"status"`
 	EndReason      *MandateEndReason `json:"end_reason"`
 	EndedAt        *time.Time        `json:"ended_at"`

@@ -527,10 +527,10 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT sub.* FROM billing.subscriptions sub
 WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-                 LEFT JOIN billing.money_settings ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
-                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
+                 LEFT JOIN billing.customers dc ON dc.merchant_id = s.merchant_id AND dc.id = s.customer_id
+                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
-                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
+                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, dc.default_payment_method_id) END
                  LEFT JOIN unnest(sqlc.arg(delinquent_customer_ids)::uuid[], sqlc.arg(delinquent_currencies)::text[]) AS d (customer_id, currency)
                      ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
@@ -577,10 +577,10 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT sub.* FROM billing.subscriptions sub
 WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-                 LEFT JOIN billing.money_settings ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
-                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
+                 LEFT JOIN billing.customers dc ON dc.merchant_id = s.merchant_id AND dc.id = s.customer_id
+                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
-                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
+                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, dc.default_payment_method_id) END
                  LEFT JOIN unnest(sqlc.arg(delinquent_customer_ids)::uuid[], sqlc.arg(delinquent_currencies)::text[]) AS d (customer_id, currency)
                      ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
@@ -628,10 +628,10 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT sub.* FROM billing.subscriptions sub
 WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-                 LEFT JOIN billing.money_settings ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
-                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
+                 LEFT JOIN billing.customers dc ON dc.merchant_id = s.merchant_id AND dc.id = s.customer_id
+                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
-                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
+                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, dc.default_payment_method_id) END
                  LEFT JOIN unnest(sqlc.arg(delinquent_customer_ids)::uuid[], sqlc.arg(delinquent_currencies)::text[]) AS d (customer_id, currency)
                      ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
@@ -680,10 +680,10 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT sub.* FROM billing.subscriptions sub
 WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
-                 LEFT JOIN billing.money_settings ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
-                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
+                 LEFT JOIN billing.customers dc ON dc.merchant_id = s.merchant_id AND dc.id = s.customer_id
+                     AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.rail IN ('nmi', 'stripe')
                  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
-                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
+                     AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, dc.default_payment_method_id) END
                  LEFT JOIN unnest(sqlc.arg(delinquent_customer_ids)::uuid[], sqlc.arg(delinquent_currencies)::text[]) AS d (customer_id, currency)
                      ON d.customer_id = m.customer_id AND d.currency = m.currency
                  CROSS JOIN LATERAL (SELECT m.risk
@@ -755,13 +755,12 @@ LEFT JOIN billing.payment_methods pm ON pm.merchant_id = sqlc.arg(merchant_id)::
       sqlc.narg(own_payment_method_id)::uuid, sqlc.narg(price_id)::uuid, sqlc.arg(rail)::text, sqlc.arg(collection_policy)::text);
 
 -- name: ListSubscriptionsFollowingDefault :many
--- A customer's card subscriptions in one currency that follow their default
--- card and still use it: live ones, and canceled ones whose recurring
--- agreement a resume would charge under. Locked for the move, in id order.
+-- A customer's card subscriptions that follow their default card and still
+-- use it: live ones, and canceled ones whose recurring agreement a resume
+-- would charge under. Locked for the move, in id order.
 SELECT s.* FROM billing.subscriptions s
-JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid
-  AND p.currency = sqlc.arg(currency)::text
+  AND s.price_id IS NOT NULL
   AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe') AND s.collection_policy IN ('engine', 'nmi_schedule')
   AND s.deleted_at IS NULL
   AND (s.status IN ('active', 'past_due', 'awaiting_method')

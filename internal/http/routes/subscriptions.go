@@ -65,7 +65,7 @@ var subscriptionsRoutes = []Route{
 	{Method: PUT, Path: "/v1/admin/subscriptions/{id}/payment-method", Group: Admin, Auth: AuthMerchant, Name: "SetSubscriptionPaymentMethod", Level: LevelUpdate,
 		Args: []any{billing.SubscriptionID{}},
 		Doc: "SetSubscriptionPaymentMethod gives a subscription its own card, another of the customer's saved " +
-			"cards, or with a nil PaymentMethodID makes it follow the customer's default card for its currency, " +
+			"cards, or with a nil PaymentMethodID makes it follow the customer's default card, " +
 			"and returns the subscription. Staff selection preserves the retry schedule and does not resume " +
 			"stopped dunning; it is not an immediate collection request.",
 		Request: handlers.UpdateSubscriptionPaymentMethodBody{}, Responses: []Reply{{200, billing.Subscription{}}}, Errors: codes("card_declined", "default_payment_method_required", "invalid_param", "payment_method_not_psp_vaulted", "payment_method_psp_mismatch", "payment_method_same_vault", "payment_method_stale", "payment_provider_rejected", "rebill_terms_committed", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.AdminUpdateSubscriptionPaymentMethod)},

@@ -34,10 +34,10 @@ func balanceAgrees(t *testing.T, w *world, customer billing.CustomerID, currency
 	t.Helper()
 	mid := w.alpha.MerchantID().UUID()
 	var amount, owed, lots, logged int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT b.amount, b.owed,"+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT b.balance, b.owed,"+
 		" (SELECT COALESCE(sum(l.units_remaining), 0) FROM "+booksTable(w, "credit_lots")+" l WHERE l.merchant_id = b.merchant_id AND l.customer_id = b.customer_id AND l.unit = b.currency)::bigint,"+
 		" (SELECT COALESCE(sum(x.amount), 0) FROM "+booksTable(w, "balance_transactions")+" x WHERE x.merchant_id = b.merchant_id AND x.customer_id = b.customer_id AND x.currency = b.currency)::bigint"+
-		" FROM "+booksTable(w, "balances")+" b WHERE b.merchant_id = $1 AND b.customer_id = $2 AND b.currency = $3",
+		" FROM "+booksTable(w, "money_accounts")+" b WHERE b.merchant_id = $1 AND b.customer_id = $2 AND b.currency = $3",
 		mid, customer.UUID(), currency).Scan(&amount, &owed, &lots, &logged))
 	require.Equal(t, lots, amount, "the balance is its lots' remaining units")
 	require.Equal(t, logged, amount, "the balance is its transactions")
@@ -124,7 +124,7 @@ func balanceIsLotsAndTransactions(t *testing.T) {
 		"DELETE FROM " + booksTable(w, "balance_transactions") + " WHERE merchant_id = $1",
 		"UPDATE " + booksTable(w, "credit_lots") + " SET units_remaining = units_remaining + 1 WHERE merchant_id = $1 AND units_remaining < units",
 		"UPDATE " + booksTable(w, "credit_lots") + " SET units = units + 1 WHERE merchant_id = $1",
-		"UPDATE " + booksTable(w, "balances") + " SET amount = -1 WHERE merchant_id = $1",
+		"UPDATE " + booksTable(w, "money_accounts") + " SET balance = -1 WHERE merchant_id = $1",
 		"INSERT INTO " + booksTable(w, "balance_transactions") + " (merchant_id, customer_id, currency, type, lot_id, amount, owed, operation, source, source_id, occurred_at)" +
 			" SELECT merchant_id, customer_id, unit, 'deposit', id, units, 0, 'deposit', 'grant', id::text || '/again', now() FROM " + booksTable(w, "credit_lots") + " WHERE merchant_id = $1",
 	} {

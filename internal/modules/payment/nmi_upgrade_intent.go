@@ -648,7 +648,7 @@ func (h *NMIUpgradeIntentHandler) recordPaidProration(ctx context.Context, in ge
 			return nil
 		}
 		return mandates.RecordStored(ctx, d.Gen(ctx), mandates.Stored{MerchantID: in.MerchantID, CustomerID: customer, PaymentMethodID: p.PaymentMethodID, PSPID: *in.PspID,
-			Rail: in.Rail, Currency: p.Currency, Lineage: charge.Mandate{InitialTransactionID: payment.TransactionID}, AcceptedAt: h.Purchases.now()})
+			Rail: in.Rail, Lineage: charge.Mandate{InitialTransactionID: payment.TransactionID}, AcceptedAt: h.Purchases.now()})
 	})
 }
 

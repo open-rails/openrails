@@ -5,13 +5,12 @@
 -- one the provider answered with the initial transaction id on the mandate's
 -- gateway account, when it is retained.
 INSERT INTO billing.mandates (
-    merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id, currency,
+    merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id,
     status, card_brand, initial_transaction_id, network_transaction_id, transaction_link_id,
     storing_attempt_id, accepted_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(payment_method_id)::uuid,
-    sqlc.arg(psp_id)::uuid, sqlc.arg(rail)::text, sqlc.arg(kind)::text, sqlc.narg(subscription_id)::uuid,
-    sqlc.narg(currency)::text, 'active',
+    sqlc.arg(psp_id)::uuid, sqlc.arg(rail)::text, sqlc.arg(kind)::text, sqlc.narg(subscription_id)::uuid, 'active',
     (SELECT NULLIF(pm.card_brand, '') FROM billing.payment_methods pm
      WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_method_id)::uuid),
     sqlc.narg(initial_transaction_id)::text,
@@ -38,18 +37,16 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(s
 FOR SHARE;
 
 -- name: GetLiveUnscheduledMandate :one
--- The customer's collection agreement in one currency, read without a lock
--- (a capacity read, in a read-only snapshot).
+-- The customer's collection agreement, read without a lock (a capacity read,
+-- in a read-only snapshot).
 SELECT * FROM billing.mandates
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND currency = sqlc.arg(currency)::text
   AND kind = 'unscheduled' AND status IN ('active', 'requires_reconsent');
 
 -- name: GetLiveUnscheduledMandateForShare :one
--- The customer's collection agreement in one currency.
+-- The customer's collection agreement.
 SELECT * FROM billing.mandates
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND currency = sqlc.arg(currency)::text
   AND kind = 'unscheduled' AND status IN ('active', 'requires_reconsent')
 FOR SHARE;
 

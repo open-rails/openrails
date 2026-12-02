@@ -6,11 +6,11 @@
 // A charge on a stored credential is customer- (CIT) or merchant-initiated
 // (MIT), and either its agreement's storing transaction or a later use. An
 // agreement is a mandate (internal/modules/mandates): recurring for one
-// subscription, unscheduled for collection in one currency, card_on_file for
-// one-click reuse. The storing transaction's references are its lineage,
-// scoped to the gateway account that ran it; later charges send them. The
-// networks keep the recurring and unscheduled sequences apart; card_on_file
-// rides the unscheduled one.
+// subscription, unscheduled for collection on the default card,
+// card_on_file for one-click reuse. The storing transaction's references are
+// its lineage, scoped to the gateway account that ran it; later charges send
+// them. The networks keep the recurring and unscheduled sequences apart;
+// card_on_file rides the unscheduled one.
 //
 // The NMI schedule lanes (add_subscription, rebill_subscription) derive their
 // wire fields from a Context through nmidirect instead of calling Charger.
@@ -44,7 +44,8 @@ const (
 	AgreementNone Agreement = ""
 	// AgreementRecurring: one subscription's fixed-cadence charges.
 	AgreementRecurring Agreement = "recurring"
-	// AgreementUnscheduled: collection in one currency (invoices, top-ups).
+	// AgreementUnscheduled: collection on the customer's default card, in every
+	// currency (invoices, top-ups).
 	AgreementUnscheduled Agreement = "unscheduled"
 	// AgreementCardOnFile: the customer's own one-click reuse; never
 	// merchant-initiated.

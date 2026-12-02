@@ -286,7 +286,7 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	if err != nil {
 		return nil, err
 	}
-	if err := b.readLimitTiers(ctx, q, defs, accounts, customers); err != nil {
+	if err := b.readLimitTiers(ctx, q, defs, accounts, customers, s.effectiveTier); err != nil {
 		return nil, err
 	}
 	var meters map[string]limits.Meter
@@ -334,7 +334,8 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 
 // readLimitTiers reads the persisted currency tiers once for the batch.
 // Rated-spend quotas select the tier in their own metered currency.
-func (b *UsageIntake) readLimitTiers(ctx context.Context, q *gen.Queries, defs []limits.Definition, accounts []account, customers []uuid.UUID) error {
+func (b *UsageIntake) readLimitTiers(ctx context.Context, q *gen.Queries, defs []limits.Definition, accounts []account, customers []uuid.UUID,
+	effective func(ctx context.Context, assigned, earned *string, pending bool) (string, billing.TrustLevelSource, error)) error {
 	scoped := map[string][]uuid.UUID{}
 	rated := map[string]bool{}
 	named := false
@@ -362,7 +363,7 @@ func (b *UsageIntake) readLimitTiers(ctx context.Context, q *gen.Queries, defs [
 			return err
 		}
 		for _, row := range rows {
-			tier, err := merchantconfig.EffectiveTier(row.ExplicitTier, row.EarnedTier, row.TierWaiting)
+			tier, _, err := effective(ctx, row.AssignedTier, row.EarnedTier, row.TierWaiting)
 			if errors.Is(err, merchantconfig.ErrTierPending) {
 				// Admission refuses a customer whose first tier is pending, so
 				// what it reports was admitted under the default tier: it
@@ -1003,7 +1004,7 @@ func (b *UsageIntake) event(i int, it UsageItem, p pricedItem) *eventstore.Usage
 }
 
 // CommitUsageTx, in the caller's transaction: queues the customers' usage for
-// posting and holds its queue rows, records the card prints, adds each item's
+// posting and holds its queued accounts, records the card prints, adds each item's
 // quantities and provisional price to its lease's running totals, opens the
 // session and first-use windows and posts what failed items charge. The
 // caller settles each lease number once, in this transaction, so each item is
@@ -1111,7 +1112,7 @@ func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *Usa
 }
 
 // queueUsage queues each account's usage for posting, due when due says (a
-// zero due queues nothing). Most accounts already have a queue row due no
+// zero due queues nothing). Most accounts are already queued due no
 // later: those are only held, by key share, so a posting (which locks the
 // row for update) waits for this transaction, and intakes never wait on each
 // other. The rest are written.
@@ -1129,7 +1130,7 @@ func (b *UsageIntake) queueUsage(ctx context.Context, q *gen.Queries, accounts [
 	}
 	slices.Sort(currencies)
 	for _, currency := range currencies {
-		held, err := q.ShareUsagePending(ctx, gen.ShareUsagePendingParams{MerchantID: b.merchant, Currency: currency, CustomerIds: byCurrency[currency]})
+		held, err := q.ShareUsagePosting(ctx, gen.ShareUsagePostingParams{MerchantID: b.merchant, Currency: currency, CustomerIds: byCurrency[currency]})
 		if err != nil {
 			return err
 		}
@@ -1137,7 +1138,7 @@ func (b *UsageIntake) queueUsage(ctx context.Context, q *gen.Queries, accounts [
 		for _, h := range held {
 			have[h.CustomerID] = h.DueAt
 		}
-		write := gen.UpsertUsagePendingParams{MerchantID: b.merchant, Currency: currency, Now: b.now}
+		write := gen.QueueUsagePostingParams{MerchantID: b.merchant, Currency: currency, Now: b.now}
 		for _, c := range byCurrency[currency] {
 			d := due(account{c, currency})
 			if h, ok := have[c]; ok && !d.Before(h) {
@@ -1148,7 +1149,7 @@ func (b *UsageIntake) queueUsage(ctx context.Context, q *gen.Queries, accounts [
 		if len(write.CustomerIds) == 0 {
 			continue
 		}
-		if err := q.UpsertUsagePending(ctx, write); err != nil {
+		if err := q.QueueUsagePosting(ctx, write); err != nil {
 			return err
 		}
 	}
@@ -1352,12 +1353,12 @@ func (s *MoneyService) periodAnchors(ctx context.Context, q *gen.Queries, mercha
 			return nil, err
 		}
 		if cur != nil {
-			rows, err := q.ListCustomersMoneySettings(ctx, gen.ListCustomersMoneySettingsParams{MerchantID: merchantID, CustomerIds: customers,
+			rows, err := q.ListCustomersMoneyAccounts(ctx, gen.ListCustomersMoneyAccountsParams{MerchantID: merchantID, CustomerIds: customers,
 				RowLimit: int32(min(len(customers)*len(catalog.Currencies()), math.MaxInt32))}) // #nosec G115 -- clamped to int32
 			if err != nil {
 				return nil, err
 			}
-			have := map[uuid.UUID]gen.BillingMoneySetting{}
+			have := map[uuid.UUID]gen.BillingMoneyAccount{}
 			for _, r := range rows {
 				if r.Currency == currency {
 					have[r.CustomerID] = r

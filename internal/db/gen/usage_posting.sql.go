@@ -69,22 +69,6 @@ func (q *Queries) AddUsageTotals(ctx context.Context, arg AddUsageTotalsParams) 
 	return err
 }
 
-const deleteUsagePending = `-- name: DeleteUsagePending :exec
-DELETE FROM billing.usage_pending
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
-`
-
-type DeleteUsagePendingParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-func (q *Queries) DeleteUsagePending(ctx context.Context, arg DeleteUsagePendingParams) error {
-	_, err := q.db.Exec(ctx, deleteUsagePending, arg.MerchantID, arg.CustomerID, arg.Currency)
-	return err
-}
-
 const foldUsageTotals = `-- name: FoldUsageTotals :exec
 WITH taken AS (
     DELETE FROM billing.usage_totals
@@ -127,28 +111,23 @@ func (q *Queries) FoldUsageTotals(ctx context.Context, arg FoldUsageTotalsParams
 	return err
 }
 
-const getUsagePending = `-- name: GetUsagePending :one
-SELECT merchant_id, customer_id, currency, due_at, updated_at FROM billing.usage_pending
+const getUsagePosting = `-- name: GetUsagePosting :one
+SELECT usage_post_due_at::timestamptz AS due_at FROM billing.money_accounts
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
+  AND usage_post_due_at IS NOT NULL
 `
 
-type GetUsagePendingParams struct {
+type GetUsagePostingParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
 }
 
-func (q *Queries) GetUsagePending(ctx context.Context, arg GetUsagePendingParams) (BillingUsagePending, error) {
-	row := q.db.QueryRow(ctx, getUsagePending, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var i BillingUsagePending
-	err := row.Scan(
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.Currency,
-		&i.DueAt,
-		&i.UpdatedAt,
-	)
-	return i, err
+func (q *Queries) GetUsagePosting(ctx context.Context, arg GetUsagePostingParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, getUsagePosting, arg.MerchantID, arg.CustomerID, arg.Currency)
+	var due_at time.Time
+	err := row.Scan(&due_at)
+	return due_at, err
 }
 
 const insertUsageCardPrint = `-- name: InsertUsageCardPrint :exec
@@ -224,17 +203,17 @@ func (q *Queries) InsertUsageReceipt(ctx context.Context, arg InsertUsageReceipt
 	return i, err
 }
 
-const listDueUsagePending = `-- name: ListDueUsagePending :many
-SELECT u.due_at, u.merchant_id, u.customer_id, u.currency
-FROM billing.usage_pending u
-WHERE u.due_at <= $1::timestamptz
+const listDueUsagePostings = `-- name: ListDueUsagePostings :many
+SELECT u.usage_post_due_at::timestamptz AS due_at, u.merchant_id, u.customer_id, u.currency
+FROM billing.money_accounts u
+WHERE u.usage_post_due_at <= $1::timestamptz
   AND ($2::timestamptz IS NULL
-       OR (u.due_at, u.merchant_id, u.customer_id, u.currency) > ($2::timestamptz, $3::uuid, $4::uuid, $5::text))
-ORDER BY u.due_at, u.merchant_id, u.customer_id, u.currency
+       OR (u.usage_post_due_at, u.merchant_id, u.customer_id, u.currency) > ($2::timestamptz, $3::uuid, $4::uuid, $5::text))
+ORDER BY u.usage_post_due_at, u.merchant_id, u.customer_id, u.currency
 LIMIT $6::int
 `
 
-type ListDueUsagePendingParams struct {
+type ListDueUsagePostingsParams struct {
 	DueAt           time.Time
 	AfterDueAt      *time.Time
 	AfterMerchantID *uuid.UUID
@@ -243,7 +222,7 @@ type ListDueUsagePendingParams struct {
 	RowLimit        int32
 }
 
-type ListDueUsagePendingRow struct {
+type ListDueUsagePostingsRow struct {
 	DueAt      time.Time
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
@@ -252,8 +231,8 @@ type ListDueUsagePendingRow struct {
 
 // CROSS-MERCHANT: the daily posting's due work, in due order. An idle pass
 // reads no row.
-func (q *Queries) ListDueUsagePending(ctx context.Context, arg ListDueUsagePendingParams) ([]ListDueUsagePendingRow, error) {
-	rows, err := q.db.Query(ctx, listDueUsagePending,
+func (q *Queries) ListDueUsagePostings(ctx context.Context, arg ListDueUsagePostingsParams) ([]ListDueUsagePostingsRow, error) {
+	rows, err := q.db.Query(ctx, listDueUsagePostings,
 		arg.DueAt,
 		arg.AfterDueAt,
 		arg.AfterMerchantID,
@@ -265,9 +244,9 @@ func (q *Queries) ListDueUsagePending(ctx context.Context, arg ListDueUsagePendi
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListDueUsagePendingRow
+	var items []ListDueUsagePostingsRow
 	for rows.Next() {
-		var i ListDueUsagePendingRow
+		var i ListDueUsagePostingsRow
 		if err := rows.Scan(
 			&i.DueAt,
 			&i.MerchantID,
@@ -331,27 +310,27 @@ func (q *Queries) ListForgivenUsageReceipts(ctx context.Context, arg ListForgive
 	return items, nil
 }
 
-const listMerchantUsagePending = `-- name: ListMerchantUsagePending :many
-SELECT customer_id, currency FROM billing.usage_pending
-WHERE merchant_id = $1::uuid
+const listMerchantUsagePostings = `-- name: ListMerchantUsagePostings :many
+SELECT customer_id, currency FROM billing.money_accounts
+WHERE merchant_id = $1::uuid AND usage_post_due_at IS NOT NULL
 ORDER BY customer_id, currency
 `
 
-type ListMerchantUsagePendingRow struct {
+type ListMerchantUsagePostingsRow struct {
 	CustomerID uuid.UUID
 	Currency   string
 }
 
 // One merchant's customers whose usage no posting has taken.
-func (q *Queries) ListMerchantUsagePending(ctx context.Context, merchantID uuid.UUID) ([]ListMerchantUsagePendingRow, error) {
-	rows, err := q.db.Query(ctx, listMerchantUsagePending, merchantID)
+func (q *Queries) ListMerchantUsagePostings(ctx context.Context, merchantID uuid.UUID) ([]ListMerchantUsagePostingsRow, error) {
+	rows, err := q.db.Query(ctx, listMerchantUsagePostings, merchantID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListMerchantUsagePendingRow
+	var items []ListMerchantUsagePostingsRow
 	for rows.Next() {
-		var i ListMerchantUsagePendingRow
+		var i ListMerchantUsagePostingsRow
 		if err := rows.Scan(&i.CustomerID, &i.Currency); err != nil {
 			return nil, err
 		}
@@ -563,47 +542,80 @@ func (q *Queries) LockUsageEventTypes(ctx context.Context, arg LockUsageEventTyp
 	return err
 }
 
-const lockUsagePending = `-- name: LockUsagePending :one
-SELECT merchant_id, customer_id, currency, due_at, updated_at FROM billing.usage_pending
+const lockUsagePosting = `-- name: LockUsagePosting :one
+SELECT usage_post_due_at::timestamptz AS due_at FROM billing.money_accounts
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
+  AND usage_post_due_at IS NOT NULL
 FOR UPDATE
 `
 
-type LockUsagePendingParams struct {
+type LockUsagePostingParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
 }
 
-func (q *Queries) LockUsagePending(ctx context.Context, arg LockUsagePendingParams) (BillingUsagePending, error) {
-	row := q.db.QueryRow(ctx, lockUsagePending, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var i BillingUsagePending
-	err := row.Scan(
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.Currency,
-		&i.DueAt,
-		&i.UpdatedAt,
-	)
-	return i, err
+// FOR UPDATE: it waits for the intakes holding the account by key share.
+func (q *Queries) LockUsagePosting(ctx context.Context, arg LockUsagePostingParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, lockUsagePosting, arg.MerchantID, arg.CustomerID, arg.Currency)
+	var due_at time.Time
+	err := row.Scan(&due_at)
+	return due_at, err
 }
 
-const setUsagePendingDue = `-- name: SetUsagePendingDue :exec
-UPDATE billing.usage_pending
-SET due_at = $1::timestamptz, updated_at = $2::timestamptz
+const queueUsagePosting = `-- name: QueueUsagePosting :exec
+
+INSERT INTO billing.money_accounts AS u (merchant_id, customer_id, currency, usage_post_due_at, created_at, updated_at)
+SELECT $1::uuid, m.customer_id, $2::text, m.due_at, $3::timestamptz, $3::timestamptz
+FROM unnest($4::uuid[], $5::timestamptz[]) AS m(customer_id, due_at)
+ORDER BY m.customer_id
+ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
+    usage_post_due_at = LEAST(u.usage_post_due_at, EXCLUDED.usage_post_due_at), updated_at = EXCLUDED.updated_at
+`
+
+type QueueUsagePostingParams struct {
+	MerchantID  uuid.UUID
+	Currency    string
+	Now         time.Time
+	CustomerIds []uuid.UUID
+	DueAts      []time.Time
+}
+
+// What the ledger took of usage and running charges: who has either that no
+// posting has taken (money_accounts.usage_post_due_at), the running totals
+// intake settles and postings price, each posting's usage receipt, and the
+// rate cards usage was priced under.
+// Intake queues customers' usage in a currency for posting, in the
+// transaction that settles it, in customer order, and a running charge's
+// start its customer: the earliest due date wins.
+func (q *Queries) QueueUsagePosting(ctx context.Context, arg QueueUsagePostingParams) error {
+	_, err := q.db.Exec(ctx, queueUsagePosting,
+		arg.MerchantID,
+		arg.Currency,
+		arg.Now,
+		arg.CustomerIds,
+		arg.DueAts,
+	)
+	return err
+}
+
+const setUsagePostingDue = `-- name: SetUsagePostingDue :exec
+UPDATE billing.money_accounts
+SET usage_post_due_at = $1::timestamptz, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND customer_id = $4::uuid AND currency = $5::text
 `
 
-type SetUsagePendingDueParams struct {
-	DueAt      time.Time
+type SetUsagePostingDueParams struct {
+	DueAt      *time.Time
 	Now        time.Time
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
 }
 
-func (q *Queries) SetUsagePendingDue(ctx context.Context, arg SetUsagePendingDueParams) error {
-	_, err := q.db.Exec(ctx, setUsagePendingDue,
+// NULL dequeues the account: nothing is left to post.
+func (q *Queries) SetUsagePostingDue(ctx context.Context, arg SetUsagePostingDueParams) error {
+	_, err := q.db.Exec(ctx, setUsagePostingDue,
 		arg.DueAt,
 		arg.Now,
 		arg.MerchantID,
@@ -630,39 +642,39 @@ func (q *Queries) ShareUsageEventTypes(ctx context.Context, arg ShareUsageEventT
 	return err
 }
 
-const shareUsagePending = `-- name: ShareUsagePending :many
-SELECT customer_id, due_at FROM billing.usage_pending
+const shareUsagePosting = `-- name: ShareUsagePosting :many
+SELECT customer_id, usage_post_due_at::timestamptz AS due_at FROM billing.money_accounts
 WHERE merchant_id = $1::uuid AND currency = $2::text
-  AND customer_id = ANY($3::uuid[])
+  AND customer_id = ANY($3::uuid[]) AND usage_post_due_at IS NOT NULL
 ORDER BY customer_id
 FOR KEY SHARE
 `
 
-type ShareUsagePendingParams struct {
+type ShareUsagePostingParams struct {
 	MerchantID  uuid.UUID
 	Currency    string
 	CustomerIds []uuid.UUID
 }
 
-type ShareUsagePendingRow struct {
+type ShareUsagePostingRow struct {
 	CustomerID uuid.UUID
 	DueAt      time.Time
 }
 
-// An intake's hold on the queue rows of its customers in a currency, taken
-// before it writes its usage and kept until it commits: a posting, which
-// locks the row FOR UPDATE, waits for every intake that may have settled
-// usage, and later intakes settle theirs after it commits. Intakes never
-// wait on each other here.
-func (q *Queries) ShareUsagePending(ctx context.Context, arg ShareUsagePendingParams) ([]ShareUsagePendingRow, error) {
-	rows, err := q.db.Query(ctx, shareUsagePending, arg.MerchantID, arg.Currency, arg.CustomerIds)
+// An intake's hold on the queued accounts of its customers in a currency,
+// taken before it writes its usage and kept until it commits: a posting,
+// which locks the account FOR UPDATE, waits for every intake that may have
+// settled usage, and later intakes settle theirs after it commits. Intakes
+// and spends never wait on each other here.
+func (q *Queries) ShareUsagePosting(ctx context.Context, arg ShareUsagePostingParams) ([]ShareUsagePostingRow, error) {
+	rows, err := q.db.Query(ctx, shareUsagePosting, arg.MerchantID, arg.Currency, arg.CustomerIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ShareUsagePendingRow
+	var items []ShareUsagePostingRow
 	for rows.Next() {
-		var i ShareUsagePendingRow
+		var i ShareUsagePostingRow
 		if err := rows.Scan(&i.CustomerID, &i.DueAt); err != nil {
 			return nil, err
 		}
@@ -724,40 +736,4 @@ func (q *Queries) SumPeriodForgiveness(ctx context.Context, arg SumPeriodForgive
 		return nil, err
 	}
 	return items, nil
-}
-
-const upsertUsagePending = `-- name: UpsertUsagePending :exec
-
-INSERT INTO billing.usage_pending AS u (merchant_id, customer_id, currency, due_at, updated_at)
-SELECT $1::uuid, m.customer_id, $2::text, m.due_at, $3::timestamptz
-FROM unnest($4::uuid[], $5::timestamptz[]) AS m(customer_id, due_at)
-ORDER BY m.customer_id
-ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
-    due_at = LEAST(u.due_at, EXCLUDED.due_at), updated_at = EXCLUDED.updated_at
-`
-
-type UpsertUsagePendingParams struct {
-	MerchantID  uuid.UUID
-	Currency    string
-	Now         time.Time
-	CustomerIds []uuid.UUID
-	DueAts      []time.Time
-}
-
-// What the ledger took of usage and running charges: who has either that no
-// posting has taken (the queue), the running totals intake settles and
-// postings price, each posting's usage receipt, and the rate cards usage was
-// priced under.
-// Intake queues customers' usage in a currency for posting, in the
-// transaction that settles it, in customer order, and a running charge's
-// start its customer: the earliest due date wins.
-func (q *Queries) UpsertUsagePending(ctx context.Context, arg UpsertUsagePendingParams) error {
-	_, err := q.db.Exec(ctx, upsertUsagePending,
-		arg.MerchantID,
-		arg.Currency,
-		arg.Now,
-		arg.CustomerIds,
-		arg.DueAts,
-	)
-	return err
 }

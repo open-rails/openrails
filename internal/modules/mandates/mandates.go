@@ -1,6 +1,6 @@
 // Package mandates owns stored-credential agreements: one agreement on one
-// saved card, recurring for a subscription, unscheduled for collection in one
-// currency, or card_on_file for one-click reuse. A mandate holds the network
+// saved card, recurring for a subscription, unscheduled for collection on the
+// customer's default card, or card_on_file for one-click reuse. A mandate holds the network
 // lineage its storing transaction established, scoped to the gateway account
 // that ran it. Charges cite a mandate, never references of their own. Every
 // lookup is scoped by merchant and customer.
@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
@@ -166,17 +165,17 @@ func ForSubscription(ctx context.Context, q *gen.Queries, merchantID, customerID
 	return Lineage(m), nil
 }
 
-// ForCollection is the active unscheduled mandate a collection in currency on
-// this card, through psp, charges under, read under a shared lock.
-func ForCollection(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, methodID, pspID uuid.UUID) (*charge.Mandate, error) {
-	m, err := q.GetLiveUnscheduledMandateForShare(ctx, gen.GetLiveUnscheduledMandateForShareParams{MerchantID: merchantID, CustomerID: customerID, Currency: strings.ToUpper(strings.TrimSpace(currency))})
+// ForCollection is the active unscheduled mandate a collection on this card,
+// through psp, charges under, read under a shared lock.
+func ForCollection(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID) (*charge.Mandate, error) {
+	m, err := q.GetLiveUnscheduledMandateForShare(ctx, gen.GetLiveUnscheduledMandateForShareParams{MerchantID: merchantID, CustomerID: customerID})
 	return forCollection(m, err, customerID, methodID, pspID)
 }
 
 // ReadForCollection is ForCollection without the lock: whether a collection
 // could charge, as a read-only snapshot asks it.
-func ReadForCollection(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, methodID, pspID uuid.UUID) (*charge.Mandate, error) {
-	m, err := q.GetLiveUnscheduledMandate(ctx, gen.GetLiveUnscheduledMandateParams{MerchantID: merchantID, CustomerID: customerID, Currency: strings.ToUpper(strings.TrimSpace(currency))})
+func ReadForCollection(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID) (*charge.Mandate, error) {
+	m, err := q.GetLiveUnscheduledMandate(ctx, gen.GetLiveUnscheduledMandateParams{MerchantID: merchantID, CustomerID: customerID})
 	return forCollection(m, err, customerID, methodID, pspID)
 }
 
@@ -242,9 +241,9 @@ type Agreement struct {
 	MerchantID, CustomerID, PaymentMethodID, PSPID uuid.UUID
 	Rail                                           string
 	Kind                                           charge.Agreement
-	// SubscriptionID scopes a recurring mandate; Currency an unscheduled one.
+	// SubscriptionID scopes a recurring mandate; an unscheduled one is the
+	// customer's.
 	SubscriptionID *uuid.UUID
-	Currency       string
 	// Lineage is the cited mandate's references, or the storing transaction's;
 	// nil when consent comes before any storing transaction.
 	Lineage *charge.Mandate
@@ -267,18 +266,12 @@ func (a Agreement) insert() (gen.InsertMandateParams, error) {
 	}
 	switch a.Kind {
 	case charge.AgreementRecurring:
-		if a.SubscriptionID == nil || a.Currency != "" {
+		if a.SubscriptionID == nil {
 			return p, errors.New("mandate: a recurring agreement covers exactly one subscription")
 		}
-	case charge.AgreementUnscheduled:
-		if a.SubscriptionID != nil || strings.TrimSpace(a.Currency) == "" {
-			return p, errors.New("mandate: an unscheduled agreement covers exactly one currency")
-		}
-		currency := strings.ToUpper(strings.TrimSpace(a.Currency))
-		p.Currency = &currency
-	case charge.AgreementCardOnFile:
-		if a.SubscriptionID != nil || a.Currency != "" {
-			return p, errors.New("mandate: card-on-file consent has no scope")
+	case charge.AgreementUnscheduled, charge.AgreementCardOnFile:
+		if a.SubscriptionID != nil {
+			return p, fmt.Errorf("mandate: a %s agreement covers no subscription", a.Kind)
 		}
 	default:
 		return p, fmt.Errorf("mandate: unknown agreement %q", a.Kind)
@@ -336,7 +329,7 @@ func liveInScope(ctx context.Context, q *gen.Queries, a Agreement) (gen.BillingM
 	case charge.AgreementRecurring:
 		m, err = q.GetLiveRecurringMandateForShare(ctx, gen.GetLiveRecurringMandateForShareParams{MerchantID: a.MerchantID, SubscriptionID: *a.SubscriptionID})
 	case charge.AgreementUnscheduled:
-		m, err = q.GetLiveUnscheduledMandateForShare(ctx, gen.GetLiveUnscheduledMandateForShareParams{MerchantID: a.MerchantID, CustomerID: a.CustomerID, Currency: strings.ToUpper(strings.TrimSpace(a.Currency))})
+		m, err = q.GetLiveUnscheduledMandateForShare(ctx, gen.GetLiveUnscheduledMandateForShareParams{MerchantID: a.MerchantID, CustomerID: a.CustomerID})
 	default:
 		m, err = q.GetLiveCardOnFileMandate(ctx, gen.GetLiveCardOnFileMandateParams{MerchantID: a.MerchantID, PaymentMethodID: a.PaymentMethodID, PspID: a.PSPID})
 	}
@@ -362,12 +355,12 @@ func sameLineage(m gen.BillingMandate, l *charge.Mandate) bool {
 
 // Stored records what an approved customer-present charge in the unscheduled
 // sequence established on a card: its card_on_file consent (always save), and,
-// when the card is the customer's default in currency and no
-// collection mandate is live there, that agreement too. A charge that cited a
+// when the card is the customer's default, no collection mandate is live and
+// collection is not revoked, that agreement too. A charge that cited a
 // lineage records only what has none yet.
 type Stored struct {
 	MerchantID, CustomerID, PaymentMethodID, PSPID uuid.UUID
-	Rail, Currency                                 string
+	Rail                                           string
 	// Lineage is the cited mandate's, or the storing transaction's references.
 	Lineage    charge.Mandate
 	AcceptedAt time.Time
@@ -392,22 +385,21 @@ func RecordStored(ctx context.Context, q *gen.Queries, s Stored) error {
 		standing.ID, standing.Kind = uuid.Nil, ""
 		onFile.Lineage = standing
 	}
-	currency := strings.ToUpper(strings.TrimSpace(s.Currency))
-	if currency == "" {
-		return nil
-	}
-	settings, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID, Currency: currency})
+	// Shared: a revocation committing meanwhile is seen, and none can commit
+	// before this agreement does.
+	customer, err := q.GetCustomerCollectionForShare(ctx, gen.GetCustomerCollectionForShareParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if settings.DefaultPaymentMethodID == nil || *settings.DefaultPaymentMethodID != s.PaymentMethodID {
+	// A revoked collection waits for the default to be set again.
+	if customer.DefaultPaymentMethodID == nil || *customer.DefaultPaymentMethodID != s.PaymentMethodID || customer.CollectionRevokedAt != nil {
 		return nil
 	}
 	collection := onFile
-	collection.Kind, collection.Currency = charge.AgreementUnscheduled, currency
+	collection.Kind = charge.AgreementUnscheduled
 	return fill(ctx, q, collection)
 }
 
@@ -482,9 +474,6 @@ func Reconsent(ctx context.Context, q *gen.Queries, m gen.BillingMandate, lineag
 	lineage.ID, lineage.Kind = uuid.Nil, ""
 	a := Agreement{MerchantID: m.MerchantID, CustomerID: m.CustomerID, PaymentMethodID: *m.PaymentMethodID, PSPID: m.PspID, Rail: m.Rail,
 		Kind: charge.Agreement(m.Kind), SubscriptionID: m.SubscriptionID, Lineage: &lineage, AcceptedAt: now}
-	if m.Currency != nil {
-		a.Currency = *m.Currency
-	}
 	return Replace(ctx, q, a, now)
 }
 
@@ -585,7 +574,7 @@ func ForSubscriptions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 func View(m gen.BillingMandate) billing.Mandate {
 	out := billing.Mandate{
 		ID: billing.MandateID(m.ID), CustomerID: billing.CustomerID(m.CustomerID), PSPID: billing.PSPID(m.PspID),
-		Kind: billing.MandateKind(m.Kind), Currency: (*catalog.Currency)(m.Currency), Status: billing.MandateStatus(m.Status), EndedAt: m.EndedAt,
+		Kind: billing.MandateKind(m.Kind), Status: billing.MandateStatus(m.Status), EndedAt: m.EndedAt,
 		CardBrand: m.CardBrand, InitialTransactionID: m.InitialTransactionID, NetworkTransactionID: m.NetworkTransactionID,
 		TransactionLinkID: m.TransactionLinkID, AcceptedAt: m.AcceptedAt, CreatedAt: m.CreatedAt,
 	}

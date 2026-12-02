@@ -154,7 +154,7 @@ func (s *MoneyService) GetBalanceForCustomer(ctx context.Context, customer ident
 // AdmissionCapacity is the affordability snapshot consumed by the SQL
 // service-admit gate.
 type AdmissionCapacity struct {
-	// Balance is the balances row; Pending is usage not yet posted, at its
+	// Balance is the account's balance; Pending is usage not yet posted, at its
 	// provisional prices; Accrued is running charges' accrual since their
 	// last posting.
 	Balance, Pending, Accrued int64
@@ -613,7 +613,7 @@ func (s *MoneyService) lockBalance(ctx context.Context, q *gen.Queries, customer
 	return s.deriveBalance(ctx, q, tenantID, customerID, cur)
 }
 
-// deriveBalance reads a balance: the customer's balances row, its pending
+// deriveBalance reads a balance: the customer's account balance, its pending
 // usage and what its running charges accrued, all in PostgreSQL. A posting
 // reads the accrual as of the instant it posts through.
 func (s *MoneyService) deriveBalance(ctx context.Context, q *gen.Queries, tenantID, customerID uuid.UUID, cur string) (*models.MoneyBalance, error) {
@@ -627,7 +627,7 @@ func (s *MoneyService) deriveBalance(ctx context.Context, q *gen.Queries, tenant
 	if !found {
 		return out, nil
 	}
-	out.Balance = row.Amount
+	out.Balance = row.Balance
 	unposted, err := balance.ReadUnposted(ctx, q, tenantID, customerID, cur, now, s.accruedAsOf())
 	if err != nil {
 		return nil, err

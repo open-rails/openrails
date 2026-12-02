@@ -546,7 +546,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			// Another storing charge on this card may have settled first; its
 			// lineage stands and this payment still counts.
 			if err := mandates.RecordStored(ctx, q, mandates.Stored{MerchantID: intent.MerchantID, CustomerID: p.CustomerID, PaymentMethodID: p.PaymentMethodID, PSPID: p.Instrument.PSPID,
-				Rail: rail, Currency: currency, Lineage: charge.Mandate{InitialTransactionID: transactionID}, AcceptedAt: now}); err != nil {
+				Rail: rail, Lineage: charge.Mandate{InitialTransactionID: transactionID}, AcceptedAt: now}); err != nil {
 				return err
 			}
 		}

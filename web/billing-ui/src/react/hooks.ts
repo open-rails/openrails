@@ -286,8 +286,8 @@ export interface PaymentMethodsState {
   adding: boolean
   add: (card: NewCard) => ActionResult
   remove: (paymentMethodId: string) => ActionResult
-  /** Makes the card the default for the currency. */
-  setDefault: (paymentMethodId: string, currency: string) => ActionResult
+  /** Makes the card the customer's default. */
+  setDefault: (paymentMethodId: string) => ActionResult
 }
 
 export function usePaymentMethods(): PaymentMethodsState {
@@ -337,25 +337,13 @@ export function usePaymentMethods(): PaymentMethodsState {
   )
 
   const setDefault = useCallback(
-    async (id: string, currency: string): ActionResult => {
+    async (id: string): ActionResult => {
       mark(id, "default")
       try {
-        await client.setDefaultPaymentMethod({
-          currency,
-          paymentMethodId: id,
-        })
-        const code = currency.toUpperCase()
+        await client.setDefaultPaymentMethod({ paymentMethodId: id })
         replace((page) => ({
           ...page,
-          data: page.data.map((m) => {
-            const others = (m.default_currencies ?? []).filter(
-              (c) => c !== code
-            )
-            return {
-              ...m,
-              default_currencies: m.id === id ? [...others, code] : others,
-            }
-          }),
+          data: page.data.map((m) => ({ ...m, default: m.id === id })),
         }))
         notify({
           type: "payment_method.default_changed",

@@ -442,11 +442,11 @@ LEFT JOIN LATERAL (
   SELECT bal.customer_id
   FROM (
     SELECT b.customer_id, b.currency,
-           b.amount - COALESCE((SELECT SUM(x.amount) FROM billing.balance_transactions x
+           b.balance - COALESCE((SELECT SUM(x.amount) FROM billing.balance_transactions x
                WHERE x.merchant_id = b.merchant_id AND x.customer_id = b.customer_id AND x.currency = b.currency
                  AND x.created_at >= edge.bucket), 0) AS balance
-    FROM billing.balances b
-    WHERE b.merchant_id = $1
+    FROM billing.money_accounts b
+    WHERE b.merchant_id = $1 AND b.balance_opened_at IS NOT NULL
   ) bal
   JOIN unnest($3::timestamptz[], $4::uuid[], $5::text[], $6::bigint[]) AS burn(edge, customer_id, currency, burn)
     ON burn.edge = edge.bucket AND burn.customer_id = bal.customer_id AND burn.currency = bal.currency

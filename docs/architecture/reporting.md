@@ -56,7 +56,7 @@ Revenue is read on both bases from the same facts, and nothing is stored per bas
 
 - `cash` is cash income, signed by `cash_kind`: a payment and a won dispute add, a refund, a chargeback and a processor fee subtract; its total is net cash. Payments and their reversals are `payments` rows, read by `(merchant_id, purchased_at)`; a fee is a `processor_fees` row, read by `(merchant_id, occurred_at)`, negative as it left the cash. By `account`, the revenue account a payment's bill funds.
 - `recognized_revenue` is the accrual basis, computed on read: each paid line earns its money over its service as each accounting month ends, at each change to its money and at its end; credit as it is spent or lapses at its lot's rate; usage owed as it accrues. By `account`: `subscription_revenue`, `one_time_revenue`, `usage_revenue` and `breakage_revenue` add; `refunds`, `chargebacks` and `revenue_adjustments` subtract; the total is net revenue.
-- `balance` is a balance at t, by `account`: `deferred_revenue` (paid lines' money not yet earned), `deferred_revenue_credit` (open lots' remaining units at their rate), `usage_receivable` (usage owed) and `customer_units` (credit held, per unit at face), the last two today's `balances` less what moved from t (`occurred_at`), usage owed as it accrued.
+- `balance` is a balance at t, by `account`: `deferred_revenue` (paid lines' money not yet earned), `deferred_revenue_credit` (open lots' remaining units at their rate), `usage_receivable` (usage owed) and `customer_units` (credit held, per unit at face), the last two today's `money_accounts` balances less what moved from t (`occurred_at`), usage owed as it accrued.
 - `scheduled_revenue` is deferred revenue's forward waterfall: what paid lines will still recognise, dated as each recognition will be, by `account` and `product_id`; read it with `range.next`. It grows with live subscriptions, so its results are cached like the MRR reads.
 - `credits_sold` is what paid credit lots cost, `credit_lots.paid_amount` as each was made, by currency and product.
 - `GET /v1/metrics/revenue-report` answers an accounting month's figures per currency and product (`Client.GetRevenueReport`), which the console's Reports page downloads as CSV. A past month reads the same every time.
@@ -110,9 +110,9 @@ The widget kinds are general, so adding a tile or chart is adding a widget to `D
 6. `Schema()` renders the registry for `GET /v1/metrics/schema`: measures with formulas, groups, directions, thresholds, dimensions and their values, grains, examples, `Caveats`, `Deferred` names and the limits.
 
 The engine owns no table and runs no job. It reads `payments`, `invoice_lines`,
-`prices`, `subscriptions`, `subscription_cancellations`, `subscription_mrr`, `mrr_movements`, `mrr_movement_lines`, `mrr_risk_cases`, `mrr_risk_episodes`, `scheduled_changes`, `money_settings`, `payment_methods`, `credit_lots`,
+`prices`, `subscriptions`, `subscription_cancellations`, `subscription_mrr`, `mrr_movements`, `mrr_movement_lines`, `mrr_risk_cases`, `mrr_risk_episodes`, `scheduled_changes`, `money_accounts`, `payment_methods`, `credit_lots`,
 `limit_windows`, `product_access`, `product_entitlements`,
-`invoice_lines`, `credit_lots`, `balance_transactions`, `balances`, `owed_items`, `processor_fees`, `webhook_health_daily`,
+`invoice_lines`, `credit_lots`, `balance_transactions`, `owed_items`, `processor_fees`, `webhook_health_daily`,
 `psps`, `custodians`, `payment_attempts`, `payment_method_versions`,
 `provider_intents`, `rebill_cycles`, `subscription_changes`, `psp_sync_state`,
 `operator_findings` and `disputes`; at-risk MRR and members read who is delinquent from `delinquency.Read` (the customers' overdue usage `invoices`), bound into the query; the usage families read the event store's usage history, priced as usage reports price it (`metrics.Service.runUsage`), and `scheduled_revenue` runs the live schedules forward in Go (`metrics.Service.runRunoff`). A measure sees only what those tables still retain:

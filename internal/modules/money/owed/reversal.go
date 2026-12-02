@@ -144,7 +144,7 @@ func (s reversalSync) chargeback(ctx context.Context, r gen.BillingPayment, owed
 	}
 	// Bill it at once: the customer is never held to debt no invoice lets
 	// them pay.
-	return s.q.FlagUsageCollectionDue(ctx, gen.FlagUsageCollectionDueParams{MerchantID: s.merchant, CustomerID: s.p.CustomerID, Currency: s.p.Currency, Now: s.now})
+	return s.q.PullUsageDue(ctx, gen.PullUsageDueParams{MerchantID: s.merchant, CustomerID: s.p.CustomerID, Currency: s.p.Currency, Now: s.now})
 }
 
 // recovery settles up to reopened of the owed again and returns what it

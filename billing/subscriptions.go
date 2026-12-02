@@ -175,7 +175,7 @@ type Subscription struct {
 	Product               *ProductSummary `json:"product,omitempty"`
 	// Card is display data for the card the subscription charges: its own
 	// (PaymentMethodID), or, when PaymentMethodID is null on a card
-	// subscription, the customer's default card for its currency.
+	// subscription, the customer's default card.
 	Card *CardDetails `json:"card,omitempty"`
 	// CancelPortalURL is where the customer cancels when CancelMode is
 	// external_portal (rails that keep cancellation on their own site).
@@ -366,7 +366,7 @@ type CancelSubscriptionParams struct {
 
 // SetSubscriptionPaymentMethodParams gives a subscription its own card, another
 // of the customer's saved cards; null clears it so the subscription follows
-// the customer's default card for its currency.
+// the customer's default card.
 type SetSubscriptionPaymentMethodParams struct {
 	PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
 }

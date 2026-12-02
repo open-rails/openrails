@@ -60,7 +60,6 @@
       "psp_id": "psp_55555555-5555-5555-5555-555555555555",
       "kind": "recurring",
       "subscription_id": "sub_cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-      "currency": null,
       "status": "active",
       "end_reason": null,
       "ended_at": null,
@@ -80,8 +79,6 @@
       "created_at": "2026-09-16T00:00:00.123456789Z"
     }
   ],
-  "default_currencies": [
-    "USD"
-  ],
+  "default": true,
   "created_at": "2026-09-16T00:00:00.123456789Z"
 }

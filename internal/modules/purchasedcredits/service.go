@@ -179,5 +179,5 @@ func (s *Service) lockBalance(ctx context.Context, q *gen.Queries, mid, customer
 	if err != nil {
 		return 0, 0, err
 	}
-	return row.Amount, unposted.Pending + unposted.Accrued, nil
+	return row.Balance, unposted.Pending + unposted.Accrued, nil
 }
