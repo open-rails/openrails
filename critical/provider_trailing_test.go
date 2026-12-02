@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -153,6 +152,20 @@ func (tw *trailWorld) invoicePaid(t *testing.T, sub string) string {
 func (tw *trailWorld) orphans(t *testing.T) map[string]orphan {
 	t.Helper()
 	return openOrphans(t, tw.world)
+}
+
+// waiting are the provider subscriptions alpha's open orphan records hold,
+// sorted; a history read may keep charges beside them at any time.
+func (tw *trailWorld) waiting(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for ref, o := range tw.orphans(t) {
+		if strings.HasPrefix(o.Subject, "subscription:") {
+			out = append(out, ref)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // orphan is the open orphan record holding ref.
@@ -600,14 +613,14 @@ func TestProviderTrailing(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "the provider's sale lands once")
 		require.Equal(t, reads, tw.nmi.Reads()["v5:plans/{id}"], "a plan the pull observed is not read again")
-		require.Empty(t, tw.orphans(t))
+		require.Empty(t, tw.waiting(t), "no subscription waits")
 
 		// A second schedule for a product the owner already holds is adopted
 		// beside it: NMI bills it either way.
 		twice := tw.nmiSchedule(t, aliceVault, "gold", "20.00")
 		nmiNotice(t, tw.server.URL, "evt_twice", "recurring.subscription.add", map[string]any{"subscription_id": twice})
 		completedOnce(t, tw.fleet, kindConverge)
-		require.Empty(t, tw.orphans(t))
+		require.Empty(t, tw.waiting(t), "no subscription waits")
 		require.NotContains(t, tw.findings(t, "life.customer.unlinked"), twice)
 		both := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, both, 2)
@@ -621,7 +634,7 @@ func TestProviderTrailing(t *testing.T) {
 		o := tw.orphan(t, unowned)
 		require.Equal(t, "life.customer.unlinked", o.Type)
 		require.Equal(t, stranger, causeRef(o.Cause))
-		require.Equal(t, "high", tw.findings(t, "life.customer.unlinked")[unowned].Severity)
+		require.Equal(t, "high", tw.findings(t, "life.customer.unlinked")[stranger].Severity, "its vault's finding")
 
 		// (c) An unmapped plan's subscription waits; mapping it lands it.
 		tw.nmi.AddPlan(nmimock.Plan{ID: "bronze", Name: "Bronze", Amount: "5.00", Days: 30})
@@ -646,10 +659,12 @@ func TestProviderTrailing(t *testing.T) {
 		require.True(t, tw.entitled(t, customerOf(tw.bob), "member:bronze"))
 		require.NotNil(t, tw.findings(t, "catalog.price.unmapped")["bronze"].ResolvedAt)
 
-		// (e) An invoice id is no subscription: dropped.
+		// (e) An invoice id is no subscription: dropped. The unowned vault's
+		// subscription still waits; the history keeps the sales on vaults no
+		// customer holds beside it, as charges.
 		nmiNotice(t, tw.server.URL, "evt_order", "transaction.sale.success", map[string]any{"transaction_id": "t9", "order_id": "one-off-order-9"})
 		completedOnce(t, tw.fleet, kindConverge)
-		require.Equal(t, []string{unowned}, slices.Collect(maps.Keys(tw.orphans(t))), "the unowned vault's subscription still waits")
+		require.Equal(t, []string{unowned}, tw.waiting(t), "the unowned vault's subscription still waits")
 	})
 
 	t.Run("OR-J15-S14/an-orphan-an-import-lands-clears", func(t *testing.T) {
@@ -673,9 +688,10 @@ func TestProviderTrailing(t *testing.T) {
 		require.Contains(t, []billing.PSPImportRecordState{billing.PSPImportAwaitingRead, billing.PSPImportRead}, recs[sub].State, "it landed: %v", deref(recs[sub].Reason))
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1)
-		require.Empty(t, tw.orphans(t), "landing it cleared its record")
-		require.NotNil(t, tw.findings(t, "life.customer.unlinked")[sub].ResolvedAt)
+		// Linking the vault also places the sale a history read kept on it.
 		settle(t, tw.fleet, kindPlace, kindConverge)
+		require.Empty(t, tw.orphans(t), "landing it cleared its record")
+		require.NotNil(t, tw.findings(t, "life.customer.unlinked")[vault].ResolvedAt)
 		require.Len(t, tw.subscriptions(t, customerOf(tw.alice)), 1)
 	})
 
@@ -863,7 +879,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, "plan_missing", finding.Evidence["reason"])
 		require.Equal(t, "subscription:"+later, finding.SubjectKey, "the finding names the schedule")
 		require.Contains(t, *finding.RecommendedAction, "give each a plan and a customer at the provider")
-		require.Empty(t, tw.orphans(t), "no fix of a cause could place it")
+		require.Empty(t, tw.waiting(t), "no fix of a cause could place it")
 
 		nmiNotice(t, tw.server.URL, "evt_later_again", "recurring.subscription.update", map[string]any{"subscription_id": later})
 		completedOnce(t, tw.fleet, kindConverge)

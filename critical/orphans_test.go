@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -133,7 +134,9 @@ func TestOrphans(t *testing.T) {
 		}
 		require.Empty(t, tw.orphans(t), "each landed and its record cleared")
 		require.NotNil(t, tw.findings(t, "catalog.price.unmapped")["silver"].ResolvedAt, "the finding closes with its last record")
-		require.Equal(t, billing.PSPImportLinked, tw.records(t, imp.ID)[staged].State, "the import's record waits no longer")
+		// Mapping returned the import's record to linked; the placement's
+		// adoption landed it as that record, which its read settled.
+		require.Equal(t, billing.PSPImportRead, tw.records(t, imp.ID)[staged].State, "the import's record waits no longer")
 	})
 
 	t.Run("OR-J62-S10/a-stripe-dispute-on-an-unknown-charge-attaches-when-the-charge-appears", func(t *testing.T) {
@@ -237,7 +240,7 @@ func TestOrphans(t *testing.T) {
 		h.announce(t)
 		require.Eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
 		fleet := quietFleet(t, c.a.world)
-		calls := len(c.p.core.Calls())
+		traffic, scheduleReads := nmiTraffic(c.p.core), c.p.core.Reads()["v5:subscriptions/{id}"]
 		_, err := c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: psp, Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err)
 		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, cause) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
@@ -250,7 +253,7 @@ func TestOrphans(t *testing.T) {
 		advanceTo(c.a.world, c.a.clock.Now().Add(3*time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Never(t, func() bool { return len(c.p.core.Calls()) != calls }, 2*time.Second, 100*time.Millisecond, "nothing reaches NMI")
+		require.Never(t, func() bool { return nmiTraffic(c.p.core) != traffic }, 2*time.Second, 100*time.Millisecond, "nothing reaches NMI")
 		require.Equal(t, 1, blockedReads(t, c.a.world, cause))
 		require.Empty(t, recoveryJobs(t, fleet), "no job waits to poll it")
 
@@ -260,7 +263,7 @@ func TestOrphans(t *testing.T) {
 		require.Eventually(t, func() bool {
 			return blockedReads(t, c.a.world, cause) == 0 && c.count(t, "psp_reads", "reason = 'requested'") == 0
 		}, 30*time.Second, 50*time.Millisecond, "the release reads it")
-		require.Greater(t, len(c.p.core.Calls()), calls, "the read reached NMI")
+		require.Greater(t, c.p.core.Reads()["v5:subscriptions/{id}"], scheduleReads, "the read reached NMI")
 		require.True(t, findingClosed(t, c.a.alpha, f.ID), "the release closes the cause's finding")
 	})
 }
@@ -280,9 +283,10 @@ func ccbillEventKey(t *testing.T, kept map[string]orphan) string {
 // saying why, never in a merchant's archive, and a large book lands in one
 // import with no lock per row.
 func TestOrphansKept(t *testing.T) {
-	t.Run("OR-J62-S13/a-book-of-twenty-thousand-members-lands-in-one-import-with-no-lock-per-row", func(t *testing.T) {
+	t.Run("OR-J62-S13/a-book-of-two-thousand-members-lands-in-one-import-with-no-lock-per-row", func(t *testing.T) {
 		c := newClaimWorld(t)
-		const members = 20_000
+		// As many as one request takes (a body is at most 1 MiB).
+		const members = 2_000
 		psp := pspIDOf(t, c.a.alpha, "nmi").UUID().String()
 		book := billing.DeclaredBilling{}
 		var causes []string
@@ -292,7 +296,7 @@ func TestOrphansKept(t *testing.T) {
 			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
 			book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{SourceID: "card-" + vault, Customer: customer, Rail: "nmi", RailCustomerRef: vault, RailMethodRef: "bill-" + vault})
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: schedule, Customer: customer, Price: c.price, Rail: "nmi", RailSubscriptionID: schedule})
-			if i%400 == 0 {
+			if i%100 == 0 {
 				causes = append(causes, "openrails.cause:"+c.a.alpha.MerchantID().UUID().String()+":subscription.unknown:"+psp+":"+schedule,
 					"openrails.cause:"+c.a.alpha.MerchantID().UUID().String()+":customer.unlinked:"+psp+":"+vault)
 			}
@@ -373,14 +377,17 @@ func TestOrphansKept(t *testing.T) {
 
 		var archive bytes.Buffer
 		err := tw.alpha.ExportBillingArchive(t.Context(), &archive)
-		require.ErrorContains(t, err, "operator_finding_records", "an archive would drop what is kept")
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
+		require.Equal(t, "operator_finding_records", refused.Metadata["table"], "an archive would drop what is kept")
 		require.Empty(t, archive.Bytes())
 
 		tw.mapStripe(t, tw.stripeProduct(t, "gold", "member:gold"), "stripe-gold", "price_gold")
 		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		require.Empty(t, tw.orphans(t))
-		if err := tw.alpha.ExportBillingArchive(t.Context(), &archive); err != nil {
-			require.NotContains(t, err.Error(), "operator_finding_records", "nothing kept refuses it")
+		if err := tw.alpha.ExportBillingArchive(t.Context(), &archive); errors.As(err, &refused) {
+			require.NotEqual(t, "operator_finding_records", refused.Metadata["table"], "nothing kept refuses it")
 		}
 	})
 
@@ -442,7 +449,7 @@ func TestOrphanHandOffs(t *testing.T) {
 		}
 		converge("evt_planless")
 		require.True(t, openRecord(t, tw.world, "life.subscription.unattributed", subject), "it names no plan")
-		require.Empty(t, tw.orphans(t))
+		require.Empty(t, tw.waiting(t))
 		planless := tw.findings(t, "life.subscription.unattributed")[sub]
 
 		// NMI puts it on a plan OpenRails does not map: it waits on the plan,
@@ -457,7 +464,7 @@ func TestOrphanHandOffs(t *testing.T) {
 		// Its plan taken off again, it goes back the other way.
 		tw.nmi.EditSchedule(sub, func(s *nmimock.Schedule) { s.Plan = "" })
 		converge("evt_unplanned")
-		require.Empty(t, tw.orphans(t))
+		require.Empty(t, tw.waiting(t))
 		require.True(t, openRecord(t, tw.world, "life.subscription.unattributed", subject))
 		require.True(t, findingClosed(t, tw.alpha, unmapped.ID), "the plan's finding closes with its last record")
 	})
@@ -503,6 +510,15 @@ func TestOrphanHandOffs(t *testing.T) {
 		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, sub).Type, "the deleted import's schedule waits on its plan")
 		require.Nil(t, tw.findings(t, "catalog.price.unmapped")["silver"].ResolvedAt)
 	})
+}
+
+// nmiTraffic is every request NMI has served: its reads and its writes.
+func nmiTraffic(m *nmimock.Mock) int {
+	n := len(m.Calls())
+	for _, reads := range m.Reads() {
+		n += reads
+	}
+	return n
 }
 
 // openRecord reports an open record of subject on alpha's findings of

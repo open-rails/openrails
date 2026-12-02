@@ -5860,7 +5860,7 @@
     {
       "id": "OR-J60-S18",
       "journey": "J60",
-      "name": "The PSP's history is read back in date windows after its subscriptions: a charge no subscription spans is its customer's payment with a finding, one on a vault no customer holds is a finding recorded nowhere"
+      "name": "The PSP's history is read back in date windows after its subscriptions: a charge no subscription spans is its customer's payment with a finding, one on a vault no customer holds is recorded nowhere and kept as a record of the vault's finding until it is linked"
     },
     {
       "id": "OR-J60-S15",
@@ -6520,7 +6520,7 @@
     {
       "id": "OR-J62-S13",
       "journey": "J62",
-      "name": "A book of twenty thousand NMI members with their cards lands in one import, locking no orphan cause of its rows"
+      "name": "A book of two thousand NMI members with their cards, as many as one request takes, lands in one import, locking no orphan cause of its rows"
     },
     {
       "id": "OR-J62-S14",
