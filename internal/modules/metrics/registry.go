@@ -751,7 +751,7 @@ var families = map[Family]familySpec{
 	},
 	FamGrants: {
 		Kind:     "flow",
-		From:     `billing.credit_grants g`,
+		From:     `billing.credit_lots g`,
 		TimeExpr: `g.created_at`,
 		DimExprs: map[string]string{
 			"currency":   `g.unit`,
@@ -796,7 +796,7 @@ var families = map[Family]familySpec{
 			"customer": `lw.customer_id::text`,
 		},
 		// Spend windows are policy, not declared limits.
-		BaseWhere: `lw.reached_at IS NOT NULL AND lw.limit_key NOT LIKE 'spend:%'`,
+		BaseWhere: `lw.reached_at IS NOT NULL`,
 	},
 	FamSubsSnapshot: {
 		Kind: "snapshot",
@@ -1650,7 +1650,7 @@ var declared = []Measure{
 		Dims: creditDims},
 	{Name: "repeat_topups", Class: ClassAdditive, Family: FamGrants, Unit: "count", Internal: true,
 		Expr: `COALESCE(SUM(CASE WHEN EXISTS (
-			SELECT 1 FROM billing.credit_grants g2
+			SELECT 1 FROM billing.credit_lots g2
 			WHERE g2.merchant_id = g.merchant_id AND g2.customer_id = g.customer_id
 			  AND g2.funding_source IN ('purchase', 'recurring')
 			  AND g2.created_at < g.created_at

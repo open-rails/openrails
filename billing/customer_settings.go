@@ -13,10 +13,9 @@ type CustomerSettingsResult struct {
 }
 
 // CustomerSettings is the configuration a merchant keeps for one customer:
-// its credit lines, trust levels, low-balance lines, limit overrides,
-// billing policy and invoice terms. A field at its default is absent: a
-// currency with no credit limit, trust level or own low-balance line, and a
-// limit with no override, is not listed, a null
+// its credit lines, trust levels, low-balance lines, billing policy and invoice
+// terms. A currency with no credit limit, trust level or own low-balance line
+// is omitted. A null
 // BillingPolicy inherits the customer's tier's or the merchant's default
 // policy, and a null InvoiceProfile invoices at net 0, charged automatically.
 type CustomerSettings struct {
@@ -24,7 +23,6 @@ type CustomerSettings struct {
 	CreditLimits    []CreditLimit         `json:"credit_limits"`
 	TrustLevels     []TrustLevel          `json:"trust_levels"`
 	LowBalanceLines []LowBalanceLine      `json:"low_balance_lines"`
-	Limits          []LimitOverride       `json:"limits"`
 	BillingPolicy   *string               `json:"billing_policy"`
 	InvoiceProfile  *InvoiceProfile       `json:"invoice_profile"`
 }
@@ -109,16 +107,13 @@ type EffectiveTrustLevel struct {
 // merge by currency: a credit limit's inherit clears that currency's and
 // amount 0 allows no arrears, an empty level clears that currency's, and a
 // low-balance line replaces that currency's (nulls inherit the merchant's).
-// Limits merge by limit: an override replaces what the customer's products
-// give, and inherit clears it. A null BillingPolicy or InvoiceProfile clears
-// it. Every field can change the customer's spending authority, so a write
+// A null BillingPolicy or InvoiceProfile clears it. A write
 // needs the admin route's permission; no recent sign-in is asked for.
 type UpdateCustomerParams struct {
 	UsageBilling    []UsageBillingAccountUpdate   `json:"usage_billing,omitempty"`
 	CreditLimits    []CreditLimit                 `json:"credit_limits,omitempty"`
 	TrustLevels     []TrustLevel                  `json:"trust_levels,omitempty"`
 	LowBalanceLines []LowBalanceLine              `json:"low_balance_lines,omitempty"`
-	Limits          []LimitOverride               `json:"limits,omitempty"`
 	BillingPolicy   catalog.Field[string]         `json:"billing_policy,omitzero"`
 	InvoiceProfile  catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
 }

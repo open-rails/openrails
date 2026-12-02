@@ -212,13 +212,22 @@ func declaredMerchant(engine *openrails.Engine, slug string) (*openrails.Client,
 // The only substituted dependency here is the external FX wire. Every known
 // currency has an explicitly fixed unit exchange rate. Financial assertions
 // use independent literals; none are calculated from these runtime results.
-func fixedFX(t *testing.T) http.RoundTripper {
+func fixedFX(t *testing.T, overrides ...map[[2]string]float64) http.RoundTripper {
 	t.Helper()
+	var quotes map[[2]string]float64
+	if len(overrides) > 0 {
+		quotes = overrides[0]
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := strings.TrimSuffix(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:], ".json")
-		rates := map[string]int{}
+		rates := map[string]float64{}
 		for _, c := range catalog.Currencies() {
 			rates[strings.ToLower(string(c.Code))] = 1
+		}
+		for pair, rate := range quotes {
+			if pair[0] == base {
+				rates[pair[1]] = rate
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"date": time.Now().UTC().Format(time.DateOnly), base: rates})

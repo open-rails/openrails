@@ -9,7 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 )
 
 // freshTables are the merchant tables a restore destination holds before any
@@ -20,7 +22,7 @@ var freshTables = map[string]string{
 	"provisioning_tokens":          "the destination mints its own credentials",
 	"eventlog_streams":             "created when the merchant is registered",
 	"merchant_controls":            "checked apart: armed or surveyed is not empty",
-	"change_log":                   "the destination's own control changes",
+	"merchant_config_changes":      "the destination's own control changes",
 	"notification_issue_revisions": "account-notification ordering, transferred explicitly",
 }
 
@@ -73,6 +75,13 @@ func requireEmpty(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
 		if occupied {
 			return &Error{Code: "not_empty", Table: t}
 		}
+	}
+	receipts, err := db.MessageReceipts(gen.New(tx)).CountScope(ctx, tx, id.UUID())
+	if err != nil {
+		return fmt.Errorf("billing restore: count delivery receipts: %w", err)
+	}
+	if receipts != 0 {
+		return &Error{Code: "not_empty", Table: delivery.Table}
 	}
 	var held bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM billing.merchant_controls WHERE merchant_id=$1

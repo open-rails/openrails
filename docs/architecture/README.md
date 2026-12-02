@@ -23,7 +23,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 | Imports | Subscribers from a PSP, legacy billing books | [imports.md](imports.md) |
 | Customer directory (SCIM) | Customer contacts, pushed over SCIM or read in process | [customer-directory.md](customer-directory.md) |
 | Merchant configuration | Registration, configuration (file or Vault, including merchant-defined currencies and the accounting timezone), PSPs and custodians, archive and restore | [merchant-configuration.md](merchant-configuration.md) |
-| History | Configuration history (`change_log`) and operations history (`operation_log`), append-only | [history.md](history.md) |
+| History | Configuration history (`merchant_config_changes`) and operations history (`operation_log`), append-only | [history.md](history.md) |
 | Events | The event log and host events | [events.md](events.md) |
 | Customer messages | Email to customers, the account inbox, templates, per-event settings, the delivery log | [customer-messages.md](customer-messages.md) |
 | Findings and alerts | The staff review queue (findings, proposals, parking) and alert delivery | [findings.md](findings.md) |

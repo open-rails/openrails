@@ -209,9 +209,6 @@ function CreditSupport({
                       <AdminMessage id={"Refunded"} />
                     </TableHead>
                     <TableHead>
-                      <AdminMessage id={"Refunding"} />
-                    </TableHead>
-                    <TableHead>
                       <AdminMessage id={"State"} />
                     </TableHead>
                     <TableHead>
@@ -237,7 +234,6 @@ function CreditSupport({
                         grant.spent_amount,
                         grant.expired_amount,
                         grant.refunded_amount,
-                        grant.refunding_amount,
                       ].map((amount, index) => (
                         <TableCell key={index} className="tabular-nums">
                           {formatScaledAmount(amount, grant.currency, units)}

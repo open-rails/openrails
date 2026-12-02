@@ -157,8 +157,8 @@ An issuer of your own can mint RFC 9068 tokens (`typ: at+jwt`) for the billing r
 |---|---|
 | `ListCustomers` | page or search customers (`search` matches email, username or name); `IDs` reads up to 100 |
 | `GetCustomer` | read one: settings, balances, arrears, default cards, contact |
-| `UpdateCustomer` | set its credit limits, trust levels, billing policy, invoice profile, low-balance lines, usage-billing overrides and limit capacity; merges by currency |
-| `EraseCustomer` | erase a deleted account's personal data while keeping its billing; a customer the merchant has no record of is a no-op |
+| `UpdateCustomer` | set credit limits, trust levels, billing policy, invoice profile, low-balance lines, and usage-billing overrides. Currency settings merge by currency. |
+| `EraseCustomer` | erase a deleted account's personal data while keeping its billing. An unknown customer is a no-op. |
 | `GetBalance` | its balance in one currency (`GetBalanceParams.Currency`): available, accrued, rate and when it runs out |
 | `ListBalanceTransactions` | its ledger lines, newest first, each usage posting with its per-meter detail |
 | `GetUsage`, `GetUsageSeries` | its usage as the customer reads it: totals over a window, or over time by hour, day, week or month ([usage](#usage-and-running-charges)) |
@@ -176,7 +176,6 @@ if err != nil {
 }
 _, err = shop.UpdateCustomer(ctx, c.ID, billing.UpdateCustomerParams{
 	CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 75_000_000}}, // $75 of arrears
-	Limits:       []billing.LimitOverride{{Limit: "weekly", Capacity: 8000}},   // replaces the plan's
 })
 return err
 ```
@@ -640,7 +639,7 @@ return shop.RefundPayment(ctx, key, payment, billing.RefundPaymentParams{
 })
 ```
 
-A refund through CCBill or Solana is `refund_unsupported`. After an upgrade, refund the new plan's charge, not the old plan's: the upgrade already credited the old plan's unused part, and nothing stops a refund of the old charge from paying that part back a second time. A chargeback revokes the access its payment bought; a refund does with `RevokeAccess`, and one made in the provider's own dashboard follows `provider_refund_access` (default `revoke_on_full`). A fully refunded payment whose access was revoked also ends its engine-collected membership: now for its latest paid period, otherwise at period end. A partial refund keeps the membership even with `revoke_on_any`; provider-owned subscriptions and access kept for review keep their renewal. Staff never start a card charge.
+A refund through CCBill or Solana is `refund_unsupported`. After an upgrade, refund the new plan's charge, not the old plan's: the upgrade already credited the old plan's unused part, and nothing stops a refund of the old charge from paying that part back a second time. A settled refund or chargeback of a credit pack takes the credit its cash bought from the customer's balance, the pack's own lot first, then other credit, never below zero. A chargeback revokes the access its payment bought; a refund does with `RevokeAccess`, and one made in the provider's own dashboard follows `provider_refund_access` (default `revoke_on_full`). A fully refunded payment whose access was revoked also ends its engine-collected membership: now for its latest paid period, otherwise at period end. A partial refund keeps the membership even with `revoke_on_any`; provider-owned subscriptions and access kept for review keep their renewal. Staff never start a card charge.
 
 **Disputes.** The processor handles the case and dispute correspondence. OpenRails records confirmed debits and recoveries, and a chargeback triggers the fixed policy for the access and saved card tied to the reversed payment. Each chargeback raises a customer review finding. An unmatched NMI entry waits for an operator to identify the charge with `openrails disputes attach`. Stripe early fraud warnings use the separate `fraud_warning_refund` setting. [Dispute accounting and payment protection](architecture/refunds.md#dispute-cases-and-payment-protection).
 
@@ -699,7 +698,7 @@ grants what was paid, with a `customer_amount` price whose amount the buyer name
 on the invoice line. A recurring price with a `credit_grant` grants its credit after
 each paid renewal. A voluntary refund needs the lot's share unused: it leaves the balance when the refund is asked for, and comes back if the provider refuses it.
 
-A `credit_grant` may count one of the merchant's own units (`settings.currencies`) instead of money: it then names its `amount` (never `from_payment`), and every price of the product buys that many units, in whatever currency the price is in, so a $50 pack of 55 credits is a product beside a $20 pack of 20. Each lot records its units, what was paid and in what currency. `CreateCreditGrants` gives units, and a recurring price's `credit_grant` in a unit is a plan's allowance, delivered each paid cycle. Units are spent by usage a metered price charges in the unit and by a one-off price in it: `POST /v1/me/invoices` (with an `Idempotency-Key` and no `payment`) or `CreateInvoice` pays such an invoice from the customer's balance as it is created, soonest-expiring lot first, or refuses it with `insufficient_credits`. A unit is never owed: a gate decides a request in a unit against the unit balance, and views and lease syncs take the units the merchant declares. Its posting takes what the lots hold and forgives the rest, shown as `usage_charged` with `charge: forgiven`. `GET /v1/me/usage` reads usage in a unit at its price. Refunding a pack's payment takes the lot's share of its units, those left first. The amount shorthand (`50 GOLD`) cannot know a unit's scale: a fixed price in a unit names `currency` and `fixed.unit_amount` in native units.
+A `credit_grant` may count one of the merchant's own units (`settings.currencies`) instead of money: it then names its `amount` (never `from_payment`), and every price of the product buys that many units, in whatever currency the price is in, so a $50 pack of 55 credits is a product beside a $20 pack of 20. Each lot records its units, what was paid and in what currency. `CreateCreditGrants` gives units, and a recurring price's `credit_grant` in a unit is a plan's allowance, delivered each paid cycle. Units are spent by usage a metered price charges in the unit and by a one-off price in it: `POST /v1/me/invoices` (with an `Idempotency-Key` and no `payment`) or `CreateInvoice` pays such an invoice from the customer's balance as it is created, soonest-expiring lot first, or refuses it with `insufficient_credits`. A unit is never owed: a gate decides a request in a unit against the unit balance, and views and lease syncs take the units the merchant declares. Its posting takes what the lots hold and forgives the rest, shown as `usage_charged` with `charge: forgiven`. `GET /v1/me/usage` reads usage in a unit at its price. When a refund of a pack settles, it removes up to its share of the units from the customer’s available balance. A won dispute recovers the money, and staff can issue a new grant to compensate. The amount shorthand (`50 GOLD`) cannot know a unit's scale: a fixed price in a unit names `currency` and `fixed.unit_amount` in native units.
 
 A bought lot's price is deferred revenue, recognised at the lot's rate (paid ÷ credits, a pack's bonus included) as its credit is spent; what lapses is breakage. Granted credit is promotional: spending it counts as usage revenue offset by promotional credit. See [credits](architecture/credits.md).
 
@@ -779,7 +778,6 @@ Refusals are verdicts, not errors:
 |---|---|
 | `limit_reached` | the limit is spent until `resets_at` |
 | `insufficient_balance`, `insufficient_credit`, `outstanding_cap_reached` | the built-in `balance` limit: prepaid balance, credit line, unpaid arrears |
-| `budget_exceeded` | a billing policy's spend window |
 | `delinquent_unpaid_invoice` | an unpaid usage bill past grace |
 | `failure_rate_limited` | a delegated invoker's failed usage passed its limit |
 | `delegated_spend_not_allowed` | only the customer's own credential spends its balance |
@@ -852,21 +850,19 @@ gate with its own lease.
 | Method | Use it to |
 |---|---|
 | `ListCustomerLimits` | where the customer `CustomerLimitListParams` names stands on each limit, then a `balance` line per currency (`GET /v1/me/limits` is the customer's own) |
-| `AdjustCustomerLimit` | add to the current window only, idempotent on `SourceID`; a rate limit takes none |
-| `UpdateCustomer` (`Limits`) | replace a customer's capacity; `Inherit` restores its products' |
+| `ResetCustomerLimit` | start a new counting boundary in the current calendar week or month; the limit keeps the product allowance |
 
-**Spend limits.** A billing policy (merchant settings) caps what a customer may owe (`outstanding_cap_amount`), its spend per window (`spend_windows`), or both; a request past the first is refused `outstanding_cap_reached`, past a window `budget_exceeded`. A customer's credit limit is its own (`credit_limits` on `UpdateCustomer`), else its policy's `outstanding_cap_amount`, else your usage terms' `credit_limit`, and what it owes is taken from it. A policy's amounts, and a window without a currency, are in its `policy_currency`. Its outstanding cap and `collection_threshold_amount` bind only money in that currency, in gates' decisions and in usage billing alike; other currencies keep the account's own limits. Its windows are converted to the request's currency; bindings choose the merchant default or a trust tier, and a customer's own `billing_policy` wins. **Delinquency**: an unpaid usage invoice past `arrears_grace_days` and above its currency's `delinquency_floor` (a policy's `delinquency_amount_floor` in its `policy_currency`) refuses requests; OpenRails never revokes access or cancels for it. Act on the `delinquency.grace`, `delinquency.entered` and `delinquency.cleared` events.
+**Resource limits.** Each catalog limit names a meter, capacity and window, and belongs to one product or one trust tier. The gate enforces every applicable limit through the same Hold, Capture and Release path. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Product and tier changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active holds.
 
-**Trust tiers.** `trust_tiers` raise a customer's tier by what it paid, as OpenAI raises usage tiers. Each tier, lowest first, asks per currency a `net_paid_amount` (settled payments less refunds and chargebacks, in whole minor units) and `days_since_first_payment`; a customer is at the highest tier whose requirement it meets in the request's currency, else at `free`. Its own `trust_levels` entry beats the rules. The tier's bound policy gives the customer's credit line, spend windows, collection threshold and delinquency grace; a request's own `TrustLevel` picks only that request's spend windows. Nothing stores the tier: it is computed wherever it is read, from totals each payment, refund and chargeback keeps, so a chargeback drops it at once; `GetCustomer` shows it with its `source` (`rule`, `explicit` or `default`) and a view's limit set carries it. Every tier needs a `billing_policy_bindings` entry, and a tier must ask more than the one below it. The days rule is the stolen-card defense: someone who buys $1,000 of credit with a stolen card can burn it before the chargeback lands a week later, so a tier that waits a week keeps a new customer under the low tier's caps until most chargebacks would have landed.
+**Billing policies.** A billing policy sets what a customer may owe in its `policy_currency` and its collection, delinquency and failed-usage terms. Bindings select a named policy for a trust tier or merchant default. A customer's explicit policy assignment takes precedence. The balance check enforces available funds and arrears separately from resource quotas.
+
+**Trust tiers.** The merchant declares `trust_tiers` in ascending order. A customer's settled payments, reversals, and first-paid age determine the highest tier it earns per currency. An explicit account tier overrides the earned tier. Payment updates and the billing pass maintain the effective tier. Changed rules take effect at once and the tiers are recomputed under them after, a page at a time; until then, and while a replica serving other rules than the active ones records a payment, a tier keeps the last value earned; a customer whose first tier is still pending is refused alone at admission (`503 service_unavailable`), and its reported usage counts in the default tier. Gates read it in their views. Rated-spend limits use the effective tier in the meter's currency, so choosing another request currency cannot bypass the quota.
 
 ```yaml guide:trust-tiers
 billing_policies:
   - name: starter
-    spend_windows: [{key: month, window_seconds: 2592000, limit: "100000000", currency: USD}] # $100 a month
   - name: tier-1
-    spend_windows: [{key: month, window_seconds: 2592000, limit: "500000000", currency: USD}]
   - name: tier-2
-    spend_windows: [{key: month, window_seconds: 2592000, limit: "5000000000", currency: USD}]
 billing_policy_bindings:
   - {policy: starter} # every customer below tier-1
   - {policy: tier-1, tier: tier-1}
@@ -877,12 +873,14 @@ trust_tiers: # lowest first; amounts in native units (USD micros)
   - name: tier-2
     requirements: [{currency: USD, net_paid_amount: "50000000", days_since_first_payment: 7}] # $50 and a week
 ```
+For a $100 monthly cap on the free tier, declare `tier: free`, `meter: rated-spend`, `unit: USD`, `capacity: "100000000"`, and `reset: {kind: month}` under a limit key in the catalog.
+
 
 ## Usage and running charges
 
 Usage needs the deployment's event store (ClickHouse). Without one `GET /v1/config` reports `usage: false`, and lease syncs, `GET /v1/me/usage`, customer limits and their adjustments, meter and limit edits and usage metrics answer `409 event_store_required` (`billing.ErrEventStoreRequired`); running charges and usage invoices still work.
 
-`SyncLeases` (`POST /v1/app/leases/sync`) is the only usage intake; a gate sends it for you. A batch job picks one `lse_` lease id for its stream and sends up to 1,000 numbered items per sync, in order, and nothing else; the lease's highest settled number makes a resend harmless, a changed item is `422 idempotency_key_reused`, a gap `409 usage_out_of_order`. A sync settles as much as its time allows, at least its first chunk (up to 100 customers and 250 items); items past `usage.through_n` that it did not refuse are sent again. An item may be up to 35 days old, and its `metadata` at most 1,024 bytes as compact JSON (`billing.MaxUsageMetadataBytes`; a longer one is refused alone, `400 invalid_param` naming `metadata`). Usage counts toward every limit that applies to it: in the windows current when its request was admitted (`admitted_at`, else when it arrives), and in the spend windows of the invoker attributes it reports (`trust_level`, `roles`, `resource`; the customer's own trust level when absent; none while their billing policy cannot be resolved, as in an FX outage). It is priced by the metered prices in force when it arrives. A priced meter that cannot price an item refuses it alone (`422 usage_not_priced`). `outcome: failed` states its own cost: forgiven up to the policy's `bad_spend_windows`, never charged to a delegated invoker, and what grace leaves posts at once.
+`SyncLeases` (`POST /v1/app/leases/sync`) is the only usage intake; a gate sends it for you. A batch job picks one `lse_` lease id for its stream and sends up to 1,000 numbered items per sync, in order, and nothing else; the lease's highest settled number makes a resend harmless, a changed item is `422 idempotency_key_reused`, a gap `409 usage_out_of_order`. A sync settles as much as its time allows, at least its first chunk (up to 100 customers and 250 items); items past `usage.through_n` that it did not refuse are sent again. An item may be up to 35 days old, and its `metadata` at most 1,024 bytes as compact JSON (`billing.MaxUsageMetadataBytes`; a longer one is refused alone, `400 invalid_param` naming `metadata`). Usage counts toward every limit that applies to it: in the windows current when its request was admitted (`admitted_at`, else when it arrives), and in the rated-spend limits of the invoker attributes it reports (`trust_level`, `roles`, `resource`; the customer's own trust level when absent; none while their billing policy cannot be resolved, as in an FX outage). It is priced by the metered prices in force when it arrives. A priced meter that cannot price an item refuses it alone (`422 usage_not_priced`). `outcome: failed` states its own cost: forgiven up to the policy's `bad_spend_windows`, never charged to a delegated invoker, and what grace leaves posts at once.
 
 Each item is one event in the event store, written once the sync commits and before it answers: once it answers, every view and limit reads it, and the balance holds its price as pending. A resend inserts nothing twice. While the store is out of reach a sync answers `503 service_unavailable` and settles nothing; resend it. Should the store fail after the commit, the usage is still charged but missing from history and limits.
 
@@ -1232,7 +1230,7 @@ default: // no answer, or a 5xx: it may have committed; retry with the same key 
 
 ## Idempotency
 
-A route that can move money or grant something takes a key, and its method takes it as `idempotencyKey` after `ctx`: `CreateInvoice`, `ChangeSubscription`, `RefundPayment`, `CreateProductAccess`, `ApproveProposals`; `GetInvoicePaymentAttempt` reads an attempt by it. The same key and terms recover the operation; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, credit grants by customer and `SourceID`, external payments by `TransactionID`, lease usage by lease and item number, limit adjustments by `SourceID`. There is no response cache.
+A route that can move money or grant something takes a key, and its method takes it as `idempotencyKey` after `ctx`: `CreateInvoice`, `ChangeSubscription`, `RefundPayment`, `CreateProductAccess`, `ApproveProposals`; `GetInvoicePaymentAttempt` reads an attempt by it. The same key and terms recover the operation; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, credit grants by customer and `SourceID`, external payments by `TransactionID`, lease usage by lease and item number, limit resets by `SourceID`. There is no response cache.
 
 ## Pagination
 

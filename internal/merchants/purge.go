@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 )
 
 // DestructiveRunKindMerchantPurge is the merchant purge's kind in the general
@@ -25,8 +26,8 @@ import (
 // asked for it").
 const DestructiveRunKindMerchantPurge = "merchant_purge"
 
-// merchantOwnedTables are the openrails.* tables that carry the persisted
-// merchant_id column, IN PURGE ORDER: children before the rows they reference.
+// merchantOwnedTables lists the merchant-owned data in purge order.
+// The customer_contacts inventory key counts the directory fields on customers.
 //
 // The order is load-bearing, not cosmetic. prices→products, subscriptions→prices
 // and invoice_attempts→payments are all RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
@@ -39,22 +40,22 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // SQL assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
 	// eventlog_events: the customers' notification facts; host facts expire.
-	"eventlog_events", "customer_messages", "usage_deliveries",
+	"eventlog_events", delivery.Table, "usage_deliveries",
 	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
-	"invoice_attempts", "product_access", "stripe_fee_reads", "disputes", "payments", "customer_paid_totals", "subscriptions",
+	"invoice_attempts", "product_access", "stripe_fee_reads", "disputes", "payments", "customer_tiers", "subscriptions",
 	"money_settings", "payment_methods", "psp_customers",
 	// The directory's copy of the merchant's customers and the tokens it
 	// pushes them with.
 	"customer_contacts", "provisioning_tokens",
 	// money ledger (#512 hard cut): the single-entry money_blocks/money_transactions
-	// tables are gone. The append-only ledger_transfers/credit_grants are immutable
+	// tables are gone. The append-only ledger_transfers/credit_lots are immutable
 	// (REVOKE DELETE) and intentionally NOT row-purged here — which is also why a
 	// merchant whose credit lots pin payments/products cannot be purged at all; see
 	// ErrPurgeBlockedByRetainedHistory. Products, prices and their owner bindings are retained
 	// with the tombstoned merchant; they can only be archived. The configuration
-	// history (change_log) is append-only too and stays with them.
+	// history (merchant_config_changes) is append-only too and stays with them.
 }
 
 // countMerchantRows dispatches to the table's generated count query.
@@ -62,8 +63,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 	switch table {
 	case "eventlog_events":
 		return q.CountMerchantNotificationFacts(ctx, id)
-	case "customer_messages":
-		return q.CountMerchantCustomerMessages(ctx, id)
+	case delivery.Table:
+		return db.MessageReceipts(q).CountScope(ctx, q.DBTX(), id)
 	case "usage_deliveries":
 		return q.CountMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
@@ -78,8 +79,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsDisputes(ctx, id)
 	case "stripe_fee_reads":
 		return q.CountMerchantRowsStripeFeeReads(ctx, id)
-	case "customer_paid_totals":
-		return q.CountMerchantRowsCustomerPaidTotals(ctx, id)
+	case "customer_tiers":
+		return q.CountMerchantRowsCustomerTiers(ctx, id)
 	case "payment_attempts":
 		return q.CountMerchantRowsPaymentAttempts(ctx, id)
 	case "rebill_cycles":
@@ -116,8 +117,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 	switch table {
 	case "eventlog_events":
 		return q.PurgeMerchantNotificationFacts(ctx, id)
-	case "customer_messages":
-		return q.PurgeMerchantCustomerMessages(ctx, id)
+	case delivery.Table:
+		return db.MessageReceipts(q).DeleteScope(ctx, q.DBTX(), id)
 	case "usage_deliveries":
 		return q.PurgeMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
@@ -132,8 +133,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsDisputes(ctx, id)
 	case "stripe_fee_reads":
 		return q.PurgeMerchantRowsStripeFeeReads(ctx, id)
-	case "customer_paid_totals":
-		return q.PurgeMerchantRowsCustomerPaidTotals(ctx, id)
+	case "customer_tiers":
+		return q.PurgeMerchantRowsCustomerTiers(ctx, id)
 	case "payment_attempts":
 		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
 	case "rebill_cycles":
@@ -174,8 +175,8 @@ func notCaptured(counts map[string]int, secrets int) []string {
 		fmt.Sprintf("CONFIGURATION. %d Vault configuration documents are listed by name; no credential is ever read or written out. "+
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
-		"THE APPEND-ONLY SPINE. ledger_transfers, ledger_accounts, credit_grants, " +
-			"subscription_changes and the configuration history (change_log) are not purged (the app role holds no DELETE on them) " +
+		"THE APPEND-ONLY SPINE. ledger_transfers, ledger_accounts, credit_lots, " +
+			"subscription_changes and the configuration history (merchant_config_changes) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",
 	}
@@ -548,7 +549,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	rows, err := s.pool.Query(ctx, `
 		SELECT table_name FROM information_schema.tables
 		 WHERE table_schema = $1 AND table_name = ANY($2)
-	`, s.pool.Schema(), merchantOwnedTables)
+	`, s.pool.Schema(), append([]string{"customers"}, merchantOwnedTables...))
 	if err != nil {
 		return nil, fmt.Errorf("merchants: list existing merchant tables: %w", err)
 	}
@@ -564,6 +565,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	present["customer_contacts"] = present["customers"]
 	// Preserve the canonical order from merchantOwnedTables.
 	out := make([]string, 0, len(present))
 	for _, t := range merchantOwnedTables {

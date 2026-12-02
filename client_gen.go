@@ -683,7 +683,7 @@ func (c *Client) ListLimits(ctx context.Context, params billing.PageRequest) (*b
 	return &out, nil
 }
 
-// GetLimit reads one product allowance.
+// GetLimit reads one metered limit.
 func (c *Client) GetLimit(ctx context.Context, key string) (*billing.Limit, error) {
 	var out billing.Limit
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/catalog/limits/{key}", args: []string{key}, cache: billing.ReadMeters}, &out); err != nil {
@@ -693,7 +693,7 @@ func (c *Client) GetLimit(ctx context.Context, key string) (*billing.Limit, erro
 }
 
 // SetLimit declares the limit under key whole, creating it or changing it. A
-// limit with windows keeps its product, measurement and window
+// limit with windows keeps its audience, measurement and window
 // (billing.ErrConflict).
 func (c *Client) SetLimit(ctx context.Context, key string, params billing.SetLimitParams) (*billing.Limit, error) {
 	var out billing.Limit
@@ -727,18 +727,6 @@ func (c *Client) ListCustomerLimits(ctx context.Context, params billing.Customer
 func (c *Client) SyncLeases(ctx context.Context, params billing.SyncLeasesParams) (*billing.SyncLeasesResult, error) {
 	var out billing.SyncLeasesResult
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/leases/sync", body: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// AdjustCustomerLimit adds params.Amount to the capacity of the customer's
-// current window of params.Limit only, and answers where it stands after. A
-// retry with the same params.SourceID answers the line without adding again;
-// other terms under it are billing.ErrIdempotencyKeyReused.
-func (c *Client) AdjustCustomerLimit(ctx context.Context, customerID billing.CustomerID, params billing.AdjustCustomerLimitParams) (*billing.CustomerLimit, error) {
-	var out billing.CustomerLimit
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/customers/{customer_id}/limit-adjustments", args: []string{customerID.String()}, body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -328,6 +328,7 @@ func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except bill
 		line := billing.ViewLimit{Limit: k, Unit: unit, Overrun: catalog.OverrunRequireEstimate, Capacity: f.capacity(k), Used: settled, Held: held,
 			Remaining: f.capacity(k) - settled - held}
 		if def, ok := f.limits[k]; ok {
+			line.Meter = "work"
 			if def.overrun != "" {
 				line.Overrun = def.overrun
 			}
@@ -1285,11 +1286,57 @@ func TestGateSettlesAnEarlierProcessBeforeItsViews(t *testing.T) {
 	})
 }
 
+func TestGateSharesNormalizedSpend(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	customer := billing.CustomerID(uuid.New())
+	shared := newCustomerViews()
+	usd, eur := shared.view(viewKey{customer, "USD"}), shared.view(viewKey{customer, "EUR"})
+	quota := billing.ViewLimit{Limit: "daily", Meter: catalog.RatedSpendMeter, Unit: "USD", Capacity: 100, Remaining: 100}
+	for _, v := range []*custView{usd, eur} {
+		v.apply(billing.View{CustomerID: customer, Currency: catalog.Currency(v.key.currency),
+			Limits: []billing.ViewLimit{{Limit: catalog.BalanceLimit, Unit: v.key.currency, Remaining: 1000}, quota}}, now)
+	}
+	var price *pricing
+	admit := func(v *custView, amount int64, rates map[string]float64) decision {
+		t.Helper()
+		set := billing.LimitSet{Limits: []string{catalog.BalanceLimit, quota.Limit}, SpendRates: rates}
+		costs, err := price.costs(v.claimed(&set), request{amount: amount}, v.key.currency, rates)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.decide(set, costs, now, outage{})
+	}
+	dollars := admit(usd, 50, nil)
+	if dollars.verdict != verdictLocal {
+		t.Fatalf("USD hold: %+v", dollars)
+	}
+	// A fresh sibling view excludes this gate's report as well. It must
+	// account for the hold already made by the first currency view.
+	eur.apply(billing.View{CustomerID: customer, Currency: "EUR", Limits: []billing.ViewLimit{
+		{Limit: catalog.BalanceLimit, Unit: "EUR", Remaining: 1000}, quota,
+	}}, now)
+	rates := map[string]float64{"USD": 1.25}
+	if d := admit(eur, 41, rates); d.verdict != verdictRefuse || d.refusal == nil || d.refusal.Limit == nil || *d.refusal.Limit != quota.Limit {
+		t.Fatalf("EUR hold exceeds the same USD quota after conversion: %+v", d)
+	}
+	euros := admit(eur, 40, rates)
+	if euros.verdict != verdictLocal || euros.takes[1].cost != 50 || euros.takes[1].unit != "USD" {
+		t.Fatalf("EUR hold should take the remaining 50 USD units: %+v", euros)
+	}
+	gate := newGateState(nil, nil)
+	gate.tickets[&Ticket{view: usd, takes: dollars.takes}] = struct{}{}
+	gate.tickets[&Ticket{view: eur, takes: euros.takes}] = struct{}{}
+	report := gate.inFlightLocked(nil, 1)
+	if len(report) != 1 || report[0].Limit != quota.Limit || report[0].Unit != "USD" || report[0].Amount != 100 {
+		t.Fatalf("want one 100-USD quota report, got %+v", report)
+	}
+}
+
 func TestGateOfflineShare(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	customer := billing.CustomerID(uuid.New())
 	viewOf := func(lines ...billing.ViewLimit) *custView {
-		v := newCustView(viewKey{customer, "USD"})
+		v := newCustomerViews().view(viewKey{customer, "USD"})
 		v.mu.Lock()
 		v.apply(billing.View{CustomerID: customer, Currency: "USD", AsOf: t0, Limits: lines}, t0)
 		v.mu.Unlock()
@@ -1312,9 +1359,9 @@ func TestGateOfflineShare(t *testing.T) {
 		{"credit line below zero", viewOf(balance(-50, 0)), billing.LimitSet{Limits: []string{catalog.BalanceLimit}, CreditLine: 100}, t0.Add(2 * time.Second), 2, 25, 26},
 		// 40 left draining 10 an hour: after three hours 10 is left, 2 a gate.
 		{"running charges", viewOf(balance(40, 10)), billing.LimitSet{Limits: []string{catalog.BalanceLimit}}, t0.Add(3 * time.Hour), 4, 2, 3},
-		// The set caps the window at 10 where the line was built at 100.
-		{"a spend window's cap", viewOf(balance(1000, 0), billing.ViewLimit{Limit: "spend:x", Unit: "USD", Overrun: catalog.OverrunRequireEstimate, Capacity: 100, Remaining: 100}),
-			billing.LimitSet{Limits: []string{catalog.BalanceLimit, "spend:x"}, Capacities: []billing.LimitCapacity{{Limit: "spend:x", Capacity: 10}}}, t0.Add(2 * time.Second), 4, 2, 3},
+		// The spend window leaves a quarter of 10 for each gate.
+		{"a spend window's cap", viewOf(balance(1000, 0), billing.ViewLimit{Limit: "spend", Meter: catalog.RatedSpendMeter, Unit: "USD", Overrun: catalog.OverrunRequireEstimate, Capacity: 10, Remaining: 10}),
+			billing.LimitSet{Limits: []string{catalog.BalanceLimit, "spend"}}, t0.Add(2 * time.Second), 4, 2, 3},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

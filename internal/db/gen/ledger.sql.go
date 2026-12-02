@@ -13,7 +13,7 @@ import (
 )
 
 const addCreditLotDeferred = `-- name: AddCreditLotDeferred :exec
-UPDATE billing.credit_grants g
+UPDATE billing.credit_lots g
 SET deferred_credited = g.deferred_credited + CASE WHEN a.id = $1::uuid THEN $2::bigint ELSE 0 END,
     deferred_debited = g.deferred_debited + CASE WHEN a.id = $3::uuid THEN $2::bigint ELSE 0 END
 FROM billing.ledger_accounts a
@@ -45,7 +45,7 @@ func (q *Queries) AddCreditLotDeferred(ctx context.Context, arg AddCreditLotDefe
 }
 
 const addCreditLotUnits = `-- name: AddCreditLotUnits :exec
-UPDATE billing.credit_grants
+UPDATE billing.credit_lots
 SET units_credited = units_credited + CASE WHEN account_id = $1::uuid THEN $2::bigint ELSE 0 END,
     units_debited = units_debited + CASE WHEN account_id = $3::uuid THEN $2::bigint ELSE 0 END
 WHERE merchant_id = $4::uuid AND id = $5::uuid

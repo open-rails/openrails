@@ -1,8 +1,8 @@
 // Package paymentlog keeps what a write of a payment changes beside it, in
-// the write's transaction: the customer's paid totals (customer_paid_totals,
-// which trust tiers read), the host's payment.settled and the Stripe fee
-// reads (stripefees). Every insert, update and delete of a payment calls it
-// with the row before and after; a restore rebuilds the totals (Rebuild).
+// the write's transaction: the customer's earned tier, the host's
+// payment.settled and the Stripe fee reads. Every insert, update and delete
+// of a payment calls it with the row before and after; a restore refreshes
+// the tiers (Rebuild).
 package paymentlog
 
 import (
@@ -14,15 +14,17 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/stripefees"
 )
 
 // Changed keeps what one payment's write changed: old is the row before it
 // (nil for an insert), updated after it (nil for a delete).
 func Changed(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPayment) error {
-	if err := paidTotals(ctx, q, old, updated); err != nil {
+	if err := refreshEarnedTiers(ctx, q, old, updated); err != nil {
 		return err
 	}
 	if p := updated; p != nil && p.Status == "succeeded" && p.Amount > 0 && p.RefundedPaymentID == nil && p.MoneyMovement == "rail" &&
@@ -81,9 +83,8 @@ func paidPart(p gen.BillingPayment, originReceipt bool) (paid, bool) {
 	return paid{}, false
 }
 
-// paidTotals moves the customer's paid totals by what the write changed. A
-// receipt that stops counting hands first_paid_at to the earliest left.
-func paidTotals(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPayment) error {
+// refreshEarnedTiers evaluates the accounts whose payment inputs changed.
+func refreshEarnedTiers(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPayment) error {
 	origins := map[uuid.UUID]bool{}
 	var ids []uuid.UUID
 	for _, p := range []*gen.BillingPayment{old, updated} {
@@ -116,31 +117,30 @@ func paidTotals(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPa
 		(before.first == nil) == (after.first == nil) && (before.first == nil || before.first.Equal(*after.first))) {
 		return nil
 	}
-	if had {
-		if err := q.AddCustomerPaidTotal(ctx, gen.AddCustomerPaidTotalParams{MerchantID: old.MerchantID, CustomerID: before.customer, Currency: before.currency, Amount: -before.amount}); err != nil {
-			return fmt.Errorf("paymentlog: paid totals: %w", err)
-		}
-		if before.first != nil {
-			if err := q.ResetCustomerFirstPaid(ctx, gen.ResetCustomerFirstPaidParams{MerchantID: old.MerchantID, CustomerID: before.customer, Currency: before.currency, PurchasedAt: *before.first}); err != nil {
-				return fmt.Errorf("paymentlog: first payment: %w", err)
-			}
-		}
+	payment := updated
+	if payment == nil {
+		payment = old
+	}
+	u, err := merchantconfig.PrepareTierUpdate(ctx, q, payment.MerchantID, db.BusinessTimeOf(q, payment.PurchasedAt))
+	if err != nil {
+		return err
+	}
+	var accounts []merchantconfig.TierAccount
+	if had && (!has || before.customer != after.customer || before.currency != after.currency) {
+		accounts = append(accounts, merchantconfig.TierAccount{CustomerID: before.customer, Currency: before.currency})
 	}
 	if has {
-		if err := q.AddCustomerPaidTotal(ctx, gen.AddCustomerPaidTotalParams{MerchantID: updated.MerchantID, CustomerID: after.customer, Currency: after.currency, Amount: after.amount, FirstPaidAt: after.first}); err != nil {
-			return fmt.Errorf("paymentlog: paid totals: %w", err)
-		}
+		accounts = append(accounts, merchantconfig.TierAccount{CustomerID: after.customer, Currency: after.currency})
 	}
-	return nil
+	return u.Refresh(ctx, accounts)
 }
 
 // rebuildPage is how many rows Rebuild reads at a time.
 const rebuildPage = 1000
 
-// Rebuild writes a restored merchant's paid totals from its payments: the
-// archive carries none.
-func Rebuild(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
-	totals := map[string]*paid{}
+// Rebuild restores a merchant's derived tiers from its payments.
+func Rebuild(ctx context.Context, q *gen.Queries, merchant uuid.UUID, now time.Time) error {
+	accounts := map[string]merchantconfig.TierAccount{}
 	var after uuid.UUID
 	for {
 		page, err := q.ListPaymentsAfter(ctx, gen.ListPaymentsAfterParams{MerchantID: merchant, AfterID: after, RowLimit: rebuildPage})
@@ -170,15 +170,7 @@ func Rebuild(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
 			}
 			if part, ok := paidPart(p, origin); ok {
 				k := part.customer.String() + "/" + part.currency
-				t, seen := totals[k]
-				if !seen {
-					t = &paid{customer: part.customer, currency: part.currency}
-					totals[k] = t
-				}
-				t.amount += part.amount
-				if part.first != nil && (t.first == nil || part.first.Before(*t.first)) {
-					t.first = part.first
-				}
+				accounts[k] = merchantconfig.TierAccount{CustomerID: part.customer, Currency: part.currency}
 			}
 		}
 		if len(page) < rebuildPage {
@@ -186,11 +178,16 @@ func Rebuild(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
 		}
 		after = page[len(page)-1].ID
 	}
-	for _, k := range slices.Sorted(maps.Keys(totals)) {
-		t := totals[k]
-		if err := q.AddCustomerPaidTotal(ctx, gen.AddCustomerPaidTotalParams{MerchantID: merchant, CustomerID: t.customer, Currency: t.currency, Amount: t.amount, FirstPaidAt: t.first}); err != nil {
-			return fmt.Errorf("paymentlog: paid totals: %w", err)
+	if len(accounts) != 0 {
+		u, err := merchantconfig.PrepareTierUpdate(ctx, q, merchant, now)
+		if err != nil {
+			return err
 		}
+		ordered := make([]merchantconfig.TierAccount, 0, len(accounts))
+		for _, key := range slices.Sorted(maps.Keys(accounts)) {
+			ordered = append(ordered, accounts[key])
+		}
+		return u.Refresh(ctx, ordered)
 	}
 	return nil
 }

@@ -254,7 +254,7 @@ func TestUsageReceivable(t *testing.T) {
 		require.Zero(t, glBalance(t, w, "unapplied_cash"), "nothing is left unapplied")
 		balance(t, a.alpha, customer, 14_339_000, 0, 14_339_000)
 		var credited int64
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(units), 0) FROM "+booksTable(w, "credit_grants")+" WHERE merchant_id=$1 AND source='dispute_won_credit' AND source_id=$2",
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(units), 0) FROM "+booksTable(w, "credit_lots")+" WHERE merchant_id=$1 AND source='dispute_won_credit' AND source_id=$2",
 			w.alpha.MerchantID().UUID(), recovery.String()).Scan(&credited))
 		require.EqualValues(t, 14_321_000, credited)
 		findings, err := a.alphaRemote.ListFindings(t.Context(), billing.FindingListParams{Type: "books.dispute.customer_credit"})

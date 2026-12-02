@@ -7,42 +7,12 @@ package gen
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
 
-const addCustomerPaidTotal = `-- name: AddCustomerPaidTotal :exec
-
-INSERT INTO billing.customer_paid_totals AS t (merchant_id, customer_id, currency, net_paid_amount, first_paid_at)
-VALUES ($1::uuid, $2::uuid, $3::text, $4::bigint, $5::timestamptz)
-ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE
-SET net_paid_amount = t.net_paid_amount + EXCLUDED.net_paid_amount, first_paid_at = LEAST(t.first_paid_at, EXCLUDED.first_paid_at)
-`
-
-type AddCustomerPaidTotalParams struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	Currency    string
-	Amount      int64
-	FirstPaidAt *time.Time
-}
-
-// What payments keep beside them, written by paymentlog with each write of
-// one: a customer's paid totals.
-func (q *Queries) AddCustomerPaidTotal(ctx context.Context, arg AddCustomerPaidTotalParams) error {
-	_, err := q.db.Exec(ctx, addCustomerPaidTotal,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.Amount,
-		arg.FirstPaidAt,
-	)
-	return err
-}
-
 const getPaymentForChange = `-- name: GetPaymentForChange :one
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -67,6 +37,7 @@ func (q *Queries) GetPaymentForChange(ctx context.Context, arg GetPaymentForChan
 		&i.Status,
 		&i.SubscriptionID,
 		&i.RefundedPaymentID,
+		&i.CreditAdjustmentUnits,
 		&i.DiscountCode,
 		&i.DiscountReason,
 		&i.DiscountMetadata,
@@ -97,7 +68,7 @@ func (q *Queries) GetPaymentForChange(ctx context.Context, arg GetPaymentForChan
 }
 
 const getPaymentsAnyState = `-- name: GetPaymentsAnyState :many
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 `
 
@@ -127,6 +98,7 @@ func (q *Queries) GetPaymentsAnyState(ctx context.Context, arg GetPaymentsAnySta
 			&i.Status,
 			&i.SubscriptionID,
 			&i.RefundedPaymentID,
+			&i.CreditAdjustmentUnits,
 			&i.DiscountCode,
 			&i.DiscountReason,
 			&i.DiscountMetadata,
@@ -164,7 +136,8 @@ func (q *Queries) GetPaymentsAnyState(ctx context.Context, arg GetPaymentsAnySta
 }
 
 const listPaymentsAfter = `-- name: ListPaymentsAfter :many
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
+
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND id > $2::uuid
 ORDER BY id
 LIMIT $3::int
@@ -176,6 +149,7 @@ type ListPaymentsAfterParams struct {
 	RowLimit   int32
 }
 
+// Payments and disputes as paymentlog and a restore read them.
 // A merchant's payments in id order, a page after a cursor: a restore
 // rebuilds what they keep.
 func (q *Queries) ListPaymentsAfter(ctx context.Context, arg ListPaymentsAfterParams) ([]BillingPayment, error) {
@@ -198,6 +172,7 @@ func (q *Queries) ListPaymentsAfter(ctx context.Context, arg ListPaymentsAfterPa
 			&i.Status,
 			&i.SubscriptionID,
 			&i.RefundedPaymentID,
+			&i.CreditAdjustmentUnits,
 			&i.DiscountCode,
 			&i.DiscountReason,
 			&i.DiscountMetadata,
@@ -279,34 +254,4 @@ func (q *Queries) LockDispute(ctx context.Context, arg LockDisputeParams) (Billi
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const resetCustomerFirstPaid = `-- name: ResetCustomerFirstPaid :exec
-UPDATE billing.customer_paid_totals t SET first_paid_at = (
-    SELECT min(o.purchased_at) FROM billing.payments o
-    WHERE o.merchant_id = t.merchant_id AND o.customer_id = t.customer_id AND o.currency = t.currency
-      AND o.deleted_at IS NULL AND o.reversal_kind IS NULL AND o.amount > 0 AND o.status IN ('succeeded', 'refunded')
-      AND (o.channel = 'manual' OR o.money_movement = 'rail' AND o.psp_id IS NOT NULL))
-WHERE t.merchant_id = $1::uuid AND t.customer_id = $2::uuid
-  AND t.currency = $3::text AND t.first_paid_at = $4::timestamptz
-`
-
-type ResetCustomerFirstPaidParams struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	Currency    string
-	PurchasedAt time.Time
-}
-
-// A receipt that stops counting hands first_paid_at to the earliest one
-// left: a settled positive charge taken at a rail on a PSP, or recorded by
-// the merchant (paymentlog's receipt).
-func (q *Queries) ResetCustomerFirstPaid(ctx context.Context, arg ResetCustomerFirstPaidParams) error {
-	_, err := q.db.Exec(ctx, resetCustomerFirstPaid,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.PurchasedAt,
-	)
-	return err
 }

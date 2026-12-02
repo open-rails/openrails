@@ -334,7 +334,15 @@ func TestMerchantHost(t *testing.T) {
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
-		require.Equal(t, 1, rows("customer_contacts"))
+		contacts := func() int {
+			t.Helper()
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+
+				" WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL", a.alpha.MerchantID().UUID()).Scan(&n))
+			return n
+		}
+		require.Equal(t, 1, contacts())
+		customers := rows("customers")
 		require.Equal(t, 1, rows("provisioning_tokens"))
 		enableLifecycleMaintenance(t, a)
 		vault := map[string]any{"vault": map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount}}
@@ -355,7 +363,8 @@ func TestMerchantHost(t *testing.T) {
 		require.Equal(t, 1, inventory.RowCounts["provisioning_tokens"])
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)))
-		require.Zero(t, rows("customer_contacts"), "the merchant's copy of its directory goes with it")
+		require.Zero(t, contacts(), "the merchant's copy of its directory goes with it")
+		require.Equal(t, customers, rows("customers"), "the customer identities remain")
 		require.Zero(t, rows("provisioning_tokens"), "and the tokens its directory pushed with")
 	})
 	t.Run("OR-J32-S08/cli-create-sets-the-display-name-vault-holds", func(t *testing.T) {
