@@ -54,11 +54,7 @@ type Engine struct {
 	// permissive.
 	Policy *destructive.Gate
 
-	// Runs makes an enforce pass reversible: it opens a maintenance_runs
-	// record with the coverage proof that authorised the pass, captures a
-	// before-image of every subscription the pass overwrites, and attributes
-	// the provider intents it queues. Passes that would overwrite subscription
-	// state refuse when it is nil: an unrecorded destructive pass has no undo.
+	// Runs records the evidence and results of enforced state changes.
 	Runs *PGDestructiveRunRecorder
 
 	// Now is the clock (defaults to time.Now UTC).
@@ -159,7 +155,7 @@ type ProviderReport struct {
 	Provider Provider `json:"provider"`
 	PspID    string   `json:"psp_id,omitempty"`
 	// DestructiveRunID is set when this provider's enforce pass overwrote
-	// subscription state: the handle `openrails undo-run --run <id>` reverses.
+	// subscription state. It identifies the corresponding maintenance record.
 	DestructiveRunID     string           `json:"destructive_run_id,omitempty"`
 	Aborted              bool             `json:"aborted,omitempty"`
 	Error                string           `json:"error,omitempty"`
@@ -660,10 +656,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	// the provider: each is reported and the finding stays reconcile_required
 	// for the next run.
 	if params.Mode == ModeEnforce {
-		// A pass that overwrites subscription state opens a destructive run
-		// before it writes anything, carrying the coverage proof that
-		// authorised it and its predicted row count: the run id plus a
-		// before-image per row is the undo.
+		// Record the coverage proof and predicted row count before an enforcing pass writes.
 		destRunID, runErr := e.openDestructiveRun(ctx, provider, binding, snap, countStateOverwrites(applyByID))
 		if runErr != nil {
 			return rep, records, planned, appliedChanges, runErr
@@ -679,19 +672,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 			if !ok {
 				continue
 			}
-			// Capture the row as it stands BEFORE the transition overwrites it.
-			// A capture failure means this write would be irreversible, so it is
-			// not made: better a finding that stays reconcile_required for the
-			// next pass than damage with no undo.
-			var capturedAt time.Time
-			if destRunID != uuid.Nil && f.Apply.Decide != nil {
-				var cerr error
-				if capturedAt, cerr = e.Runs.CaptureSubscription(ctx, destRunID, f.Apply.Decide.SubscriptionID); cerr != nil {
-					rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("%s/%s: before-image capture failed, transition NOT applied: %v", f.Type, f.SubjectKey, cerr))
-					rep.ApplySkipped++
-					continue
-				}
-			}
+			writeStartedAt := time.Now().UTC()
 			evidence, didApply, err := e.applyFinding(ctx, f)
 			if err != nil {
 				rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("%s/%s: %v", f.Type, f.SubjectKey, err))
@@ -701,12 +682,10 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 				rep.ApplySkipped++
 				continue
 			}
-			// Attribute the provider writes the transition queued (a deferred NMI
-			// vault delete) to this run, so the reverse can supersede the ones
-			// that have not fired and manifest the ones that have.
+			// Attribute the queued provider writes to the run's audit record.
 			if destRunID != uuid.Nil && f.Apply.Decide != nil {
 				runAffected["subscriptions"]++
-				n, serr := e.Runs.Seal(ctx, destRunID, f.Apply.Decide.SubscriptionID, capturedAt)
+				n, serr := e.Runs.RecordProviderIntents(ctx, destRunID, f.Apply.Decide.SubscriptionID, writeStartedAt)
 				if serr != nil {
 					rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("%s/%s: %v", f.Type, f.SubjectKey, serr))
 				}
@@ -723,16 +702,14 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 			rep.AutoFixed++
 		}
 
-		// Close the run with what it actually did. A run left `running` is still
-		// reversible (rows are captured before they are written, not after), so
-		// a crash here loses the tally, never the undo.
+		// Close the run with what it actually did.
 		if destRunID != uuid.Nil {
 			status := "completed"
 			if len(rep.ApplyErrors) > 0 {
 				status = "failed"
 			}
 			if ferr := e.Runs.Finish(ctx, destRunID, status, runAffected); ferr != nil {
-				e.Log.ErrorContext(ctx, "reconcile: could not close the destructive run; it stays reversible by id", logx.Err(ferr), "destructive_run_id", destRunID)
+				e.Log.ErrorContext(ctx, "reconcile: could not close the destructive run", logx.Err(ferr), "destructive_run_id", destRunID)
 			}
 		}
 	}
@@ -850,13 +827,13 @@ func countStateOverwrites(applyByID map[uuid.UUID]*Finding) int {
 // openDestructiveRun opens the run for a converge-enforce pass about to
 // overwrite subscription state, or returns uuid.Nil when it overwrites
 // nothing. It is the no-bypass gate: an enforce pass with state transitions
-// and no recorder is refused rather than run without an undo.
+// requires its maintenance recorder.
 func (e *Engine) openDestructiveRun(ctx context.Context, provider Provider, binding PSPBinding, snap *RemoteSnapshot, plannedOverwrites int) (uuid.UUID, error) {
 	if plannedOverwrites == 0 {
 		return uuid.Nil, nil
 	}
 	if e.Runs == nil {
-		return uuid.Nil, fmt.Errorf("reconcile: enforce mode with %d subscription state transitions requires a destructive-run recorder (a destructive pass with no run record has no undo)", plannedOverwrites)
+		return uuid.Nil, fmt.Errorf("reconcile: enforce mode with %d subscription state transitions requires a maintenance run recorder", plannedOverwrites)
 	}
 	var pspID *uuid.UUID
 	note := fmt.Sprintf("converge-enforce pull %s", provider)

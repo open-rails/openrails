@@ -32,8 +32,6 @@ type Attribution struct {
 	history.Attribution
 	// Decision names the change on its history rows; an insert's is created.
 	Decision string
-	// Undo is a destructive run's restore of its before-images.
-	Undo bool
 	// ProviderEnd is a cancel its provider decided: a read's or notice's end
 	// (subscriptions.WithProviderRead), not OpenRails' dunning or a person's.
 	ProviderEnd bool
@@ -127,7 +125,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 			return err
 		}
 	}
-	if err := mrrhistory.Track(ctx, q, old, s, by.Undo); err != nil {
+	if err := mrrhistory.Track(ctx, q, old, s); err != nil {
 		return err
 	}
 	if old == nil {

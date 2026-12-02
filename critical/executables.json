@@ -859,7 +859,7 @@
       "TestDestructiveSafeguards/OR-J34-S42/an-archive-export-beside-a-pending-destructive-action-is-refused"
     ],
     "OR-J34-S43": [
-      "TestDestructiveSafeguards/OR-J34-S43/a-restore-waits-a-day-after-a-prune-that-can-be-undone"
+      "TestDestructiveSafeguards/OR-J34-S43/a-restore-waits-until-an-active-prune-finishes"
     ],
     "OR-J34-S34": [
       "TestDestructiveSafeguards/OR-J34-S34/a-card-removal-counts-once-whoever-asks"
@@ -1721,7 +1721,7 @@
       "TestMRR/OR-J42-S07/an-engine-upgrade-replacing-a-subscription-is-one-expansion"
     ],
     "OR-J42-S08": [
-      "TestMRR/OR-J42-S08/a-prune-and-its-undo-are-corrections-the-pruned-scheduled-churn-goes-and-comes-back"
+      "TestMRR/OR-J42-S08/a-prune-records-a-correction-and-removes-scheduled-churn"
     ],
     "OR-J42-S11": [
       "TestMRRRisk/OR-J42-S11/a-decline-puts-mrr-at-risk-as-past-due-payment-recovers-it-exhaustion-churns-it"
@@ -2558,7 +2558,7 @@
       "TestRevenueRecognition/OR-J41-S12/a-purchase-is-applied-over-the-access-its-grant-gives-and-a-replay-applies-an-invoice-with-no-schedule"
     ],
     "OR-J41-S13": [
-      "TestRevenueRecognition/OR-J41-S13/a-prune-that-hides-booked-money-or-a-recognising-subscription-raises-a-finding-its-undo-resolves"
+      "TestRevenueRecognition/OR-J41-S13/a-prune-that-hides-booked-money-or-a-recognising-subscription-raises-a-finding"
     ],
     "OR-J41-S14": [
       "TestRevenueRecognition/OR-J41-S14/an-end-before-the-schedule-exists-reaches-it"
