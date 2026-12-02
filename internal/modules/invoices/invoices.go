@@ -30,9 +30,6 @@ import (
 )
 
 const (
-	// CustomerTTL is how long a customer's own purchase takes payment
-	// (Stripe Checkout's session); no other invoice expires.
-	CustomerTTL = 24 * time.Hour
 	// MaxQuantity bounds one line.
 	MaxQuantity = 10_000
 )
@@ -40,11 +37,9 @@ const (
 var (
 	ErrNotFound       = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Invoice not found.")
 	ErrNotPayable     = apperr.New(http.StatusConflict, billing.CodeInvoiceNotPayable, "The invoice takes no payment.")
-	ErrNotCancelable  = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "The invoice cannot be canceled.")
 	ErrNotVoidable    = apperr.New(http.StatusConflict, billing.CodeInvoiceNotVoidable, "The invoice cannot be voided.")
-	ErrRenewalCancel  = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "A renewal is not canceled; cancel its subscription.")
-	ErrInProgress     = apperr.New(http.StatusConflict, billing.CodePaymentInProgress, "A payment on this invoice is unresolved.")
-	ErrTotalChanged   = apperr.New(http.StatusConflict, billing.CodeTotalChanged, "The invoice's total is not expected_total.")
+	ErrInProgress     = apperr.New(http.StatusConflict, billing.CodePaymentInProgress, "A payment is unresolved.")
+	ErrTotalChanged   = apperr.New(http.StatusConflict, billing.CodeTotalChanged, "The total is different from expected_total.")
 	ErrOptionMissing  = apperr.New(http.StatusUnprocessableEntity, billing.CodePaymentOptionUnavailable, "No PSP that can take these lines accepts this payment.")
 	ErrRecurringLine  = apperr.New(http.StatusConflict, billing.CodeInvoiceHasRecurringLine, "An invoice with a recurring line is paid by its customer; it cannot be recorded as paid.")
 	ErrAmountNotTotal = apperr.New(http.StatusConflict, billing.CodePaymentExceedsDue, "A recorded payment must equal the invoice's total.")

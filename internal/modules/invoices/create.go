@@ -48,9 +48,6 @@ type CreateInput struct {
 	// Attach runs in the invoice's transaction once the invoice exists, before a
 	// zero total completes it: the payment page is written with it.
 	Attach func(ctx context.Context, q *gen.Queries, invoice uuid.UUID) error
-	// Checkout is what the creating request tells of the customer; an open
-	// invoice found instead keeps its own.
-	Checkout CheckoutFacts
 }
 
 // LineKey is one line as LinesDigest names it: its price (by storage id),
@@ -141,12 +138,6 @@ func (s *Service) create(ctx context.Context, in CreateInput) (*Invoice, error) 
 		}
 		params := gen.CreateInvoiceParams{MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID, Origin: string(in.Origin),
 			Currency: quote.Currency, Total: quote.Total, IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now}
-		// Spending a merchant's units is not a checkout: no facts.
-		if !unit {
-			if err := checkoutFacts(ctx, q, &params, in.Checkout, now); err != nil {
-				return err
-			}
-		}
 		if err := q.CreateInvoice(ctx, params); err != nil {
 			return err
 		}
@@ -412,15 +403,6 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 	return s.Get(ctx, id)
 }
 
-// Cancel closes the customer's own open invoice or one awaiting their action, and
-// releases its claims. A canceled invoice that is paid late revives (Paid).
-func (s *Service) Cancel(ctx context.Context, customerID, id uuid.UUID) (*Invoice, error) {
-	if err := s.close(ctx, customerID, id, billing.InvoiceCanceled); err != nil {
-		return nil, err
-	}
-	return s.Get(ctx, id)
-}
-
 // ExpireIfDue materializes an invoice's elapsed expiry when a command replays
 // or confirms it. close rechecks under the invoice lock, so a concurrent payment
 // that has reached processing or completion keeps its invoice and claims.
@@ -434,7 +416,7 @@ func (s *Service) ExpireIfDue(ctx context.Context, invoice *Invoice) (*Invoice, 
 	return s.GetForCustomer(ctx, invoice.CustomerID, invoice.ID)
 }
 
-// close moves a live invoice to canceled, expired or void. A zero customerID is the
+// close moves a live invoice to expired or void. A zero customerID is the
 // system (expiry) or the merchant.
 func (s *Service) close(ctx context.Context, customerID, id uuid.UUID, status billing.InvoiceStatus) error {
 	mid, err := merchant.Require(ctx)
@@ -442,11 +424,6 @@ func (s *Service) close(ctx context.Context, customerID, id uuid.UUID, status bi
 		return err
 	}
 	var awaiting *uuid.UUID
-	var refused error
-	closeRefusal := ErrNotCancelable
-	if status == billing.InvoiceVoid {
-		closeRefusal = ErrNotVoidable
-	}
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.DB.NewWithPgxTx(tx)
 		invoice, err := s.load(ctx, d.Gen(ctx), mid.UUID(), id, true)
@@ -460,33 +437,23 @@ func (s *Service) close(ctx context.Context, customerID, id uuid.UUID, status bi
 			if status == billing.InvoiceExpired {
 				return nil
 			}
-			return closeRefusal
+			return ErrNotVoidable
 		}
 		if invoice.Origin == string(billing.InvoiceOriginSubscription) {
 			if status == billing.InvoiceExpired {
 				return nil
 			}
-			if status == billing.InvoiceVoid {
-				return closeRefusal
-			}
-			return ErrRenewalCancel
-		}
-		if status == billing.InvoiceCanceled && customerID != uuid.Nil && invoice.Origin != string(billing.InvoiceOriginCustomer) {
-			return closeRefusal
+			return ErrNotVoidable
 		}
 		if invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.InvoicePaymentProcessing) {
 			if status == billing.InvoiceExpired {
 				return nil
 			}
-			return closeRefusal
+			return ErrNotVoidable
 		}
 		now := s.now()
 		if status == billing.InvoiceExpired && !Expired(invoice.BillingInvoice, now) {
 			return nil
-		}
-		if status == billing.InvoiceCanceled && Expired(invoice.BillingInvoice, now) {
-			// Its expiry closed it first.
-			status, refused = billing.InvoiceExpired, ErrNotCancelable
 		}
 		awaiting, err = s.closeLocked(ctx, d, invoice, status, now)
 		return err
@@ -496,10 +463,7 @@ func (s *Service) close(ctx context.Context, customerID, id uuid.UUID, status bi
 			s.Log.WarnContext(ctx, "closed invoice's challenged payment is closed by its verifier later", logx.Err(err), "invoice_id", id)
 		}
 	}
-	if err != nil {
-		return err
-	}
-	return refused
+	return err
 }
 
 // closeLocked closes a locked open invoice in d's transaction, and reports the

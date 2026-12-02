@@ -62,7 +62,6 @@ const (
 	CodeQuantityNotAllowed          ErrorCode = "quantity_not_allowed"
 	CodeTotalChanged                ErrorCode = "total_changed"
 	CodeInvoiceNotPayable           ErrorCode = "invoice_not_payable"
-	CodeInvoiceNotCancelable        ErrorCode = "invoice_not_cancelable"
 	CodeInvoiceNotVoidable          ErrorCode = "invoice_not_voidable"
 	CodeCheckoutSessionNotPayable   ErrorCode = "checkout_session_not_payable"
 	CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
@@ -410,7 +409,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeQuantityNotAllowed, 422, invalid, "A quantity was sent for a price that is not sold per seat."},
 	{CodeTotalChanged, 409, invalid, "The total changed. Preview it again."},
 	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid, void, canceled or expired."},
-	{CodeInvoiceNotCancelable, 409, invalid, "Only an open checkout, or one awaiting the customer's action, can be canceled."},
 	{CodeInvoiceNotVoidable, 409, invalid, "An open merchant invoice can be voided while its payment is idle or awaiting the customer."},
 	{CodeCheckoutSessionNotPayable, 409, invalid, "The checkout is complete or expired."},
 	{CodeCheckoutSessionNotExpirable, 409, invalid, "The checkout is complete or its payment is processing."},

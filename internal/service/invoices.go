@@ -798,7 +798,7 @@ func (s *Service) CreateMerchantInvoice(ctx context.Context, params billing.Crea
 		}
 	}
 	invoice, err := rt.Invoices.Create(ctx, invoices.CreateInput{CustomerID: params.CustomerID.UUID(), Origin: billing.InvoiceOriginMerchant, Lines: params.Lines,
-		IdempotencyKey: scoped, RequestDigest: digest, Attach: attach, Checkout: invoices.CheckoutFacts{Attribution: s.attribution(ctx, params.Attribution)}})
+		IdempotencyKey: scoped, RequestDigest: digest, Attach: attach})
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, false, ErrIdempotencyKeyInUse
