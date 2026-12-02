@@ -38,7 +38,7 @@ func Settings() ([]Setting, error) {
 	raw := defaults()
 	raw.Database.URL = defaultDatabaseURL
 	out := []Setting{
-		{Env: "OPENRAILS_CONFIG", Default: "config.yaml", Doc: "The configuration file when --config names none; also config/ is searched."},
+		{Env: "OPENRAILS_CONFIG", Doc: "The configuration file when --config names none, which must exist; unset, config.yaml when present. config/ is also searched."},
 		{Env: "VAULT_SECRETS_PATH", Default: config.DefaultSecretsPath, Doc: "The directory of mounted secret files, each named like its variable; vault.secrets_path defaults to it."},
 		{Env: "PGHOST", Doc: "With DATABASE_URL unset, libpq's variables name the database: PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD or PGPASSFILE, PGSSLMODE (verify-full off this machine), PGSSLROOTCERT."},
 	}
