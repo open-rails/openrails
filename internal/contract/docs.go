@@ -111,7 +111,9 @@ func (m *model) routesMD() []byte {
 			for _, key := range errorMetadataKeys(r) {
 				notes = append(notes, "error `metadata."+key+"` "+m.bodyDoc(r.ErrorMetadata[key]))
 			}
-			fmt.Fprintf(&b, "| %s | `%s` | %s | %s | %s | %s | %s |\n", r.Method, r.Path, r.Auth, perm, m.bodyDoc(r.Request), strings.Join(replies, "<br>"), strings.Join(notes, "; "))
+			// A union's | inside a cell is escaped, or it would end the cell.
+			cell := strings.NewReplacer("|", `\|`).Replace
+			fmt.Fprintf(&b, "| %s | `%s` | %s | %s | %s | %s | %s |\n", r.Method, r.Path, r.Auth, perm, cell(m.bodyDoc(r.Request)), cell(strings.Join(replies, "<br>")), cell(strings.Join(notes, "; ")))
 		}
 	}
 	return b.Bytes()

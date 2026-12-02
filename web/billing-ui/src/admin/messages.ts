@@ -1057,7 +1057,7 @@ export const billingAdminMessages = {
   "More customers match. Choose one, or search for more of the name or email.":
     "More customers match. Choose one, or search for more of the name or email.",
   "customers match. Choose one.": "customers match. Choose one.",
-  "Holds on refunds and cancels": "Holds on refunds and cancels",
+  Holds: "Holds",
   "All merchants together reached the deployment's limit of":
     "All merchants together reached the deployment's limit of",
   "A staff member reached the limit of": "A staff member reached the limit of",
@@ -1068,6 +1068,12 @@ export const billingAdminMessages = {
     "refunds, revokes or cancels in a day.",
   "They are paused at every merchant": "They are paused at every merchant",
   "These are paused": "These are paused",
+  "Contact erasures reached the limit of":
+    "Contact erasures reached the limit of",
+  "in an hour.": "in an hour.",
+  "in a day.": "in a day.",
+  "The rest wait until someone clears the hold.":
+    "The rest wait until someone clears the hold.",
   "until about": "until about",
   ", or until someone clears the hold.": ", or until someone clears the hold.",
   "until someone clears the hold.": "until someone clears the hold.",
@@ -1076,6 +1082,8 @@ export const billingAdminMessages = {
   "Clear this hold?": "Clear this hold?",
   "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.":
     "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.",
+  "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and the customer directory.":
+    "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and the customer directory.",
   "Reason (required)": "Reason (required)",
   "Hold cleared": "Hold cleared",
   "Clearing…": "Clearing…",
@@ -1083,6 +1091,8 @@ export const billingAdminMessages = {
     "A different person must clear this hold.",
   "You don't have permission to clear holds.":
     "You don't have permission to clear holds.",
+  "Clearing a contact-erasure hold also needs permission to manage the customer directory.":
+    "Clearing a contact-erasure hold also needs permission to manage the customer directory.",
   "Billing couldn't check your permission to clear holds. Try again in a moment.":
     "Billing couldn't check your permission to clear holds. Try again in a moment.",
   "This hold was already cleared or no longer exists.":

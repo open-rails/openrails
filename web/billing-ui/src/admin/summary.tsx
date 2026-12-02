@@ -323,7 +323,7 @@ const permissionAreas: Record<string, string> = {
     "Preview, create, and withdraw merchant invoices through the application API.",
   "provisioning:read": "Read the customer directory over SCIM.",
   "provisioning:manage":
-    "Push and erase the customer directory over SCIM; an erasure spends the destructive budget.",
+    "Push and erase the customer directory over SCIM, and clear the hold on its erasures.",
 }
 
 /** Descriptions for a host's role editor; permissions are enforced by the API. */

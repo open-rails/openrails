@@ -9,6 +9,20 @@ var (
 	ErrRefundUnsupported error = newCodedError(CodeRefundUnsupported, ErrInvalid)
 )
 
+// RefundKeyState is what a refund's Idempotency-Key already did when it is
+// sent again with other terms (idempotency_key_reused, error.metadata.state):
+// its refund is booked, settled or settling (refunded); it certainly moved no
+// money, its refund declined or its admission ended with no effect
+// (no_effect); or its first try may still be running, nothing booked yet
+// (in_progress). Only no_effect frees the caller to send a new key.
+type RefundKeyState string
+
+const (
+	RefundKeyRefunded   RefundKeyState = "refunded"
+	RefundKeyNoEffect   RefundKeyState = "no_effect"
+	RefundKeyInProgress RefundKeyState = "in_progress"
+)
+
 // RefundPaymentParams refunds one charge. Exactly one of Amount (native units
 // at the payment currency's scale) or Full is required. RevokeAccess removes only access funded by this payment, in the refund's
 // transaction; newer paid periods are preserved. Once the payment is fully

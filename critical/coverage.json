@@ -6005,7 +6005,7 @@
     {
       "id": "OR-J53-S43",
       "journey": "J53",
-      "name": "ClickHouse out of reach or hung leaves the page's currencies and non-usage figures answering normally within 30 seconds, with only usage lines refused as service_unavailable"
+      "name": "ClickHouse out of reach or hung leaves the page's currencies and non-usage figures answering normally within 30 seconds, with only usage lines refused as service_unavailable; a page asked in a currency PostgreSQL shows no activity in keeps it, listed last and applied, rather than switching to the one with the most cash"
     },
     {
       "id": "OR-J53-S44",
@@ -6155,7 +6155,7 @@
     {
       "id": "OR-J38-S125",
       "journey": "J38",
-      "name": "A console refund whose answer is lost keeps its dialog open, and trying again sends the same Idempotency-Key, so the payment is refunded once; another refund of the same payment gets a key of its own"
+      "name": "A console refund whose answer is lost keeps its dialog open, and trying again sends the same Idempotency-Key, so the payment is refunded once; the pending key outlives a page reload, so the same refund sent after one replays; edited after a lost answer, it still sends that key, billing answers idempotency_key_reused with state refunded and the refund_id, and the console says it was already sent and closes on the reloaded payment; when the key's refund was a Stripe decline whose answer was lost, the state is no_effect, the console says the earlier attempt did not go through and the next try is a new key; after an answered decline (refund_failed) trying again is a new key; Stripe refunds each amount once, in cents"
     },
     {
       "id": "OR-J38-S126",
@@ -6381,6 +6381,16 @@
       "id": "OR-J62-S08",
       "journey": "J62",
       "name": "A cause's finding closes once nothing waits on it (its operation canceled), though the cause still holds"
+    },
+    {
+      "id": "OR-J38-S128",
+      "journey": "J38",
+      "name": "The console's Issues page shows a merchant's erasure hold as contact erasures past their limit waiting, not as a limit on refunds, revokes or cancels; its Clear hold dialog says the waiting erasures then run and permanently delete message logs and notification history, and that clearing it here needs both configuration's and the customer directory's manage; configuration's manage alone is refused with that reason, both clear it, and the waiting erasure runs"
+    },
+    {
+      "id": "OR-J38-S129",
+      "journey": "J38",
+      "name": "A console refund whose first try is admitted and waits behind the payment's refund lock, its answer lost, is edited and sent again: billing answers idempotency_key_reused with state in_progress, and the console says it is still processing, keeps its key and dialog and sends no new refund; once the first try refunds, asking again says it was already sent, and the payment is refunded once. A first try its caller abandons while it waits ends its admission with no effect, and its key sent again says in_progress before and no_effect after, naming no refund"
     }
   ]
 }

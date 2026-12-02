@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -15,14 +17,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/userinfo"
@@ -649,21 +654,170 @@ products:
 	})
 
 	t.Run("OR-J38-S125/console-refund-retried-after-a-lost-answer-refunds-once", func(t *testing.T) {
-		a, _, sub := purchasedMembershipWith(t, 24)
+		a, provider, sub := purchasedMembershipWith(t, 24)
 		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
 		id := paid.Items[0].ID
 		staff := consoleStaff(t, a, "console-refunds", billing.MerchantCustomerRead, billing.MerchantCustomerManage)
-		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "payment": id.String()}, nil,
+		// Stripe declines refunds while refusing is on.
+		refuse := func(on bool) consoleAction {
+			return func(context.Context) (any, error) {
+				provider.mu.Lock()
+				provider.refuseRefund = on
+				provider.mu.Unlock()
+				return map[string]bool{"refusing": on}, nil
+			}
+		}
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "payment": id.String()},
+			map[string]consoleAction{"refuse-refunds": refuse(true), "allow-refunds": refuse(false)},
 			"console-refund-retried-after-a-lost-answer-refunds-once")
-		require.Equal(t, 3, counts["POST /v1/admin/payments/"+id.String()+"/refunds"])
-		// The retry after the lost answer replayed the first refund; the
-		// second amount was a refund of its own.
+		require.Equal(t, 11, counts["POST /v1/admin/payments/"+id.String()+"/refunds"])
+		// Each lost answer's retry refunded nothing again, after a reload or an
+		// edit; the declined refunds moved nothing and each retry was a refund
+		// of its own.
 		payment, err := a.alpha.GetPayment(t.Context(), id)
 		require.NoError(t, err)
-		require.EqualValues(t, 3_000_000, payment.AmountRefunded)
-		require.Len(t, payment.Refunds, 2)
+		require.EqualValues(t, 9_000_000, payment.AmountRefunded)
+		statuses := map[billing.PaymentStatus][]int64{}
+		for _, refund := range payment.Refunds {
+			statuses[refund.Status] = append(statuses[refund.Status], -refund.Amount)
+		}
+		for _, amounts := range statuses {
+			slices.Sort(amounts)
+		}
+		require.Equal(t, map[billing.PaymentStatus][]int64{billing.PaymentSucceeded: {1_000_000, 1_000_000, 2_000_000, 2_000_000, 3_000_000},
+			billing.PaymentFailed: {1_000_000, 2_000_000}}, statuses)
+		var cents []int64
+		for _, effect := range provider.effects(t) {
+			if effect.Kind == "refund" {
+				cents = append(cents, effect.Amount)
+			}
+		}
+		slices.Sort(cents)
+		require.Equal(t, []int64{100, 100, 200, 200, 300}, cents, "Stripe refunded each once, in cents")
+
+		// A key sent again with other terms names the refund it made.
+		key := map[string]string{"Idempotency-Key": "s125-direct"}
+		status, raw := a.request(t, http.MethodPost, "/v1/admin/payments/"+id.String()+"/refunds", a.alphaKey.Secret, map[string]any{"amount": "500000"}, key)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var made billing.Payment
+		require.NoError(t, json.Unmarshal(raw, &made))
+		reused := reusedRefundKey(t, a, id, "s125-direct", "250000")
+		require.Equal(t, billing.RefundKeyRefunded, reused.State)
+		require.NotNil(t, reused.RefundID)
+		require.Equal(t, made.ID, *reused.RefundID)
+	})
+
+	t.Run("OR-J38-S129/console-refund-still-processing-keeps-its-key", func(t *testing.T) {
+		a, provider, sub := purchasedMembershipWith(t, 24)
+		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 1)
+		id := paid.Items[0].ID
+		staff := consoleStaff(t, a, "console-refunds", billing.MerchantCustomerRead, billing.MerchantCustomerManage)
+		// Billing's refund lock on the payment, held from outside: a refund
+		// admitted behind it waits there, nothing booked.
+		lock := holdRefundLock(t, a, id)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "payment": id.String()},
+			map[string]consoleAction{
+				"hold-refunds":   func(ctx context.Context) (any, error) { return nil, lock.hold(ctx) },
+				"await-admitted": func(ctx context.Context) (any, error) { return nil, lock.awaitWaiting(ctx) },
+				"release-refunds": func(ctx context.Context) (any, error) {
+					return nil, lock.release(ctx)
+				},
+			},
+			"console-refund-still-processing-keeps-its-key")
+		require.Equal(t, 3, counts["POST /v1/admin/payments/"+id.String()+"/refunds"])
+		// The first try, once free, refunded; nothing else did.
+		payment, err := a.alpha.GetPayment(t.Context(), id)
+		require.NoError(t, err)
+		require.EqualValues(t, 1_000_000, payment.AmountRefunded)
+		require.Len(t, payment.Refunds, 1)
+		var cents []int64
+		for _, effect := range provider.effects(t) {
+			if effect.Kind == "refund" {
+				cents = append(cents, effect.Amount)
+			}
+		}
+		require.Equal(t, []int64{100}, cents)
+
+		// A first try its caller abandons while it waits ends with no effect,
+		// and its key sent again with other terms says so: only then is a new
+		// key safe.
+		require.NoError(t, lock.hold(t.Context()))
+		client := *a.server.Client()
+		client.Timeout = 0
+		ctx, abandon := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := a.doWith(ctx, &client, http.MethodPost, "/v1/admin/payments/"+id.String()+"/refunds", a.alphaKey.Secret,
+				map[string]any{"amount": "2000000"}, map[string]string{"Idempotency-Key": "s129-abandoned"})
+			done <- err
+		}()
+		require.NoError(t, lock.awaitWaiting(t.Context()))
+		require.Equal(t, billing.RefundKeyInProgress, reusedRefundKey(t, a, id, "s129-abandoned", "1000000").State)
+		abandon()
+		require.Error(t, <-done)
+		require.Eventually(t, func() bool {
+			return refundAdmission(t, a, id, "s129-abandoned") == string(destructive.StateNoEffect)
+		}, 30*time.Second, 100*time.Millisecond, "the abandoned try ends with no effect")
+		require.NoError(t, lock.release(t.Context()))
+		reused := reusedRefundKey(t, a, id, "s129-abandoned", "1000000")
+		require.Equal(t, billing.RefundKeyNoEffect, reused.State)
+		require.Nil(t, reused.RefundID)
+		payment, err = a.alpha.GetPayment(t.Context(), id)
+		require.NoError(t, err)
+		require.EqualValues(t, 1_000_000, payment.AmountRefunded, "the abandoned try refunded nothing")
+	})
+
+	t.Run("OR-J38-S128/console-erasure-hold-says-what-clearing-it-erases-and-who-may", func(t *testing.T) {
+		// An erasure budget of one an hour: the directory's second erasure
+		// waits under the merchant's erasure hold.
+		a := newAuthorityWorld(t, func(w *world) {
+			w.deps.UserInfo = nil
+			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 }
+		})
+		quietFleet(t, a.world)
+		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
+		require.NoError(t, err)
+		users := []string{uuid.NewString(), uuid.NewString()}
+		for _, id := range users {
+			status, raw := a.request(t, http.MethodPost, scimUsers, token.Token, scimUser(id, "user-"+id[:8]))
+			require.Equal(t, http.StatusCreated, status, string(raw))
+		}
+		for _, id := range users {
+			status, raw := a.request(t, http.MethodDelete, scimUsers+"/"+id, token.Token, nil)
+			require.Equal(t, http.StatusNoContent, status, string(raw))
+		}
+		state := func(target string) string {
+			t.Helper()
+			var state string
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+
+				" WHERE merchant_id = $1 AND kind = 'erase_contact' AND target = $2 ORDER BY admission_sequence DESC LIMIT 1", a.alpha.MerchantID().UUID(), target).Scan(&state))
+			return state
+		}
+		require.Equal(t, "reserved", state(users[1]), "the second erasure waits")
+		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		require.NoError(t, err)
+		require.Len(t, holds.Items, 1)
+		hold := holds.Items[0]
+		require.Equal(t, "erasure", hold.Scope)
+		require.Equal(t, "hour", hold.Window)
+		require.EqualValues(t, 1, hold.Ceiling)
+
+		// Configuration's manage shows Clear hold; the hold route also needs
+		// the directory's manage for an erasure hold.
+		config := consoleStaff(t, a, "console-config", billing.MerchantConfigRead, billing.MerchantConfigManage)
+		directory := consoleStaff(t, a, "console-directory", billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantProvisioningManage)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": config, "directory": directory}}, nil,
+			"console-erasure-hold-says-what-clearing-it-erases-and-who-may")
+		require.Equal(t, 2, counts["POST /v1/merchant/destructive-holds/"+hold.ID.String()+"/clear"], "refused, then cleared")
+		stored, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
+		require.NoError(t, err)
+		require.NotNil(t, stored.Items[0].ClearedAt)
+		require.Eventually(t, func() bool { return state(users[1]) == "succeeded" }, 30*time.Second, 100*time.Millisecond,
+			"the waiting erasure runs once the hold is cleared")
 	})
 
 	t.Run("OR-J38-S126/console-subscription-dates-filter-the-days-the-list-shows", func(t *testing.T) {
@@ -897,4 +1051,116 @@ products:
 		require.Empty(t, prices.Items)
 		require.Empty(t, iw.subscriptions(t, customerOf(iw.alice)))
 	})
+}
+
+// refundLock holds billing's per-payment refund lock (LockAdminRefund's
+// advisory lock) from outside the engine, so a refund admitted behind it
+// waits there with nothing booked.
+type refundLock struct {
+	a      *authorityWorld
+	key    int64
+	target string
+	mu     sync.Mutex
+	held   *pgxpool.Conn
+}
+
+func holdRefundLock(t *testing.T, a *authorityWorld, payment billing.PaymentID) *refundLock {
+	t.Helper()
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("admin_refund:" + payment.UUID().String()))
+	key, err := safecast.Convert[int64](h.Sum64() & math.MaxInt64)
+	require.NoError(t, err)
+	l := &refundLock{a: a, key: key, target: payment.UUID().String()}
+	t.Cleanup(func() { _ = l.release(context.Background()) })
+	return l
+}
+
+func (l *refundLock) hold(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	conn, err := l.a.pool.Acquire(context.WithoutCancel(ctx))
+	if err != nil {
+		return err
+	}
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", l.key); err != nil {
+		conn.Release()
+		return err
+	}
+	l.held = conn
+	return nil
+}
+
+// awaitWaiting returns once a refund of the payment is admitted and waits.
+func (l *refundLock) awaitWaiting(ctx context.Context) error {
+	return l.await(ctx, func(n int) bool { return n > 0 })
+}
+
+// release frees the lock and returns once no refund of the payment waits
+// or runs.
+func (l *refundLock) release(ctx context.Context) error {
+	l.mu.Lock()
+	held := l.held
+	l.held = nil
+	l.mu.Unlock()
+	if held == nil {
+		return nil
+	}
+	_, err := held.Exec(ctx, "SELECT pg_advisory_unlock($1)", l.key)
+	held.Release()
+	if err != nil {
+		return err
+	}
+	return l.await(ctx, func(n int) bool { return n == 0 })
+}
+
+// await polls the payment's refund admissions still reserved or started.
+func (l *refundLock) await(ctx context.Context, done func(int) bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for {
+		var n int
+		if err := l.a.pool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{l.a.schema, "destructive_actions"}.Sanitize()+
+			" WHERE merchant_id = $1 AND kind = 'refund' AND target = $2 AND state IN ('reserved', 'started')", l.a.alpha.MerchantID().UUID(), l.target).Scan(&n); err != nil {
+			return err
+		}
+		if done(n) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("refund admissions waiting: %d: %w", n, ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// refundAdmission is the state of the payment's refund admission of key.
+func refundAdmission(t *testing.T, a *authorityWorld, payment billing.PaymentID, key string) string {
+	t.Helper()
+	var state string
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+
+		" WHERE merchant_id = $1 AND action_key = $2", a.alpha.MerchantID().UUID(), "refund:"+payment.UUID().String()+":"+key).Scan(&state))
+	return state
+}
+
+// reusedRefundKey sends key again for amount, other terms than it was first
+// sent with, and returns what the refusal says the key did.
+func reusedRefundKey(t *testing.T, a *authorityWorld, payment billing.PaymentID, key, amount string) (out struct {
+	State    billing.RefundKeyState `json:"state"`
+	RefundID *billing.PaymentID     `json:"refund_id"`
+}) {
+	t.Helper()
+	status, raw := a.request(t, http.MethodPost, "/v1/admin/payments/"+payment.String()+"/refunds", a.alphaKey.Secret,
+		map[string]any{"amount": amount}, map[string]string{"Idempotency-Key": key})
+	require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+	var refusal struct {
+		Error struct {
+			Code     billing.ErrorCode `json:"code"`
+			Metadata json.RawMessage   `json:"metadata"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &refusal))
+	require.Equal(t, billing.CodeIdempotencyKeyReused, refusal.Error.Code)
+	require.NoError(t, json.Unmarshal(refusal.Error.Metadata, &out))
+	return out
 }

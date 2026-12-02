@@ -279,6 +279,39 @@ export function PaymentDetailPage() {
   )
 }
 
+// pendingRefundKey holds, per payment, the Idempotency-Key of a refund
+// billing has not settled, across reloads of the page; where session storage
+// is out of reach it lives as long as the page.
+function pendingRefundKey(paymentId: string) {
+  const name = `openrails:pending-refund:${paymentId}`
+  let memory: string | null = null
+  return {
+    get(): string | null {
+      try {
+        return sessionStorage.getItem(name) ?? memory
+      } catch {
+        return memory
+      }
+    },
+    set(key: string) {
+      memory = key
+      try {
+        sessionStorage.setItem(name, key)
+      } catch {
+        // memory holds it
+      }
+    },
+    clear() {
+      memory = null
+      try {
+        sessionStorage.removeItem(name)
+      } catch {
+        // nothing was stored
+      }
+    },
+  }
+}
+
 function RefundDialog({
   payment,
   disabled,
@@ -297,9 +330,13 @@ function RefundDialog({
     BigInt(payment.amount) - BigInt(payment.amount_refunded)
   ).toString()
   const queryClient = useQueryClient()
-  // One refund keeps one key until it succeeds, so a retry after a lost
-  // answer replays it instead of refunding again. Other terms get a new key.
-  const attempt = React.useRef<{ terms: string; key: string } | null>(null)
+  // One refund keeps one key until billing settles it, whatever is edited
+  // meanwhile and across reloads: a retry after a lost answer replays it,
+  // never refunds again.
+  const pending = React.useMemo(
+    () => pendingRefundKey(payment.id),
+    [payment.id]
+  )
   const refund = useMutation(
     adminMutations.refundPayment(
       queryClient,
@@ -322,35 +359,60 @@ function RefundDialog({
         BigInt(amount) > BigInt(remaining)
       )
         return
-      const terms = JSON.stringify([amount, value.reason, value.revokeAccess])
-      if (attempt.current?.terms !== terms) {
-        attempt.current = { terms, key: crypto.randomUUID() }
-      }
+      const key = pending.get() ?? crypto.randomUUID()
+      pending.set(key)
       try {
         const result = await refund.mutateAsync({
           amount,
           reason: value.reason,
           revokeAccess: value.revokeAccess,
-          idempotencyKey: attempt.current.key,
+          idempotencyKey: key,
         })
-        attempt.current = null
+        pending.clear()
         toast.success(
           result.status === "pending" ? "Refund submitted" : "Refunded"
         )
         handleOpenChange(false)
       } catch (err) {
-        // A refusal or a provider decline is final: the next try is a new
-        // refund. A lost answer or an outage keeps the key so a retry replays.
-        if (
-          err instanceof ApiError &&
-          err.code &&
-          (err.status < 500 || err.code === "refund_failed")
-        )
-          attempt.current = null
+        const code = err instanceof ApiError ? err.code : undefined
+        if (err instanceof ApiError && code === "idempotency_key_reused") {
+          settleEarlier(err)
+          return
+        }
+        // Only a decline proves nothing was refunded: the next try is a new
+        // refund. Any other failure keeps the key.
+        if (code === "refund_failed") pending.clear()
         toastApiError(err, "Refund payment")
       }
     },
   })
+
+  // settleEarlier answers a key an earlier try sent with other terms, by
+  // what billing says that try did (the payment is reloaded either way).
+  // Only a try that certainly moved no money frees a new key; one that may
+  // still be running keeps the key, and asking again tells how it ended.
+  const settleEarlier = (err: ApiError) => {
+    switch (err.metadata?.state) {
+      case "refunded":
+        pending.clear()
+        toast.warning("This refund was already sent", {
+          description:
+            "The payment is reloaded with it. Check its refunds before refunding again.",
+        })
+        handleOpenChange(false)
+        return
+      case "no_effect":
+        pending.clear()
+        toast.warning("The earlier attempt didn't go through", {
+          description: "Nothing was refunded. Refund again to send this one.",
+        })
+        return
+    }
+    toast.warning("The earlier attempt is still processing", {
+      description:
+        "Nothing new was sent. Check again in a moment: Refund asks billing how it ended.",
+    })
+  }
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next)

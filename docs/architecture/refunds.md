@@ -48,7 +48,14 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
    refunded, it also ends a membership OpenRails renews (`subscriptions.EndRefundedMembership`).
 
 A retry with the same key reuses the reservation and intent
-(`preparedRefundReplay`); other terms are `idempotency_key_reused`.
+(`preparedRefundReplay`); other terms are `idempotency_key_reused`, whose
+`metadata.state` (`billing.RefundKeyState`) says what the key did and
+`metadata.refund_id` names its refund: `refunded` when one is booked,
+`no_effect` when it declined or the key's admission ended with no effect, and
+`in_progress` while the admission is open with nothing booked, its first try
+perhaps still running. A caller sends a new key only after `no_effect`. An
+admission a crash leaves open stays `in_progress`: the key never refunds twice,
+and its holder starts over only deliberately.
 
 - **Stripe** (`StripeRefundHandler`): the intent key is the Stripe
   `Idempotency-Key`; `Verify` pages the charge's refunds for it
