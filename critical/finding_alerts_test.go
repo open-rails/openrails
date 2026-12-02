@@ -376,7 +376,7 @@ func TestFindingAlerts(t *testing.T) {
 		require.Zero(t, mail.count("life.customer.messages_rate_limited"), "a medium finding goes to alert webhooks, not email")
 	})
 
-	t.Run("OR-J06-S83/a-provider-delete-hold-alerts-staff-once-and-local-cancels-continue", func(t *testing.T) {
+	t.Run("OR-J06-S83/customer-cancels-and-card-removals-share-the-merchant-quota-and-a-trip-alerts-staff-once", func(t *testing.T) {
 		a, journal := newNMIWorld(t, alertEmail, merchantHourly(10))
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "membership", DisplayName: "Membership"})
 		require.NoError(t, err)
@@ -412,8 +412,7 @@ func TestFindingAlerts(t *testing.T) {
 			require.Equal(t, http.StatusOK, code, string(raw))
 			require.Equal(t, billing.SubscriptionCanceled, statusOf(t, a.alpha, subs[i].ID))
 		}
-		require.Empty(t, trips(t, a.alpha), "the local cancellations leave the external quota untouched")
-		dispatches(t, a.world, a.alpha, 6, "earlier-provider-writes")
+		require.Empty(t, trips(t, a.alpha), "six cancels are under the merchant's quota")
 
 		methods := make([]*billing.PaymentMethod, 6)
 		for i := range methods {
@@ -425,7 +424,8 @@ func TestFindingAlerts(t *testing.T) {
 		remove := func(i int) (int, []byte) {
 			return a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+methods[i].ID.String(), tokens[i], nil)
 		}
-		// Four removals use the remaining four slots. The fifth trips the breaker.
+		// Four removals and the six cancels fill the hour's ten; the fifth
+		// removal is refused and trips the merchant's breaker.
 		for i := range 4 {
 			code, raw := remove(i)
 			require.Equal(t, http.StatusNoContent, code, string(raw))
@@ -440,15 +440,17 @@ func TestFindingAlerts(t *testing.T) {
 		require.NotEqual(t, -1, index, "a refused removal preserves the card")
 		require.Equal(t, billing.PaymentMethodActive, kept.Items[index].Status)
 
+		// The trip refuses a customer's cancel too.
 		code, raw = cancel(6)
-		require.Equal(t, http.StatusOK, code, string(raw))
-		require.Equal(t, billing.SubscriptionCanceled, statusOf(t, a.alpha, subs[6].ID))
+		require.Equal(t, http.StatusTooManyRequests, code, string(raw))
+		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
+		require.Equal(t, billing.SubscriptionActive, statusOf(t, a.alpha, subs[6].ID))
 		found := trips(t, a.alpha)
 		require.Len(t, found, 1)
 		trip := found[0]
 		require.Equal(t, "critical", trip.Severity)
 		require.Equal(t, "merchant", trip.Evidence["scope"], "the finding names the trip: %v", trip.Evidence)
-		require.Equal(t, "nmi_vault_delete", trip.Evidence["action"])
+		require.Equal(t, "delete_payment_method", trip.Evidence["action"])
 		require.EqualValues(t, 10, trip.Evidence["observed"])
 		require.EqualValues(t, 10, trip.Evidence["ceiling"])
 		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})

@@ -7,9 +7,7 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/externalwrite"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 )
@@ -117,10 +115,7 @@ func (s *CrankService) CrankWithPresubmit(ctx context.Context, tenantID billing.
 		instructions = []solanago.Instruction{memoIx, ix}
 	}
 	sig, err := ps.SubmitWithPresubmit(ctx, tenantID, owner, instructions, func(sig solanago.Signature, terminal solanaint.ChainTerminal) error {
-		if err := presubmit(sig.String(), terminal); err != nil {
-			return err
-		}
-		return externalwrite.RequireChargeAt(ctx, tenantID.UUID(), db.PSPIDFromContext(ctx), "provider_intent:"+memoLocalID.String())
+		return presubmit(sig.String(), terminal)
 	})
 	if err != nil {
 		return "", err

@@ -775,9 +775,9 @@ products:
 		_, err = merchantarchive.Restore(ctx, runtime.DB, client.MerchantID(), bytes.NewReader(archive))
 		require.ErrorIs(t, err, context.Canceled)
 		var inboxHeld bool
-		err = target.pool.QueryRow(t.Context(), "SELECT inbox_restore_required FROM "+pgx.Identifier{target.schema, "merchant_controls"}.Sanitize()+
-			" WHERE merchant_id=$1", client.MerchantID().UUID()).Scan(&inboxHeld)
-		require.ErrorIs(t, err, pgx.ErrNoRows, "a canceled restore leaves the controls implicit")
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT inbox_restore_required FROM "+pgx.Identifier{target.schema, "merchants"}.Sanitize()+
+			" WHERE id=$1", client.MerchantID().UUID()).Scan(&inboxHeld))
+		require.False(t, inboxHeld, "a canceled restore leaves the controls as they were")
 		require.Zero(t, storeCount(t, target, events), "a canceled restore leaves no imported usage")
 		require.EqualValues(t, 1, storeCount(t, target, otherMerchantUsage), "cleanup preserves another merchant's usage")
 

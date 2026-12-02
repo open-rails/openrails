@@ -1,6 +1,7 @@
 // Package limits is the usage-limit model: declared limits, the capacity
-// products give a customer, and its windows, which the server
-// clock identifies.
+// products give a customer, and its windows, which the server clock and
+// the customer's subscription place. Only a start they cannot place is
+// stored: a session or first-use window's, and a staff reset's.
 package limits
 
 import (
@@ -14,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 )
 
-// Epoch is the window start of a lifetime or rate limit's one row.
+// Epoch is the start of a lifetime or rate limit's one window.
 var Epoch = time.Unix(0, 0).UTC()
 
 // RollingBuckets is how many buckets a rolling window is counted in.
@@ -22,19 +23,24 @@ const RollingBuckets = 60
 
 // Window is a limit's window as the server clock places it. A session or
 // first-use window not yet opened is not Open; a lifetime or rate limit's
-// one row starts at Epoch and has no end.
+// one window starts at Epoch and has no end.
 type Window struct {
 	StartsAt time.Time
 	EndsAt   *time.Time
 	Open     bool
 }
 
-// Stored is one limit window row.
+// Stored is a stored window start: a first-use window's, or a staff
+// reset's.
 type Stored struct {
-	StartsAt  time.Time
-	EndsAt    *time.Time
-	ReachedAt *time.Time
-	UpdatedAt time.Time
+	StartsAt time.Time
+	EndsAt   time.Time
+}
+
+// FirstUse reports a limit whose window the first use opens: a session, or
+// fixed tiles from the first use.
+func FirstUse(reset catalog.LimitReset) bool {
+	return reset.Kind == catalog.ResetSession || reset.Kind == catalog.ResetFixed && reset.Anchor == catalog.AnchorFirstUse
 }
 
 // Anchors place a customer's windows: the start of its subscription to a
@@ -45,7 +51,7 @@ type Anchors struct {
 }
 
 // Locate is the window now falls in. latest is the limit's newest stored
-// window, nil when it has none: a first-use window tiles from it and a
+// start, nil when it has none: a first-use window tiles from it and a
 // session is open until it ends. A rolling limit's window is the bucket now
 // falls in.
 func Locate(reset catalog.LimitReset, latest *Stored, anchors Anchors, now time.Time) (Window, error) {
@@ -74,8 +80,8 @@ func Locate(reset catalog.LimitReset, latest *Stored, anchors Anchors, now time.
 		}
 		return span(tile(anchor, now, width), width), nil
 	case catalog.ResetSession:
-		if latest != nil && latest.EndsAt != nil && !now.Before(latest.StartsAt) && now.Before(*latest.EndsAt) {
-			return Window{StartsAt: latest.StartsAt, EndsAt: latest.EndsAt, Open: true}, nil
+		if latest != nil && !now.Before(latest.StartsAt) && now.Before(latest.EndsAt) {
+			return Window{StartsAt: latest.StartsAt, EndsAt: ptr(latest.EndsAt), Open: true}, nil
 		}
 		return Window{}, nil
 	case catalog.ResetRolling:

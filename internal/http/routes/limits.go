@@ -43,12 +43,12 @@ var limitsRoutes = []Route{
 			"its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate " +
 			"costs requests with, and how many of the merchant's leases are live. The first sync under a new " +
 			"LeaseID creates the lease; a lease answers resends for 61 days after its last sync. Settled usage " +
-			"posts to the ledger daily, once its day ends in the merchant's accounting zone, and before any other " +
+			"posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other " +
 			"movement of the customer's balance.",
 		Request: billing.SyncLeasesParams{}, Responses: []Reply{{200, billing.SyncLeasesResult{}}},
 		Errors: codes("currency_unsupported", "idempotency_key_reused", "invalid_param", "resource_conflict", billing.CodeLeaseNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageOutOfOrder), Handler: h(handlers.SyncLeases)},
 	{Method: POST, Path: "/v1/admin/customers/{customer_id}/limit-resets", EventStore: true, Group: Admin, Auth: AuthMerchant, Name: "ResetCustomerLimit", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
 		Args:    []any{billing.CustomerID{}},
-		Doc:     "ResetCustomerLimit starts a new counting boundary for the rest of the customer's calendar week or month. Live holds remain. A repeated SourceID returns the current standing without resetting again.",
+		Doc:     "ResetCustomerLimit restarts the customer's current calendar week or month of a limit now: usage admitted from then counts in the new window. Live holds remain. A repeated SourceID returns the current standing without resetting again. params.Reason is why; the staff action audit records it with who asked.",
 		Request: billing.ResetCustomerLimitParams{}, Responses: []Reply{{200, billing.CustomerLimit{}}}, Errors: withCustomer("idempotency_key_reused", "invalid_param", billing.CodeLimitNotFound), Handler: h(handlers.ResetCustomerLimit)},
 }

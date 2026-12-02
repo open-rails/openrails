@@ -11,7 +11,8 @@ import (
 )
 
 // Control-plane operations, for hosted products: merchant provisioning, the
-// AuthKit scope each merchant is, fleet aggregates and retirement. Who a
+// AuthKit scope each merchant is, fleet aggregates and unused merchant
+// cleanup. Who a
 // request is, and what it may do, is AuthKit's: AuthKit().Authenticator().
 
 // ProvisionMerchant returns the merchant a name resolves to, or creates one
@@ -75,8 +76,8 @@ func (s *Server) MerchantScope(ctx context.Context, id billing.MerchantID) (auth
 	return s.cp.MerchantScope(ctx, id)
 }
 
-// MerchantByName is the live merchant a current or former name resolves to,
-// with its current name, without an authority check.
+// MerchantByName is the live merchant a name resolves to, with its name,
+// without an authority check.
 // billing.ErrMerchantUnresolved for none.
 func (s *Server) MerchantByName(ctx context.Context, name string) (billing.MerchantID, string, error) {
 	return s.cp.MerchantByName(ctx, name)
@@ -109,22 +110,24 @@ func (s *Server) FleetTimeseries(ctx context.Context, exclude billing.MerchantID
 	return operator.FleetTimeseries(ctx, s.cp, exclude, weeks)
 }
 
-// ListMerchantRetirementCandidates pages unreserved live merchants with their
-// activity facts; the host owns the dormancy policy over them.
-func (s *Server) ListMerchantRetirementCandidates(ctx context.Context, req billing.MerchantRetirementCandidateListParams) (billing.MerchantRetirementCandidatePage, error) {
-	return operator.ListMerchantRetirementCandidates(ctx, s.cp, req)
+// ListUnusedMerchants pages unreserved live merchants that never used
+// OpenRails; the host owns the policy over them.
+func (s *Server) ListUnusedMerchants(ctx context.Context, req billing.UnusedMerchantListParams) (billing.UnusedMerchantPage, error) {
+	return operator.ListUnusedMerchants(ctx, s.cp, req)
 }
 
-// RetireUnusedMerchant retires an inactive merchant still bound to groupID and
-// releases its group; refusals are reported in the result.
-func (s *Server) RetireUnusedMerchant(ctx context.Context, id billing.MerchantID, groupID string) (billing.MerchantRetirement, error) {
-	return operator.RetireUnusedMerchant(ctx, s.cp, id, groupID)
+// DeleteUnusedMerchant deletes a merchant that never used OpenRails, still
+// bound to groupID, then its AuthKit group; refusals are reported in the
+// result.
+func (s *Server) DeleteUnusedMerchant(ctx context.Context, id billing.MerchantID, groupID string) (billing.UnusedMerchantDeletion, error) {
+	return operator.DeleteUnusedMerchant(ctx, s.cp, id, groupID)
 }
 
-// CompletePendingMerchantRetirements retries group releases of committed
-// retirements, up to limit, and reports how many completed.
-func (s *Server) CompletePendingMerchantRetirements(ctx context.Context, limit int) (int, error) {
-	return operator.CompletePendingMerchantRetirements(ctx, s.cp, limit)
+// CompletePendingGroupDeletions deletes the AuthKit groups of up to limit
+// deleted merchants whose group is still present, and reports how many it
+// deleted. A merchant restored before then keeps its group.
+func (s *Server) CompletePendingGroupDeletions(ctx context.Context, limit int) (int, error) {
+	return operator.CompletePendingGroupDeletions(ctx, s.cp, limit)
 }
 
 // ConsoleClientID is the admin console's public OAuth client. At the

@@ -12,9 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/credits"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -26,8 +25,6 @@ var ErrCreditGrantNotFound = errors.New("credit_grant_not_found")
 func creditGrantFromRow(row gen.GetCreditGrantRow, now time.Time) billing.CreditGrant {
 	state := billing.CreditGrantActive
 	switch {
-	case row.Credited == 0:
-		state = billing.CreditGrantPending
 	case row.Remaining <= 0 && row.Refunded > 0 && row.Spent == 0 && row.Expired == 0:
 		state = billing.CreditGrantRefunded
 	case row.ExpiresAt != nil && !row.ExpiresAt.After(now):
@@ -46,7 +43,7 @@ func creditGrantFromRow(row gen.GetCreditGrantRow, now time.Time) billing.Credit
 		Amount: row.Units, SpentAmount: row.Spent, RemainingAmount: row.Remaining,
 		ExpiredAmount: row.Expired, RefundedAmount: row.Refunded, State: state,
 		FundingSource: billing.CreditFundingSource(row.FundingSource), PaidAmount: row.PaidAmount, PaidCurrency: paidCurrency,
-		SourceID: sourceRef(credits.FundingSource(row.FundingSource), row.SourceID), Description: row.Description,
+		SourceID: sourceRef(balance.FundingSource(row.FundingSource), row.SourceID), Description: row.Description,
 		StartsAt: row.StartsAt, ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt}
 }
 
@@ -122,7 +119,7 @@ func (s *MoneyService) GetCreditGrant(ctx context.Context, grantID uuid.UUID) (*
 
 // sourceRef is a lot's source id, a bought lot's prefixed as its payment's,
 // or nil when it has none.
-func sourceRef(funding credits.FundingSource, id *string) *string {
+func sourceRef(funding balance.FundingSource, id *string) *string {
 	if id == nil {
 		return nil
 	}
@@ -133,20 +130,4 @@ func sourceRef(funding credits.FundingSource, id *string) *string {
 		}
 	}
 	return &ref
-}
-
-// fundChange defers the price of change a charge paid beyond its invoice, a
-// lot recorded before its payment, from that payment. nil change is none.
-func (s *MoneyService) fundChange(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change *models.MoneyTransaction, paymentID uuid.UUID) error {
-	if change == nil {
-		return nil
-	}
-	payment, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: merchantID, ID: paymentID})
-	if err != nil {
-		return fmt.Errorf("load the change's payment: %w", err)
-	}
-	if err := s.creditLots(q, merchantID).Fund(ctx, change.ID, payment); err != nil {
-		return fmt.Errorf("defer the change's price: %w", err)
-	}
-	return nil
 }

@@ -108,9 +108,6 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingProvide
 	if err := h.prepareProvider(ctx, in, p, client); err != nil {
 		return Parked("prepare accepted rebill: " + err.Error())
 	}
-	if err := AdmitCharge(ctx, h.DB, in, h.now()); err != nil {
-		return Parked(err.Error())
-	}
 	first, err := h.validateAndFence(ctx, in, p, true)
 	if err != nil {
 		if errors.Is(err, errRebillSuperseded) || errors.Is(err, charge.ErrInstrumentChanged) {

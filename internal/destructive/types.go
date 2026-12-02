@@ -37,17 +37,18 @@ const (
 	EraseContact Kind = "erase_contact"
 )
 
-// UnqualifiedActorIssuer identifies an invoker whose issuer was unavailable.
-// An operator with the same ID cannot clear that actor's hold.
-const UnqualifiedActorIssuer = "openrails:unqualified"
-
-// Actor records attribution. Issuer and ID identify the principal even when
-// a credential rotates.
+// Actor is verified command attribution. Credential is audit only; rotation
+// never changes the issuer-qualified principal whose allowance is counted.
 type Actor struct {
 	Issuer     string
 	ID         string
 	Credential string
 }
+
+// UnqualifiedActorIssuer stands for the deployment's own issuer where a
+// record names only the invoker (an approval's approved_by): a person with
+// that ID under any issuer is the actor.
+const UnqualifiedActorIssuer = "openrails:unqualified"
 
 // ActorFromContext reads only an identity admitted by OpenRails' route gate:
 // its invoker, so a person the in-process host names is the actor. The host's
@@ -115,7 +116,7 @@ func (c Command) originName() string {
 	return "staff"
 }
 
-// actorKey identifies a command’s actor across credential changes.
+// actorKey is whose allowance the action spends.
 func (c Command) actorKey() string { return c.Actor.key() }
 
 func (c Command) validate() error {
@@ -133,6 +134,11 @@ func (c Command) validate() error {
 	}
 	return c.Actor.validate()
 }
+
+// ReservationLife is how long an admitted command may wait to start while it
+// still holds budget: one a crash or an abandoned batch left reserved stops
+// counting after it. A started one counts until it finishes.
+const ReservationLife = 15 * time.Minute
 
 type State string
 
@@ -180,8 +186,8 @@ const (
 
 // Hold is a breaker trip or an erasure hold. MerchantID is the triggering
 // merchant, not the authority boundary of a deployment trip. ClearedBy is
-// the person who reset it; a trip whose windows rolled back under quota ended
-// with none. EndsAt is when an open trip's windows roll back (endsAt).
+// the person who reset it; a trip released a day after it opened ended with
+// none. EndsAt is when an open trip releases (endsAt).
 type Hold struct {
 	ID           uuid.UUID
 	MerchantID   uuid.UUID
@@ -215,8 +221,7 @@ var (
 )
 
 // HeldRetryAfter is the Retry-After of a refused action's 429: when to look
-// again, as a trip ends once its windows roll back under quota or a person
-// resets it.
+// again, as a person may reset a trip before its day ends.
 const HeldRetryAfter = time.Hour
 
 // HeldError refuses a destructive action while its scope is tripped. It is

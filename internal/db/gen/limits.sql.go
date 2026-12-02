@@ -32,11 +32,10 @@ func (q *Queries) CatalogLimitHasWindows(ctx context.Context, arg CatalogLimitHa
 }
 
 const ensureLimitWindow = `-- name: EnsureLimitWindow :exec
-INSERT INTO billing.limit_windows (merchant_id, customer_id, limit_key, window_starts_at, window_ends_at, capacity, created_at, updated_at)
+INSERT INTO billing.limit_windows (merchant_id, customer_id, limit_key, window_starts_at, window_ends_at, created_at)
 VALUES (
     $1::uuid, $2::uuid, $3::text,
-    $4::timestamptz, $5::timestamptz, $6::bigint,
-    $7::timestamptz, $7::timestamptz
+    $4::timestamptz, $5::timestamptz, $6::timestamptz
 )
 ON CONFLICT (merchant_id, customer_id, limit_key, window_starts_at) DO NOTHING
 `
@@ -46,11 +45,11 @@ type EnsureLimitWindowParams struct {
 	CustomerID     uuid.UUID
 	LimitKey       string
 	WindowStartsAt time.Time
-	WindowEndsAt   *time.Time
-	Capacity       int64
+	WindowEndsAt   time.Time
 	AsOf           time.Time
 }
 
+// The start of a first-use window usage opens.
 func (q *Queries) EnsureLimitWindow(ctx context.Context, arg EnsureLimitWindowParams) error {
 	_, err := q.db.Exec(ctx, ensureLimitWindow,
 		arg.MerchantID,
@@ -58,7 +57,6 @@ func (q *Queries) EnsureLimitWindow(ctx context.Context, arg EnsureLimitWindowPa
 		arg.LimitKey,
 		arg.WindowStartsAt,
 		arg.WindowEndsAt,
-		arg.Capacity,
 		arg.AsOf,
 	)
 	return err
@@ -119,25 +117,19 @@ func (q *Queries) GetCatalogLimit(ctx context.Context, arg GetCatalogLimitParams
 }
 
 const getLimitReset = `-- name: GetLimitReset :one
-SELECT limit_key FROM billing.limit_resets
+SELECT limit_key FROM billing.limit_windows
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND source_id = $3::text AND reset_at >= $4::timestamptz
+  AND source_id = $3::text
 `
 
 type GetLimitResetParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	SourceID   string
-	Since      time.Time
 }
 
 func (q *Queries) GetLimitReset(ctx context.Context, arg GetLimitResetParams) (string, error) {
-	row := q.db.QueryRow(ctx, getLimitReset,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.SourceID,
-		arg.Since,
-	)
+	row := q.db.QueryRow(ctx, getLimitReset, arg.MerchantID, arg.CustomerID, arg.SourceID)
 	var limit_key string
 	err := row.Scan(&limit_key)
 	return limit_key, err
@@ -171,7 +163,7 @@ func (q *Queries) GetLimitSubscriptionAnchor(ctx context.Context, arg GetLimitSu
 }
 
 const getLimitWindow = `-- name: GetLimitWindow :one
-SELECT limit_key, window_starts_at, window_ends_at, reached_at, updated_at
+SELECT limit_key, window_starts_at, window_ends_at
 FROM billing.limit_windows
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND limit_key = $3::text AND window_starts_at = $4::timestamptz
@@ -187,9 +179,7 @@ type GetLimitWindowParams struct {
 type GetLimitWindowRow struct {
 	LimitKey       string
 	WindowStartsAt time.Time
-	WindowEndsAt   *time.Time
-	ReachedAt      *time.Time
-	UpdatedAt      time.Time
+	WindowEndsAt   time.Time
 }
 
 func (q *Queries) GetLimitWindow(ctx context.Context, arg GetLimitWindowParams) (GetLimitWindowRow, error) {
@@ -200,83 +190,40 @@ func (q *Queries) GetLimitWindow(ctx context.Context, arg GetLimitWindowParams) 
 		arg.WindowStartsAt,
 	)
 	var i GetLimitWindowRow
-	err := row.Scan(
-		&i.LimitKey,
-		&i.WindowStartsAt,
-		&i.WindowEndsAt,
-		&i.ReachedAt,
-		&i.UpdatedAt,
-	)
+	err := row.Scan(&i.LimitKey, &i.WindowStartsAt, &i.WindowEndsAt)
 	return i, err
 }
 
-const latestCalendarLimitReset = `-- name: LatestCalendarLimitReset :one
-SELECT reset_at FROM billing.limit_resets
+const latestLimitWindowStart = `-- name: LatestLimitWindowStart :one
+SELECT window_starts_at FROM billing.limit_windows
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND limit_key = $3::text
-  AND reset_at > $4::timestamptz AND reset_at <= $5::timestamptz
-ORDER BY reset_at DESC
+  AND window_starts_at > $4::timestamptz AND window_starts_at <= $5::timestamptz
+ORDER BY window_starts_at DESC
 LIMIT 1
 `
 
-type LatestCalendarLimitResetParams struct {
-	MerchantID    uuid.UUID
-	CustomerID    uuid.UUID
-	LimitKey      string
-	CalendarStart time.Time
-	At            time.Time
+type LatestLimitWindowStartParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	LimitKey   string
+	After      time.Time
+	At         time.Time
 }
 
-func (q *Queries) LatestCalendarLimitReset(ctx context.Context, arg LatestCalendarLimitResetParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, latestCalendarLimitReset,
+// The customer's latest window start of a limit in (after, at]: a staff
+// reset inside a calendar window.
+func (q *Queries) LatestLimitWindowStart(ctx context.Context, arg LatestLimitWindowStartParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, latestLimitWindowStart,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.LimitKey,
-		arg.CalendarStart,
+		arg.After,
 		arg.At,
 	)
-	var reset_at time.Time
-	err := row.Scan(&reset_at)
-	return reset_at, err
-}
-
-const listCalendarLimitResets = `-- name: ListCalendarLimitResets :many
-SELECT customer_id, limit_key, reset_at AS window_starts_at FROM billing.limit_resets
-WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-  AND reset_at >= $3::timestamptz
-ORDER BY reset_at DESC
-`
-
-type ListCalendarLimitResetsParams struct {
-	MerchantID  uuid.UUID
-	CustomerIds []uuid.UUID
-	Since       time.Time
-}
-
-type ListCalendarLimitResetsRow struct {
-	CustomerID     uuid.UUID
-	LimitKey       string
-	WindowStartsAt time.Time
-}
-
-func (q *Queries) ListCalendarLimitResets(ctx context.Context, arg ListCalendarLimitResetsParams) ([]ListCalendarLimitResetsRow, error) {
-	rows, err := q.db.Query(ctx, listCalendarLimitResets, arg.MerchantID, arg.CustomerIds, arg.Since)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCalendarLimitResetsRow
-	for rows.Next() {
-		var i ListCalendarLimitResetsRow
-		if err := rows.Scan(&i.CustomerID, &i.LimitKey, &i.WindowStartsAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	var window_starts_at time.Time
+	err := row.Scan(&window_starts_at)
+	return window_starts_at, err
 }
 
 const listCatalogLimits = `-- name: ListCatalogLimits :many
@@ -433,7 +380,7 @@ func (q *Queries) ListCustomerLimitCapacities(ctx context.Context, arg ListCusto
 }
 
 const listLatestLimitWindows = `-- name: ListLatestLimitWindows :many
-SELECT DISTINCT ON (limit_key) limit_key, window_starts_at, window_ends_at, reached_at, updated_at
+SELECT DISTINCT ON (limit_key) limit_key, window_starts_at, window_ends_at
 FROM billing.limit_windows
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
 ORDER BY limit_key, window_starts_at DESC
@@ -447,12 +394,11 @@ type ListLatestLimitWindowsParams struct {
 type ListLatestLimitWindowsRow struct {
 	LimitKey       string
 	WindowStartsAt time.Time
-	WindowEndsAt   *time.Time
-	ReachedAt      *time.Time
-	UpdatedAt      time.Time
+	WindowEndsAt   time.Time
 }
 
-// Each limit's newest window of the customer.
+// Each limit's newest window start of the customer: a first-use window's,
+// or a staff reset's.
 func (q *Queries) ListLatestLimitWindows(ctx context.Context, arg ListLatestLimitWindowsParams) ([]ListLatestLimitWindowsRow, error) {
 	rows, err := q.db.Query(ctx, listLatestLimitWindows, arg.MerchantID, arg.CustomerID)
 	if err != nil {
@@ -462,13 +408,93 @@ func (q *Queries) ListLatestLimitWindows(ctx context.Context, arg ListLatestLimi
 	var items []ListLatestLimitWindowsRow
 	for rows.Next() {
 		var i ListLatestLimitWindowsRow
-		if err := rows.Scan(
-			&i.LimitKey,
-			&i.WindowStartsAt,
-			&i.WindowEndsAt,
-			&i.ReachedAt,
-			&i.UpdatedAt,
-		); err != nil {
+		if err := rows.Scan(&i.LimitKey, &i.WindowStartsAt, &i.WindowEndsAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLimitGrantEnds = `-- name: ListLimitGrantEnds :many
+SELECT l.key AS limit_key,
+       bool_or(pa.ends_at IS NULL AND pa.revoked_at IS NULL)::boolean AS indefinite,
+       MAX(COALESCE(LEAST(pa.ends_at, pa.revoked_at), pa.starts_at))::timestamptz AS held_until
+FROM billing.product_access pa
+JOIN billing.catalog_limits l ON l.merchant_id = pa.merchant_id AND l.product_id = pa.product_id
+WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid
+  AND pa.deleted_at IS NULL AND pa.starts_at <= $3::timestamptz
+GROUP BY l.key
+`
+
+type ListLimitGrantEndsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	At         time.Time
+}
+
+type ListLimitGrantEndsRow struct {
+	LimitKey   string
+	Indefinite bool
+	HeldUntil  time.Time
+}
+
+// For each product limit, how long the customer held its product, among
+// access that started by at: a lapsed grant's limits count usage in the
+// windows it reached. Indefinite: access with no end, not revoked (its row
+// reads its start in held_until).
+func (q *Queries) ListLimitGrantEnds(ctx context.Context, arg ListLimitGrantEndsParams) ([]ListLimitGrantEndsRow, error) {
+	rows, err := q.db.Query(ctx, listLimitGrantEnds, arg.MerchantID, arg.CustomerID, arg.At)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLimitGrantEndsRow
+	for rows.Next() {
+		var i ListLimitGrantEndsRow
+		if err := rows.Scan(&i.LimitKey, &i.Indefinite, &i.HeldUntil); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLimitResets = `-- name: ListLimitResets :many
+SELECT customer_id, limit_key, window_starts_at FROM billing.limit_windows
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+  AND source_id IS NOT NULL AND window_starts_at >= $3::timestamptz
+ORDER BY window_starts_at DESC
+`
+
+type ListLimitResetsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	Since       time.Time
+}
+
+type ListLimitResetsRow struct {
+	CustomerID     uuid.UUID
+	LimitKey       string
+	WindowStartsAt time.Time
+}
+
+func (q *Queries) ListLimitResets(ctx context.Context, arg ListLimitResetsParams) ([]ListLimitResetsRow, error) {
+	rows, err := q.db.Query(ctx, listLimitResets, arg.MerchantID, arg.CustomerIds, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLimitResetsRow
+	for rows.Next() {
+		var i ListLimitResetsRow
+		if err := rows.Scan(&i.CustomerID, &i.LimitKey, &i.WindowStartsAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -550,60 +576,32 @@ func (q *Queries) PageCatalogLimits(ctx context.Context, arg PageCatalogLimitsPa
 	return items, nil
 }
 
-const reachLimitWindow = `-- name: ReachLimitWindow :exec
-UPDATE billing.limit_windows
-SET capacity = $1::bigint, reached_at = $2::timestamptz, updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND customer_id = $4::uuid
-  AND limit_key = $5::text AND window_starts_at = $6::timestamptz
-  AND reached_at IS NULL
+const recordLimitReset = `-- name: RecordLimitReset :exec
+INSERT INTO billing.limit_windows (merchant_id, customer_id, limit_key, window_starts_at, window_ends_at, source_id, created_at)
+VALUES ($1::uuid, $2::uuid, $3::text,
+    $4::timestamptz, $5::timestamptz, $6::text,
+    $4::timestamptz)
+ON CONFLICT (merchant_id, customer_id, limit_key, window_starts_at) DO NOTHING
 `
 
-type ReachLimitWindowParams struct {
-	Capacity       int64
-	ReachedAt      time.Time
+type RecordLimitResetParams struct {
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID
 	LimitKey       string
 	WindowStartsAt time.Time
+	WindowEndsAt   time.Time
+	SourceID       string
 }
 
-// The first time a read found a window's usage and holds at its capacity,
-// and the capacity then.
-func (q *Queries) ReachLimitWindow(ctx context.Context, arg ReachLimitWindowParams) error {
-	_, err := q.db.Exec(ctx, reachLimitWindow,
-		arg.Capacity,
-		arg.ReachedAt,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.LimitKey,
-		arg.WindowStartsAt,
-	)
-	return err
-}
-
-const recordLimitReset = `-- name: RecordLimitReset :exec
-INSERT INTO billing.limit_resets (merchant_id, customer_id, source_id, limit_key, reset_at)
-VALUES ($1::uuid, $2::uuid, $3::text,
-    $4::text, $5::timestamptz)
-ON CONFLICT (merchant_id, customer_id, source_id) DO UPDATE SET limit_key = EXCLUDED.limit_key, reset_at = EXCLUDED.reset_at
-`
-
-type RecordLimitResetParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	SourceID   string
-	LimitKey   string
-	ResetAt    time.Time
-}
-
-// A source id past the replay horizon names a new reset.
+// A staff reset: the customer's calendar window restarts at window_starts_at.
 func (q *Queries) RecordLimitReset(ctx context.Context, arg RecordLimitResetParams) error {
 	_, err := q.db.Exec(ctx, recordLimitReset,
 		arg.MerchantID,
 		arg.CustomerID,
-		arg.SourceID,
 		arg.LimitKey,
-		arg.ResetAt,
+		arg.WindowStartsAt,
+		arg.WindowEndsAt,
+		arg.SourceID,
 	)
 	return err
 }

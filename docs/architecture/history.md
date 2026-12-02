@@ -65,7 +65,7 @@ Does not apply: the history has no entry point of its own; its read routes are s
 Configuration history is permanent. Operations history follows its retention policy.
 
 Checks:
-- `NeverRollbackableTables` lists `merchant_config_changes` and `operation_log`.
+- `merchant_config_changes` refuses updates and deletes; `operation_log` rows are deleted only by retention (`guard_operation_log_delete`).
 
 ## Tests
 

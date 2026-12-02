@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -29,32 +28,14 @@ import (
 // provider, and the only provider write publishes the Solana plan a recurring
 // price of ours sells on, before local mutation. An object whose revision changed is skipped and reported in the receipt.
 func (s *Service) ApplyCatalog(ctx context.Context, document catalogwire.Application) (*billing.CatalogApplicationReceipt, error) {
-	receipt, err := s.applyCatalog(ctx, document, "")
-	if err == nil {
-		s.prepareBooks(ctx)
-	}
-	return receipt, err
+	return s.applyCatalog(ctx, document, "")
 }
 
 // ApplyOperatorCatalog applies a catalog file for trusted operator tooling,
 // which carries no verified identity. Its substantive changes are admitted on
 // the merchant's autonomous budget.
 func (s *Service) ApplyOperatorCatalog(ctx context.Context, document catalogwire.Application) (*billing.CatalogApplicationReceipt, error) {
-	receipt, err := s.applyCatalog(history.WithSource(ctx, billing.LogSourceCLI), document, "operator_catalog")
-	if err == nil {
-		s.prepareBooks(ctx)
-	}
-	return receipt, err
-}
-
-// prepareBooks opens the merchant's general ledger in every currency its
-// catalog now sells in, once the catalog has committed.
-func (s *Service) prepareBooks(ctx context.Context) {
-	mid, ok := merchant.FromContext(ctx)
-	if !ok || s.rt == nil || s.rt.DB == nil {
-		return
-	}
-	books.Prepare(ctx, s.rt.DB.DataPool(), s.Log, mid.UUID())
+	return s.applyCatalog(history.WithSource(ctx, billing.LogSourceCLI), document, "operator_catalog")
 }
 
 func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Application, origin string) (*billing.CatalogApplicationReceipt, error) {

@@ -9,14 +9,14 @@ import (
 
 // Money domain types. Amount precision is implied by Currency.
 
-// MoneyBalance is a customer's balance in a currency: the ledger account,
-// less what the ledger has not taken yet.
+// MoneyBalance is a customer's balance in a currency: its balances row, less
+// what the balance has not taken yet.
 type MoneyBalance struct {
 	ID         uuid.UUID `json:"id"`
 	MerchantID uuid.UUID `json:"merchant_id"`
 	CustomerID uuid.UUID `json:"customer_id"`
 	Currency   string    `json:"currency"`
-	// Balance is the ledger account's credits less debits.
+	// Balance is what the customer's live and lapsed-unposted lots hold.
 	Balance int64 `json:"balance"`
 	// Pending is usage not yet posted, at its provisional prices.
 	Pending int64 `json:"pending"`
@@ -28,10 +28,10 @@ type MoneyBalance struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// Unposted is what the ledger has not taken: pending usage and accrual.
+// Unposted is what the balance has not taken: pending usage and accrual.
 func (b MoneyBalance) Unposted() int64 { return addSat(b.Pending, b.Accrued) }
 
-// Available is the balance less what the ledger has not taken.
+// Available is the balance less what it has not taken.
 func (b MoneyBalance) Available() int64 { return subSat(b.Balance, b.Unposted()) }
 
 func addSat(a, b int64) int64 {

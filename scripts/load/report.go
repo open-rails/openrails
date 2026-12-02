@@ -333,8 +333,8 @@ func rowsAndDisk(p func(string, ...any), rows *RowStats, storage []TableStorage)
 		for _, k := range sortedKeys(rows.ByType) {
 			types = append(types, fmt.Sprintf("%s %d", k, rows.ByType[k]))
 		}
-		p("Rows: %d usage events; %d ledger transfers over %d customers (%.2f a customer, at most %d); by type: %s. %d usage receipts, %d running totals, %d customers with pending usage.",
-			rows.UsageEvents, rows.LedgerTransfers, rows.Customers, rows.TransfersPerCustomer, rows.PerCustomerMax, strings.Join(types, ", "), rows.UsageReceipts, rows.UsageTotals, rows.Pending)
+		p("Rows: %d usage events; %d balance transactions over %d customers (%.2f a customer, at most %d); by type: %s. %d usage receipts, %d running totals, %d customers with pending usage.",
+			rows.UsageEvents, rows.Transactions, rows.Customers, rows.TransfersPerCustomer, rows.PerCustomerMax, strings.Join(types, ", "), rows.UsageReceipts, rows.UsageTotals, rows.Pending)
 		p("")
 	}
 	if len(storage) == 0 {

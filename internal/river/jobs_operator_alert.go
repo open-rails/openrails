@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/alerting"
@@ -46,9 +45,6 @@ func (w *OperatorAlertWorker) Work(ctx context.Context, job *river.Job[alerting.
 	ctx = merchant.WithID(ctx, mid)
 	if a.Channel != nil {
 		err := w.Alerts.Deliver(ctx, a)
-		if errors.Is(err, destructive.ErrHeld) {
-			return river.JobSnooze(destructive.HeldRetryAfter)
-		}
 		if err == nil || !errors.Is(err, alerting.ErrUndeliverable) && job.Attempt < job.MaxAttempts {
 			return err
 		}

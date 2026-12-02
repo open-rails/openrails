@@ -37,7 +37,8 @@ type MerchantControls struct {
 	// FirstPullCompletedAt is when a completed provider pull first surveyed
 	// the merchant.
 	FirstPullCompletedAt *time.Time `json:"first_pull_completed_at"`
-	// ChangedBy, Reason and ChangedAt are the last change; nil before one.
+	// ChangedBy, Reason and ChangedAt are the last change the merchant's
+	// configuration history records; nil before one.
 	ChangedBy *string    `json:"changed_by"`
 	Reason    *string    `json:"reason"`
 	ChangedAt *time.Time `json:"changed_at"`

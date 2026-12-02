@@ -29,12 +29,13 @@ UPDATE billing.merchants
 RETURNING id, slug, status, created_at, updated_at, deleted_at;
 
 -- name: RestorePlatformMerchant :one
--- A retired merchant, or one whose rows a purge removed, stays deleted.
+-- A merchant whose permission group is deleted, or whose rows a purge
+-- removed, stays deleted.
 UPDATE billing.merchants m
    SET status     = 'active',
        deleted_at = NULL,
        updated_at = current_timestamp
- WHERE m.id = $1 AND m.retired_at IS NULL
+ WHERE m.id = $1 AND m.permission_group_deleted_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM billing.maintenance_runs r
                    WHERE r.merchant_id = m.id AND r.kind = 'merchant_purge' AND r.affected->>'database_purged' = 'true')
 RETURNING m.id, m.slug, m.status, m.created_at, m.updated_at, m.deleted_at;
@@ -62,9 +63,9 @@ WHERE merchant_id = $1
 ORDER BY created_at DESC
 LIMIT 1;
 
--- ListLedgerAuditMerchants is an on-demand fleet integrity sweep. It must list
+-- ListAuditMerchants is an on-demand fleet integrity sweep. It must list
 -- the complete merchant directory so an audit cannot silently omit a tenant.
--- name: ListLedgerAuditMerchants :many
+-- name: ListAuditMerchants :many
 SELECT id, slug
 FROM billing.merchants
 ORDER BY slug;

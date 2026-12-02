@@ -9,20 +9,6 @@ const thresholdHold = 24 * time.Hour
 // Every finding type. A type raised anywhere is registered here
 // (TestEveryRaisedTypeIsRegistered).
 var registry = []Spec{
-	// The books: postings the general ledger could not make.
-	{Type: "books.account.opened_late", Label: "Ledger account opened after its books started", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPerson, Alert: AlertNone},
-	{Type: "books.adjustment.unapplied", Label: "Provider adjustment not booked", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
-	{Type: "books.credit.unapplied", Label: "Credit purchase not booked", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
-	{Type: "books.credit.unbooked", Label: "Credit refund not booked", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
-	{Type: "books.dispute.customer_credit", Label: "Won dispute left a customer credit", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPerson, Alert: AlertNone},
-	{Type: "books.entry.missing", Label: "Payment missing its ledger entry", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
-	{Type: "books.fee.unread", Label: "Stripe fees unread", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
-	{Type: "books.line.unapplied", Label: "Invoice line not booked", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
-	{Type: "books.payment.pruned", Label: "Booked payment pruned", Severity: SeverityHigh, Class: ClassIssue, Cause: "run", Resolver: ResolvedByPerson, Alert: AlertEmail},
-	{Type: "books.reversal.misbalanced", Label: "Reversal misbalanced in the ledger", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
-	{Type: "books.sign_breach", Label: "Ledger account crossed its sign rule", Severity: SeverityHigh, Class: ClassIssue, Cause: "account", Resolver: ResolvedByPerson, Alert: AlertEmail},
-	{Type: "books.subscription.pruned", Label: "Recognising subscription pruned", Severity: SeverityHigh, Class: ClassIssue, Cause: "run", Resolver: ResolvedByPerson, Alert: AlertEmail},
-
 	// Stored cards.
 	{Type: "card.account_updater.unapplied", Label: "Card update could not be applied", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 	{Type: "card.account_updater.unauthorized", Label: "Card vault refused the account updater", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
@@ -46,14 +32,19 @@ var registry = []Spec{
 	{Type: "consistency.subscription.duplicate", Label: "Customer billed twice for one product", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
 	{Type: "consistency.stripe_webhook_endpoint", Label: "Stripe webhook endpoint not registered", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 
+	// Credit balances.
+	{Type: "credits.dispute_credit", Label: "Won dispute left a customer credit", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPerson, Alert: AlertNone},
+
 	// Derivations converge repairs; those it repairs as it sees them are a log.
 	{Type: "derive.access.unjustified", Label: "Access without a source", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
 	{Type: "derive.grant_effect.mismatch", Label: "Access out of step with its grant", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
-	{Type: "derive.grant_effect.missing", Label: "Grant's access restored", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPass, Alert: AlertNone},
 	{Type: "derive.grant.excess", Label: "Grant of a refunded payment", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
 	{Type: "derive.grant.missing", Label: "Paid without access", Severity: SeverityCritical, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
 	{Type: "derive.subscription.missing", Label: "Subscription grant restored", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPass, Alert: AlertNone},
 	{Type: "derive.wallet.missing", Label: "Wallet credit restored", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPass, Alert: AlertNone},
+
+	// Processor fees.
+	{Type: "fees.unread", Label: "Stripe fees unread", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 
 	// Lifecycle: OpenRails' own operation.
 	{Type: "life.alerts.undeliverable", Label: "Alerts cannot be delivered", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseType, Resolver: ResolvedByRecovery, Alert: AlertWebhook},

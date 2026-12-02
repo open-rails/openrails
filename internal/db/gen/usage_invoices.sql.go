@@ -283,7 +283,7 @@ func (q *Queries) EndUsageCollection(ctx context.Context, arg EndUsageCollection
 }
 
 const getInvoicePayment = `-- name: GetInvoicePayment :one
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, money_movement, invoice_id, quantity, refund_reason, payment_method_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND invoice_id = $3::uuid AND id = $4::uuid
 `
@@ -332,14 +332,48 @@ func (q *Queries) GetInvoicePayment(ctx context.Context, arg GetInvoicePaymentPa
 		&i.ReversalKind,
 		&i.TokenType,
 		&i.DeletedAt,
-		&i.DestructiveRunID,
-		&i.DestructiveRunClass,
 		&i.MoneyMovement,
 		&i.InvoiceID,
-		&i.LedgerTransferID,
 		&i.Quantity,
 		&i.RefundReason,
 		&i.PaymentMethodID,
+	)
+	return i, err
+}
+
+const getPaymentOwedPayment = `-- name: GetPaymentOwedPayment :one
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, created_at FROM billing.balance_transactions
+WHERE merchant_id = $1::uuid AND payment_id = $2::uuid AND type = 'owed_payment'
+ORDER BY created_at, id
+LIMIT 1
+`
+
+type GetPaymentOwedPaymentParams struct {
+	MerchantID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+// The owed_payment transaction a usage invoice payment settled.
+func (q *Queries) GetPaymentOwedPayment(ctx context.Context, arg GetPaymentOwedPaymentParams) (BillingBalanceTransaction, error) {
+	row := q.db.QueryRow(ctx, getPaymentOwedPayment, arg.MerchantID, arg.PaymentID)
+	var i BillingBalanceTransaction
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.Currency,
+		&i.Type,
+		&i.LotID,
+		&i.Amount,
+		&i.Owed,
+		&i.InvoiceID,
+		&i.PaymentID,
+		&i.Operation,
+		&i.Source,
+		&i.SourceID,
+		&i.Invoker,
+		&i.Resource,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -442,47 +476,8 @@ func (q *Queries) GetUsageInvoiceOfWindow(ctx context.Context, arg GetUsageInvoi
 	return i, err
 }
 
-const getUsageRecoveryLedgerTransfer = `-- name: GetUsageRecoveryLedgerTransfer :one
-SELECT id, merchant_id, debit_account_id, credit_account_id, amount, currency, transfer_type, source, source_id, credit_grant_id, customer_id, invoker_id, resource, invoice_id, created_at, operation, book, effective_at, invoice_line_id, product_id, revenue_schedule_id FROM billing.ledger_transfers
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-`
-
-type GetUsageRecoveryLedgerTransferParams struct {
-	MerchantID uuid.UUID
-	TransferID uuid.UUID
-}
-
-func (q *Queries) GetUsageRecoveryLedgerTransfer(ctx context.Context, arg GetUsageRecoveryLedgerTransferParams) (BillingLedgerTransfer, error) {
-	row := q.db.QueryRow(ctx, getUsageRecoveryLedgerTransfer, arg.MerchantID, arg.TransferID)
-	var i BillingLedgerTransfer
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.DebitAccountID,
-		&i.CreditAccountID,
-		&i.Amount,
-		&i.Currency,
-		&i.TransferType,
-		&i.Source,
-		&i.SourceID,
-		&i.CreditGrantID,
-		&i.CustomerID,
-		&i.InvokerID,
-		&i.Resource,
-		&i.InvoiceID,
-		&i.CreatedAt,
-		&i.Operation,
-		&i.Book,
-		&i.EffectiveAt,
-		&i.InvoiceLineID,
-		&i.ProductID,
-		&i.RevenueScheduleID,
-	)
-	return i, err
-}
-
 const getUsageRecoveryPayment = `-- name: GetUsageRecoveryPayment :many
-SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.list_amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.credit_adjustment_units, p.discount_code, p.discount_reason, p.discount_metadata, p.metadata, p.purchased_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.attempt_kind, p.failure_code, p.failure_reason, p.reversal_kind, p.token_type, p.deleted_at, p.destructive_run_id, p.destructive_run_class, p.money_movement, p.invoice_id, p.ledger_transfer_id, p.quantity, p.refund_reason, p.payment_method_id FROM billing.payments p
+SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.list_amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.credit_adjustment_units, p.discount_code, p.discount_reason, p.discount_metadata, p.metadata, p.purchased_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.attempt_kind, p.failure_code, p.failure_reason, p.reversal_kind, p.token_type, p.deleted_at, p.money_movement, p.invoice_id, p.quantity, p.refund_reason, p.payment_method_id FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id AND o.origin = 'usage'
 WHERE p.merchant_id = $1::uuid AND p.psp_id = $2::uuid
   AND p.transaction_id = $3::text
@@ -533,11 +528,8 @@ func (q *Queries) GetUsageRecoveryPayment(ctx context.Context, arg GetUsageRecov
 			&i.ReversalKind,
 			&i.TokenType,
 			&i.DeletedAt,
-			&i.DestructiveRunID,
-			&i.DestructiveRunClass,
 			&i.MoneyMovement,
 			&i.InvoiceID,
-			&i.LedgerTransferID,
 			&i.Quantity,
 			&i.RefundReason,
 			&i.PaymentMethodID,
@@ -552,44 +544,64 @@ func (q *Queries) GetUsageRecoveryPayment(ctx context.Context, arg GetUsageRecov
 	return items, nil
 }
 
+const hasPendingReopenedOwed = `-- name: HasPendingReopenedOwed :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.owed_items
+    WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
+      AND invoice_id IS NULL AND source_type = 'owed_reopened'
+)::boolean AS reopened
+`
+
+type HasPendingReopenedOwedParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+// Whether owed a chargeback reopened waits for a usage invoice.
+func (q *Queries) HasPendingReopenedOwed(ctx context.Context, arg HasPendingReopenedOwedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasPendingReopenedOwed, arg.MerchantID, arg.CustomerID, arg.Currency)
+	var reopened bool
+	err := row.Scan(&reopened)
+	return reopened, err
+}
+
 const insertInvoicePayment = `-- name: InsertInvoicePayment :exec
 INSERT INTO billing.payments (
-    id, merchant_id, customer_id, invoice_id, ledger_transfer_id, channel, rail, psp_id, transaction_id,
+    id, merchant_id, customer_id, invoice_id, channel, rail, psp_id, transaction_id,
     amount, list_amount, currency, status, purchased_at, created_at, money_movement, token_type
 ) VALUES (
-    $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid,
-    $6::text, $7::text, $8::uuid, $9::text,
-    $10::bigint, $10::bigint, $11::text, 'succeeded', $12::timestamptz, $13::timestamptz,
-    CASE WHEN $6::text = 'rail' THEN 'rail' ELSE 'none' END, $14::text
+    $1::uuid, $2::uuid, $3::uuid, $4::uuid,
+    $5::text, $6::text, $7::uuid, $8::text,
+    $9::bigint, $9::bigint, $10::text, 'succeeded', $11::timestamptz, $12::timestamptz,
+    CASE WHEN $5::text = 'rail' THEN 'rail' ELSE 'none' END, $13::text
 )
 `
 
 type InsertInvoicePaymentParams struct {
-	ID               uuid.UUID
-	MerchantID       uuid.UUID
-	CustomerID       uuid.UUID
-	InvoiceID        uuid.UUID
-	LedgerTransferID uuid.UUID
-	Channel          string
-	Rail             *string
-	PspID            *uuid.UUID
-	TransactionID    string
-	Amount           int64
-	Currency         string
-	PaidAt           time.Time
-	Now              time.Time
-	TokenType        *string
+	ID            uuid.UUID
+	MerchantID    uuid.UUID
+	CustomerID    uuid.UUID
+	InvoiceID     uuid.UUID
+	Channel       string
+	Rail          *string
+	PspID         *uuid.UUID
+	TransactionID string
+	Amount        int64
+	Currency      string
+	PaidAt        time.Time
+	Now           time.Time
+	TokenType     *string
 }
 
 // A payment that paid a usage invoice: a settled collection charge or a
-// recorded remittance, with the owed-payment transfer that settled it.
+// recorded remittance. Its owed_payment transaction names it.
 func (q *Queries) InsertInvoicePayment(ctx context.Context, arg InsertInvoicePaymentParams) error {
 	_, err := q.db.Exec(ctx, insertInvoicePayment,
 		arg.ID,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.InvoiceID,
-		arg.LedgerTransferID,
 		arg.Channel,
 		arg.Rail,
 		arg.PspID,
@@ -656,7 +668,7 @@ FROM billing.invoices
 WHERE origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at <= $1::timestamptz
   AND ($2::uuid IS NULL OR merchant_id = $2::uuid)
-  AND EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = invoices.merchant_id AND NOT c.rebills_held)
+  AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = invoices.merchant_id AND NOT c.rebills_held)
   AND ($3::timestamptz IS NULL
        OR (next_collection_attempt_at, merchant_id, id) > ($3::timestamptz, $4::uuid, $5::uuid))
 ORDER BY next_collection_attempt_at, merchant_id, id
@@ -715,16 +727,16 @@ func (q *Queries) ListDueUsageCollections(ctx context.Context, arg ListDueUsageC
 }
 
 const listInvoiceCollectionsForArchive = `-- name: ListInvoiceCollectionsForArchive :many
-SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.originator_issuer, i.originator_id, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.destructive_run_id, i.destructive_run_class, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, a.id AS payment_id, a.customer_id AS payment_customer_id, a.invoice_id AS payment_invoice_id,
+SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.admitted_at, a.id AS payment_id, a.customer_id AS payment_customer_id, a.invoice_id AS payment_invoice_id,
     a.psp_id AS payment_psp_id, a.rail AS payment_rail, a.transaction_id AS payment_transaction_id, a.amount AS payment_amount,
-    a.currency AS payment_currency, a.status AS payment_status, l.amount AS ledger_amount,
+    a.currency AS payment_currency, a.status AS payment_status, l.owed AS owed_paid,
     COALESCE(l.merchant_id = a.merchant_id AND l.customer_id = a.customer_id
         AND l.invoice_id = a.invoice_id AND l.currency = a.currency
         AND l.source = 'invoice_charge' AND l.source_id = i.idempotency_key
-        AND l.operation = 'invoice_payment' AND l.transfer_type = 'owed_payment', false)::boolean AS ledger_matches
+        AND l.operation = 'invoice_payment' AND l.type = 'owed_payment', false)::boolean AS owed_matches
 FROM billing.provider_intents i
 LEFT JOIN billing.payments a ON a.merchant_id = i.merchant_id AND a.id = (i.payload->>'payment_id')::uuid
-LEFT JOIN billing.ledger_transfers l ON l.merchant_id = a.merchant_id AND l.id = a.ledger_transfer_id
+LEFT JOIN billing.balance_transactions l ON l.merchant_id = a.merchant_id AND l.payment_id = a.id AND l.type = 'owed_payment'
 WHERE i.merchant_id = $1::uuid AND i.intent_type = 'order_collection'
   AND ($2::uuid IS NULL OR i.id > $2::uuid)
 ORDER BY i.id
@@ -748,13 +760,13 @@ type ListInvoiceCollectionsForArchiveRow struct {
 	PaymentAmount         *int64
 	PaymentCurrency       *string
 	PaymentStatus         *string
-	LedgerAmount          *int64
-	LedgerMatches         bool
+	OwedPaid              *int64
+	OwedMatches           bool
 }
 
 // Every terminal invoice collection with the payment its payload names, if
-// any, and that payment's ledger transfer: the archive checks each pair
-// before exporting or restoring it.
+// any, and that payment's owed_payment transaction (its owed, negative): the
+// archive checks each pair before exporting or restoring it.
 func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg ListInvoiceCollectionsForArchiveParams) ([]ListInvoiceCollectionsForArchiveRow, error) {
 	rows, err := q.db.Query(ctx, listInvoiceCollectionsForArchive, arg.MerchantID, arg.AfterID, arg.PageSize)
 	if err != nil {
@@ -781,8 +793,6 @@ func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg List
 			&i.BillingProviderIntent.Origin,
 			&i.BillingProviderIntent.OriginReason,
 			&i.BillingProviderIntent.Actor,
-			&i.BillingProviderIntent.OriginatorIssuer,
-			&i.BillingProviderIntent.OriginatorID,
 			&i.BillingProviderIntent.LastFailureReason,
 			&i.BillingProviderIntent.ExpiresAt,
 			&i.BillingProviderIntent.ResultEvidence,
@@ -790,8 +800,6 @@ func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg List
 			&i.BillingProviderIntent.ExecutedAt,
 			&i.BillingProviderIntent.UpdatedAt,
 			&i.BillingProviderIntent.PspID,
-			&i.BillingProviderIntent.DestructiveRunID,
-			&i.BillingProviderIntent.DestructiveRunClass,
 			&i.BillingProviderIntent.CustodianID,
 			&i.BillingProviderIntent.Subject,
 			&i.BillingProviderIntent.Credential,
@@ -799,6 +807,7 @@ func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg List
 			&i.BillingProviderIntent.SentAttempt,
 			&i.BillingProviderIntent.ApprovedAt,
 			&i.BillingProviderIntent.ApprovedBy,
+			&i.BillingProviderIntent.AdmittedAt,
 			&i.PaymentID,
 			&i.PaymentCustomerID,
 			&i.PaymentInvoiceID,
@@ -808,8 +817,8 @@ func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg List
 			&i.PaymentAmount,
 			&i.PaymentCurrency,
 			&i.PaymentStatus,
-			&i.LedgerAmount,
-			&i.LedgerMatches,
+			&i.OwedPaid,
+			&i.OwedMatches,
 		); err != nil {
 			return nil, err
 		}
@@ -960,6 +969,74 @@ func (q *Queries) ListOwedInvoiceClaims(ctx context.Context, arg ListOwedInvoice
 	for rows.Next() {
 		var i ListOwedInvoiceClaimsRow
 		if err := rows.Scan(&i.ID, &i.AmountDue, &i.PaymentStatus); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUsagePaymentReversals = `-- name: ListUsagePaymentReversals :many
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, money_movement, invoice_id, quantity, refund_reason, payment_method_id FROM billing.payments
+WHERE merchant_id = $1::uuid AND refunded_payment_id = $2::uuid
+  AND reversal_kind IN ('refund', 'chargeback', 'dispute_reversal') AND status = 'succeeded' AND deleted_at IS NULL
+ORDER BY created_at, id
+`
+
+type ListUsagePaymentReversalsParams struct {
+	MerchantID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+// A usage invoice payment's settled reversals (refunds, chargebacks and won
+// disputes), in the order they were stored.
+func (q *Queries) ListUsagePaymentReversals(ctx context.Context, arg ListUsagePaymentReversalsParams) ([]BillingPayment, error) {
+	rows, err := q.db.Query(ctx, listUsagePaymentReversals, arg.MerchantID, arg.PaymentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingPayment
+	for rows.Next() {
+		var i BillingPayment
+		if err := rows.Scan(
+			&i.ID,
+			&i.Channel,
+			&i.Rail,
+			&i.TransactionID,
+			&i.Amount,
+			&i.ListAmount,
+			&i.Currency,
+			&i.Status,
+			&i.SubscriptionID,
+			&i.RefundedPaymentID,
+			&i.CreditAdjustmentUnits,
+			&i.DiscountCode,
+			&i.DiscountReason,
+			&i.DiscountMetadata,
+			&i.Metadata,
+			&i.PurchasedAt,
+			&i.CreatedAt,
+			&i.CardBrand,
+			&i.CardLast4,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.AttemptKind,
+			&i.FailureCode,
+			&i.FailureReason,
+			&i.ReversalKind,
+			&i.TokenType,
+			&i.DeletedAt,
+			&i.MoneyMovement,
+			&i.InvoiceID,
+			&i.Quantity,
+			&i.RefundReason,
+			&i.PaymentMethodID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1458,13 +1535,13 @@ func (q *Queries) UsageRecoveryAccounts(ctx context.Context, arg UsageRecoveryAc
 }
 
 const usageRecoveryAllocationTotal = `-- name: UsageRecoveryAllocationTotal :one
-SELECT COALESCE(sum(l.amount), 0)::bigint AS amount,
+SELECT COALESCE(sum(-l.owed), 0)::bigint AS amount,
   COALESCE(bool_and(l.id IS NOT NULL AND l.invoice_id IS NOT DISTINCT FROM p.invoice_id AND l.customer_id IS NOT DISTINCT FROM p.customer_id
     AND l.currency = p.currency AND l.currency = $1::text
-    AND l.transfer_type = 'owed_payment' AND l.operation IN ('invoice_payment', 'manual_invoice_payment')
-    AND l.amount > 0 AND p.amount >= l.amount), true)::boolean AS consistent
-FROM billing.payments p LEFT JOIN billing.ledger_transfers l
-  ON l.merchant_id = p.merchant_id AND l.id = p.ledger_transfer_id
+    AND l.operation IN ('invoice_payment', 'manual_invoice_payment')
+    AND l.owed < 0 AND p.amount >= -l.owed), true)::boolean AS consistent
+FROM billing.payments p LEFT JOIN LATERAL (SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, created_at FROM billing.balance_transactions x
+    WHERE x.merchant_id = p.merchant_id AND x.payment_id = p.id AND x.type = 'owed_payment' ORDER BY x.created_at, x.id LIMIT 1) l ON true
 WHERE p.merchant_id = $2::uuid AND p.invoice_id = $3::uuid AND p.status = 'succeeded' AND p.deleted_at IS NULL
 `
 

@@ -21,10 +21,11 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/money/books"
+	"github.com/open-rails/openrails/internal/modules/money/revenue"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	paycharge "github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -240,13 +241,13 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	if err := subscriptions.WithdrawInvoicePaymentNotices(ctx, d, invoice.CustomerID, invoice.ID); err != nil {
 		return "", err
 	}
-	services := map[uuid.UUID]books.Service{}
+	services := map[uuid.UUID]revenue.Service{}
 	for _, line := range invoice.Lines {
 		if err := s.fulfil(ctx, d, invoice, line, charge, services, now); err != nil {
 			return "", fmt.Errorf("fulfil invoice line %s: %w", line.ID, err)
 		}
 	}
-	if err := books.ApplyInvoice(ctx, d, invoice.ID, services); err != nil {
+	if err := servicelog.Record(ctx, q, invoice.MerchantID, invoice.ID, services); err != nil {
 		return "", err
 	}
 	if charge != nil && !charge.Manual && charge.Reuse {
@@ -385,7 +386,7 @@ func linePaid(invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge) *su
 // fulfil delivers one paid line: a subscription for a recurring line, a
 // credit lot for a credit product, product access otherwise. A subscription's
 // first period is the service its line's revenue is recognised over.
-func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, services map[uuid.UUID]books.Service, now time.Time) error {
+func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, services map[uuid.UUID]revenue.Service, now time.Time) error {
 	q := d.Gen(ctx)
 	var holderType string
 	var holder uuid.UUID
@@ -453,9 +454,9 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 			}
 		}
 		holderType, holder = "subscription", sub.ID
-		services[line.ID] = books.Service{Starts: terms.PeriodStart, Ends: terms.PeriodEnd}
+		services[line.ID] = revenue.Service{Starts: terms.PeriodStart, Ends: terms.PeriodEnd}
 		if line.BillingIntervalMonths != nil {
-			services[line.ID] = books.Service{Starts: terms.PeriodStart, Ends: terms.PeriodEnd, Months: int(*line.BillingIntervalMonths)}
+			services[line.ID] = revenue.Service{Starts: terms.PeriodStart, Ends: terms.PeriodEnd, Months: int(*line.BillingIntervalMonths)}
 		}
 		if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: invoice.MerchantID, ID: line.ID, SubscriptionID: &sub.ID}); err != nil {
 			return err

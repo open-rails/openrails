@@ -32,9 +32,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
-	"github.com/open-rails/openrails/internal/modules/money/books"
-	"github.com/open-rails/openrails/internal/modules/money/credits"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -178,9 +176,6 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		// Nothing reached the provider: park without consuming the attempt.
 		return intents.Parked("collection not armed: " + err.Error())
 	}
-	if err := intents.AdmitCharge(ctx, h.DB, intent, h.now()); err != nil {
-		return intents.Parked(err.Error())
-	}
 	// Write-ahead fence: from here on the charge may exist at the provider.
 	store := intents.NewStore(h.DB)
 	proof, first, err := store.BeginCollectedPayment(ctx, intent, h.now())
@@ -269,9 +264,6 @@ func (h *InvoiceCollectionHandler) replayStripe(ctx context.Context, intent gen.
 	prepared, err := h.Charger.Prepare(ctx, h.chargeRequest(intent, p))
 	if err != nil {
 		return intents.Ambiguous("stripe replay not armed: " + err.Error())
-	}
-	if err := intents.AdmitCharge(ctx, h.DB, intent, h.now()); err != nil {
-		return intents.Parked(err.Error())
 	}
 	res, err := prepared.Submit(ctx)
 	return h.classify(ctx, intent, p, res, err)
@@ -458,8 +450,8 @@ func (h *InvoiceCollectionHandler) finalizeFromEvidence(ctx context.Context, int
 	return intents.Outcome{}, false
 }
 
-// finalizeSettle records one confirmed charge exactly once: the arrears
-// liability settled on the ledger (deduped on the operation key), the
+// finalizeSettle records one confirmed charge exactly once: what is
+// owed settled in the balance (deduped on the operation key), the
 // payment, the usage invoice paid and its attempt ended, all or nothing. A
 // local failure retains the receipt on the operation for the verifier and
 // keeps the invoice's collection live.
@@ -487,7 +479,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 		if err != nil || chargedAmount < p.Amount {
 			return fmt.Errorf("collection charge does not cover the frozen invoice amount")
 		}
-		// Take the customer's money lock before invoice/ledger writes. Rounding
+		// Take the customer's money lock before invoice and balance writes. Rounding
 		// credits use the same spendable-lot path and lock order as deposits.
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: intent.MerchantID, ID: p.CustomerID}); err != nil {
 			return err
@@ -520,43 +512,8 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			}
 		}
 		currency := normalizeCurrency(p.Currency)
-		ml := ledger.New(q, intent.MerchantID)
-		// The money arrives before it settles what is owed.
-		if err := books.New(q, intent.MerchantID).Receive(ctx, books.Receipt{Payment: p.PaymentID, Customer: p.CustomerID, Invoice: &p.InvoiceID,
-			PSP: &p.Instrument.PSPID, Amount: chargedAmount, Currency: currency, At: now}); err != nil {
-			return err
-		}
-		coord := ledger.Coord{Operation: ledger.OpInvoicePayment, Source: "invoice_charge", SourceID: intent.IdempotencyKey}
-		transfer, err := q.GetLedgerTransferByCoords(ctx, gen.GetLedgerTransferByCoordsParams{
-			MerchantID: intent.MerchantID, CustomerID: p.CustomerID, Currency: currency,
-			TransferType: "owed_payment", Operation: string(coord.Operation), Source: coord.Source, SourceID: coord.SourceID,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			invoiceID := p.InvoiceID
-			if transfer, err = ml.PayOwed(ctx, p.CustomerID, currency, p.Amount, coord, &invoiceID); err == nil {
-				err = books.New(q, intent.MerchantID).CollectUsage(ctx, books.UsageCollection{Payment: p.PaymentID, Customer: p.CustomerID, Invoice: &invoiceID,
-					Currency: currency, Amount: p.Amount, At: now})
-			}
-		}
-		if err != nil {
-			return err
-		}
-		var change *models.MoneyTransaction
-		if excess := chargedAmount - p.Amount; excess > 0 {
-			customer := identity.CustomerIDFromString(p.CustomerID.String())
-			key := "invoice-rounding:" + intent.ID.String()
-			reason := "Rounding credit from invoice " + billing.InvoiceID(p.InvoiceID).String()
-			// Change the card paid beyond the invoice is credit bought at face.
-			change, err = NewMoneyService(h.DB, h.Clock).depositTx(ctx, h.DB.NewWithPgxTx(tx), DepositParams{
-				CustomerID: &customer, Invoker: customer.String(), Currency: currency, Amount: excess,
-				Source: "invoice_rounding_purchase", SourceID: &key, Description: &reason, Funding: credits.Purchase,
-			})
-			if err != nil {
-				return fmt.Errorf("credit collection rounding surplus: %w", err)
-			}
-		}
 		if err := q.InsertInvoicePayment(ctx, gen.InsertInvoicePaymentParams{
-			ID: p.PaymentID, MerchantID: intent.MerchantID, CustomerID: p.CustomerID, InvoiceID: p.InvoiceID, LedgerTransferID: transfer.ID,
+			ID: p.PaymentID, MerchantID: intent.MerchantID, CustomerID: p.CustomerID, InvoiceID: p.InvoiceID,
 			Channel: string(models.ChannelRail), Rail: &rail, PspID: &p.Instrument.PSPID, TransactionID: transactionID,
 			Amount: chargedAmount, Currency: currency, PaidAt: now, Now: now, TokenType: optionalString(payments.DefaultTokenType(rail, p.Instrument.Custodian)),
 		}); err != nil {
@@ -565,8 +522,22 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 		if err := paymentlog.Inserted(ctx, q, intent.MerchantID, p.PaymentID); err != nil {
 			return err
 		}
-		if err := NewMoneyService(h.DB, h.Clock).fundChange(ctx, q, intent.MerchantID, change, p.PaymentID); err != nil {
+		invoiceID, paymentID := p.InvoiceID, p.PaymentID
+		coord := balance.Coord{Operation: balance.OpInvoicePayment, Source: "invoice_charge", SourceID: intent.IdempotencyKey}
+		if _, err := balance.New(q, intent.MerchantID, func() time.Time { return now }).Pay(ctx, p.CustomerID, currency, p.Amount, coord, &invoiceID, &paymentID); err != nil {
 			return err
+		}
+		if excess := chargedAmount - p.Amount; excess > 0 {
+			customer := identity.CustomerIDFromString(p.CustomerID.String())
+			key := "invoice-rounding:" + intent.ID.String()
+			reason := "Rounding credit from invoice " + billing.InvoiceID(p.InvoiceID).String()
+			// Change the card paid beyond the invoice is credit bought at face.
+			if _, err := NewMoneyService(h.DB, h.Clock).depositTx(ctx, h.DB.NewWithPgxTx(tx), DepositParams{
+				CustomerID: &customer, Invoker: customer.String(), Currency: currency, Amount: excess,
+				Source: "invoice_rounding_purchase", SourceID: &key, Description: &reason, Funding: balance.Purchase,
+			}); err != nil {
+				return fmt.Errorf("credit collection rounding surplus: %w", err)
+			}
 		}
 		if err := recordCollectionAttempt(ctx, q, intent, p, rail, attempts.Attempt{Approved: true, TransactionID: transactionID}, now); err != nil {
 			return err

@@ -164,20 +164,22 @@ Checks:
 ### 8. Abuse protection
 
 `/v1/me/subscriptions` writes share the `subscribe` bucket (20 per minute, 64
-KiB, captcha when configured; [limits](../standalone.md#abuse-limits)). A customer's cancellation records the local status transition and queues a provider stop when applicable. The provider stop checks the [external-write breaker](../standalone.md#destructive-action-breaker) before dispatch. `retry-now` passes
+KiB, captcha when configured; [limits](../standalone.md#abuse-limits)). A customer's cancel is
+admitted against the destructive-action breaker in its own transaction and counted by its status
+transition ([quotas](../standalone.md#destructive-action-breaker)). `retry-now` passes
 the card-testing ledger; `AdminOperationOffChannel` caps staff changes.
 
 Checks:
 - `ClassifyBucket` maps POST/PUT/DELETE `/v1/me/subscriptions*` there.
-- `CancelCustomerSubscription` commits the local cancellation and any queued provider stop together.
+- `CancelCustomerSubscription` calls `Admissions.AdmitTx` before any change, under the breaker's lock.
 
 ### 9. Destructive-action safeguards
 
-Staff cancels run in `destructive.RunLocal` (`CancellationCommand`, keyed by `lifecycle_rev`). A staff cancel needing a provider stop while destructive actions are disarmed is refused `provider_cancel_held`; an account deletion cancels locally and waits. A customer's own cancel passes the arming check. Its NMI delete or CCBill cancel checks the external-write breaker and waits if the applicable scope has tripped. `ExpireAwaitingMethod` holds under `mode=limited` or a closed gate.
+Staff cancels run in `destructive.RunLocal` (`CancellationCommand`, keyed by `lifecycle_rev`). A staff cancel needing a provider stop while destructive actions are disarmed is refused `provider_cancel_held`; an account deletion cancels locally and waits. A customer's own cancel is never held by the arming: its NMI delete or CCBill cancel runs disarmed. Past the destructive-action breaker's quota it is refused `429`, and while its scope is tripped its provider stop is held. `ExpireAwaitingMethod` holds under `mode=limited` or a closed gate.
 
 Checks:
 - `RequireProviderCancelArmed` (staff only) refuses a disarmed provider stop with `provider_cancel_held`, except an account deletion.
-- The runner's kill switch passes `isAcceptedCustomerCancel` intents. Each provider stop spends the appropriate breaker budget when it is ready to send.
+- The runner's kill switch passes `isAcceptedCustomerCancel` intents; the breaker holds them while tripped but counts them only at the cancel.
 - OR-J17-S03: a held provider delete survives process death; OR-J34-S06: a held
   webhook cancel keeps access.
 - OR-J17-S13: a customer's own NMI and CCBill cancels stop the provider while disarmed; OR-J17-S14: a staff cancel is still held; OR-J17-S15: six customers' cancels within an hour all stop the provider without card-removal reservations or a wave finding.

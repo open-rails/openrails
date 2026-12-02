@@ -51,7 +51,7 @@ UPDATE billing.disputes SET
     updated_at = now()
 WHERE merchant_id = $7::uuid AND id = $8::uuid
   AND payment_id IS NULL
-RETURNING merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, evidence_due_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, responded_at, created_at, updated_at
+RETURNING merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, actionable, response, ended_at, responded_at, created_at, updated_at
 `
 
 type AttachDisputePaymentParams struct {
@@ -96,12 +96,14 @@ func (q *Queries) AttachDisputePayment(ctx context.Context, arg AttachDisputePay
 		&i.Status,
 		&i.DisputedAt,
 		&i.ChargebackAt,
-		&i.EvidenceDueAt,
 		&i.ClosedAt,
 		&i.ReversalPaymentID,
 		&i.RecoveryPaymentID,
 		&i.AbsorbedRefundRef,
 		&i.ObservedVia,
+		&i.Actionable,
+		&i.Response,
+		&i.EndedAt,
 		&i.RespondedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -126,25 +128,25 @@ func (q *Queries) CountCustomerChargebacks(ctx context.Context, arg CountCustome
 	return column_1, err
 }
 
-const decideFraudReport = `-- name: DecideFraudReport :execrows
-UPDATE billing.fraud_reports SET action = $1::text, refund_payment_id = $2::uuid,
+const decideFraudWarning = `-- name: DecideFraudWarning :execrows
+UPDATE billing.disputes SET response = $1::text, reversal_payment_id = $2::uuid,
     responded_at = CASE WHEN $1::text = 'disputed' THEN $3::timestamptz END, updated_at = now()
-WHERE merchant_id = $4::uuid AND id = $5::uuid AND action = 'pending'
+WHERE merchant_id = $4::uuid AND id = $5::uuid AND kind = 'fraud_warning' AND response = 'pending'
 `
 
-type DecideFraudReportParams struct {
-	Action          string
-	RefundPaymentID *uuid.UUID
-	Now             time.Time
-	MerchantID      uuid.UUID
-	ID              uuid.UUID
+type DecideFraudWarningParams struct {
+	Response          string
+	ReversalPaymentID *uuid.UUID
+	Now               time.Time
+	MerchantID        uuid.UUID
+	ID                uuid.UUID
 }
 
-// What OpenRails does about a pending report, decided once.
-func (q *Queries) DecideFraudReport(ctx context.Context, arg DecideFraudReportParams) (int64, error) {
-	result, err := q.db.Exec(ctx, decideFraudReport,
-		arg.Action,
-		arg.RefundPaymentID,
+// What OpenRails does about a pending warning, decided once.
+func (q *Queries) DecideFraudWarning(ctx context.Context, arg DecideFraudWarningParams) (int64, error) {
+	result, err := q.db.Exec(ctx, decideFraudWarning,
+		arg.Response,
+		arg.ReversalPaymentID,
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,
@@ -177,7 +179,7 @@ func (q *Queries) DisputeRefundAbsorbed(ctx context.Context, arg DisputeRefundAb
 }
 
 const getAbsorbingPrevention = `-- name: GetAbsorbingPrevention :one
-SELECT d.merchant_id, d.id, d.psp_id, d.rail, d.provider_ref, d.customer_id, d.payment_id, d.kind, d.network, d.reason, d.reason_code, d.provider_reason, d.amount, d.currency, d.status, d.disputed_at, d.chargeback_at, d.evidence_due_at, d.closed_at, d.reversal_payment_id, d.recovery_payment_id, d.absorbed_refund_ref, d.observed_via, d.responded_at, d.created_at, d.updated_at FROM billing.disputes d
+SELECT d.merchant_id, d.id, d.psp_id, d.rail, d.provider_ref, d.customer_id, d.payment_id, d.kind, d.network, d.reason, d.reason_code, d.provider_reason, d.amount, d.currency, d.status, d.disputed_at, d.chargeback_at, d.closed_at, d.reversal_payment_id, d.recovery_payment_id, d.absorbed_refund_ref, d.observed_via, d.actionable, d.response, d.ended_at, d.responded_at, d.created_at, d.updated_at FROM billing.disputes d
 JOIN billing.payments r ON r.merchant_id = d.merchant_id AND r.id = d.reversal_payment_id
 WHERE d.merchant_id = $1::uuid AND d.payment_id = $2::uuid
   AND d.kind = 'prevented' AND d.absorbed_refund_ref IS NULL AND d.disputed_at <= $3::timestamptz
@@ -224,12 +226,14 @@ func (q *Queries) GetAbsorbingPrevention(ctx context.Context, arg GetAbsorbingPr
 		&i.Status,
 		&i.DisputedAt,
 		&i.ChargebackAt,
-		&i.EvidenceDueAt,
 		&i.ClosedAt,
 		&i.ReversalPaymentID,
 		&i.RecoveryPaymentID,
 		&i.AbsorbedRefundRef,
 		&i.ObservedVia,
+		&i.Actionable,
+		&i.Response,
+		&i.EndedAt,
 		&i.RespondedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -238,7 +242,7 @@ func (q *Queries) GetAbsorbingPrevention(ctx context.Context, arg GetAbsorbingPr
 }
 
 const getDispute = `-- name: GetDispute :one
-SELECT merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, evidence_due_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, responded_at, created_at, updated_at FROM billing.disputes
+SELECT merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, actionable, response, ended_at, responded_at, created_at, updated_at FROM billing.disputes
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -268,12 +272,14 @@ func (q *Queries) GetDispute(ctx context.Context, arg GetDisputeParams) (Billing
 		&i.Status,
 		&i.DisputedAt,
 		&i.ChargebackAt,
-		&i.EvidenceDueAt,
 		&i.ClosedAt,
 		&i.ReversalPaymentID,
 		&i.RecoveryPaymentID,
 		&i.AbsorbedRefundRef,
 		&i.ObservedVia,
+		&i.Actionable,
+		&i.Response,
+		&i.EndedAt,
 		&i.RespondedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -282,7 +288,7 @@ func (q *Queries) GetDispute(ctx context.Context, arg GetDisputeParams) (Billing
 }
 
 const getDisputeForUpdate = `-- name: GetDisputeForUpdate :one
-SELECT merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, evidence_due_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, responded_at, created_at, updated_at FROM billing.disputes
+SELECT merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, actionable, response, ended_at, responded_at, created_at, updated_at FROM billing.disputes
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND provider_ref = $3::text
 FOR UPDATE
 `
@@ -314,86 +320,13 @@ func (q *Queries) GetDisputeForUpdate(ctx context.Context, arg GetDisputeForUpda
 		&i.Status,
 		&i.DisputedAt,
 		&i.ChargebackAt,
-		&i.EvidenceDueAt,
 		&i.ClosedAt,
 		&i.ReversalPaymentID,
 		&i.RecoveryPaymentID,
 		&i.AbsorbedRefundRef,
 		&i.ObservedVia,
-		&i.RespondedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const getFraudReport = `-- name: GetFraudReport :one
-SELECT merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, network, fraud_type, actionable, amount, currency, reported_at, action, refund_payment_id, ended_at, responded_at, created_at, updated_at FROM billing.fraud_reports WHERE merchant_id = $1::uuid AND id = $2::uuid
-`
-
-type GetFraudReportParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) GetFraudReport(ctx context.Context, arg GetFraudReportParams) (BillingFraudReport, error) {
-	row := q.db.QueryRow(ctx, getFraudReport, arg.MerchantID, arg.ID)
-	var i BillingFraudReport
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.PspID,
-		&i.Rail,
-		&i.ProviderRef,
-		&i.CustomerID,
-		&i.PaymentID,
-		&i.Network,
-		&i.FraudType,
 		&i.Actionable,
-		&i.Amount,
-		&i.Currency,
-		&i.ReportedAt,
-		&i.Action,
-		&i.RefundPaymentID,
-		&i.EndedAt,
-		&i.RespondedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const getFraudReportForUpdate = `-- name: GetFraudReportForUpdate :one
-SELECT merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, network, fraud_type, actionable, amount, currency, reported_at, action, refund_payment_id, ended_at, responded_at, created_at, updated_at FROM billing.fraud_reports
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND provider_ref = $3::text
-FOR UPDATE
-`
-
-type GetFraudReportForUpdateParams struct {
-	MerchantID  uuid.UUID
-	PspID       uuid.UUID
-	ProviderRef string
-}
-
-func (q *Queries) GetFraudReportForUpdate(ctx context.Context, arg GetFraudReportForUpdateParams) (BillingFraudReport, error) {
-	row := q.db.QueryRow(ctx, getFraudReportForUpdate, arg.MerchantID, arg.PspID, arg.ProviderRef)
-	var i BillingFraudReport
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.PspID,
-		&i.Rail,
-		&i.ProviderRef,
-		&i.CustomerID,
-		&i.PaymentID,
-		&i.Network,
-		&i.FraudType,
-		&i.Actionable,
-		&i.Amount,
-		&i.Currency,
-		&i.ReportedAt,
-		&i.Action,
-		&i.RefundPaymentID,
+		&i.Response,
 		&i.EndedAt,
 		&i.RespondedAt,
 		&i.CreatedAt,
@@ -406,16 +339,16 @@ const insertDispute = `-- name: InsertDispute :one
 
 INSERT INTO billing.disputes (
     merchant_id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason,
-    amount, currency, status, disputed_at, chargeback_at, evidence_due_at, closed_at, observed_via
+    amount, currency, status, disputed_at, chargeback_at, closed_at, observed_via
 ) VALUES (
     $1::uuid, $2::uuid, $3::text, $4::text,
     $5::uuid, $6::uuid, $7::text, $8::text, $9::text,
     $10::text, $11::text, $12::bigint, $13::text,
     $14::text, $15::timestamptz, $16::timestamptz,
-    $17::timestamptz, $18::timestamptz, $19::text
+    $17::timestamptz, $18::text
 )
 ON CONFLICT (merchant_id, psp_id, provider_ref) DO NOTHING
-RETURNING merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, evidence_due_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, responded_at, created_at, updated_at
+RETURNING merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, actionable, response, ended_at, responded_at, created_at, updated_at
 `
 
 type InsertDisputeParams struct {
@@ -435,12 +368,12 @@ type InsertDisputeParams struct {
 	Status         string
 	DisputedAt     time.Time
 	ChargebackAt   *time.Time
-	EvidenceDueAt  *time.Time
 	ClosedAt       *time.Time
 	ObservedVia    string
 }
 
-// billing.disputes, billing.fraud_reports and billing.network_activity_daily.
+// billing.disputes: every case a processor reports about a charge, fraud
+// warnings among them, and what the dispute monitor counts from the records.
 // A case the PSP reports for the first time; a concurrent first report of the
 // same case inserts nothing and reads it with GetDisputeForUpdate.
 func (q *Queries) InsertDispute(ctx context.Context, arg InsertDisputeParams) (BillingDispute, error) {
@@ -461,7 +394,6 @@ func (q *Queries) InsertDispute(ctx context.Context, arg InsertDisputeParams) (B
 		arg.Status,
 		arg.DisputedAt,
 		arg.ChargebackAt,
-		arg.EvidenceDueAt,
 		arg.ClosedAt,
 		arg.ObservedVia,
 	)
@@ -484,12 +416,14 @@ func (q *Queries) InsertDispute(ctx context.Context, arg InsertDisputeParams) (B
 		&i.Status,
 		&i.DisputedAt,
 		&i.ChargebackAt,
-		&i.EvidenceDueAt,
 		&i.ClosedAt,
 		&i.ReversalPaymentID,
 		&i.RecoveryPaymentID,
 		&i.AbsorbedRefundRef,
 		&i.ObservedVia,
+		&i.Actionable,
+		&i.Response,
+		&i.EndedAt,
 		&i.RespondedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -497,36 +431,40 @@ func (q *Queries) InsertDispute(ctx context.Context, arg InsertDisputeParams) (B
 	return i, err
 }
 
-const insertFraudReport = `-- name: InsertFraudReport :one
-INSERT INTO billing.fraud_reports (
-    merchant_id, psp_id, rail, provider_ref, customer_id, payment_id, network, fraud_type, actionable, amount, currency, reported_at, action
+const insertFraudWarning = `-- name: InsertFraudWarning :one
+INSERT INTO billing.disputes (
+    merchant_id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, provider_reason,
+    amount, currency, status, disputed_at, observed_via, actionable, response
 ) VALUES (
     $1::uuid, $2::uuid, $3::text, $4::text,
-    $5::uuid, $6::uuid, $7::text, $8::text,
-    $9::boolean, $10::bigint, $11::text, $12::timestamptz, $13::text
+    $5::uuid, $6::uuid, 'fraud_warning', $7::text, 'fraud',
+    $8::text, $9::bigint, $10::text, 'unreported',
+    $11::timestamptz, 'notice', $12::boolean, $13::text
 )
 ON CONFLICT (merchant_id, psp_id, provider_ref) DO NOTHING
-RETURNING merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, network, fraud_type, actionable, amount, currency, reported_at, action, refund_payment_id, ended_at, responded_at, created_at, updated_at
+RETURNING merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, actionable, response, ended_at, responded_at, created_at, updated_at
 `
 
-type InsertFraudReportParams struct {
-	MerchantID  uuid.UUID
-	PspID       uuid.UUID
-	Rail        string
-	ProviderRef string
-	CustomerID  uuid.UUID
-	PaymentID   uuid.UUID
-	Network     string
-	FraudType   string
-	Actionable  bool
-	Amount      int64
-	Currency    string
-	ReportedAt  time.Time
-	Action      string
+type InsertFraudWarningParams struct {
+	MerchantID     uuid.UUID
+	PspID          uuid.UUID
+	Rail           string
+	ProviderRef    string
+	CustomerID     uuid.UUID
+	PaymentID      uuid.UUID
+	Network        string
+	ProviderReason *string
+	Amount         int64
+	Currency       string
+	DisputedAt     time.Time
+	Actionable     bool
+	Response       string
 }
 
-func (q *Queries) InsertFraudReport(ctx context.Context, arg InsertFraudReportParams) (BillingFraudReport, error) {
-	row := q.db.QueryRow(ctx, insertFraudReport,
+// An issuer's fraud warning the rail reports for the first time; a later
+// report of it inserts nothing and reads it with GetDisputeForUpdate.
+func (q *Queries) InsertFraudWarning(ctx context.Context, arg InsertFraudWarningParams) (BillingDispute, error) {
+	row := q.db.QueryRow(ctx, insertFraudWarning,
 		arg.MerchantID,
 		arg.PspID,
 		arg.Rail,
@@ -534,14 +472,14 @@ func (q *Queries) InsertFraudReport(ctx context.Context, arg InsertFraudReportPa
 		arg.CustomerID,
 		arg.PaymentID,
 		arg.Network,
-		arg.FraudType,
-		arg.Actionable,
+		arg.ProviderReason,
 		arg.Amount,
 		arg.Currency,
-		arg.ReportedAt,
-		arg.Action,
+		arg.DisputedAt,
+		arg.Actionable,
+		arg.Response,
 	)
-	var i BillingFraudReport
+	var i BillingDispute
 	err := row.Scan(
 		&i.MerchantID,
 		&i.ID,
@@ -550,14 +488,23 @@ func (q *Queries) InsertFraudReport(ctx context.Context, arg InsertFraudReportPa
 		&i.ProviderRef,
 		&i.CustomerID,
 		&i.PaymentID,
+		&i.Kind,
 		&i.Network,
-		&i.FraudType,
-		&i.Actionable,
+		&i.Reason,
+		&i.ReasonCode,
+		&i.ProviderReason,
 		&i.Amount,
 		&i.Currency,
-		&i.ReportedAt,
-		&i.Action,
-		&i.RefundPaymentID,
+		&i.Status,
+		&i.DisputedAt,
+		&i.ChargebackAt,
+		&i.ClosedAt,
+		&i.ReversalPaymentID,
+		&i.RecoveryPaymentID,
+		&i.AbsorbedRefundRef,
+		&i.ObservedVia,
+		&i.Actionable,
+		&i.Response,
 		&i.EndedAt,
 		&i.RespondedAt,
 		&i.CreatedAt,
@@ -635,7 +582,7 @@ func (q *Queries) ListCustomerCardsByRailCustomerRef(ctx context.Context, arg Li
 }
 
 const listDisputes = `-- name: ListDisputes :many
-SELECT d.merchant_id, d.id, d.psp_id, d.rail, d.provider_ref, d.customer_id, d.payment_id, d.kind, d.network, d.reason, d.reason_code, d.provider_reason, d.amount, d.currency, d.status, d.disputed_at, d.chargeback_at, d.evidence_due_at, d.closed_at, d.reversal_payment_id, d.recovery_payment_id, d.absorbed_refund_ref, d.observed_via, d.responded_at, d.created_at, d.updated_at
+SELECT d.merchant_id, d.id, d.psp_id, d.rail, d.provider_ref, d.customer_id, d.payment_id, d.kind, d.network, d.reason, d.reason_code, d.provider_reason, d.amount, d.currency, d.status, d.disputed_at, d.chargeback_at, d.closed_at, d.reversal_payment_id, d.recovery_payment_id, d.absorbed_refund_ref, d.observed_via, d.actionable, d.response, d.ended_at, d.responded_at, d.created_at, d.updated_at
 FROM billing.disputes d
 WHERE d.merchant_id = $1::uuid
   AND ($2::text[] IS NULL OR d.kind = ANY($2::text[]))
@@ -712,12 +659,14 @@ func (q *Queries) ListDisputes(ctx context.Context, arg ListDisputesParams) ([]B
 			&i.Status,
 			&i.DisputedAt,
 			&i.ChargebackAt,
-			&i.EvidenceDueAt,
 			&i.ClosedAt,
 			&i.ReversalPaymentID,
 			&i.RecoveryPaymentID,
 			&i.AbsorbedRefundRef,
 			&i.ObservedVia,
+			&i.Actionable,
+			&i.Response,
+			&i.EndedAt,
 			&i.RespondedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -773,47 +722,69 @@ func (q *Queries) ListLiveSubscriptionsOnCard(ctx context.Context, arg ListLiveS
 }
 
 const listNetworkActivity = `-- name: ListNetworkActivity :many
-SELECT psp_id, rail, network, currency, day_at, sales, sales_amount, refunds, refund_amount, chargebacks, chargeback_amount,
-       fraud_chargebacks, fraud_chargeback_amount, fraud_reports, fraud_report_amount
-FROM billing.network_activity_daily
-WHERE merchant_id = $1::uuid
-  AND ($2::uuid IS NULL OR psp_id = $2::uuid)
-  AND day_at >= $3::timestamptz AND day_at < $4::timestamptz
-ORDER BY psp_id, day_at, network, currency
+SELECT x.psp_id::uuid AS psp_id, x.brand::text AS brand, x.currency::text AS currency,
+       date_trunc('day', x.at, 'UTC')::timestamptz AS day_at,
+       sum(x.sales)::bigint AS sales, sum(x.sales_amount)::bigint AS sales_amount, sum(x.chargebacks)::bigint AS chargebacks,
+       sum(x.fraud_chargebacks)::bigint AS fraud_chargebacks, sum(x.fraud_chargeback_amount)::bigint AS fraud_chargeback_amount,
+       sum(x.fraud_warnings)::bigint AS fraud_warnings
+FROM (
+    SELECT p.psp_id, COALESCE(p.card_brand, '') AS brand, p.currency, p.purchased_at AS at,
+           1 AS sales, p.amount AS sales_amount, 0 AS chargebacks, 0 AS fraud_chargebacks, 0::bigint AS fraud_chargeback_amount, 0 AS fraud_warnings
+    FROM billing.payments p
+    WHERE p.merchant_id = $1::uuid
+      AND p.purchased_at >= $2::timestamptz AND p.purchased_at < $3::timestamptz
+      AND p.psp_id IS NOT NULL AND ($4::uuid IS NULL OR p.psp_id = $4::uuid)
+      AND p.channel = 'rail' AND p.rail IN ('nmi', 'stripe', 'ccbill') AND p.deleted_at IS NULL
+      AND p.reversal_kind IS NULL AND p.money_movement = 'rail' AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
+    UNION ALL
+    SELECT d.psp_id, d.network, COALESCE(d.currency, ''), d.chargeback_at,
+           0, 0::bigint, 1, CASE WHEN d.reason IN ('fraud', 'unrecognized') THEN 1 ELSE 0 END,
+           CASE WHEN d.reason IN ('fraud', 'unrecognized') THEN COALESCE(d.amount, 0) ELSE 0 END, 0
+    FROM billing.disputes d
+    WHERE d.merchant_id = $1::uuid
+      AND d.chargeback_at >= $2::timestamptz AND d.chargeback_at < $3::timestamptz
+      AND ($4::uuid IS NULL OR d.psp_id = $4::uuid)
+    UNION ALL
+    SELECT d.psp_id, d.network, COALESCE(d.currency, ''), d.disputed_at, 0, 0::bigint, 0, 0, 0::bigint, 1
+    FROM billing.disputes d
+    WHERE d.merchant_id = $1::uuid AND d.kind = 'fraud_warning'
+      AND d.disputed_at >= $2::timestamptz AND d.disputed_at < $3::timestamptz
+      AND ($4::uuid IS NULL OR d.psp_id = $4::uuid)
+) x
+GROUP BY 1, 2, 3, 4
+ORDER BY 1, 4, 2, 3
 `
 
 type ListNetworkActivityParams struct {
 	MerchantID uuid.UUID
-	PspID      *uuid.UUID
 	FromAt     time.Time
 	ToAt       time.Time
+	PspID      *uuid.UUID
 }
 
 type ListNetworkActivityRow struct {
 	PspID                 uuid.UUID
-	Rail                  string
-	Network               string
+	Brand                 string
 	Currency              string
 	DayAt                 time.Time
 	Sales                 int64
 	SalesAmount           int64
-	Refunds               int64
-	RefundAmount          int64
 	Chargebacks           int64
-	ChargebackAmount      int64
 	FraudChargebacks      int64
 	FraudChargebackAmount int64
-	FraudReports          int64
-	FraudReportAmount     int64
+	FraudWarnings         int64
 }
 
-// The rollup's days in [from_at, to_at) for every card PSP, or one.
+// What the dispute monitor counts in [from_at, to_at), per card PSP, card
+// brand (a case's network), currency and UTC day, read from the records:
+// settled card sales, chargebacks when they became one (fraud ones apart)
+// and fraud warnings when reported. Each part reads its own time index.
 func (q *Queries) ListNetworkActivity(ctx context.Context, arg ListNetworkActivityParams) ([]ListNetworkActivityRow, error) {
 	rows, err := q.db.Query(ctx, listNetworkActivity,
 		arg.MerchantID,
-		arg.PspID,
 		arg.FromAt,
 		arg.ToAt,
+		arg.PspID,
 	)
 	if err != nil {
 		return nil, err
@@ -824,20 +795,15 @@ func (q *Queries) ListNetworkActivity(ctx context.Context, arg ListNetworkActivi
 		var i ListNetworkActivityRow
 		if err := rows.Scan(
 			&i.PspID,
-			&i.Rail,
-			&i.Network,
+			&i.Brand,
 			&i.Currency,
 			&i.DayAt,
 			&i.Sales,
 			&i.SalesAmount,
-			&i.Refunds,
-			&i.RefundAmount,
 			&i.Chargebacks,
-			&i.ChargebackAmount,
 			&i.FraudChargebacks,
 			&i.FraudChargebackAmount,
-			&i.FraudReports,
-			&i.FraudReportAmount,
+			&i.FraudWarnings,
 		); err != nil {
 			return nil, err
 		}
@@ -885,11 +851,11 @@ func (q *Queries) ListOpenThresholdFindings(ctx context.Context, arg ListOpenThr
 const listPSPsWithDisputes = `-- name: ListPSPsWithDisputes :many
 SELECT p.id FROM billing.psps p
 WHERE p.merchant_id = $1::uuid
-  AND EXISTS (SELECT 1 FROM billing.disputes d WHERE d.merchant_id = p.merchant_id AND d.psp_id = p.id)
+  AND EXISTS (SELECT 1 FROM billing.disputes d WHERE d.merchant_id = p.merchant_id AND d.psp_id = p.id AND d.kind <> 'fraud_warning')
 `
 
 // The PSPs whose rail has reported a dispute: a PSP whose processor never
-// reports chargebacks has none.
+// reports chargebacks has none. A fraud warning is no dispute.
 func (q *Queries) ListPSPsWithDisputes(ctx context.Context, merchantID uuid.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listPSPsWithDisputes, merchantID)
 	if err != nil {
@@ -911,20 +877,17 @@ func (q *Queries) ListPSPsWithDisputes(ctx context.Context, merchantID uuid.UUID
 }
 
 const listWaitingDisputeResponses = `-- name: ListWaitingDisputeResponses :many
-SELECT merchant_id, 'dispute'::text AS subject, id FROM billing.disputes
-WHERE kind = 'chargeback' AND responded_at IS NULL
-UNION ALL
-SELECT merchant_id, 'fraud_report'::text AS subject, id FROM billing.fraud_reports
-WHERE responded_at IS NULL AND action IN ('pending', 'refunded', 'nothing_to_refund')
+SELECT merchant_id, id FROM billing.disputes
+WHERE responded_at IS NULL AND (kind = 'chargeback' OR response IN ('pending', 'refunded', 'nothing_to_refund'))
 `
 
 type ListWaitingDisputeResponsesRow struct {
 	MerchantID uuid.UUID
-	Subject    string
 	ID         uuid.UUID
 }
 
-// Every response not yet finished, across merchants: a wake queues them.
+// Every response not yet finished, across merchants: a wake queues them. A
+// chargeback's, and an actionable fraud warning's still to be answered.
 func (q *Queries) ListWaitingDisputeResponses(ctx context.Context) ([]ListWaitingDisputeResponsesRow, error) {
 	rows, err := q.db.Query(ctx, listWaitingDisputeResponses)
 	if err != nil {
@@ -934,7 +897,7 @@ func (q *Queries) ListWaitingDisputeResponses(ctx context.Context) ([]ListWaitin
 	var items []ListWaitingDisputeResponsesRow
 	for rows.Next() {
 		var i ListWaitingDisputeResponsesRow
-		if err := rows.Scan(&i.MerchantID, &i.Subject, &i.ID); err != nil {
+		if err := rows.Scan(&i.MerchantID, &i.ID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -961,35 +924,19 @@ func (q *Queries) MarkDisputeResponded(ctx context.Context, arg MarkDisputeRespo
 	return err
 }
 
-const markFraudReportEnded = `-- name: MarkFraudReportEnded :exec
-UPDATE billing.fraud_reports SET ended_at = $1::timestamptz, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND ended_at IS NULL
+const markFraudWarningEnded = `-- name: MarkFraudWarningEnded :exec
+UPDATE billing.disputes SET ended_at = $1::timestamptz, updated_at = now()
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'fraud_warning' AND ended_at IS NULL
 `
 
-type MarkFraudReportEndedParams struct {
+type MarkFraudWarningEndedParams struct {
 	EndedAt    time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-func (q *Queries) MarkFraudReportEnded(ctx context.Context, arg MarkFraudReportEndedParams) error {
-	_, err := q.db.Exec(ctx, markFraudReportEnded, arg.EndedAt, arg.MerchantID, arg.ID)
-	return err
-}
-
-const markFraudReportResponded = `-- name: MarkFraudReportResponded :exec
-UPDATE billing.fraud_reports SET responded_at = $1::timestamptz, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND responded_at IS NULL
-`
-
-type MarkFraudReportRespondedParams struct {
-	RespondedAt time.Time
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-}
-
-func (q *Queries) MarkFraudReportResponded(ctx context.Context, arg MarkFraudReportRespondedParams) error {
-	_, err := q.db.Exec(ctx, markFraudReportResponded, arg.RespondedAt, arg.MerchantID, arg.ID)
+func (q *Queries) MarkFraudWarningEnded(ctx context.Context, arg MarkFraudWarningEndedParams) error {
+	_, err := q.db.Exec(ctx, markFraudWarningEnded, arg.EndedAt, arg.MerchantID, arg.ID)
 	return err
 }
 
@@ -1030,12 +977,10 @@ func (q *Queries) MarkUnmatchedDisputeResponded(ctx context.Context, arg MarkUnm
 }
 
 const merchantHasWaitingDisputeResponses = `-- name: MerchantHasWaitingDisputeResponses :one
-SELECT (EXISTS (
-    SELECT 1 FROM billing.disputes WHERE merchant_id = $1::uuid AND kind = 'chargeback' AND responded_at IS NULL
-) OR EXISTS (
-    SELECT 1 FROM billing.fraud_reports WHERE merchant_id = $1::uuid AND responded_at IS NULL
-      AND action IN ('pending', 'refunded', 'nothing_to_refund')
-))::boolean
+SELECT EXISTS (
+    SELECT 1 FROM billing.disputes WHERE merchant_id = $1::uuid
+      AND responded_at IS NULL AND (kind = 'chargeback' OR response IN ('pending', 'refunded', 'nothing_to_refund'))
+)::boolean
 `
 
 func (q *Queries) MerchantHasWaitingDisputeResponses(ctx context.Context, merchantID uuid.UUID) (bool, error) {
@@ -1045,25 +990,25 @@ func (q *Queries) MerchantHasWaitingDisputeResponses(ctx context.Context, mercha
 	return column_1, err
 }
 
-const noteFraudReportActionable = `-- name: NoteFraudReportActionable :one
-UPDATE billing.fraud_reports SET actionable = actionable AND $1::boolean,
-    action = CASE WHEN action = 'pending' AND NOT $1::boolean THEN 'recorded' ELSE action END,
+const noteFraudWarningActionable = `-- name: NoteFraudWarningActionable :one
+UPDATE billing.disputes SET actionable = actionable AND $1::boolean,
+    response = CASE WHEN response = 'pending' AND NOT $1::boolean THEN 'recorded' ELSE response END,
     updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid
-RETURNING merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, network, fraud_type, actionable, amount, currency, reported_at, action, refund_payment_id, ended_at, responded_at, created_at, updated_at
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'fraud_warning'
+RETURNING merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, actionable, response, ended_at, responded_at, created_at, updated_at
 `
 
-type NoteFraudReportActionableParams struct {
+type NoteFraudWarningActionableParams struct {
 	Actionable bool
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-// A report stays actionable only while every report of it says so; one no
+// A warning stays actionable only while every report of it says so; one no
 // longer actionable before it was answered is recorded only.
-func (q *Queries) NoteFraudReportActionable(ctx context.Context, arg NoteFraudReportActionableParams) (BillingFraudReport, error) {
-	row := q.db.QueryRow(ctx, noteFraudReportActionable, arg.Actionable, arg.MerchantID, arg.ID)
-	var i BillingFraudReport
+func (q *Queries) NoteFraudWarningActionable(ctx context.Context, arg NoteFraudWarningActionableParams) (BillingDispute, error) {
+	row := q.db.QueryRow(ctx, noteFraudWarningActionable, arg.Actionable, arg.MerchantID, arg.ID)
+	var i BillingDispute
 	err := row.Scan(
 		&i.MerchantID,
 		&i.ID,
@@ -1072,14 +1017,23 @@ func (q *Queries) NoteFraudReportActionable(ctx context.Context, arg NoteFraudRe
 		&i.ProviderRef,
 		&i.CustomerID,
 		&i.PaymentID,
+		&i.Kind,
 		&i.Network,
-		&i.FraudType,
-		&i.Actionable,
+		&i.Reason,
+		&i.ReasonCode,
+		&i.ProviderReason,
 		&i.Amount,
 		&i.Currency,
-		&i.ReportedAt,
-		&i.Action,
-		&i.RefundPaymentID,
+		&i.Status,
+		&i.DisputedAt,
+		&i.ChargebackAt,
+		&i.ClosedAt,
+		&i.ReversalPaymentID,
+		&i.RecoveryPaymentID,
+		&i.AbsorbedRefundRef,
+		&i.ObservedVia,
+		&i.Actionable,
+		&i.Response,
 		&i.EndedAt,
 		&i.RespondedAt,
 		&i.CreatedAt,
@@ -1115,7 +1069,7 @@ const paymentDisputeDecides = `-- name: PaymentDisputeDecides :one
 SELECT EXISTS (
     SELECT 1 FROM billing.disputes
     WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
-      AND (status = 'open' OR (kind = 'chargeback' AND reversal_payment_id IS NULL))
+      AND kind <> 'fraud_warning' AND (status = 'open' OR (kind = 'chargeback' AND reversal_payment_id IS NULL))
 )::boolean
 `
 
@@ -1125,7 +1079,7 @@ type PaymentDisputeDecidesParams struct {
 }
 
 // Whether a dispute decides the charge: an open inquiry or chargeback, or a
-// chargeback whose reversal was not booked.
+// chargeback whose reversal was not booked. A fraud warning is no dispute.
 func (q *Queries) PaymentDisputeDecides(ctx context.Context, arg PaymentDisputeDecidesParams) (bool, error) {
 	row := q.db.QueryRow(ctx, paymentDisputeDecides, arg.MerchantID, arg.PaymentID)
 	var column_1 bool
@@ -1144,14 +1098,13 @@ UPDATE billing.disputes SET
     currency = $7::text,
     status = $8::text,
     chargeback_at = $9::timestamptz,
-    evidence_due_at = $10::timestamptz,
-    closed_at = $11::timestamptz,
-    reversal_payment_id = $12::uuid,
-    recovery_payment_id = $13::uuid,
-    observed_via = $14::text,
+    closed_at = $10::timestamptz,
+    reversal_payment_id = $11::uuid,
+    recovery_payment_id = $12::uuid,
+    observed_via = $13::text,
     updated_at = now()
-WHERE merchant_id = $15::uuid AND id = $16::uuid
-RETURNING merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, evidence_due_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, responded_at, created_at, updated_at
+WHERE merchant_id = $14::uuid AND id = $15::uuid
+RETURNING merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, actionable, response, ended_at, responded_at, created_at, updated_at
 `
 
 type UpdateDisputeParams struct {
@@ -1164,7 +1117,6 @@ type UpdateDisputeParams struct {
 	Currency          *string
 	Status            string
 	ChargebackAt      *time.Time
-	EvidenceDueAt     *time.Time
 	ClosedAt          *time.Time
 	ReversalPaymentID *uuid.UUID
 	RecoveryPaymentID *uuid.UUID
@@ -1185,7 +1137,6 @@ func (q *Queries) UpdateDispute(ctx context.Context, arg UpdateDisputeParams) (B
 		arg.Currency,
 		arg.Status,
 		arg.ChargebackAt,
-		arg.EvidenceDueAt,
 		arg.ClosedAt,
 		arg.ReversalPaymentID,
 		arg.RecoveryPaymentID,
@@ -1212,12 +1163,14 @@ func (q *Queries) UpdateDispute(ctx context.Context, arg UpdateDisputeParams) (B
 		&i.Status,
 		&i.DisputedAt,
 		&i.ChargebackAt,
-		&i.EvidenceDueAt,
 		&i.ClosedAt,
 		&i.ReversalPaymentID,
 		&i.RecoveryPaymentID,
 		&i.AbsorbedRefundRef,
 		&i.ObservedVia,
+		&i.Actionable,
+		&i.Response,
+		&i.EndedAt,
 		&i.RespondedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,

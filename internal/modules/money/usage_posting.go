@@ -22,13 +22,11 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money/books"
-	"github.com/open-rails/openrails/internal/modules/money/credits"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/retention"
 )
 
-// Usage and running charges reach the ledger in postings; until then a
+// Usage and running charges reach the balance in postings; until then a
 // customer's balance deducts usage's provisional price (the unposted running
 // totals, usage_totals) and what its running charges accrued. A posting
 // writes one usage receipt per customer and currency listing all it took:
@@ -120,7 +118,7 @@ func (s *MoneyService) eventStore(q *gen.Queries) *eventstore.Store {
 var _ db.UsageLedger = (*MoneyService)(nil)
 
 // PostUsage posts, in q's transaction and at now, what a customer's usage
-// and running charges in a currency cost and the ledger has not taken: the
+// and running charges in a currency cost and the balance has not taken: the
 // usage that occurred before cut (all of it with a zero cut) and the running
 // charges through through (none with a zero through). reason is
 // usage_receipts.reason: credit before a credit lot moves, purge before a
@@ -133,7 +131,7 @@ func (s *MoneyService) PostUsage(ctx context.Context, q *gen.Queries, merchantID
 }
 
 // postUsageTx is the one choke point usage and running charges reach the
-// ledger through. Under the customer's lock and its queue row's (every
+// balance through. Under the customer's lock and its queue row's (every
 // intake of the customer finished, and later ones wait), it prices each
 // period it takes usage of from the running totals, posts each running
 // charge through through (no later than its stop), writes one receipt of
@@ -156,9 +154,9 @@ func (s *MoneyService) postUsageTx(ctx context.Context, q *gen.Queries, merchant
 	} else if err != nil {
 		return false, err
 	}
-	// The merchant's configuration is read before the ledger moves: a first
-	// read loads it on its own connection, which opens the general ledger's
-	// accounts and must not wait for this transaction's.
+	// The merchant's configuration is read before the balance moves: a first
+	// read loads it on its own connection, which must not wait for this
+	// transaction's locks.
 	zone, err := s.AccountingZone(ctx)
 	if err != nil {
 		return false, err
@@ -259,7 +257,7 @@ func (s *MoneyService) postUsageTx(ctx context.Context, q *gen.Queries, merchant
 
 // takeRunningCharge moves c's posting to the receipt's instant, no later
 // than its stop, and lists what that adds. A zero instant, or one not past
-// its last posting, leaves it. The row moves before the ledger does, so the
+// its last posting, leaves it. The row moves before the balance does, so the
 // accrual read from it no longer counts what is being posted.
 func (s *MoneyService) takeRunningCharge(ctx context.Context, q *gen.Queries, r *receipt, c gen.BillingRunningCharge) (gen.BillingRunningCharge, error) {
 	end := r.through
@@ -269,7 +267,7 @@ func (s *MoneyService) takeRunningCharge(ctx context.Context, q *gen.Queries, r 
 	if end.IsZero() || !end.After(c.PostedThroughAt) {
 		return c, nil
 	}
-	total, err := ledger.RunningChargeTotal(c.RatePerHour, c.StartedAt, end)
+	total, err := balance.RunningChargeTotal(c.RatePerHour, c.StartedAt, end)
 	if err != nil {
 		return c, err
 	}
@@ -443,7 +441,7 @@ func (r *receipt) shareForgiven(p periodNet, amount int64) {
 	}
 }
 
-// postReceipt writes the receipt and moves the ledger: first what it credits,
+// postReceipt writes the receipt and moves the balance: first what it credits,
 // the periods whose price fell, as a lot; then what it spends, the lots first
 // (that one included) and the rest owed, split by period and meter, each
 // dated before its period's end and when its usage was taken, and by running
@@ -495,7 +493,7 @@ func (s *MoneyService) postReceipt(ctx context.Context, q *gen.Queries, merchant
 	if err != nil {
 		return err
 	}
-	coord := ledger.Coord{Operation: OpUsagePosting, Source: usageReceiptSourcePrefix + row.ID.String(), SourceID: "1"}
+	coord := balance.Coord{Operation: OpUsagePosting, Source: usageReceiptSourcePrefix + row.ID.String(), SourceID: "1"}
 	if credit > 0 {
 		if err := s.creditFall(ctx, q, merchantID, customer, currency, row.ID, coord, credit, now); err != nil {
 			return err
@@ -519,7 +517,7 @@ func (s *MoneyService) postReceipt(ctx context.Context, q *gen.Queries, merchant
 			return err
 		}
 		if !applied {
-			return fmt.Errorf("usage receipt %s: the ledger already held it", row.ID)
+			return fmt.Errorf("usage receipt %s: the balance already held it", row.ID)
 		}
 	}
 	return nil
@@ -584,28 +582,11 @@ func (r *receipt) owedShares(dated func(end time.Time) time.Time, chargesAt time
 
 // creditFall credits what the periods whose price fell took beyond it, as a
 // lot that never lapses, at the receipt's coordinate.
-func (s *MoneyService) creditFall(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, receiptID uuid.UUID, coord ledger.Coord,
+func (s *MoneyService) creditFall(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, receiptID uuid.UUID, coord balance.Coord,
 	amount int64, now time.Time) error {
-	l := ledger.New(q, merchantID)
-	account, err := l.EnsureCustomerBalance(ctx, customer, currency)
-	if err != nil {
-		return err
-	}
-	source := receiptID.String()
-	lot, err := q.InsertCreditGrant(ctx, gen.InsertCreditGrantParams{MerchantID: merchantID, CustomerID: customer, AccountID: account, Unit: currency,
-		Units: amount, FundingSource: string(credits.Grant), Source: "usage_reversal", SourceID: &source, Invoker: "openrails", StartsAt: now})
-	if err != nil {
-		return fmt.Errorf("usage receipt %s: record the lot: %w", receiptID, err)
-	}
-	if _, err := l.ReverseUsage(ctx, customer, currency, amount, coord, lot.ID); err != nil {
-		return err
-	}
-	// The revenue it took back is the lot's, deferred at face.
-	if lot, err = q.GetCreditLot(ctx, gen.GetCreditLotParams{MerchantID: merchantID, ID: lot.ID}); err != nil {
-		return err
-	}
-	if err := books.New(q, merchantID).ReverseUsage(ctx, books.CreditLotOf(lot), coord, now); err != nil {
-		return err
+	// The revenue it takes back is the lot's, worth its units at face.
+	if _, err := balance.New(q, merchantID, func() time.Time { return now }).GiveBack(ctx, customer, currency, amount, coord, receiptID.String()); err != nil {
+		return fmt.Errorf("usage receipt %s: give the usage back: %w", receiptID, err)
 	}
 	return db.MarkBalanceChanged(ctx, q, merchantID, customer, currency, true, false)
 }
@@ -676,7 +657,7 @@ func postingDelta(target, posted map[lineKey]*PostingLine) ([]PostingLine, int64
 }
 
 // PostDueUsage posts, in its own transaction, everything a customer's usage
-// in a currency costs and the ledger has not taken, and its running charges
+// in a currency costs and the balance has not taken, and its running charges
 // through the accounting zone's last midnight: the daily posting, once the
 // accounting-zone day of its oldest pending usage or charge ended.
 func (s *MoneyService) PostDueUsage(ctx context.Context, customer uuid.UUID, currency string, now time.Time) (bool, error) {
@@ -721,7 +702,7 @@ func (s *MoneyService) postEverything(ctx context.Context, q *gen.Queries, merch
 
 // usageReceipts are the usage receipts the transfers that took usage or
 // running charges belong to, by transfer.
-func usageReceipts(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, transfers []gen.BillingLedgerTransfer) (map[uuid.UUID]*billing.UsageReceipt, error) {
+func usageReceipts(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, transfers []gen.BillingBalanceTransaction) (map[uuid.UUID]*billing.UsageReceipt, error) {
 	ids := map[uuid.UUID][]uuid.UUID{}
 	var receipts []uuid.UUID
 	for _, t := range transfers {

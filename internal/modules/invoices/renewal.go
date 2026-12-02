@@ -15,8 +15,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/notificationinbox"
+	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -189,7 +189,7 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 			return err
 		}
 	}
-	if err := books.ApplyInvoice(ctx, d, invoiceID, nil); err != nil {
+	if err := servicelog.Record(ctx, q, invoice.MerchantID, invoiceID, nil); err != nil {
 		return err
 	}
 	if err := invoiceEvent(ctx, q, &invoice, "invoice.paid", now, map[string]any{"number": number, "payment_id": payment.String()}); err != nil {

@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/merchant"
 )
 
 // ListLimits is one page of the merchant's limits, by key.
@@ -98,7 +100,8 @@ func listCustomerLimits(r *httprequest.Request, customer identity.CustomerID) {
 	r.SuccessJSON(out)
 }
 
-// ResetCustomerLimit starts a new boundary in a customer's calendar window.
+// ResetCustomerLimit restarts a customer's calendar window of a limit. The
+// staff action audit records who reset it and why.
 func ResetCustomerLimit(r *httprequest.Request) {
 	customer, ok := customerParam(r)
 	if !ok {
@@ -112,11 +115,18 @@ func ResetCustomerLimit(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	out, err := svc.ResetCustomerLimit(r.Request.Context(), identity.CustomerID(customer), params)
+	out, reset, err := svc.ResetCustomerLimit(r.Request.Context(), identity.CustomerID(customer), params)
 	if err != nil {
 		writeRefusal(r, err, "limit reset failed")
 		return
 	}
+	fields := []any{"actor", resolveActorIdentity(r), "event", "admin_limit_reset", "customer_id", customer.String(),
+		"limit", strings.TrimSpace(params.Limit), "source_id", strings.TrimSpace(params.SourceID), "reason", strings.TrimSpace(params.Reason),
+		"window_starts_at", out.WindowStartsAt, "replayed", !reset, "request_id", r.RequestID()}
+	if mid, found := merchant.FromContext(r.Request.Context()); found {
+		fields = append(fields, "merchant_id", mid.String())
+	}
+	r.Log.With(fields...).InfoContext(r.Request.Context(), "admin limit reset processed")
 	r.SuccessJSON(out)
 }
 

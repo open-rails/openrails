@@ -14,18 +14,18 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/books"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
-// Arrears transaction types (postpaid usage ledger).
+// Owed balance transaction types (usage billed in arrears).
 const (
 	txOwedAccrual   = "owed_accrual"   // usage accrued to outstanding owed (positive amount)
 	txOwedPayment   = "owed_payment"   // owed collected via a card charge (negative amount)
 	txOwedRepayment = "owed_repayment" // owed repaid from newly funded credit (negative amount)
 )
 
-// AccrueOwed records postpaid usage against an arrears account. It writes the
-// durable usage ledger row and a pending invoice item; issued debt exists only
+// AccrueOwed records postpaid usage as owed. It writes the durable
+// owed_accrual balance transaction and a pending invoice item; issued debt exists only
 // once those pending items are finalized onto an open invoice. Idempotent on
 // (customer, source, source_id).
 func (s *MoneyService) AccrueOwed(ctx context.Context, customer identity.CustomerID, currency, source, sourceID string, amount int64) (*models.MoneyTransaction, error) {
@@ -70,14 +70,14 @@ func (s *MoneyService) AccrueOwed(ctx context.Context, customer identity.Custome
 			return err
 		}
 
-		// Idempotency: an owed-accrual transfer at these coordinates means it ran.
-		existing, gerr := q.GetLedgerTransferByCoords(ctx, gen.GetLedgerTransferByCoordsParams{
+		// Idempotency: an owed accrual at this key means it ran.
+		existing, gerr := q.GetLatestBalanceTransactionAtKey(ctx, gen.GetLatestBalanceTransactionAtKeyParams{
 			MerchantID: tenantID, CustomerID: customerID, Currency: cur,
-			TransferType: "owed_accrual", Operation: string(key.Operation()),
+			Type: string(balance.OwedAccrual), Operation: string(key.Operation()),
 			Source: key.Source(), SourceID: key.SourceID(),
 		})
 		if gerr == nil {
-			trx = moneyTransactionFromTransfer(existing)
+			trx = moneyTransactionFrom(existing)
 			return nil
 		}
 		if !errors.Is(gerr, pgx.ErrNoRows) {
@@ -88,15 +88,11 @@ func (s *MoneyService) AccrueOwed(ctx context.Context, customer identity.Custome
 			return err
 		}
 
-		ml := s.moneyLedger(q, tenantID)
-		tr, err := ml.AccrueOwed(ctx, customerID, cur, amount, key.Coord(), nil)
+		tr, _, err := s.balances(q, tenantID).Accrue(ctx, customerID, cur, amount, key.Coord(), nil)
 		if err != nil {
 			return err
 		}
-		if err := books.New(q, tenantID).AccrueUsage(ctx, customerID, cur, amount, key.Coord(), now, nil); err != nil {
-			return err
-		}
-		trx = moneyTransactionFromTransfer(tr)
+		trx = moneyTransactionFrom(tr)
 		if err := insertPendingOwedItemTx(ctx, q, tenantID, customerID, cur, txOwedAccrual, key.owedItemSourceID(), amount, now, map[string]any{
 			"operation": string(key.Operation()),
 			"source":    key.Source(),
@@ -131,8 +127,8 @@ func (s *MoneyService) ensureSettingsRowTx(ctx context.Context, q *gen.Queries, 
 }
 
 // GetOutstandingOwed returns the customer's arrears exposure in currency, read
-// O(1) from their arrears-liability account. The ledger, not invoices, is the
-// exposure source: every invoice line already has an owed_accrual leg.
+// O(1) from their balance row. The balance, not invoices, is the exposure
+// source: every invoice line already has an owed_accrual leg.
 func (s *MoneyService) GetOutstandingOwed(ctx context.Context, customer identity.CustomerID, currency string) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, fmt.Errorf("money service not initialized")
@@ -154,7 +150,7 @@ func (s *MoneyService) GetOutstandingOwed(ctx context.Context, customer identity
 	var owed int64
 	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		var e error
-		owed, e = s.moneyLedger(s.db.Gen(ctx), tid.UUID()).OutstandingOwed(ctx, customer.UUID(), cur)
+		owed, e = s.balances(s.db.Gen(ctx), tid.UUID()).Owed(ctx, customer.UUID(), cur)
 		return e
 	})
 	return owed, err

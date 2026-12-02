@@ -32,8 +32,8 @@ func (q *Queries) ActiveCustomerSubscriptionExists(ctx context.Context, arg Acti
 }
 
 const clearInboxRestore = `-- name: ClearInboxRestore :exec
-UPDATE billing.merchant_controls SET inbox_restore_required = false
-WHERE merchant_id = $1::uuid AND inbox_restore_required
+UPDATE billing.merchants SET inbox_restore_required = false
+WHERE id = $1::uuid AND inbox_restore_required
 `
 
 func (q *Queries) ClearInboxRestore(ctx context.Context, merchantID uuid.UUID) error {
@@ -65,8 +65,8 @@ func (q *Queries) GetNotificationFactForDelivery(ctx context.Context, arg GetNot
 }
 
 const inboxRestoreRequired = `-- name: InboxRestoreRequired :one
-SELECT EXISTS (SELECT 1 FROM billing.merchant_controls
-WHERE merchant_id = $1::uuid AND inbox_restore_required)::boolean AS required
+SELECT EXISTS (SELECT 1 FROM billing.merchants
+WHERE id = $1::uuid AND inbox_restore_required)::boolean AS required
 `
 
 // Whether a billing restore still blocks the merchant's inbox publication.
@@ -241,13 +241,10 @@ func (q *Queries) PublishNotificationIssue(ctx context.Context, arg PublishNotif
 }
 
 const requireInboxRestore = `-- name: RequireInboxRestore :execrows
-INSERT INTO billing.merchant_controls (merchant_id, writes, rebills_held, destructive_armed, inbox_restore_required)
-VALUES ($1::uuid, 'readonly', true, false, true)
-ON CONFLICT (merchant_id) DO UPDATE SET inbox_restore_required = true
+UPDATE billing.merchants SET inbox_restore_required = true WHERE id = $1::uuid
 `
 
-// A billing restore blocks the inbox until its ordering is restored. A
-// merchant without explicit controls keeps its readonly, held defaults.
+// A billing restore blocks the inbox until its ordering is restored.
 func (q *Queries) RequireInboxRestore(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, requireInboxRestore, merchantID)
 	if err != nil {

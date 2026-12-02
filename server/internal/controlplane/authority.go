@@ -98,8 +98,8 @@ func (c *ControlPlane) memberships(ctx context.Context, s iam.Subject) ([]iam.Me
 	return out, nil
 }
 
-// MerchantByName resolves a live merchant by a current or former name, with
-// no authority check: billing.ErrMerchantUnresolved for none.
+// MerchantByName resolves a live merchant by its current name, with no
+// authority check: billing.ErrMerchantUnresolved for none.
 func (c *ControlPlane) MerchantByName(ctx context.Context, name string) (billing.MerchantID, string, error) {
 	if c == nil || c.Core() == nil {
 		return billing.MerchantID{}, "", ErrNoControlPlane
