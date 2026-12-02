@@ -246,7 +246,8 @@ func TestMerchantHost(t *testing.T) {
 		require.NoError(t, cmd.Start())
 		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 		require.Eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest: %s", log)
-		require.Contains(t, log.String(), "a user owns", "the boot reports the name it would not bind: %s", log)
+		require.Contains(t, log.String(), "the manifest did not create", "the boot reports the name it would not bind: %s", log)
+		require.NotContains(t, log.String(), "retrying in the background", "a name another's merchant holds is not retried: %s", log)
 
 		bound := map[string]bool{}
 		rows, err := w.pool.Query(t.Context(), "SELECT slug, manifest_bound_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize())

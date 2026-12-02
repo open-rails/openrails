@@ -98,6 +98,11 @@ func (j StaticJWKConfig) authkitJWK() iam.JWK {
 // (ReconcileOptions.Refuse): it is retried.
 var ErrNotProvisioned = errors.New("the merchant is not provisioned")
 
+// ErrNotManifestMerchant marks a declared name held by a merchant the
+// manifest neither created nor bound, which someone else holds a role in: the
+// manifest configures nothing there until an operator renames one of them.
+var ErrNotManifestMerchant = errors.New("the name belongs to a merchant the manifest did not create")
+
 // ReconcileOptions are how a manifest provisions its merchants.
 type ReconcileOptions struct {
 	// Insert registers a merchant the manifest names that does not exist.
@@ -180,7 +185,10 @@ func ReconcileMerchantManifestData(ctx context.Context, logger *slog.Logger, cfg
 			Tolerate: opts.Refuse != nil,
 		})
 		if err != nil && opts.Refuse != nil {
-			opts.Refuse("merchants."+slug, fmt.Errorf("%w; %w", err, ErrNotProvisioned))
+			if !errors.Is(err, ErrNotManifestMerchant) {
+				err = fmt.Errorf("%w; %w", err, ErrNotProvisioned)
+			}
+			opts.Refuse("merchants."+slug, err)
 			continue
 		}
 		if err != nil {
@@ -241,10 +249,10 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merch
 }
 
 // bindDeclared lets the manifest configure tn, a merchant it found by name,
-// only when the manifest created or bound it before, or no user owns it; it
-// then records the binding. A merchant a user claimed has a user owner from
-// its creation, so a name taken before the manifest declared it never
-// receives the manifest's configuration.
+// only when the manifest created or bound it before, or no subject at all
+// holds a role in it; it then records the binding. A merchant a user claimed
+// has an owner from its creation, so a name taken before the manifest
+// declared it never receives the manifest's configuration.
 func bindDeclared(ctx context.Context, database *db.DB, cp *controlplane.ControlPlane, tn *merchants.Merchant) error {
 	q := gen.New(database.Qx(ctx))
 	bound, err := q.MerchantManifestBound(ctx, uuid.UUID(tn.ID))
@@ -255,12 +263,12 @@ func bindDeclared(ctx context.Context, database *db.DB, cp *controlplane.Control
 		return nil
 	}
 	if cp != nil {
-		owned, err := cp.MerchantHasUserOwner(ctx, tn.PermissionGroupID)
+		held, err := cp.MerchantHasMembers(ctx, tn.PermissionGroupID)
 		if err != nil {
-			return fmt.Errorf("merchant bootstrap: read %q owners: %w", tn.Slug, err)
+			return fmt.Errorf("merchant bootstrap: read %q members: %w", tn.Slug, err)
 		}
-		if owned {
-			return fmt.Errorf("%w: merchant bootstrap: %q belongs to a merchant a user owns, which the manifest did not create; rename one of them", billing.ErrConflict, tn.Slug)
+		if held {
+			return fmt.Errorf("merchant bootstrap: %q: %w and has members; rename one of them", tn.Slug, ErrNotManifestMerchant)
 		}
 	}
 	if err := q.MarkMerchantManifestBound(ctx, uuid.UUID(tn.ID)); err != nil {

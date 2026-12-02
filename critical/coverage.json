@@ -1320,7 +1320,7 @@
     {
       "id": "OR-J32-S13",
       "journey": "J32",
-      "name": "A merchant a user claimed under a name the manifest declares never receives the manifest's configuration: the boot reports it, and binds the operator's merchant and the one it creates"
+      "name": "A merchant a user claimed under a name the manifest declares never receives the manifest's configuration: the boot reports it without retrying, and binds the operator's merchant no one holds a role in and the one it creates"
     },
     {
       "id": "OR-J34-S01",

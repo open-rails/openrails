@@ -55,16 +55,13 @@ func (c *ControlPlane) holdsMerchantOwner(ctx context.Context, group, userID str
 	return ok && role == MerchantOwner, nil
 }
 
-// MerchantHasUserOwner reports whether any user holds the owner role in the
-// merchant group. A merchant a user claimed has one from its creation, and
-// its last owner cannot leave.
-func (c *ControlPlane) MerchantHasUserOwner(ctx context.Context, group string) (bool, error) {
+// MerchantHasMembers reports whether any subject (a user, an API key, an
+// application) holds a role in the merchant group.
+func (c *ControlPlane) MerchantHasMembers(ctx context.Context, group string) (bool, error) {
 	if group == "" {
 		return false, nil
 	}
-	page, err := c.client.ListGroupMembers(ctx, iam.GroupByID(group), iam.MemberQuery{
-		Kinds: []iam.SubjectKind{iam.SubjectKindUser}, Roles: []iam.Role{MerchantOwner}, Page: iam.PageRequest{Limit: 1},
-	})
+	page, err := c.client.ListGroupMembers(ctx, iam.GroupByID(group), iam.MemberQuery{Page: iam.PageRequest{Limit: 1}})
 	if err != nil {
 		return false, err
 	}
