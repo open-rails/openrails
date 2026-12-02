@@ -1710,7 +1710,7 @@
     {
       "id": "OR-J23-S47",
       "journey": "J23",
-      "name": "A named customer tier overrides earned rules for admission until staff clear it"
+      "name": "A tier staff assign is a floor: below the earned tier it changes nothing, above it applies, the earned tier rising past it takes over, an undeclared tier outranks the declared ones, and clearing it leaves the earned tier"
     },
     {
       "id": "OR-J23-S48",

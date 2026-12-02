@@ -286,7 +286,7 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	if err != nil {
 		return nil, err
 	}
-	if err := b.readLimitTiers(ctx, q, defs, accounts, customers); err != nil {
+	if err := b.readLimitTiers(ctx, q, defs, accounts, customers, s.effectiveTier); err != nil {
 		return nil, err
 	}
 	var meters map[string]limits.Meter
@@ -334,7 +334,8 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 
 // readLimitTiers reads the persisted currency tiers once for the batch.
 // Rated-spend quotas select the tier in their own metered currency.
-func (b *UsageIntake) readLimitTiers(ctx context.Context, q *gen.Queries, defs []limits.Definition, accounts []account, customers []uuid.UUID) error {
+func (b *UsageIntake) readLimitTiers(ctx context.Context, q *gen.Queries, defs []limits.Definition, accounts []account, customers []uuid.UUID,
+	effective func(ctx context.Context, assigned, earned *string, pending bool) (string, billing.TrustLevelSource, error)) error {
 	scoped := map[string][]uuid.UUID{}
 	rated := map[string]bool{}
 	named := false
@@ -362,7 +363,7 @@ func (b *UsageIntake) readLimitTiers(ctx context.Context, q *gen.Queries, defs [
 			return err
 		}
 		for _, row := range rows {
-			tier, err := merchantconfig.EffectiveTier(row.AssignedTier, row.EarnedTier, row.TierWaiting)
+			tier, _, err := effective(ctx, row.AssignedTier, row.EarnedTier, row.TierWaiting)
 			if errors.Is(err, merchantconfig.ErrTierPending) {
 				// Admission refuses a customer whose first tier is pending, so
 				// what it reports was admitted under the default tier: it

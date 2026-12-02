@@ -29,20 +29,30 @@ var errTierRulesChanged = errors.New("merchant trust rules changed during refres
 // evaluate the active rules: it has no last tier to serve.
 var ErrTierPending = apperr.New(http.StatusServiceUnavailable, billing.CodeTrustTierPending, "customer trust tier is awaiting its first evaluation")
 
-// EffectiveTier resolves an account's stored tier: its explicit tier, else
-// its last earned tier, which serves while a refresh is due. pending is an
-// account never evaluated (ErrTierPending).
-func EffectiveTier(explicit, earned *string, pending bool) (string, error) {
-	if explicit != nil && *explicit != "" {
-		return *explicit, nil
+// EffectiveTier resolves an account's stored tiers: the higher of its
+// assigned tier and its last earned tier (which serves while a refresh is
+// due), never evaluated earning DefaultTrustLevel. Its source is explicit
+// while the assigned tier is strictly higher. An assigned tier is a lower
+// bound for a first evaluation pending; with neither, the tier is pending
+// (ErrTierPending).
+func (s Settings) EffectiveTier(assigned, earned *string, pending bool) (string, billing.TrustLevelSource, error) {
+	if earned == nil && pending {
+		if assigned == nil {
+			return "", "", ErrTierPending
+		}
+		return *assigned, billing.TrustLevelExplicit, nil
 	}
+	tier := DefaultTrustLevel
 	if earned != nil {
-		return *earned, nil
+		tier = *earned
 	}
-	if pending {
-		return "", ErrTierPending
+	switch {
+	case assigned != nil && s.tierRank(*assigned) > s.tierRank(tier):
+		return *assigned, billing.TrustLevelExplicit, nil
+	case tier == DefaultTrustLevel:
+		return tier, billing.TrustLevelDefault, nil
 	}
-	return DefaultTrustLevel, nil
+	return tier, billing.TrustLevelRule, nil
 }
 
 func (s Settings) earnedTier(currency string, paid int64, first *time.Time, now time.Time) (string, *time.Time) {

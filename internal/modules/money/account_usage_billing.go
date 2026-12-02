@@ -261,7 +261,7 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 	now := s.now()
 	accounts := make([]account, 0, len(inputs))
 	for _, in := range inputs {
-		tier, err := merchantconfig.EffectiveTier(in.AssignedTier, in.EarnedTier, in.TierWaiting)
+		tier, _, err := settings.EffectiveTier(in.AssignedTier, in.EarnedTier, in.TierWaiting)
 		if errors.Is(err, merchantconfig.ErrTierPending) {
 			continue // Its terms are read once its tier is.
 		}
@@ -579,7 +579,7 @@ func (s *MoneyService) resolveUsageTerms(ctx context.Context, q *gen.Queries, ro
 	if err != nil {
 		return terms, err
 	}
-	tier, err := trustTier(ctx, q, row.MerchantID, row.CustomerID, row.Currency)
+	tier, err := trustTier(ctx, q, settings, row.MerchantID, row.CustomerID, row.Currency)
 	if err != nil {
 		return terms, err
 	}
