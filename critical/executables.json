@@ -4090,6 +4090,9 @@
     ],
     "OR-J62-S08": [
       "TestBlocks/OR-J62-S08/a-causes-finding-closes-once-nothing-waits-on-it"
+    ],
+    "OR-J38-S128": [
+      "TestMerchantConsole/OR-J38-S128/console-erasure-hold-says-what-clearing-it-erases-and-who-may"
     ]
   }
 }

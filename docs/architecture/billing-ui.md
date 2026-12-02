@@ -137,6 +137,7 @@ access says what the customer loses.
 Checks:
 - `TypedConfirmDialog` guards an import's Apply (`src/admin/pages/imports/detail.tsx`), ending a membership (`src/admin/pages/subscriptions/detail.tsx`) and deleting an alert webhook (`src/admin/pages/settings/notifications.tsx`).
 - OR-J38-S41: ending access states its effect; clearing a hold confirms it.
+- OR-J38-S128: an erasure hold says the waiting contact erasures run once it is cleared, permanently deleting their message logs and notification history, and that clearing it in the console needs both configuration's and the customer directory's manage: the console clears every hold through the hold route, which also takes the root unlock.
 
 ## Tests
 
@@ -144,7 +145,7 @@ Checks:
   `critical/client.spec.ts` in Chromium against an OpenRails engine over real HTTP
   and PostgreSQL.
 - `TestMerchantConsole` (OR-J38-S30, OR-J38-S33, OR-J38-S34, OR-J38-S41, OR-J38-S53 to
-  OR-J38-S58, OR-J38-S85, OR-J38-S99 to OR-J38-S101, OR-J38-S120 to OR-J38-S126) runs
+  OR-J38-S58, OR-J38-S85, OR-J38-S99 to OR-J38-S101, OR-J38-S120 to OR-J38-S126, OR-J38-S128) runs
   `critical/admin/console.spec.ts` against the built admin. `TestConsoleRefresh`
   (OR-J38-S49, OR-J38-S50, OR-J42-S49, OR-J42-S50, OR-J42-S53, OR-J42-S55, OR-J42-S56),
   `TestDashboardReports` (OR-J38-S62 to OR-J38-S64), `TestKnownThroughMetrics`

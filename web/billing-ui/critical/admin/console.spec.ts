@@ -430,7 +430,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   await clear.getByLabel("Reason (required)").fill("Reviewed the revokes")
   await clear.getByRole("button", { name: "Clear hold" }).click()
   await expect(page.getByText("Hold cleared")).toBeVisible()
-  await expect(page.getByText("Holds on refunds and cancels")).toHaveCount(0)
+  await expect(page.getByText("Holds", { exact: true })).toHaveCount(0)
 
   await open(page, `/subscriptions/${fx.subscription}`)
   await expect(
@@ -1790,7 +1790,7 @@ test("console-holds-show-the-deployments-trip-and-when-it-ends", async ({
   // Another merchant tripped the deployment's breaker: this merchant's
   // refunds and cancels are held too, for a day from the trip.
   await open(page, "/ops")
-  await expect(page.getByText("Holds on refunds and cancels")).toBeVisible()
+  await expect(page.getByText("Holds", { exact: true })).toBeVisible()
   const hold = page.locator('[data-hold-scope="deployment"]')
   await expect(hold).toContainText(
     "All merchants together reached the deployment's limit of 4 refunds, revokes or cancels in an hour. They are paused at every merchant until about"
@@ -1877,6 +1877,40 @@ test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
   expect(keys).toHaveLength(6)
   expect(keys[4]).not.toBe(keys[2])
   expect(keys[5]).not.toBe(keys[4])
+})
+
+test("console-erasure-hold-says-what-clearing-it-erases-and-who-may", async ({
+  page,
+}) => {
+  // The directory's second contact erasure waits under the erasure hold.
+  await open(page, "/ops")
+  await expect(page.getByText("Holds", { exact: true })).toBeVisible()
+  const hold = page.locator('[data-hold-scope="erasure"]')
+  await expect(hold).toContainText(
+    "Contact erasures reached the limit of 1 in an hour. The rest wait until someone clears the hold."
+  )
+  await expect(hold).not.toContainText("refunds")
+  // Clearing runs the waiting erasures, for whoever also manages the
+  // customer directory.
+  await hold.getByRole("button", { name: "Clear hold" }).click()
+  const clear = page.getByRole("dialog")
+  await expect(clear).toContainText(
+    "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and the customer directory."
+  )
+  await expect(clear).not.toContainText("Refunds, revokes and cancels")
+  await clear.getByLabel("Reason (required)").fill("Reviewed the erasures")
+  await clear.getByRole("button", { name: "Clear hold" }).click()
+  await expect(clear.getByRole("alert")).toHaveText(
+    "Clearing a contact-erasure hold also needs permission to manage the customer directory."
+  )
+  await clear.getByRole("button", { name: "Cancel" }).click()
+
+  await open(page, "/ops", "directory")
+  await hold.getByRole("button", { name: "Clear hold" }).click()
+  await clear.getByLabel("Reason (required)").fill("Reviewed the erasures")
+  await clear.getByRole("button", { name: "Clear hold" }).click()
+  await expect(page.getByText("Hold cleared")).toBeVisible()
+  await expect(hold).toHaveCount(0)
 })
 
 test.describe(() => {
