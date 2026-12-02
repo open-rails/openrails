@@ -40,7 +40,7 @@ func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingPr
 		return row, err
 	}
 	customer, err := uuid.Parse(terms.UserID)
-	if err != nil || customer == uuid.Nil || terms.InvoiceID == uuid.Nil || p.PriceID != nil || terms.Instrument.PSPID != target {
+	if err != nil || customer == uuid.Nil || (terms.InvoiceID == uuid.Nil) == (terms.CheckoutSessionID == uuid.Nil) || p.PriceID != nil || terms.Instrument.PSPID != target {
 		return row, errors.New("sale admission coordinates contradict requested purchase")
 	}
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -55,7 +55,7 @@ func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingPr
 			if err != nil {
 				return err
 			}
-			if accepted.CollectionAttemptID != terms.CollectionAttemptID || accepted.UserID != terms.UserID || accepted.RequestFingerprint != terms.RequestFingerprint || accepted.PaymentMethodID != terms.PaymentMethodID || accepted.Instrument.PSPID != terms.Instrument.PSPID {
+			if !sameSaleAdmission(accepted, terms) {
 				return apperr.Conflictf("purchase key belongs to another accepted purchase")
 			}
 			row = previous
@@ -88,10 +88,17 @@ func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingPr
 		if err != nil {
 			return err
 		}
-		if accepted.CollectionAttemptID != terms.CollectionAttemptID || accepted.UserID != terms.UserID || accepted.RequestFingerprint != terms.RequestFingerprint || accepted.PaymentMethodID != terms.PaymentMethodID || accepted.Instrument.PSPID != terms.Instrument.PSPID {
+		if !sameSaleAdmission(accepted, terms) {
 			return apperr.Conflictf("purchase key belongs to another accepted purchase")
 		}
 		return nil
 	})
 	return row, err
+}
+
+func sameSaleAdmission(accepted, terms payments.NMISalePayload) bool {
+	return accepted.CollectionAttemptID == terms.CollectionAttemptID && accepted.InvoiceID == terms.InvoiceID &&
+		accepted.CheckoutSessionID == terms.CheckoutSessionID && accepted.UserID == terms.UserID &&
+		accepted.RequestFingerprint == terms.RequestFingerprint && accepted.PaymentMethodID == terms.PaymentMethodID &&
+		accepted.Instrument.PSPID == terms.Instrument.PSPID
 }

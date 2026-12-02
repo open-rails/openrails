@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
@@ -85,6 +86,7 @@ func (s *CollectionAttemptService) SettleSolanaTransfer(ctx context.Context, ref
 			receipt.Disposition, receipt.ReviewReason, receipt.PaymentID = solanamodule.Duplicate, solanamodule.ReasonClaimedElsewhere, nil
 			err = ledger.Record(ctx, receipt, now)
 		case err != nil && !transientSettleError(err):
+			s.db.Log.WarnContext(ctx, "Solana transfer could not settle its checkout or invoice", "collection_attempt_id", session.ID.String(), logx.Err(err))
 			receipt.Disposition, receipt.ReviewReason, receipt.PaymentID = solanamodule.Review, solanamodule.ReasonSettleFailed, nil
 			if err = ledger.Record(ctx, receipt, now); errors.Is(err, solanamodule.ErrSignatureClaimed) {
 				receipt.Disposition, receipt.ReviewReason = solanamodule.Duplicate, solanamodule.ReasonClaimedElsewhere

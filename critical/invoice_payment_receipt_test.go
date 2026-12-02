@@ -118,7 +118,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 			Currency        string                      `json:"currency"`
 		}
 		require.NoError(t, json.Unmarshal(raw, &receipt))
-		require.Equal(t, &invoice.ID, receipt.InvoiceID)
+		require.Equal(t, invoice.ID, receipt.InvoiceID)
 		require.Equal(t, customer, receipt.CustomerID)
 		require.False(t, receipt.AttemptID.IsZero())
 		require.Contains(t, string(raw), `"attempt_id":"cat_`)

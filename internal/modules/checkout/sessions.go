@@ -50,7 +50,7 @@ type CreateInput struct {
 	Lines         []billing.InvoiceLineParams
 	FromCart      bool
 	ExpectedTotal *int64
-	Charge        bool
+	CheckPayment  func(context.Context, *invoices.Quote) error
 	Key           string
 	Digest        []byte
 	LinesDigest   []byte
@@ -195,8 +195,13 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 			return invoices.ErrTotalChanged
 		}
 		unit := invoices.InMerchantUnit(quote.Currency)
-		if in.Charge && (unit || quote.Total == 0) {
-			return apperr.Invalidf("this checkout completes without a provider payment").WithParam("payment")
+		if in.CheckPayment != nil {
+			if unit || quote.Total == 0 {
+				return apperr.Invalidf("this checkout completes without a provider payment").WithParam("payment")
+			}
+			if err := in.CheckPayment(ctx, quote); err != nil {
+				return err
+			}
 		}
 		params := gen.CreateCheckoutSessionParams{
 			MerchantID: merchantID, CustomerID: in.CustomerID, Origin: string(in.Origin), Currency: quote.Currency,
