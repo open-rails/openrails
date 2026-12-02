@@ -6008,6 +6008,11 @@
       "name": "OPENRAILS_CONFIG names the configuration file when --config is unset"
     },
     {
+      "id": "OR-J04-S104",
+      "journey": "J04",
+      "name": "the metrics report the event store as an optional dependency that goes down and comes back"
+    },
+    {
       "id": "OR-J04-S103",
       "journey": "J04",
       "name": "a database that refuses the server's password or names no database fails boot at once"

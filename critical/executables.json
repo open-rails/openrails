@@ -3826,6 +3826,9 @@
     "OR-J04-S102": [
       "TestHostDeps/OR-J04-S102/OPENRAILS_CONFIG-names-the-configuration-file-when-config-is-unset"
     ],
+    "OR-J04-S104": [
+      "TestHostDeps/OR-J04-S104/the-metrics-report-the-event-store-as-an-optional-dependency-that-goes-down-and-comes-back"
+    ],
     "OR-J04-S103": [
       "TestHostDeps/OR-J04-S103/a-database-that-refuses-the-servers-password-or-names-no-database-fails-boot-at-once",
       "TestHostDeps/OR-J04-S103/a-database-that-refuses-the-servers-password-or-names-no-database-fails-boot-at-once/wrong-password",

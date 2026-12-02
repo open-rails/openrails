@@ -5,6 +5,9 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,6 +48,56 @@ func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe 
 }
 
 func TestHostDeps(t *testing.T) {
+	t.Run("OR-J04-S104/the-metrics-report-the-event-store-as-an-optional-dependency-that-goes-down-and-comes-back", func(t *testing.T) {
+		w := newWorld(t)
+		proxy := newStorageLink(t, os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR"))
+		address := proxy.listener.Addr().String()
+		keys := t.TempDir()
+		writeSigningKeys(t, keys)
+		writeTOTPKey(t, keys)
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		metricsPort := listener.Addr().(*net.TCPAddr).Port
+		require.NoError(t, listener.Close())
+		serverURL, log, _ := runServer(t, w, keys, map[string]any{
+			"metrics_port": metricsPort,
+			"clickhouse":   map[string]string{"url": "clickhouse://" + address + "/" + w.schema},
+		})
+		client := &http.Client{Timeout: 5 * time.Second}
+		get := func(target string) (int, string) {
+			response, err := client.Get(target)
+			if err != nil {
+				return 0, ""
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				return 0, ""
+			}
+			return response.StatusCode, string(body)
+		}
+		ready := func() bool {
+			status, _ := get(serverURL + "/health/ready")
+			return status == http.StatusOK
+		}
+		require.Eventually(t, ready, 90*time.Second, 200*time.Millisecond, "the server becomes ready: %s", log)
+		metric := func(value int) bool {
+			status, body := get(fmt.Sprintf("http://127.0.0.1:%d/metrics", metricsPort))
+			return status == http.StatusOK && strings.Contains(body, fmt.Sprintf("openrails_dependency_up{dependency=\"clickhouse\",class=\"optional\"} %d\n", value))
+		}
+		require.Eventually(t, func() bool { return metric(1) }, 30*time.Second, 200*time.Millisecond, "the event store is reported up as optional: %s", log)
+		proxy.cut()
+		require.Eventually(t, func() bool {
+			assert.True(t, ready(), "an event store outage never fails readiness: %s", log)
+			return metric(0)
+		}, 30*time.Second, 200*time.Millisecond, "the event store is reported down: %s", log)
+		require.True(t, ready(), "the server stays ready while the event store is down: %s", log)
+		newStorageLink(t, os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR"), address)
+		require.Eventually(t, func() bool {
+			assert.True(t, ready(), "the server stays ready during recovery: %s", log)
+			return metric(1)
+		}, 45*time.Second, 200*time.Millisecond, "the event store is reported up again: %s", log)
+	})
 	t.Run("OR-J04-S103/a-database-that-refuses-the-servers-password-or-names-no-database-fails-boot-at-once", func(t *testing.T) {
 		binary := os.Getenv("OPENRAILS_CRITICAL_CLI_BINARY")
 		require.NotEmpty(t, binary)
