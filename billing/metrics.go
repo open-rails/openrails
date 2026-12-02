@@ -115,9 +115,10 @@ type MetricsBatchAnswer struct {
 
 // MetricsPageAnswer is a page as the server settled it: its range as
 // resolved in the merchant's timezone, the currencies with activity there,
-// the most cash first, the one applied (null when none has activity), the
-// products its product picker offers and each PSP's known-through at the
-// read.
+// the most cash first (with the event store out of reach, also the one
+// asked, whose activity may be usage alone), the one applied (null when none
+// has activity), the products its product picker offers and each PSP's
+// known-through at the read.
 type MetricsPageAnswer struct {
 	Range      MetricsResultRange   `json:"range"`
 	Timezone   string               `json:"timezone"`

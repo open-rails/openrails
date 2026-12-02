@@ -172,7 +172,8 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 // page settles a page: its range as resolved, and its currency, the one
 // asked, else the range's with the most cash (major units); currencies with
 // activity there come first by cash, then those customers hold in the
-// merchant's own units.
+// merchant's own units. With the event store out of reach the currency asked
+// is kept, listed last if missing: its activity may be usage alone.
 func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, page *billing.MetricsPage, allow func(*Plan) error) (Page, error) {
 	withoutUsage := []string{"cash", "credits_sold", "mrr"}
 	activity := billing.QueryMetricsParams{Measures: append(withoutUsage, "usage_charged"), By: []string{"currency"}, Range: &page.Range}
@@ -185,7 +186,8 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 		return Page{}, invalid
 	}
 	res, err := s.Execute(ctx, plan)
-	if errors.Is(err, eventstore.ErrUnavailable) {
+	usageUnknown := errors.Is(err, eventstore.ErrUnavailable)
+	if usageUnknown {
 		// The store out of reach fails only the usage lines: the page's
 		// currencies are settled from what PostgreSQL holds.
 		activity.Measures = withoutUsage
@@ -231,6 +233,12 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 		}
 	}
 	out.Currency = string(page.Currency)
+	if asked, ok := moneyutil.LookupCurrency(out.Currency); ok && usageUnknown {
+		out.Currency = asked.Code
+		if !slices.Contains(out.Currencies, out.Currency) {
+			out.Currencies = append(out.Currencies, out.Currency)
+		}
+	}
 	if out.Currency == "" || !slices.Contains(out.Currencies, out.Currency) {
 		out.Currency = ""
 		if len(out.Currencies) > 0 {
