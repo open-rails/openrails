@@ -14,31 +14,22 @@ import (
 
 const getAdmissionCapacity = `-- name: GetAdmissionCapacity :one
 SELECT
-    (a.credits_posted - a.debits_posted)::bigint AS balance,
+    b.amount AS balance,
     COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
-              WHERE p.merchant_id = a.merchant_id AND p.customer_id = a.customer_id AND p.currency = a.currency), 0)::bigint AS pending,
+              WHERE p.merchant_id = b.merchant_id AND p.customer_id = b.customer_id AND p.currency = b.currency), 0)::bigint AS pending,
     -- A revoked collection agreement leaves only the balance to spend.
     CASE WHEN s.collection_revoked_at IS NULL THEN COALESCE(s.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(s.credit_limit_amount, 0)::bigint AS credit_limit_amount,
     COALESCE(s.credit_limit_override, false)::boolean AS credit_limit_override,
-    -- The customer's own arrears account, in the same point lookup. Debt is a
-    -- negative arrears balance, so exposure is (debits - credits), floored at 0.
-    COALESCE(GREATEST(ar.debits_posted - ar.credits_posted, 0), 0)::bigint AS outstanding_owed
-FROM billing.ledger_accounts a
+    GREATEST(b.owed, 0)::bigint AS outstanding_owed
+FROM billing.balances b
 LEFT JOIN billing.money_settings s
-  ON s.merchant_id = a.merchant_id
- AND s.customer_id = a.customer_id
- AND s.currency = a.currency
-LEFT JOIN billing.ledger_accounts ar
-  ON ar.merchant_id = a.merchant_id
- AND ar.customer_id = a.customer_id
- AND ar.currency = a.currency
- AND ar.account_type = 'customer_owed'
-WHERE a.merchant_id = $1::uuid
-  AND a.customer_id = $2::uuid
-  AND a.currency = $3::text
-  AND a.account_type = 'customer_units'
-LIMIT 1
+  ON s.merchant_id = b.merchant_id
+ AND s.customer_id = b.customer_id
+ AND s.currency = b.currency
+WHERE b.merchant_id = $1::uuid
+  AND b.customer_id = $2::uuid
+  AND b.currency = $3::text
 `
 
 type GetAdmissionCapacityParams struct {
@@ -56,9 +47,9 @@ type GetAdmissionCapacityRow struct {
 	OutstandingOwed     int64
 }
 
-// Affordability snapshot: customer_units counters, pending usage,
-// money_settings (missing = prepaid, no credit line) and outstanding owed;
-// the running charges' accrual is ledger.Accrued's.
+// Affordability snapshot in one point lookup: the customer's balance and
+// what it owes, pending usage, and money_settings (missing = prepaid, no
+// credit line); the running charges' accrual is balance.Accrued's.
 func (q *Queries) GetAdmissionCapacity(ctx context.Context, arg GetAdmissionCapacityParams) (GetAdmissionCapacityRow, error) {
 	row := q.db.QueryRow(ctx, getAdmissionCapacity, arg.MerchantID, arg.CustomerID, arg.Currency)
 	var i GetAdmissionCapacityRow
@@ -265,9 +256,8 @@ func (q *Queries) ListCustomerSettingsAccounts(ctx context.Context, arg ListCust
 const listCustomersBalanceCurrencies = `-- name: ListCustomersBalanceCurrencies :many
 SELECT DISTINCT customer_id::uuid AS customer_id, currency::text AS currency
 FROM (
-    SELECT customer_id, currency FROM billing.ledger_accounts
+    SELECT customer_id, currency FROM billing.balances
     WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-      AND account_type = 'customer_units'
     UNION ALL
     SELECT customer_id, currency FROM billing.money_settings
     WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
@@ -319,11 +309,10 @@ func (q *Queries) ListCustomersBalanceCurrencies(ctx context.Context, arg ListCu
 }
 
 const listCustomersMoneyAccounts = `-- name: ListCustomersMoneyAccounts :many
-SELECT a.customer_id::uuid AS customer_id, a.currency, a.account_type, (a.credits_posted - a.debits_posted)::bigint AS balance
-FROM billing.ledger_accounts a
-WHERE a.merchant_id = $1::uuid AND a.customer_id = ANY($2::uuid[])
-  AND a.account_type IN ('customer_units', 'customer_owed')
-ORDER BY a.customer_id, a.currency, a.account_type
+SELECT b.customer_id::uuid AS customer_id, b.currency, b.amount, b.owed
+FROM billing.balances b
+WHERE b.merchant_id = $1::uuid AND b.customer_id = ANY($2::uuid[])
+ORDER BY b.customer_id, b.currency
 LIMIT $3::int
 `
 
@@ -334,14 +323,14 @@ type ListCustomersMoneyAccountsParams struct {
 }
 
 type ListCustomersMoneyAccountsRow struct {
-	CustomerID  uuid.UUID
-	Currency    string
-	AccountType string
-	Balance     int64
+	CustomerID uuid.UUID
+	Currency   string
+	Amount     int64
+	Owed       int64
 }
 
-// The named customers' balance and arrears accounts with their O(1)
-// balances: at most two per customer and registered currency.
+// The named customers' balances and what they owe, one row per customer and
+// currency.
 func (q *Queries) ListCustomersMoneyAccounts(ctx context.Context, arg ListCustomersMoneyAccountsParams) ([]ListCustomersMoneyAccountsRow, error) {
 	rows, err := q.db.Query(ctx, listCustomersMoneyAccounts, arg.MerchantID, arg.CustomerIds, arg.RowLimit)
 	if err != nil {
@@ -354,8 +343,8 @@ func (q *Queries) ListCustomersMoneyAccounts(ctx context.Context, arg ListCustom
 		if err := rows.Scan(
 			&i.CustomerID,
 			&i.Currency,
-			&i.AccountType,
-			&i.Balance,
+			&i.Amount,
+			&i.Owed,
 		); err != nil {
 			return nil, err
 		}
@@ -508,22 +497,18 @@ func (q *Queries) ListMoneyAccountSettingsByCustomer(ctx context.Context, arg Li
 const listViewCapacities = `-- name: ListViewCapacities :many
 SELECT
     c.id::uuid AS customer_id,
-    COALESCE(a.credits_posted - a.debits_posted, 0)::bigint AS balance,
+    COALESCE(b.amount, 0)::bigint AS balance,
     COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
               WHERE p.merchant_id = $1::uuid AND p.customer_id = c.id AND p.currency = $2::text), 0)::bigint AS pending,
     CASE WHEN s.collection_revoked_at IS NULL THEN COALESCE(s.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(s.credit_limit_amount, 0)::bigint AS credit_limit_amount,
     COALESCE(s.credit_limit_override, false)::boolean AS credit_limit_override,
-    COALESCE(GREATEST(ar.debits_posted - ar.credits_posted, 0), 0)::bigint AS outstanding_owed
+    GREATEST(COALESCE(b.owed, 0), 0)::bigint AS outstanding_owed
 FROM unnest($3::uuid[]) AS c(id)
-LEFT JOIN billing.ledger_accounts a
-  ON a.merchant_id = $1::uuid AND a.customer_id = c.id
- AND a.currency = $2::text AND a.account_type = 'customer_units'
+LEFT JOIN billing.balances b
+  ON b.merchant_id = $1::uuid AND b.customer_id = c.id AND b.currency = $2::text
 LEFT JOIN billing.money_settings s
   ON s.merchant_id = $1::uuid AND s.customer_id = c.id AND s.currency = $2::text
-LEFT JOIN billing.ledger_accounts ar
-  ON ar.merchant_id = $1::uuid AND ar.customer_id = c.id
- AND ar.currency = $2::text AND ar.account_type = 'customer_owed'
 `
 
 type ListViewCapacitiesParams struct {
@@ -543,7 +528,7 @@ type ListViewCapacitiesRow struct {
 }
 
 // GetAdmissionCapacity for many customers in one currency, as gates' views
-// start from. A customer with no balance account has none.
+// start from. A customer with no balance row has none.
 func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacitiesParams) ([]ListViewCapacitiesRow, error) {
 	rows, err := q.db.Query(ctx, listViewCapacities, arg.MerchantID, arg.Currency, arg.CustomerIds)
 	if err != nil {

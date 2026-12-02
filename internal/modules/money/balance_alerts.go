@@ -127,7 +127,7 @@ func (s *MoneyService) viewBalance(ctx context.Context, q *gen.Queries, bal *mod
 	var err error
 	lines := runningLines(charges)
 	v.accrualRate = lines.ratePerHour
-	if v.owed, err = s.moneyLedger(q, bal.MerchantID).OutstandingOwed(ctx, bal.CustomerID, bal.Currency); err != nil {
+	if v.owed, err = s.balances(q, bal.MerchantID).Owed(ctx, bal.CustomerID, bal.Currency); err != nil {
 		return v, err
 	}
 	settings, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: bal.MerchantID, CustomerID: bal.CustomerID, Currency: bal.Currency})

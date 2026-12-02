@@ -21,8 +21,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/stripefees"
 )
 
 // AttachNMIChargeback books an unmatched case against the charge the operator
@@ -118,10 +118,10 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 			if err != nil {
 				return fmt.Errorf("attach dispute payment: %w", err)
 			}
-			if err := paymentlog.DisputeChanged(ctx, q, &old, &dispute); err != nil {
+			if err := stripefees.DisputeChanged(ctx, q, &old, &dispute); err != nil {
 				return err
 			}
-			if err := disputejob.QueueProtection(ctx, txDB, mid.UUID(), disputejob.SubjectDispute, disputeID); err != nil {
+			if err := disputejob.QueueProtection(ctx, txDB, mid.UUID(), disputeID); err != nil {
 				return err
 			}
 			return disputejob.QueueMonitor(ctx, txDB, mid.UUID(), dispute.PspID)

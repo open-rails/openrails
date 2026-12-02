@@ -174,9 +174,6 @@
     "OR-J09-S01": [
       "TestCheckout/OR-J09-S01/real-charge-invoice-access-and-committed-event"
     ],
-    "OR-J34-S55": [
-      "TestExternalChargeBreaker/OR-J34-S55/the-next-new-charge-waits-before-reaching-the-gateway"
-    ],
     "OR-J09-S02": [
       "TestCheckoutBoundaries/OR-J09-S02/customer-challenge-settles-only-after-confirmation"
     ],
@@ -506,12 +503,21 @@
     "OR-J22-S63": [
       "TestCreditLotCounters/OR-J22-S63/expired-credit-follows-its-original-payment-through-dispute-recovery"
     ],
+    "OR-J22-S64": [
+      "TestBalance/OR-J22-S64/a-balance-is-its-lots-and-transactions"
+    ],
+    "OR-J22-S65": [
+      "TestBalance/OR-J22-S65/concurrent-spend-expiry-and-refund-on-one-customer-commit-in-order-and-other-customers-never-wait"
+    ],
+    "OR-J22-S66": [
+      "TestBalance/OR-J22-S66/a-units-scale-is-its-lots-and-survives-a-restart"
+    ],
     "OR-J22-S03": [
       "TestCreditExpiry/OR-J22-S03/usage-before-a-lapse-spends-the-lot-before-it-expires"
     ],
     "OR-J22-S04": [
       "TestCreditAtomicity/OR-J22-S04/batch-conflict-rolls-back-ledger-and-events",
-      "TestLedgerMaintenance/OR-J22-S04/concurrent-credit-replay-and-manual-ledger-diagnostic"
+      "TestLedgerMaintenance/OR-J22-S04/concurrent-credit-replay-and-manual-balance-diagnostic"
     ],
     "OR-J23-S04": [
       "TestHostTransactions/OR-J23-S04/host-transaction-owns-financial-commit"
@@ -544,7 +550,7 @@
       "TestLimitDecisions/OR-J23-S14/a-request-past-the-balance-or-a-monthly-spend-cap-takes-from-neither"
     ],
     "OR-J23-S16": [
-      "TestLimitDecisions/OR-J23-S16/an-overrun-settles-past-capacity-and-records-reached-once"
+      "TestLimitDecisions/OR-J23-S16/an-overrun-settles-past-capacity-and-refuses-until-a-refill"
     ],
     "OR-J23-S17": [
       "TestLimitDecisions/OR-J23-S17/a-delegated-invoker-is-refused-and-takes-nothing"
@@ -774,11 +780,12 @@
     ],
     "OR-J31-S02": [
       "TestBillingArchive/OR-J31-S02/wrong-merchant-corrupt-and-occupied-target-refuse-atomically",
-      "TestLedgerMaintenance/OR-J31-S02/restore-ledger-is-validated-at-commit",
-      "TestLedgerMaintenance/OR-J31-S02/restore-ledger-is-validated-at-commit/valid",
-      "TestLedgerMaintenance/OR-J31-S02/restore-ledger-is-validated-at-commit/unfinished",
-      "TestLedgerMaintenance/OR-J31-S02/restore-ledger-is-validated-at-commit/malformed",
-      "TestLedgerMaintenance/OR-J31-S02/restore-ledger-is-validated-at-commit/changed-after-finish"
+      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit",
+      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/valid",
+      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/unfinished",
+      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/balance",
+      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/lot",
+      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/changed-after-finish"
     ],
     "OR-J31-S03": [
       "TestBillingArchive/OR-J31-S03/restored-custody-cannot-charge-before-explicit-arm"
@@ -801,17 +808,20 @@
     "OR-J31-S17": [
       "TestBillingArchive/OR-J31-S17/a-destination-holding-any-merchant-table-is-not-empty"
     ],
+    "OR-J31-S18": [
+      "TestBillingArchive/OR-J31-S18/a-merchant-that-approved-a-proposal-exports-and-restores"
+    ],
     "OR-J32-S01": [
       "TestMerchantHost/OR-J32-S01/provision-find-list-rename-retains-identity"
     ],
     "OR-J32-S02": [
-      "TestMerchantHost/OR-J32-S02/concurrent-name-claim-and-cooldown"
+      "TestMerchantHost/OR-J32-S02/concurrent-name-claim-has-one-winner-and-renames-again-at-once"
     ],
     "OR-J32-S03": [
-      "TestMerchantHost/OR-J32-S03/used-retirement-refused-and-deletion-closes-authority"
+      "TestMerchantHost/OR-J32-S03/used-merchant-deletion-refused-and-deletion-closes-authority"
     ],
     "OR-J32-S04": [
-      "TestMerchantHost/OR-J32-S04/retirement-retry-preserves-reclaimed-name-owner"
+      "TestMerchantHost/OR-J32-S04/unused-deletion-retry-preserves-reclaimed-name-owner"
     ],
     "OR-J32-S05": [
       "TestMerchantHost/OR-J32-S05/cli-purge-queues-its-vault-cleanup"
@@ -827,6 +837,12 @@
     ],
     "OR-J32-S09": [
       "TestMerchantHost/OR-J32-S09/a-merchant-still-billing-its-customers-is-not-deleted"
+    ],
+    "OR-J32-S10": [
+      "TestMerchantHost/OR-J32-S10/a-renamed-merchant-answers-only-at-its-new-name"
+    ],
+    "OR-J32-S11": [
+      "TestMerchantHost/OR-J32-S11/deleting-a-merchant-deletes-its-permission-group"
     ],
     "OR-J34-S01": [
       "TestDestructiveControls/OR-J34-S01/ceiling-persists-original-actor-target-and-denied-effect"
@@ -862,7 +878,7 @@
       "TestDestructiveSafeguards/OR-J34-S42/an-archive-export-beside-a-pending-destructive-action-is-refused"
     ],
     "OR-J34-S43": [
-      "TestDestructiveSafeguards/OR-J34-S43/a-restore-waits-until-an-active-prune-finishes"
+      "TestDestructiveSafeguards/OR-J34-S43/a-prune-left-running-holds-no-restore-or-export"
     ],
     "OR-J34-S34": [
       "TestDestructiveSafeguards/OR-J34-S34/a-card-removal-counts-once-whoever-asks"
@@ -1023,6 +1039,12 @@
     ],
     "OR-J06-S147": [
       "TestMerchantConfigEdits/OR-J06-S147/a-refused-merchant-document-is-replaced-only-by-an-edit-naming-its-revision"
+    ],
+    "OR-J06-S148": [
+      "TestMerchantControls/OR-J06-S148/a-new-merchant-is-readonly-rebills-held-and-disarmed-on-its-row"
+    ],
+    "OR-J06-S149": [
+      "TestMerchantControls/OR-J06-S149/each-switch-change-is-recorded-with-its-actor-and-reason-and-takes-effect"
     ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
@@ -1588,7 +1610,7 @@
       "TestCredits/OR-J22-S12/a-staff-member-grants-a-full-batch-once-a-minute"
     ],
     "OR-J22-S10": [
-      "TestCreditLotCounters/OR-J22-S10/lot-view-equals-ledger-counters"
+      "TestCreditLotCounters/OR-J22-S10/lot-view-equals-its-transactions"
     ],
     "OR-J22-S11": [
       "TestCreditLotCounters/OR-J22-S11/refunded-credit-pack-raises-no-refunded-grant-finding"
@@ -1598,9 +1620,6 @@
     ],
     "OR-J22-S59": [
       "TestCreditBooksEdges/OR-J22-S59/packs-sell-read-and-move-by-archive"
-    ],
-    "OR-J40-S04": [
-      "TestCreditLotCounters/OR-J40-S04/unposted-deposit-is-not-spendable"
     ],
     "OR-J37-S10": [
       "TestFXRates/OR-J37-S10/a-published-rate-far-from-the-held-one-prices-nothing"
@@ -1929,25 +1948,25 @@
       "TestProviderTime/OR-J28-S16/access-restored-after-an-nmi-chargeback-survives-a-replayed-batch"
     ],
     "OR-J48-S13": [
-      "TestMerchantUnits/OR-J48-S13/a-unit-priced-invoices-revenue-is-its-lots-money-scheduled-per-currency"
+      "TestMerchantUnits/OR-J48-S13/a-unit-priced-invoices-revenue-is-its-lots-money-per-currency"
     ],
     "OR-J48-S14": [
-      "TestMerchantUnits/OR-J48-S14/a-chargeback-of-a-pack-reduces-the-schedules-its-spends-funded"
+      "TestMerchantUnits/OR-J48-S14/a-packs-chargeback-takes-its-spent-units-money-as-contra-and-the-line-keeps-its-revenue"
     ],
     "OR-J48-S15": [
       "TestMerchantUnits/OR-J48-S15/a-line-paid-with-given-units-books-no-revenue"
     ],
     "OR-J48-S16": [
-      "TestMerchantUnits/OR-J48-S16/a-unit-lines-later-money-adds-to-its-schedule-and-the-audit-fails-money-with-none"
+      "TestMerchantUnits/OR-J48-S16/a-unit-lines-revenue-is-its-spends-lot-money-and-a-packs-chargeback-takes-the-consumed-share-as-contra"
     ],
     "OR-J48-S17": [
-      "TestMerchantUnits/OR-J48-S17/a-refund-of-a-pack-at-the-provider-reduces-the-schedules-its-spends-funded"
+      "TestMerchantUnits/OR-J48-S17/a-packs-refund-at-the-provider-takes-its-spent-units-money-as-refunds"
     ],
     "OR-J48-S18": [
-      "TestMerchantUnits/OR-J48-S18/a-packs-chargeback-splits-what-its-spends-earned-between-usage-and-a-schedule"
+      "TestMerchantUnits/OR-J48-S18/a-packs-chargeback-takes-what-its-usage-and-lines-earned-as-contra"
     ],
     "OR-J48-S19": [
-      "TestMerchantUnits/OR-J48-S19/a-chargeback-of-one-currencys-pack-reduces-only-that-currencys-schedule"
+      "TestMerchantUnits/OR-J48-S19/a-chargeback-of-one-currencys-pack-is-contra-in-that-currency-alone"
     ],
     "OR-J53-S01": [
       "TestReporting/OR-J53-S01/funnel-measures-agree-with-the-ones-they-replace-and-an-unknown-name-is-refused"
@@ -1993,6 +2012,9 @@
     "OR-J53-S14": [
       "TestForwardRevenue/OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-less-scheduled-cancels-at-the-cancel-and-rebill-rates-of-the-three-months-before"
     ],
+    "OR-J53-S15": [
+      "TestRevenueReport/OR-J53-S15/a-new-york-merchants-june-and-july-from-plans-a-purchase-credits-owed-and-fees"
+    ],
     "OR-J53-S16": [
       "TestChurnByPSP/OR-J53-S16/churn-per-psp-is-each-psps-subscriptions-and-a-move-between-psps-is-churn-on-neither"
     ],
@@ -2001,6 +2023,9 @@
     ],
     "OR-J53-S18": [
       "TestOverviewObserved/OR-J53-S18/a-forecast-whose-only-renewal-history-is-unobserved-assumes-the-involuntary-churn-for-failed-payments"
+    ],
+    "OR-J53-S19": [
+      "TestRevenueOnRead/OR-J53-S19/revenue-figures-plan-by-index-and-a-past-month-stays"
     ],
     "OR-J53-S20": [
       "TestOverviewObserved/OR-J53-S20/the-overviews-at-risk-mrr-is-dunning-and-card-expiry-each-subscription-once"
@@ -2146,7 +2171,7 @@
       "TestDisputes/OR-J46-S05/an-nmi-batch-records-every-entry"
     ],
     "OR-J46-S13": [
-      "TestDisputes/OR-J46-S13/the-rollup-equals-its-records-after-a-restore"
+      "TestDisputes/OR-J46-S13/a-restored-book-has-the-sources-program-standings"
     ],
     "OR-J46-S22": [
       "TestDisputes/OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-closest"
@@ -2181,6 +2206,9 @@
     ],
     "OR-J46-S30": [
       "TestDisputes/OR-J46-S30/a-chargeback-draws-other-lots-soonest-expiry-first-and-stops-at-zero"
+    ],
+    "OR-J46-S31": [
+      "TestDisputes/OR-J46-S31/the-program-ratios-are-read-from-the-records"
     ],
     "OR-J43-S08": [
       "TestOperationsHistory/OR-J43-S08/an-operation-is-recorded-before-its-provider-call-and-survives-a-crash"
@@ -2286,7 +2314,7 @@
       "TestRoutePermissions/OR-J01-S21/a-config-only-credential-cannot-approve-a-refund"
     ],
     "OR-J34-S32": [
-      "TestDestructiveReservations/OR-J34-S32/local-reservations-leave-external-capacity-available"
+      "TestDestructiveReservations/OR-J34-S32/a-reservation-that-never-starts-stops-holding-budget"
     ],
     "OR-J01-S22": [
       "TestRoutePermissions/OR-J01-S22/proposals-are-decided-with-the-pending-actions-permission-and-each-changes-own-route"
@@ -2298,7 +2326,7 @@
       "TestDirectoryAuthority/OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once-and-the-directory-can-provision-the-user-again"
     ],
     "OR-J34-S33": [
-      "TestDestructiveReservations/OR-J34-S33/a-local-reservation-can-start-during-an-external-hold"
+      "TestDestructiveReservations/OR-J34-S33/a-reservation-started-past-its-life-is-admitted-again"
     ],
     "OR-J01-S25": [
       "TestRoutePermissions/OR-J01-S25/an-approval-is-one-operation-however-many-changes-it-carries"
@@ -2506,29 +2534,8 @@
     "OR-J45-S19": [
       "TestCheckoutFailures/OR-J45-S19/a-burst-of-cards-on-one-account-from-many-networks-is-card-testing-kept-out-of-the-customer-figures"
     ],
-    "OR-J40-S01": [
-      "TestBooks/OR-J40-S01/every-account-type-has-one-book-and-class-and-the-general-ledger-holds-money"
-    ],
-    "OR-J40-S02": [
-      "TestBooks/OR-J40-S02/a-transfer-across-books-currencies-or-customers-is-refused"
-    ],
-    "OR-J40-S03": [
-      "TestBooks/OR-J40-S03/ledger-audit-catches-injected-counter-and-rollup-corruption"
-    ],
     "OR-J40-S06": [
-      "TestBooks/OR-J40-S06/concurrent-top-ups-of-customers-with-and-without-pending-usage-all-commit"
-    ],
-    "OR-J40-S08": [
-      "TestBooks/OR-J40-S08/a-ledger-transfer-and-an-mrr-change-in-either-order-both-commit"
-    ],
-    "OR-J40-S09": [
-      "TestBooks/OR-J40-S09/two-checkouts-and-a-usage-collection-in-opposite-lock-orders-all-commit"
-    ],
-    "OR-J40-S23": [
-      "TestBooks/OR-J40-S23/an-event-queued-before-or-after-a-ledger-transfer-both-commit"
-    ],
-    "OR-J40-S24": [
-      "TestBooks/OR-J40-S24/one-transaction-posting-for-two-merchants-in-either-order-both-commit"
+      "TestBalanceGuards/OR-J40-S06/concurrent-top-ups-of-customers-with-and-without-pending-usage-all-commit"
     ],
     "OR-J40-S40": [
       "TestProcessorFees/OR-J40-S40/a-stripe-charge-fee-and-a-dispute-fee-post-once-exactly"
@@ -2537,7 +2544,7 @@
       "TestProcessorFees/OR-J40-S41/a-prevention-refund-reads-through-its-dispute"
     ],
     "OR-J41-S01": [
-      "TestRevenueRecognition/OR-J41-S01/a-monthly-plan-bought-mid-month-books-cash-per-psp-and-recognises-at-the-boundary-and-the-end"
+      "TestRevenueRecognition/OR-J41-S01/a-monthly-plan-bought-mid-month-recognises-at-the-boundary-and-the-end"
     ],
     "OR-J41-S02": [
       "TestRevenueRecognition/OR-J41-S02/an-annual-calendar-plan-recognises-a-twelfth-a-month-and-a-zone-boundary-follows-dst"
@@ -2546,43 +2553,34 @@
       "TestRevenueRecognition/OR-J41-S03/lifetime-access-at-once-a-pass-ratable-and-seats-funded-per-seat"
     ],
     "OR-J41-S04": [
-      "TestRevenueRecognition/OR-J41-S04/provider-bills-book-cash-to-their-psp-and-non-cash-to-revenue-adjustments"
+      "TestRevenueRecognition/OR-J41-S04/provider-bills-recognise-their-service-and-non-cash-settlement-is-a-revenue-adjustment"
     ],
     "OR-J41-S05": [
       "TestRevenueRecognition/OR-J41-S05/a-seat-increase-defers-its-charge-over-the-rest-of-the-period"
     ],
-    "OR-J41-S06": [
-      "TestRevenueRecognition/OR-J41-S06/an-idle-pass-locks-no-schedule-and-a-replayed-boundary-posts-once"
-    ],
     "OR-J41-S07": [
-      "TestRevenueRecognition/OR-J41-S07/an-external-payment-books-to-external-receipts-and-a-payment-beyond-the-bill-stays-unapplied"
+      "TestRevenueRecognition/OR-J41-S07/an-external-payment-pays-its-bill-and-a-payment-beyond-the-bill-earns-nothing"
     ],
     "OR-J41-S08": [
       "TestRevenueRecognition/OR-J41-S08/an-immediate-cancellation-without-a-refund-forfeits-the-remainder"
     ],
     "OR-J41-S09": [
-      "TestRevenueRecognition/OR-J41-S09/a-usage-invoices-payment-books-its-cash-and-applies-it-to-the-receivable"
+      "TestRevenueRecognition/OR-J41-S09/a-usage-invoices-payment-settles-what-is-owed"
     ],
     "OR-J41-S10": [
-      "TestRevenueRecognition/OR-J41-S10/revoked-access-ends-its-schedule-and-an-undone-revocation-takes-the-forfeit-back"
+      "TestRevenueRecognition/OR-J41-S10/revoked-access-ends-its-line-and-earns-the-rest-there"
     ],
     "OR-J41-S11": [
-      "TestRevenueRecognition/OR-J41-S11/a-late-payment-on-an-invoice-another-holds-stays-unapplied"
+      "TestRevenueRecognition/OR-J41-S11/a-late-payment-on-an-invoice-another-holds-earns-nothing"
     ],
     "OR-J41-S12": [
-      "TestRevenueRecognition/OR-J41-S12/a-purchase-is-applied-over-the-access-its-grant-gives-and-a-replay-applies-an-invoice-with-no-schedule"
-    ],
-    "OR-J41-S13": [
-      "TestRevenueRecognition/OR-J41-S13/a-prune-that-hides-booked-money-or-a-recognising-subscription-raises-a-finding"
+      "TestRevenueRecognition/OR-J41-S12/a-purchase-earns-over-the-access-its-grant-gives-once-granted"
     ],
     "OR-J41-S14": [
-      "TestRevenueRecognition/OR-J41-S14/an-end-before-the-schedule-exists-reaches-it"
-    ],
-    "OR-J41-S15": [
-      "TestRevenueRecognition/OR-J41-S15/ledger-audit-fails-unscheduled-revenue-at-any-date-and-keeps-tax-a-warning"
+      "TestRevenueRecognition/OR-J41-S14/an-end-before-the-line-is-paid-reaches-it"
     ],
     "OR-J41-S16": [
-      "TestRevenueRecognition/OR-J41-S16/no-payment-is-applied-beyond-what-it-brought-when-its-invoice-is-applied-again"
+      "TestRevenueRecognition/OR-J41-S16/no-payment-funds-a-bill-beyond-what-it-brought"
     ],
     "OR-J40-S10": [
       "TestCreditBooks/OR-J40-S10/a-pack-releases-its-price-at-its-rate-and-the-last-credit-the-remainder"
@@ -2591,13 +2589,13 @@
       "TestCreditBooks/OR-J40-S11/credit-expiry-releases-the-unspent-value-to-breakage"
     ],
     "OR-J40-S12": [
-      "TestCreditBooks/OR-J40-S12/a-gift-spend-grosses-up-and-owed-is-repaid-at-face"
+      "TestCreditBooks/OR-J40-S12/owed-repaid-from-credit-below-its-face-is-a-revenue-adjustment"
     ],
     "OR-J40-S13": [
       "TestCreditBooks/OR-J40-S13/refunds-of-unspent-and-spent-credit-and-a-won-dispute"
     ],
     "OR-J40-S14": [
-      "TestCreditBooksEdges/OR-J40-S14/an-archive-with-a-partly-spent-pack-and-a-pack-from-before-the-books-restores"
+      "TestCreditBooksEdges/OR-J40-S14/an-archive-with-a-partly-spent-pack-and-a-gift-restores-their-lots-and-revenue"
     ],
     "OR-J40-S15": [
       "TestCreditBooksEdges/OR-J40-S15/a-credit-reversal-leaves-repaid-usage-owed-closed"
@@ -2607,19 +2605,10 @@
       "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units/after-repaying-owed",
       "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units"
     ],
-    "OR-J40-S17": [
-      "TestCreditBooksEdges/OR-J40-S17/owed-from-before-the-books-is-repaid-as-revenue-beside-the-receivable"
-    ],
     "OR-J40-S18": [
       "TestCreditBooksEdges/OR-J40-S18/refunds-in-pieces-strand-nothing-and-a-merchant-unit-lot-refunds-in-its-paid-currency/pieces",
       "TestCreditBooksEdges/OR-J40-S18/refunds-in-pieces-strand-nothing-and-a-merchant-unit-lot-refunds-in-its-paid-currency/merchant-unit",
       "TestCreditBooksEdges/OR-J40-S18/refunds-in-pieces-strand-nothing-and-a-merchant-unit-lot-refunds-in-its-paid-currency"
-    ],
-    "OR-J40-S25": [
-      "TestCreditBooksEdges/OR-J40-S25/a-lot-applied-beyond-its-payments-cash-fails-ledger-audit"
-    ],
-    "OR-J40-S26": [
-      "TestCreditBooksEdges/OR-J40-S26/a-lot-whose-payment-brought-no-cash-defers-nothing-and-raises-a-finding"
     ],
     "OR-J40-S42": [
       "TestCreditBooksEdges/OR-J40-S42/a-refund-of-spent-credit-records-zero-and-a-retry-keeps-later-purchases"
@@ -2631,16 +2620,10 @@
       "TestRevenueReversals/OR-J41-S19/a-full-refund-that-revokes-access-takes-unrecognised-revenue-first"
     ],
     "OR-J41-S20": [
-      "TestRevenueReversals/OR-J41-S20/a-chargeback-reduces-its-schedule-and-the-won-dispute-restores-it"
-    ],
-    "OR-J41-S21": [
-      "TestRevenueReversals/OR-J41-S21/a-writer-that-skips-the-poster-commits-and-ledger-audit-raises-a-finding"
+      "TestRevenueReversals/OR-J41-S20/a-chargeback-reduces-its-line-and-the-won-dispute-restores-it"
     ],
     "OR-J41-S22": [
-      "TestRevenueReversals/OR-J41-S22/a-duplicate-captures-refund-returns-it-from-unapplied-cash"
-    ],
-    "OR-J41-S23": [
-      "TestRevenueReversals/OR-J41-S23/a-first-missing-receipt-is-audited-and-can-still-be-refunded"
+      "TestRevenueReversals/OR-J41-S22/a-duplicate-captures-refund-earns-nothing-and-takes-nothing"
     ],
     "OR-J41-S24": [
       "TestRevenueReversals/OR-J41-S24/a-usage-invoices-refund-is-contra-and-its-chargeback-reopens-the-owed"
@@ -2655,37 +2638,25 @@
       "TestRevenueReversals/OR-J41-S27/a-mixed-credit-invoices-reversals-move-each-dollar-once"
     ],
     "OR-J41-S28": [
-      "TestRevenueReversals/OR-J41-S28/an-end-undone-after-a-refund-reinstates-no-forfeit-it-never-made"
+      "TestRevenueReversals/OR-J41-S28/a-partial-refund-at-the-revocation-takes-unrecognised-revenue-first"
     ],
     "OR-J41-S29": [
       "TestRevenueReversals/OR-J41-S29/a-refund-the-rail-confirms-later-is-dated-when-it-settled"
     ],
     "OR-J41-S30": [
-      "TestRevenueReversals/OR-J41-S30/a-timed-line-refunded-before-its-access-is-not-unscheduled"
+      "TestRevenueReversals/OR-J41-S30/a-timed-line-refunded-before-its-access-earns-nothing"
     ],
     "OR-J41-S31": [
       "TestRevenueReversals/OR-J41-S31/a-reversals-share-of-a-credit-lot-is-decided-when-it-settles"
     ],
-    "OR-J41-S32": [
-      "TestRevenueReversals/OR-J41-S32/a-reversal-posted-for-other-cash-than-its-amount-fails-ledger-audit"
-    ],
-    "OR-J41-S33": [
-      "TestRevenueReversals/OR-J41-S33/a-usage-payment-posts-and-a-missing-reversal-fails-the-audit"
-    ],
     "OR-J41-S34": [
-      "TestRevenueReversals/OR-J41-S34/a-refund-after-an-early-end-takes-the-forfeit-first"
+      "TestRevenueReversals/OR-J41-S34/a-refund-after-an-early-end-is-contra"
     ],
     "OR-J41-S35": [
       "TestRevenueReversals/OR-J41-S35/a-recovery-naming-no-chargeback-restores-the-oldest-and-never-fails"
     ],
     "OR-J41-S36": [
       "TestRevenueReversals/OR-J41-S36/a-provider-discount-never-reaches-a-credit-line"
-    ],
-    "OR-J41-S37": [
-      "TestRevenueReversals/OR-J41-S37/an-unbooked-unit-packs-refund-withdraws-its-units-and-books-its-cash-against-the-payment"
-    ],
-    "OR-J41-S38": [
-      "TestRevenueReversals/OR-J41-S38/an-unbooked-money-lots-refund-withdraws-its-units-and-books-its-cash-against-the-payment"
     ],
     "OR-J04-S80": [
       "TestBillingPass/OR-J04-S80/two-passes-started-together-one-scans-the-other-exits-and-neither-holds-a-session"
@@ -2724,7 +2695,7 @@
       "TestMerchantCurrencies/OR-J05-S10/a-restart-on-a-file-that-rescales-a-counted-unit-keeps-its-recorded-scale"
     ],
     "OR-J05-S11": [
-      "TestMerchantCurrencies/OR-J05-S11/a-catalog-that-names-a-unit-counts-it"
+      "TestMerchantCurrencies/OR-J05-S11/a-unit-only-prices-name-takes-a-rescaled-files-scale-on-restart"
     ],
     "OR-J05-S12": [
       "TestMerchantCurrencies/OR-J05-S12/a-units-first-count-reads-its-declaration-where-it-is-stored"
@@ -2790,7 +2761,7 @@
       "TestMerchantControls/OR-J06-S81/unreadable-controls-deny-writes-rebills-and-destructive-actions"
     ],
     "OR-J06-S83": [
-      "TestFindingAlerts/OR-J06-S83/a-provider-delete-hold-alerts-staff-once-and-local-cancels-continue"
+      "TestFindingAlerts/OR-J06-S83/customer-cancels-and-card-removals-share-the-merchant-quota-and-a-trip-alerts-staff-once"
     ],
     "OR-J06-S84": [
       "TestStandaloneAuthSurface/OR-J06-S84/auth-settings-beyond-the-key-path-refuse-boot"
@@ -2948,9 +2919,6 @@
       "TestUsageReceivable/OR-J40-S22/units-owed-equal-the-receivable-after-every-path/charged-back",
       "TestUsageReceivable/OR-J40-S22/units-owed-equal-the-receivable-after-every-path"
     ],
-    "OR-J40-S27": [
-      "TestUsageReceivable/OR-J40-S27/owed-from-before-the-books-is-collected-as-revenue-beside-running-charges"
-    ],
     "OR-J40-S28": [
       "TestUsageReceivable/OR-J40-S28/a-chargeback-of-a-usage-payment-reopens-owed-and-its-won-dispute-credits-what-the-customer-paid-again"
     ],
@@ -2960,9 +2928,6 @@
       "TestUsageReceivable/OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled/refund-chargeback-then-won",
       "TestUsageReceivable/OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled/refund-reserved-then-chargeback-then-won",
       "TestUsageReceivable/OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled"
-    ],
-    "OR-J40-S50": [
-      "TestBooksMeasures/OR-J40-S50/every-books-measure-answers-from-rollups-and-a-past-value-stays"
     ],
     "OR-J47-S01": [
       "TestCheckoutFunnel/OR-J47-S01/steps-are-recorded-where-the-customer-takes-them"
@@ -3242,6 +3207,12 @@
       "TestDailyPosting/OR-J24-S90/a-fall-is-credited-before-a-later-rise-is-spent-in-usd",
       "TestDailyPosting/OR-J24-S90/a-fall-is-credited-before-a-later-rise-is-spent-in-a-unit"
     ],
+    "OR-J24-S91": [
+      "TestLeaseVersions/OR-J24-S91/only-window-starts-the-clock-cannot-place-are-stored"
+    ],
+    "OR-J24-S92": [
+      "TestLeaseVersions/OR-J24-S92/a-lapsed-grant-counts-usage-in-the-windows-its-access-reached-used-or-not"
+    ],
     "OR-J25-S47": [
       "TestLowBalanceAmounts/OR-J25-S47/usage-that-leaves-the-amount-is-low"
     ],
@@ -3373,9 +3344,6 @@
     "OR-J39-S30": [
       "TestCustomerMessages/OR-J39-S30/erasing-a-customer-clears-its-notification-facts-from-the-event-log"
     ],
-    "OR-J39-S31": [
-      "TestCustomerMessages/OR-J39-S31/an-email-hold-pauses-delivery-without-spending-an-attempt"
-    ],
     "OR-J39-S32": [
       "TestCustomerMessages/OR-J39-S32/competing-workers-that-saw-the-same-receipt-send-once"
     ],
@@ -3458,13 +3426,7 @@
       "TestProcessorFees/OR-J40-S66/a-payout-notice-needs-no-read-and-keeps-the-payment-fee"
     ],
     "OR-J40-S64": [
-      "TestBooks/OR-J40-S64/the-books-derived-state-is-written-by-go-the-schema-keeps-only-guards"
-    ],
-    "OR-J40-S65": [
-      "TestBooks/OR-J40-S65/a-savepoint-rolled-back-keeps-no-rollup-and-a-host-transaction-keeps-its-own"
-    ],
-    "OR-J40-S63": [
-      "TestImportThroughput/OR-J40-S63/recording-a-payment-reads-its-ledger-legs-without-a-scan-of-the-merchants-legs-per-leg"
+      "TestBalanceGuards/OR-J40-S64/a-balances-derived-state-is-written-by-go-the-schema-keeps-only-guards"
     ],
     "OR-J56-S01": [
       "TestCCBillRecovery/OR-J56-S01/a-ccbill-renewal-names-the-one-price-billing-its-amount-currency-and-cycle"
@@ -3718,16 +3680,16 @@
       "TestLimitDecisions/OR-J23-S53/a-window-reads-the-same-units-however-often-the-store-has-run-the-read"
     ],
     "OR-J34-S45": [
-      "TestDestructiveBreaker/OR-J34-S45/local-cancels-remain-available-past-the-external-limit"
+      "TestDestructiveBreaker/OR-J34-S45/customer-cancels-past-the-merchant-quota-trip-its-breaker"
     ],
     "OR-J34-S46": [
       "TestDestructiveBreaker/OR-J34-S46/a-burst-spread-over-merchants-trips-the-deployment-and-refuses-every-merchant"
     ],
     "OR-J34-S47": [
-      "TestDestructiveBreaker/OR-J34-S47/a-held-provider-write-waits-while-local-access-changes-continue"
+      "TestDestructiveBreaker/OR-J34-S47/while-tripped-new-actions-are-refused-and-queued-provider-writes-wait"
     ],
     "OR-J34-S48": [
-      "TestDestructiveBreaker/OR-J34-S48/a-trip-ends-by-itself-once-its-window-rolls-back"
+      "TestDestructiveBreaker/OR-J34-S48/a-trip-holds-a-day-whatever-its-windows-and-a-reset-releases-it-at-once"
     ],
     "OR-J34-S49": [
       "TestDestructiveBreaker/OR-J34-S49/only-the-right-person-resets-a-trip-and-a-reset-restarts-its-windows",
@@ -3735,19 +3697,16 @@
       "TestDestructiveBreaker/OR-J34-S49/only-the-right-person-resets-a-trip-and-a-reset-restarts-its-windows/deployment"
     ],
     "OR-J34-S50": [
-      "TestDestructiveBreaker/OR-J34-S50/external-write-quotas-use-fixed-rolling-windows"
+      "TestDestructiveBreaker/OR-J34-S50/a-days-ordinary-churn-under-its-customers-quota-trips-nothing"
     ],
     "OR-J34-S51": [
-      "TestDestructiveBreaker/OR-J34-S51/concurrent-external-writes-admit-exactly-what-fits"
+      "TestDestructiveBreaker/OR-J34-S51/concurrent-cancels-at-the-edge-admit-exactly-what-fits"
     ],
     "OR-J34-S52": [
       "TestDestructiveBreaker/OR-J34-S52/every-merchant-lists-the-deployments-open-trip-and-when-it-ends"
     ],
-    "OR-J34-S53": [
-      "TestDestructiveBreaker/OR-J34-S53/charges-and-notifications-have-independent-dispatch-limits"
-    ],
-    "OR-J34-S54": [
-      "TestDestructiveBreaker/OR-J34-S54/an-admin-refund-burst-stops-before-the-provider"
+    "OR-J34-S56": [
+      "TestDestructiveBreaker/OR-J34-S56/an-approver-cannot-reset-the-trip-their-approved-writes-opened"
     ],
     "OR-J12-S75": [
       "TestNMIRecovery/OR-J12-S75/a-default-change-nmi-refuses-keeps-the-schedule-on-its-card"

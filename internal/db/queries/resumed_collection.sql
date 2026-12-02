@@ -8,7 +8,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.resumed_at IS NOT NU
   AND sub.status = 'past_due' AND sub.next_retry_at <= sqlc.arg(now)::timestamptz
   AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id
                   AND i.intent_type = 'manual_rebill' AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
-  AND EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = sub.merchant_id AND NOT c.rebills_held)
+  AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = sub.merchant_id AND NOT c.rebills_held)
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)
 ORDER BY sub.last_retry_at IS NULL,
          NOT COALESCE((SELECT pm.account_updater_checked_at >= sub.current_period_ends_at FROM billing.payment_methods pm

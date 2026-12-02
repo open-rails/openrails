@@ -4,17 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -42,7 +39,10 @@ type PruneParams struct {
 // PruneResult tallies one PSP's prune pass.
 type PruneResult struct {
 	// RunID identifies the maintenance record for an applied prune.
-	RunID                  uuid.UUID
+	RunID uuid.UUID
+	// DeletedAt is the deleted_at of every row an applied prune hid, which
+	// its run's affected records.
+	DeletedAt              time.Time
 	Subscriptions          int // soft-deleted (Apply) or would-delete (dry-run)
 	SubscriptionsSkipped   int // excess but it granted access
 	Payments               int
@@ -267,17 +267,18 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	}
 	res.RunID = runID
 
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	res.DeletedAt = now
 	for _, subID := range eligibleSubs {
-		// Soft-delete the dependent mirror rows then the subscription atomically,
-		// all stamped with the same maintenance run.
+		// Soft-delete the dependent mirror rows then the subscription
+		// atomically, all at the run's one instant.
 		if err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			tq := gen.New(tx)
-			cs, e := tq.PruneSoftDeleteCollectionAttemptsBySubscription(ctx, gen.PruneSoftDeleteCollectionAttemptsBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now, RunID: runID})
+			cs, e := tq.PruneSoftDeleteCollectionAttemptsBySubscription(ctx, gen.PruneSoftDeleteCollectionAttemptsBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now})
 			if e != nil {
 				return e
 			}
-			ent, e := tq.PruneSoftDeleteAccessBySubscription(ctx, gen.PruneSoftDeleteAccessBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now, RunID: runID})
+			ent, e := tq.PruneSoftDeleteAccessBySubscription(ctx, gen.PruneSoftDeleteAccessBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now})
 			if e != nil {
 				return e
 			}
@@ -285,11 +286,8 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 				return e
 			}
 			if _, e := subscriptionlog.Write(ctx, tq, mid, []uuid.UUID{subID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-				return q.PruneSoftDeleteSubscriptionByID(ctx, gen.PruneSoftDeleteSubscriptionByIDParams{MerchantID: mid, ID: subID, Now: now, RunID: runID})
+				return q.PruneSoftDeleteSubscriptionByID(ctx, gen.PruneSoftDeleteSubscriptionByIDParams{MerchantID: mid, ID: subID, Now: now})
 			}); e != nil {
-				return e
-			}
-			if e := prunedRecognisingSubscription(ctx, tq, mid, subID, runID); e != nil {
 				return e
 			}
 			res.CollectionAttempts += int(cs)
@@ -302,13 +300,10 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	for _, payID := range eligiblePays {
 		payment, e := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid, ID: payID})
 		if e == nil {
-			_, e = q.PruneSoftDeletePaymentByID(ctx, gen.PruneSoftDeletePaymentByIDParams{MerchantID: mid, ID: payID, Now: now, RunID: runID})
+			_, e = q.PruneSoftDeletePaymentByID(ctx, gen.PruneSoftDeletePaymentByIDParams{MerchantID: mid, ID: payID, Now: now})
 		}
 		if e == nil {
 			e = paymentlog.ChangedFrom(ctx, q, mid, payID, func(p *gen.BillingPayment) { *p = payment })
-		}
-		if e == nil {
-			e = prunedBookedPayment(ctx, q, payment, runID)
 		}
 		if e != nil {
 			return res, finishRunFailed(ctx, q, mid, runID, res, fmt.Errorf("prune excess payment %s: %w", payID, e))
@@ -323,48 +318,17 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	return res, nil
 }
 
-// prunedBookedPayment raises a finding for a pruned payment whose money the
-// general ledger booked: its cash and any application stand until a person
-// reverses them.
-func prunedBookedPayment(ctx context.Context, q *gen.Queries, p gen.BillingPayment, runID uuid.UUID) error {
-	booked, err := q.PaymentBookedCash(ctx, gen.PaymentBookedCashParams{MerchantID: p.MerchantID, CustomerID: p.CustomerID, Currency: p.Currency, PaymentID: p.ID.String()})
-	if err != nil || !booked {
-		return err
-	}
-	evidence, err := json.Marshal(map[string]any{"payment_id": billing.PaymentID(p.ID).String(), "run_id": runID.String(), "currency": p.Currency, "amount": strconv.FormatInt(p.Amount, 10)})
-	if err != nil {
-		return err
-	}
-	action := "The pruned payment's cash and its application remain in the general ledger. Review whether they need a reversal."
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: p.MerchantID, FindingType: "books.payment.pruned",
-		CauseKey: runID.String(), SubjectKey: "payment:" + p.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
-	return err
-}
-
-// prunedRecognisingSubscription raises a finding for a pruned subscription
-// whose revenue schedules keep recognising: a prune is no end of service.
-func prunedRecognisingSubscription(ctx context.Context, q *gen.Queries, mid, subID, runID uuid.UUID) error {
-	live, err := q.SubscriptionHasLiveSchedules(ctx, gen.SubscriptionHasLiveSchedulesParams{MerchantID: mid, SubscriptionID: subID})
-	if err != nil || !live {
-		return err
-	}
-	evidence, err := json.Marshal(map[string]any{"subscription_id": billing.SubscriptionID(subID).String(), "run_id": runID.String()})
-	if err != nil {
-		return err
-	}
-	action := "The pruned subscription's revenue schedules keep recognising. Review whether the service should end."
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: mid, FindingType: "books.subscription.pruned",
-		CauseKey: runID.String(), SubjectKey: "subscription:" + subID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
-	return err
-}
-
 func affectedJSON(res PruneResult) []byte {
-	b, _ := json.Marshal(map[string]int{
+	affected := map[string]any{
 		"subscriptions":       res.Subscriptions,
 		"payments":            res.Payments,
 		"collection_attempts": res.CollectionAttempts,
 		"product_access":      res.ProductAccess,
-	})
+	}
+	if !res.DeletedAt.IsZero() {
+		affected["deleted_at"] = res.DeletedAt
+	}
+	b, _ := json.Marshal(affected)
 	return b
 }
 

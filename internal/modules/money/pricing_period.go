@@ -11,7 +11,6 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
 )
 
 // PricingPeriod is the billing period instant at falls in, as usage invoices
@@ -68,16 +67,16 @@ func (s *MoneyService) PricingPeriod(ctx context.Context, q *gen.Queries, mercha
 	return time.Time{}, time.Time{}, fmt.Errorf("invalid billing_period_boundary %q", boundary)
 }
 
-// periodAnchor is what an anniversary period is anchored on: the customer's
-// first activity in the currency, else its creation.
+// periodAnchor is what an anniversary period is anchored on: when the
+// customer's balance in the currency opened, else its creation.
 func (s *MoneyService) periodAnchor(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string) (time.Time, error) {
 	if currency != "" {
-		_, err := q.GetLedgerAccount(ctx, gen.GetLedgerAccountParams{MerchantID: merchantID, AccountType: string(ledger.CustomerUnits), Currency: currency, CustomerID: &customerID})
-		switch {
-		case err == nil:
-			return q.GetCustomerPeriodAnchor(ctx, gen.GetCustomerPeriodAnchorParams{MerchantID: merchantID, CustomerID: customerID, Currency: currency})
-		case !errors.Is(err, pgx.ErrNoRows):
+		row, found, err := s.balances(q, merchantID).Get(ctx, customerID, currency)
+		if err != nil {
 			return time.Time{}, err
+		}
+		if found {
+			return row.CreatedAt, nil
 		}
 	}
 	customer, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: customerID})

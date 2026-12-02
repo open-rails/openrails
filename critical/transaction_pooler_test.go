@@ -385,31 +385,53 @@ func TestTransactionPooler(t *testing.T) {
 		require.Nil(t, other, "one pull of a merchant at a time")
 		lease.Release()
 
-		// Concurrent dispatch admissions through the pooler share its two slots.
-		errs := make(chan error, len(r.grants))
+		// Four revocations at once at a merchant allowed two an hour: their
+		// admissions take turns through the pooler, so at most two revoke and
+		// the rest are refused; a trip also stops an admitted one at its start.
+		statuses := make(chan int, len(r.grants))
 		var wg sync.WaitGroup
 		for _, grant := range r.grants {
 			wg.Go(func() {
-				errs <- providerDispatch(t.Context(), r.world, r.alpha, grant.ID.String())
+				status, _, _ := r.revoke(t, grant)
+				statuses <- status
 			})
 		}
 		wg.Wait()
-		close(errs)
-		admitted := 0
-		for err := range errs {
-			if err == nil {
-				admitted++
-			} else {
-				heldDispatch(t, err)
+		close(statuses)
+		counts := map[int]int{}
+		for status := range statuses {
+			counts[status]++
+		}
+		require.Equal(t, len(r.grants), counts[http.StatusNoContent]+counts[http.StatusTooManyRequests], "%v", counts)
+		require.LessOrEqual(t, counts[http.StatusNoContent], 2, "the merchant's quota admits at most two")
+		var active []billing.ProductAccessGrant
+		for _, grant := range r.grants {
+			if destructiveAccess(t, r.authorityWorld, grant.ID).RevokedAt == nil {
+				active = append(active, grant)
 			}
 		}
-		require.Equal(t, 2, admitted)
-		require.Nil(t, onlyTrip(t, r.alpha).ClearedAt)
-		for _, grant := range r.grants {
-			status, _, raw := r.revoke(t, grant)
-			require.Equal(t, http.StatusNoContent, status, string(raw))
-			require.NotNil(t, destructiveAccess(t, r.authorityWorld, grant.ID).RevokedAt)
+		require.Len(t, active, len(r.grants)-counts[http.StatusNoContent], "each answer matches its grant")
+		// The burst tripped the merchant once, and the trip holds its day
+		// whatever the hour's count: a revoke that would fit is refused too.
+		hold := onlyTrip(t, r.alpha)
+		require.Equal(t, "merchant", hold.Scope)
+		status, _, raw := r.revoke(t, active[0])
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		// A person's reset restarts the hour: one by one, exactly two fit and
+		// the next trips the merchant again.
+		reviewer, err := r.alpha.ActingFor(holdReviewer)
+		require.NoError(t, err)
+		_, err = reviewer.ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the burst"})
+		require.NoError(t, err)
+		admitted := 0
+		for _, grant := range append(active, destructiveAccesses(t, r.authorityWorld, 3, "pooled-access")...) {
+			if status, _, raw = r.revoke(t, grant); status != http.StatusNoContent {
+				break
+			}
+			admitted++
 		}
+		require.Equal(t, http.StatusTooManyRequests, status, "a full hour trips the merchant: %s", raw)
+		require.Equal(t, 2, admitted, "the hour admits exactly its two")
 		requireNoSettingSurvives(t)
 	})
 

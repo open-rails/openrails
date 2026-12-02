@@ -108,6 +108,39 @@ func (q *Queries) GetStripeInvoicePaymentLinks(ctx context.Context, arg GetStrip
 	return i, err
 }
 
+const insertProcessorFee = `-- name: InsertProcessorFee :exec
+INSERT INTO billing.processor_fees (merchant_id, psp_id, balance_transaction, ref, kind, amount, currency, occurred_at)
+VALUES ($1::uuid, $2::uuid, $3::text, $4::text,
+    $5::text, $6::bigint, $7::text, $8::timestamptz)
+ON CONFLICT DO NOTHING
+`
+
+type InsertProcessorFeeParams struct {
+	MerchantID         uuid.UUID
+	PspID              uuid.UUID
+	BalanceTransaction string
+	Ref                string
+	Kind               string
+	Amount             int64
+	Currency           string
+	OccurredAt         time.Time
+}
+
+// A fee a processor reported, once per balance transaction.
+func (q *Queries) InsertProcessorFee(ctx context.Context, arg InsertProcessorFeeParams) error {
+	_, err := q.db.Exec(ctx, insertProcessorFee,
+		arg.MerchantID,
+		arg.PspID,
+		arg.BalanceTransaction,
+		arg.Ref,
+		arg.Kind,
+		arg.Amount,
+		arg.Currency,
+		arg.OccurredAt,
+	)
+	return err
+}
+
 const listDueStripeFeeReads = `-- name: ListDueStripeFeeReads :many
 
 SELECT r.merchant_id, r.psp_id, r.ref, r.kind, r.due_at, r.attempts, p.account_id

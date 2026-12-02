@@ -17,8 +17,8 @@ import (
 )
 
 func TestLedgerMaintenance(t *testing.T) {
-	t.Run("OR-J31-S02/restore-ledger-is-validated-at-commit", func(t *testing.T) {
-		for _, mode := range []string{"valid", "unfinished", "malformed", "changed-after-finish"} {
+	t.Run("OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit", func(t *testing.T) {
+		for _, mode := range []string{"valid", "unfinished", "balance", "lot", "changed-after-finish"} {
 			t.Run(mode, func(t *testing.T) {
 				source := newWorld(t)
 				w, client := archiveTarget(t, source)
@@ -32,24 +32,32 @@ func TestLedgerMaintenance(t *testing.T) {
 				var receipt uuid.UUID
 				require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "maintenance_runs"}.Sanitize()+
 					" (merchant_id,kind,actor) VALUES ($1,'billing_restore','merchantarchive') RETURNING id", merchant).Scan(&receipt))
-				// Deliberately malformed imported state: a counter has no transfer.
-				// Assertions exercise the shipped database contract at COMMIT.
-				corrupt := func() {
-					_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "ledger_accounts"}.Sanitize()+
-						" (merchant_id,book,class,account_type,currency,debits_must_not_exceed_credits,credits_must_not_exceed_debits,credits_posted) VALUES ($1,'units','issued','units_sold','USD',false,false,1)", merchant)
+				// Deliberately malformed imported state: a balance or a lot no
+				// transaction accounts for. The database refuses it at COMMIT.
+				corrupt := func(what string) {
+					var customer uuid.UUID
+					require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "customers"}.Sanitize()+" (merchant_id) VALUES ($1) RETURNING id", merchant).Scan(&customer))
+					if what == "lot" {
+						_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "credit_lots"}.Sanitize()+
+							" (merchant_id,customer_id,unit,unit_scale,units,units_remaining,funding_source,source,invoker,starts_at) VALUES ($1,$2,'USD',6,5,5,'grant','critical','critical',now())", merchant, customer)
+						require.NoError(t, err)
+						return
+					}
+					_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "balances"}.Sanitize()+
+						" (merchant_id,customer_id,currency,amount,owed) VALUES ($1,$2,'USD',1,0)", merchant, customer)
 					require.NoError(t, err)
 				}
-				if mode == "malformed" {
-					corrupt()
+				if mode == "balance" || mode == "lot" {
+					corrupt(mode)
 				}
 				if mode != "unfinished" {
 					_, err = tx.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "maintenance_runs"}.Sanitize()+
 						" SET status='completed',finished_at=now(),summary=jsonb_build_object('digest',$2::text,'rows',0) WHERE merchant_id=$1 AND id=$3",
 						merchant, strings.Repeat("a", 64), receipt)
-					require.NoError(t, err, "receipt finalization leaves the ledger check to COMMIT")
+					require.NoError(t, err, "receipt finalization leaves the balance check to COMMIT")
 				}
 				if mode == "changed-after-finish" {
-					corrupt()
+					corrupt("balance")
 				}
 				err = tx.Commit(t.Context())
 				switch mode {
@@ -58,7 +66,7 @@ func TestLedgerMaintenance(t *testing.T) {
 				case "unfinished":
 					require.ErrorContains(t, err, "unfinished billing restore")
 				default:
-					require.ErrorContains(t, err, "billing restore ledger integrity mismatch")
+					require.ErrorContains(t, err, "billing restore balance integrity mismatch")
 				}
 				if mode != "valid" {
 					// The refused transaction leaves an empty, usable destination.
@@ -69,7 +77,7 @@ func TestLedgerMaintenance(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J22-S04/concurrent-credit-replay-and-manual-ledger-diagnostic", func(t *testing.T) {
+	t.Run("OR-J22-S04/concurrent-credit-replay-and-manual-balance-diagnostic", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		input := []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "concurrent-ledger"}}
@@ -112,26 +120,17 @@ func TestLedgerMaintenance(t *testing.T) {
 		balance(t, w.alpha, customer, 0, 0, 0)
 		ledger, err = w.alpha.ListBalanceTransactions(t.Context(), customer, billing.BalanceTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
-		require.Len(t, ledger.Items, 2, "the resend leaves no extra transfer")
-		require.Contains(t, hostCLI(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Ledger integrity OK")
+		require.Len(t, ledger.Items, 2, "the resend leaves no extra transaction")
+		booksAudited(t, w)
 
 		// Privileged corruption is fixture injection, not a supported money API.
 		// The operator diagnostic must still detect it without a periodic worker.
-		tx, err := w.pool.Begin(t.Context())
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "balances"}.Sanitize()+" SET amount=amount+1 WHERE merchant_id=$1 AND customer_id=$2 AND currency='USD'",
+			w.alpha.MerchantID().UUID(), customer.UUID())
 		require.NoError(t, err)
-		defer tx.Rollback(context.Background())
-		table := pgx.Identifier{w.schema, "ledger_accounts"}.Sanitize()
-		_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" DISABLE TRIGGER guard_ledger_account_facts")
-		require.NoError(t, err)
-		_, err = tx.Exec(t.Context(), "UPDATE "+table+" SET credits_posted=credits_posted+1 WHERE merchant_id=$1 AND customer_id=$2 AND account_type='customer_units'", w.alpha.MerchantID().UUID(), customer.UUID())
-		require.NoError(t, err)
-		_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" ENABLE TRIGGER guard_ledger_account_facts")
-		require.NoError(t, err)
-		require.NoError(t, tx.Commit(t.Context()))
-		output, err := hostCLIResult(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String())
+		output, err := hostCLIResult(t, w, "balance-audit", "--merchant", "id:"+w.alpha.MerchantID().String())
 		require.Error(t, err)
 		require.Contains(t, output, "FAIL(1)")
-		require.Contains(t, output, "conservation:")
-		require.Contains(t, output, "counter drift:")
+		require.Contains(t, output, "customer "+customer.UUID().String()+" USD: balance 1/owed 0, transactions 0/0")
 	})
 }

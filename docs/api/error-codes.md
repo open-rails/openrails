@@ -195,6 +195,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `subscription_resumable` | 409 | `invalid_request_error` | A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again. |
 | `too_many_buckets` | 400 | `invalid_request_error` | The window at the interval holds more buckets than a series answers (a usage series: 1,000); shorten the window or widen the interval. param is interval. |
 | `trial_unsupported_on_rail` | 400 | `invalid_request_error` | This rail cannot run a trial first phase. |
+| `trust_tier_pending` | 503 | `api_error` | The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly. |
 | `unknown_field` | 400 | `invalid_request_error` | The JSON body names a field the route does not accept; param is the field. |
 | `unsupported_media_type` | 415 | `invalid_request_error` | The request body is not application/json. |
 | `usage_events_expired` | 400 | `invalid_request_error` | Usage by invoker reads raw usage events, kept 90 days; the window starts before them. History by event type and meter reaches back further. param is the window's start. |

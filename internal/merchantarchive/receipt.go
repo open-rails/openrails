@@ -18,10 +18,8 @@ import (
 // book: its directory identity and state of its own deployment. Every other
 // owned table with merchant_id must be empty for a restore to begin.
 var freshTables = map[string]string{
-	"merchant_slug_aliases":        "former names are directory identity",
 	"provisioning_tokens":          "the destination mints its own credentials",
 	"eventlog_streams":             "created when the merchant is registered",
-	"merchant_controls":            "checked apart: armed or surveyed is not empty",
 	"merchant_config_changes":      "the destination's own control changes",
 	"notification_issue_revisions": "account-notification ordering, transferred explicitly",
 }
@@ -84,12 +82,12 @@ func requireEmpty(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
 		return &Error{Code: "not_empty", Table: delivery.Table}
 	}
 	var held bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM billing.merchant_controls WHERE merchant_id=$1
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM billing.merchants WHERE id=$1
 		AND (destructive_armed OR first_pull_completed_at IS NOT NULL))`, id.UUID()).Scan(&held); err != nil {
 		return err
 	}
 	if held {
-		return &Error{Code: "not_empty", Table: "merchant_controls"}
+		return &Error{Code: "not_empty", Table: "merchants"}
 	}
 	return nil
 }

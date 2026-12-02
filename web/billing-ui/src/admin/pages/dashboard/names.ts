@@ -11,7 +11,7 @@ export const MEASURE_NAMES: Record<string, string> = {
   chargeback_rate: "Chargeback rate",
   disputes: "Disputes",
   dispute_win_rate: "Dispute win rate",
-  fraud_reports: "Fraud reports",
+  fraud_warnings: "Fraud warnings",
   vamp_ratio: "Visa fraud and dispute ratio (VAMP)",
   ecm_ratio: "Mastercard chargeback ratio (ECM)",
   // Checkout
@@ -91,9 +91,8 @@ export const MEASURE_NAMES: Record<string, string> = {
   usage_charged: "Usage charged",
   usage_units: "Usage units",
   active_customers: "Active customers",
-  limits_reached: "Limits reached",
   customers_at_depletion_risk: "Customers running out of credit",
-  // Books
+  // Revenue and balances
   recognized_revenue: "Recognised revenue",
   scheduled_revenue: "Revenue still to recognise",
   balance: "Account balance",
@@ -115,8 +114,7 @@ export const DIM_NAMES: Record<string, string> = {
   currency: "Currency",
   rail: "Payment rail",
   psp: "PSP",
-  account: "Ledger account",
-  transfer_type: "Ledger entry",
+  account: "Account",
   product_id: "Product",
   product_group: "Product or tier group",
   price_id: "Price",
@@ -156,7 +154,6 @@ export const DIM_NAMES: Record<string, string> = {
   customer_type: "Customer type",
   entitlement: "Entitlement",
   discount_code: "Discount code",
-  limit: "Limit",
   owner: "Collected by",
   kind: "Kind",
   network: "Card network",

@@ -155,7 +155,8 @@ func (s *CollectionAttemptService) payCCBill(ctx context.Context, in InvoicePayI
 	if err != nil {
 		return err
 	}
-	return purchase.admitHostedCharge(ctx, mid.UUID(), "ccbill_checkout", attemptID.String(), func(ctx context.Context, d *db.DB) error {
+	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.db.NewWithPgxTx(tx)
 		if target.session != nil {
 			return s.startHostedAttempt(ctx, d, mid.UUID(), target, attemptID, option, state, ccbillPageTTL)
 		}

@@ -155,9 +155,6 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 	} else if _, err = client.ReadSingleCardVaultBilling(ctx, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef); err != nil {
 		return intents.Parked("enrollment instrument readback unavailable or unqualified")
 	}
-	if err := intents.AdmitCharge(ctx, h.database(), in, h.Purchases.now()); err != nil {
-		return intents.Parked(err.Error())
-	}
 	proof, submitted, err := h.fenceInitialMembership(ctx, in, p)
 	if err != nil {
 		return intents.Ambiguous("enrollment could not retain its submission fence: " + err.Error())

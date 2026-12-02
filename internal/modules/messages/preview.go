@@ -10,12 +10,9 @@ import (
 	"net/mail"
 	"strings"
 
-	"github.com/google/uuid"
-
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -61,24 +58,6 @@ func (s *Service) Test(ctx context.Context, eventType, language string, candidat
 		return billing.TestMessage{}, apperr.New(http.StatusTooManyRequests, billing.CodeRateLimitExceeded,
 			fmt.Sprintf("a merchant sends at most %d test messages an hour", TestCap)).
 			WithMetadata(map[string]any{"retry_after_seconds": max(int64(math.Ceil(left.Seconds())), 1)})
-	}
-	if s.Admissions == nil {
-		return billing.TestMessage{}, errors.New("test email breaker is not wired")
-	}
-	actor, err := destructive.ActorFromContext(ctx)
-	if err != nil {
-		return billing.TestMessage{}, err
-	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return billing.TestMessage{}, err
-	}
-	spend := destructive.Spend{
-		MerchantID: mid.UUID(), Class: destructive.Email, Units: 1,
-		Actor: actor, Kind: "send_test_email", Target: preview.EventType,
-	}
-	if err := s.Admissions.AdmitExternalWrite(ctx, spend, "test_email:"+id.String(), nil); err != nil {
-		return billing.TestMessage{}, err
 	}
 	err = s.Email.Send(ctx, config.Email{
 		From: config.EmailAddress{Name: cfg.Profile.DisplayName, Address: cfg.Profile.FromEmail}, To: to.Address,

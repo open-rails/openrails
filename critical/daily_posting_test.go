@@ -93,9 +93,7 @@ func owedInItsPeriod(t *testing.T) {
 	}
 	want := []dated{{boundary.Add(-time.Microsecond), 200}, {posted, 300}}
 	require.Equal(t, want, read("SELECT accrued_at, amount FROM "+pgx.Identifier{w.schema, "owed_items"}.Sanitize()+
-		" WHERE customer_id = $1 ORDER BY accrued_at"), "each period's owed item in its period")
-	require.Equal(t, want, read("SELECT effective_at, amount FROM "+pgx.Identifier{w.schema, "ledger_transfers"}.Sanitize()+
-		" WHERE customer_id = $1 AND book = 'general' AND transfer_type = 'usage_accrued' ORDER BY effective_at"), "and its revenue in the books")
+		" WHERE customer_id = $1 ORDER BY accrued_at"), "each period's owed item in its period, where its revenue is read")
 }
 
 func fallBeforeRise(t *testing.T, currency catalog.Currency) {

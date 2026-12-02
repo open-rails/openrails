@@ -142,7 +142,7 @@ and closes none.
 | `MessageRenderer` | Renders customer messages in your code: content it returns true for is sent instead of the merchant's templates, and an error is retried. Nil renders every message from the templates. |
 | `Logger` | A `*slog.Logger`; nil is `slog.Default()`, read once in `New`. OpenRails never changes your logger or the default, and never logs secrets, card data or SQL arguments. At info it logs a standing state once per change and a loop's failures as one line; requests log at debug. |
 | `UserInfo` | Your directory, for customer contacts and staff search: `ak.UserInfo()`, or your own `Get` and `Search`. Without it, SCIM pushes fill a copy instead, through the `Programmatic` group ([customers](client.md#customers)). |
-| `Notifications` | An account-inbox channel for selected customer notices ([account inbox](#account-inbox)). |
+| `Notifications` | The host's inbox channel for selected customer notices ([account inbox](#account-inbox)). |
 | `MerchantGroups` | Live group metadata for tenant-bound merchants ([merchants](#merchants)). |
 | `CheckoutAssets` | The built payment page (`web/pay`) as an `fs.FS`. |
 | `StripeTransport`, `NMITransport`, `BasisTheoryTransport`, `FXTransport`, `Clock` | Test seams; refused beside a live PSP. |
@@ -159,9 +159,9 @@ Usage needs an event store on ClickHouse: `Deps.ClickHouse`, with `Config.ClickH
 
 Without ClickHouse every usage route stays mounted and answers 409 `event_store_required` once its caller is authenticated, and the `Client`'s methods return the same error (`billing.ErrEventStoreRequired`). `ApplyCatalog` refuses a document declaring meters, limits, a product's `limits` or metered prices, and `UpdateMerchantConfiguration` refuses the settings only usage reads. `NewGate` over the engine returns `billing.ErrEventStoreRequired`. Meters and limits already stored stay dormant: `New` names them in one log line and a `consistency.dormant_usage` finding. Their configuration is preserved. `GET /v1/config` reports `usage: false`.
 
-`New` creates or upgrades the ClickHouse database as it does PostgreSQL's schemas, and records the store's identity in PostgreSQL when one first attaches. It refuses a ClickHouse with another identity, an empty or different one, under a database that has used one, and refuses to start without ClickHouse while PostgreSQL holds usage the ledger has not taken (`billing.ErrEventStoreRequired`, naming the merchants): only the store can post it. You open and close the connection.
+`New` creates or upgrades the ClickHouse database as it does PostgreSQL's schemas, and records the store's identity in PostgreSQL when one first attaches. It refuses a ClickHouse with another identity, an empty or different one, under a database that has used one, and refuses to start without ClickHouse while PostgreSQL holds usage the balances have not taken (`billing.ErrEventStoreRequired`, naming the merchants): only the store can post it. You open and close the connection.
 
-A customer's balance holds its usage as pending, in PostgreSQL, at once; usage posts to the ledger once a day, after the day ends in the merchant's `accounting.timezone` (UTC by default), in the billing pass, before a usage invoice and before a credit lot's expiry, revocation or refund ([usage](client.md#usage-and-running-charges)). The event store holds what usage was: back it up nightly as you back up PostgreSQL ([backups](standalone.md#backup-and-restore)). While ClickHouse is out of reach, lease syncs answer 503 `service_unavailable` and pending usage cannot post (so its customer's lots cannot expire, be revoked or refunded); balances read and move as before.
+A customer's balance holds its usage as pending, in PostgreSQL, at once; usage posts to the balance once a day, after the day ends in the merchant's `accounting.timezone` (UTC by default), in the billing pass, before a usage invoice and before a credit lot's expiry, revocation or refund ([usage](client.md#usage-and-running-charges)). The event store holds what usage was: back it up nightly as you back up PostgreSQL ([backups](standalone.md#backup-and-restore)). While ClickHouse is out of reach, lease syncs answer 503 `service_unavailable` and pending usage cannot post (so its customer's lots cannot expire, be revoked or refunded); balances read and move as before.
 
 ## Merchants
 
@@ -395,7 +395,7 @@ the directory on each call, so a merchant provisioned while running is served at
 once and a deleted one is `merchant_unresolved`.
 
 - `Client.ActingFor(invoker)` returns a handle whose calls act for a signed-in
-  person. Operation audit and external-write hold records preserve that identity.
+  person: the destructive-action breaker and the provider records name them.
 - `Client.Uncached()` returns a handle that reads catalog, configuration and
   entitlements live.
 - `NewGate(client, deps)` admits usage in process over the same handle
@@ -431,15 +431,7 @@ return tx.Commit(ctx)
 
 ### Account inbox
 
-`Deps.Notifications` publishes selected customer notices to an AuthKit account
-inbox in the billing transaction: unexpected payment failures, required card
-updates or authentication, stopped collection, access loss and applied
-downgrades, each withdrawn when resolved. The `adapters/authkit` module's
-`Notifications(publisher, merchantID, issuer)` builds the channel from AuthKit's
-producer. A billing-archive move carries the inbox ordering beside the archive:
-`LocalClient.ExportNotificationOrdering` on the source, then
-`RestoreNotificationOrdering` with that snapshot on the destination before it
-delivers again.
+`Deps.Notifications` publishes selected customer notices to the host's inbox (User Intelligence, `github.com/open-rails/user-intelligence`) in the billing transaction: unexpected payment failures, required card updates or authentication, stopped collection, access loss and applied downgrades, each withdrawn when resolved. `openrails.Notifications(publisher, merchantID, issuers...)` builds the channel from the inbox's producer for that merchant (`notify.Publisher`, such as `inbox.Inbox.Publisher`); a customer's ID is its inbox user ID when it is one of the host's own users or comes from a listed issuer. A billing-archive move carries the inbox ordering beside the archive: `LocalClient.ExportNotificationOrdering` on the source, then `RestoreNotificationOrdering` with that snapshot on the destination before it delivers again.
 
 ## Browser configuration
 

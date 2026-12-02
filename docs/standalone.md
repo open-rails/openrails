@@ -13,7 +13,7 @@ process instead, see [the embedded guide](embedded.md).
 
 | Service | Needed | Holds | Losing it |
 |---|---|---|---|
-| PostgreSQL 18+ | yes | everything: the ledger, grants, subscriptions, access, catalog, provider intents and River's queue. OpenRails owns one schema (`billing`), its River schema (`billing_river`) and the server's AuthKit schema (`billing_auth`); the instance may be shared. | data loss. Provider-owned facts can be re-read with a PSP import; the ledger, credits, access and catalog exist nowhere else. |
+| PostgreSQL 18+ | yes | everything: payments, balances, grants, subscriptions, access, catalog, provider intents and River's queue. OpenRails owns one schema (`billing`), its River schema (`billing_river`) and the server's AuthKit schema (`billing_auth`); the instance may be shared. | data loss. Provider-owned facts can be re-read with a PSP import; the ledger, credits, access and catalog exist nowhere else. |
 | ClickHouse 26.8 LTS | for usage | the event store usage needs: usage reporting, the gate, meters, limits and usage history ([event store](#event-store)) | a ClickHouse without the store's identity is refused at boot: restore its backup |
 | Redis 6.2+ (or a Redis-compatible server) | for more than one instance | rate limits, admin lockouts, captcha challenges, card-testing declines, NMI request pacing, AuthKit's rate limits and spent DPoP proofs | each instance keeps them in memory: right for one instance only. No money path needs Redis, and nothing in it needs a backup. |
 | Vault | optional | with `vault.kv_mount`, every merchant's configuration, credentials included; a Transit mount signs for Solana crankers | without a KV mount the merchant manifest is the configuration, read-only |
@@ -254,7 +254,7 @@ OpenRails derives its AuthKit's configuration ([the server's AuthKit](#the-serve
 |---|---|---|
 | `auth.keys.path` | unset: AuthKit reads `/vault/auth`, or for a loopback `public_url` generates development keys beneath `XDG_STATE_HOME` (the image sets it to `/vault/auth`) | the directory holding `keys.json` and `totp.key` (`AUTH_KEYS_PATH`), neither group- nor world-writable; file-watched |
 
-A merchant renames at most every 72 hours, and a former name forwards and stays reserved for 90 days.
+A renamed merchant answers only at its new name: its former name resolves nothing and another merchant may claim it.
 
 **The admin console**
 
@@ -300,7 +300,7 @@ A merchant renames at most every 72 hours, and a former name forwards and stays 
 | `rate_limits.subscribe.requests_per_minute` | `20` | a customer's subscription changes |
 | `rate_limits.webhook.requests_per_minute` | `1200` | provider callbacks |
 | `captcha.provider`, `captcha.site_key`, `captcha.secret_key` | `turnstile` | both keys set turn captcha on; `turnstile`, `recaptcha-v3` or `hcaptcha` |
-A bucket set to 0 is unlimited: a deployment whose gateway limits sets every bucket to 0. Captcha is on only with its keys. Irreversible external writes also have rolling quotas ([destructive-action breaker](#destructive-action-breaker)). The example file sets the shipped limits explicitly:
+A bucket set to 0 is unlimited: a deployment whose gateway limits sets every bucket to 0. Captcha is on only with its keys. Every destructive action, a customer's own included, has fixed quotas ([destructive-action breaker](#destructive-action-breaker)). The example file sets the shipped limits explicitly:
 
 ```yaml
 rate_limits:
@@ -650,7 +650,7 @@ Besides the hosts you configure (database, Redis, Vault, SMTP, trusted issuers' 
 
 Usage needs an event store on ClickHouse; money stays in PostgreSQL. Every usage item is a raw event there (kept 90 days: what was reported, its identity and its priced meter cells), with the rollups limits and history read (limit windows, and history by UTC quarter hour, kept with no TTL and grouped into the merchant's `accounting.timezone` days as it is read). PostgreSQL keeps what usage settled, per pricing period and meter (`usage_totals`: its provisional price, which the balance deducts at once, until a posting takes it), each posting's receipt (`usage_receipts`) and the immutable terms accepted with the usage (`usage_card_prints`). Usage and running charges post once a day, after the day ends in the merchant's `accounting.timezone` (UTC by default), in the billing pass (`openrails.usage_posting`), before a usage invoice and before a credit lot's expiry, revocation or refund. A posting prices each period's total from PostgreSQL alone; ClickHouse holds the usage history and limit counts: back it up nightly ([backup and restore](#backup-and-restore)).
 
-Without an event store (`clickhouse.url` empty, or the default one unreachable at boot) the server runs subscriptions, purchases, checkout, entitlements, credit packs and balances, running charges, usage invoices, customer messages and the books; the usage routes stay mounted and answer 409 `event_store_required`, catalog documents and edits declaring meters, limits, a product's `limits` or metered prices are refused, and so are the settings only usage reads (rated-spend limits, failed-usage grace and cutoffs). Meters and limits already stored stay dormant: they are named in one log line at boot and in a `consistency.dormant_usage` finding. Their configuration is preserved. A database with usage the ledger has not taken starts without ClickHouse: that usage is PostgreSQL's, so it reads, posts and bills as before. Replicas starting together take turns migrating ClickHouse under a PostgreSQL advisory lock.
+Without an event store (`clickhouse.url` empty, or the default one unreachable at boot) the server runs subscriptions, purchases, checkout, entitlements, credit packs and balances, running charges, usage invoices, customer messages and revenue; the usage routes stay mounted and answer 409 `event_store_required`, catalog documents and edits declaring meters, limits, a product's `limits` or metered prices are refused, and so are the settings only usage reads (rated-spend limits, failed-usage grace and cutoffs). Meters and limits already stored stay dormant: they are named in one log line at boot and in a `consistency.dormant_usage` finding. Their configuration is preserved. A database with usage the balances have not taken starts without ClickHouse: that usage is PostgreSQL's, so it reads, posts and bills as before. Replicas starting together take turns migrating ClickHouse under a PostgreSQL advisory lock.
 
 The first boot with ClickHouse records the store's identity in PostgreSQL. A later boot against a ClickHouse with another identity, an empty or different one, is refused: restore the event store's backup instead. Where none exists, `openrails usage attach` records the configured ClickHouse as the store: usage not yet posted stays and posts, and the new store starts without the old one's history and limit counts. While ClickHouse is out of reach, syncs answer 503 `service_unavailable` (gates spend their offline share); balances read and move and pending usage posts as before.
 
@@ -701,7 +701,7 @@ instances NTP-synchronized. Two fences stop a copy from billing:
   `openrails book status` says so; `openrails book arm --by NAME` arms it once
   every other copy is stopped. A promoted physical replica or a physical clone
   keeps the identity: rotate the PSP credentials before running a clone.
-- **Merchant controls.** `billing.merchant_controls` holds one merchant's writes ([merchant controls](#merchant-controls)). A billing export leaves its source readonly and an import lands readonly, rebills held and disarmed until `openrails merchant writes full --merchant NAME --by NAME --reason TEXT` and `openrails merchant rebills release`.
+- **Merchant controls.** The merchant's `billing.merchants` row holds its writes ([merchant controls](#merchant-controls)). A billing export leaves its source readonly and an import lands readonly, rebills held and disarmed until `openrails merchant writes full --merchant NAME --by NAME --reason TEXT` and `openrails merchant rebills release`.
 
 Move a merchant only by a billing archive ([backup and restore](#backup-and-restore)),
 and never restart a stale source as a rollback.
@@ -745,7 +745,7 @@ lists each provider call and local change behind them.
 
 ## Merchant controls
 
-Each merchant has three operator controls, one row of `billing.merchant_controls`. A merchant without one, as every new merchant is (created by the manifest, `openrails merchants create`, the console or a host's declaration), is `readonly`, its rebills held and its destructive actions disarmed: OpenRails sends nothing to its providers, armed credentials or not, until an operator turns writes on. The upgrade that made this the default wrote each existing merchant what it had (writes `full`, rebills released), so none changed. One merchant's controls never hold another's.
+Each merchant has three operator controls, columns of its `billing.merchants` row. Every new merchant (created by the manifest, `openrails merchants create`, the console or a host's declaration) is `readonly`, its rebills held and its destructive actions disarmed: OpenRails sends nothing to its providers, armed credentials or not, until an operator turns writes on. One merchant's controls never hold another's.
 
 Change them with the CLI, the console (Settings, PSPs: root or the merchant's owner, with a warning before `full`) or `PATCH /v1/merchant/controls` (`merchant:config:manage`, a person signed in or the in-process host, never an API key: `403 person_required`); `GET /v1/merchant/controls` reads them. Every command names one merchant (`--merchant NAME`) or every merchant in the directory (`--all-merchants`), and requires `--by NAME` and `--reason TEXT`; each change is a `controls` entry of the merchant's configuration history (`GET /v1/merchant/changes`), and a control already at its value records nothing.
 
@@ -818,23 +818,20 @@ Reading needs `merchant:pending-actions:read`, deciding `merchant:pending-action
 
 ## Destructive-action breaker
 
-OpenRails checks the destructive-action breaker just before it makes an irreversible external write. A provider charge, refund, subscription cancellation or vault deletion uses this check. So does merchant email and configured outbound operator notification delivery. Local access revocations, cancellations, catalog edits and versioned configuration changes use their normal authorization, audit and recovery paths. If one local command queues several external writes, the breaker checks each external write before it runs.
+One breaker counts every destructive action, whoever asks, once: a customer's own subscription cancel or card removal; a staff, application, host or automation refund, cancellation, payment-method removal, access or credit revocation, write-off, or change that archives or removes a catalog object's billable, access or routing terms; and an irreversible provider write no admitted action owns (a subscription delete or cancel at NMI, CCBill or Stripe, a card or vault delete, a refund). A command counts once whatever it touches: a price migration of many subscribers, or a catalog or configuration change of many objects, is one action, and the irreversible provider writes it causes are each gated as they execute. A batch counts each of its commands; replays and proven no-ops spend nothing; a billing import is no destructive action. Each is counted from its own record (`destructive_actions`, the subscription's status change, the provider operation), on the application's clock, so there is no separate ledger to drift.
 
-The same PostgreSQL breaker checks both the merchant's and the deployment's rolling one-hour and 24-hour windows, with separate budgets for charges, notifications and destructive provider writes. A provider operation with a durable idempotency key spends once per logical write. A subsequent dispatch still checks for an open hold. A send whose transport may deliver again on retry, such as SMTP, spends once per dispatch attempt. With hosted payments the gate protects the issuance of new payment authority by OpenRails. Provider-owned schedules and payment authority already issued continue at the provider.
+The quotas are fixed, per rolling hour and per rolling day, each the larger of a floor and a share of the customers active in the last 30 days (a live paid subscription or a payment):
 
-The deployment uses fixed limits for each activity. Merchant counts are independent, and the deployment limit covers all merchants in the billing schema.
+| Scope | Hour | Day |
+|---|---|---|
+| Merchant | 20, or 1 per 50 active (2 %) | 50, or 1 per 20 active (5 %) |
+| Deployment | 100, or 1 per 100 active (1 %), and at least twice the largest merchant's | 250, or 1 per 40 active (2.5 %), and at least twice the largest merchant's |
 
-| Activity | Merchant hour | Merchant day | Deployment hour | Deployment day |
-| --- | ---: | ---: | ---: | ---: |
-| Refunds, provider cancellations and deletes | 20 | 50 | 100 | 250 |
-| Charges | 100 | 1,000 | 500 | 5,000 |
-| Outbound notifications | 250 | 2,500 | 1,000 | 10,000 |
+Removing the vault a declined card left is counted apart, so a card-testing flood cannot spend the quotas above: per merchant 100 an hour or 1 per 25 active, 500 a day or 1 per 5; per deployment 500 or 1 per 50, 2,500 or 1 per 10.
 
-Declined-card vault cleanup has its own budget. Contact erasure has a separate queue and clearance policy.
+Past a quota the action answers `429 rate_limit_exceeded` with `Retry-After`, and its scope trips: staff get a critical `life.destructive.hold` finding and an alert, every new destructive action in the scope is refused, and queued irreversible provider writes are held (they stay pending, never dropped). A deployment trip does so for every merchant. A trip holds for 24 hours from when it tripped, whatever its windows do meanwhile, then ends by itself; a person may reset it sooner, which restarts the windows:
 
-An external write that would cross a quota opens a hold and raises a critical `life.destructive.hold` finding. A request that dispatches synchronously can answer `429 rate_limit_exceeded` with `Retry-After`. Queued work waits at the send boundary. A deployment hold affects all merchants in the activity. The next check closes a normal hold when there is capacity again. An authorized operator can reset the scope's windows.
-
-- `GET /v1/merchant/destructive-holds` lists the merchant's trips and the deployment's open trip, wherever it opened, each open one with `ends_at`, when its windows roll back under quota if nothing more is counted; `POST /v1/merchant/destructive-holds/{id}/clear` with `{"reason": "…"}` resets one. A merchant trip takes `merchant:config:manage`; a deployment trip only `root:admin-rate-limits:unlock` (`billing.RootAdminRateLimitsUnlock`), which resets any, the open deployment trip from any merchant. It takes a person acting for themselves other than the one whose action tripped it: application keys, personal API keys and delegated identities are refused.
+- `GET /v1/merchant/destructive-holds` lists the merchant's trips and the deployment's open trip, wherever it opened, each open trip with `ends_at`, a day after it tripped (an erasure hold's is null: it holds until a person clears it); `POST /v1/merchant/destructive-holds/{id}/clear` with `{"reason": "…"}` resets one. A merchant trip takes `merchant:config:manage`; a deployment trip only `root:admin-rate-limits:unlock` (`billing.RootAdminRateLimitsUnlock`), which resets any, the open deployment trip from any merchant. It takes a person acting for themselves other than the one whose action tripped it (for an approved pending action, the person who approved it): application keys, personal API keys and delegated identities are refused.
 - `openrails destructive-holds list [--limit N --after ID]` and `openrails destructive-holds clear <merchant> <hold-id> --operator-issuer ISSUER --operator SUBJECT --reason TEXT`.
 
 Hosts receive `destructive.hold_opened` and `destructive.hold_cleared` in the event log. Trips and the action audit belong to the deployment: keep them in full database backups; a merchant archive neither resets nor carries them. A contact erasure keeps a budget of its own (it waits rather than fails); its hold is listed and cleared here too.
@@ -969,13 +966,15 @@ Each proposal applies in its own transaction; a filtered set needs `--expect` eq
 
 `openrails prune --merchant <name> [--psp] [--rail] [--since --until] [--expect-rows N]` retires the local subscriptions and payments a PSP no longer lists: without `--expect-rows` it is a plan; applying needs N equal to the plan, one PSP at a time, and an incomplete or empty provider read retires nothing. The maintenance record tracks the run’s coverage and results.
 
+Nothing undoes a prune, an approved proposal or any other bulk command in place. Recovery from a wrong one is a database backup restore: point-in-time recovery to just before it ([backup and restore](#backup-and-restore)).
+
 ```sh
 openrails prune list --merchant <name>
 ```
 
 ## Retention
 
-Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (the ledger, credit lots, payments, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
+Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (balance transactions, credit lots, processor fees, payments, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
 
 | Table | Deleted |
 |---|---|
@@ -989,8 +988,8 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `webhook_events` | 90 days after completion |
 | `delivery_receipts` | two years (731 days) after created |
 | `idempotency_keys`, `solana_pay_references` | at expiry, after the 7-day watch |
-| `limit_windows` | a day after `window_ends_at`, 61 days once it reached capacity; a lifetime or rate limit's row stays |
-| `leases` (with their in-flight reports), `limit_resets` | 61 days after the last sync or reset |
+| `limit_windows` | a first-use window a day after `window_ends_at`; a staff reset 61 days after it |
+| `leases` (with their in-flight reports) | 61 days after the last sync |
 | `webhook_health_daily` | 13 months |
 | `run_leases` | 30 days after it expires |
 
@@ -1002,7 +1001,7 @@ The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merch
 
 Back up PostgreSQL and the merchant configuration (Vault with its `credential_fingerprint_key`, or the manifest), plus `keys.json` and `totp.key` in your secret manager. PostgreSQL holds no credential, so a database alone cannot charge anyone.
 
-Turn on point-in-time recovery (`wal_level = replica`, `archive_mode = on`, an off-host `archive_command`, periodic base backups). PITR is whole-cluster: right for disaster, wrong for one damaged merchant. A restore never undoes what happened at a provider; it creates divergence that convergence repairs. Money is reversed by compensating entries, never deletion; the append-only tables (the ledger, grants, status transitions, the operations and configuration histories, `webhook_events`, findings) are restored whole or not at all.
+Turn on point-in-time recovery (`wal_level = replica`, `archive_mode = on`, an off-host `archive_command`, periodic base backups). PITR is whole-cluster: right for disaster and for a wrong bulk command (a prune, approved proposals, a burst of cancels), which nothing undoes in place. For one damaged merchant, recover to just before the command into a scratch instance and repair the merchant from what it holds. A restore never undoes what happened at a provider; it creates divergence that convergence repairs. Money is reversed by compensating entries, never deletion; the append-only tables (balance transactions, grants, status transitions, the operations and configuration histories, `webhook_events`, findings) are restored whole or not at all.
 
 1. Stop and drain the source writers and disable their restart.
 2. Restore PostgreSQL; make the configuration available.
@@ -1027,16 +1026,18 @@ archive carries the merchant's usage from it, each table as stored: raw events
 within their 90 days and every rollup. Restoring one
 with usage needs an event store holding none of the merchant's; without a store
 an export refuses a merchant with pending usage. The event log, active
-destructive incidents and pending actions are not in an archive.
+destructive incidents, maintenance runs (prunes, approvals) and pending actions are not in an archive.
 
 An archive carries each PSP's import date but none of the source's reads of it: a restored PSP an import brought is stale from that date until the destination reads the gap.
 
 **Not backups:** the purge inventory (counts and document names only; after a
 purge, PITR is the only way back), a provider read (providers hold no access,
-grants or ledger).
+grants or balances).
 
 **Deleting a merchant.** `openrails merchants delete` is soft: off the lists,
-credentials resolve nothing, records kept; `merchants restore` brings it back.
+credentials resolve nothing, records kept, and its AuthKit group's deletion is
+queued; `merchants restore` brings it back until a hosted product's
+`CompletePendingGroupDeletions` deletes the group.
 `openrails merchant purge --merchant NAME --by NAME` records an inventory;
 typing back its id, row count and confirmation phrase (`--inventory`,
 `--expect-rows`, `--confirm`) with its destructive actions armed deletes the merchant's rows
@@ -1066,7 +1067,7 @@ the merchant the token is bound to.
 | `openrails apply-merchant-config --merchant NAME --file PATH` | apply configuration metadata by revision (Vault only) |
 | `openrails catalog apply FILE --merchant NAME` | apply a catalog document; startup never does |
 | `openrails billing export`, `openrails billing import`, `openrails billing prepare-target` | move one merchant's billing ([backup and restore](#backup-and-restore)) |
-| `openrails merchants list`, `merchants get`, `merchants create`, `merchants rename`, `merchants delete`, `merchants restore` | the merchant directory; delete is soft, a rename forwards the former name for 90 days |
+| `openrails merchants list`, `merchants get`, `merchants create`, `merchants rename`, `merchants delete`, `merchants restore` | the merchant directory; delete is soft, a renamed merchant answers only at its new name |
 | `openrails merchant controls`, `merchant writes`, `merchant rebills`, `merchant destructive` | a merchant's controls ([merchant controls](#merchant-controls)) |
 | `openrails merchant forecast` | what a merchant's controls hold ([forecast and pending actions](#forecast-and-pending-actions)) |
 | `openrails merchant purge` | record a purge inventory, or with it typed back delete the merchant permanently |
@@ -1080,7 +1081,7 @@ the merchant the token is bound to.
 | `openrails destructive-holds list`, `openrails destructive-holds clear` | destructive-action breaker trips and erasure holds |
 | `openrails admin-lockouts unlock <user-id>` | end an administrator's lockout |
 | `openrails workers [--json]` | job health from River's tables |
-| `openrails ledger-audit [--merchant NAME] [--format json]` | check ledger conservation, account counters, credit lot counters, rollups and sign rules, and warn of a general-ledger total opposite its normal side; non-zero on a finding, not a warning. Nothing schedules it |
+| `openrails balance-audit [--merchant NAME] [--format json]` | check that each credit lot's remaining units and each customer's balance and owed equal their balance transactions; non-zero on any drift. Nothing schedules it |
 | `openrails solana-pay resolve --merchant NAME --signature SIG --resolution TEXT` | close a reviewed Solana Pay receipt |
 
 ## Kubernetes and Helm

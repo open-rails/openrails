@@ -41,7 +41,7 @@ var paymentsRoutes = []Route{
 		Doc:       "GetPaymentAttempt reads one payment attempt.",
 		Responses: []Reply{{200, billing.PaymentAttempt{}}}, Errors: codes("invalid_param", "resource_not_found"), Handler: h(handlers.GetPaymentAttempt)},
 	{Method: GET, Path: "/v1/admin/disputes", Group: Admin, Auth: AuthMerchant, Name: "ListDisputes", Level: LevelRead,
-		Doc:       "ListDisputes is one page of the merchant's disputes (inquiries, chargebacks and prevented disputes), newest first.",
+		Doc:       "ListDisputes is one page of the merchant's disputes (inquiries, chargebacks, prevented disputes and fraud warnings), newest first.",
 		Query:     billing.DisputeListParams{},
 		Responses: []Reply{{200, billing.ListPage[billing.Dispute]{}}}, Errors: codes("invalid_cursor"), Handler: h(handlers.ListDisputes)},
 	{Method: GET, Path: "/v1/admin/disputes/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetDispute", Level: LevelRead,

@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -965,60 +964,6 @@ func TestCustomerMessages(t *testing.T) {
 		log, err := customerMessages(t, a.alpha, erased)
 		require.NoError(t, err)
 		require.Empty(t, log, "and queues no message")
-	})
-	t.Run("OR-J39-S31/an-email-hold-pauses-delivery-without-spending-an-attempt", func(t *testing.T) {
-		server := smtptest.Start(t, smtptest.Options{})
-		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.Email = smtpSender(t, server, "")
-			alphaProfile(w)
-			merchant := cfgMerchant(w.cfg, "alpha")
-			merchant.AlertEmail = ptr("ops@alpha.example")
-			setCfgMerchant(&w.cfg, "alpha", merchant)
-		})
-		a.setLimits(func(l *destructive.Limits) {
-			l.EmailMerchant.Hour = 1
-		})
-		_, err := a.alphaRemote.CreateTestMessage(t.Context(), billing.CreateTestMessageParams{EventType: receiptEvent})
-		require.NoError(t, err)
-		require.Len(t, server.Messages(), 1)
-
-		alice := customerOf(a.alice)
-		paidExternally(t, a, alice, messageSale(t, a), "receipt-during-email-hold")
-		fleet := startFleet(t, a.world)
-		var jobID int64
-		require.Eventually(t, func() bool {
-			holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
-			if err != nil || len(holds.Items) != 1 {
-				return false
-			}
-			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
-			if err != nil || len(jobs.Jobs) != 1 {
-				return false
-			}
-			jobID = jobs.Jobs[0].ID
-			return true
-		}, 30*time.Second, 20*time.Millisecond, "the receipt pauses on the merchant's email hold")
-		pending, err := customerMessages(t, a.alpha, alice)
-		require.NoError(t, err)
-		require.Len(t, pending, 1)
-		require.Equal(t, billing.MessageQueued, pending[0].Status)
-		require.Zero(t, pending[0].Attempts)
-		require.Len(t, server.Messages(), 1)
-		require.True(t, factEmitted(t, a.alpha, receiptEvent, alice))
-
-		_, err = a.alphaRemote.CreateTestMessage(t.Context(), billing.CreateTestMessageParams{EventType: receiptEvent})
-		var refusal *billing.StatusError
-		require.ErrorAs(t, err, &refusal)
-		require.Equal(t, http.StatusTooManyRequests, refusal.Status)
-		require.Len(t, server.Messages(), 1)
-
-		a.clock.Advance(time.Hour + time.Minute)
-		_, err = fleet.JobRetry(t.Context(), jobID)
-		require.NoError(t, err)
-		sent := settledMessages(t, a.world, alice, 1)
-		require.Equal(t, billing.MessageSent, sent[0].Status)
-		require.Equal(t, 1, sent[0].Attempts)
-		require.Len(t, server.Messages(), 2)
 	})
 }
 

@@ -15,7 +15,7 @@ var opsRoutes = []Route{
 	{Method: GET, Path: "/v1/merchant/destructive-holds", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListDestructiveHolds", Level: LevelRead, Query: billing.DestructiveHoldListParams{}, Responses: []Reply{{200, billing.ListPage[billing.DestructiveHold]{}}}, Errors: codes("invalid_cursor", "service_unavailable"), Handler: h(handlers.ListDestructiveHolds),
 		Doc: "ListDestructiveHolds lists the destructive-action breaker's trips and the erasure holds that originated at this merchant, " +
 			"and the deployment's open trip wherever it opened: it refuses this merchant's destructive actions too. An open trip " +
-			"says when its windows roll back under quota (EndsAt)."},
+			"says when it releases, a day after it tripped (EndsAt)."},
 	{Method: POST, Path: "/v1/merchant/destructive-holds/{id}/clear", Group: MerchantConfig, Auth: AuthMerchant, Name: "ClearDestructiveHold", Level: LevelUpdate, Request: billing.ClearDestructiveHoldParams{}, Responses: []Reply{{200, billing.DestructiveHold{}}}, Errors: codes("invalid_param", "permission_required", "resource_not_found", "resource_conflict", "service_unavailable"), Bind: incidentClear,
 		Args: []any{billing.DestructiveHoldID{}},
 		Doc: "ClearDestructiveHold resets a breaker trip, or clears an erasure hold, after review, recording who and why; " +
@@ -53,6 +53,12 @@ var opsRoutes = []Route{
 			"params.At (now when unset): the counts, the ratio so far and projected over the month, the level reached and " +
 			"the thresholds in force.",
 		Query: billing.DisputeProgramListParams{}, Responses: []Reply{{200, billing.ListPage[billing.DisputeStanding]{}}}, Errors: codes("invalid_param", "service_unavailable"), Handler: h(handlers.ListDisputePrograms)},
+	{Method: GET, Path: "/v1/metrics/revenue-report", Group: Metrics, Auth: AuthMerchant, Name: "GetRevenueReport",
+		Doc: "GetRevenueReport is the figures of the accounting month params.Month names (YYYY-MM in the merchant's " +
+			"accounting timezone), per currency and product: recognised revenue by account, deferred revenue, unspent " +
+			"credit and usage owed as it opens and closes, credits sold and processor fees. A past month reads the same " +
+			"every time; the console downloads it as CSV.",
+		Query: billing.GetRevenueReportParams{}, Responses: []Reply{{200, billing.RevenueReport{}}}, Errors: codes("invalid_param", "service_unavailable"), Handler: h(handlers.MerchantRevenueReport)},
 	{Method: GET, Path: "/v1/metrics/dashboard", Group: Metrics, Auth: AuthMerchant, Name: "GetDashboard",
 		Doc:       "GetDashboard returns the merchant's widget layout.",
 		Responses: []Reply{{200, billing.Dashboard{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.GetMerchantDashboard)},

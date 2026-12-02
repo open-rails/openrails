@@ -1,4 +1,4 @@
-// Package notificationinbox shares exact account-inbox withdrawals between
+// Package notificationinbox shares exact inbox withdrawals between
 // subscription, invoice and credit settlement paths. It never reads the recipient inbox.
 package notificationinbox
 
@@ -10,12 +10,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/authkit/notify"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/user-intelligence/notify"
 )
 
 // PaymentIssueKinds returns the deliberately selected actionable billing kinds.
@@ -51,8 +51,8 @@ func Recipient(ctx context.Context, d *db.DB, customer uuid.UUID) (*config.Notif
 	if err != nil || !deliver {
 		return nil, notify.Recipient{}, err
 	}
-	r := notify.Recipient{Audience: notify.AudienceUser, ID: id}
-	if err := notify.ValidateRecipient(r); err != nil {
+	r, err := notify.ValidateRecipient(notify.User(id))
+	if err != nil {
 		return nil, notify.Recipient{}, err
 	}
 	return channel, r, nil

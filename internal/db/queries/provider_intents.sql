@@ -15,14 +15,14 @@
 INSERT INTO billing.provider_intents (
     id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id,
     payload, idempotency_key, status, next_attempt_at, origin, origin_reason,
-    actor, originator_issuer, originator_id, subject, credential, expires_at, psp_id, custodian_id, destructive_action_id,
+    actor, subject, credential, expires_at, psp_id, custodian_id, destructive_action_id,
     lease_expires_at, created_at
 ) VALUES (
     COALESCE(sqlc.narg(id)::uuid, uuidv7()), sqlc.arg(merchant_id), sqlc.arg(rail), sqlc.arg(intent_type),
     sqlc.narg(subscription_id), sqlc.narg(payment_id), sqlc.narg(price_id),
     sqlc.narg(payload), sqlc.arg(idempotency_key), 'pending',
     sqlc.arg(next_attempt_at)::timestamptz, sqlc.arg(origin),
-    sqlc.narg(origin_reason), sqlc.narg(actor), sqlc.narg(originator_issuer), sqlc.narg(originator_id), sqlc.narg(subject), sqlc.narg(credential), sqlc.narg(expires_at),
+    sqlc.narg(origin_reason), sqlc.narg(actor), sqlc.narg(subject), sqlc.narg(credential), sqlc.narg(expires_at),
     sqlc.narg(psp_id)::uuid, sqlc.narg(custodian_id)::uuid, sqlc.narg(destructive_action_id)::uuid,
     sqlc.narg(lease_expires_at)::timestamptz, clock_timestamp()
 )
@@ -333,8 +333,9 @@ ORDER BY created_at DESC, id
 LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
 
 -- name: MarkProviderIntentSent :execrows
--- The breaker admits the in-flight intent's current attempt to the provider:
--- only the claim that holds it, never a stale executor's.
+-- The breaker admits the in-flight intent's current attempt to the provider
+-- once: only the claim that holds it, never a stale executor's, and never a
+-- second executor holding the same attempt.
 UPDATE billing.provider_intents SET sent_attempt = attempts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'in_flight'
   AND attempts = sqlc.arg(attempt)::int AND sent_attempt IS DISTINCT FROM attempts;

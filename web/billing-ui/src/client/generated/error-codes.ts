@@ -190,6 +190,7 @@ export type OpenRailsErrorCode =
   | "subscription_resumable"
   | "too_many_buckets"
   | "trial_unsupported_on_rail"
+  | "trust_tier_pending"
   | "unknown_field"
   | "unsupported_media_type"
   | "usage_events_expired"
@@ -396,6 +397,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   subscription_resumable: { status: 409, type: "invalid_request_error", meaning: "A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again." },
   too_many_buckets: { status: 400, type: "invalid_request_error", meaning: "The window at the interval holds more buckets than a series answers (a usage series: 1,000); shorten the window or widen the interval. param is interval." },
   trial_unsupported_on_rail: { status: 400, type: "invalid_request_error", meaning: "This rail cannot run a trial first phase." },
+  trust_tier_pending: { status: 503, type: "api_error", meaning: "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly." },
   unknown_field: { status: 400, type: "invalid_request_error", meaning: "The JSON body names a field the route does not accept; param is the field." },
   unsupported_media_type: { status: 415, type: "invalid_request_error", meaning: "The request body is not application/json." },
   usage_events_expired: { status: 400, type: "invalid_request_error", meaning: "Usage by invoker reads raw usage events, kept 90 days; the window starts before them. History by event type and meter reaches back further. param is the window's start." },

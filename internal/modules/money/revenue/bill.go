@@ -1,0 +1,373 @@
+package revenue
+
+import (
+	"slices"
+	"strings"
+	"time"
+)
+
+// Bill is a completed invoice's money in its currency: its lines, what was
+// settled without gateway money, and the payments that brought it money
+// with their settled reversals.
+type Bill struct {
+	Completed time.Time
+	// Lines are in position order.
+	Lines   []BillLine
+	NonCash int64
+	// Payments are the invoice's own first, then by when each was taken.
+	Payments []Payment
+}
+
+// BillLine is one line of a bill. A line that buys credit takes no money
+// here: its lot holds it. A provider's positive adjustment (tax, shipping)
+// is no revenue: Skip.
+type BillLine struct {
+	Amount int64
+	Credit bool
+	Skip   bool
+}
+
+// Payment is money a bill took. Credit is what of it bought the bill's
+// credit lot.
+type Payment struct {
+	ID        string
+	At        time.Time
+	Amount    int64
+	Credit    int64
+	Reversals []Reversal
+}
+
+// ReversalKind is what a settled reversal of a payment is.
+type ReversalKind string
+
+const (
+	Refund     ReversalKind = "refund"
+	Chargeback ReversalKind = "chargeback"
+	DisputeWon ReversalKind = "dispute_reversal"
+)
+
+// Reversal is a settled reversal of a payment: a refund or chargeback that
+// took Amount, or a won dispute's recovery that brought it back.
+type Reversal struct {
+	ID   string
+	Kind ReversalKind
+	// At is when it settled; Recorded when it was stored, which orders
+	// recoveries against the chargebacks they restore.
+	At, Recorded time.Time
+	Amount       int64
+	// Reverses is the chargeback a recovery names; empty restores the
+	// oldest first.
+	Reverses string
+	// Released is the money of the credit units its adjustment withdrew from
+	// the payment's own lot: its cash returns that first, out of deferral.
+	Released int64
+}
+
+// Applied is a bill's money as recognition reads it: each line's moves (nil
+// for a line that takes none), when the bill was paid, and postings outside
+// any line (a credit lot's consumed share a reversal took).
+type Applied struct {
+	Paid  time.Time
+	Lines [][]Move
+	// NonCash is each line's share of the non-cash settlement: an
+	// adjustment at Paid against the revenue its line recognises in full.
+	NonCash  []int64
+	Postings []Posting
+}
+
+// taken is what one reversal took, or a recovery brought back, per part:
+// unapplied cash, the credit lot's deferred and consumed money, and each
+// line; move names each line's reversal move (from 1).
+type taken struct {
+	returned, creditDeferred, creditContra int64
+	lines                                  []int64
+	move                                   []int
+}
+
+func newTaken(n int) *taken { return &taken{lines: make([]int64, n), move: make([]int, n)} }
+
+func (t *taken) total() int64 { return t.returned + t.creditDeferred + t.creditContra + sum(t.lines) }
+
+func (t *taken) add(o *taken) {
+	t.returned += o.returned
+	t.creditDeferred += o.creditDeferred
+	t.creditContra += o.creditContra
+	for i := range t.lines {
+		t.lines[i] += o.lines[i]
+	}
+}
+
+// less is what of t brought leaves, never below nothing.
+func (t *taken) less(brought *taken) *taken {
+	out := newTaken(len(t.lines))
+	out.returned = max(t.returned-brought.returned, 0)
+	out.creditDeferred = max(t.creditDeferred-brought.creditDeferred, 0)
+	out.creditContra = max(t.creditContra-brought.creditContra, 0)
+	for i := range t.lines {
+		out.lines[i] = max(t.lines[i]-brought.lines[i], 0)
+	}
+	copy(out.move, t.move)
+	return out
+}
+
+// share is amount of t, spread over its parts in their proportions.
+func (t *taken) share(amount int64) *taken {
+	weights := append([]int64{t.returned, t.creditDeferred, t.creditContra}, t.lines...)
+	parts := Spread(amount, weights)
+	out := newTaken(len(t.lines))
+	out.returned, out.creditDeferred, out.creditContra = parts[0], parts[1], parts[2]
+	copy(out.lines, parts[3:])
+	copy(out.move, t.move)
+	return out
+}
+
+// allocation is a bill's money per line: its net price, and the parts of it
+// the non-cash settlement and each payment paid.
+type allocation struct {
+	net, nonCash []int64
+	cash         [][]int64
+}
+
+// allocate spreads a bill's negative lines over its positive ones, then, over
+// the lines not done, its non-cash settlement and each payment in turn, until
+// none lacks anything. A done line takes nothing.
+func allocate(amounts []int64, done []bool, receipts []int64, nonCash int64) allocation {
+	a := allocation{net: make([]int64, len(amounts)), cash: make([][]int64, len(receipts))}
+	positive := make([]int64, len(amounts))
+	var negative int64
+	for i, v := range amounts {
+		if v > 0 {
+			positive[i] = v
+		} else {
+			negative -= v
+		}
+	}
+	off := Spread(negative, positive)
+	open := make([]int64, len(amounts))
+	var total int64
+	for i, v := range positive {
+		a.net[i] = max(v-off[i], 0)
+		if !done[i] {
+			open[i] = a.net[i]
+			total += open[i]
+		}
+	}
+	a.nonCash = Spread(min(nonCash, total), open)
+	need := make([]int64, len(amounts))
+	var left int64
+	for i := range need {
+		need[i] = open[i] - a.nonCash[i]
+		left += need[i]
+	}
+	for r, amount := range receipts {
+		applied := min(amount, left)
+		a.cash[r] = Spread(applied, need)
+		for i, part := range a.cash[r] {
+			need[i] -= part
+		}
+		left -= applied
+	}
+	return a
+}
+
+// payState is one payment's money as its bill and reversals moved it.
+type payState struct {
+	credit, unapplied int64
+	held              []int64
+	// legs is what each reversal took (a recovery: brought back);
+	// brought what recoveries brought back of each chargeback.
+	legs        map[string]*taken
+	brought     map[string]*taken
+	chargebacks []Reversal
+}
+
+// recover is what a recovery brings back, one part per chargeback: naming
+// a chargeback, its amount of what earlier recoveries left of it; naming
+// none, its amount of what the chargebacks stored before it have left, oldest
+// first, each in its own proportions.
+func (s *payState) recover(r Reversal, n int) []*taken {
+	var out []*taken
+	take := func(id string, amount int64) int64 {
+		b := s.brought[id]
+		if b == nil {
+			b = newTaken(n)
+			s.brought[id] = b
+		}
+		l := s.legs[id].less(b)
+		portion := min(amount, l.total())
+		if portion <= 0 {
+			return 0
+		}
+		part := l.share(portion)
+		b.add(part)
+		out = append(out, part)
+		return portion
+	}
+	if r.Reverses != "" {
+		if s.legs[r.Reverses] != nil {
+			take(r.Reverses, r.Amount)
+		}
+		return out
+	}
+	amount := r.Amount
+	for _, c := range s.chargebacks {
+		if amount <= 0 {
+			break
+		}
+		if !c.Recorded.After(r.Recorded) {
+			amount -= take(c.ID, amount)
+		}
+	}
+	return out
+}
+
+// Apply allocates a bill's money as it was applied: each line's net of the
+// negative lines, the non-cash settlement, then each payment in turn until
+// no line lacks anything; the bill is paid when the last money it took
+// arrived, or when it completed if earlier. A reversal takes the payment's
+// credit lot first, then its unapplied cash, then each line it funds pro
+// rata; a recovery brings back its chargeback's parts in their proportions.
+// Reversals settled before the bill completed take credit and unapplied cash
+// only.
+func (b Bill) Apply() Applied {
+	n := len(b.Lines)
+	amounts, done := make([]int64, n), make([]bool, n)
+	for i, l := range b.Lines {
+		if l.Skip || l.Credit {
+			done[i] = true
+			continue
+		}
+		amounts[i] = l.Amount
+	}
+	ps := make([]*payState, len(b.Payments))
+	for r, p := range b.Payments {
+		credit := min(max(p.Credit, 0), p.Amount)
+		ps[r] = &payState{credit: credit, unapplied: p.Amount - credit, held: make([]int64, n), legs: map[string]*taken{}, brought: map[string]*taken{}}
+	}
+	out := Applied{Lines: make([][]Move, n)}
+	applied := false
+	apply := func() {
+		receipts := make([]int64, len(b.Payments))
+		for r := range b.Payments {
+			receipts[r] = max(ps[r].unapplied, 0)
+		}
+		a := allocate(amounts, done, receipts, b.NonCash)
+		var last time.Time
+		for r, p := range b.Payments {
+			if c := sum(a.cash[r]); c > 0 {
+				ps[r].unapplied -= c
+				for i, v := range a.cash[r] {
+					ps[r].held[i] += v
+				}
+				if p.At.After(last) {
+					last = p.At
+				}
+			}
+		}
+		paid := b.Completed
+		if !last.IsZero() && last.Before(paid) {
+			paid = last
+		}
+		out.Paid = paid.UTC().Truncate(time.Microsecond)
+		for i := range n {
+			funded := a.nonCash[i]
+			for r := range b.Payments {
+				funded += a.cash[r][i]
+			}
+			if funded > 0 {
+				out.Lines[i] = append(out.Lines[i], Move{At: out.Paid, Amount: funded})
+			}
+		}
+		out.NonCash = a.nonCash
+		applied = true
+	}
+
+	type event struct {
+		payment int
+		r       Reversal
+	}
+	var events []event
+	for i, p := range b.Payments {
+		for _, r := range p.Reversals {
+			events = append(events, event{i, r})
+		}
+	}
+	slices.SortStableFunc(events, func(x, y event) int {
+		if c := x.r.At.Compare(y.r.At); c != 0 {
+			return c
+		}
+		if c := x.r.Recorded.Compare(y.r.Recorded); c != 0 {
+			return c
+		}
+		return strings.Compare(x.r.ID, y.r.ID)
+	})
+	completed := b.Completed.UTC().Truncate(time.Microsecond)
+	for _, e := range events {
+		at := e.r.At.UTC().Truncate(time.Microsecond)
+		if !applied && !at.Before(completed) {
+			apply()
+		}
+		s := ps[e.payment]
+		switch e.r.Kind {
+		case Refund, Chargeback:
+			account := Refunds
+			if e.r.Kind == Chargeback {
+				account = Chargebacks
+			}
+			t := newTaken(n)
+			x := e.r.Amount
+			if c := min(x, max(s.credit, 0)); c > 0 {
+				released := max(e.r.Released, 0)
+				t.creditDeferred = min(c, released)
+				t.creditContra = c - t.creditDeferred
+				// Money the adjustment withdrew beyond the cash returned
+				// leaves deferral with no cash.
+				out.Postings = appendPosting(out.Postings, at, account, released-t.creditDeferred)
+				out.Postings = appendPosting(out.Postings, at, account, -t.creditContra)
+				s.credit -= c
+				x -= c
+			}
+			fromUnapplied := min(x, max(s.unapplied, 0))
+			parts := Spread(min(x-fromUnapplied, sum(s.held)), s.held)
+			t.returned = x - sum(parts)
+			s.unapplied -= t.returned
+			for i, v := range parts {
+				if v > 0 {
+					s.held[i] -= v
+					t.lines[i] = v
+					out.Lines[i] = append(out.Lines[i], Move{At: at, Amount: -v, Account: account})
+					t.move[i] = len(out.Lines[i])
+				}
+			}
+			s.legs[e.r.ID] = t
+			if e.r.Kind == Chargeback {
+				s.chargebacks = append(s.chargebacks, e.r)
+			}
+		case DisputeWon:
+			var restored int64
+			for _, part := range s.recover(e.r, n) {
+				restored += part.creditContra + sum(part.lines)
+				s.credit += part.creditContra
+				out.Postings = appendPosting(out.Postings, at, Chargebacks, part.creditContra)
+				for i, v := range part.lines {
+					if v > 0 {
+						s.held[i] += v
+						out.Lines[i] = append(out.Lines[i], Move{At: at, Amount: v, Account: Chargebacks, Of: part.move[i]})
+					}
+				}
+			}
+			s.unapplied += e.r.Amount - restored
+		}
+	}
+	if !applied {
+		apply()
+	}
+	return out
+}
+
+func appendPosting(ps []Posting, at time.Time, account Account, amount int64) []Posting {
+	if amount == 0 {
+		return ps
+	}
+	return append(ps, Posting{At: at, Account: account, Amount: amount})
+}

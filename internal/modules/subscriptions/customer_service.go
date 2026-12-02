@@ -3,6 +3,7 @@ package subscriptions
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -53,8 +54,11 @@ type CustomerSubscriptionService struct {
 	EntitlementService  *entitlements.EntitlementService
 	// NMIResolver arms store-scoped NMI clients per merchant.
 	NMIResolver railresolve.NMIClientResolver
-	clock       clockwork.Clock
-	postures    controls.View
+	// Breaker admits a customer's own cancel against the destructive-action
+	// quotas. nil refuses every cancel.
+	Breaker  *destructive.Admissions
+	clock    clockwork.Clock
+	postures controls.View
 
 	// providerCancel queues the durable provider cancel of a membership the
 	// member ends (injected post-construction, after the intent ledger).
@@ -285,17 +289,24 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		return ErrSubscriptionNotActive
 	}
 
-	if _, err := destructive.ActorFromContext(ctx); err != nil {
-		return err
-	}
-
 	// OpenRails collects these renewals itself: the local cancel stops them.
 	if subscription.CollectionPolicy == models.CollectionPolicyEngine || subscription.Rail == models.RailSolana {
 		lifecycle := NewSubscriptionLifecycleService(s.SubscriptionService.Database(), s.ProductService, s.PriceService, s.EntitlementService, s.NotificationService, s.PaymentService, s.Clock())
-		return s.SubscriptionService.Database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var held *destructive.HeldError
+		err := s.SubscriptionService.Database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if err := s.admitCancel(ctx, tx, subscription); err != nil {
+				if errors.As(err, &held) {
+					return nil
+				}
+				return err
+			}
 			_, err := lifecycle.CancelMembershipTx(ctx, db.NewWithPgxTx(s.Log, tx), &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: models.CancelTypeUser, CancelFeedback: &feedback, RefuseOwnedRenewal: true, Requested: true})
 			return err
 		})
+		if held != nil {
+			return held
+		}
+		return err
 	}
 
 	now := s.now()
@@ -362,7 +373,14 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 
 	// Persist the cancellation; any durable remote intent (deferred NMI delete,
 	// CCBill remote cancel) is enqueued IN THE SAME TRANSACTION.
+	var held *destructive.HeldError
 	if err := s.SubscriptionService.Database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.admitCancel(ctx, tx, subscription); err != nil {
+			if errors.As(err, &held) {
+				return nil
+			}
+			return err
+		}
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		// Decide on the locked row, never on the snapshot read above.
 		locked, err := NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subscription.ID)
@@ -412,7 +430,26 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		}
 		return err
 	}
+	if held != nil {
+		return held
+	}
 	return nil
+}
+
+// admitCancel admits the customer's own cancel against the destructive-action
+// breaker in tx before anything is written; the status transition the cancel
+// writes in tx is what counts it. A refusal is a *destructive.HeldError whose
+// trip tx must commit.
+func (s *CustomerSubscriptionService) admitCancel(ctx context.Context, tx pgx.Tx, sub *models.Subscription) error {
+	if s.Breaker == nil {
+		return errors.New("destructive-action breaker is not configured")
+	}
+	actor, err := destructive.ActorFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	return s.Breaker.AdmitTx(ctx, tx, destructive.Spend{MerchantID: sub.MerchantID, Class: destructive.Actions, Units: 1, Actor: actor,
+		Kind: string(destructive.CancelSubscription), Target: sub.ID.String()})
 }
 
 // applySubscriptionAccess projects live access windows, never billing status

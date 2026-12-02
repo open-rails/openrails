@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/externalwrite"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -141,7 +140,6 @@ func (s *CollectionAttemptService) payHosted(ctx context.Context, in InvoicePayI
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	ctx = externalwrite.WithChargeDispatch(db.WithPSPID(ctx, option.PSPID))
 	if models.Rail(option.Rail) == models.RailCCBill {
 		return InvoiceCharge{}, s.payCCBill(ctx, in, target, *option, attemptID, returnURL)
 	}
@@ -153,8 +151,8 @@ func (s *CollectionAttemptService) payHosted(ctx context.Context, in InvoicePayI
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	err = purchase.admitHostedCharge(ctx, mid.UUID(), "stripe_checkout", attemptID.String(), func(ctx context.Context, d *db.DB) error {
-		return s.startHostedAttempt(ctx, d, mid.UUID(), target, attemptID, *option, raw, collectionAttemptTTL)
+	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.startHostedAttempt(ctx, s.db.NewWithPgxTx(tx), mid.UUID(), target, attemptID, *option, raw, collectionAttemptTTL)
 	})
 	if err != nil {
 		return InvoiceCharge{}, err
