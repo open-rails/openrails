@@ -417,12 +417,14 @@ func TestTransactionPooler(t *testing.T) {
 		require.Equal(t, "merchant", hold.Scope)
 		status, _, raw := r.revoke(t, active[0])
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
-		// A person's reset restarts the hour: one by one, exactly two fit and
+		// A person's reset restarts the hour just after its instant, forgiving
+		// what that instant holds: a minute on, one by one, exactly two fit and
 		// the next trips the merchant again.
 		reviewer, err := r.alpha.ActingFor(holdReviewer)
 		require.NoError(t, err)
 		_, err = reviewer.ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the burst"})
 		require.NoError(t, err)
+		r.clock.Advance(time.Minute)
 		admitted := 0
 		for _, grant := range append(active, destructiveAccesses(t, r.authorityWorld, 3, "pooled-access")...) {
 			if status, _, raw = r.revoke(t, grant); status != http.StatusNoContent {
