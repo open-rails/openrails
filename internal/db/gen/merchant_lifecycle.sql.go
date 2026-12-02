@@ -11,6 +11,17 @@ import (
 	"github.com/google/uuid"
 )
 
+const countMerchantRowsCollectionAttempts = `-- name: CountMerchantRowsCollectionAttempts :one
+SELECT count(*) FROM billing.collection_attempts WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsCollectionAttempts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCollectionAttempts, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsCustomerContacts = `-- name: CountMerchantRowsCustomerContacts :one
 SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL
 `
@@ -39,17 +50,6 @@ SELECT count(*) FROM billing.disputes WHERE merchant_id = $1
 
 func (q *Queries) CountMerchantRowsDisputes(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsDisputes, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countMerchantRowsInvoiceAttempts = `-- name: CountMerchantRowsInvoiceAttempts :one
-SELECT count(*) FROM billing.invoice_attempts WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsInvoiceAttempts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsInvoiceAttempts, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -234,6 +234,15 @@ func (q *Queries) CountMerchantRowsSubscriptions(ctx context.Context, merchantID
 	return count, err
 }
 
+const purgeMerchantRowsCollectionAttempts = `-- name: PurgeMerchantRowsCollectionAttempts :exec
+DELETE FROM billing.collection_attempts WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsCollectionAttempts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsCollectionAttempts, merchantID)
+	return err
+}
+
 const purgeMerchantRowsCustomerContacts = `-- name: PurgeMerchantRowsCustomerContacts :exec
 UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
     contact_active = NULL, contact_provisioned_at = NULL, contact_directory_updated_at = NULL, contact_updated_at = NULL
@@ -260,15 +269,6 @@ DELETE FROM billing.disputes WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsDisputes(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsDisputes, merchantID)
-	return err
-}
-
-const purgeMerchantRowsInvoiceAttempts = `-- name: PurgeMerchantRowsInvoiceAttempts :exec
-DELETE FROM billing.invoice_attempts WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsInvoiceAttempts(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsInvoiceAttempts, merchantID)
 	return err
 }
 

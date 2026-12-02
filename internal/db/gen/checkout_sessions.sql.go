@@ -354,6 +354,25 @@ func (q *Queries) DeleteExpiredUnattemptedCheckouts(ctx context.Context, arg Del
 	return result.RowsAffected(), nil
 }
 
+const eraseCustomerCheckoutAttribution = `-- name: EraseCustomerCheckoutAttribution :exec
+UPDATE billing.checkout_sessions
+SET attribution_source = NULL, attribution_medium = NULL, attribution_campaign = NULL,
+    attribution_term = NULL, attribution_content = NULL, attribution_referrer = NULL, attribution_affiliate = NULL
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
+  AND num_nonnulls(attribution_source, attribution_medium, attribution_campaign, attribution_term,
+      attribution_content, attribution_referrer, attribution_affiliate) > 0
+`
+
+type EraseCustomerCheckoutAttributionParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+func (q *Queries) EraseCustomerCheckoutAttribution(ctx context.Context, arg EraseCustomerCheckoutAttributionParams) error {
+	_, err := q.db.Exec(ctx, eraseCustomerCheckoutAttribution, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
 const expireCheckoutSession = `-- name: ExpireCheckoutSession :execrows
 UPDATE billing.checkout_sessions
 SET status = 'expired', payment_status = 'requires_payment_method',
@@ -528,7 +547,6 @@ const getOpenCheckoutSessionByLines = `-- name: GetOpenCheckoutSessionByLines :o
 SELECT merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, attempt_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND lines_digest = $3::bytea AND status = 'open'
-  AND payment_status <> 'processing'
 `
 
 type GetOpenCheckoutSessionByLinesParams struct {
@@ -816,6 +834,38 @@ func (q *Queries) ListDueCheckoutSessions(ctx context.Context, arg ListDueChecko
 	return items, nil
 }
 
+const listLapsedCheckoutHolders = `-- name: ListLapsedCheckoutHolders :many
+SELECT id FROM billing.checkout_sessions
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+  AND (status = 'expired' OR status = 'open' AND payment_status <> 'processing' AND expires_at <= $3::timestamptz)
+`
+
+type ListLapsedCheckoutHoldersParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+	Now        time.Time
+}
+
+func (q *Queries) ListLapsedCheckoutHolders(ctx context.Context, arg ListLapsedCheckoutHoldersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listLapsedCheckoutHolders, arg.MerchantID, arg.Ids, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockCheckoutSession = `-- name: LockCheckoutSession :one
 SELECT merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, attempt_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND id = $2::uuid
@@ -909,22 +959,37 @@ func (q *Queries) MarkCheckoutSessionOpened(ctx context.Context, arg MarkCheckou
 }
 
 const markCheckoutSessionSubmitted = `-- name: MarkCheckoutSessionSubmitted :exec
-UPDATE billing.checkout_sessions
-SET submitted_at = coalesce(submitted_at, $1::timestamptz),
-    ip_country = coalesce(ip_country, $2::text),
-    language = coalesce(language, $3::text)
-WHERE merchant_id = $4::uuid AND id = $5::uuid
-  AND customer_id = $6::uuid AND status = 'open'
-  AND expires_at > $1::timestamptz
+WITH evidence AS (
+    SELECT COALESCE($7::text, (
+        SELECT upper(pm.metadata->>'billing_country')
+        FROM billing.payment_methods pm
+        WHERE pm.merchant_id = $4::uuid AND pm.id = $8::uuid
+          AND pm.customer_id = $6::uuid AND upper(pm.metadata->>'billing_country') ~ '^[A-Z]{2}$'
+    )) AS country
+)
+UPDATE billing.checkout_sessions c
+SET submitted_at = coalesce(c.submitted_at, $1::timestamptz),
+    ip_country = coalesce(c.ip_country, $2::text),
+    language = coalesce(c.language, $3::text),
+    billing_country = coalesce(evidence.country, c.billing_country)
+FROM evidence
+WHERE c.merchant_id = $4::uuid AND c.id = $5::uuid
+  AND c.customer_id = $6::uuid AND c.status = 'open'
+  AND c.expires_at > $1::timestamptz
+  AND (c.submitted_at IS NULL OR c.ip_country IS NULL AND $2::text IS NOT NULL
+       OR c.language IS NULL AND $3::text IS NOT NULL
+       OR evidence.country IS NOT NULL AND evidence.country IS DISTINCT FROM c.billing_country)
 `
 
 type MarkCheckoutSessionSubmittedParams struct {
-	Now        time.Time
-	IpCountry  *string
-	Language   *string
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	CustomerID uuid.UUID
+	Now             time.Time
+	IpCountry       *string
+	Language        *string
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+	CustomerID      uuid.UUID
+	BillingCountry  *string
+	PaymentMethodID *uuid.UUID
 }
 
 func (q *Queries) MarkCheckoutSessionSubmitted(ctx context.Context, arg MarkCheckoutSessionSubmittedParams) error {
@@ -935,6 +1000,8 @@ func (q *Queries) MarkCheckoutSessionSubmitted(ctx context.Context, arg MarkChec
 		arg.MerchantID,
 		arg.ID,
 		arg.CustomerID,
+		arg.BillingCountry,
+		arg.PaymentMethodID,
 	)
 	return err
 }
@@ -984,6 +1051,45 @@ func (q *Queries) ReleaseCheckoutClaims(ctx context.Context, arg ReleaseCheckout
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const releaseLapsedPurchaseClaims = `-- name: ReleaseLapsedPurchaseClaims :exec
+DELETE FROM billing.ownership_claims c
+WHERE c.merchant_id = $1::uuid AND c.customer_id = $2::uuid
+  AND c.claim_key = ANY($3::text[])
+  AND (
+    c.holder_type = 'checkout_session' AND EXISTS (
+        SELECT 1 FROM billing.checkout_sessions s
+        WHERE s.merchant_id = c.merchant_id AND s.id = c.checkout_session_id
+          AND (s.status = 'expired' OR s.status = 'open' AND s.payment_status <> 'processing' AND s.expires_at <= $4::timestamptz)
+    )
+    OR $5::boolean AND c.holder_type = 'invoice' AND EXISTS (
+        SELECT 1 FROM billing.invoices i
+        WHERE i.merchant_id = c.merchant_id AND i.id = c.invoice_id AND i.origin = 'customer'
+          AND (i.status = 'expired' OR i.status = 'open' AND i.payment_status <> 'processing' AND i.expires_at <= $4::timestamptz)
+    )
+)
+`
+
+type ReleaseLapsedPurchaseClaimsParams struct {
+	MerchantID    uuid.UUID
+	CustomerID    uuid.UUID
+	ClaimKeys     []string
+	Now           time.Time
+	IncludeLegacy bool
+}
+
+// The caller holds the customer row before replacing any claim. The expiry
+// pass still records the expired document and abandons its attempt.
+func (q *Queries) ReleaseLapsedPurchaseClaims(ctx context.Context, arg ReleaseLapsedPurchaseClaimsParams) error {
+	_, err := q.db.Exec(ctx, releaseLapsedPurchaseClaims,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ClaimKeys,
+		arg.Now,
+		arg.IncludeLegacy,
+	)
+	return err
 }
 
 const setCheckoutPaymentFailed = `-- name: SetCheckoutPaymentFailed :execrows
