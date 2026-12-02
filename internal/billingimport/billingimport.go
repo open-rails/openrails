@@ -494,7 +494,7 @@ func (l *landing) paymentMethods(ctx context.Context) error {
 			o.object = uuidutil.NewV7()
 			if _, err := l.q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
 				ID: o.object, MerchantID: l.merchant, CustomerID: pm.Customer.UUID(), Rail: string(pm.Rail),
-				RailCustomerRef: pm.RailCustomerRef, RailMethodRef: pm.RailMethodRef, PspID: &psp, Custodian: models.CustodianPSP,
+				RailCustomerRef: pm.RailCustomerRef, RailMethodRef: pm.RailMethodRef, PspID: &psp,
 				CreatedAt: l.now, UpdatedAt: l.now,
 			}); err != nil {
 				return fmt.Errorf("create payment method %s: %w", pm.SourceID, err)

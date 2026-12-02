@@ -30,7 +30,7 @@ type hyperSwitchCollectionAdapter struct {
 // The caller rechecks method ownership against its frozen instrument and owns
 // the durable submission fence. This helper compares the retained HS binding.
 func PrepareHyperSwitchCharge(ctx context.Context, resolver *MerchantCollectionAdapterBuilder, method gen.BillingPaymentMethod, psp uuid.UUID, accepted charge.HyperSwitchBinding) (*hscharge.Charger, error) {
-	if resolver == nil || method.Custodian != models.CustodianHyperSwitch || method.CustodianID == nil {
+	if resolver == nil || method.Custodian != models.CustodianHyperSwitch {
 		return nil, charge.ErrInstrumentChanged
 	}
 	if err := accepted.Validate(); err != nil {
@@ -68,7 +68,7 @@ func (a *hyperSwitchCollectionAdapter) Prepare(ctx context.Context, method gen.B
 	if req.HyperSwitch == nil || *req.HyperSwitch != a.binding {
 		return nil, fmt.Errorf("%w: accepted HyperSwitch custody profile changed", charge.ErrInstrumentChanged)
 	}
-	if method.Custodian != models.CustodianHyperSwitch || method.CustodianID == nil || method.ChargeVia != "pan_proxy" || method.RailCustomerRef == nil || method.RailMethodRef == nil || !paymentmethods.Chargeable(method) {
+	if method.Custodian != models.CustodianHyperSwitch || method.ChargeVia != "pan_proxy" || method.RailCustomerRef == nil || method.RailMethodRef == nil || !paymentmethods.Chargeable(method) {
 		return nil, fmt.Errorf("HyperSwitch collection requires an owned, usable permanent card")
 	}
 	// Read-only contract qualification precedes the durable submission marker.

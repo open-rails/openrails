@@ -77,9 +77,10 @@ SELECT (EXISTS (SELECT 1 FROM billing.price_psp_bindings b
         WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.psp_id = sqlc.arg(psp_id)::uuid AND b.plan_id = sqlc.arg(ref)::text))::boolean AS mapped;
 
 -- name: ListVaultOwners :many
--- The customers holding live cards in one NMI vault; adoption needs exactly one.
+-- The customers holding live cards in one NMI vault of the PSP (its own vault:
+-- psp_id names it); adoption needs exactly one.
 SELECT DISTINCT customer_id FROM billing.payment_methods
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND custodian_id IS NULL
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
   AND rail_customer_ref = sqlc.arg(vault)::text AND status <> 'removed'
 ORDER BY customer_id
 LIMIT 2;

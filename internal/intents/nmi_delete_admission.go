@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
 
 func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (gen.BillingProviderIntent, error) {
@@ -29,7 +28,7 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 		return row, err
 	}
 	customer, err := uuid.Parse(terms.UserID)
-	if err != nil || customer == uuid.Nil || p.Provider != "nmi" || terms.PaymentMethodID == uuid.Nil || !nativeMethodDeleteKeyMatches(p.IdempotencyKey, terms.PaymentMethodID) || p.CustodianID != uuid.Nil || p.SubscriptionID != nil || p.PaymentID != nil || p.PriceID != nil || p.ExpiresAt != nil {
+	if err != nil || customer == uuid.Nil || p.Provider != "nmi" || terms.PaymentMethodID == uuid.Nil || !methodDeleteKeyMatches(p.IdempotencyKey, terms.PaymentMethodID) || p.CustodianID != uuid.Nil || p.SubscriptionID != nil || p.PaymentID != nil || p.PriceID != nil || p.ExpiresAt != nil {
 		return row, paymentmethods.ErrPaymentMethodDeleteUnsafe
 	}
 	if err := validatePaymentMethodDeleteAuthority(ctx, p); err != nil {
@@ -43,7 +42,7 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 			return err
 		}
 		prior, err := store.GetByIdempotencyKey(ctx, p.IdempotencyKey)
-		if err == nil {
+		if err == nil && !revivable(prior) {
 			accepted, err := decodeNMIVaultDeletePayload(prior)
 			if err != nil {
 				return err
@@ -56,7 +55,7 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 			row = prior
 			return nil
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if err := paymentmethods.LockNativeVault(ctx, q, p.MerchantID, p.PspID, terms.RailCustomerRef); err != nil {
@@ -69,7 +68,7 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 		if err != nil {
 			return err
 		}
-		if method.CustomerID != customer || method.Custodian != models.CustodianPSP || method.CustodianID != nil || !charge.ChargeableOn(method, p.PspID) || method.Rail != p.Provider || models.DerefStr(method.RailCustomerRef) != terms.RailCustomerRef || models.DerefStr(method.RailMethodRef) != terms.RailMethodRef {
+		if method.CustomerID != customer || method.Custodian != models.CustodianNMI || method.PspID == nil || *method.PspID != p.PspID || method.Rail != p.Provider || models.DerefStr(method.RailCustomerRef) != terms.RailCustomerRef || models.DerefStr(method.RailMethodRef) != terms.RailMethodRef {
 			return paymentmethods.ErrPaymentMethodDeleteUnsafe
 		}
 		if err := deletionMethodUnused(ctx, q, p.MerchantID, method.ID, 0); err != nil {
@@ -88,14 +87,7 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 		if err != nil {
 			return err
 		}
-		n, err := q.FencePaymentMethodDeletion(ctx, gen.FencePaymentMethodDeletionParams{MerchantID: p.MerchantID, ID: method.ID, OperationID: row.ID, Now: p.NextAttemptAt})
-		if err != nil {
-			return err
-		}
-		if n != 1 {
-			return paymentmethods.ErrPaymentMethodDeleteUnsafe
-		}
-		return nil
+		return removalEnds(ctx, q, p.MerchantID, method.ID, p.NextAttemptAt)
 	})
 	return row, err
 }

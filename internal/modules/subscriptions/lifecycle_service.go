@@ -19,6 +19,7 @@ import (
 	catalogwire "github.com/open-rails/openrails/catalog"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -1194,8 +1195,8 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 				return err
 			}
 			observedInstrument := charge.FreezeInstrument(method, subscription.PspID)
-			if method.CustodianID != nil {
-				handle := paymentmethods.CustodianHandle{Custodian: *method.CustodianID, Method: models.DerefStr(method.RailMethodRef)}
+			if method.PspID == nil {
+				handle := paymentmethods.CustodianHandle{Custodian: method.CustodianID, Method: models.DerefStr(method.RailMethodRef)}
 				if err := paymentmethods.LockCustodianHandles(ctx, q, subscription.MerchantID, handle); err != nil {
 					return err
 				}
@@ -1213,7 +1214,11 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 				}
 				return err
 			}
-			if method.CustomerID != subscription.CustomerID || !charge.ChargeableOn(method, subscription.PspID) || !paymentmethods.Chargeable(method) || method.Rail != string(subscription.Rail) || (method.RailCustomerRef == nil && !models.BasisTheoryCustody(method.Custodian)) || method.RailMethodRef == nil || (method.Custodian != models.CustodianHyperSwitch && method.Custodian != models.CustodianPSP && !models.BasisTheoryCustody(method.Custodian)) || observedInstrument.Matches(method) != nil {
+			if err := charge.MayCharge(ctx, q, method, subscription.PspID); err != nil {
+				return fmt.Errorf("resume engine: %w", err)
+			}
+			protocol := custodians.ProtocolOf(method.Custodian)
+			if method.CustomerID != subscription.CustomerID || !paymentmethods.Chargeable(method) || method.Rail != string(subscription.Rail) || (method.RailCustomerRef == nil && protocol != custodians.ProtocolBasisTheory) || method.RailMethodRef == nil || protocol == "" || observedInstrument.Matches(method) != nil {
 				return fmt.Errorf("resume engine: %w", ErrCardUnusable)
 			}
 			if _, err := mandates.ForSubscription(ctx, q, subscription.MerchantID, subscription.CustomerID, subscription.ID, method.ID, subscription.PspID); err != nil {

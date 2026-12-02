@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 )
 
 // ErrCustodianNotDeclared reports that a PSP references a custodian key no
@@ -231,10 +232,10 @@ func resolveCustodianOwner(ctx context.Context, q *gen.Queries, kind, environmen
 	return CustodianIdentity{
 		ID:          row.ID,
 		MerchantID:  billing.MerchantID(row.MerchantID),
-		Key:         row.Key,
+		Key:         models.DerefStr(row.Key),
 		Kind:        row.Kind,
-		Environment: row.Environment,
-		AccountID:   row.AccountID,
+		Environment: models.DerefStr(row.Environment),
+		AccountID:   models.DerefStr(row.AccountID),
 	}, true, nil
 }
 

@@ -397,8 +397,9 @@ func TestMerchantHost(t *testing.T) {
 			" (merchant_id, id) VALUES ($1, $2)", merchant, customer)
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+`
-			(merchant_id, id, customer_id, rail, psp_id, custodian, charge_via, status, rail_method_ref)
-			VALUES ($1, $2, $3, 'stripe', $4, 'psp', 'pan_proxy', 'active', 'pm_checkout_purge')`,
+			(merchant_id, id, customer_id, rail, psp_id, custodian, custodian_id, charge_via, status, rail_method_ref)
+			SELECT $1, $2, $3, 'stripe', c.psp_id, c.kind, c.id, 'pan_proxy', 'active', 'pm_checkout_purge' FROM `+pgx.Identifier{a.schema, "custodians"}.Sanitize()+` c
+			WHERE c.merchant_id = $1 AND c.psp_id = $4`,
 			merchant, method, customer, psp.ID.UUID())
 		require.NoError(t, err)
 		checkouts := pgx.Identifier{a.schema, "checkout_sessions"}.Sanitize()

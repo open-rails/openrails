@@ -281,27 +281,6 @@ COMMENT ON COLUMN billing.solana_crankers.public_key IS 'The cranker''s public k
 -- PSPs and custodians
 -- ---------------------------------------------------------------------------
 
-CREATE TABLE billing.custodians (
-    id uuid NOT NULL DEFAULT uuidv7(),
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    key text NOT NULL,
-    kind text NOT NULL CHECK (kind IN ('basis_theory', 'hyperswitch', 'platform')),
-    environment text NOT NULL CHECK (environment IN ('live', 'test')),
-    account_id text NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT custodians_id_kind_key UNIQUE (merchant_id, id, kind),
-    CONSTRAINT custodians_nonempty_check CHECK (btrim(key) <> '' AND btrim(account_id) <> '')
-);
-COMMENT ON TABLE billing.custodians IS 'Card vaults a merchant has connected (Basis Theory, Hyperswitch, or its partition of the platform vault), one row per vault account; cards stored there point here. A PSP''s settings name one by its key; a card its PSP keeps itself has no row. A vault account belongs to one merchant only, so no merchant can name another''s vault and charge its cards; settings and credentials stay in the merchant''s configuration.';
-COMMENT ON COLUMN billing.custodians.key IS 'Manifest key (merchants.<slug>.custodians.<key>) that PSP entries reference.';
-COMMENT ON COLUMN billing.custodians.kind IS 'platform is the deployment''s own vault; the others are the merchant''s vendor accounts.';
-COMMENT ON COLUMN billing.custodians.account_id IS 'The vendor''s declared tenant id; <tenant id>/<merchant id> for platform.';
-
-CREATE UNIQUE INDEX custodians_key_key ON billing.custodians (merchant_id, lower(key));
-CREATE UNIQUE INDEX custodians_kind_environment_account_id_key ON billing.custodians (kind, environment, account_id);
-
 CREATE TABLE billing.psps (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -323,7 +302,7 @@ CREATE TABLE billing.psps (
     CONSTRAINT psps_nonempty_check CHECK (btrim(key) <> '' AND btrim(account_id) <> ''),
     CONSTRAINT psps_environment_check CHECK (CASE WHEN rail = 'solana' THEN environment IN ('mainnet', 'devnet', 'testnet') ELSE environment IN ('live', 'test', 'sandbox') END)
 );
-COMMENT ON TABLE billing.psps IS 'A merchant''s accounts at payment providers (PSPs), one per account on a rail (NMI, Stripe, CCBill, Solana); payments, subscriptions and PSP-held cards name theirs. Settings and credentials stay in the merchant''s configuration.';
+COMMENT ON TABLE billing.psps IS 'A merchant''s accounts at payment providers (PSPs), one per account on a rail (NMI, Stripe, CCBill, Solana); payments and subscriptions name theirs, and an NMI or Stripe PSP''s own card vault is a custodian bound to it. Settings and credentials stay in the merchant''s configuration.';
 COMMENT ON COLUMN billing.psps.key IS 'The merchant''s name for the PSP, its document key; one current PSP holds a key.';
 COMMENT ON COLUMN billing.psps.account_id IS 'Declared account on the rail (Stripe acct_, NMI gateway id, CCBill account-subaccount, Solana signer address).';
 COMMENT ON COLUMN billing.psps.credential_fingerprint IS 'HMAC-SHA256, under a Vault-held key, of the credential naming the account; cleared on archive.';
@@ -337,6 +316,37 @@ CREATE UNIQUE INDEX psps_key_key ON billing.psps (merchant_id, lower(key)) WHERE
 CREATE UNIQUE INDEX psps_live_credential_fingerprint_key ON billing.psps (rail, environment, credential_fingerprint)
     WHERE credential_duplicate_at IS NULL AND credential_fingerprint IS NOT NULL;
 CREATE UNIQUE INDEX psps_rail_live_account_id_key ON billing.psps (rail, live, account_id);
+
+CREATE TABLE billing.custodians (
+    id uuid NOT NULL DEFAULT uuidv7(),
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    psp_id uuid,
+    key text,
+    kind text NOT NULL CHECK (kind IN ('nmi', 'stripe', 'basis_theory', 'hyperswitch', 'platform')),
+    environment text CHECK (environment IN ('live', 'test')),
+    account_id text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, id),
+    CONSTRAINT custodians_id_kind_key UNIQUE (merchant_id, id, kind),
+    CONSTRAINT custodians_id_psp_id_key UNIQUE (merchant_id, id, psp_id),
+    CONSTRAINT custodians_psp_id_key UNIQUE (merchant_id, psp_id),
+    CONSTRAINT custodians_psp_id_kind_fkey FOREIGN KEY (merchant_id, psp_id, kind) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
+    -- A PSP's own vault is bound to its PSP, whose row names it; a neutral
+    -- vault is declared by key and bound to none.
+    CONSTRAINT custodians_binding_check CHECK (CASE WHEN kind IN ('nmi', 'stripe')
+        THEN psp_id IS NOT NULL AND key IS NULL AND environment IS NULL AND account_id IS NULL
+        ELSE psp_id IS NULL AND key IS NOT NULL AND environment IS NOT NULL AND account_id IS NOT NULL END),
+    CONSTRAINT custodians_nonempty_check CHECK (btrim(key) <> '' AND btrim(account_id) <> '')
+);
+COMMENT ON TABLE billing.custodians IS 'Card vaults, one row per vault account; every saved card names one. A PSP''s own vault (NMI''s customer vault, a Stripe account''s customers) is created with its PSP and bound to it: only that PSP charges its cards. A neutral vault (Basis Theory, Hyperswitch, the merchant''s partition of the platform vault) is declared by key and its cards can be charged by any of the merchant''s PSPs it reaches. A vault account belongs to one merchant only; settings and credentials stay in the merchant''s configuration.';
+COMMENT ON COLUMN billing.custodians.psp_id IS 'The PSP whose own vault this is; NULL for a neutral vault.';
+COMMENT ON COLUMN billing.custodians.key IS 'Manifest key (merchants.<slug>.custodians.<key>) that PSP entries reference; NULL for a PSP''s own vault.';
+COMMENT ON COLUMN billing.custodians.kind IS 'nmi and stripe are a PSP''s own vault; platform is the deployment''s; the others are the merchant''s vendor accounts.';
+COMMENT ON COLUMN billing.custodians.account_id IS 'The vendor''s declared tenant id; <tenant id>/<merchant id> for platform; NULL for a PSP''s own vault.';
+
+CREATE UNIQUE INDEX custodians_key_key ON billing.custodians (merchant_id, lower(key));
+CREATE UNIQUE INDEX custodians_kind_environment_account_id_key ON billing.custodians (kind, environment, account_id);
 
 CREATE TABLE billing.psp_refresh_watermarks (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -1053,22 +1063,20 @@ CREATE TABLE billing.payment_methods (
     customer_id uuid NOT NULL,
     rail text NOT NULL,
     psp_id uuid,
-    custodian text NOT NULL CHECK (custodian IN ('psp', 'basis_theory', 'hyperswitch', 'platform')),
-    custodian_id uuid,
+    custodian text NOT NULL CHECK (custodian IN ('nmi', 'stripe', 'basis_theory', 'hyperswitch', 'platform')),
+    custodian_id uuid NOT NULL,
     rail_customer_ref text CHECK (rail_customer_ref <> ''),
     rail_method_ref text CHECK (rail_method_ref <> ''),
     card_brand text,
     card_last4 text CHECK (card_last4 ~ '^[0-9]{4}$'),
     card_exp_month smallint CHECK (card_exp_month BETWEEN 1 AND 12),
     card_exp_year smallint CHECK (card_exp_year BETWEEN 2000 AND 2199),
-    metadata jsonb,
+    billing_details jsonb,
     fingerprint text CHECK (fingerprint <> ''),
     network_token_id text CHECK (network_token_id <> ''),
     network_token_status text CHECK (network_token_status IN ('active', 'inactive', 'suspended', 'deleted')),
     network_token_par text CHECK (network_token_par <> ''),
     charge_via text NOT NULL CHECK (charge_via IN ('pan_proxy', 'network_token')),
-    park_reason text CHECK (park_reason <> ''),
-    parked_at timestamptz,
     account_updater_checked_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -1082,34 +1090,45 @@ CREATE TABLE billing.payment_methods (
     version bigint NOT NULL DEFAULT 0,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT payment_methods_customer_id_id_key UNIQUE (merchant_id, customer_id, id),
+    -- custodian and psp_id are the custodian row's kind and PSP: a card in a
+    -- PSP's own vault names that PSP, one in a neutral vault none.
     CONSTRAINT payment_methods_custodian_id_custodian_fkey FOREIGN KEY (merchant_id, custodian_id, custodian) REFERENCES billing.custodians (merchant_id, id, kind) ON DELETE RESTRICT,
+    CONSTRAINT payment_methods_custodian_id_psp_id_fkey FOREIGN KEY (merchant_id, custodian_id, psp_id) REFERENCES billing.custodians (merchant_id, id, psp_id) ON DELETE RESTRICT,
     CONSTRAINT payment_methods_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT payment_methods_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
     CONSTRAINT payment_methods_replaced_by_id_fkey FOREIGN KEY (merchant_id, customer_id, replaced_by_id) REFERENCES billing.payment_methods (merchant_id, customer_id, id),
     CONSTRAINT payment_methods_replaced_by_check CHECK ((status = 'replaced') = (replaced_by_id IS NOT NULL) AND replaced_by_id <> id),
-    CONSTRAINT payment_methods_psp_custody_check CHECK ((custodian = 'psp') = (psp_id IS NOT NULL)),
+    CONSTRAINT payment_methods_psp_vault_check CHECK ((psp_id IS NOT NULL) = (custodian IN ('nmi', 'stripe'))),
     CONSTRAINT payment_methods_capture_check CHECK (
         capture IS NULL
         OR (custodian = 'hyperswitch' AND jsonb_typeof(capture) = 'object' AND octet_length(capture::text) <= 16384)
     ),
-    CONSTRAINT payment_methods_custodian_identity_check CHECK ((custodian = 'psp') = (custodian_id IS NULL)),
+    -- billing.BillingDetails: known keys only, every leaf a non-empty string.
+    CONSTRAINT payment_methods_billing_details_check CHECK (
+        jsonb_typeof(billing_details) = 'object' AND billing_details <> '{}'::jsonb
+        AND billing_details - ARRAY['name', 'email', 'phone', 'address'] = '{}'::jsonb
+        AND NOT jsonb_path_exists(billing_details - 'address', 'strict $.* ? (@.type() != "string" || @ == "")')
+        AND CASE WHEN billing_details ? 'address' THEN jsonb_typeof(billing_details -> 'address') = 'object'
+            AND billing_details -> 'address' <> '{}'::jsonb
+            AND (billing_details -> 'address') - ARRAY['line1', 'line2', 'city', 'state', 'postal_code', 'country'] = '{}'::jsonb
+            AND NOT jsonb_path_exists(billing_details -> 'address', 'strict $.* ? (@.type() != "string" || @ == "")') ELSE true END
+    ),
     CONSTRAINT payment_methods_card_expiry_pair_check CHECK ((card_exp_month IS NULL) = (card_exp_year IS NULL)),
     CONSTRAINT payment_methods_setup_ref_check CHECK ((status = 'requires_action') = (setup_ref IS NOT NULL) AND setup_ref <> ''),
     CONSTRAINT payment_methods_card_change_check CHECK ((card_changed_at IS NULL) = (card_change_source IS NULL))
 );
-COMMENT ON TABLE billing.payment_methods IS 'Customers'' saved cards, one row per card, held by the PSP that charges it or by a card vault (custodian), with brand, last four, expiry and status.';
+COMMENT ON TABLE billing.payment_methods IS 'Customers'' saved cards, one row per card, each held by one vault (its custodian), with brand, last four, expiry and status.';
 COMMENT ON COLUMN billing.payment_methods.rail IS 'nmi or stripe.';
-COMMENT ON COLUMN billing.payment_methods.psp_id IS 'NULL for a custodian-held card: each charge picks its PSP.';
-COMMENT ON COLUMN billing.payment_methods.custodian IS 'A vault custodian proxies the card to the processor at charge time; psp is the processor itself.';
+COMMENT ON COLUMN billing.payment_methods.psp_id IS 'The PSP whose own vault holds the card, the only PSP that may charge it; NULL for a neutral vault''s card, which any PSP reaching the vault may charge.';
+COMMENT ON COLUMN billing.payment_methods.custodian IS 'Its custodian''s kind: nmi or stripe is a PSP''s own vault; a neutral vault proxies the card to the processor at charge time.';
 COMMENT ON COLUMN billing.payment_methods.rail_customer_ref IS 'NMI customer_vault_id (one per card); NULL where psp_customers holds the customer (Stripe).';
 COMMENT ON COLUMN billing.payment_methods.rail_method_ref IS 'NMI billing_id, Stripe pm_, or the custodian token.';
-COMMENT ON COLUMN billing.payment_methods.metadata IS 'Billing details the customer entered with the card.';
+COMMENT ON COLUMN billing.payment_methods.billing_details IS 'The billing details the customer gave with the card (billing.BillingDetails): name, email, phone and address, each a non-empty string; absent ones are left out.';
 COMMENT ON COLUMN billing.payment_methods.fingerprint IS 'The holder''s fingerprint of the current card number.';
 COMMENT ON COLUMN billing.payment_methods.network_token_par IS 'Payment account reference (PAR).';
 COMMENT ON COLUMN billing.payment_methods.charge_via IS 'How a custodian card reaches the processor.';
-COMMENT ON COLUMN billing.payment_methods.park_reason IS 'Why a holder-side problem stops charges; they fail loudly and nothing is canceled for it.';
 COMMENT ON COLUMN billing.payment_methods.account_updater_checked_at IS 'When the vault last answered an account-updater request.';
-COMMENT ON COLUMN billing.payment_methods.status IS 'requires_action awaits the bank''s authentication; closed, replaced, removed and disputed (charged back) are final.';
+COMMENT ON COLUMN billing.payment_methods.status IS 'requires_action awaits the bank''s authentication; only active is charged. closed, replaced, removed and disputed (charged back) are final: removed once its removal is admitted (the payment_method_delete:<id> operation erases it from its vault) or its vault reports it gone.';
 COMMENT ON COLUMN billing.payment_methods.contact_cardholder_at IS 'When the issuer last asked for the cardholder to be contacted; cleared by the next change to the card.';
 COMMENT ON COLUMN billing.payment_methods.setup_ref IS 'The provider setup awaiting the customer (a Stripe SetupIntent).';
 COMMENT ON COLUMN billing.payment_methods.capture IS 'Custodian card-save binding: the encrypted SDK authorization until completion, then the token hash and method identity; never payment authority.';
@@ -1117,16 +1136,15 @@ COMMENT ON COLUMN billing.payment_methods.card_changed_at IS 'When the card last
 COMMENT ON COLUMN billing.payment_methods.card_change_source IS 'Who reported that change; provider_read is OpenRails reading the holder.';
 COMMENT ON COLUMN billing.payment_methods.version IS 'Counts the card''s changes and advices (closed, contact cardholder): what a decision computed on the card compares.';
 
+CREATE UNIQUE INDEX payment_methods_custodian_instrument_key ON billing.payment_methods (merchant_id, custodian_id, rail_customer_ref, rail_method_ref) NULLS NOT DISTINCT
+    WHERE rail_customer_ref IS NOT NULL OR rail_method_ref IS NOT NULL;
 CREATE INDEX payment_methods_custodian_id_network_token_id_idx ON billing.payment_methods (merchant_id, custodian_id, network_token_id)
-    WHERE custodian <> 'psp' AND network_token_id IS NOT NULL;
-CREATE INDEX payment_methods_custodian_id_rail_method_ref_idx ON billing.payment_methods (merchant_id, custodian_id, rail_method_ref)
-    WHERE custodian <> 'psp';
+    WHERE network_token_id IS NOT NULL;
+CREATE INDEX payment_methods_custodian_id_rail_method_ref_idx ON billing.payment_methods (merchant_id, custodian_id, rail_method_ref);
 CREATE INDEX payment_methods_customer_id_created_at_id_idx ON billing.payment_methods (merchant_id, customer_id, created_at DESC, id DESC);
 CREATE INDEX payment_methods_fingerprint_idx ON billing.payment_methods (merchant_id, fingerprint)
     WHERE fingerprint IS NOT NULL;
 CREATE INDEX payment_methods_psp_id_idx ON billing.payment_methods (psp_id);
-CREATE UNIQUE INDEX payment_methods_psp_instrument_key ON billing.payment_methods (merchant_id, psp_id, custodian_id, rail_customer_ref, rail_method_ref) NULLS NOT DISTINCT
-    WHERE rail_customer_ref IS NOT NULL OR rail_method_ref IS NOT NULL;
 CREATE INDEX payment_methods_rail_rail_method_ref_idx ON billing.payment_methods (rail, rail_method_ref);
 CREATE INDEX payment_methods_replaced_by_id_idx ON billing.payment_methods (merchant_id, replaced_by_id)
     WHERE replaced_by_id IS NOT NULL;

@@ -296,8 +296,8 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 		if sub.CollectionPolicy != models.CollectionPolicyEngine || string(sub.Rail) != in.Rail || sub.RailSubscriptionID != "" || sub.CustomerID != p.Renewal.CustomerID || sub.PspID != p.Renewal.PSPID || charged == nil || *charged != p.PaymentMethodID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) || sub.PriceID != p.Renewal.FromPriceID || sub.ProductID != p.Renewal.FromProductID || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod) || sub.CanceledAt != nil || sub.DeletionScheduledAt != nil || failures != p.FailureCount {
 			return errEngineObligationChanged
 		}
-		if p.Instrument.CustodianID != nil {
-			handle := paymentmethods.CustodianHandle{Custodian: *p.Instrument.CustodianID, Method: p.Instrument.RailMethodRef}
+		if p.Instrument.Proxied() {
+			handle := paymentmethods.CustodianHandle{Custodian: p.Instrument.CustodianID, Method: p.Instrument.RailMethodRef}
 			if err := paymentmethods.LockCustodianHandles(ctx, q, in.MerchantID, handle); err != nil {
 				return err
 			}
@@ -401,7 +401,7 @@ func (h *SubscriptionCollectionHandler) Verify(ctx context.Context, in gen.Billi
 	if unsubmitted {
 		return h.awaitRecoveredSubmission(ctx, in)
 	}
-	if p.Instrument.CustodianHeld() {
+	if p.Instrument.Proxied() {
 		return h.unresolved(ctx, in, p, "custodian-held engine charge has no exact receipt")
 	}
 	attempts, err := intents.ReadNMIOrderAttempts(ctx, in, h.Resolver)

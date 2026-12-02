@@ -150,7 +150,7 @@ func (w *StoredCardRefreshWorker) request(ctx context.Context, method gen.Billin
 	row, err := w.Intents.Store.Enqueue(ctx, intents.EnqueueParams{
 		MerchantID:  method.MerchantID,
 		Provider:    method.Custodian,
-		CustodianID: *method.CustodianID,
+		CustodianID: method.CustodianID,
 		IntentType:  TypeAccountUpdater,
 		Payload:     accountUpdaterPayload{PaymentMethodID: method.ID, RailMethodRef: ref},
 		// One request per card, handle, last check and day: a retried job, a
@@ -614,10 +614,10 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 			}
 			continue
 		}
-		v, seen := vaults[*m.CustodianID]
+		v, seen := vaults[m.CustodianID]
 		if !seen {
-			v = w.vault(ctx, mid, *m.CustodianID, now)
-			vaults[*m.CustodianID] = v
+			v = w.vault(ctx, mid, m.CustodianID, now)
+			vaults[m.CustodianID] = v
 		}
 		if v.retryAt != nil {
 			if err := plan(id, *v.retryAt); err != nil {

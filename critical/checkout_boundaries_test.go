@@ -624,10 +624,10 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.NoError(t, json.Unmarshal(row.ResultEvidence, &proof))
 		require.Equal(t, true, proof["gateway_refused"])
 		require.EqualValues(t, 300, proof["response_code"])
-		var parkReason *string
+		var cardStatus string
 		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason))
-		require.Nil(t, parkReason)
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&cardStatus))
+		require.Equal(t, "active", cardStatus)
 		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.sale.vault_missing"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
@@ -698,10 +698,10 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.Equal(t, true, proof["gateway_refused"])
 		require.EqualValues(t, 300, proof["response_code"])
 		require.Greater(t, p.core.Reads()["v5:customers/{id}"], reads)
-		var parkReason *string
+		var cardStatus string
 		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason))
-		require.Nil(t, parkReason, "an existing vault keeps its card chargeable")
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&cardStatus))
+		require.Equal(t, "active", cardStatus, "an existing vault keeps its card chargeable")
 
 		p.core.ClearIntercepts()
 		invoice = nmiCheckoutInvoice(t, a, "kept-vault", false)
@@ -731,8 +731,8 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.NoError(t, json.Unmarshal(row.ResultEvidence, &proof))
 		require.Equal(t, true, proof["gateway_refused"])
 		require.EqualValues(t, 300, proof["response_code"])
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason))
-		require.Nil(t, parkReason, "an unclear vault lookup never parks the card")
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&cardStatus))
+		require.Equal(t, "active", cardStatus, "an unclear vault lookup never stops the card")
 	})
 	t.Run("OR-J09-S72/never-connected-sale-reopens-the-invoice", func(t *testing.T) {
 		closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("closed server received request") }))

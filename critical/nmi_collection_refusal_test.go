@@ -840,9 +840,9 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			}
 			require.Equal(t, intents.StatusPending, row.Status)
 			require.Len(t, p.core.Attempts(), attempts)
-			var parkReason *string
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&parkReason))
-			require.Nil(t, parkReason)
+			var cardStatus string
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&cardStatus))
+			require.Equal(t, "active", cardStatus)
 			subscriptionState(t, a, sub.ID, "active")
 			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.renewal.vault_missing"})
 			require.NoError(t, err)
@@ -895,10 +895,10 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				})
 				row := executeEngineRenewal(t, a, sub)
 				require.Equal(t, intents.StatusPending, row.Status)
-				var parkReason *string
+				var cardStatus string
 				methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methods.Items[0].ID.UUID()).Scan(&parkReason))
-				require.Nil(t, parkReason)
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methods.Items[0].ID.UUID()).Scan(&cardStatus))
+				require.Equal(t, "active", cardStatus)
 				var findings int
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operator_findings"}.Sanitize()+" WHERE merchant_id=$1 AND finding_type='life.renewal.vault_missing'", a.alpha.MerchantID().UUID()).Scan(&findings))
 				require.Zero(t, findings)

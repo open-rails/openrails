@@ -528,7 +528,7 @@ func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, 
 	if descriptor, ok := rails.Lookup(models.Rail(method.Rail)); !ok || !descriptor.SupportsChargeSavedMethod {
 		return nil, ErrDefaultPaymentMethodInvalid
 	}
-	if opts.initiator == charge.InitiatorCustomer && (!rails.IsNMI(models.Rail(method.Rail)) || (method.Custodian != models.CustodianPSP && method.Custodian != models.CustodianHyperSwitch)) {
+	if opts.initiator == charge.InitiatorCustomer && (!rails.IsNMI(models.Rail(method.Rail)) || (method.Custodian != models.CustodianNMI && method.Custodian != models.CustodianHyperSwitch)) {
 		return nil, ErrCustomerPaymentUnsupported
 	}
 	if opts.initiator == charge.InitiatorMerchant {

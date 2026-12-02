@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
@@ -21,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -192,18 +194,31 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 	if pm.Status != paymentmethods.StatusActive {
 		return fmt.Errorf("%w: the card is %s", payment.ErrPaymentMethodStale, pm.Status)
 	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	var refused error = invoices.ErrOptionMissing
 	for _, o := range options {
-		if models.BasisTheoryCustody(pm.Custodian) {
+		if custodians.ProtocolOf(pm.Custodian) == custodians.ProtocolBasisTheory {
 			if slices.Contains(o.SavedPaymentMethodIDs, pay.method) {
 				return nil
 			}
 			continue
 		}
-		if strings.EqualFold(string(pm.Rail), o.Rail) && pm.ChargeableOn(o.PSPID) {
+		if !strings.EqualFold(string(pm.Rail), o.Rail) {
+			continue
+		}
+		err := charge.MayChargeCard(ctx, s.rt.DB.Gen(ctx), mid.UUID(), pm, o.PSPID)
+		if err == nil {
 			return nil
 		}
+		if !errors.Is(err, charge.ErrPSPCannotCharge) {
+			return err
+		}
+		refused = err
 	}
-	return invoices.ErrOptionMissing
+	return refused
 }
 
 // CreateMerchantCheckoutSession prepares a purchaser's checkout from the

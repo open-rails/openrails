@@ -243,10 +243,13 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if err != nil {
 		return quote, err
 	}
-	if method.CustomerID != sub.CustomerID || !method.ChargeableOn(sub.PspID) || method.Rail != sub.Rail {
+	if method.CustomerID != sub.CustomerID || method.Rail != sub.Rail {
 		return quote, errors.New("rebill method is not owned by this customer and provider account")
 	}
-	if customer && (!rails.IsNMI(sub.Rail) || sub.CollectionPolicy != models.CollectionPolicyNMISchedule || method.Custodian != models.CustodianPSP) {
+	if err := charge.MayCharge(ctx, d.Gen(ctx), methodRow, sub.PspID); err != nil {
+		return quote, err
+	}
+	if customer && (!rails.IsNMI(sub.Rail) || sub.CollectionPolicy != models.CollectionPolicyNMISchedule || method.Custodian != models.CustodianNMI) {
 		return quote, ErrRebillUnsupported
 	}
 	minor, err := moneyutil.NativeToRailMinorExact(terms.Currency, terms.Amount)

@@ -316,8 +316,10 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 			if !sub.Status.Live() || (previous != nil && *previous == method.ID) {
 				continue
 			}
-			if ValidatePaymentMethodProviderAccount(card, sub) != nil {
-				return nil, nil, fmt.Errorf("%w: subscription %s", ErrCardNotForSubscription, billing.SubscriptionID(sub.ID))
+			if err := ValidatePaymentMethodProviderAccount(ctx, q, card, sub); errors.Is(err, ErrPaymentMethodProviderAccountMismatch) {
+				return nil, nil, fmt.Errorf("%w: subscription %s: %w", ErrCardNotForSubscription, billing.SubscriptionID(sub.ID), err)
+			} else if err != nil {
+				return nil, nil, err
 			}
 			if err := ValidatePaymentMethodSourceCustody(card); err != nil {
 				return nil, nil, err

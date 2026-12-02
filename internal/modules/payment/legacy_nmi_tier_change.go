@@ -255,8 +255,13 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	if err != nil {
 		return nil, err
 	}
-	if methodRow.CustomerID != customerID || !charge.ChargeableOn(methodRow, sub.PspID) || methodRow.Custodian != models.CustodianPSP || methodRow.RailCustomerRef == nil || !paymentmethods.Chargeable(methodRow) {
+	if methodRow.CustomerID != customerID || methodRow.Custodian != models.CustodianNMI || methodRow.RailCustomerRef == nil || !paymentmethods.Chargeable(methodRow) {
 		return nil, ErrPaymentMethodStale
+	}
+	if err := charge.MayCharge(ctx, database.Gen(ctx), methodRow, sub.PspID); errors.Is(err, charge.ErrPSPCannotCharge) {
+		return nil, ErrPaymentMethodStale
+	} else if err != nil {
+		return nil, err
 	}
 	instrument := charge.FreezeInstrument(methodRow, sub.PspID)
 	if instrument.Mandate, err = mandates.Citable(ctx, database.Gen(ctx), mid.UUID(), customerID, methodRow.ID, sub.PspID, methodRow.Rail, charge.AgreementCardOnFile); err != nil {

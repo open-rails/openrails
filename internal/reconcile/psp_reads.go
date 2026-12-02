@@ -928,7 +928,7 @@ func linkBilledCard(ctx context.Context, d *db.DB, sub *models.Subscription, bil
 		id = uuidutil.NewV7()
 		brand, last4, month, year := billed.Card.Columns()
 		if _, err := q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{ID: id, MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, Rail: string(sub.Rail),
-			RailCustomerRef: billed.CustomerRef, RailMethodRef: billed.MethodRef, PspID: &psp, Custodian: models.CustodianPSP,
+			RailCustomerRef: billed.CustomerRef, RailMethodRef: billed.MethodRef, PspID: &psp,
 			CardBrand: brand, CardLast4: last4, CardExpMonth: month, CardExpYear: year, CreatedAt: now, UpdatedAt: now}); err != nil {
 			return err
 		}

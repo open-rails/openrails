@@ -102,9 +102,9 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 		return SavedCard{}, errors.New("platform vault returned incomplete card details")
 	}
 	now := s.now().UTC()
-	method := &models.PaymentMethod{ID: id, Status: paymentmethods.StatusActive, CustomerID: customer, Rail: models.RailNMI, Custodian: cfg.Custody.Custodian, CustodianID: &custody,
+	method := &models.PaymentMethod{ID: id, Status: paymentmethods.StatusActive, CustomerID: customer, Rail: models.RailNMI, Custodian: cfg.Custody.Custodian, CustodianID: custody,
 		RailMethodRef: saved.ID, Fingerprint: saved.Fingerprint, ChargeVia: nmiproxy.ViaPANProxy, CreatedAt: now, UpdatedAt: now,
-		Card: models.ParseCard(saved.Card.Brand, saved.Card.Last4, ""), Metadata: paymentmethods.MergeBillingDetails(nil, req.BillingDetails)}
+		Card: models.ParseCard(saved.Card.Brand, saved.Card.Last4, ""), BillingDetails: models.NormalizeBillingDetails(req.BillingDetails)}
 	method.Card.ExpMonth, method.Card.ExpYear = saved.Card.ExpirationMonth, saved.Card.ExpirationYear
 	result := SavedCard{Method: method}
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

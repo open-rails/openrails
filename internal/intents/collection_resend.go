@@ -148,7 +148,7 @@ func ReadNMIOrderAttempts(ctx context.Context, in gen.BillingProviderIntent, res
 		OrderID: p.OrderReference, OrderDescription: subscriptions.SubscriptionCollectionDescription(in.ID),
 		Amount: p.AmountMinor, Currency: p.Currency,
 	}
-	if p.Instrument.CustodianHeld() {
+	if p.Instrument.Proxied() {
 		return client.ReadCustodianOrderAttempts(ctx, accepted)
 	}
 	accepted.CustomerVaultID, accepted.BillingID = p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef
@@ -196,7 +196,7 @@ func ReadNMIVaultTransactions(ctx context.Context, in gen.BillingProviderIntent,
 	if err != nil {
 		return nil, err
 	}
-	if p.Instrument.CustodianHeld() || p.Instrument.RailCustomerRef == "" {
+	if p.Instrument.Proxied() || p.Instrument.RailCustomerRef == "" {
 		return nil, errors.New("operation has no NMI vault to read")
 	}
 	client, err := resolveReceiptNMIClient(ctx, resolver, in)

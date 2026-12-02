@@ -56,6 +56,33 @@ func NewWebhookVerifier(keyURL string) *WebhookVerifier {
 	return &WebhookVerifier{KeyURL: keyURL}
 }
 
+// WebhookVerifiers keeps one verifier per published key, fetching keys over
+// Transport, the deployment's Basis Theory wire (nil: the default).
+type WebhookVerifiers struct {
+	Transport http.RoundTripper
+
+	mu    sync.Mutex
+	byURL map[string]*WebhookVerifier
+}
+
+// For is the verifier of the key keyURL publishes.
+func (s *WebhookVerifiers) For(keyURL string) *WebhookVerifier {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.byURL[keyURL]; ok {
+		return v
+	}
+	if s.byURL == nil {
+		s.byURL = map[string]*WebhookVerifier{}
+	}
+	v := NewWebhookVerifier(keyURL)
+	if s.Transport != nil {
+		v.HTTPClient = &http.Client{Timeout: 10 * time.Second, Transport: s.Transport}
+	}
+	s.byURL[keyURL] = v
+	return v
+}
+
 func (v *WebhookVerifier) client() *http.Client {
 	if v.HTTPClient != nil {
 		return v.HTTPClient

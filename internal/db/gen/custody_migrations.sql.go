@@ -60,29 +60,22 @@ func (q *Queries) CountUnresolvedOperationsNamingPaymentMethod(ctx context.Conte
 }
 
 const getPaymentMethodForCustodianToken = `-- name: GetPaymentMethodForCustodianToken :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, metadata, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, park_reason, parked_at, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods
 WHERE merchant_id = $1::uuid
   AND custodian_id = $2::uuid
-  AND custodian = $3::text
-  AND rail_method_ref = $4::text
+  AND rail_method_ref = $3::text
 LIMIT 1
 `
 
 type GetPaymentMethodForCustodianTokenParams struct {
 	MerchantID    uuid.UUID
 	CustodianID   uuid.UUID
-	Custodian     string
 	RailMethodRef string
 }
 
 // The instrument a custodian token addresses.
 func (q *Queries) GetPaymentMethodForCustodianToken(ctx context.Context, arg GetPaymentMethodForCustodianTokenParams) (BillingPaymentMethod, error) {
-	row := q.db.QueryRow(ctx, getPaymentMethodForCustodianToken,
-		arg.MerchantID,
-		arg.CustodianID,
-		arg.Custodian,
-		arg.RailMethodRef,
-	)
+	row := q.db.QueryRow(ctx, getPaymentMethodForCustodianToken, arg.MerchantID, arg.CustodianID, arg.RailMethodRef)
 	var i BillingPaymentMethod
 	err := row.Scan(
 		&i.ID,
@@ -98,14 +91,12 @@ func (q *Queries) GetPaymentMethodForCustodianToken(ctx context.Context, arg Get
 		&i.CardLast4,
 		&i.CardExpMonth,
 		&i.CardExpYear,
-		&i.Metadata,
+		&i.BillingDetails,
 		&i.Fingerprint,
 		&i.NetworkTokenID,
 		&i.NetworkTokenStatus,
 		&i.NetworkTokenPar,
 		&i.ChargeVia,
-		&i.ParkReason,
-		&i.ParkedAt,
 		&i.AccountUpdaterCheckedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -123,7 +114,7 @@ func (q *Queries) GetPaymentMethodForCustodianToken(ctx context.Context, arg Get
 
 const lockPaymentMethodForCustodyRemap = `-- name: LockPaymentMethodForCustodyRemap :one
 
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, metadata, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, park_reason, parked_at, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods
 WHERE merchant_id = $1::uuid
   AND id = $2::uuid
 FOR UPDATE
@@ -155,14 +146,12 @@ func (q *Queries) LockPaymentMethodForCustodyRemap(ctx context.Context, arg Lock
 		&i.CardLast4,
 		&i.CardExpMonth,
 		&i.CardExpYear,
-		&i.Metadata,
+		&i.BillingDetails,
 		&i.Fingerprint,
 		&i.NetworkTokenID,
 		&i.NetworkTokenStatus,
 		&i.NetworkTokenPar,
 		&i.ChargeVia,
-		&i.ParkReason,
-		&i.ParkedAt,
 		&i.AccountUpdaterCheckedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,

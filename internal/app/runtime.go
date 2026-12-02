@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -171,6 +172,9 @@ type Runtime struct {
 	// WebhookHealth records inbound-webhook liveness per (merchant, rail) at the
 	// ingest verify seam (#786). Nil-safe: recording never fails a webhook.
 	WebhookHealth *webhookhealth.Recorder
+	// BasisTheoryWebhooks verifies Basis Theory deliveries against each money
+	// class's published key, fetched over the Basis Theory wire.
+	BasisTheoryWebhooks *basistheory.WebhookVerifiers
 
 	MoneyCharger        *money.ScopedCharger
 	RailCustomerService *payments.RailCustomerService

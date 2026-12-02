@@ -269,7 +269,7 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 			}
 			ctx, cancel := r.Budget(createPaymentMethodTimeout)
 			defer cancel()
-			saved, err := r.State.CollectionAttemptService.SaveCustodianCard(ctx, req, r.Header("Idempotency-Key"), user, billingDetailsInput(req.BillingDetails).metadata())
+			saved, err := r.State.CollectionAttemptService.SaveCustodianCard(ctx, req, r.Header("Idempotency-Key"), user, billingDetailsInput(req.BillingDetails).stored())
 			writeSavedCard(r, user, http.StatusCreated, saved, err)
 			return
 		}
@@ -304,19 +304,19 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 		details.Email = strings.TrimSpace(*user.Email)
 	}
 	create := &paymentmethods.CreatePaymentMethodRequest{
-		PaymentToken: strings.TrimSpace(req.Token),
-		Card:         (*cardguard.Card)(req.Card),
-		PSPID:        pspID,
-		NameOnCard:   details.Name,
-		Address1:     details.Line1,
-		Address2:     details.Line2,
-		City:         details.City,
-		State:        details.State,
-		Zip:          details.PostalCode,
-		Country:      details.Country,
-		Phone:        details.Phone,
-		Email:        details.Email,
-		Metadata:     details.metadata(),
+		PaymentToken:   strings.TrimSpace(req.Token),
+		Card:           (*cardguard.Card)(req.Card),
+		PSPID:          pspID,
+		NameOnCard:     details.Name,
+		Address1:       details.Line1,
+		Address2:       details.Line2,
+		City:           details.City,
+		State:          details.State,
+		Zip:            details.PostalCode,
+		Country:        details.Country,
+		Phone:          details.Phone,
+		Email:          details.Email,
+		BillingDetails: details.stored(),
 	}
 	if ledger, merchantID, ok := cardAttemptLedger(r); ok {
 		create.ClientNetwork = ledger.Network(ctx, merchantID, r.ClientIP())
@@ -691,7 +691,7 @@ func PaymentMethodToAPI(pm *models.PaymentMethod, charge *models.PaymentMethodCh
 		Rail:                billing.Rail(pm.Rail),
 		Status:              billing.PaymentMethodStatus(pm.Status),
 		Card:                pm.Card.Details(),
-		BillingDetails:      billingDetailsFromMetadata(pm.Metadata),
+		BillingDetails:      pm.BillingDetails,
 		Health:              paymentMethodHealth(pm.Card, charge, now),
 		ContactCardholderAt: pm.ContactCardholderAt,
 		Mandates:            []billing.Mandate{},
@@ -775,41 +775,16 @@ func billingDetailsInput(d *billing.BillingDetails) billingInput {
 	return in
 }
 
-// metadata is how a card's billing details are stored.
-func (in billingInput) metadata() map[string]any {
-	out := map[string]any{}
-	for key, value := range map[string]string{
-		"name_on_card": in.Name, "billing_email": in.Email, "billing_phone": in.Phone,
-		"billing_address1": in.Line1, "billing_address2": in.Line2, "billing_city": in.City,
-		"billing_state": in.State, "postal_code": in.PostalCode, "billing_country": in.Country,
-	} {
-		if value != "" {
-			out[key] = value
+// stored is the billing details kept with the card.
+func (in billingInput) stored() *billing.BillingDetails {
+	text := func(v string) *string {
+		if v == "" {
+			return nil
 		}
+		return &v
 	}
-	return out
-}
-
-func billingDetailsFromMetadata(metadata map[string]any) *billing.BillingDetails {
-	get := func(key string) *string {
-		if v, ok := metadata[key].(string); ok && strings.TrimSpace(v) != "" {
-			v = strings.TrimSpace(v)
-			return &v
-		}
-		return nil
-	}
-	details := &billing.BillingDetails{Name: get("name_on_card"), Email: get("billing_email"), Phone: get("billing_phone")}
-	address := &billing.BillingAddress{
-		Line1: get("billing_address1"), Line2: get("billing_address2"), City: get("billing_city"),
-		State: get("billing_state"), PostalCode: get("postal_code"), Country: get("billing_country"),
-	}
-	if *address != (billing.BillingAddress{}) {
-		details.Address = address
-	}
-	if *details == (billing.BillingDetails{}) {
-		return nil
-	}
-	return details
+	return models.NormalizeBillingDetails(&billing.BillingDetails{Name: text(in.Name), Email: text(in.Email), Phone: text(in.Phone),
+		Address: &billing.BillingAddress{Line1: text(in.Line1), Line2: text(in.Line2), City: text(in.City), State: text(in.State), PostalCode: text(in.PostalCode), Country: text(in.Country)}})
 }
 
 func trimmed(s *string) string {

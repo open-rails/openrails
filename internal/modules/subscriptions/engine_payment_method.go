@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -134,8 +135,8 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 	if err != nil {
 		return gen.BillingPaymentMethod{}, err
 	}
-	if observed.CustodianID != nil {
-		handle := paymentmethods.CustodianHandle{Custodian: *observed.CustodianID, Method: models.DerefStr(observed.RailMethodRef)}
+	if observed.PspID == nil {
+		handle := paymentmethods.CustodianHandle{Custodian: observed.CustodianID, Method: models.DerefStr(observed.RailMethodRef)}
 		if err := paymentmethods.LockCustodianHandles(ctx, q, merchantID, handle); err != nil {
 			return gen.BillingPaymentMethod{}, err
 		}
@@ -151,8 +152,11 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 		// Another customer's method is indistinguishable from a missing one.
 		return method, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "payment method not found")
 	}
-	if !charge.ChargeableOn(method, sub.PspID) || method.Rail != string(sub.Rail) {
+	if method.Rail != string(sub.Rail) {
 		return method, fmt.Errorf("%w: subscription %s", ErrCardNotForSubscription, billing.SubscriptionID(sub.ID))
+	}
+	if err := charge.MayCharge(ctx, q, method, sub.PspID); err != nil {
+		return method, err
 	}
 	if !paymentmethods.Chargeable(method) || method.ChargeVia != "pan_proxy" {
 		return method, ErrCardUnusable
@@ -181,7 +185,7 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 			return method, err
 		}
 		binding = &frozen
-		custodian, ok, err := configuration.CustodianScopeByID(ctx, billing.MerchantID(merchantID), *method.CustodianID)
+		custodian, ok, err := configuration.CustodianScopeByID(ctx, billing.MerchantID(merchantID), method.CustodianID)
 		if err != nil {
 			return method, err
 		}
@@ -213,7 +217,7 @@ func recurringLineage(ctx context.Context, q *gen.Queries, sub *models.Subscript
 	if verified != nil {
 		return verified, nil, nil
 	}
-	if method.Rail == string(models.RailNMI) && (method.Custodian == models.CustodianPSP || models.BasisTheoryCustody(method.Custodian)) {
+	if protocol := custodians.ProtocolOf(method.Custodian); method.Rail == string(models.RailNMI) && (protocol == custodians.ProtocolPSP || protocol == custodians.ProtocolBasisTheory) {
 		return nil, &verification{method: method, psp: sub.PspID}, nil
 	}
 	return nil, nil, ErrRecurringAgreementRequired
@@ -231,7 +235,7 @@ func (s *SubscriptionLifecycleService) verifyRecurring(ctx context.Context, veri
 		return nil, err
 	}
 	tokenType := charge.TokenTypePSPToken
-	if models.BasisTheoryCustody(v.method.Custodian) {
+	if charge.Proxied(v.method.Custodian) {
 		tokenType = charge.TokenTypePANViaProxy
 	}
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

@@ -165,7 +165,7 @@ func captureFromMethod(owner billing.MerchantID, method *models.PaymentMethod) (
 	if err != nil {
 		return state, err
 	}
-	if method.Status == "requires_action" && (method.Custodian != models.CustodianHyperSwitch || method.CustodianID == nil || *method.CustodianID != state.CustodianID || method.PspID != nil || method.SetupRef != state.VendorSessionID) {
+	if method.Status == "requires_action" && (method.Custodian != models.CustodianHyperSwitch || method.CustodianID != state.CustodianID || method.PspID != nil || method.SetupRef != state.VendorSessionID) {
 		return state, models.ErrCardCaptureBinding
 	}
 	return decoded, nil
@@ -174,7 +174,7 @@ func captureFromMethod(owner billing.MerchantID, method *models.PaymentMethod) (
 // SaveCustodianCard opens hosted card fields for this customer's pending
 // payment method. Only the first accepted vendor session is exposed. Competing
 // vendor preparations may expire unused; none can charge a card.
-func (s *CollectionAttemptService) SaveCustodianCard(ctx context.Context, req billing.CreatePaymentMethodParams, key string, user *CustomerIdentity, metadata map[string]any) (SavedCard, error) {
+func (s *CollectionAttemptService) SaveCustodianCard(ctx context.Context, req billing.CreatePaymentMethodParams, key string, user *CustomerIdentity, billingDetails *billing.BillingDetails) (SavedCard, error) {
 	if strings.TrimSpace(key) == "" || cardguard.ContainsPAN(key) || req.Token != "" || req.Card != nil || req.PSPID.IsZero() {
 		return SavedCard{}, fmt.Errorf("%w: custodian capture requires PSP id and Idempotency-Key, without a token or card", ErrCollectionAttemptValidation)
 	}
@@ -236,11 +236,14 @@ func (s *CollectionAttemptService) SaveCustodianCard(ctx context.Context, req bi
 		return SavedCard{}, err
 	}
 	raw, _ := json.Marshal(state)
-	details, _ := json.Marshal(metadata)
+	details, err := models.BillingDetailsColumn(billingDetails)
+	if err != nil {
+		return SavedCard{}, err
+	}
 	if err = db.EnsureCustomerRow(ctx, s.db.Qx(ctx), owner.UUID(), customer); err != nil {
 		return SavedCard{}, err
 	}
-	_, err = s.db.Gen(ctx).CreateCapturedPaymentMethod(ctx, gen.CreateCapturedPaymentMethodParams{ID: id, MerchantID: owner.UUID(), CustomerID: customer, CustodianID: state.CustodianID, SetupRef: state.VendorSessionID, Capture: raw, Metadata: details, Now: now})
+	_, err = s.db.Gen(ctx).CreateCapturedPaymentMethod(ctx, gen.CreateCapturedPaymentMethodParams{ID: id, MerchantID: owner.UUID(), CustomerID: customer, CustodianID: state.CustodianID, SetupRef: state.VendorSessionID, Capture: raw, BillingDetails: details, Now: now})
 	if err != nil {
 		return SavedCard{}, err
 	}
@@ -412,7 +415,7 @@ func (s *CollectionAttemptService) ConfirmCustodianCard(ctx context.Context, id 
 			if existing.CustomerID != method.CustomerID {
 				return ErrCollectionAttemptConflict
 			}
-			if existing.Status != "active" || existing.ParkReason != nil {
+			if existing.Status != "active" {
 				return ErrPaymentMethodStale
 			}
 			canonical.PaymentMethodID = existing.ID

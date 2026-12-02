@@ -416,7 +416,7 @@ func (h *NMIPaymentSourceUpdateHandler) pinProviderAccount(ctx context.Context, 
 				}))
 			return nil
 		}
-		if targetFound && (locked.Custodian != models.CustodianPSP || locked.CustodianID != nil) {
+		if targetFound && locked.Custodian != models.CustodianNMI {
 			refused = ptr(TerminalWithEvidence(subscriptions.ErrPaymentMethodNotPSPVaulted.Error(), map[string]any{"code": string(subscriptions.ErrPaymentMethodNotPSPVaulted.Code)}))
 			return nil
 		}
@@ -602,7 +602,7 @@ func (t *PaymentSourceUpdateThrough) swapParams(ctx context.Context, d *db.DB, s
 			return EnqueueParams{}, err
 		}
 	}
-	if err := subscriptions.ValidatePaymentMethodProviderAccount(target, sub); err != nil {
+	if err := subscriptions.ValidatePaymentMethodProviderAccount(ctx, d.Gen(ctx), target, sub); err != nil {
 		return EnqueueParams{}, err
 	}
 	if err := subscriptions.ValidatePaymentMethodSourceCustody(target); err != nil {

@@ -272,17 +272,19 @@ type BillingCreditLot struct {
 	CreatedAt time.Time
 }
 
-// Card vaults a merchant has connected (Basis Theory, Hyperswitch, or its partition of the platform vault), one row per vault account; cards stored there point here. A PSP's settings name one by its key; a card its PSP keeps itself has no row. A vault account belongs to one merchant only, so no merchant can name another's vault and charge its cards; settings and credentials stay in the merchant's configuration.
+// Card vaults, one row per vault account; every saved card names one. A PSP's own vault (NMI's customer vault, a Stripe account's customers) is created with its PSP and bound to it: only that PSP charges its cards. A neutral vault (Basis Theory, Hyperswitch, the merchant's partition of the platform vault) is declared by key and its cards can be charged by any of the merchant's PSPs it reaches. A vault account belongs to one merchant only; settings and credentials stay in the merchant's configuration.
 type BillingCustodian struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
-	// Manifest key (merchants.<slug>.custodians.<key>) that PSP entries reference.
-	Key string
-	// platform is the deployment's own vault; the others are the merchant's vendor accounts.
+	// The PSP whose own vault this is; NULL for a neutral vault.
+	PspID *uuid.UUID
+	// Manifest key (merchants.<slug>.custodians.<key>) that PSP entries reference; NULL for a PSP's own vault.
+	Key *string
+	// nmi and stripe are a PSP's own vault; platform is the deployment's; the others are the merchant's vendor accounts.
 	Kind        string
-	Environment string
-	// The vendor's declared tenant id; <tenant id>/<merchant id> for platform.
-	AccountID string
+	Environment *string
+	// The vendor's declared tenant id; <tenant id>/<merchant id> for platform; NULL for a PSP's own vault.
+	AccountID *string
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -1073,18 +1075,18 @@ type BillingPaymentAttempt struct {
 	ClientNetwork *string
 }
 
-// Customers' saved cards, one row per card, held by the PSP that charges it or by a card vault (custodian), with brand, last four, expiry and status.
+// Customers' saved cards, one row per card, each held by one vault (its custodian), with brand, last four, expiry and status.
 type BillingPaymentMethod struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	// nmi or stripe.
 	Rail string
-	// NULL for a custodian-held card: each charge picks its PSP.
+	// The PSP whose own vault holds the card, the only PSP that may charge it; NULL for a neutral vault's card, which any PSP reaching the vault may charge.
 	PspID *uuid.UUID
-	// A vault custodian proxies the card to the processor at charge time; psp is the processor itself.
+	// Its custodian's kind: nmi or stripe is a PSP's own vault; a neutral vault proxies the card to the processor at charge time.
 	Custodian   string
-	CustodianID *uuid.UUID
+	CustodianID uuid.UUID
 	// NMI customer_vault_id (one per card); NULL where psp_customers holds the customer (Stripe).
 	RailCustomerRef *string
 	// NMI billing_id, Stripe pm_, or the custodian token.
@@ -1093,8 +1095,8 @@ type BillingPaymentMethod struct {
 	CardLast4     *string
 	CardExpMonth  *int16
 	CardExpYear   *int16
-	// Billing details the customer entered with the card.
-	Metadata []byte
+	// The billing details the customer gave with the card (billing.BillingDetails): name, email, phone and address, each a non-empty string; absent ones are left out.
+	BillingDetails []byte
 	// The holder's fingerprint of the current card number.
 	Fingerprint        *string
 	NetworkTokenID     *string
@@ -1103,14 +1105,11 @@ type BillingPaymentMethod struct {
 	NetworkTokenPar *string
 	// How a custodian card reaches the processor.
 	ChargeVia string
-	// Why a holder-side problem stops charges; they fail loudly and nothing is canceled for it.
-	ParkReason *string
-	ParkedAt   *time.Time
 	// When the vault last answered an account-updater request.
 	AccountUpdaterCheckedAt *time.Time
 	CreatedAt               time.Time
 	UpdatedAt               time.Time
-	// requires_action awaits the bank's authentication; closed, replaced, removed and disputed (charged back) are final.
+	// requires_action awaits the bank's authentication; only active is charged. closed, replaced, removed and disputed (charged back) are final: removed once its removal is admitted (the payment_method_delete:<id> operation erases it from its vault) or its vault reports it gone.
 	Status       string
 	ReplacedByID *uuid.UUID
 	// When the issuer last asked for the cardholder to be contacted; cleared by the next change to the card.
@@ -1380,7 +1379,7 @@ type BillingProvisioningToken struct {
 	CreatedAt   time.Time
 }
 
-// A merchant's accounts at payment providers (PSPs), one per account on a rail (NMI, Stripe, CCBill, Solana); payments, subscriptions and PSP-held cards name theirs. Settings and credentials stay in the merchant's configuration.
+// A merchant's accounts at payment providers (PSPs), one per account on a rail (NMI, Stripe, CCBill, Solana); payments and subscriptions name theirs, and an NMI or Stripe PSP's own card vault is a custodian bound to it. Settings and credentials stay in the merchant's configuration.
 type BillingPsp struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID

@@ -483,7 +483,7 @@ func (q *Queries) ListParkedSubscriptions(ctx context.Context, arg ListParkedSub
 
 const listVaultOwners = `-- name: ListVaultOwners :many
 SELECT DISTINCT customer_id FROM billing.payment_methods
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND custodian_id IS NULL
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
   AND rail_customer_ref = $3::text AND status <> 'removed'
 ORDER BY customer_id
 LIMIT 2
@@ -495,7 +495,8 @@ type ListVaultOwnersParams struct {
 	Vault      string
 }
 
-// The customers holding live cards in one NMI vault; adoption needs exactly one.
+// The customers holding live cards in one NMI vault of the PSP (its own vault:
+// psp_id names it); adoption needs exactly one.
 func (q *Queries) ListVaultOwners(ctx context.Context, arg ListVaultOwnersParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listVaultOwners, arg.MerchantID, arg.PspID, arg.Vault)
 	if err != nil {

@@ -36,6 +36,5 @@ WHERE ri.merchant_id = sqlc.arg(merchant_id)::uuid
 SELECT * FROM billing.payment_methods
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND custodian_id = sqlc.arg(custodian_id)::uuid
-  AND custodian = sqlc.arg(custodian)::text
   AND rail_method_ref = sqlc.arg(rail_method_ref)::text
 LIMIT 1;

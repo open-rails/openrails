@@ -360,14 +360,18 @@ func inSavepoint(ctx context.Context, tx pgx.Tx, fn func(*gen.Queries) error) er
 	return sp.Commit(ctx)
 }
 
-// registerPSP records a PSP document's identity, current under its key.
+// registerPSP records a PSP document's identity, current under its key, with
+// its own card vault.
 func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.MerchantID, key string, p merchantdocs.PSP) (gen.BillingPsp, string, error) {
 	pspID, rail, environment, account := PSPNaturalKey(p.Rail, p.Environment, p.AccountID)
 	var row gen.BillingPsp
 	err := inSavepoint(ctx, tx, func(q *gen.Queries) error {
 		var err error
 		row, err = q.RegisterPSP(ctx, gen.RegisterPSPParams{ID: pspID, MerchantID: id.UUID(), Key: key, Rail: rail, Environment: environment, AccountID: account})
-		return err
+		if err != nil {
+			return err
+		}
+		return q.EnsurePSPVault(ctx, gen.EnsurePSPVaultParams{MerchantID: id.UUID(), PspID: row.ID})
 	})
 	var pgErr *pgconn.PgError
 	switch {

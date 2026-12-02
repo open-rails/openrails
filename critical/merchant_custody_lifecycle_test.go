@@ -3,7 +3,14 @@
 package critical_test
 
 import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -45,6 +52,8 @@ type merchantBT struct {
 	// throttle answers every Account Updater call 429; throttled counts them.
 	throttle  bool
 	throttled int
+	// webhookKey signs webhook deliveries; its public half is the CDN's key.
+	webhookKey *rsa.PrivateKey
 }
 
 // btReissue is the network's answer for a token. A number mints a token of
@@ -57,8 +66,18 @@ type btReissue struct {
 const merchantBTTenant = "00000000-0000-4000-8000-000000000031"
 const merchantBTApplication = "00000000-0000-4000-8000-000000000032"
 
+// btWebhookKey is the process's stand-in for Basis Theory's webhook key.
+var btWebhookKey = sync.OnceValue(func() *rsa.PrivateKey {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return key
+})
+
 func newMerchantBT(t *testing.T) *merchantBT {
-	b := &merchantBT{intents: map[string]basistheory.TokenIntent{}, tokens: map[string]basistheory.CardToken{}, numbers: map[string]string{}, reissues: map[string]btReissue{}, replies: map[string][]byte{}}
+	key := btWebhookKey()
+	b := &merchantBT{intents: map[string]basistheory.TokenIntent{}, tokens: map[string]basistheory.CardToken{}, numbers: map[string]string{}, reissues: map[string]btReissue{}, replies: map[string][]byte{}, webhookKey: key}
 	b.server = httptest.NewServer(http.HandlerFunc(b.serve))
 	t.Cleanup(b.server.Close)
 	return b
@@ -156,7 +175,25 @@ func (b *merchantBT) accountUpdate(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(reply)
 }
 
+// sign is a delivery's BT-SIGNATURE: RSA-PSS SHA-256 over the body.
+func (b *merchantBT) sign(t *testing.T, body []byte) string {
+	t.Helper()
+	digest := sha256.Sum256(body)
+	sig, err := rsa.SignPSS(rand.Reader, b.webhookKey, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256})
+	require.NoError(t, err)
+	return base64.StdEncoding.EncodeToString(sig)
+}
+
 func (b *merchantBT) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/keys/webhooks.v1") {
+		der, err := x509.MarshalPKIXPublicKey(&b.webhookKey.PublicKey)
+		if err != nil {
+			w.WriteHeader(500)
+			return
+		}
+		_, _ = w.Write(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+		return
+	}
 	if r.Header.Get("BT-API-KEY") != "private-merchant" {
 		http.Error(w, "not authorized", 401)
 		return
