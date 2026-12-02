@@ -3765,7 +3765,7 @@
     {
       "id": "OR-J46-S19",
       "journey": "J46",
-      "name": "A chargeback's cancel of the customer's other NMI schedule on the charged card is final: while its NMI delete waits, the schedule reads not resumable and destructive, the customer's and the merchant's resume are refused, access does not return and the delete stays queued"
+      "name": "A chargeback's cancel of the customer's other NMI schedule on the charged card is final: while its NMI delete waits, the schedule reads not resumable and destructive, the customer's and the merchant's resume are refused, its paid access stands and the delete stays queued"
     },
     {
       "id": "OR-J46-S20",
@@ -3811,6 +3811,11 @@
       "id": "OR-J46-S28",
       "journey": "J46",
       "name": "A chargeback of a partly spent credit pack removes its unused credit, preserves credit already bought with another card for metered usage, and books one reversal when replayed"
+    },
+    {
+      "id": "OR-J46-S29",
+      "journey": "J46",
+      "name": "A chargeback of one of a customer's two NMI schedules on one card ends what the reversed charge bought; the other schedule, whose payment stands, gets a merchant cancel naming the case, keeps access to the end of its paid period, is deleted at NMI so it never renews, and then ends"
     },
     {
       "id": "OR-J43-S08",

@@ -223,15 +223,17 @@ func (s *Service) finishProtectionIfAlone(ctx context.Context, d *db.DB, payment
 	return finish()
 }
 
-// cancelOthers cancels other provider-billed subscriptions on the charge's
-// card. It records their paid period and revokes access immediately.
+// cancelOthers stops the other provider-billed subscriptions on the charge's
+// card from renewing. Their own payments stand, so each is a merchant cancel
+// that keeps its paid period; cause names the case. A chargeback cancel would
+// end their access now.
 func (s *Service) cancelOthers(ctx context.Context, d *db.DB, payment *models.Payment, cause string, finish func() error) error {
 	others, err := providerBilledOnCard(ctx, d, payment)
 	if err != nil {
 		return err
 	}
 	for _, sub := range others {
-		if err := endSubscription(ctx, d, s.Lifecycle, sub, models.CancelTypeChargeback, false, cause); err != nil {
+		if err := endSubscription(ctx, d, s.Lifecycle, sub, models.CancelTypeMerchant, false, cause); err != nil {
 			return err
 		}
 	}
