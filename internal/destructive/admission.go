@@ -22,20 +22,19 @@ import (
 // Admissions owns the durable admission boundary. The root pool is retained
 // independently of domain transaction rebindings; no provider call runs here.
 type Admissions struct {
-	db         *db.DB
-	clock      clockwork.Clock
-	project    HoldProjector
-	operations ProviderOperations
+	db      *db.DB
+	clock   clockwork.Clock
+	project HoldProjector
 	// policy is DefaultLimits unless a test set others (SetLimits).
 	policy atomic.Pointer[Limits]
 }
 
-// NewAdmissions admits under DefaultLimits, counting ops' provider operations.
-func NewAdmissions(database *db.DB, clock clockwork.Clock, project HoldProjector, ops ProviderOperations) *Admissions {
+// NewAdmissions records command receipts and governs external writes under DefaultLimits.
+func NewAdmissions(database *db.DB, clock clockwork.Clock, project HoldProjector) *Admissions {
 	if clock == nil {
 		clock = clockwork.NewRealClock()
 	}
-	return &Admissions{db: database, clock: clock, project: project, operations: ops}
+	return &Admissions{db: database, clock: clock, project: project}
 }
 
 func (a *Admissions) limitsNow() Limits {
@@ -60,8 +59,8 @@ func (a *Admissions) transaction(ctx context.Context, merchantID uuid.UUID, f fu
 // PaymentProtectionSource identifies autonomous payment protection actions.
 const PaymentProtectionSource = "dispute_response"
 
-// Admit reserves the entire validated command. A trip is committed before
-// HeldError escapes. A proven no-effect retry creates a fresh immutable attempt.
+// Admit records the entire validated command. A proven no-effect retry
+// creates a fresh immutable attempt.
 func (a *Admissions) Admit(ctx context.Context, c Command) (Action, error) {
 	actions, err := a.AdmitBatch(ctx, []Command{c})
 	if err != nil {
@@ -70,8 +69,8 @@ func (a *Admissions) Admit(ctx context.Context, c Command) (Action, error) {
 	return actions[0], nil
 }
 
-// AdmitAutonomous admits explicitly named internal maintenance. An HTTP or
-// host principal cannot relabel itself as automation to borrow this budget.
+// AdmitAutonomous records explicitly named internal maintenance under its own
+// verified attribution.
 func (a *Admissions) AdmitAutonomous(ctx context.Context, c Command, source string) (Action, error) {
 	if _, ok := billingauth.StaffFromContext(ctx); ok {
 		return Action{}, errors.New("staff command cannot become autonomous")
@@ -89,27 +88,19 @@ func (a *Admissions) AdmitAutonomous(ctx context.Context, c Command, source stri
 	return a.Admit(ctx, c)
 }
 
-// AdmitBatch atomically reserves all fresh commands of one admitted principal
-// and merchant. Existing replays cost zero; no fresh receipt survives a trip.
+// AdmitBatch atomically records all fresh commands of one principal and merchant.
 func (a *Admissions) AdmitBatch(ctx context.Context, commands []Command) ([]Action, error) {
 	if err := validBatch(commands); err != nil {
 		return nil, err
 	}
 	first := commands[0]
 	var out []Action
-	var held *HeldError
-	err := a.transaction(ctx, first.MerchantID, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
+	err := a.transaction(ctx, first.MerchantID, func(ctx context.Context, q *gen.Queries, _ pgx.Tx) error {
 		var err error
-		out, held, err = a.admitTx(ctx, q, tx, commands)
+		out, err = a.admitTx(ctx, q, commands)
 		return err
 	})
-	if err != nil {
-		return nil, err
-	}
-	if held != nil {
-		return nil, held
-	}
-	return out, nil
+	return out, err
 }
 func validBatch(commands []Command) error {
 	if len(commands) < 1 || len(commands) > 1000 {
@@ -135,17 +126,15 @@ func validBatch(commands []Command) error {
 	return nil
 }
 
-// admitTx reserves a validated batch in tx: replays cost nothing; a trip
-// creates no fresh receipt.
-func (a *Admissions) admitTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, commands []Command) ([]Action, *HeldError, error) {
+// admitTx reserves a validated batch and returns existing logical replays.
+func (a *Admissions) admitTx(ctx context.Context, q *gen.Queries, commands []Command) ([]Action, error) {
 	out := make([]Action, len(commands))
 	var fresh []int
-	var fresh_count int64
 	for i, c := range commands {
 		old, err := q.GetDestructiveActionByKey(ctx, gen.GetDestructiveActionByKeyParams{MerchantID: c.MerchantID, ActionKey: c.Key})
 		if err == nil {
 			if old.RequestDigest != c.Digest || old.Kind != string(c.Kind) || old.Target != c.Target || old.Units != c.Units || old.ActorIssuer != c.Actor.Issuer || old.ActorID != c.Actor.ID || old.ActorKey != c.actorKey() || (old.Origin == "automation") != (c.origin == "automation") {
-				return nil, nil, ErrConflict
+				return nil, ErrConflict
 			}
 			if old.State != string(StateNoEffect) {
 				out[i] = actionOf(old)
@@ -153,61 +142,35 @@ func (a *Admissions) admitTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, com
 				continue
 			}
 		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil, err
+			return nil, err
 		}
 		fresh = append(fresh, i)
-		fresh_count++
 	}
 	if len(fresh) == 0 {
-		return out, nil, nil
-	}
-	held, err := a.admitUnits(ctx, q, tx, commands[fresh[0]], fresh_count)
-	if err != nil || held != nil {
-		return nil, held, err
+		return out, nil
 	}
 	now := a.clock.Now().UTC()
 	for _, i := range fresh {
 		c := commands[i]
 		id, err := uuid.NewV7()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		row, err := q.CreateDestructiveAction(ctx, gen.CreateDestructiveActionParams{MerchantID: c.MerchantID, ID: id, Kind: string(c.Kind), Target: c.Target, ActionKey: c.Key, RequestDigest: c.Digest, Origin: c.originName(), ActorIssuer: c.Actor.Issuer, ActorID: c.Actor.ID, ActorKey: c.actorKey(), Credential: optional(c.Actor.Credential), Units: c.Units, AdmittedAt: now})
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		out[i] = actionOf(row)
 	}
-	return out, nil, nil
+	return out, nil
 }
 
-// admitUnits counts n commands against the breaker, under the lock the
-// caller's transaction holds: each command is one action, whatever its
-// targets (Command.Units, the audit of what it touches).
-func (a *Admissions) admitUnits(ctx context.Context, q *gen.Queries, tx pgx.Tx, c Command, n int64) (*HeldError, error) {
-	return a.spend(ctx, q, tx, commandSpend(c, n), false)
-}
-
-func commandSpend(c Command, units int64) Spend {
-	return Spend{MerchantID: c.MerchantID, Class: Actions, Units: units, Actor: c.Actor, Kind: string(c.Kind), Target: c.Target}
-}
-
-// Start is the first-effect fence. Once a local or provider effect started,
-// recovery and required consequences keep that admission through later holds.
+// Start records the first local effect of an audited command. Contact erasures
+// keep their own hold. The external-write breaker runs at provider dispatch.
 func (a *Admissions) Start(ctx context.Context, mid, id uuid.UUID) (Action, error) {
-	return a.start(ctx, mid, id, false)
-}
-
-// StartPending is only for a canonical provider result proving that the
-// previous attempt sent nothing. It rechecks holds even on a started receipt;
-// a possibly submitted operation uses Start and its verification path instead.
-func (a *Admissions) StartPending(ctx context.Context, mid, id uuid.UUID) (Action, error) {
-	return a.start(ctx, mid, id, true)
-}
-func (a *Admissions) start(ctx context.Context, mid, id uuid.UUID, provenUnsent bool) (Action, error) {
 	var out Action
 	var held *HeldError
-	err := a.transaction(ctx, mid, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
+	err := a.transaction(ctx, mid, func(ctx context.Context, q *gen.Queries, _ pgx.Tx) error {
 		row, err := q.LockDestructiveAction(ctx, gen.LockDestructiveActionParams{MerchantID: mid, ID: id})
 		if err != nil {
 			return err
@@ -215,30 +178,18 @@ func (a *Admissions) start(ctx context.Context, mid, id uuid.UUID, provenUnsent 
 		if row.State == string(StateNoEffect) {
 			return ErrActionFinal
 		}
-		if row.State != string(StateReserved) && !provenUnsent {
-			out = actionOf(row)
-			out.Replayed = true
-			return nil
-		}
-		if Kind(row.Kind) != EraseContact {
-			if held, err = a.spend(ctx, q, tx, commandSpend(commandOf(row), 1), true); err != nil || held != nil {
-				return err
-			}
-		} else if h, err := q.FindOpenDestructiveHold(ctx, []string{erasureKey(mid)}); err == nil {
-			held = &HeldError{Hold: holdOf(h)}
-			return nil
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
 		if row.State != string(StateReserved) {
 			out = actionOf(row)
 			out.Replayed = true
 			return nil
 		}
-		// A reservation past ReservationLife no longer holds budget: it is
-		// admitted against the budget again before it starts.
-		if row.AdmittedAt.Before(a.clock.Now().UTC().Add(-ReservationLife)) && Kind(row.Kind) != EraseContact {
-			if held, err = a.admitUnits(ctx, q, tx, commandOf(row), 1); err != nil || held != nil {
+		if Kind(row.Kind) == EraseContact {
+			h, err := q.FindOpenDestructiveHold(ctx, []string{erasureKey(mid)})
+			if err == nil {
+				held = &HeldError{Hold: holdOf(h)}
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 		}
@@ -255,16 +206,6 @@ func (a *Admissions) start(ctx context.Context, mid, id uuid.UUID, provenUnsent 
 		return Action{}, held
 	}
 	return out, nil
-}
-
-// commandOf is the command an admitted row records.
-func commandOf(row gen.BillingDestructiveAction) Command {
-	c := Command{MerchantID: row.MerchantID, Kind: Kind(row.Kind), Target: row.Target, Key: row.ActionKey, Digest: row.RequestDigest, Units: row.Units,
-		Actor: Actor{Issuer: row.ActorIssuer, ID: row.ActorID, Credential: text(row.Credential)}}
-	if row.Origin == "automation" {
-		c.origin = "automation"
-	}
-	return c
 }
 
 // Finish records only a proven outcome; a generic network error is Uncertain.
@@ -386,7 +327,7 @@ func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, rea
 				return err
 			}
 		}
-		if row.ActorIssuer == by.Issuer && row.ActorID == by.ID {
+		if row.ActorID == by.ID && (row.ActorIssuer == by.Issuer || row.ActorIssuer == UnqualifiedActorIssuer) {
 			return ErrSelfClear
 		}
 		if row.ClearedAt != nil && row.ClearedByID == nil {

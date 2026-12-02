@@ -13,7 +13,11 @@ import (
 )
 
 const clearDestructiveHold = `-- name: ClearDestructiveHold :one
-UPDATE billing.destructive_holds SET cleared_at=$1::timestamptz,clear_through_sequence=greatest((SELECT coalesce(max(admission_sequence),0) FROM billing.destructive_actions),(SELECT coalesce(max(completion_sequence),0) FROM billing.destructive_actions)),cleared_by_issuer=$2::text,cleared_by_id=$3::text,clear_reason=$4::text
+UPDATE billing.destructive_holds
+SET cleared_at=$1::timestamptz,
+    clear_through_sequence=CASE WHEN scope='erasure' THEN greatest((SELECT coalesce(max(admission_sequence),0) FROM billing.destructive_actions),(SELECT coalesce(max(completion_sequence),0) FROM billing.destructive_actions))
+    ELSE (SELECT coalesce(max(admission_sequence),0) FROM billing.external_write_admissions) END,
+    cleared_by_issuer=$2::text,cleared_by_id=$3::text,clear_reason=$4::text
 WHERE merchant_id=$5::uuid AND id=$6::uuid AND cleared_at IS NULL RETURNING merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason
 `
 
@@ -596,7 +600,7 @@ func (q *Queries) GetDestructiveHold(ctx context.Context, arg GetDestructiveHold
 
 const getDestructiveHoldHome = `-- name: GetDestructiveHoldHome :one
 SELECT merchant_id FROM billing.destructive_holds
-WHERE id=$1::uuid AND (merchant_id=$2::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
+WHERE id=$1::uuid AND (merchant_id=$2::uuid OR (scope='deployment' AND cleared_at IS NULL))
 ORDER BY merchant_id=$2::uuid DESC LIMIT 1
 `
 
@@ -616,7 +620,7 @@ func (q *Queries) GetDestructiveHoldHome(ctx context.Context, arg GetDestructive
 
 const listDestructiveHolds = `-- name: ListDestructiveHolds :many
 SELECT merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason FROM billing.destructive_holds
-WHERE (merchant_id=$1::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
+WHERE (merchant_id=$1::uuid OR (scope='deployment' AND cleared_at IS NULL))
   AND ($2::uuid IS NULL OR id>$2::uuid)
 ORDER BY id LIMIT $3::int
 `
@@ -627,8 +631,7 @@ type ListDestructiveHoldsParams struct {
 	RowLimit   int32
 }
 
-// A merchant's holds are its own and the deployment's open trip, wherever it
-// opened: that trip refuses every merchant's destructive actions.
+// A merchant's holds are its own and the deployment's open trips.
 func (q *Queries) ListDestructiveHolds(ctx context.Context, arg ListDestructiveHoldsParams) ([]BillingDestructiveHold, error) {
 	rows, err := q.db.Query(ctx, listDestructiveHolds, arg.MerchantID, arg.AfterID, arg.RowLimit)
 	if err != nil {
@@ -671,7 +674,7 @@ func (q *Queries) ListDestructiveHolds(ctx context.Context, arg ListDestructiveH
 
 const listDestructiveHoldsByIDs = `-- name: ListDestructiveHoldsByIDs :many
 SELECT merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason FROM billing.destructive_holds
-WHERE (merchant_id=$1::uuid OR (scope_key='deployment' AND cleared_at IS NULL)) AND id=ANY($2::uuid[])
+WHERE (merchant_id=$1::uuid OR (scope='deployment' AND cleared_at IS NULL)) AND id=ANY($2::uuid[])
 ORDER BY id
 `
 
@@ -890,7 +893,7 @@ const lockDestructiveAdmissions = `-- name: LockDestructiveAdmissions :exec
 SELECT pg_advisory_xact_lock(hashtextextended('openrails:destructive-admissions:' || 'billing.destructive_actions'::regclass::oid::text,0))
 `
 
-// Command admission serializes only rare destructive commands, never billing.
+// Serialize external-write admissions and operator clears for this deployment.
 func (q *Queries) LockDestructiveAdmissions(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, lockDestructiveAdmissions)
 	return err

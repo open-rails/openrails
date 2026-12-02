@@ -1,4 +1,4 @@
--- Command admission serializes only rare destructive commands, never billing.
+-- Serialize external-write admissions and operator clears for this deployment.
 -- name: LockDestructiveAdmissions :exec
 SELECT pg_advisory_xact_lock(hashtextextended('openrails:destructive-admissions:' || 'billing.destructive_actions'::regclass::oid::text,0));
 
@@ -61,24 +61,23 @@ VALUES(sqlc.arg(merchant_id),sqlc.arg(id),sqlc.arg(scope),sqlc.arg(scope_key),sq
 -- name: GetDestructiveHold :one
 SELECT * FROM billing.destructive_holds WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid;
 
--- A merchant's holds are its own and the deployment's open trip, wherever it
--- opened: that trip refuses every merchant's destructive actions.
+-- A merchant's holds are its own and the deployment's open trips.
 -- name: ListDestructiveHolds :many
 SELECT * FROM billing.destructive_holds
-WHERE (merchant_id=sqlc.arg(merchant_id)::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
+WHERE (merchant_id=sqlc.arg(merchant_id)::uuid OR (scope='deployment' AND cleared_at IS NULL))
   AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid)
 ORDER BY id LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListDestructiveHoldsByIDs :many
 SELECT * FROM billing.destructive_holds
-WHERE (merchant_id=sqlc.arg(merchant_id)::uuid OR (scope_key='deployment' AND cleared_at IS NULL)) AND id=ANY(sqlc.arg(ids)::uuid[])
+WHERE (merchant_id=sqlc.arg(merchant_id)::uuid OR (scope='deployment' AND cleared_at IS NULL)) AND id=ANY(sqlc.arg(ids)::uuid[])
 ORDER BY id;
 
 -- The merchant whose hold a merchant reads as id: its own, or where the
 -- deployment's open trip opened.
 -- name: GetDestructiveHoldHome :one
 SELECT merchant_id FROM billing.destructive_holds
-WHERE id=sqlc.arg(id)::uuid AND (merchant_id=sqlc.arg(merchant_id)::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
+WHERE id=sqlc.arg(id)::uuid AND (merchant_id=sqlc.arg(merchant_id)::uuid OR (scope='deployment' AND cleared_at IS NULL))
 ORDER BY merchant_id=sqlc.arg(merchant_id)::uuid DESC LIMIT 1;
 
 -- Operator discovery returns only incident addresses; tenant details use a scoped read.
@@ -87,7 +86,11 @@ SELECT merchant_id,id FROM billing.destructive_holds WHERE cleared_at IS NULL
 AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid) ORDER BY id LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ClearDestructiveHold :one
-UPDATE billing.destructive_holds SET cleared_at=sqlc.arg(now)::timestamptz,clear_through_sequence=greatest((SELECT coalesce(max(admission_sequence),0) FROM billing.destructive_actions),(SELECT coalesce(max(completion_sequence),0) FROM billing.destructive_actions)),cleared_by_issuer=sqlc.arg(issuer)::text,cleared_by_id=sqlc.arg(actor_id)::text,clear_reason=sqlc.arg(reason)::text
+UPDATE billing.destructive_holds
+SET cleared_at=sqlc.arg(now)::timestamptz,
+    clear_through_sequence=CASE WHEN scope='erasure' THEN greatest((SELECT coalesce(max(admission_sequence),0) FROM billing.destructive_actions),(SELECT coalesce(max(completion_sequence),0) FROM billing.destructive_actions))
+    ELSE (SELECT coalesce(max(admission_sequence),0) FROM billing.external_write_admissions) END,
+    cleared_by_issuer=sqlc.arg(issuer)::text,cleared_by_id=sqlc.arg(actor_id)::text,clear_reason=sqlc.arg(reason)::text
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND cleared_at IS NULL RETURNING *;
 
 -- name: ResolveDestructiveHoldFinding :many

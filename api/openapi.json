@@ -19315,6 +19315,9 @@
           "scope": {
             "type": "string"
           },
+          "activity": {
+            "type": "string"
+          },
           "action": {
             "type": "string"
           },
@@ -19361,6 +19364,7 @@
           "id",
           "merchant_id",
           "scope",
+          "activity",
           "action",
           "window",
           "observed",

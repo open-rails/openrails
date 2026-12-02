@@ -11,18 +11,15 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 	"github.com/spf13/cobra"
 )
 
 func newDestructiveHoldsCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "destructive-holds", Short: "Inspect and reset the destructive-action breaker's trips", Long: `The destructive-action breaker trips when a merchant's or the deployment's
-destructive actions pass their hourly or daily quota: customers' own cancels
-and card removals, staff, host and automation commands, and irreversible
-provider writes. While tripped, new destructive actions in its scope are
-refused and queued irreversible provider writes held; reads and effects
-already started continue.
+	cmd := &cobra.Command{Use: "destructive-holds", Short: "Inspect and reset the destructive-action breaker's trips", Long: `The external-write breaker trips when an operation would exceed a merchant
+or deployment hourly or daily quota. Each scope holds the relevant external
+activity before dispatch. Local changes and written audit records remain
+available during a hold.
 
 A trip ends by itself once its windows roll back under quota. Review before
 resetting it sooner: find what tripped it in the findings queue, revoke a
@@ -43,7 +40,7 @@ triggering actor. Contact-erasure holds are listed and cleared here too.`}
 			}
 		}
 		return withCLIDB(cmd, func(ctx context.Context, database *db.DB) error {
-			gate := destructive.NewAdmissions(database, nil, nil, intents.BreakerOperations())
+			gate := destructive.NewAdmissions(database, nil, nil)
 			var cursor *uuid.UUID
 			if !id.IsZero() {
 				value := id.UUID()

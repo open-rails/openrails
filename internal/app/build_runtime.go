@@ -483,7 +483,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	runtime.DeferredDeletes = systemDeferredDeletes
 	if runtime.CustomerSubscriptionService != nil {
 		runtime.CustomerSubscriptionService.SetProviderCancelScheduler(userDeferredDeletes)
-		runtime.CustomerSubscriptionService.Breaker = runtime.DestructiveAdmissions
 	}
 	if runtime.SubscriptionLifecycleService != nil {
 		runtime.SubscriptionLifecycleService.SetProviderCancelScheduler(systemDeferredDeletes)

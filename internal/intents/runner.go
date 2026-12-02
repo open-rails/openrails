@@ -141,13 +141,11 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 		return
 	}
 
-	// The destructive-action breaker: an irreversible write is held while its
-	// scope is tripped, and one no admitted action spent for counts now.
-	// Fails closed: a breaker error parks rather than executing unexamined.
+	// Fence every irreversible dispatch and record its logical spend before send.
 	if IsIrreversibleIntentType(intent.IntentType) {
 		err := errors.New("destructive-action breaker not wired")
 		if r.Admissions != nil {
-			err = r.Admissions.AdmitWrite(ctx, writeSpend(intent), spentAtAdmission(intent), func(ctx context.Context, d *db.DB) error {
+			err = r.Admissions.AdmitExternalWrite(ctx, writeSpend(ctx, intent), "provider_intent:"+intent.ID.String(), func(ctx context.Context, d *db.DB) error {
 				return NewStore(d).MarkSent(ctx, intent.MerchantID, intent.ID, intent.Attempts)
 			})
 		}

@@ -12,33 +12,15 @@ func (q Quota) required(n int64) int64 { return (n-1)*q.Per + 1 }
 // Windows are a scope's rolling-hour and rolling-day quotas.
 type Windows struct{ Hour, Day Quota }
 
-// Limits are the breaker's quotas on destructive actions, per merchant and
-// per deployment, and the erasure budget's floors. A deployment quota is
-// never under twice the largest merchant's, so one merchant spending its whole
-// quota cannot trip every other merchant; one that is reset and spends it again
-// within the window brings the deployment to its quota, and root is alerted at
-// the next action anywhere. Decline cleanups have quotas of their
-// own. Contact erasures keep their own budget per merchant, whose floors rise
-// with its directory; past it they wait rather than fail.
-//
-// Every destructive action counts once, whoever asks: a customer's own
-// cancel or card removal; a staff, host or automation command (refunds,
-// cancellations, payment-method removal, access and credit revocation,
-// write-offs, changes that archive or remove a catalog object's billable,
-// access or routing terms); and an irreversible provider write no admitted
-// action owns. A command counts once whatever it touches (a price
-// migration's subscribers, a catalog or configuration change's objects): the
-// irreversible provider writes it causes are each gated as they execute. A
-// batch counts each of its commands; replays and proven no-ops spend nothing.
-// Past a quota the action is refused (429) and the scope trips: a critical
-// finding alerts staff, every new destructive action in the scope is
-// refused and queued irreversible provider writes are held. The trip ends by
-// itself once the windows roll back under quota, or when a person resets it
-// (the merchant's configuration manager for a merchant, root for the
-// deployment); a reset restarts the windows.
+// Limits are the external-write breaker's merchant and deployment quotas and
+// the contact-erasure budget floors. A logical write spends one unit at its
+// first send admission. Every send checks open holds before dispatch. An open
+// trip ends when its windows roll back under quota or an operator resets it.
 type Limits struct {
 	Merchant, Deployment               Windows
 	CleanupMerchant, CleanupDeployment Windows
+	ChargeMerchant, ChargeDeployment   Windows
+	EmailMerchant, EmailDeployment     Windows
 	ErasurePerHour, ErasurePerDay      int64
 }
 
@@ -49,6 +31,10 @@ var DefaultLimits = Limits{
 	Deployment:        Windows{Hour: Quota{Floor: 100, Per: 100}, Day: Quota{Floor: 250, Per: 40}},
 	CleanupMerchant:   Windows{Hour: Quota{Floor: 100, Per: 25}, Day: Quota{Floor: 500, Per: 5}},
 	CleanupDeployment: Windows{Hour: Quota{Floor: 500, Per: 50}, Day: Quota{Floor: 2500, Per: 10}},
+	ChargeMerchant:    Windows{Hour: Quota{Floor: 100, Per: 5}, Day: Quota{Floor: 1000, Per: 1}},
+	ChargeDeployment:  Windows{Hour: Quota{Floor: 500, Per: 10}, Day: Quota{Floor: 5000, Per: 2}},
+	EmailMerchant:     Windows{Hour: Quota{Floor: 250, Per: 2}, Day: Quota{Floor: 2500, Per: 1}},
+	EmailDeployment:   Windows{Hour: Quota{Floor: 1000, Per: 4}, Day: Quota{Floor: 10000, Per: 2}},
 	ErasurePerHour:    100, ErasurePerDay: 1000,
 }
 
