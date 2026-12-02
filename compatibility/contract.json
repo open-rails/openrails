@@ -407,6 +407,7 @@
       "const CodePaymentMethodPSPMismatch ErrorCode = \"payment_method_psp_mismatch\"",
       "const CodeProductInUse ErrorCode = \"product_in_use\"",
       "const CodeRevisionMismatch ErrorCode = \"revision_mismatch\"",
+      "const CodeTrustTierPending ErrorCode = \"trust_tier_pending\"",
       "const MaxBatchItems = 100",
       "const MaxCartLines = MaxInvoiceLines",
       "const MaxEntitlementChecks = 100",
