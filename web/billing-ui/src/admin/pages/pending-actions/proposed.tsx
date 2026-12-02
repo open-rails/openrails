@@ -459,7 +459,7 @@ function DecideProposals({
           <DialogDescription>
             {approve
               ? text(
-                  "Each change applies on its own, if what it rests on has not moved since. An end or an access change waits while destructive actions are off. `openrails undo-run` reverses the approval."
+                  "Each change applies on its own, if what it rests on has not moved since. An end or an access change waits while destructive actions are off. The approval run records the outcome."
                 )
               : text(
                   "A denied change closes with your reason; a later read raises it again only on other evidence."

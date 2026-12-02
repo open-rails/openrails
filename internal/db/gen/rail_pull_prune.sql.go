@@ -21,7 +21,7 @@ INSERT INTO billing.maintenance_runs (
     $4::text, $5::text,
     $6::jsonb, $7::bigint, $8::text
 )
-RETURNING id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, reversed_at, reversed_by, note, summary, inventory_manifest, inventory_total_rows, run_class
+RETURNING id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, note, summary, inventory_manifest, inventory_total_rows, run_class
 `
 
 type CreateDestructiveRunParams struct {
@@ -37,7 +37,7 @@ type CreateDestructiveRunParams struct {
 
 // Destructive runs (maintenance_runs kinds prune, approval,
 // merchant_purge). A run is opened before anything is written, so a crash
-// mid-run still leaves a reversible record.
+// mid-run leaves its starting record.
 func (q *Queries) CreateDestructiveRun(ctx context.Context, arg CreateDestructiveRunParams) (BillingMaintenanceRun, error) {
 	row := q.db.QueryRow(ctx, createDestructiveRun,
 		arg.ID,
@@ -62,8 +62,6 @@ func (q *Queries) CreateDestructiveRun(ctx context.Context, arg CreateDestructiv
 		&i.Coverage,
 		&i.ExpectedRows,
 		&i.Affected,
-		&i.ReversedAt,
-		&i.ReversedBy,
 		&i.Note,
 		&i.Summary,
 		&i.InventoryManifest,
@@ -79,7 +77,7 @@ SET status = $1::text,
     finished_at = $2::timestamptz,
     affected = $3::jsonb
 WHERE merchant_id = $4::uuid AND kind IN ('prune','approval','merchant_purge') AND id = $5::uuid
-RETURNING id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, reversed_at, reversed_by, note, summary, inventory_manifest, inventory_total_rows, run_class
+RETURNING id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, note, summary, inventory_manifest, inventory_total_rows, run_class
 `
 
 type FinishDestructiveRunParams struct {
@@ -111,44 +109,6 @@ func (q *Queries) FinishDestructiveRun(ctx context.Context, arg FinishDestructiv
 		&i.Coverage,
 		&i.ExpectedRows,
 		&i.Affected,
-		&i.ReversedAt,
-		&i.ReversedBy,
-		&i.Note,
-		&i.Summary,
-		&i.InventoryManifest,
-		&i.InventoryTotalRows,
-		&i.RunClass,
-	)
-	return i, err
-}
-
-const getDestructiveRun = `-- name: GetDestructiveRun :one
-SELECT id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, reversed_at, reversed_by, note, summary, inventory_manifest, inventory_total_rows, run_class FROM billing.maintenance_runs
-WHERE merchant_id = $1::uuid AND kind IN ('prune','approval','merchant_purge') AND id = $2::uuid
-`
-
-type GetDestructiveRunParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) GetDestructiveRun(ctx context.Context, arg GetDestructiveRunParams) (BillingMaintenanceRun, error) {
-	row := q.db.QueryRow(ctx, getDestructiveRun, arg.MerchantID, arg.ID)
-	var i BillingMaintenanceRun
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.Kind,
-		&i.Actor,
-		&i.PspID,
-		&i.StartedAt,
-		&i.FinishedAt,
-		&i.Status,
-		&i.Coverage,
-		&i.ExpectedRows,
-		&i.Affected,
-		&i.ReversedAt,
-		&i.ReversedBy,
 		&i.Note,
 		&i.Summary,
 		&i.InventoryManifest,
@@ -159,7 +119,7 @@ func (q *Queries) GetDestructiveRun(ctx context.Context, arg GetDestructiveRunPa
 }
 
 const listDestructiveRuns = `-- name: ListDestructiveRuns :many
-SELECT id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, reversed_at, reversed_by, note, summary, inventory_manifest, inventory_total_rows, run_class FROM billing.maintenance_runs
+SELECT id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, note, summary, inventory_manifest, inventory_total_rows, run_class FROM billing.maintenance_runs
 WHERE merchant_id = $1::uuid
   AND kind IN ('prune','approval','merchant_purge')
   AND ($2::text IS NULL OR kind = $2::text)
@@ -194,8 +154,6 @@ func (q *Queries) ListDestructiveRuns(ctx context.Context, arg ListDestructiveRu
 			&i.Coverage,
 			&i.ExpectedRows,
 			&i.Affected,
-			&i.ReversedAt,
-			&i.ReversedBy,
 			&i.Note,
 			&i.Summary,
 			&i.InventoryManifest,
@@ -283,11 +241,11 @@ type ListExcessSubscriptionsForPSPParams struct {
 	PresentIds []string
 }
 
-// openrails prune: excess detection and reversible soft deletion. Excess =
+// openrails prune: excess detection and soft deletion. Excess =
 // a local row of the pulled psp_id whose provider key is absent from the fresh
 // snapshot. Every row belongs to exactly one PSP and matching fails closed: a
 // row whose PSP was not pulled is out of scope. Nothing here DELETEs: a prune
-// sets deleted_at and stamps the run, so the pass reverses in one step.
+// sets deleted_at and records the run on the affected rows.
 // An empty present_ids proves nothing, yet `x <> ALL('{}')` is true for every
 // row: the cardinality guard makes it match nothing, so even a caller that
 // skipped its own refusal cannot wipe a PSP's book.
@@ -385,89 +343,6 @@ func (q *Queries) ListPSPSubscriptionCandidates(ctx context.Context, arg ListPSP
 		return nil, err
 	}
 	return items, nil
-}
-
-const listSubscriptionIDsOfDestructiveRun = `-- name: ListSubscriptionIDsOfDestructiveRun :many
-
-SELECT id FROM billing.subscriptions
-WHERE merchant_id = $1::uuid AND destructive_run_id = $2::uuid
-`
-
-type ListSubscriptionIDsOfDestructiveRunParams struct {
-	MerchantID uuid.UUID
-	RunID      uuid.UUID
-}
-
-// Rollback is keyed on the run stamp: a whole prune reverses as a unit, and an
-// unrelated soft delete is never resurrected.
-func (q *Queries) ListSubscriptionIDsOfDestructiveRun(ctx context.Context, arg ListSubscriptionIDsOfDestructiveRunParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listSubscriptionIDsOfDestructiveRun, arg.MerchantID, arg.RunID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const markDestructiveRunReversed = `-- name: MarkDestructiveRunReversed :one
-UPDATE billing.maintenance_runs
-SET status = 'reversed',
-    reversed_at = $1::timestamptz,
-    reversed_by = $2::text
-WHERE merchant_id = $3::uuid
-  AND kind IN ('prune','approval','merchant_purge')
-  AND id = $4::uuid
-  AND status <> 'reversed'
-RETURNING id, merchant_id, kind, actor, psp_id, started_at, finished_at, status, coverage, expected_rows, affected, reversed_at, reversed_by, note, summary, inventory_manifest, inventory_total_rows, run_class
-`
-
-type MarkDestructiveRunReversedParams struct {
-	Now        time.Time
-	ReversedBy string
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) MarkDestructiveRunReversed(ctx context.Context, arg MarkDestructiveRunReversedParams) (BillingMaintenanceRun, error) {
-	row := q.db.QueryRow(ctx, markDestructiveRunReversed,
-		arg.Now,
-		arg.ReversedBy,
-		arg.MerchantID,
-		arg.ID,
-	)
-	var i BillingMaintenanceRun
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.Kind,
-		&i.Actor,
-		&i.PspID,
-		&i.StartedAt,
-		&i.FinishedAt,
-		&i.Status,
-		&i.Coverage,
-		&i.ExpectedRows,
-		&i.Affected,
-		&i.ReversedAt,
-		&i.ReversedBy,
-		&i.Note,
-		&i.Summary,
-		&i.InventoryManifest,
-		&i.InventoryTotalRows,
-		&i.RunClass,
-	)
-	return i, err
 }
 
 const paymentHasProtectedDependents = `-- name: PaymentHasProtectedDependents :one
@@ -689,181 +564,34 @@ func (q *Queries) PruneSoftDeleteSubscriptionByID(ctx context.Context, arg Prune
 	return items, nil
 }
 
-const restoreAccessByDestructiveRun = `-- name: RestoreAccessByDestructiveRun :many
-UPDATE billing.product_access
-SET deleted_at = NULL, destructive_run_id = NULL, updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND destructive_run_id = $3::uuid
-RETURNING id
+const stampProviderIntentsForRun = `-- name: StampProviderIntentsForRun :execrows
+UPDATE billing.provider_intents
+SET destructive_run_id = $1::uuid
+WHERE merchant_id = $2::uuid
+  AND subscription_id = $3::uuid
+  AND destructive_run_id IS NULL
+  AND created_at >= $4::timestamptz
 `
 
-type RestoreAccessByDestructiveRunParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	RunID      uuid.UUID
+type StampProviderIntentsForRunParams struct {
+	RunID          uuid.UUID
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	Since          time.Time
 }
 
-func (q *Queries) RestoreAccessByDestructiveRun(ctx context.Context, arg RestoreAccessByDestructiveRunParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, restoreAccessByDestructiveRun, arg.Now, arg.MerchantID, arg.RunID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const restoreInvoiceAttemptsByDestructiveRun = `-- name: RestoreInvoiceAttemptsByDestructiveRun :execrows
-UPDATE billing.invoice_attempts
-SET deleted_at = NULL, destructive_run_id = NULL, updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND destructive_run_id = $3::uuid
-`
-
-type RestoreInvoiceAttemptsByDestructiveRunParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	RunID      uuid.UUID
-}
-
-func (q *Queries) RestoreInvoiceAttemptsByDestructiveRun(ctx context.Context, arg RestoreInvoiceAttemptsByDestructiveRunParams) (int64, error) {
-	result, err := q.db.Exec(ctx, restoreInvoiceAttemptsByDestructiveRun, arg.Now, arg.MerchantID, arg.RunID)
+// Attribute the provider operations queued by this subscription change to its run.
+func (q *Queries) StampProviderIntentsForRun(ctx context.Context, arg StampProviderIntentsForRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, stampProviderIntentsForRun,
+		arg.RunID,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.Since,
+	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const restorePaymentsByDestructiveRun = `-- name: RestorePaymentsByDestructiveRun :many
-UPDATE billing.payments
-SET deleted_at = NULL, destructive_run_id = NULL
-WHERE merchant_id = $1::uuid AND destructive_run_id = $2::uuid
-RETURNING id, old.deleted_at AS old_deleted_at
-`
-
-type RestorePaymentsByDestructiveRunParams struct {
-	MerchantID uuid.UUID
-	RunID      uuid.UUID
-}
-
-type RestorePaymentsByDestructiveRunRow struct {
-	ID           uuid.UUID
-	OldDeletedAt *time.Time
-}
-
-// Each payment restored, with when it had been deleted.
-func (q *Queries) RestorePaymentsByDestructiveRun(ctx context.Context, arg RestorePaymentsByDestructiveRunParams) ([]RestorePaymentsByDestructiveRunRow, error) {
-	rows, err := q.db.Query(ctx, restorePaymentsByDestructiveRun, arg.MerchantID, arg.RunID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []RestorePaymentsByDestructiveRunRow
-	for rows.Next() {
-		var i RestorePaymentsByDestructiveRunRow
-		if err := rows.Scan(&i.ID, &i.OldDeletedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const restoreSubscriptionsByDestructiveRun = `-- name: RestoreSubscriptionsByDestructiveRun :many
-UPDATE billing.subscriptions
-SET deleted_at = NULL, destructive_run_id = NULL, row_version = row_version + 1,
-    tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = subscriptions.product_id FOR SHARE),
-    updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[]) AND destructive_run_id = $4::uuid
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
-`
-
-type RestoreSubscriptionsByDestructiveRunParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-	RunID      uuid.UUID
-}
-
-func (q *Queries) RestoreSubscriptionsByDestructiveRun(ctx context.Context, arg RestoreSubscriptionsByDestructiveRunParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, restoreSubscriptionsByDestructiveRun,
-		arg.Now,
-		arg.MerchantID,
-		arg.Ids,
-		arg.RunID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingSubscription
-	for rows.Next() {
-		var i BillingSubscription
-		if err := rows.Scan(
-			&i.ID,
-			&i.PriceID,
-			&i.ProductID,
-			&i.Status,
-			&i.Rail,
-			&i.CollectionPolicy,
-			&i.RailSubscriptionID,
-			&i.PaymentMethodID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.GraceEndsAt,
-			&i.LastRetryAt,
-			&i.RetryAttempts,
-			&i.NextRetryAt,
-			&i.CanceledAt,
-			&i.CancelType,
-			&i.CancelFeedback,
-			&i.GatewayResponse,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TierGroup,
-			&i.DeletionScheduledAt,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.PspID,
-			&i.DeletedAt,
-			&i.DestructiveRunID,
-			&i.DestructiveRunClass,
-			&i.TransientRetries,
-			&i.LifecycleRev,
-			&i.RowVersion,
-			&i.DunningPolicy,
-			&i.AccessDurationHoursSnapshot,
-			&i.Quantity,
-			&i.ProviderAccessDefaultSnapshot,
-			&i.RailSubscriptionKey,
-			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
-			&i.UnverifiedReason,
-			&i.ProviderEndedAt,
-			&i.ResumedAt,
-			&i.ProviderReadAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const subscriptionHasGrant = `-- name: SubscriptionHasGrant :one

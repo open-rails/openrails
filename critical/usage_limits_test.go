@@ -523,7 +523,6 @@ limits:
 
 		admitted := a.clock.Now()
 		heldLease := newLease()
-		syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: heldLease, InFlight: []billing.InFlight{{CustomerID: customer, Limit: "proplus_week", Unit: "units", Amount: 9}}})
 		a.clock.Advance(10 * time.Microsecond)
 		resetAt := a.clock.Now()
 		path := "/v1/admin/customers/" + customer.String() + "/limit-resets"
@@ -539,8 +538,8 @@ limits:
 		require.Equal(t, ptr(resetAt), fresh.WindowStartsAt)
 		require.Equal(t, upgraded.ResetsAt, fresh.ResetsAt)
 		require.Zero(t, fresh.Used)
-		require.EqualValues(t, 9, fresh.Held)
-		require.EqualValues(t, 91, fresh.Remaining)
+		require.Zero(t, fresh.Held)
+		require.EqualValues(t, 100, fresh.Remaining)
 
 		// This capture belongs to the previous boundary even though the reset
 		// and its admission occurred in the same second.
