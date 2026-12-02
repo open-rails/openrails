@@ -660,7 +660,7 @@ func TestPSPImport(t *testing.T) {
 		}
 		var rebill billing.PSPImportRecord
 		for _, r := range recs {
-			if r.Kind == billing.PSPImportTransaction && r.SubscriptionRef != nil && *r.SubscriptionRef == m23 {
+			if r.Kind == billing.PSPImportTransaction && r.SubscriptionRef != nil && *r.SubscriptionRef == "0"+m23 {
 				rebill = r
 			}
 		}
