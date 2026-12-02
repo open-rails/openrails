@@ -201,9 +201,9 @@ func TestSolanaEndpoints(t *testing.T) {
 		reads := front.served(merchantEndpoint)
 		status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: *invoice.Lines[0].PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "solana-invoice-again"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var next billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &next))
-		s.walletTransaction(t, next)
+		next := readCheckout(t, raw)
+		require.Nil(t, next.InvoiceID)
+		s.walletPayable(t, "/v1/checkout-sessions/"+next.ID.String()+"/solana-pay")
 		require.Greater(t, front.served(merchantEndpoint), reads, "the next wallet request reads through the merchant's rpc_url")
 		require.Equal(t, []string{"getTransaction"}, front.methods("/"), "no read went to the public endpoint after the not-found answer")
 	})

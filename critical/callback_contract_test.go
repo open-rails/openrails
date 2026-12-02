@@ -59,26 +59,27 @@ func callback(t *testing.T, a *authorityWorld, account string, body []byte, sign
 	return response.StatusCode, string(raw)
 }
 
-func unknownSale(t *testing.T, a *authorityWorld, p *providerLedger) (*river.Client[pgx.Tx], billing.Invoice, stripemock.Object) {
+func unknownSale(t *testing.T, a *authorityWorld, p *providerLedger) (*river.Client[pgx.Tx], billing.CheckoutSession, stripemock.Object) {
 	t.Helper()
 	fleet := hostFleet(t, a.world)
 	input := saleInput(t, a, p)
 	p.interruptPaymentResponses()
 	_, _ = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "accepted-unknown-sale"})
-	invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+	sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customerOf(a.alice)})
 	require.NoError(t, err)
-	require.Len(t, invoices.Items, 1)
-	invoice := invoices.Items[0]
-	require.Equal(t, billing.InvoicePaymentProcessing, invoice.Payment.Status)
-	require.NotEqual(t, billing.InvoicePaid, invoice.Status)
+	require.Len(t, sessions.Items, 1)
+	session := sessions.Items[0]
+	require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+	require.Equal(t, billing.InvoicePaymentProcessing, session.Payment.Status)
+	require.Nil(t, session.InvoiceID)
 	effects := p.effects(t)
 	require.Len(t, effects, 1)
 	require.EqualValues(t, 3000, effects[0].Amount)
 	p.restorePaymentResponses()
-	return fleet, invoice, p.core.PaymentIntent(effects[0].Operation)
+	return fleet, session, p.core.PaymentIntent(effects[0].Operation)
 }
 
-func recoverSale(t *testing.T, a *authorityWorld, p *providerLedger, fleet *river.Client[pgx.Tx], id billing.InvoiceID) *billing.Invoice {
+func recoverSale(t *testing.T, a *authorityWorld, p *providerLedger, fleet *river.Client[pgx.Tx], id billing.CheckoutSessionID) *billing.Invoice {
 	t.Helper()
 	a.clock.Advance(20 * time.Minute)
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
@@ -95,14 +96,24 @@ func recoverSale(t *testing.T, a *authorityWorld, p *providerLedger, fleet *rive
 	return settledSale(t, a, p, id)
 }
 
-func settledSale(t *testing.T, a *authorityWorld, p *providerLedger, id billing.InvoiceID) *billing.Invoice {
+func waitForCheckoutInvoice(t *testing.T, a *authorityWorld, id billing.CheckoutSessionID) *billing.Invoice {
 	t.Helper()
-	var invoice *billing.Invoice
+	var session *billing.CheckoutSession
 	require.Eventually(t, func() bool {
 		var err error
-		invoice, err = a.alpha.GetInvoice(t.Context(), id)
-		return err == nil && invoice.Status == billing.InvoicePaid
+		session, err = a.alpha.GetCheckoutSession(t.Context(), id)
+		return err == nil && session.Status == billing.CheckoutSessionComplete && session.InvoiceID != nil
 	}, 20*time.Second, 20*time.Millisecond)
+	invoice, err := a.alpha.GetInvoice(t.Context(), *session.InvoiceID)
+	require.NoError(t, err)
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
+	require.Equal(t, &session.ID, invoice.CheckoutSessionID)
+	return invoice
+}
+
+func settledSale(t *testing.T, a *authorityWorld, p *providerLedger, id billing.CheckoutSessionID) *billing.Invoice {
+	t.Helper()
+	invoice := waitForCheckoutInvoice(t, a, id)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	payment, err := a.alpha.GetPayment(t.Context(), *invoice.Payment.PaymentID)
 	require.NoError(t, err)
@@ -119,7 +130,7 @@ func settledSale(t *testing.T, a *authorityWorld, p *providerLedger, id billing.
 // A signed callback must itself commit a new wakeup. Starting the real host
 // workers at the unchanged business clock then proves that the callback
 // released verification; no manual retry or fallback sweep can make it pass.
-func callbackSettlesSale(t *testing.T, a *authorityWorld, p *providerLedger, queue *river.Client[pgx.Tx], invoice billing.Invoice, deliver func()) *billing.Invoice {
+func callbackSettlesSale(t *testing.T, a *authorityWorld, p *providerLedger, queue *river.Client[pgx.Tx], session billing.CheckoutSession, deliver func()) *billing.Invoice {
 	t.Helper()
 	before, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 	require.NoError(t, err)
@@ -131,7 +142,7 @@ func callbackSettlesSale(t *testing.T, a *authorityWorld, p *providerLedger, que
 	require.Equal(t, at, a.clock.Now())
 	require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(queue)))
 	require.NoError(t, queue.Start(t.Context()))
-	return settledSale(t, a, p, invoice.ID)
+	return settledSale(t, a, p, session.ID)
 }
 
 // nmiScheduleNotice delivers NMI's signed recurring.subscription.update notice
@@ -238,9 +249,9 @@ func TestCallbackContracts(t *testing.T) {
 	})
 	t.Run("OR-J28-S01/signed-account-bound-evidence-settles-the-original-invoice", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		fleet, invoice, object := unknownSale(t, a, p)
+		fleet, session, object := unknownSale(t, a, p)
 		body := stripeNotice(t, "evt_account_bound", "payment_intent.succeeded", object)
-		callbackSettlesSale(t, a, p, fleet, invoice, func() {
+		callbackSettlesSale(t, a, p, fleet, session, func() {
 			status, raw := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 			require.Equal(t, http.StatusOK, status, raw)
 		})
@@ -250,7 +261,7 @@ func TestCallbackContracts(t *testing.T) {
 	})
 	t.Run("OR-J28-S02/invalid-signature-and-account-cannot-admit-money", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		fleet, invoice, object := unknownSale(t, a, p)
+		fleet, session, object := unknownSale(t, a, p)
 		body := stripeNotice(t, "evt_refused", "payment_intent.succeeded", object)
 		beforeJobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
@@ -266,9 +277,10 @@ func TestCallbackContracts(t *testing.T) {
 			t.Run(profile.name, func(t *testing.T) {
 				status, raw := callback(t, a, profile.account, profile.body, profile.signature)
 				require.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, status, raw)
-				current, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+				current, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
 				require.NoError(t, err)
 				require.Equal(t, billing.InvoicePaymentProcessing, current.Payment.Status)
+				require.Nil(t, current.InvoiceID)
 				facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 				require.NoError(t, err)
 				require.Empty(t, facts.Events)
@@ -278,7 +290,7 @@ func TestCallbackContracts(t *testing.T) {
 				require.Len(t, jobs.Jobs, len(beforeJobs.Jobs), "a refused notice cannot wake financial work")
 			})
 		}
-		callbackSettlesSale(t, a, p, fleet, invoice, func() {
+		callbackSettlesSale(t, a, p, fleet, session, func() {
 			status, raw := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 			require.Equal(t, http.StatusOK, status, raw)
 		})
@@ -292,9 +304,9 @@ func TestCallbackContracts(t *testing.T) {
 			m.PSPs["stripe"] = psp
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		fleet, invoice, object := unknownSale(t, a, p)
+		fleet, session, object := unknownSale(t, a, p)
 		body := stripeNotice(t, "evt_overlap", "payment_intent.succeeded", object)
-		callbackSettlesSale(t, a, p, fleet, invoice, func() {
+		callbackSettlesSale(t, a, p, fleet, session, func() {
 			status, raw := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_previous_fixture"))
 			require.Equal(t, http.StatusOK, status, raw)
 		})
@@ -303,13 +315,13 @@ func TestCallbackContracts(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, status, raw)
 		status, raw = callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 		require.Equal(t, http.StatusOK, status, raw)
-		settledSale(t, a, p, invoice.ID)
+		settledSale(t, a, p, session.ID)
 	})
 	t.Run("OR-J28-S04/duplicate-and-old-observations-cannot-regress-settlement", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		fleet, invoice, object := unknownSale(t, a, p)
+		fleet, session, object := unknownSale(t, a, p)
 		body := stripeNotice(t, "evt_once", "payment_intent.succeeded", object)
-		settled := callbackSettlesSale(t, a, p, fleet, invoice, func() {
+		settled := callbackSettlesSale(t, a, p, fleet, session, func() {
 			for range 2 {
 				status, raw := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 				require.Equal(t, http.StatusOK, status, raw)
@@ -321,7 +333,7 @@ func TestCallbackContracts(t *testing.T) {
 			status, raw := callback(t, a, "acct_e2e", notice, stripeSignature(notice, "whsec_critical_fixture"))
 			require.Equal(t, http.StatusOK, status, raw)
 		}
-		require.Equal(t, settled.Payment.PaymentID, settledSale(t, a, p, invoice.ID).Payment.PaymentID)
+		require.Equal(t, settled.Payment.PaymentID, settledSale(t, a, p, session.ID).Payment.PaymentID)
 	})
 	t.Run("OR-J28-S08/a-thin-checkout-session-event-hydrates-and-settles-its-invoice", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) {
@@ -338,21 +350,17 @@ func TestCallbackContracts(t *testing.T) {
 		hosted := billing.CreateMyCheckoutSessionParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal, Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, hosted, map[string]string{"Idempotency-Key": "thin-hosted"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
-		require.NotNil(t, invoice.Payment.NextAction)
-		require.Equal(t, "redirect_to_url", invoice.Payment.NextAction.Type)
-		session := strings.TrimPrefix(*invoice.Payment.NextAction.URL, stripemock.CheckoutURL)
+		checkout := readCheckout(t, raw)
+		require.Nil(t, checkout.InvoiceID)
+		require.NotNil(t, checkout.Payment.NextAction)
+		require.Equal(t, "redirect_to_url", checkout.Payment.NextAction.Type)
+		session := strings.TrimPrefix(*checkout.Payment.NextAction.URL, stripemock.CheckoutURL)
 
 		event, err := p.core.CompleteCheckoutSession(t.Context(), session)
 		require.NoError(t, err, "the thin checkout.session.completed is read back from Stripe and acknowledged")
 		require.Equal(t, 1, p.core.Reads("/v2/core/events/"+event))
 		require.Positive(t, p.core.Reads("/v1/checkout/sessions/"+session), "the session is read at its canonical URL")
-		var settled *billing.Invoice
-		require.Eventually(t, func() bool {
-			settled, err = a.alpha.GetInvoice(t.Context(), invoice.ID)
-			return err == nil && settled.Status == billing.InvoicePaid
-		}, 20*time.Second, 20*time.Millisecond)
+		settled := waitForCheckoutInvoice(t, a, checkout.ID)
 		require.NotNil(t, settled.Payment.PaymentID)
 		payment, err := a.alpha.GetPayment(t.Context(), *settled.Payment.PaymentID)
 		require.NoError(t, err)
@@ -375,8 +383,8 @@ func TestCallbackContracts(t *testing.T) {
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, in,
 			map[string]string{"Idempotency-Key": "earlier-collection"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
+		checkout := readCheckout(t, raw)
+		require.Nil(t, checkout.InvoiceID)
 		sessions := p.core.CheckoutSessions()
 		require.Len(t, sessions, 1)
 		sessionID := sessions[0]["id"].(string)
@@ -390,9 +398,7 @@ func TestCallbackContracts(t *testing.T) {
 		body := stripeNotice(t, "evt_earlier_collection", "checkout.session.completed", completed)
 		status, response := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 		require.Equal(t, http.StatusOK, status, response)
-		settled, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.InvoicePaid, settled.Status)
+		settled := waitForCheckoutInvoice(t, a, checkout.ID)
 		require.NotNil(t, settled.Payment.PaymentID)
 		require.Len(t, p.core.Ledger(""), 1, "the provider charged once")
 	})
