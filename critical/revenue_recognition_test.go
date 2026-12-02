@@ -762,7 +762,7 @@ func fixtureSubscription(t *testing.T, w *world, customer, product, price, psp u
 }
 
 // writeAccess sets an access window's columns as a writer with no product
-// path does (a destructive run, its undo): the statement, then what every
+// path does (a destructive run): the statement, then what every
 // writer of access records in its transaction.
 func writeAccess(t *testing.T, w *world, access uuid.UUID, set string, args ...any) {
 	t.Helper()

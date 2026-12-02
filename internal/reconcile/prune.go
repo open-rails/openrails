@@ -39,7 +39,10 @@ type PruneParams struct {
 // PruneResult tallies one PSP's prune pass.
 type PruneResult struct {
 	// RunID identifies the maintenance record for an applied prune.
-	RunID                  uuid.UUID
+	RunID uuid.UUID
+	// DeletedAt is the deleted_at of every row an applied prune hid, which
+	// its run's affected records.
+	DeletedAt              time.Time
 	Subscriptions          int // soft-deleted (Apply) or would-delete (dry-run)
 	SubscriptionsSkipped   int // excess but it granted access
 	Payments               int
@@ -264,17 +267,18 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	}
 	res.RunID = runID
 
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	res.DeletedAt = now
 	for _, subID := range eligibleSubs {
-		// Soft-delete the dependent mirror rows then the subscription atomically,
-		// all stamped with the same maintenance run.
+		// Soft-delete the dependent mirror rows then the subscription
+		// atomically, all at the run's one instant.
 		if err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			tq := gen.New(tx)
-			cs, e := tq.PruneSoftDeleteInvoiceAttemptsBySubscription(ctx, gen.PruneSoftDeleteInvoiceAttemptsBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now, RunID: runID})
+			cs, e := tq.PruneSoftDeleteInvoiceAttemptsBySubscription(ctx, gen.PruneSoftDeleteInvoiceAttemptsBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now})
 			if e != nil {
 				return e
 			}
-			ent, e := tq.PruneSoftDeleteAccessBySubscription(ctx, gen.PruneSoftDeleteAccessBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now, RunID: runID})
+			ent, e := tq.PruneSoftDeleteAccessBySubscription(ctx, gen.PruneSoftDeleteAccessBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now})
 			if e != nil {
 				return e
 			}
@@ -282,7 +286,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 				return e
 			}
 			if _, e := subscriptionlog.Write(ctx, tq, mid, []uuid.UUID{subID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-				return q.PruneSoftDeleteSubscriptionByID(ctx, gen.PruneSoftDeleteSubscriptionByIDParams{MerchantID: mid, ID: subID, Now: now, RunID: runID})
+				return q.PruneSoftDeleteSubscriptionByID(ctx, gen.PruneSoftDeleteSubscriptionByIDParams{MerchantID: mid, ID: subID, Now: now})
 			}); e != nil {
 				return e
 			}
@@ -296,7 +300,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	for _, payID := range eligiblePays {
 		payment, e := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid, ID: payID})
 		if e == nil {
-			_, e = q.PruneSoftDeletePaymentByID(ctx, gen.PruneSoftDeletePaymentByIDParams{MerchantID: mid, ID: payID, Now: now, RunID: runID})
+			_, e = q.PruneSoftDeletePaymentByID(ctx, gen.PruneSoftDeletePaymentByIDParams{MerchantID: mid, ID: payID, Now: now})
 		}
 		if e == nil {
 			e = paymentlog.ChangedFrom(ctx, q, mid, payID, func(p *gen.BillingPayment) { *p = payment })
@@ -315,12 +319,16 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 }
 
 func affectedJSON(res PruneResult) []byte {
-	b, _ := json.Marshal(map[string]int{
+	affected := map[string]any{
 		"subscriptions":    res.Subscriptions,
 		"payments":         res.Payments,
 		"invoice_attempts": res.InvoiceAttempts,
 		"product_access":   res.ProductAccess,
-	})
+	}
+	if !res.DeletedAt.IsZero() {
+		affected["deleted_at"] = res.DeletedAt
+	}
+	b, _ := json.Marshal(affected)
 	return b
 }
 

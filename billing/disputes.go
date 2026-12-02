@@ -29,7 +29,7 @@ func (id *DisputeID) UnmarshalText(b []byte) error {
 }
 
 // DisputeKind is what a provider case is. Only a chargeback takes the money
-// back and counts in a card network's dispute ratio.
+// back; network ratios count chargebacks, and Visa's fraud warnings too.
 type DisputeKind string
 
 const (
@@ -40,6 +40,10 @@ const (
 	// DisputePrevented was resolved before it was filed: an RDR refund or a
 	// Compelling Evidence 3.0 block.
 	DisputePrevented DisputeKind = "prevented"
+	// DisputeFraudWarning is an issuer's fraud report (Visa TC40, Mastercard
+	// SAFE) the rail passed on, such as a Stripe early fraud warning: nothing
+	// is withdrawn, and the merchant's fraud_warning_refund answers it.
+	DisputeFraudWarning DisputeKind = "fraud_warning"
 	// DisputeUnknownKind is a case whose status the rail had not reported
 	// before: nothing is booked or ended until a known one arrives.
 	DisputeUnknownKind DisputeKind = "unknown"
@@ -55,9 +59,26 @@ const (
 	// DisputeClosed is an inquiry or a prevention that never became a
 	// chargeback.
 	DisputeClosed DisputeStatus = "closed"
-	// DisputeUnreported is a chargeback whose rail never reports the outcome
-	// (NMI, CCBill).
+	// DisputeUnreported is a case whose rail reports no outcome: an NMI or
+	// CCBill chargeback, or a fraud warning.
 	DisputeUnreported DisputeStatus = "unreported"
+)
+
+// DisputeResponse is what OpenRails did about a fraud warning.
+type DisputeResponse string
+
+const (
+	// DisputeResponsePending awaits the merchant's fraud_warning_refund.
+	DisputeResponsePending DisputeResponse = "pending"
+	// DisputeResponseRecorded is the warning recorded only.
+	DisputeResponseRecorded DisputeResponse = "recorded"
+	// DisputeResponseRefunded refunded the charge in full.
+	DisputeResponseRefunded DisputeResponse = "refunded"
+	// DisputeResponseNothingToRefund found the charge refunded already; what
+	// it paid for still ended.
+	DisputeResponseNothingToRefund DisputeResponse = "nothing_to_refund"
+	// DisputeResponseDisputed left the charge to the dispute that decides it.
+	DisputeResponseDisputed DisputeResponse = "disputed"
 )
 
 // DisputeReason is the family a network reason code or a provider's reason
@@ -122,12 +143,13 @@ func (r RefundReason) Valid() bool {
 	return false
 }
 
-// Dispute is one provider dispute case: an issuer's inquiry, a chargeback or
-// a dispute resolved before it was filed. Its money is the payments it names.
+// Dispute is one case a processor reports about a charge: an issuer's
+// inquiry, a chargeback, a dispute resolved before it was filed or a fraud
+// warning. Its money is the payments it names.
 type Dispute struct {
 	ID DisputeID `json:"id"`
-	// ProviderRef is the case as its rail names it: a Stripe dispute id, an
-	// NMI chargeback id or a CCBill transaction id.
+	// ProviderRef is the case as its rail names it: a Stripe dispute or early
+	// fraud warning id, an NMI chargeback id or a CCBill transaction id.
 	ProviderRef string `json:"provider_ref"`
 	Rail        Rail   `json:"rail"`
 	PSPID       PSPID  `json:"psp_id"`
@@ -140,22 +162,29 @@ type Dispute struct {
 	Network    CardNetwork   `json:"network"`
 	Reason     DisputeReason `json:"reason"`
 	// ReasonCode is the network's code (Visa 10.4, Mastercard 4853) and
-	// ProviderReason the provider's reason, each verbatim.
+	// ProviderReason the provider's reason (a fraud warning's fraud type),
+	// each verbatim.
 	ReasonCode     string `json:"reason_code"`
 	ProviderReason string `json:"provider_reason"`
 	// Amount is null when the report named no currency it could be matched in.
 	Amount   *int64            `json:"amount,string"`
 	Currency *catalog.Currency `json:"currency"`
-	// DisputedAt is when the case opened at the provider; ChargebackAt when it
-	// became a chargeback, the date the network ratios count it at.
-	DisputedAt    time.Time  `json:"disputed_at"`
-	ChargebackAt  *time.Time `json:"chargeback_at"`
-	EvidenceDueAt *time.Time `json:"evidence_due_at"`
-	ClosedAt      *time.Time `json:"closed_at"`
-	// ReversalPaymentID is the reversal that took the money back;
+	// DisputedAt is when the case opened (a fraud warning was reported) at the
+	// provider; ChargebackAt when it became a chargeback, the date the network
+	// ratios count it at.
+	DisputedAt   time.Time  `json:"disputed_at"`
+	ChargebackAt *time.Time `json:"chargeback_at"`
+	ClosedAt     *time.Time `json:"closed_at"`
+	// ReversalPaymentID is the reversal that took the money back: a
+	// chargeback, an RDR refund or a fraud warning's refund;
 	// RecoveryPaymentID the payment that returned it when the dispute was won.
 	ReversalPaymentID *PaymentID `json:"reversal_payment_id"`
 	RecoveryPaymentID *PaymentID `json:"recovery_payment_id"`
+	// Actionable and Response are a fraud warning's, null on other cases:
+	// whether the charge could still be refunded to head off a dispute, and
+	// what OpenRails did.
+	Actionable *bool            `json:"actionable"`
+	Response   *DisputeResponse `json:"response"`
 }
 
 // DisputeListParams selects disputes, newest first; every field is optional,
@@ -225,7 +254,7 @@ type DisputeStanding struct {
 	// Month is the first instant of the UTC month.
 	Month time.Time `json:"month"`
 	// Count is what the program counts so far: chargebacks, plus fraud
-	// reports for VAMP, or the USD amount of fraud chargebacks for EFM.
+	// warnings for VAMP, or the USD amount of fraud chargebacks for EFM.
 	// Denominator is the sales (or USD amount) it divides by.
 	Count       int64 `json:"count,string"`
 	Denominator int64 `json:"denominator,string"`
@@ -237,8 +266,9 @@ type DisputeStanding struct {
 	Level          DisputeLevel `json:"level"`
 	// Thresholds are the program's levels in force in the month.
 	Thresholds []DisputeThreshold `json:"thresholds"`
-	// FraudReportsVisible is false where the rail passes on no fraud reports
-	// (NMI, CCBill): VAMP's count is then a lower bound.
+	// FraudReportsVisible is false where the rail passes on no issuer fraud
+	// reports as fraud warnings (NMI, CCBill): VAMP's count is then a lower
+	// bound.
 	FraudReportsVisible bool `json:"fraud_reports_visible"`
 	// DisputesReported is false until the PSP's rail has reported a dispute:
 	// some processors report none, which reads as a clean 0%.

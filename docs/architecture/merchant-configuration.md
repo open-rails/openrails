@@ -20,7 +20,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   (KV v2, check-and-set).
 - **PSP and custodian identities**: `billing.psps` and `billing.custodians` rows;
   their settings and credentials are their documents.
-- **Controls**: `billing.merchant_controls`, the merchant's operator controls (`internal/controls`): `writes` (`full`, `limited`, `readonly`), `rebills_held` and `destructive_armed`, with the last change; no row is readonly, rebills held and disarmed. Each change is a `controls` entry of `merchant_config_changes`.
+- **Controls**: columns of the merchant's `billing.merchants` row, its operator controls (`internal/controls`): `writes` (`full`, `limited`, `readonly`), `rebills_held` and `destructive_armed`, a new merchant's readonly, rebills held and disarmed. Each change is a `controls` entry of `merchant_config_changes`, which is where its actor and reason live; reads show the latest.
 
 ## How it works
 
@@ -32,11 +32,15 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   (`merchantbinding.Verify` over `Deps.MerchantGroups`) and never inserted.
 - **Standalone.** The control plane creates the row and its AuthKit group in one
   transaction (`merchants.Service.Provision`): [standalone server](standalone-server.md).
-- **Names.** `Service.Rename` applies `config.NamingPolicy`: an interval from
-  `slug_changed_at` (`billing.MerchantRenameTooSoonError`) and former names in
-  `merchant_slug_aliases`. `GetBySlug` resolves a current or unexpired former name.
+- **Names.** `Service.Rename` applies `config.NamingPolicy` and changes the slug;
+  `GetBySlug` resolves only a live merchant's current name, so a former name is
+  free to claim.
 - **Soft delete.** `Service.SoftDelete` and `Service.Restore` keep every record; route
-  gates refuse a merchant that is not live (`merchant_unresolved`).
+  gates refuse a merchant that is not live (`merchant_unresolved`). A deleted
+  group-bound merchant's permission group deletion is pending until
+  `Service.CompletePendingGroupDeletions` deletes the group and records
+  `permission_group_deleted_at`, in one transaction under the row lock; `Restore`
+  refuses it after that and keeps the group before.
   A deleted merchant's customers could no longer cancel, pay or use what they paid
   for, so `SoftDelete` refuses (`billing.ErrConflict`) while its billing still runs:
   a live or pending subscription, subscription access still paid for, an open
@@ -44,9 +48,10 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   deleted in one transaction under the merchant's row lock). Wind it down first; to
   stop its charges at once, hold its rebills, which leaves its customers able to
   cancel. There is no bulk wind-down yet: each subscription is canceled.
-- **Retirement.** `Service.RetireUnused` refuses any activity (`MerchantHasActivity`),
-  another group or a reserved name, tombstones the row and releases its group;
-  `CompletePendingGroupReleases` retries a failed release.
+- **Unused merchants.** `Service.ListUnused` lists live merchants that never used
+  OpenRails (`ListUnusedMerchants`); `Service.DeleteUnused` refuses one that is used,
+  another group or a reserved name, deletes it and then its group;
+  `CompletePendingGroupDeletions` retries a failed group deletion.
 - **Purge.** `Service.TakePurgeInventory` records counts and document names in
   `maintenance_runs`. `Service.Purge` deletes `merchantOwnedTables`, tombstones the
   row and records a `merchant_purge` run in one transaction, and queues
@@ -213,15 +218,15 @@ Checks:
 - `archivewire` refuses a header whose `Version` is not `Version`.
 
 ### 6. Data lifecycle
-The directory, alias, controls, book, PSP and custodian tables are `State`;
+The directory, book, PSP and custodian tables are `State`;
 `maintenance_runs` (inventories, purges, restore receipts) is `Permanent`. The
 archive refuses an OpenRails table or column without a reviewed decision.
 
 `merchant_config_changes` is `Permanent` and append-only: a purge keeps it, the archive moves it, and a restore adds the archive's entries to the destination's own, once per merchant (the restore receipt makes a replay a no-op). A restore does not require it empty (`merchantarchive.freshTables`): the destination records history as soon as its configuration loads.
 
 Checks:
-- `internal/retention/tables.go` classifies `merchants`, `merchant_slug_aliases`,
-  `merchant_controls`, `book_identity`, `psps`, `custodians`.
+- `internal/retention/tables.go` classifies `merchants`, `book_identity`, `psps`,
+  `custodians`.
 - `ownedTables` and the exclusion lists in `checks.go` cover every owned table.
 
 ### 7. Work scales with activity
@@ -232,7 +237,7 @@ a restore rebuilds due work for its own merchant.
 Checks:
 - `Cache` has no ticker; `refresh` runs from `Get` or `Invalidate`.
 - `SyncConfig` returns early when the loaded revisions equal `previous.Revisions()`.
-- `CompletePendingGroupReleases` takes 1 to 500 over `merchants_retired_at_id_idx`.
+- `CompletePendingGroupDeletions` takes 1 to 500 over `merchants_pending_group_deletion_idx`.
 
 ### 8. Abuse protection
 The only unauthenticated entry is the webhook route: the `webhook` bucket
@@ -248,8 +253,8 @@ Checks:
 
 ### 9. Destructive-action safeguards
 Configuration edits are admitted destructive actions with an actor. A purge needs its
-phrase, row count, inventory, the destructive gate and an actor; retirement refuses
-any activity; archives fence provider writes until an operator arms (`set_by`). Gaps:
+phrase, row count, inventory, the destructive gate and an actor; an unused
+merchant's deletion refuses any activity; archives fence provider writes until an operator arms (`set_by`). Gaps:
 `SoftDelete`, `Restore` and `Rename` record no actor, and purge clears the customer contact fields and deletes provisioning tokens.
 
 Checks:
@@ -257,13 +262,15 @@ Checks:
   target.
 - `Service.Purge` checks `PurgeConfirmPhrase`, `ExpectRows`, `AllowDestructive` and
   `CountMatchingPurgeInventories` before deleting.
-- `DestructiveArchiveBarrier` refuses an export or a restore beside a destructive action still `reserved`, `started` or `uncertain` (an ordinary catalog or configuration edit aside) or an uncleared hold. A restore also waits for a prune or approval run still in progress (OR-J34-S41, S42, S43).
+- `DestructiveArchiveBarrier` refuses an export or a restore beside a destructive action still `reserved`, `started` or `uncertain` (an ordinary catalog or configuration edit aside) or an uncleared hold. A maintenance run is the deployment's receipt and blocks neither, even one a crash left running (OR-J34-S41, S42, S43; OR-J31-S18).
 
 ## Tests
 
 - **J32**: OR-J32-S01 provision, find, list and rename keep identity; S02 concurrent
-  claims and the rename interval; S03 used retirement refused, deletion closes
-  authority; S04 a retirement retry keeps a reclaimed name's owner (S01 to S04 on the
+  claims, and no interval between renames; S03 a used merchant's unused deletion
+  refused, deletion closes authority; S04 an unused deletion's retry keeps a
+  reclaimed name's owner; S10 a renamed merchant answers only at its new name; S11
+  deleting a merchant deletes its permission group (S01 to S04, S10, S11 on the
   standalone fixture); S05 the CLI purge queues its Vault cleanup.
 - **J31** (archives): OR-J31-S01 identities and totals; S02 bad archive or occupied
   target refused atomically; S03 no charge before arming; S04 unresolved work refuses

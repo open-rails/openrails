@@ -227,14 +227,6 @@ func ValidateValues(p Profile, values []*string) error {
 			if v != "succeeded" && v != "failed_terminal" && v != "expired" && v != "superseded" && !(v == "pending" && unattemptedSolanaPull(p, values)) {
 				return bad()
 			}
-		case "maintenance_runs.kind":
-			if v != "prune" && v != "approval" && v != "merchant_purge" {
-				return bad()
-			}
-		case "maintenance_runs.status":
-			if v == "running" {
-				return bad()
-			}
 		}
 	}
 	if p.Name == "payment_methods" {

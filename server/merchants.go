@@ -23,8 +23,9 @@ func (s *Server) GetMerchant(ctx context.Context, id billing.MerchantID) (*billi
 	return s.graph.Runtime.Merchants.DirectoryEntry(ctx, id)
 }
 
-// DeleteMerchant soft-deletes a merchant: it leaves the default lists and its
-// credentials resolve nothing. Every billing record stays. Deleting an already
+// DeleteMerchant soft-deletes a merchant: it leaves the default lists, its
+// credentials resolve nothing and its AuthKit group's deletion is queued for
+// CompletePendingGroupDeletions. Every billing record stays. Deleting an already
 // deleted merchant changes nothing. A merchant whose billing still runs (a live
 // or pending subscription, subscription access still paid for, an open
 // invoice, an unfinished provider operation) is refused with
@@ -34,22 +35,22 @@ func (s *Server) DeleteMerchant(ctx context.Context, id billing.MerchantID) (*bi
 	return s.graph.Runtime.Merchants.SoftDelete(ctx, id)
 }
 
-// RestoreMerchant undoes DeleteMerchant; restoring an active merchant changes
-// nothing. A retired merchant is billing.ErrConflict, and a name another
-// merchant has taken since billing.ErrMerchantNameTaken.
+// RestoreMerchant undoes DeleteMerchant while the merchant's AuthKit group is
+// not yet deleted; restoring an active merchant changes nothing. A merchant
+// whose group is deleted is billing.ErrConflict, and a name another merchant
+// has taken since billing.ErrMerchantNameTaken.
 func (s *Server) RestoreMerchant(ctx context.Context, id billing.MerchantID) (*billing.Merchant, error) {
 	return s.graph.Runtime.Merchants.Restore(ctx, id)
 }
 
 // RenameMerchant is the operator's rename of an active merchant; its former
-// name forwards to it under Config.Naming.
+// name resolves nothing.
 func (s *Server) RenameMerchant(ctx context.Context, id billing.MerchantID, req billing.RenameMerchantParams) (*billing.MerchantName, error) {
 	return s.rename(ctx, id, req, "")
 }
 
 // RenameUserMerchant is userID's rename of their own merchant: the name also
-// answers to Config.MerchantCreation's reserved names and pattern and to the
-// rename interval (*billing.MerchantRenameTooSoonError).
+// answers to Config.MerchantCreation's reserved names and pattern.
 func (s *Server) RenameUserMerchant(ctx context.Context, id billing.MerchantID, userID string, req billing.RenameMerchantParams) (*billing.MerchantName, error) {
 	if userID == "" {
 		return nil, fmt.Errorf("%w: a user rename names its user", billing.ErrInvalid)

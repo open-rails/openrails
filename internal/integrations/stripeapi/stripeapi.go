@@ -13,7 +13,6 @@ import (
 
 	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/externalwrite"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -66,14 +65,6 @@ func (t *guardTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		if err := t.requirePosture(req); err != nil {
 			return nil, err
-		}
-		if key, charges := chargeRequest(req); charges {
-			if key == "" {
-				return nil, externalwrite.ErrChargeNotAdmitted
-			}
-			if err := externalwrite.RequireCharge(req.Context(), key); err != nil {
-				return nil, err
-			}
 		}
 	}
 	// Pin the API version on a clone (RoundTripper contract); a caller-set

@@ -196,7 +196,7 @@ func (q *Queries) GetCardCaptureAccountsForShare(ctx context.Context, arg GetCar
 
 const getInvoiceAttemptByID = `-- name: GetInvoiceAttemptByID :one
 
-SELECT id, rail, status, amount, currency, expires_at, reference, transaction_id, payment_id, subscription_id, rail_fields, rail_state, metadata, created_at, updated_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, invoice_id FROM billing.invoice_attempts WHERE invoice_attempts.merchant_id = $2::uuid AND id = $1
+SELECT id, rail, status, amount, currency, expires_at, reference, transaction_id, payment_id, subscription_id, rail_fields, rail_state, metadata, created_at, updated_at, merchant_id, customer_id, psp_id, deleted_at, invoice_id FROM billing.invoice_attempts WHERE invoice_attempts.merchant_id = $2::uuid AND id = $1
   AND deleted_at IS NULL
 `
 
@@ -229,8 +229,6 @@ func (q *Queries) GetInvoiceAttemptByID(ctx context.Context, arg GetInvoiceAttem
 		&i.CustomerID,
 		&i.PspID,
 		&i.DeletedAt,
-		&i.DestructiveRunID,
-		&i.DestructiveRunClass,
 		&i.InvoiceID,
 	)
 	return i, err

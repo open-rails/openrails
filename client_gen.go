@@ -732,9 +732,11 @@ func (c *Client) SyncLeases(ctx context.Context, params billing.SyncLeasesParams
 	return &out, nil
 }
 
-// ResetCustomerLimit starts a new counting boundary for the rest of the
-// customer's calendar week or month. Live holds remain. A repeated SourceID
-// returns the current standing without resetting again.
+// ResetCustomerLimit restarts the customer's current calendar week or month
+// of a limit now: usage admitted from then counts in the new window. Live
+// holds remain. A repeated SourceID returns the current standing without
+// resetting again. params.Reason is why; the staff action audit records it
+// with who asked.
 func (c *Client) ResetCustomerLimit(ctx context.Context, customerID billing.CustomerID, params billing.ResetCustomerLimitParams) (*billing.CustomerLimit, error) {
 	var out billing.CustomerLimit
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/customers/{customer_id}/limit-resets", args: []string{customerID.String()}, body: params}, &out); err != nil {
@@ -809,7 +811,7 @@ func (c *Client) GetPaymentAttempt(ctx context.Context, id billing.PaymentAttemp
 }
 
 // ListDisputes is one page of the merchant's disputes (inquiries,
-// chargebacks and prevented disputes), newest first.
+// chargebacks, prevented disputes and fraud warnings), newest first.
 func (c *Client) ListDisputes(ctx context.Context, params billing.DisputeListParams) (*billing.ListPage[billing.Dispute], error) {
 	var out billing.ListPage[billing.Dispute]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/disputes", query: params}, &out); err != nil {
@@ -1238,7 +1240,7 @@ func (c *Client) ListEvents(ctx context.Context, params billing.EventListParams)
 // ListDestructiveHolds lists the destructive-action breaker's trips and the
 // erasure holds that originated at this merchant, and the deployment's open
 // trip wherever it opened: it refuses this merchant's destructive actions
-// too. An open trip says when its windows roll back under quota (EndsAt).
+// too. An open trip says when it releases, a day after it tripped (EndsAt).
 func (c *Client) ListDestructiveHolds(ctx context.Context, params billing.DestructiveHoldListParams) (*billing.ListPage[billing.DestructiveHold], error) {
 	var out billing.ListPage[billing.DestructiveHold]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/destructive-holds", query: params}, &out); err != nil {

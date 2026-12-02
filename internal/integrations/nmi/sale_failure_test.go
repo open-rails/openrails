@@ -9,20 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
-
-	"github.com/google/uuid"
-	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/externalwrite"
-	"github.com/open-rails/openrails/internal/merchant"
 )
-
-type boundaryAdmission struct{}
-
-func (boundaryAdmission) AdmitExternalWrite(context.Context, destructive.Spend, string, func(context.Context, *db.DB) error) error {
-	return nil
-}
 
 func TestSaleRefusalClassification(t *testing.T) {
 	for _, code := range []int{300, 400, 410, 411, 420, 421, 430, 440, 441, 460, 461, 999} {
@@ -104,13 +91,8 @@ func TestDirectDispatchBoundary(t *testing.T) {
 		unsent    bool
 	}{{"connection-refused", closed.URL, true}, {"TLS-dial-failure", tlsFailure.URL, true}, {"lost-answer", lost.URL, false}, {"empty-5xx", failure.URL, false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			mid, psp := uuid.New(), uuid.New()
-			client := &NMIClient{Log: slog.Default(), DirectPostURL: tc.url, LoopbackFixture: true, accountMerchantID: mid, accountPSPID: psp}
-			ctx := externalwrite.WithChargeDispatch(db.WithPSPID(merchant.WithID(t.Context(), billing.MerchantID(mid)), psp))
-			if err := externalwrite.AdmitCharge(ctx, boundaryAdmission{}, destructive.Spend{MerchantID: mid, Class: destructive.Charge}, psp, "boundary-sale", nil); err != nil {
-				t.Fatal(err)
-			}
-			_, err := client.sendDirectBody(ctx, "sale", []byte("type=sale"))
+			client := &NMIClient{Log: slog.Default(), DirectPostURL: tc.url, LoopbackFixture: true}
+			_, err := client.sendDirectBody(context.Background(), "sale", []byte("type=sale"))
 			if err == nil || errors.Is(err, ErrNotDispatched) != tc.unsent || RequiresVerification(err) == tc.unsent {
 				t.Fatalf("dispatch classification: %v", err)
 			}

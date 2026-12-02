@@ -174,7 +174,6 @@ var edgeKinds = map[string]bool{"snapshot": true, "depletion": true, "mrr": true
 var merchantCols = map[Family]string{
 	FamPayments:       "p.merchant_id",
 	FamGrants:         "g.merchant_id",
-	FamLimitsReached:  "lw.merchant_id",
 	FamSubsSnapshot:   "s.merchant_id",
 	FamEntitlSnapshot: "e.merchant_id",
 	FamCreditsSold:    "cl.merchant_id",
@@ -190,7 +189,7 @@ var merchantCols = map[Family]string{
 	FamCheckouts:      "o.merchant_id",
 	FamSales:          "o.merchant_id",
 	FamDisputes:       "d.merchant_id",
-	FamFraudReports:   "fr.merchant_id",
+	FamFraudWarnings:  "fw.merchant_id",
 	FamNetwork:        "na.merchant_id",
 	FamNetworkPrior:   "nap.merchant_id",
 	FamRisk:           "e.merchant_id",

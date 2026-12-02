@@ -2,11 +2,9 @@ package limits
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -33,8 +31,8 @@ func LeaseLiveSince(now time.Time) time.Time { return now.Add(-LeaseLifetime) }
 
 // Claim is what a request asks of one limit: Cost units in Window, against
 // the product's allowance or a spend window's capacity. Opens is true when
-// usage opens a session or first-use window. Ungranted preserves usage
-// accounting for limits the customer no longer has.
+// usage opens a session or first-use window. Ungranted counts usage toward
+// a limit the customer does not hold now (Windows says which).
 type Claim struct {
 	Key       string
 	Unit      string
@@ -45,7 +43,7 @@ type Claim struct {
 	Cost      int64
 	Overrun   catalog.Overrun
 	Ungranted bool
-	// Stored: the window has its row (Windows sets it).
+	// Stored: a first-use window has its start stored (Windows sets it).
 	Stored bool
 }
 
@@ -74,29 +72,6 @@ type Holder struct {
 	ExceptLease *uuid.UUID
 }
 
-// Reach records the first time a claim's window is found at capacity: on
-// its row, which it adds for a window that has none (a rolling limit's
-// bucket, a rate or lifetime limit's one row).
-func (h Holder) Reach(ctx context.Context, c Claim, s Standing, row *gen.GetLimitWindowRow) error {
-	if !Reached(c, s, row) {
-		return nil
-	}
-	if row == nil {
-		if err := h.ensure(ctx, c.Key, c.Window, c.Capacity); err != nil {
-			return err
-		}
-	}
-	return h.Q.ReachLimitWindow(ctx, gen.ReachLimitWindowParams{Capacity: c.Capacity, ReachedAt: h.Now.UTC(),
-		MerchantID: h.MerchantID, CustomerID: h.CustomerID, LimitKey: c.Key, WindowStartsAt: c.Window.StartsAt})
-}
-
-// Reached reports a claim's window found at capacity whose row (nil: none)
-// has not recorded it: what Reach records.
-func Reached(c Claim, s Standing, row *gen.GetLimitWindowRow) bool {
-	total := addSat(s.Settled, s.Held)
-	return !c.Ungranted && total > 0 && total >= s.Capacity && (row == nil || row.ReachedAt == nil)
-}
-
 // ResetsAt is when a refused claim's limit resets.
 func (h Holder) ResetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
 	h.Now = h.Now.UTC()
@@ -113,15 +88,10 @@ func (h Holder) Held(ctx context.Context, key string, inFlight bool) (int64, err
 }
 
 // Standing is where a claim's limit stands in its window, read without
-// locking it; Row is the window's row.
-func (h Holder) Standing(ctx context.Context, c Claim) (Standing, *gen.GetLimitWindowRow, error) {
+// locking it.
+func (h Holder) Standing(ctx context.Context, c Claim) (Standing, error) {
 	h.Now = h.Now.UTC()
-	row, err := h.read(ctx, c.Key, c.Window.StartsAt)
-	if err != nil {
-		return Standing{}, nil, err
-	}
-	s, err := h.standing(ctx, c)
-	return s, row, err
+	return h.standing(ctx, c)
 }
 
 // standing reads the held units and usage charged to the claim's window.
@@ -222,23 +192,6 @@ func (h Holder) rollingResetsAt(ctx context.Context, key string, reset catalog.L
 		}
 	}
 	return nil
-}
-
-func (h Holder) ensure(ctx context.Context, key string, w Window, capacity int64) error {
-	return h.Q.EnsureLimitWindow(ctx, gen.EnsureLimitWindowParams{MerchantID: h.MerchantID, CustomerID: h.CustomerID, LimitKey: key,
-		WindowStartsAt: w.StartsAt, WindowEndsAt: w.EndsAt, Capacity: capacity, AsOf: h.Now})
-}
-
-// read is the window row at start without locking it.
-func (h Holder) read(ctx context.Context, key string, start time.Time) (*gen.GetLimitWindowRow, error) {
-	row, err := h.Q.GetLimitWindow(ctx, gen.GetLimitWindowParams{MerchantID: h.MerchantID, CustomerID: h.CustomerID, LimitKey: key, WindowStartsAt: start})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &row, nil
 }
 
 func addSat(a, b int64) int64 {

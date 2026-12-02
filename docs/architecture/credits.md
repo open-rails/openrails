@@ -119,7 +119,7 @@ Checks:
 
 Checks:
 - Those classes are in `internal/retention/tables.go` and the table comments.
-- `credit_lots` is in `NeverRollbackableTables`; its `units_remaining` only falls.
+- `credit_lots`' `units_remaining` only falls.
 - A restore proves each lot's `units_remaining` and each balance against the restored transactions at commit. Export and restore use the same fresh RC schema. Archives containing the retired manual lot fields or event table fail validation. Import credits through current grants or purchases and record provider reversals against the original payment.
 
 ### 7. Work scales with activity

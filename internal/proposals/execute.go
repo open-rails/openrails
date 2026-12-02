@@ -129,23 +129,14 @@ func (x *execution) lifecycle() *subscriptions.SubscriptionLifecycleService {
 	return lc
 }
 
-// recordSubscriptionEffects links a proposal's provider operations to its run.
-func (x *execution) recordSubscriptionEffects(ctx context.Context, subID uuid.UUID, write func() (map[string]any, error)) (map[string]any, error) {
-	recorder := &reconcile.PGDestructiveRunRecorder{DB: x.d}
-	writeStartedAt, err := recorder.ProviderIntentStart(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read provider intent audit clock: %w", err)
-	}
+// subscriptionChange applies write, a change to one subscription, and counts
+// it on the run.
+func (x *execution) subscriptionChange(write func() (map[string]any, error)) (map[string]any, error) {
 	out, err := write()
 	if err != nil {
 		return nil, err
 	}
-	intents, err := recorder.RecordProviderIntents(ctx, x.run, subID, writeStartedAt)
-	if err != nil {
-		return nil, err
-	}
 	x.count("subscriptions", 1)
-	x.count("provider_intents", intents)
 	return out, nil
 }
 
@@ -162,7 +153,7 @@ func (x *execution) count(table string, n int) {
 // decide runs the decider's transition: a cancel ends access with no
 // provider write; the others adopt what the provider showed.
 func (x *execution) decide(ctx context.Context, d *reconcile.DecideAction) (map[string]any, error) {
-	return x.recordSubscriptionEffects(ctx, d.SubscriptionID, func() (map[string]any, error) {
+	return x.subscriptionChange(func() (map[string]any, error) {
 		sub, err := subscriptions.NewSubscriptionRepo(x.d).GetByIDForUpdate(ctx, d.SubscriptionID)
 		if err != nil {
 			return nil, err
@@ -190,7 +181,7 @@ func (x *execution) decide(ctx context.Context, d *reconcile.DecideAction) (map[
 
 // revokeAccess ends the subscription's live access now.
 func (x *execution) revokeAccess(ctx context.Context, r *reconcile.RevokeAccessAction) (map[string]any, error) {
-	return x.recordSubscriptionEffects(ctx, r.SubscriptionID, func() (map[string]any, error) {
+	return x.subscriptionChange(func() (map[string]any, error) {
 		ents := entitlements.NewEntitlementService(x.d, x.clock())
 		if err := ents.RevokeSourcesForSubscriptionAsOf(ctx, r.CustomerID.String(), r.SubscriptionID, x.now, models.AccessRevokeChargeback,
 			models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
@@ -231,13 +222,13 @@ func (x *execution) refundCharge(ctx context.Context, r *reconcile.RefundChargeA
 	if payment.SubscriptionID == nil {
 		return write()
 	}
-	return x.recordSubscriptionEffects(ctx, *payment.SubscriptionID, write)
+	return x.subscriptionChange(write)
 }
 
 // cancelSchedule queues the provider cancel of the ended subscription's
 // schedule, as the person who approved it asked.
 func (x *execution) cancelSchedule(ctx context.Context, subID uuid.UUID) (map[string]any, error) {
-	return x.recordSubscriptionEffects(ctx, subID, func() (map[string]any, error) {
+	return x.subscriptionChange(func() (map[string]any, error) {
 		sub, err := subscriptions.NewSubscriptionRepo(x.d).GetByIDForUpdate(ctx, subID)
 		if err != nil {
 			return nil, err
@@ -255,7 +246,7 @@ func (x *execution) cancelSchedule(ctx context.Context, subID uuid.UUID) (map[st
 
 // collectRenewal queues the collection of the renewal the provider skipped.
 func (x *execution) collectRenewal(ctx context.Context, subID uuid.UUID) (map[string]any, error) {
-	return x.recordSubscriptionEffects(ctx, subID, func() (map[string]any, error) {
+	return x.subscriptionChange(func() (map[string]any, error) {
 		sub, err := subscriptions.NewSubscriptionRepo(x.d).GetByIDForUpdate(ctx, subID)
 		if err != nil {
 			return nil, err
@@ -277,7 +268,7 @@ func (x *execution) collectRenewal(ctx context.Context, subID uuid.UUID) (map[st
 // and date (its access stands), and what its provider's record covers
 // (access beyond it ends).
 func (x *execution) correct(ctx context.Context, c *reconcile.CorrectSubscriptionAction) (map[string]any, error) {
-	return x.recordSubscriptionEffects(ctx, c.SubscriptionID, func() (map[string]any, error) {
+	return x.subscriptionChange(func() (map[string]any, error) {
 		repo := subscriptions.NewSubscriptionRepo(x.d)
 		sub, err := repo.GetByIDForUpdate(ctx, c.SubscriptionID)
 		if err != nil {

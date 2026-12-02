@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -17,101 +18,93 @@ import (
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/paymentlog"
 )
 
-// FraudReport is an issuer's fraud report a rail passed on.
-type FraudReport struct {
+// FraudWarning is an issuer's fraud report (Visa TC40, Mastercard SAFE) a
+// rail passed on.
+type FraudWarning struct {
 	PSPID       uuid.UUID
 	Rail        models.Rail
 	ProviderRef string
 	Payment     *models.Payment
-	FraudType   string
-	Actionable  bool
-	ReportedAt  time.Time
+	// FraudType is the rail's fraud type, verbatim.
+	FraudType  string
+	Actionable bool
+	ReportedAt time.Time
 }
 
-var fraudTypes = map[string]bool{"card_never_received": true, "fraudulent_card_application": true, "made_with_counterfeit_card": true,
-	"made_with_lost_card": true, "made_with_stolen_card": true, "misc": true, "unauthorized_use_of_card": true}
-
-// RecordFraudReport writes the report once, in d's transaction; added is
-// false for a report already recorded. A report stays actionable only while
-// every report of it says so. A new report queues its PSP's monitor. One the
-// merchant refunds is pending review by the fraud-warning policy when it is
-// actionable and the merchant refunds reports as it arrives; a merchant who
-// later starts refunding leaves the reports recorded before alone.
-func (s *Service) RecordFraudReport(ctx context.Context, d *db.DB, r FraudReport) (gen.BillingFraudReport, bool, error) {
+// RecordFraudWarning writes the warning once, a case of kind fraud_warning,
+// in d's transaction; added is false for one already recorded. A warning
+// stays actionable only while every report of it says so. A new warning
+// queues its PSP's monitor. An actionable one is pending the fraud-warning
+// policy when the merchant refunds warnings as they arrive; a merchant who
+// later starts refunding leaves the warnings recorded before alone.
+func (s *Service) RecordFraudWarning(ctx context.Context, d *db.DB, w FraudWarning) (gen.BillingDispute, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingFraudReport{}, false, err
+		return gen.BillingDispute{}, false, err
 	}
-	if r.Payment == nil || r.PSPID == uuid.Nil || strings.TrimSpace(r.ProviderRef) == "" {
-		return gen.BillingFraudReport{}, false, errors.New("fraud report: charge, PSP and provider reference are required")
+	if w.Payment == nil || w.PSPID == uuid.Nil || strings.TrimSpace(w.ProviderRef) == "" {
+		return gen.BillingDispute{}, false, errors.New("fraud warning: charge, PSP and provider reference are required")
 	}
-	kind := strings.ToLower(strings.TrimSpace(r.FraudType))
-	if !fraudTypes[kind] {
-		kind = "misc"
-	}
-	ref := strings.TrimSpace(r.ProviderRef)
-	action := fraudRecorded
-	if r.Actionable {
+	ref := strings.TrimSpace(w.ProviderRef)
+	response := billing.DisputeResponseRecorded
+	if w.Actionable {
 		refunds, err := merchantconfig.FraudWarningRefunds(ctx, d)
 		if err != nil {
-			return gen.BillingFraudReport{}, false, err
+			return gen.BillingDispute{}, false, err
 		}
 		if refunds {
-			action = fraudPending
+			response = billing.DisputeResponsePending
 		}
 	}
-	var out gen.BillingFraudReport
+	var out gen.BillingDispute
 	added := false
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := d.NewWithPgxTx(tx)
 		q := txDB.Gen(ctx)
-		row, err := q.InsertFraudReport(ctx, gen.InsertFraudReportParams{
-			MerchantID: mid.UUID(), PspID: r.PSPID, Rail: string(r.Rail), ProviderRef: ref,
-			CustomerID: r.Payment.CustomerID, PaymentID: r.Payment.ID, Network: string(disputerules.Network(models.DerefStr(r.Payment.CardBrand))),
-			FraudType: kind, Actionable: r.Actionable, Amount: r.Payment.Amount, Currency: r.Payment.Currency, ReportedAt: orNow(r.ReportedAt, s.now()),
-			Action: action,
+		row, err := q.InsertFraudWarning(ctx, gen.InsertFraudWarningParams{
+			MerchantID: mid.UUID(), PspID: w.PSPID, Rail: string(w.Rail), ProviderRef: ref,
+			CustomerID: w.Payment.CustomerID, PaymentID: w.Payment.ID, Network: string(disputerules.Network(models.DerefStr(w.Payment.CardBrand))),
+			ProviderReason: nonEmpty(w.FraudType), Amount: w.Payment.Amount, Currency: w.Payment.Currency,
+			DisputedAt: orNow(w.ReportedAt, s.now()), Actionable: w.Actionable, Response: string(response),
 		})
 		switch {
 		case err == nil:
 			out, added = row, true
-			if err := paymentlog.FraudReportChanged(ctx, q, nil, &row); err != nil {
-				return err
-			}
-			if err := disputejob.QueueMonitor(ctx, txDB, mid.UUID(), r.PSPID); err != nil {
+			if err := disputejob.QueueMonitor(ctx, txDB, mid.UUID(), w.PSPID); err != nil {
 				return err
 			}
 		case errors.Is(err, pgx.ErrNoRows):
-			existing, err := q.GetFraudReportForUpdate(ctx, gen.GetFraudReportForUpdateParams{MerchantID: mid.UUID(), PspID: r.PSPID, ProviderRef: ref})
+			existing, err := q.GetDisputeForUpdate(ctx, gen.GetDisputeForUpdateParams{MerchantID: mid.UUID(), PspID: w.PSPID, ProviderRef: ref})
 			if err != nil {
-				return fmt.Errorf("lock fraud report %s: %w", ref, err)
+				return fmt.Errorf("lock fraud warning %s: %w", ref, err)
 			}
-			if out, err = q.NoteFraudReportActionable(ctx, gen.NoteFraudReportActionableParams{MerchantID: mid.UUID(), ID: existing.ID, Actionable: r.Actionable}); err != nil {
-				return fmt.Errorf("update fraud report %s: %w", ref, err)
+			if existing.Kind != string(billing.DisputeFraudWarning) {
+				return fmt.Errorf("fraud warning %s: the PSP reported a %s case under the same reference", ref, existing.Kind)
+			}
+			if out, err = q.NoteFraudWarningActionable(ctx, gen.NoteFraudWarningActionableParams{MerchantID: mid.UUID(), ID: existing.ID, Actionable: w.Actionable}); err != nil {
+				return fmt.Errorf("update fraud warning %s: %w", ref, err)
 			}
 		default:
-			return fmt.Errorf("record fraud report %s: %w", ref, err)
+			return fmt.Errorf("record fraud warning %s: %w", ref, err)
 		}
-		if !r.Actionable || !waitingReport(out) {
+		if !w.Actionable || !waitingWarning(out) {
 			return nil
 		}
-		return disputejob.QueueProtection(ctx, txDB, mid.UUID(), disputejob.SubjectFraudReport, out.ID)
+		return disputejob.QueueProtection(ctx, txDB, mid.UUID(), out.ID)
 	})
 	return out, added, err
 }
 
-// waitingReport reports whether a fraud warning still needs protection.
-func waitingReport(r gen.BillingFraudReport) bool {
-	return r.RespondedAt == nil && (r.Action == fraudPending || r.Action == fraudRefunded || r.Action == fraudNothingToRefund)
+// waitingWarning reports whether a fraud warning still needs protection.
+func waitingWarning(c gen.BillingDispute) bool {
+	if c.Kind != string(billing.DisputeFraudWarning) || c.RespondedAt != nil || c.Response == nil {
+		return false
+	}
+	switch billing.DisputeResponse(*c.Response) {
+	case billing.DisputeResponsePending, billing.DisputeResponseRefunded, billing.DisputeResponseNothingToRefund:
+		return true
+	}
+	return false
 }
-
-// What OpenRails decided about a fraud report.
-const (
-	fraudPending         = "pending"
-	fraudRecorded        = "recorded"
-	fraudRefunded        = "refunded"
-	fraudNothingToRefund = "nothing_to_refund"
-	fraudDisputed        = "disputed"
-)

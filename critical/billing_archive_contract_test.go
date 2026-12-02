@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/stretchr/testify/require"
 )
@@ -281,14 +283,15 @@ func TestBillingArchive(t *testing.T) {
 		require.Empty(t, items.Items)
 		_, err = target.pool.Exec(t.Context(), "DELETE FROM "+imports+" WHERE merchant_id=$1", merchant)
 		require.NoError(t, err)
-		controls := pgx.Identifier{target.schema, "merchant_controls"}.Sanitize()
+		merchants := pgx.Identifier{target.schema, "merchants"}.Sanitize()
 		var writes string
 		var rebillsHeld, destructiveArmed, inboxHeld bool
 		readControls := func() error {
-			return target.pool.QueryRow(t.Context(), "SELECT writes, rebills_held, destructive_armed, inbox_restore_required FROM "+controls+" WHERE merchant_id=$1", merchant).
+			return target.pool.QueryRow(t.Context(), "SELECT writes, rebills_held, destructive_armed, inbox_restore_required FROM "+merchants+" WHERE id=$1", merchant).
 				Scan(&writes, &rebillsHeld, &destructiveArmed, &inboxHeld)
 		}
-		require.ErrorIs(t, readControls(), pgx.ErrNoRows, "the prepared destination has implicit controls")
+		require.NoError(t, readControls())
+		require.False(t, inboxHeld, "the prepared destination has a new merchant's controls")
 		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err, "the same destination emptied takes the restore")
 		require.NoError(t, readControls())
@@ -296,6 +299,43 @@ func TestBillingArchive(t *testing.T) {
 		require.True(t, rebillsHeld)
 		require.False(t, destructiveArmed)
 		require.True(t, inboxHeld)
+	})
+	t.Run("OR-J31-S18/a-merchant-that-approved-a-proposal-exports-and-restores", func(t *testing.T) {
+		// CCBill charged a member canceled before it: an advisory pull raises
+		// the record-charge proposal, and a person approves it.
+		var feed *httptest.Server
+		var rebill time.Time
+		a := ccbillWebhookWorld(t, func(w *world) {
+			rebill = w.clock.Now().Truncate(time.Second).Add(-time.Hour)
+			feed = dataLinkFeedFor(t, ccbillProvider, "0912233445566778801", rebill)
+			declareCCBill(w, feed.URL)
+		})
+		price := ccbillMemberPrice(t, a.alpha)
+		due := rebill.Add(-time.Hour)
+		member, sale := legacyCCBillMember(customerOf(a.alice), price, ccbillStored, "0812233445566778801", due)
+		member.End = &billing.DeclaredEnd{At: due, CanceledAt: &due, CancelType: billing.CancelTypeUser}
+		importLegacyCCBill(t, a, a.clock.Now())(member, sale)
+		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeAdvisory, nil)
+		missing, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.missing"})
+		require.NoError(t, err)
+		require.Len(t, missing.Items, 1)
+		approved, err := a.alpha.ApproveProposals(t.Context(), "archived-approval", billing.ApproveProposalsParams{IDs: []billing.FindingID{missing.Items[0].ID}, Notes: "Record the confirmed provider charge"})
+		require.NoError(t, err)
+		require.Len(t, approved.Data, 1)
+		require.Equal(t, billing.ProposalApproved, approved.Data[0].Outcome, "%+v", approved.Data[0])
+		require.NotNil(t, approved.RunID, "the approval is recorded as a run")
+
+		// The book exports and restores; the run stays where it ran, and the
+		// destination holds only its own restore receipt.
+		archive := archiveBytes(t, a.alpha)
+		target, client := archiveTarget(t, a.world)
+		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		require.NoError(t, err)
+		rows, err := target.pool.Query(t.Context(), "SELECT kind FROM "+pgx.Identifier{target.schema, "maintenance_runs"}.Sanitize()+" WHERE merchant_id = $1", client.MerchantID().UUID())
+		require.NoError(t, err)
+		kinds, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		require.Equal(t, []string{"billing_restore"}, kinds)
 	})
 	t.Run("OR-J31-S03/restored-custody-cannot-charge-before-explicit-arm", func(t *testing.T) {
 		source, provider := newPaymentWorld(t)
