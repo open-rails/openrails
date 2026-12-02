@@ -195,6 +195,22 @@ func TestMerchantHost(t *testing.T) {
 		require.False(t, deletion.Deleted)
 		require.Equal(t, billing.UnusedMerchantRefusedNotLive, deletion.Refusal)
 	})
+	t.Run("OR-J32-S10/a-renamed-merchant-answers-only-at-its-new-name", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		m := hostProvision(t, w, "first-name")
+		var renamed billing.MerchantName
+		w.command(t, map[string]any{"Op": "host-rename", "Merchant": m.MerchantID, "Body": billing.RenameMerchantParams{Name: "second-name"}}, &renamed)
+		require.Equal(t, "second-name", renamed.Name)
+		var found billing.MerchantName
+		w.command(t, map[string]any{"Op": "host-find", "ID": "second-name"}, &found)
+		require.Equal(t, m.MerchantID, found.ID)
+		require.Contains(t, w.hostResult(t, map[string]any{"Op": "host-find", "ID": "first-name"}, nil), "unresolved", "the former name resolves nothing")
+		claimed := hostProvision(t, w, "first-name")
+		require.True(t, claimed.Created, "the former name is free to claim")
+		require.NotEqual(t, m.MerchantID, claimed.MerchantID)
+		w.command(t, map[string]any{"Op": "host-find", "ID": "second-name"}, &found)
+		require.Equal(t, m.MerchantID, found.ID, "the renamed merchant keeps its new name")
+	})
 	t.Run("OR-J32-S14/a-users-concurrent-claims-create-no-more-merchants-than-the-free-allowance", func(t *testing.T) {
 		w := newStandaloneWorld(t, func(s map[string]any) { s["MerchantCreation"], s["FreeAllowance"] = true, 1 })
 		var owner string
@@ -236,22 +252,6 @@ func TestMerchantHost(t *testing.T) {
 		require.True(t, claimed.Created, "a verified user claims a merchant")
 		w.command(t, map[string]any{"Op": "host-find", "ID": "verified-shop"}, &found)
 		require.Equal(t, claimed.MerchantID, found.ID)
-	})
-	t.Run("OR-J32-S10/a-renamed-merchant-answers-only-at-its-new-name", func(t *testing.T) {
-		w := newStandaloneWorld(t)
-		m := hostProvision(t, w, "first-name")
-		var renamed billing.MerchantName
-		w.command(t, map[string]any{"Op": "host-rename", "Merchant": m.MerchantID, "Body": billing.RenameMerchantParams{Name: "second-name"}}, &renamed)
-		require.Equal(t, "second-name", renamed.Name)
-		var found billing.MerchantName
-		w.command(t, map[string]any{"Op": "host-find", "ID": "second-name"}, &found)
-		require.Equal(t, m.MerchantID, found.ID)
-		require.Contains(t, w.hostResult(t, map[string]any{"Op": "host-find", "ID": "first-name"}, nil), "unresolved", "the former name resolves nothing")
-		claimed := hostProvision(t, w, "first-name")
-		require.True(t, claimed.Created, "the former name is free to claim")
-		require.NotEqual(t, m.MerchantID, claimed.MerchantID)
-		w.command(t, map[string]any{"Op": "host-find", "ID": "second-name"}, &found)
-		require.Equal(t, m.MerchantID, found.ID, "the renamed merchant keeps its new name")
 	})
 	t.Run("OR-J32-S11/deleting-a-merchant-deletes-its-permission-group", func(t *testing.T) {
 		w := newStandaloneWorld(t)
