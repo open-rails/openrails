@@ -385,7 +385,9 @@ func RecordStored(ctx context.Context, q *gen.Queries, s Stored) error {
 		standing.ID, standing.Kind = uuid.Nil, ""
 		onFile.Lineage = standing
 	}
-	customer, err := q.GetCustomerCollection(ctx, gen.GetCustomerCollectionParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID})
+	// Shared: a revocation committing meanwhile is seen, and none can commit
+	// before this agreement does.
+	customer, err := q.GetCustomerCollectionForShare(ctx, gen.GetCustomerCollectionForShareParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

@@ -133,7 +133,8 @@ func (s *Service) agreements(ctx context.Context, customer billing.CustomerID, r
 			if ok {
 				terms.Product, terms.NextChargeAt = agreementTerms(sub, terms)
 				if sub.Price != nil {
-					a.Currency = sub.Price.Currency
+					currency := sub.Price.Currency
+					a.Currency = &currency
 				}
 			}
 			a.Subscription = terms
@@ -235,9 +236,9 @@ func (s *Service) revokeRecurring(ctx context.Context, customer billing.Customer
 		return nil, errors.Join(err, errors.New("revoked agreement: subscription not found"))
 	}
 	view := page.Items[0].View()
-	currency := ""
+	var currency *catalog.Currency
 	if view.Price != nil {
-		currency = string(view.Price.Currency)
+		currency = &view.Price.Currency
 	}
 	if err := s.endAgreement(ctx, m, currency, nil); err != nil {
 		return nil, err
@@ -286,7 +287,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 			billed = append(billed, invoice.ID)
 		}
 	}
-	err = s.endAgreement(ctx, m, "", func(ctx context.Context, q *gen.Queries) error {
+	err = s.endAgreement(ctx, m, nil, func(ctx context.Context, q *gen.Queries) error {
 		if err := q.RevokeCustomerCollection(ctx, gen.RevokeCustomerCollectionParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Now: now}); err != nil {
 			return err
 		}
@@ -373,12 +374,20 @@ func (s *Service) recordAgreementRevoked(ctx context.Context, q *gen.Queries, m 
 	return err
 }
 
-// endAgreement revokes the agreement and tells the merchant, with the
-// kind's own writes, in one transaction. currency is what it charged in.
-func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, currency string, also func(context.Context, *gen.Queries) error) error {
+// endAgreement revokes the agreement and tells the merchant, with the kind's
+// own writes (also), in one transaction; currency is what a recurring one
+// charged in. also runs first: an unscheduled revocation locks the customer
+// before the mandate, in the order a settlement recording an agreement takes
+// them (mandates.RecordStored).
+func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, currency *catalog.Currency, also func(context.Context, *gen.Queries) error) error {
 	now := s.now().UTC()
 	return s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
+		if also != nil {
+			if err := also(ctx, q); err != nil {
+				return err
+			}
+		}
 		n, err := q.EndMandate(ctx, gen.EndMandateParams{MerchantID: m.MerchantID, ID: m.ID, Reason: string(billing.MandateEndCustomerRevoked), Now: now})
 		if err != nil {
 			return err
@@ -386,7 +395,7 @@ func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, curren
 		if n == 0 {
 			return ErrAgreementNotFound
 		}
-		event := billing.MandateHostEvent{MandateID: billing.MandateID(m.ID), Kind: billing.MandateKind(m.Kind), CustomerID: billing.CustomerID(m.CustomerID), Currency: catalog.Currency(currency), RevokedAt: now}
+		event := billing.MandateHostEvent{MandateID: billing.MandateID(m.ID), Kind: billing.MandateKind(m.Kind), CustomerID: billing.CustomerID(m.CustomerID), Currency: currency, RevokedAt: now}
 		if m.SubscriptionID != nil {
 			sub := billing.SubscriptionID(*m.SubscriptionID)
 			event.SubscriptionID = &sub
@@ -395,14 +404,8 @@ func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, curren
 		if err != nil {
 			return err
 		}
-		if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: m.MerchantID, EventType: "mandate.revoked", SubjectType: "mandate", SubjectID: m.ID,
-			OccurredAt: now, Data: raw, DedupeKey: "mandate.revoked:" + m.ID.String()}); err != nil {
-			return err
-		}
-		if also != nil {
-			return also(ctx, q)
-		}
-		return nil
+		return hostevents.Record(ctx, q, hostevents.Fact{MerchantID: m.MerchantID, EventType: "mandate.revoked", SubjectType: "mandate", SubjectID: m.ID,
+			OccurredAt: now, Data: raw, DedupeKey: "mandate.revoked:" + m.ID.String()})
 	})
 }
 

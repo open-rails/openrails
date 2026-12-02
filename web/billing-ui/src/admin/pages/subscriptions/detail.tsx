@@ -623,7 +623,7 @@ function ChangePaymentMethodDialog({
           <DialogDescription>
             <AdminMessage
               id={
-                "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card for its currency."
+                "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card."
               }
             />
           </DialogDescription>

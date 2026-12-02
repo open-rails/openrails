@@ -484,8 +484,9 @@ func (s *MoneyService) QuoteDueUsageCollection(ctx context.Context, d *db.DB, cu
 
 // collectionMethodFor resolves the customer-owned saved method the collection
 // charges: the explicitly bound one (a retry or the customer's payment) or
-// the customer's default card, which a non-fiat currency has none of. The
-// account that vaulted the instrument takes the money. The row is read under
+// the customer's default card, which a non-fiat currency has none of and a
+// revoked collection gives the merchant none of. The account that vaulted
+// the instrument takes the money. The row is read under
 // a shared lock so the instrument the operation freezes cannot be remapped
 // before it commits; a read (opts.read) takes none.
 func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, opts usageCollectionEnqueue) (*gen.BillingPaymentMethod, error) {
@@ -495,7 +496,9 @@ func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, 
 		if err != nil {
 			return nil, fmt.Errorf("load collection settings: %w", err)
 		}
-		if cardCurrency(currency) {
+		// Revocation alone stops the merchant, whatever mandate a racing
+		// settlement left.
+		if cardCurrency(currency) && !(c.revoked && opts.initiator != charge.InitiatorCustomer) {
 			id = c.card
 		}
 		if id == nil {

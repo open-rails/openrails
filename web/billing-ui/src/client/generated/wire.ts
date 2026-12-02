@@ -34,7 +34,7 @@ export type Agreement = {
   id: string
   kind: "card_on_file" | "recurring" | "unscheduled"
   status: "active" | "ended" | "requires_reconsent" | "revoked"
-  currency: string
+  currency: string | null
   payment_method_id: string | null
   card: CardDetails | null
   subscription: AgreementSubscription | null

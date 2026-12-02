@@ -8,7 +8,8 @@ type MandateKind string
 const (
 	// MandateRecurring covers one subscription's merchant-initiated renewals.
 	MandateRecurring MandateKind = "recurring"
-	// MandateUnscheduled covers merchant-initiated collection in one currency.
+	// MandateUnscheduled covers merchant-initiated collection on the
+	// customer's default card, one per customer, in every currency.
 	MandateUnscheduled MandateKind = "unscheduled"
 	// MandateCardOnFile is the customer's consent to reuse the card for
 	// one-click buys; it never covers a merchant-initiated charge.

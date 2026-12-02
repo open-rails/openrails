@@ -106,7 +106,7 @@ func unscheduledAgreement(t *testing.T, a *authorityWorld) billing.Agreement {
 		}
 	}
 	require.Len(t, found, 1, "alice has one collection agreement")
-	require.Empty(t, found[0].Currency, "it covers every currency")
+	require.Nil(t, found[0].Currency, "it covers every currency")
 	require.Nil(t, found[0].Subscription)
 	return found[0]
 }
@@ -946,6 +946,58 @@ func TestUsageBillingContracts(t *testing.T) {
 		for _, sale := range p.core.Sales() {
 			require.NotEqual(t, "USDC", sale.Currency, "no card is charged in USDC")
 		}
+	})
+	t.Run("OR-J26-S77/after-a-revocation-a-later-usage-invoice-is-not-charged", func(t *testing.T) {
+		a, p, customer := usageBillingWorld(t, false)
+		agreement := unscheduledAgreement(t, a)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/agreements/"+agreement.ID.String()+"/revoke", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		fleet := startFleet(t, a.world)
+		// Usage reported while revoked overdraws the balance and is billed at
+		// the credit line, but no card is charged for it.
+		billed := func(n int, id string) billing.Invoice {
+			t.Helper()
+			oneUsage(t, a.alpha, usageInput(customer, id, 3))
+			a.clock.Advance(time.Second)
+			runUsageDue(t, fleet)
+			var invoice billing.Invoice
+			require.Eventually(t, func() bool {
+				rows := usageInvoices(t, a.alpha, customer)
+				if len(rows) != n {
+					return false
+				}
+				invoice = rows[0]
+				return true
+			}, 15*time.Second, 20*time.Millisecond, "the usage is billed")
+			runUsageDue(t, fleet)
+			return invoice
+		}
+		first := billed(1, "revoked-usage")
+		require.Equal(t, billing.InvoiceOpen, first.Status)
+		p.money(t, 0, 0)
+
+		// The customer pays it in person with the default card: that restores
+		// no collection agreement.
+		status, raw = payMyRenewal(t, a, first, *agreement.PaymentMethodID, "pays-itself")
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Eventually(t, func() bool {
+			invoice, err := a.alpha.GetInvoice(t.Context(), first.ID)
+			return err == nil && invoice.Status == billing.InvoiceComplete
+		}, 15*time.Second, 20*time.Millisecond)
+		p.money(t, 1, 3000)
+		status, raw = a.request(t, http.MethodGet, "/v1/me/agreements", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var live billing.ListPage[billing.Agreement]
+		require.NoError(t, json.Unmarshal(raw, &live))
+		require.False(t, slices.ContainsFunc(live.Items, func(m billing.Agreement) bool { return m.Kind == billing.MandateUnscheduled }))
+
+		// A later invoice waits for the customer.
+		later := billed(2, "later-usage")
+		current, err := a.alpha.GetInvoice(t.Context(), later.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceOpen, current.Status)
+		require.Nil(t, current.Payment.PaymentID)
+		p.money(t, 1, 3000)
 	})
 	t.Run("OR-J26-S65/customer-balances-show-the-admitted-mode-prepaid-without-a-card-and-arrears-with-one", func(t *testing.T) {
 		a, _, alice := usageBillingAccount(t, false)

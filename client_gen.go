@@ -377,9 +377,9 @@ func (c *Client) PreviewSubscriptionChange(ctx context.Context, id billing.Subsc
 
 // SetSubscriptionPaymentMethod gives a subscription its own card, another of
 // the customer's saved cards, or with a nil PaymentMethodID makes it follow
-// the customer's default card for its currency, and returns the
-// subscription. Staff selection preserves the retry schedule and does not
-// resume stopped dunning; it is not an immediate collection request.
+// the customer's default card, and returns the subscription. Staff selection
+// preserves the retry schedule and does not resume stopped dunning; it is
+// not an immediate collection request.
 func (c *Client) SetSubscriptionPaymentMethod(ctx context.Context, id billing.SubscriptionID, params billing.SetSubscriptionPaymentMethodParams) (*billing.Subscription, error) {
 	var out billing.Subscription
 	if err := c.send(ctx, routeCall{method: http.MethodPut, path: "/v1/admin/subscriptions/{id}/payment-method", args: []string{id.String()}, body: params}, &out); err != nil {
@@ -508,9 +508,8 @@ func (c *Client) ListCustomers(ctx context.Context, params billing.CustomerListP
 	return &out, nil
 }
 
-// GetCustomer reads one customer: its contact, its settings, and per
-// currency its balance, the card that pays its invoices and its effective
-// trust tier.
+// GetCustomer reads one customer: its contact, its settings, its default
+// card, and per currency its balance and its effective trust tier.
 func (c *Client) GetCustomer(ctx context.Context, customerID billing.CustomerID) (*billing.Customer, error) {
 	var out billing.Customer
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/customers/{customer_id}", args: []string{customerID.String()}}, &out); err != nil {

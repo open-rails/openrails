@@ -200,6 +200,31 @@ func (q *Queries) GetCustomerCollection(ctx context.Context, arg GetCustomerColl
 	return i, err
 }
 
+const getCustomerCollectionForShare = `-- name: GetCustomerCollectionForShare :one
+SELECT default_payment_method_id, collection_revoked_at FROM billing.customers
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+FOR SHARE
+`
+
+type GetCustomerCollectionForShareParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+type GetCustomerCollectionForShareRow struct {
+	DefaultPaymentMethodID *uuid.UUID
+	CollectionRevokedAt    *time.Time
+}
+
+// GetCustomerCollection under a shared lock, which waits for a revocation in
+// flight and holds one off until the reader commits.
+func (q *Queries) GetCustomerCollectionForShare(ctx context.Context, arg GetCustomerCollectionForShareParams) (GetCustomerCollectionForShareRow, error) {
+	row := q.db.QueryRow(ctx, getCustomerCollectionForShare, arg.MerchantID, arg.CustomerID)
+	var i GetCustomerCollectionForShareRow
+	err := row.Scan(&i.DefaultPaymentMethodID, &i.CollectionRevokedAt)
+	return i, err
+}
+
 const listCustomers = `-- name: ListCustomers :many
 SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers c
 WHERE c.merchant_id = $1

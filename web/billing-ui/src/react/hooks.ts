@@ -286,7 +286,7 @@ export interface PaymentMethodsState {
   adding: boolean
   add: (card: NewCard) => ActionResult
   remove: (paymentMethodId: string) => ActionResult
-  /** Makes the card the default for the currency. */
+  /** Makes the card the customer's default. */
   setDefault: (paymentMethodId: string) => ActionResult
 }
 

@@ -412,7 +412,8 @@ func (s *MoneyService) billPendingUsage(ctx context.Context, d *db.DB, customer 
 
 // canCollectUsage reports whether row's usage can be collected from its
 // customer (c): collection is not revoked, the currency is fiat and the
-// default card is chargeable under a live unscheduled mandate.
+// default card is chargeable, through one PSP, under a live unscheduled
+// mandate.
 func (s *MoneyService) canCollectUsage(ctx context.Context, q *gen.Queries, row gen.BillingMoneyAccount, c customerCollection) (bool, error) {
 	if c.revoked || c.card == nil || !cardCurrency(row.Currency) {
 		return false, nil
@@ -420,7 +421,7 @@ func (s *MoneyService) canCollectUsage(ctx context.Context, q *gen.Queries, row 
 	method, err := s.collectionMethodFor(ctx, q, row.MerchantID, row.CustomerID, row.Currency, usageCollectionEnqueue{
 		paymentMethodID: c.card, initiator: charge.InitiatorMerchant, read: true,
 	})
-	if errors.Is(err, ErrDefaultPaymentMethodInvalid) || errors.Is(err, ErrDefaultPaymentMethodRequired) || errors.Is(err, charge.ErrAgreementRequired) {
+	if errors.Is(err, ErrDefaultPaymentMethodInvalid) || errors.Is(err, ErrDefaultPaymentMethodRequired) || errors.Is(err, charge.ErrAgreementRequired) || errors.Is(err, charge.ErrNoRoute) {
 		return false, nil
 	}
 	if err != nil {
@@ -449,9 +450,6 @@ func (s *MoneyService) usageAdmissionBillingMode(ctx context.Context, row gen.Bi
 		return BillingModePrepaid, nil
 	}
 	collectible, err := s.canCollectUsage(ctx, q, row, c)
-	if errors.Is(err, charge.ErrNoRoute) {
-		return BillingModePrepaid, nil
-	}
 	if err != nil {
 		return "", err
 	}

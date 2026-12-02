@@ -2878,6 +2878,9 @@
     "OR-J26-S72": [
       "TestUsageBillingContracts/OR-J26-S72/a-usdc-account-stays-prepaid-with-a-default-card-and-no-card-is-charged"
     ],
+    "OR-J26-S77": [
+      "TestUsageBillingContracts/OR-J26-S77/after-a-revocation-a-later-usage-invoice-is-not-charged"
+    ],
     "OR-J26-S73": [
       "TestUsageBillingContracts/OR-J26-S73/a-restored-account-keeps-its-due-date-and-bills-once"
     ],

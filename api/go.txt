@@ -1464,7 +1464,7 @@ pkg openrails/billing, type AdmitParams struct, Usage *UsageEstimate `json:"usag
 pkg openrails/billing, type Agreement struct
 pkg openrails/billing, type Agreement struct, AcceptedAt *time.Time `json:"accepted_at"`
 pkg openrails/billing, type Agreement struct, Card *CardDetails `json:"card"`
-pkg openrails/billing, type Agreement struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type Agreement struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type Agreement struct, EndedAt *time.Time `json:"ended_at"`
 pkg openrails/billing, type Agreement struct, ID MandateID `json:"id"`
 pkg openrails/billing, type Agreement struct, Kind MandateKind `json:"kind"`
@@ -2820,7 +2820,7 @@ pkg openrails/billing, type Mandate struct, SubscriptionID *SubscriptionID `json
 pkg openrails/billing, type Mandate struct, TransactionLinkID *string `json:"transaction_link_id"`
 pkg openrails/billing, type MandateEndReason string
 pkg openrails/billing, type MandateHostEvent struct
-pkg openrails/billing, type MandateHostEvent struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type MandateHostEvent struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type MandateHostEvent struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type MandateHostEvent struct, Kind MandateKind `json:"kind"`
 pkg openrails/billing, type MandateHostEvent struct, MandateID MandateID `json:"mandate_id"`

@@ -828,8 +828,8 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     },
 
     /**
-     * The customer's summary: balance and amount owed per currency, the card
-     * that pays each currency, and the low-balance line of each balance.
+     * The customer's summary: balance and amount owed per currency, the
+     * default card, and the low-balance line of each balance.
      */
     getAccount(signal?: AbortSignal): Promise<Account> {
       return json(accountSchema, "/me", { signal })

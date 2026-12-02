@@ -700,8 +700,8 @@ export const billingAdminMessages = {
   "Pick a stored payment method": "Pick a stored payment method",
   "Pinned to an archived (prior) version":
     "Pinned to an archived (prior) version",
-  "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card for its currency.":
-    "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card for its currency.",
+  "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card.":
+    "Points future renewals of this subscription at another of the customer's stored cards (same rail), or back at their default card.",
   Preview: "Preview",
   "Previous page": "Previous page",
   "Previous period": "Previous period",

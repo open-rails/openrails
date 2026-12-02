@@ -4483,6 +4483,11 @@
       "name": "A USDC account under usage terms stays prepaid though the customer has a default card that extends credit in dollars, and no card is charged in USDC"
     },
     {
+      "id": "OR-J26-S77",
+      "journey": "J26",
+      "name": "After the collection agreement is revoked, usage billed later is not charged to the default card, and the customer paying an invoice with it in person restores no agreement"
+    },
+    {
       "id": "OR-J26-S73",
       "journey": "J26",
       "name": "A usage account restored keeps the due date it was exported with, its bill date if sooner, so one pulled forward by a threshold is billed at once and once"

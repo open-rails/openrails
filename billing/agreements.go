@@ -15,9 +15,9 @@ type Agreement struct {
 	ID     MandateID     `json:"id"`
 	Kind   MandateKind   `json:"kind"`
 	Status MandateStatus `json:"status"`
-	// Currency is what a recurring agreement charges in; empty for an
-	// unscheduled one.
-	Currency catalog.Currency `json:"currency"`
+	// Currency is what a recurring agreement charges in; null for an
+	// unscheduled one, which collects in every currency.
+	Currency *catalog.Currency `json:"currency"`
 	// PaymentMethodID and Card are the card it charges; null once the card
 	// of an ended agreement was deleted.
 	PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
@@ -54,12 +54,12 @@ type AgreementRevocation struct {
 }
 
 // MandateHostEvent is mandate.revoked: which agreement the customer revoked
-// and what it covered (Currency is empty for an unscheduled one).
+// and what it covered (Currency is null for an unscheduled one).
 type MandateHostEvent struct {
-	MandateID      MandateID        `json:"mandate_id"`
-	Kind           MandateKind      `json:"kind"`
-	CustomerID     CustomerID       `json:"customer_id"`
-	Currency       catalog.Currency `json:"currency"`
-	SubscriptionID *SubscriptionID  `json:"subscription_id"`
-	RevokedAt      time.Time        `json:"revoked_at"`
+	MandateID      MandateID         `json:"mandate_id"`
+	Kind           MandateKind       `json:"kind"`
+	CustomerID     CustomerID        `json:"customer_id"`
+	Currency       *catalog.Currency `json:"currency"`
+	SubscriptionID *SubscriptionID   `json:"subscription_id"`
+	RevokedAt      time.Time         `json:"revoked_at"`
 }

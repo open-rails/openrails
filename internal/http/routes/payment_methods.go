@@ -6,7 +6,7 @@ import (
 )
 
 // paymentMethodsRoutes is saved cards, with the agreements on them, for the
-// customer and merchant staff, and the customer's default card per currency.
+// customer and merchant staff, and the customer's one default card.
 // A card is saved in one call; one the bank asks to authenticate is
 // confirmed after.
 var paymentMethodsRoutes = []Route{

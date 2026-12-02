@@ -113,6 +113,13 @@ ORDER BY m.slug;
 SELECT default_payment_method_id, collection_revoked_at FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
 
+-- name: GetCustomerCollectionForShare :one
+-- GetCustomerCollection under a shared lock, which waits for a revocation in
+-- flight and holds one off until the reader commits.
+SELECT default_payment_method_id, collection_revoked_at FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
+FOR SHARE;
+
 -- name: LockCustomerCollection :one
 -- GetCustomerCollection under the customer's spend lock (LockCustomerForSpend).
 SELECT default_payment_method_id, collection_revoked_at FROM billing.customers
