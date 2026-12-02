@@ -254,7 +254,7 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	outcome := destructive.OutcomeSucceeded
-	if err != nil {
+	if putErr != nil {
 		outcome = destructive.OutcomeUncertain
 	}
 	finishErr := admissions.Finish(finish, id.UUID(), edit.action.ID, outcome, fmt.Sprintf("revision:%d", cas+1))

@@ -16,9 +16,11 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/stretchr/testify/require"
@@ -395,5 +397,32 @@ func TestMerchantConfigEdits(t *testing.T) {
 		for _, e := range historyOf(t, a.alphaRemote, billing.LogListParams{ObjectType: billing.LogObjectMerchant, ObjectID: a.alpha.MerchantID().String()}) {
 			require.NotEqual(t, billing.LogActionDelete, e.Action, "a document that does not decode was never deleted")
 		}
+	})
+
+	t.Run("OR-J06-S152/a-configuration-write-whose-reload-fails-spends-one-action-that-the-window-ends", func(t *testing.T) {
+		var gate *vaultGate
+		a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
+		before := merchantConfigState(t, a)
+		var wrote atomic.Bool
+		gate.hold(func(r *http.Request) bool {
+			if r.Method != http.MethodGet {
+				wrote.Store(true)
+				return false
+			}
+			return wrote.Load()
+		})
+		status, raw, _, _ := timedEdit(t, a, http.MethodPatch, "/v1/merchant/configuration", map[string]any{"alert_email": "ops@alpha.example"})
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		gate.release()
+
+		require.Equal(t, int64(before["revision"].(float64))+1, vaultVersion(t, a, "merchant"))
+		held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
+		require.NoError(t, err)
+		require.Equal(t, "ops@alpha.example", held.Data["data"].(map[string]any)["alert_email"])
+		rows, err := a.pool.Query(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE merchant_id=$1 AND kind='configuration_change'", a.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		states, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		require.Equal(t, []string{"succeeded"}, states)
 	})
 }
