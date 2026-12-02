@@ -6,14 +6,16 @@
 -- price_migration_push:<migration>:<subscription>.
 
 -- name: CreatePriceMigration :one
+-- created_at is the database's, as its cohort's subscriptions' and prices'
+-- are: the cohort compares them.
 INSERT INTO billing.price_migrations (
     merchant_id, from_price_id, from_product_id, from_price_key, to_price_id, unit_mrr,
-    effective_at, notice_ends_at, acknowledged_short_notice, created_at
+    effective_at, notice_ends_at, acknowledged_short_notice
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.narg(from_price_id)::uuid, sqlc.narg(from_product_id)::uuid,
     sqlc.narg(from_price_key)::text, sqlc.arg(to_price_id)::uuid, sqlc.arg(unit_mrr)::bigint,
     sqlc.arg(effective_at)::timestamptz, sqlc.narg(notice_ends_at)::timestamptz,
-    sqlc.arg(acknowledged_short_notice)::bool, sqlc.arg(created_at)::timestamptz
+    sqlc.arg(acknowledged_short_notice)::bool
 )
 RETURNING *;
 
