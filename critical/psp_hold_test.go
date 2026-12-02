@@ -114,6 +114,15 @@ func recoveryList() *river.JobListParams {
 		rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled)
 }
 
+// queuedReads counts alpha's subscriptions queued for a read of their PSP.
+func queuedReads(t *testing.T, w *world) int {
+	t.Helper()
+	var n int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(DISTINCT subscription_id) FROM "+pgx.Identifier{w.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1",
+		w.alpha.MerchantID().UUID()).Scan(&n))
+	return n
+}
+
 // blockedReads counts alpha's subscriptions whose queued PSP read waits on
 // cause: one read settles each of its rows (one per reason it was queued).
 func blockedReads(t *testing.T, w *world, cause string) int {
@@ -167,7 +176,10 @@ func TestPSPHolds(t *testing.T) {
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
 		fleet := quietFleet(t, c.a.world)
-		require.Len(t, recoveryJobs(t, fleet), 1, "the import queues one read of the PSP")
+		// One subscription waits to be read, though queued for the import and
+		// as unverified: one read settles both rows. The PSP's reads job may
+		// run twice, a run following one already going when it was queued.
+		require.Equal(t, 1, queuedReads(t, c.a.world), "the import queues one read")
 
 		// The read waits on the PSP's credentials: its row names the cause
 		// and its job ends, with no error, no retry and no attempt left to
