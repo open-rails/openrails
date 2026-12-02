@@ -71,8 +71,12 @@ import {
   dailyRows,
   monthlyCsv,
   monthlyRows,
+  recentMonths,
   renewalsQuery,
   resultCsv,
+  revenueCsv,
+  revenueDecimal,
+  revenueRows,
 } from "./reports-model"
 import { VIZ_LABELS } from "./widget-editor"
 import { WidgetVizView } from "./widget-viz"
@@ -133,6 +137,7 @@ function Reports({ range }: { range: DashboardRange }) {
       <Explorer range={range} />
       <DailyReport range={range} />
       <MonthlyReport range={range} renewals={renewals} />
+      <RevenueReportCard />
     </div>
   )
 }
@@ -529,6 +534,108 @@ function MonthlyReport({
                 <TableCell className="text-right tabular-nums">
                   {percent(r.churn)}
                 </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </ReportCard>
+  )
+}
+
+// RevenueReportCard is an accounting month's revenue figures for the
+// merchant's accountant: recognised revenue by account, deferred revenue,
+// unspent credit and usage owed as the month opens and closes, credits sold
+// and processor fees, per currency and product, downloaded as CSV.
+function RevenueReportCard() {
+  const { text: adminText } = useAdminUI()
+  const { adminQueries } = useAdminServices()
+  const months = React.useMemo(() => recentMonths(13), [])
+  const [month, setMonth] = React.useState(months[1] ?? months[0])
+  const report = useQuery({
+    ...adminQueries.revenueReport(month),
+    placeholderData: keepPreviousData,
+  })
+  const rows = report.data ? revenueRows(report.data) : []
+  return (
+    <ReportCard
+      title={adminText("Monthly revenue report")}
+      description={adminText(
+        "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees, per currency and product, for your accountant. A past month reads the same every time."
+      )}
+      canDownload={!!report.data}
+      onDownload={() => {
+        if (!report.data) return
+        const csv = revenueCsv(report.data)
+        downloadCsv(`revenue-${report.data.month}.csv`, csv.header, csv.rows)
+      }}
+    >
+      <div className="mb-3 w-40">
+        <Select value={month} onValueChange={(v) => v && setMonth(v)}>
+          <SelectTrigger aria-label={adminText("Month")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {months.map((m) => (
+              <SelectItem key={m} value={m}>
+                {utcMonth(m)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      {rows.length === 0 || report.error ? (
+        <ReportState
+          loading={report.isPending}
+          error={report.error}
+          retry={() => void report.refetch()}
+          empty={rows.length === 0}
+        />
+      ) : (
+        <Table data-report="revenue">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>
+                <AdminMessage id={"Currency"} />
+              </TableHead>
+              <TableHead>
+                <AdminMessage id={"Product"} />
+              </TableHead>
+              <TableHead className="text-right">
+                <AdminMessage id={"Net revenue"} />
+              </TableHead>
+              <TableHead className="text-right">
+                <AdminMessage id={"Deferred revenue"} />
+              </TableHead>
+              <TableHead className="text-right">
+                <AdminMessage id={"Unspent credit"} />
+              </TableHead>
+              <TableHead className="text-right">
+                <AdminMessage id={"Credits sold"} />
+              </TableHead>
+              <TableHead className="text-right">
+                <AdminMessage id={"Processor fees"} />
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => (
+              <TableRow key={`${r.currency}|${r.product ?? ""}`}>
+                <TableCell>{r.currency}</TableCell>
+                <TableCell className="text-muted-foreground">
+                  {r.product ?? "—"}
+                </TableCell>
+                {[
+                  r.net,
+                  r.figures.deferred_revenue_closing,
+                  r.figures.credit_closing,
+                  r.figures.credits_sold,
+                  r.figures.processor_fees,
+                ].map((v, i) => (
+                  <TableCell key={i} className="text-right tabular-nums">
+                    {revenueDecimal(v ?? 0n, r.currency)}
+                  </TableCell>
+                ))}
               </TableRow>
             ))}
           </TableBody>

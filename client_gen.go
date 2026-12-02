@@ -641,7 +641,7 @@ func (c *Client) StartRunningCharge(ctx context.Context, params billing.StartRun
 }
 
 // StopRunningCharge stops the charge reference names and posts the rest of
-// it to the ledger: ChargedAmount is final. Stopping it again at the same
+// it to the balance: ChargedAmount is final. Stopping it again at the same
 // instant answers it; at another it is billing.ErrIdempotencyKeyReused.
 func (c *Client) StopRunningCharge(ctx context.Context, reference string, params billing.StopRunningChargeParams) (*billing.RunningCharge, error) {
 	var out billing.RunningCharge
@@ -722,7 +722,7 @@ func (c *Client) ListCustomerLimits(ctx context.Context, params billing.Customer
 // attributes, the pricing a gate costs requests with, and how many of the
 // merchant's leases are live. The first sync under a new LeaseID creates the
 // lease; a lease answers resends for 61 days after its last sync. Settled
-// usage posts to the ledger daily, once its day ends in the merchant's
+// usage posts to the balance daily, once its day ends in the merchant's
 // accounting zone, and before any other movement of the customer's balance.
 func (c *Client) SyncLeases(ctx context.Context, params billing.SyncLeasesParams) (*billing.SyncLeasesResult, error) {
 	var out billing.SyncLeasesResult
@@ -1312,6 +1312,19 @@ func (c *Client) GetMetricsSchema(ctx context.Context) (*billing.MetricsSchema, 
 func (c *Client) ListDisputePrograms(ctx context.Context, params billing.DisputeProgramListParams) (*billing.ListPage[billing.DisputeStanding], error) {
 	var out billing.ListPage[billing.DisputeStanding]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/metrics/dispute-programs", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetRevenueReport is the figures of the accounting month params.Month names
+// (YYYY-MM in the merchant's accounting timezone), per currency and product:
+// recognised revenue by account, deferred revenue, unspent credit and usage
+// owed as it opens and closes, credits sold and processor fees. A past month
+// reads the same every time; the console downloads it as CSV.
+func (c *Client) GetRevenueReport(ctx context.Context, params billing.GetRevenueReportParams) (*billing.RevenueReport, error) {
+	var out billing.RevenueReport
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/metrics/revenue-report", query: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

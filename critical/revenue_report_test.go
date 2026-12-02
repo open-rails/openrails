@@ -56,7 +56,7 @@ func revenueReport(t *testing.T) {
 	passAt(t, a, fleet, time.Date(2026, time.July, 1, 5, 0, 0, 0, time.UTC))
 	s.buy(t, s.pack(t, "s15-pack-b", 10_000_000, 10_000_000, 365), 10_000_000, "s15-pack-b")
 	a.clock.Advance(time.Date(2026, time.July, 5, 14, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
-	buy(t, a, s.p, "s15-monthly", []billing.InvoiceLineParams{{PriceID: calendarPrice(t, a, "s15-monthly", 10_000_000, 1)}}, 10_000_000)
+	monthly := buy(t, a, s.p, "s15-monthly", []billing.InvoiceLineParams{{PriceID: calendarPrice(t, a, "s15-monthly", 10_000_000, 1)}}, 10_000_000)
 
 	// The short pack lapses with ten credits, then its payment is charged
 	// back: its 11 credits come from the second pack and the gift.
@@ -114,4 +114,58 @@ func revenueReport(t *testing.T) {
 	// Stripe's 2.9% + 30¢ on $120, $30 and three $10 charges, and the
 	// dispute's $15.
 	require.EqualValues(t, -21_720_000, feesIn(t, a.alpha, run, "USD"))
+
+	// The accountant's reports: each month's plans and purchase, deferred
+	// revenue as it opens and closes, per product.
+	june, julyReport := reportFigures(t, a, "2026-06"), reportFigures(t, a, "2026-07")
+	require.Equal(t, map[billing.RevenueFigure]int64{
+		billing.RevenueFigureSubscriptionRevenue: 6_861_111, billing.RevenueFigureOneTimeRevenue: 30_000_000, billing.RevenueFigureRefunds: -5_000_000,
+		billing.RevenueFigureDeferredRevenueClosing: 113_138_889,
+	}, planFigures(june))
+	require.Equal(t, map[billing.RevenueFigure]int64{
+		billing.RevenueFigureSubscriptionRevenue: 18_676_522, billing.RevenueFigureDeferredRevenueOpening: 113_138_889,
+		billing.RevenueFigureDeferredRevenueClosing: 104_462_367,
+	}, planFigures(julyReport))
+	_, err = a.alpha.GetRevenueReport(t.Context(), billing.GetRevenueReportParams{Month: "2026-7"})
+	require.Error(t, err, "a month is YYYY-MM")
+
+	// August's activity (the monthly plan refunded in part, a new purchase)
+	// changes neither month.
+	a.clock.Advance(time.Date(2026, time.August, 3, 15, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
+	_, err = a.alpha.RefundPayment(t.Context(), "s15-monthly-refund", *monthly.Payment.PaymentID, billing.RefundPaymentParams{Amount: 2_000_000, Reason: "Partial refund"})
+	require.NoError(t, err)
+	buy(t, a, s.p, "s15-august", []billing.InvoiceLineParams{{PriceID: oneOffPrice(t, a, "s15-august", 7_000_000, nil)}}, 7_000_000)
+	passAt(t, a, fleet, time.Date(2026, time.August, 6, 5, 0, 0, 0, time.UTC))
+	require.Equal(t, june, reportFigures(t, a, "2026-06"), "June reads the same")
+	require.Equal(t, julyReport, reportFigures(t, a, "2026-07"), "July reads the same")
+}
+
+// reportFigures is a month's revenue report in USD, each figure summed over
+// its products.
+func reportFigures(t *testing.T, a *authorityWorld, month string) map[billing.RevenueFigure]int64 {
+	t.Helper()
+	report, err := a.alpha.GetRevenueReport(t.Context(), billing.GetRevenueReportParams{Month: month})
+	require.NoError(t, err)
+	require.Equal(t, month, report.Month)
+	require.Equal(t, "America/New_York", report.Timezone)
+	out := map[billing.RevenueFigure]int64{}
+	for _, line := range report.Lines {
+		if line.Currency == "USD" {
+			out[line.Figure] += line.Amount
+		}
+	}
+	return out
+}
+
+// planFigures is a report's figures of the plans and the purchase: what the
+// world clock dates (credit and usage money is dated by the database's).
+func planFigures(figures map[billing.RevenueFigure]int64) map[billing.RevenueFigure]int64 {
+	out := map[billing.RevenueFigure]int64{}
+	for _, f := range []billing.RevenueFigure{billing.RevenueFigureSubscriptionRevenue, billing.RevenueFigureOneTimeRevenue, billing.RevenueFigureRefunds,
+		billing.RevenueFigureDeferredRevenueOpening, billing.RevenueFigureDeferredRevenueClosing} {
+		if v := figures[f]; v != 0 {
+			out[f] = v
+		}
+	}
+	return out
 }

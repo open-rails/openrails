@@ -3,6 +3,7 @@ import type {
   DashboardProfile,
   DisputeStanding,
   ListPage,
+  RevenueReport,
   MetricsBatchAnswer,
   MetricsPage,
   MetricsSchema,
@@ -21,6 +22,8 @@ export type {
   MetricsSchema,
   MetricsThreshold,
   PSPKnownThrough,
+  RevenueReport,
+  RevenueReportLine,
 } from "#orck/client/generated/wire"
 
 export interface MetricsRange {
@@ -206,6 +209,13 @@ export function createMetrics(client: AdminClient) {
       { signal }
     )
 
+  // An accounting month's revenue figures (YYYY-MM).
+  const getRevenueReport = (month: string, signal?: AbortSignal) =>
+    api<RevenueReport>(
+      `/metrics/revenue-report?month=${encodeURIComponent(month)}`,
+      { signal }
+    )
+
   return {
     metricsQuery,
     metricsBatch,
@@ -213,5 +223,6 @@ export function createMetrics(client: AdminClient) {
     getMetricsSchema,
     putDashboard,
     listDisputePrograms,
+    getRevenueReport,
   }
 }
