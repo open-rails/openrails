@@ -106,34 +106,28 @@ func (c *ControlPlane) EnforceMerchantCreationPolicy(ctx context.Context, name, 
 
 // LockMerchantCreator admits one of ownerUserID's merchant claims at a time,
 // so an allowance counted by the admission gate still holds when the merchant
-// is created. A claim while another of the user's runs is refused at once
-// (billing.ErrMerchantCreationRefused) rather than waiting, so no connection
-// is held for it. A claim without a user or a creation policy takes no lock.
+// is created. The lock is a transaction's, held open until the release ends
+// it. A claim while another of the user's runs is refused at once
+// (billing.ErrMerchantCreationRefused) rather than waiting. A claim without a
+// user or a creation policy takes no lock.
 func (c *ControlPlane) LockMerchantCreator(ctx context.Context, ownerUserID string) (func(), error) {
 	ownerUserID = strings.TrimSpace(ownerUserID)
 	if c == nil || c.merchantCreation == nil || ownerUserID == "" {
 		return func() {}, nil
 	}
-	conn, err := c.pool.Raw().Acquire(ctx)
+	tx, err := c.pool.Raw().Begin(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("merchant creation: acquire lock connection: %w", err)
+		return nil, fmt.Errorf("merchant creation: begin lock: %w", err)
 	}
-	q := gen.New(conn)
-	held, err := q.TryLockMerchantCreator(ctx, ownerUserID)
+	release := func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }
+	held, err := gen.New(tx).TryLockMerchantCreator(ctx, ownerUserID)
 	if err != nil {
-		conn.Hijack().Close(context.WithoutCancel(ctx))
+		release()
 		return nil, fmt.Errorf("merchant creation: lock: %w", err)
 	}
 	if !held {
-		conn.Release()
+		release()
 		return nil, fmt.Errorf("%w: another merchant claim of this user is in progress; try again", billing.ErrMerchantCreationRefused)
 	}
-	return func() {
-		if unlocked, err := q.UnlockMerchantCreator(context.WithoutCancel(ctx), ownerUserID); err != nil || !unlocked {
-			// Closing the session releases a lock the unlock did not.
-			_ = conn.Hijack().Close(context.WithoutCancel(ctx))
-			return
-		}
-		conn.Release()
-	}, nil
+	return release, nil
 }

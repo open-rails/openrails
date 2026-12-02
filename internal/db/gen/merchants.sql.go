@@ -252,23 +252,12 @@ func (q *Queries) RenameMerchant(ctx context.Context, arg RenameMerchantParams) 
 }
 
 const tryLockMerchantCreator = `-- name: TryLockMerchantCreator :one
-SELECT pg_try_advisory_lock(hashtextextended('openrails.merchant_creation:' || $1::text, 0))
+SELECT pg_try_advisory_xact_lock(hashtextextended('openrails.merchant_creation:' || $1::text, 0))
 `
 
 func (q *Queries) TryLockMerchantCreator(ctx context.Context, ownerUserID string) (bool, error) {
 	row := q.db.QueryRow(ctx, tryLockMerchantCreator, ownerUserID)
-	var pg_try_advisory_lock bool
-	err := row.Scan(&pg_try_advisory_lock)
-	return pg_try_advisory_lock, err
-}
-
-const unlockMerchantCreator = `-- name: UnlockMerchantCreator :one
-SELECT pg_advisory_unlock(hashtextextended('openrails.merchant_creation:' || $1::text, 0))
-`
-
-func (q *Queries) UnlockMerchantCreator(ctx context.Context, ownerUserID string) (bool, error) {
-	row := q.db.QueryRow(ctx, unlockMerchantCreator, ownerUserID)
-	var pg_advisory_unlock bool
-	err := row.Scan(&pg_advisory_unlock)
-	return pg_advisory_unlock, err
+	var pg_try_advisory_xact_lock bool
+	err := row.Scan(&pg_try_advisory_xact_lock)
+	return pg_try_advisory_xact_lock, err
 }
