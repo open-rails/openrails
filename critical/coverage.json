@@ -5798,11 +5798,6 @@
       "name": "An imported CCBill cancel whose book ends far past CCBill's expiry ends at that expiry once DataLink's history lists its cancellation: its access and its own end move there and its churn is dated there once its signup dates its start, the book's end is kept, the change log records it and the read's finding lists it; the same book again moves nothing back, and nothing is written to CCBill"
     },
     {
-      "id": "OR-J39-S32",
-      "journey": "J39",
-      "name": "Every host fact decodes into its exported Go type: no field it carries is dropped"
-    },
-    {
       "id": "OR-J39-S33",
       "journey": "J39",
       "name": "Invalid event queries answer 400 invalid_query naming limit or type without the helpers package prefix, remotely and in process"
@@ -5821,6 +5816,11 @@
       "id": "OR-J39-S36",
       "journey": "J39",
       "name": "A merchant purge clears notification facts while keeping their positions and ids, and a reader whose cursor rests on one reads on to the host fact"
+    },
+    {
+      "id": "OR-J39-S37",
+      "journey": "J39",
+      "name": "Every host fact decodes into its exported Go type: no field it carries is dropped"
     }
   ]
 }

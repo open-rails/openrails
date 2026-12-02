@@ -291,7 +291,7 @@ func TestEventLog(t *testing.T) {
 			}
 		}
 	})
-	t.Run("OR-J39-S32/every-host-fact-decodes-into-its-exported-type", func(t *testing.T) {
+	t.Run("OR-J39-S37/every-host-fact-decodes-into-its-exported-type", func(t *testing.T) {
 		a, p := newPaymentWorld(t, lowAt600)
 		product, price := publicSale(t, a, "typed-facts", 10_000_000, nil)
 		publicPurchase(t, a, p, price.ID, 1, 10_000_000, "typed-paid")
