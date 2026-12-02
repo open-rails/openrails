@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -103,16 +104,25 @@ func (c *ControlPlane) AdmitMerchantCreation(ctx context.Context, name, ownerUse
 	if !u.EmailVerified {
 		return nil, fmt.Errorf("%w: %w", billing.ErrMerchantCreationRefused, billing.ErrMerchantCreationEmailUnverified)
 	}
-	if release, err = c.lockMerchantCreator(ctx, ownerUserID); err != nil {
+	unlock, err := c.lockMerchantCreator(ctx, ownerUserID)
+	if err != nil {
 		return nil, err
 	}
+	// Until the caller holds it, the lock's connection is released on any
+	// way out, a panic in the host's Admission included.
+	handed := false
+	defer func() {
+		if !handed {
+			unlock()
+		}
+	}()
 	if admit := c.merchantCreation.Admission; admit != nil {
 		if err := admit(ctx, billing.NormalizeMerchantSlug(name), ownerUserID); err != nil {
-			release()
 			return nil, fmt.Errorf("%w: %w", billing.ErrMerchantCreationRefused, err)
 		}
 	}
-	return release, nil
+	handed = true
+	return unlock, nil
 }
 
 // lockMerchantCreator takes ownerUserID's creation lock: a transaction's, on
@@ -124,13 +134,16 @@ func (c *ControlPlane) lockMerchantCreator(ctx context.Context, ownerUserID stri
 		return nil, fmt.Errorf("merchant creation: connect lock: %w", err)
 	}
 	var tx pgx.Tx
+	var once sync.Once
 	release := func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if tx != nil {
-			_ = tx.Rollback(cleanup)
-		}
-		_ = conn.Close(cleanup)
+		once.Do(func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if tx != nil {
+				_ = tx.Rollback(cleanup)
+			}
+			_ = conn.Close(cleanup)
+		})
 	}
 	if tx, err = conn.Begin(ctx); err != nil {
 		release()
