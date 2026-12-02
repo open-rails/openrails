@@ -48,13 +48,11 @@ func buyWithCard(t *testing.T, a *authorityWorld, key string, currency catalog.C
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: currency, Kind: "fixed",
 		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24)}})
 	require.NoError(t, err)
-	buy := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
-		Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, buy, map[string]string{"Idempotency-Key": "buy-" + key})
+	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
+		Payment: &billing.PaymentParams{PaymentMethodID: &method}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "buy-" + key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
-	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
+	invoice := paidCheckoutInvoice(t, a, raw)
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
 	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
