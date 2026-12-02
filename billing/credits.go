@@ -389,7 +389,7 @@ type MerchantSettings struct {
 	BillingPeriodBoundary string `json:"billing_period_boundary,omitempty"`
 	// AlertEmail is the one mailbox critical alerts and test messages go to.
 	AlertEmail *string `json:"alert_email,omitempty"`
-	// RepriceNoticeWindowDays is how close to a renewal a price migration may not raise a price unacknowledged.
+	// RepriceNoticeWindowDays is how close to a renewal a price migration may not raise a price unacknowledged: 0 to 3650 days.
 	RepriceNoticeWindowDays *int `json:"reprice_notice_window_days,omitempty"`
 	// ProviderRefundAccess decides what a refund made in the provider's own
 	// dashboard does to access, on every rail: ProviderRefundRevokeOnFull
@@ -399,7 +399,7 @@ type MerchantSettings struct {
 	// FraudWarningRefund decides what an actionable early fraud warning does:
 	// FraudWarningRefundCharge (default) or FraudWarningRecord.
 	FraudWarningRefund *FraudWarningRefund `json:"fraud_warning_refund,omitempty"`
-	// ArrearsGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent.
+	// ArrearsGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
 	ArrearsGraceDays *int `json:"arrears_grace_days,omitempty"`
 	// PSPRouting are ordered rules that pick one PSP before a purchase is attempted.
 	PSPRouting *[]PSPRoutingRule `json:"psp_routing,omitempty"`
@@ -474,7 +474,7 @@ type BillingPolicy struct {
 	SpendWindows []BudgetWindow `json:"spend_windows,omitempty"`
 	// CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor
 	// override the merchant-wide invoice policy for customers bound here; nil defers
-	// to it. DelinquencyAmountFloor is in
+	// to it. DelinquencyGraceDays is 0 to 3650 days. DelinquencyAmountFloor is in
 	// PolicyCurrency, which it requires, and applies to debt in it.
 	CollectionThresholdAmount *int64 `json:"collection_threshold_amount,omitempty,string"`
 	DelinquencyGraceDays      *int   `json:"delinquency_grace_days,omitempty"`

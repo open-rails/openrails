@@ -265,6 +265,7 @@ Checks:
 - **J06** (PSP configuration): OR-J06-S01 to S06 and S08; S07 is in
   [imports](imports.md); S30, S31 and S60 to S65 are in
   [payment providers](payment-providers.md).
+- **J06** (configuration edits, `critical/merchant_config_edits_test.go`): OR-J06-S143 day settings past 3650 days refused.
 - Gaps: nothing covers a refused Vault document (previous version serving, its
   finding), a declaration beside Vault, the cross-replica reload, Vault down at start,
   the `configuration_change` admission or `ErrWriteUncertain`. These packages have no

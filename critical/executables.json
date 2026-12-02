@@ -1003,6 +1003,9 @@
     "OR-J06-S130": [
       "TestFindingAlerts/OR-J06-S130/a-delivery-whose-retries-run-out-raises-a-finding-and-waits-for-the-channel"
     ],
+    "OR-J06-S143": [
+      "TestMerchantConfigEdits/OR-J06-S143/day-settings-past-3650-days-are-refused-and-3650-is-accepted"
+    ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
     ],
