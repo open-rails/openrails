@@ -717,7 +717,7 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Equal(t, []glRow{recognized(sched.ID, sched.InvoiceLine, "termination", from, from.Add(-time.Microsecond), 9_000_000)}, recognitions(t, a.world, sched.ID))
 	})
 
-	t.Run("OR-J41-S13/a-prune-that-hides-booked-money-or-a-recognising-subscription-raises-a-finding-its-undo-resolves", func(t *testing.T) {
+	t.Run("OR-J41-S13/a-prune-that-hides-booked-money-or-a-recognising-subscription-raises-a-finding", func(t *testing.T) {
 		w := newWorld(t)
 		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "sale", DisplayName: "Sale", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
@@ -778,14 +778,6 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Equal(t, []string{"subscription:" + sub.String()}, findingRecords(t, w.alpha, subscriptions[0].ID))
 		require.Len(t, glFor(t, w, "payment", sold.Payment.ID.String()), 2, "the books keep what they booked until a person decides")
 
-		// The prune undone: its findings close.
-		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
-			_, err := reconcile.RollbackDestructiveRun(ctx, database, pruned.RunID, "critical")
-			return err
-		}))
-		require.Empty(t, append(findings("books.payment.pruned", ""), findings("books.subscription.pruned", "")...), "none stays open")
-		require.Len(t, findings("books.payment.pruned", "fixed"), 1)
-		require.Len(t, findings("books.subscription.pruned", "fixed"), 1)
 	})
 
 	t.Run("OR-J41-S14/an-end-before-the-schedule-exists-reaches-it", func(t *testing.T) {

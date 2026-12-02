@@ -58,8 +58,9 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse", disputeNMISameDay)
 	t.Run("OR-J46-S26/a-reprocessed-nmi-batch-books-an-entry-without-an-id-once", disputeNMIReprocessed)
 	t.Run("OR-J46-S27/a-failed-nmi-chargeback-match-is-retried-and-books-the-entry-once", disputeNMIMatchFails)
-	t.Run("OR-J46-S28/credits-bought-with-another-card-remain-spendable-after-a-chargeback", disputeOtherCardCredits)
+	t.Run("OR-J46-S28/a-chargeback-takes-its-credit-from-credit-bought-with-another-card", disputeOtherCardCredits)
 	t.Run("OR-J46-S29/another-provider-billed-subscription-on-the-card-keeps-its-paid-period", disputeOtherKeepsPaidPeriod)
+	t.Run("OR-J46-S30/a-chargeback-draws-other-lots-soonest-expiry-first-and-stops-at-zero", disputeCreditsOneBalance)
 }
 
 // finality is what a chargeback-canceled subscription's reads and resumes
@@ -823,6 +824,36 @@ func disputeFraudWarning(t *testing.T) {
 		require.Contains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
 		require.EqualValues(t, 1, standing(t, m.a, billing.ProgramVisaVAMP, m.a.clock.Now()).Count, "Visa counts the report once, refunded or not")
 	})
+	t.Run("spent-credits-allow-the-refund", func(t *testing.T) {
+		s := newCreditShop(t)
+		amount := int64(10_000_000)
+		payment, _ := s.buy(t, s.pack(t, "fraud-pack", amount, amount, 365), amount, "fraud-pack")
+		s.spend(t, amount, "spend-before-fraud-warning")
+		m := &mixedSale{a: s.a, p: s.p}
+		charge, intent := m.charge(t, payment)
+
+		startFleet(t, s.a.world)
+		m.notice(t, "evt_efw_spent_pack", "radar.early_fraud_warning.created", stripemock.Object{
+			"id": "issfr_spent_pack", "object": "radar.early_fraud_warning", "charge": charge,
+			"payment_intent": intent, "fraud_type": "made_with_stolen_card", "actionable": true,
+			"created": s.a.clock.Now().Unix(), "livemode": false,
+		})
+
+		var refund billing.Payment
+		require.Eventually(t, func() bool {
+			read, err := s.a.alpha.GetPayment(t.Context(), payment)
+			require.NoError(t, err)
+			if len(read.Refunds) != 1 || read.Refunds[0].Status != billing.PaymentSucceeded {
+				return false
+			}
+			refund = read.Refunds[0]
+			return true
+		}, 20*time.Second, 50*time.Millisecond, "the spent credits do not prevent a settled refund")
+		require.Equal(t, billing.PaymentRefund, refund.Kind)
+		require.EqualValues(t, -amount, refund.Amount)
+		require.Equal(t, billing.RefundFraudWarning, *refund.RefundReason)
+		require.EqualValues(t, 0, creditAdjustmentUnits(t, s.a.world, refund.ID.UUID()))
+	})
 	t.Run("a-disputed-charge-is-not-refunded", func(t *testing.T) {
 		m := newDisputedMembership(t)
 		startFleet(t, m.a.world)
@@ -1245,8 +1276,9 @@ func disputeBlockedCard(t *testing.T) {
 	require.Len(t, m.p.effects(t), charges+1, "only card B is charged")
 }
 
-// A chargeback removes the affected pack's unused credit. Credit bought with
-// another card remains spendable even when the first pack was partly spent.
+// Credits are one balance: a chargeback of a partly spent pack takes the
+// credit its cash bought from the pack's own lot, then from credit bought
+// with another card. Replaying it takes nothing more.
 func disputeOtherCardCredits(t *testing.T) {
 	s := newPostingShop(t)
 	a, w := s.a, s.a.world
@@ -1278,13 +1310,17 @@ func disputeOtherCardCredits(t *testing.T) {
 
 	dispute, reversal := s.chargeback(t, paymentA, "dp_card_a_credits", 1000)
 	waitDisputeJobs(t, a)
+	require.EqualValues(t, 10_000_000, creditAdjustmentUnits(t, w, reversal))
 	require.Zero(t, lotUnits(t, w, lotA.UUID()))
-	require.EqualValues(t, 8_000_000, lotUnits(t, w, lotB.UUID()))
-	balance(t, a.alpha, s.customer, 8_000_000, 0, 8_000_000)
+	require.EqualValues(t, 4_000_000, lotUnits(t, w, lotB.UUID()), "B's lot covers the 4 spent from A")
+	require.Equal(t, []int64{4_000_000}, lotLegs(t, w, lotB, "credit_breakage"), "B's money for them is released")
+	balance(t, a.alpha, s.customer, 4_000_000, 0, 4_000_000)
 
-	s.usage(t, 5_000_000, "use-card-b-credits")
+	s.usage(t, 3_000_000, "use-card-b-credits")
 	(&mixedSale{a: a, p: s.p}).notice(t, "evt_card_a_credits_replayed", "charge.dispute.created", dispute)
 	waitDisputeJobs(t, a)
+	applyLotReversal(t, w, paymentA.UUID(), reversal)
+	require.EqualValues(t, 10_000_000, creditAdjustmentUnits(t, w, reversal))
 	readA, err := a.alpha.GetPayment(t.Context(), paymentA)
 	require.NoError(t, err)
 	require.Len(t, readA.Refunds, 1)
@@ -1293,13 +1329,53 @@ func disputeOtherCardCredits(t *testing.T) {
 	readB, err := a.alpha.GetPayment(t.Context(), paymentB)
 	require.NoError(t, err)
 	require.Empty(t, readB.Refunds)
-	require.EqualValues(t, 3_000_000, lotUnits(t, w, lotB.UUID()))
+	require.EqualValues(t, 1_000_000, lotUnits(t, w, lotB.UUID()))
 	after, err := a.alpha.GetBalance(t.Context(), s.customer, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
-	require.EqualValues(t, 3_000_000, after.BalanceAmount)
-	require.EqualValues(t, 3_000_000, after.AvailableAmount)
+	require.EqualValues(t, 1_000_000, after.BalanceAmount)
+	require.EqualValues(t, 1_000_000, after.AvailableAmount)
 	require.Zero(t, after.PendingAmount)
 	require.Zero(t, after.OwedAmount)
+	booksAudited(t, w)
+}
+
+// A chargeback's shortfall comes out of the customer's other live lots,
+// soonest expiry first, paid or given, credit without expiry last. One the
+// balance cannot cover takes what is left, records it and owes nothing.
+func disputeCreditsOneBalance(t *testing.T) {
+	s := newPostingShop(t)
+	a, w := s.a, s.a.world
+	pack := func(key string, units int64, days int) (billing.PaymentID, billing.CreditGrantID) {
+		return s.buy(t, s.pack(t, key, units, units, days), units, key)
+	}
+	paymentA, lotA := pack("pack-a", 10_000_000, 365)
+	s.usage(t, 7_000_000, "use-pack-a")
+	require.EqualValues(t, 3_000_000, lotUnits(t, w, lotA.UUID()))
+	paymentLate, lotLate := pack("pack-late", 4_000_000, 200)
+	_, lotSoon := pack("pack-soon", 4_000_000, 30)
+	gift, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "goodwill"}})
+	require.NoError(t, err)
+	balance(t, a.alpha, s.customer, 13_000_000, 0, 13_000_000)
+
+	_, first := s.chargeback(t, paymentA, "dp_one_balance_a", 1000)
+	waitDisputeJobs(t, a)
+	require.EqualValues(t, 10_000_000, creditAdjustmentUnits(t, w, first))
+	require.Zero(t, lotUnits(t, w, lotA.UUID()))
+	require.Zero(t, lotUnits(t, w, lotSoon.UUID()), "the lot expiring soonest is drawn next")
+	require.EqualValues(t, 1_000_000, lotUnits(t, w, lotLate.UUID()))
+	require.EqualValues(t, 2_000_000, lotUnits(t, w, gift[0].ID.UUID()), "credit without expiry is drawn last")
+	balance(t, a.alpha, s.customer, 3_000_000, 0, 3_000_000)
+
+	_, second := s.chargeback(t, paymentLate, "dp_one_balance_late", 400)
+	waitDisputeJobs(t, a)
+	require.EqualValues(t, 3_000_000, creditAdjustmentUnits(t, w, second), "4 owed back, 3 left to take")
+	require.Zero(t, lotUnits(t, w, lotLate.UUID()))
+	require.Zero(t, lotUnits(t, w, gift[0].ID.UUID()))
+	after, err := a.alpha.GetBalance(t.Context(), s.customer, billing.GetBalanceParams{Currency: "USD"})
+	require.NoError(t, err)
+	require.Zero(t, after.BalanceAmount)
+	require.Zero(t, after.OwedAmount)
+	booksAudited(t, w)
 }
 
 // A chargeback blocks the card the charge was taken from, never the card the

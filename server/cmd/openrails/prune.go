@@ -16,8 +16,7 @@ import (
 //	openrails prune --merchant M [--psp ID|KEY] [--rail ...] [--since ... --until ...] [--expect-rows N]
 //	openrails prune list --merchant M
 //
-// A prune soft-deletes rows, stamping each with its run, so `openrails
-// undo-run` restores one made against a bad snapshot in one command.
+// A prune soft-deletes rows and records the run that affected them.
 func newPruneCmd() *cobra.Command {
 	var (
 		merchantSlug string
@@ -39,7 +38,7 @@ func newPruneCmd() *cobra.Command {
 			"confirmation --expect-rows N, equal to the number the plan reported, for one PSP at a time (--psp when several are " +
 			"armed). An empty provider roster refuses rather than matching everything. Payments prune only inside a --since/--until " +
 			"window the provider listed completely. A subscription that granted access, or a payment with protected " +
-			"dependents, is skipped. An applied prune is reversed in one step with `openrails undo-run --run <id>`.",
+			"dependents, is skipped. An applied prune records a maintenance run.",
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			cfg := hostconfig.Engine(c.Context())

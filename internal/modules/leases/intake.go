@@ -10,7 +10,7 @@ import (
 // located, then written to PostgreSQL. Its events join the sync's
 // settlement, which the event store takes once the sync committed.
 func (r *syncRun) intake(items []money.UsageItem) ([]money.UsageResult, error) {
-	in, err := r.money.PrepareUsageTx(r.ctx, r.q, r.settled, items)
+	in, err := r.money.PrepareUsageTx(r.ctx, r.q, r.settled, items, r.FX)
 	if err != nil {
 		return nil, err
 	}

@@ -55,29 +55,16 @@ ORDER BY t.invoice_line_id, t.currency;
 -- invoice line (NULL: usage revenue): what the spends released, less what the
 -- lot's reversals took back of it, plus what recoveries restored.
 SELECT t.revenue_schedule_id, t.invoice_id, t.invoice_line_id, sum(CASE
-    WHEN t.transfer_type = 'credit_released' THEN t.amount
-    WHEN t.operation = 'purchased_credit_refund' AND t.source = 'money_recognized' THEN -t.amount
-    WHEN t.source LIKE 'money\_recognized\_%restore:%' THEN t.amount
+    WHEN t.transfer_type IN ('credit_released', 'credit_breakage', 'usage_repaid') THEN t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('refund', 'chargeback')
+        AND (t.revenue_schedule_id IS NOT NULL OR t.transfer_type IN ('refund_recognized', 'chargeback_recognized')) THEN -t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('dispute_won', 'dispute_won_deferred') AND t.revenue_schedule_id IS NOT NULL
+        AND t.transfer_type = 'dispute_won' THEN t.amount
+    WHEN t.source = 'payment' AND t.operation = 'dispute_won' AND t.revenue_schedule_id IS NULL AND t.transfer_type = 'dispute_won'
+        THEN t.amount
     ELSE 0 END)::bigint AS held
 FROM billing.ledger_transfers t
 WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.credit_grant_id = sqlc.arg(credit_grant_id)::uuid AND t.book = 'general'
-GROUP BY t.revenue_schedule_id, t.invoice_id, t.invoice_line_id
-ORDER BY t.revenue_schedule_id NULLS LAST;
-
--- name: ListCreditReversalSchedules :many
--- What one reversal of a lot's payment took, per revenue schedule and its
--- invoice line (NULL: usage revenue's contra), that its recoveries have not
--- brought back: of its recognised part (contra) and of its deferred part.
-SELECT t.revenue_schedule_id, t.invoice_id, t.invoice_line_id,
-    COALESCE(sum(CASE WHEN t.source = 'money_recognized' AND t.transfer_type IN ('refund_recognized', 'chargeback_recognized') THEN t.amount
-        WHEN t.source <> 'money_recognized' AND c.account_type IN ('refunds', 'chargebacks') THEN -t.amount ELSE 0 END), 0)::bigint AS contra,
-    COALESCE(sum(CASE WHEN t.source = 'money_recognized' AND t.transfer_type IN ('refund_deferred', 'chargeback_deferred') THEN t.amount
-        WHEN t.source <> 'money_recognized' AND c.account_type = 'deferred_revenue' THEN -t.amount ELSE 0 END), 0)::bigint AS deferred
-FROM billing.ledger_transfers t
-JOIN billing.ledger_accounts c ON c.merchant_id = t.merchant_id AND c.id = t.credit_account_id
-WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.credit_grant_id = sqlc.arg(credit_grant_id)::uuid AND t.book = 'general'
-  AND (t.operation = 'purchased_credit_refund' AND t.source = 'money_recognized' AND t.source_id = sqlc.arg(reversal_id)::text
-    OR t.source IN ('money_recognized_restore:' || sqlc.arg(reversal_id)::text, 'money_recognized_deferred_restore:' || sqlc.arg(reversal_id)::text))
 GROUP BY t.revenue_schedule_id, t.invoice_id, t.invoice_line_id
 ORDER BY t.revenue_schedule_id NULLS LAST;
 
@@ -87,8 +74,8 @@ ORDER BY t.revenue_schedule_id NULLS LAST;
 -- lines.
 SELECT t.revenue_schedule_id::uuid AS revenue_schedule_id, sum(CASE
     WHEN t.transfer_type = 'credit_released' THEN t.amount
-    WHEN t.operation = 'purchased_credit_refund' AND t.source = 'money_recognized' THEN -t.amount
-    WHEN t.source LIKE 'money\_recognized\_%restore:%' THEN t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('refund', 'chargeback') AND t.transfer_type IN ('refund_recognized', 'chargeback_recognized', 'refund_deferred', 'chargeback_deferred') THEN -t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('dispute_won', 'dispute_won_deferred') AND t.transfer_type = 'dispute_won' THEN t.amount
     ELSE 0 END)::bigint AS held
 FROM billing.ledger_transfers t
 WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.book = 'general' AND t.revenue_schedule_id = ANY(sqlc.arg(revenue_schedule_ids)::uuid[])
@@ -105,8 +92,8 @@ ORDER BY t.revenue_schedule_id;
 -- revenue the books never recognise.
 SELECT t.invoice_id::uuid AS invoice_id, t.invoice_line_id::uuid AS invoice_line_id, t.currency, sum(CASE
     WHEN t.transfer_type = 'credit_released' THEN t.amount
-    WHEN t.operation = 'purchased_credit_refund' AND t.source = 'money_recognized' THEN -t.amount
-    WHEN t.source LIKE 'money\_recognized\_%restore:%' THEN t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('refund', 'chargeback') AND t.transfer_type IN ('refund_recognized', 'chargeback_recognized', 'refund_deferred', 'chargeback_deferred') THEN -t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('dispute_won', 'dispute_won_deferred') AND t.transfer_type = 'dispute_won' THEN t.amount
     ELSE 0 END)::bigint AS amount
 FROM billing.ledger_transfers t
 WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.book = 'general' AND t.credit_grant_id IS NOT NULL
@@ -115,8 +102,8 @@ WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.book = 'general' AND t.c
 GROUP BY t.invoice_id, t.invoice_line_id, t.currency
 HAVING sum(CASE
     WHEN t.transfer_type = 'credit_released' THEN t.amount
-    WHEN t.operation = 'purchased_credit_refund' AND t.source = 'money_recognized' THEN -t.amount
-    WHEN t.source LIKE 'money\_recognized\_%restore:%' THEN t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('refund', 'chargeback') AND t.transfer_type IN ('refund_recognized', 'chargeback_recognized', 'refund_deferred', 'chargeback_deferred') THEN -t.amount
+    WHEN t.source = 'payment' AND t.operation IN ('dispute_won', 'dispute_won_deferred') AND t.transfer_type = 'dispute_won' THEN t.amount
     ELSE 0 END) > 0
 ORDER BY t.invoice_id, t.invoice_line_id, t.currency;
 
@@ -227,16 +214,6 @@ SELECT EXISTS (
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
       AND next_recognition_at IS NOT NULL
 )::boolean AS live;
-
--- name: ResolvePrunedBooksFindings :many
--- A prune undone: the books' findings it raised close.
-UPDATE billing.operator_findings
-   SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
- WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-   AND finding_type IN ('books.payment.pruned', 'books.subscription.pruned')
-   AND cause_key = sqlc.arg(run_id)::text
-   AND status IN ('reconcile_required', 'requires_review')
-RETURNING id;
 
 -- name: SyncSubscriptionScheduleEnds :exec
 -- A subscription's schedules follow its end (books.SyncSubscriptionEnds): one

@@ -174,6 +174,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if database == nil {
 		return nil, fmt.Errorf("the database is required")
 	}
+	database.SetBusinessClock(clock.Now)
 	// OpenRails' and River's tables, before anything else touches the database.
 	migrationPool, releaseMigrationPool, err := database.MigrationPool(ctx)
 	if err == nil {

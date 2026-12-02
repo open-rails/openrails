@@ -81,7 +81,7 @@
     },
     {
       "method": "POST",
-      "path": "/v1/admin/customers/{customer_id}/limit-adjustments",
+      "path": "/v1/admin/customers/{customer_id}/limit-resets",
       "auth": "merchant",
       "feature": ""
     },

@@ -28,6 +28,12 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
+func encodeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
 // ProposalsOptions mirrors `openrails proposals`: which merchant, who acts,
 // and how to print.
 type ProposalsOptions struct {
@@ -297,7 +303,7 @@ func printProposals(w io.Writer, items []billing.Finding) {
 
 func printResults(w io.Writer, res billing.ProposalResults) {
 	if res.RunID != nil {
-		fmt.Fprintf(w, "approval run %s (reverse it with `openrails undo-run --run %s`)\n", res.RunID, res.RunID)
+		fmt.Fprintf(w, "approval run %s\n", res.RunID)
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tOUTCOME\tDETAIL")
