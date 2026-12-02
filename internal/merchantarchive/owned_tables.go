@@ -25,7 +25,6 @@ var ownedTables = []string{
 	"dashboard_configs",
 	"destructive_actions",
 	"destructive_holds",
-	"destructive_run_before_images",
 	"disputes",
 	"fraud_reports",
 	"idempotency_keys",

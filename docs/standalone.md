@@ -949,7 +949,7 @@ NMI merchant-defined field 20 and Stripe `openrails_book` mark this book's
 objects; an unknown object without the mark is a low finding
 (`evidence.quiet_foreign`).
 
-## Findings, proposals and undo
+## Findings, proposals and prune
 
 Writers commit a change and its effects together, and a customer's `openrails.customer_converge` job re-derives them; deadlines with no event are indexed due work in the hourly passes. Findings are `<plane>.<subject>[.<condition>]` in `billing.operator_findings`: `pull.*` (a mirror row against the provider, repaired by an approved proposal), `derive.*` (a grant effect against its source), `life.*` (a record against its clock), `consistency.*` (duplicates, mismatches, unbooked events), `notify.*` (a notice not sent) and `catalog.*` (a parked subscription's unmapped price). A finding resolves itself when the divergence goes, and raises console notifications and alerts. Unlandable provider subscriptions park (`GET /v1/merchant/parked-subscriptions`) until their price is mapped or customer linked.
 
@@ -964,19 +964,15 @@ openrails proposals runs    --merchant <name>
 
 Each proposal applies in its own transaction; a filtered set needs `--expect` equal to its size. One whose basis moved, or that ends access on evidence older than 7 days, is superseded. Disarmed destructive actions hold changes that end access or write to a provider (`destructive_actions_held`); readonly writes hold those that move money or write to a provider (`provider_writes_held`); each held proposal is reported in the results. Over HTTP: `/v1/merchant/pending-actions/proposals`, with the pending actions' permissions (approving and dismissing need a person: `403 person_required`).
 
-`openrails prune --merchant <name> [--psp] [--rail] [--since --until] [--expect-rows N]` retires the local subscriptions and payments a PSP no longer lists: without `--expect-rows` it is a plan; applying needs N equal to the plan, one PSP at a time, and an incomplete or empty provider read retires nothing. `prune` and approval runs reverse with one command:
+`openrails prune --merchant <name> [--psp] [--rail] [--since --until] [--expect-rows N]` retires the local subscriptions and payments a PSP no longer lists: without `--expect-rows` it is a plan; applying needs N equal to the plan, one PSP at a time, and an incomplete or empty provider read retires nothing. The maintenance record tracks the run’s coverage and results.
 
 ```sh
 openrails prune list --merchant <name>
-openrails undo-run --merchant <name> --run <id>                          # plan
-openrails undo-run --merchant <name> --run <id> --apply --expect-rows N
 ```
-
-An undo restores rows in one transaction (a row changed since keeps its newer state), supersedes the run's unfired intents, gives the access windows an approval run only bounded their end back (a revoked or removed window stays), and reports what it could not undo: provider writes already sent. It never touches the ledger, credit lots or logs. Undoing an approval run also disarms the merchant's destructive actions until it is armed again ([merchant controls](#merchant-controls)).
 
 ## Retention
 
-Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (the ledger, credit lots, payments, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, the before-images of destructive runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
+Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (the ledger, credit lots, payments, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
 
 | Table | Deleted |
 |---|---|
@@ -1034,7 +1030,7 @@ An archive carries each PSP's import date but none of the source's reads of it: 
 
 **Not backups:** the purge inventory (counts and document names only; after a
 purge, PITR is the only way back), a provider read (providers hold no access,
-grants or ledger) and `undo-run` (one operation).
+grants or ledger).
 
 **Deleting a merchant.** `openrails merchants delete` is soft: off the lists,
 credentials resolve nothing, records kept; `merchants restore` brings it back.
@@ -1077,7 +1073,7 @@ the merchant the token is bound to.
 | `openrails disputes attach` | book an unmatched NMI chargeback against the charge it disputes |
 | `openrails intents`, `openrails intents resolve`, `openrails intents cancel`, `openrails intents-log` | the provider intent ledger |
 | `openrails proposals list`, `proposals show`, `proposals approve`, `proposals dismiss`, `proposals foreign`, `proposals runs` | review what provider reads propose |
-| `openrails prune`, `openrails prune list`, `openrails undo-run` | retire what a PSP no longer lists; reverse a run |
+| `openrails prune`, `openrails prune list` | retire what a PSP no longer lists and inspect recorded runs |
 | `openrails destructive-holds list`, `openrails destructive-holds clear` | destructive-action breaker trips and erasure holds |
 | `openrails admin-lockouts unlock <user-id>` | end an administrator's lockout |
 | `openrails workers [--json]` | job health from River's tables |

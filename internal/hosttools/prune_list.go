@@ -27,8 +27,7 @@ type PruneListOptions struct {
 	Out        io.Writer
 }
 
-// PruneList shows this merchant's prune runs, newest first — the ids
-// `openrails undo-run --run` takes.
+// PruneList shows this merchant's prune runs, newest first.
 func PruneList(ctx context.Context, logger *slog.Logger, opts PruneListOptions) error {
 	if ctx == nil {
 		ctx = context.Background()

@@ -99,14 +99,13 @@ RETURNING id;
 -- What keeps a merchant's book from moving, empty when nothing does: a
 -- destructive action whose effect may still land (an ordinary catalog or
 -- configuration edit aside), an open incident the book would escape, and for
--- a restore (undo_since set) a prune or approval run that can still be undone
--- and ran after undo_since.
+-- a restore, a prune or approval run still in progress.
 SELECT COALESCE(CASE
  WHEN EXISTS(SELECT 1 FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND state IN ('reserved','started','uncertain')
    AND NOT (kind='configuration_change' OR kind='catalog_change' AND action_key LIKE 'catalog:%')) THEN 'destructive_actions'
  WHEN EXISTS(SELECT 1 FROM billing.destructive_holds WHERE cleared_at IS NULL AND (scope='deployment' OR merchant_id=sqlc.arg(merchant_id)::uuid OR scope_key IN (SELECT 'actor:'||actor_key FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid))) THEN 'destructive_holds'
- WHEN sqlc.narg(undo_since)::timestamptz IS NOT NULL AND EXISTS(SELECT 1 FROM billing.maintenance_runs WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind IN ('prune','approval')
-   AND status<>'reversed' AND (finished_at IS NULL OR finished_at>sqlc.narg(undo_since)::timestamptz)) THEN 'maintenance_runs'
+ WHEN sqlc.arg(restoring)::boolean AND EXISTS(SELECT 1 FROM billing.maintenance_runs WHERE merchant_id=sqlc.arg(merchant_id)::uuid
+   AND kind IN ('prune','approval') AND status='running') THEN 'maintenance_runs'
 END,'')::text AS barrier;
 
 -- Only read enough eligible memberships to decide this ceiling. Each source
