@@ -366,10 +366,11 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	// July's boundary, a later sale and a spend have landed.
 	a.clock.Advance(10*24*time.Hour + time.Hour)
 	require.False(t, runPass(t, fleet))
-	june := billing.QueryMetricsParams{Measures: []string{"recognized_revenue", "credits_sold", "cash"}, By: []string{"account"}, Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-06-30"}}
+	june := billing.QueryMetricsParams{Measures: []string{"recognized_revenue", "cash"}, By: []string{"account"}, Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-06-30"}}
+	sold := billing.QueryMetricsParams{Measures: []string{"credits_sold"}, By: []string{"product_id"}, Range: june.Range}
 	held := billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"account"}, Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-06-25"}}
 	read := func(q billing.QueryMetricsParams) []map[string]any { return metricTable(t, a.alpha, q) }
-	before, heldBefore := read(june), read(held)
+	before, soldBefore, heldBefore := read(june), read(sold), read(held)
 	require.NotEmpty(t, keyed(t, heldBefore, "balance", "account"))
 
 	a.clock.Advance(time.Date(2026, time.July, 2, 0, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
@@ -377,5 +378,6 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	s.buy(t, s.pack(t, "s19-later", 11_000_000, 10_000_000, 30), 10_000_000, "s19-later")
 	s.spend(t, 1_000_000, "s19-later-spend")
 	require.ElementsMatch(t, before, read(june), "a past month reads what it read then")
+	require.ElementsMatch(t, soldBefore, read(sold), "a past month's credits sold read what they read then")
 	require.ElementsMatch(t, heldBefore, read(held), "a past balance reads what it read then")
 }
