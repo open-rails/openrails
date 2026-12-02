@@ -1775,7 +1775,7 @@ WHERE i.merchant_id=$1::uuid
       SELECT 1 FROM billing.scheduled_changes c
       WHERE c.merchant_id=i.merchant_id AND c.subscription_id=i.subscription_id
         AND c.merchant_id=$1::uuid
-        AND c.status IN ('scheduled','blocked')
+        AND c.status='scheduled'
         AND c.id::text=i.payload->'renewal'->>'scheduled_change_id'
     )
   )

@@ -17,7 +17,81 @@ import (
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
+
+// pushPage bounds the pushes one transaction queues.
+const pushPage = 100
+
+// ScanPushes queues the pushes due for every live migration: the
+// provider-run subscribers in their last period before their move. The
+// billing pass runs it; a migration's creation runs PushDue at once.
+func (s *PriceMigrationService) ScanPushes(ctx context.Context) error {
+	var afterAt *time.Time
+	var afterMerchant, afterID *uuid.UUID
+	var failed []error
+	for {
+		rows, err := s.db.Gen(ctx).ListLivePriceMigrations(ctx, gen.ListLivePriceMigrationsParams{AfterAt: afterAt, AfterMerchantID: afterMerchant, AfterID: afterID, RowLimit: pushPage})
+		if err != nil {
+			return errors.Join(append(failed, err)...)
+		}
+		for _, row := range rows {
+			if err := s.PushDue(merchant.WithID(ctx, billing.MerchantID(row.MerchantID)), billing.PriceMigrationID(row.ID)); err != nil {
+				failed = append(failed, fmt.Errorf("price migration %s: %w", row.ID, err))
+			}
+		}
+		if len(rows) < pushPage {
+			return errors.Join(failed...)
+		}
+		last := rows[len(rows)-1]
+		afterAt, afterMerchant, afterID = &last.CreatedAt, &last.MerchantID, &last.ID
+	}
+}
+
+// PushDue queues the migration's pushes due now, a page per transaction:
+// each provider-run subscriber whose period ends at or after its move, with
+// no change of its own pending and no push yet.
+func (s *PriceMigrationService) PushDue(ctx context.Context, id billing.PriceMigrationID) error {
+	if s.pushes == nil {
+		return errors.New("price migration: provider pushes are not wired")
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	row, err := s.db.Gen(ctx).GetPriceMigration(ctx, gen.GetPriceMigrationParams{MerchantID: mid.UUID(), ID: id.UUID()})
+	if err != nil {
+		return err
+	}
+	m := row.BillingPriceMigration
+	after := uuid.Nil
+	for {
+		page, err := s.db.Gen(ctx).ListMigrationPushesDue(ctx, gen.ListMigrationPushesDueParams{MerchantID: mid.UUID(), ID: m.ID, AfterID: after, RowLimit: pushPage})
+		if err != nil || len(page) == 0 {
+			return err
+		}
+		err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			d := s.db.NewWithPgxTx(tx)
+			for _, row := range page {
+				sub, err := models.SubscriptionFromGen(row)
+				if err != nil {
+					return err
+				}
+				if err := s.pushes.QueuePush(ctx, d, m.ID, sub, m.ToPriceID, s.now()); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if len(page) < pushPage {
+			return nil
+		}
+		after = page[len(page)-1].ID
+	}
+}
 
 // MovePush is what one push of a migration's move came to.
 type MovePush struct {
@@ -25,8 +99,9 @@ type MovePush struct {
 	Until time.Time
 	// Blocked is why the provider cannot take the move; the move is blocked.
 	Blocked string
-	// Resolution is what happened otherwise: pushed, applied, skipped (with
-	// its reason) or the move's status when it had already resolved.
+	// Superseded is why the push is no longer needed.
+	Superseded string
+	// Resolution is what happened otherwise: pushed or applied.
 	Resolution string
 }
 
@@ -49,118 +124,159 @@ func refusePush(reason, detail string, args ...any) error {
 // raises, one per migration and reason: nothing retries it.
 const MigrationBlockedFindingType = "life.price_migration.blocked"
 
-// PushMove carries one scheduled move to its provider: the body of its
-// price_migration_push operation. A move that no longer applies is skipped,
-// one the provider already carries is applied, one before the subscription's
-// last period before effective_at waits. An error is a push to retry.
-func (s *PriceMigrationService) PushMove(ctx context.Context, changeID uuid.UUID) (MovePush, error) {
+// PushSuperseded is why a subscriber's push is no longer needed: its
+// migration was canceled, or it is gone from the migration's prices. Empty
+// when it still is.
+func (s *PriceMigrationService) PushSuperseded(ctx context.Context, migrationID, subscriptionID uuid.UUID) (string, error) {
+	_, _, _, reason, err := s.pushSubject(ctx, migrationID, subscriptionID)
+	return reason, err
+}
+
+// pushSubject reads a push's migration, subscriber and move, or why it is no
+// longer needed.
+func (s *PriceMigrationService) pushSubject(ctx context.Context, migrationID, subscriptionID uuid.UUID) (gen.BillingPriceMigration, *models.Subscription, *Move, string, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return MovePush{}, err
+		return gen.BillingPriceMigration{}, nil, nil, "", err
 	}
-	row, err := s.db.Gen(ctx).GetScheduledChange(ctx, gen.GetScheduledChangeParams{MerchantID: mid.UUID(), ID: changeID})
+	row, err := s.db.Gen(ctx).GetPriceMigration(ctx, gen.GetPriceMigrationParams{MerchantID: mid.UUID(), ID: migrationID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return gen.BillingPriceMigration{}, nil, nil, "the price migration is gone", nil
+	}
 	if err != nil {
-		return MovePush{}, err
+		return gen.BillingPriceMigration{}, nil, nil, "", err
 	}
-	change := models.ScheduledChangeFromGen(row)
-	if change.Status != models.ScheduledChangeScheduled {
-		return MovePush{Resolution: string(change.Status)}, nil
+	m := row.BillingPriceMigration
+	if m.CanceledAt != nil {
+		return m, nil, nil, "the price migration was canceled", nil
 	}
-	sub, err := s.subscriptions.GetByID(ctx, change.SubscriptionID)
+	sub, err := s.subscriptions.GetByID(ctx, subscriptionID)
 	if db.IsNotFound(err) {
-		return s.skip(ctx, change, "the subscription is gone")
+		return m, nil, nil, "the subscription is gone", nil
 	}
+	if err != nil {
+		return m, nil, nil, "", err
+	}
+	if sub.PriceID == m.ToPriceID {
+		return m, sub, nil, "the subscription bills the migration's price", nil
+	}
+	move, err := migrationMove(ctx, s.db, sub)
+	if err != nil {
+		return m, nil, nil, "", err
+	}
+	if move == nil || move.Migration.ID != m.ID {
+		return m, sub, nil, "the subscription left the migration's prices", nil
+	}
+	return m, sub, move, "", nil
+}
+
+// PushMove carries one subscriber's move to its provider: the body of its
+// price_migration_push operation. A canceled migration, or a subscriber gone
+// from its prices, needs no push; one before its last period before the
+// move, or with a change of its own pending, waits. An error is a push to
+// retry.
+func (s *PriceMigrationService) PushMove(ctx context.Context, migrationID, subscriptionID uuid.UUID) (MovePush, error) {
+	m, sub, move, superseded, err := s.pushSubject(ctx, migrationID, subscriptionID)
+	if err != nil || superseded != "" {
+		return MovePush{Superseded: superseded}, err
+	}
+	if move.Blocked != "" && move.Blocked != migrationBlockedRailPushFailed {
+		return s.block(ctx, m, sub, &pushRefusal{Reason: move.Blocked})
+	}
+	pending, err := PendingChange(ctx, s.db, sub.ID)
 	if err != nil {
 		return MovePush{}, err
 	}
 	switch {
-	case sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod:
-		return s.skip(ctx, change, "the subscription is "+string(sub.Status))
-	case sub.PriceID == change.PriceID:
-		// The push landed before its database write.
-		if err := s.resolveMove(ctx, change, func(ctx context.Context, d *db.DB) error {
-			return ApplyChange(ctx, d, change.ID, s.now())
-		}); err != nil {
-			return MovePush{}, err
-		}
-		return MovePush{Resolution: "applied"}, nil
-	case sub.PriceID != change.FromPriceID:
-		return s.skip(ctx, change, "the subscription left the source price")
-	case deferredPushRequired(change.EffectiveAt, sub):
+	case sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.IsZero():
+		return s.block(ctx, m, sub, &pushRefusal{Reason: migrationBlockedRailPushFailed, Detail: "subscription's current period end is unknown"})
+	case pending != nil:
+		// Its own change comes first: look again once its renewal is past.
+		return MovePush{Until: *sub.CurrentPeriodEndsAt}, nil
+	case sub.CurrentPeriodEndsAt.Before(move.EffectiveAt):
 		return MovePush{Until: *sub.CurrentPeriodEndsAt}, nil
 	}
-	source, err := s.prices.GetByID(ctx, change.FromPriceID)
-	if db.IsNotFound(err) {
-		return s.skip(ctx, change, "the source price is gone")
-	}
+	source, err := s.prices.GetByID(ctx, sub.PriceID)
 	if err != nil {
 		return MovePush{}, err
 	}
-	target, err := s.prices.GetByID(ctx, change.PriceID)
-	if db.IsNotFound(err) {
-		return s.skip(ctx, change, "the target price is gone")
-	}
+	product, err := catalog.NewProductService(s.db).GetByID(ctx, move.Target.ProductID)
 	if err != nil {
 		return MovePush{}, err
 	}
-	if target.Archived {
-		return s.skip(ctx, change, "the target price is archived")
+	switch sub.Rail {
+	case models.RailStripe:
+		err = s.pushStripe(ctx, m.ID, sub, source, move.Target)
+	default:
+		err = s.pushNMI(ctx, m.ID, sub, move.Target, product)
 	}
-	product, err := catalog.NewProductService(s.db).GetByID(ctx, target.ProductID)
-	if err != nil {
-		return MovePush{}, err
-	}
-	capability, err := s.capability(ctx, sub)
-	if err != nil {
-		return MovePush{}, err
-	}
-	switch capability {
-	case capabilityEngine:
-		// The renewal applies it.
-		return MovePush{Resolution: "engine"}, nil
-	case capabilityUserAction:
-		return s.block(ctx, change, sub, &pushRefusal{Reason: migrationBlockedRailUserAction, Detail: "no declared account reaches the subscription's provider"})
-	}
-	err = s.push(ctx, capability, sub, source, target, product, change)
 	if refused := (*pushRefusal)(nil); errors.As(err, &refused) {
-		return s.block(ctx, change, sub, refused)
+		return s.block(ctx, m, sub, refused)
 	}
 	if err != nil {
 		return MovePush{}, err
 	}
-	return MovePush{Resolution: "pushed"}, nil
+	if sub.Rail == models.RailStripe {
+		return MovePush{Resolution: "pushed"}, nil
+	}
+	return MovePush{Resolution: "applied"}, nil
 }
 
-// skip and block end a move that will not happen, under the subscription's
-// lock.
-func (s *PriceMigrationService) skip(ctx context.Context, change *models.ScheduledChange, reason string) (MovePush, error) {
-	err := s.resolveMove(ctx, change, func(ctx context.Context, d *db.DB) error {
-		return resolved(ctx, d.Gen(ctx), s.now())(d.Gen(ctx).SkipScheduledChange(ctx, gen.SkipScheduledChangeParams{MerchantID: change.MerchantID, ID: change.ID, Reason: reason}))
-	})
-	return MovePush{Resolution: "skipped: " + reason}, err
+// pushNMI points the gateway schedule's amount at the target (schedule and
+// plan_payments untouched, read back) and moves the subscription now: NMI
+// bills the new amount from its next rebill. Nothing is charged here.
+func (s *PriceMigrationService) pushNMI(ctx context.Context, migration uuid.UUID, sub *models.Subscription, target *models.Price, targetProduct *models.Product) error {
+	if s.nmi == nil {
+		return fmt.Errorf("nmi pusher not configured")
+	}
+	if err := s.nmi.PushPlanAmount(ctx, sub, target.Currency, target.Amount); err != nil {
+		return err
+	}
+	return s.applyNow(ctx, migration, sub.ID, sub.PriceID, target, targetProduct)
 }
 
-// block ends a move its provider refuses for good and raises the
-// migration's finding for that reason in the same transaction.
-func (s *PriceMigrationService) block(ctx context.Context, change *models.ScheduledChange, sub *models.Subscription, refused *pushRefusal) (MovePush, error) {
-	err := s.resolveMove(ctx, change, func(ctx context.Context, d *db.DB) error {
-		q := d.Gen(ctx)
-		if err := resolved(ctx, q, s.now())(q.BlockScheduledChange(ctx, gen.BlockScheduledChangeParams{MerchantID: change.MerchantID, ID: change.ID, Reason: refused.Reason})); err != nil {
+// pushStripe plants a Stripe subscription schedule switching at the current
+// period end (no proration, no anchor move, same seats), idempotent on the
+// move; converge applies the change from Stripe's truth.
+func (s *PriceMigrationService) pushStripe(ctx context.Context, migration uuid.UUID, sub *models.Subscription, source, target *models.Price) error {
+	if s.stripe == nil {
+		return fmt.Errorf("stripe pusher not configured")
+	}
+	targetStripeID, _ := target.GetStripeConfig()
+	sourceStripeID, _ := source.GetStripeConfig()
+	if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.IsZero() {
+		return refusePush(migrationBlockedRailPushFailed, "subscription's current period start is unknown")
+	}
+	key := migration.String() + ":" + sub.ID.String()
+	return s.stripe.ScheduleSubscriptionPriceChange(ctx, key, sub.RailSubscriptionID, sourceStripeID, targetStripeID, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt, target.RecurringCycleDays())
+}
+
+// applyNow moves the subscription to the target now, as the migration's
+// move; its access re-derives at the next renewal grant.
+func (s *PriceMigrationService) applyNow(ctx context.Context, migration, subscriptionID, from uuid.UUID, target *models.Price, targetProduct *models.Product) error {
+	ctx = subscriptionlog.WithPriceMigration(ctx, migration)
+	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		repo := NewSubscriptionRepo(s.db.NewWithPgxTx(tx))
+		sub, err := repo.GetByIDForUpdate(ctx, subscriptionID)
+		if err != nil {
 			return err
 		}
-		return s.raiseMigrationBlocked(ctx, d, change, sub, refused)
+		if sub.PriceID != from {
+			return fmt.Errorf("apply now: the subscription's price changed")
+		}
+		sub.PriceID, sub.ProductID = target.ID, targetProduct.ID
+		if err := repo.UpdateAt(ctx, sub, s.now()); err != nil {
+			return fmt.Errorf("apply now: %w", err)
+		}
+		return nil
 	})
-	return MovePush{Blocked: refused.Reason}, err
 }
 
-// raiseMigrationBlocked opens, or observes again, the finding of moves the
-// migration's provider refused for one reason, and alerts the operator once.
-func (s *PriceMigrationService) raiseMigrationBlocked(ctx context.Context, d *db.DB, change *models.ScheduledChange, sub *models.Subscription, refused *pushRefusal) error {
-	if change.PriceMigrationID == nil {
-		return nil
-	}
+// block ends a push its provider can never take and raises the migration's
+// finding for that reason, alerting the operator once.
+func (s *PriceMigrationService) block(ctx context.Context, m gen.BillingPriceMigration, sub *models.Subscription, refused *pushRefusal) (MovePush, error) {
 	evidence, err := json.Marshal(map[string]any{
-		"price_migration_id":   billing.PriceMigrationID(*change.PriceMigrationID).String(),
+		"price_migration_id":   billing.PriceMigrationID(m.ID).String(),
 		"subscription_id":      billing.SubscriptionID(sub.ID).String(),
 		"rail":                 string(sub.Rail),
 		"psp_id":               billing.PSPID(sub.PspID).String(),
@@ -169,17 +285,16 @@ func (s *PriceMigrationService) raiseMigrationBlocked(ctx context.Context, d *db
 		"detail":               refused.Detail,
 	})
 	if err != nil {
-		return err
+		return MovePush{}, err
 	}
 	action := "The provider cannot move these subscriptions to the migration's price, and nothing retries it: they keep billing their old price. " + blockedRemedy(refused.Reason)
-	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{
-		MerchantID: change.MerchantID, FindingType: MigrationBlockedFindingType, SubjectKey: billing.PriceMigrationID(*change.PriceMigrationID).String() + "/" + refused.Reason,
+	if _, err := findings.Raise(ctx, s.db.Gen(ctx), findings.Observation{
+		MerchantID: m.MerchantID, FindingType: MigrationBlockedFindingType, SubjectKey: billing.PriceMigrationID(m.ID).String() + "/" + refused.Reason,
 		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-	})
-	if err != nil {
-		return fmt.Errorf("raise %s: %w", MigrationBlockedFindingType, err)
+	}); err != nil {
+		return MovePush{}, fmt.Errorf("raise %s: %w", MigrationBlockedFindingType, err)
 	}
-	return nil
+	return MovePush{Blocked: refused.Reason}, nil
 }
 
 func blockedRemedy(reason string) string {
@@ -198,21 +313,15 @@ func blockedRemedy(reason string) string {
 	return "Check the subscription at its provider, then migrate it again."
 }
 
-// resolveMove runs one transition of change under its subscription's lock; one
-// that lost to another resolution is no error.
-func (s *PriceMigrationService) resolveMove(ctx context.Context, change *models.ScheduledChange, transition func(context.Context, *db.DB) error) error {
-	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := s.db.NewWithPgxTx(tx)
-		if _, err := NewSubscriptionRepo(d).GetByIDForUpdate(ctx, change.SubscriptionID); err != nil && !db.IsNotFound(err) {
-			return err
-		}
-		return transition(ctx, d)
-	})
-	if errors.Is(err, errChangeNotScheduled) {
-		return nil
+// PushedMigration is the migration whose push carried sub to price, when its
+// provider switched it: a planted Stripe schedule. Nil otherwise.
+func PushedMigration(ctx context.Context, d *db.DB, sub *models.Subscription, price uuid.UUID) (*uuid.UUID, error) {
+	id, err := d.Gen(ctx).GetPushedMigrationForPrice(ctx, gen.GetPushedMigrationForPriceParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, PriceID: price})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
 	if err != nil {
-		return fmt.Errorf("price migration: resolve move %s: %w", change.ID, err)
+		return nil, err
 	}
-	return nil
+	return &id, nil
 }

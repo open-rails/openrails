@@ -71,7 +71,6 @@ var registry = []Spec{
 	{Type: "life.payments.rebill_failure_spike", Label: "Rebill failures spiked", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.payments.system_errors", Label: "Provider system errors", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.price_migration.blocked", Label: "Price migration blocked", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertWebhook},
-	{Type: "life.price_migration.stopped", Label: "Price migration stopped", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.provider_cancel.held", Label: "Provider cancellations held", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.provider_intent.abandoned", Label: "Provider operations abandoned", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.provider_intent.stuck", Label: "Provider operations stuck", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},

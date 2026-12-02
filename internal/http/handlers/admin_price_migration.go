@@ -9,8 +9,7 @@ import (
 )
 
 // Price migrations move subscribers to another price at their renewal; a
-// subscription's pending move is its scheduled_change, which a change back
-// to its current price clears.
+// subscription's pending move reads as its scheduled_change.
 
 func priceMigrationsReady(r *httprequest.Request) bool {
 	if r.State.PriceMigrationService == nil {
@@ -93,7 +92,7 @@ func GetPriceMigration(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// CancelPriceMigration cancels its still-scheduled moves.
+// CancelPriceMigration stops its moves not yet applied or pushed.
 func CancelPriceMigration(r *httprequest.Request) {
 	id, ok := priceMigrationIDParam(r)
 	if !ok || !priceMigrationsReady(r) {

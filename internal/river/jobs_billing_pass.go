@@ -171,11 +171,16 @@ var billingScanBudgets = map[string]time.Duration{
 	KindStoredCardRefreshDue:          time.Hour,
 	KindOperationWakes:                DefaultTimeout,
 	KindStripeFees:                    DefaultTimeout,
+	KindPriceMigrationPushes:          DefaultTimeout,
 }
 
 // KindStripeFees is the scan that reads the processor fees of the Stripe
 // charges, refunds and disputes queued in stripe_fee_reads.
 const KindStripeFees = "openrails.stripe_fees"
+
+// KindPriceMigrationPushes queues the pushes of live price migrations'
+// provider-run subscribers in their last period before their move.
+const KindPriceMigrationPushes = "openrails.price_migration_pushes"
 
 // ScanBudget is a scan's budget inside the pass.
 func ScanBudget(kind string) time.Duration { return billingScanBudgets[kind] }

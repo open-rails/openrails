@@ -72,7 +72,8 @@ INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status, cancel_type,
      from_current_period_ends_at, to_current_period_ends_at, from_payment_method_id, to_payment_method_id, method_version_id,
      from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts,
-     from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id)
+     from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id,
+     from_price_id, to_price_id, price_migration_id)
 VALUES ($1::uuid, $2::uuid, $3::text, $4::timestamptz,
         $5::text, $6::text, $7::text, $8::text,
         $9::timestamptz, $10::timestamptz,
@@ -82,7 +83,8 @@ VALUES ($1::uuid, $2::uuid, $3::text, $4::timestamptz,
         $18::int, $19::int,
         $20::int, $21::int,
         $22::timestamptz, $23::timestamptz,
-        $24::text, $25::text, $26::text, $27::uuid)
+        $24::text, $25::text, $26::text, $27::uuid,
+        $28::uuid, $29::uuid, $30::uuid)
 `
 
 type InsertSubscriptionChangeParams struct {
@@ -113,6 +115,9 @@ type InsertSubscriptionChangeParams struct {
 	Actor                   *string
 	Executor                *string
 	OperationID             *uuid.UUID
+	FromPriceID             *uuid.UUID
+	ToPriceID               *uuid.UUID
+	PriceMigrationID        *uuid.UUID
 }
 
 func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscriptionChangeParams) error {
@@ -144,6 +149,9 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 		arg.Actor,
 		arg.Executor,
 		arg.OperationID,
+		arg.FromPriceID,
+		arg.ToPriceID,
+		arg.PriceMigrationID,
 	)
 	return err
 }

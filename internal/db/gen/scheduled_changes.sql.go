@@ -15,7 +15,7 @@ import (
 const applyScheduledChange = `-- name: ApplyScheduledChange :one
 UPDATE billing.scheduled_changes SET status = 'applied', applied_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND status = 'scheduled'
-RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
+RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, status, created_at, applied_at, canceled_at, invoker, reason
 `
 
 type ApplyScheduledChangeParams struct {
@@ -36,51 +36,7 @@ func (q *Queries) ApplyScheduledChange(ctx context.Context, arg ApplyScheduledCh
 		&i.Quantity,
 		&i.UnitMrr,
 		&i.EffectiveAt,
-		&i.Source,
-		&i.PriceMigrationID,
 		&i.Status,
-		&i.BlockedReason,
-		&i.AcknowledgedShortNotice,
-		&i.CreatedAt,
-		&i.AppliedAt,
-		&i.CanceledAt,
-		&i.Invoker,
-		&i.Reason,
-	)
-	return i, err
-}
-
-const blockScheduledChange = `-- name: BlockScheduledChange :one
-UPDATE billing.scheduled_changes SET status = 'blocked', blocked_reason = $1::text
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND status = 'scheduled'
-  AND source = 'migration'
-RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
-`
-
-type BlockScheduledChangeParams struct {
-	Reason     string
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// A migration's move its provider refused: terminal.
-func (q *Queries) BlockScheduledChange(ctx context.Context, arg BlockScheduledChangeParams) (BillingScheduledChange, error) {
-	row := q.db.QueryRow(ctx, blockScheduledChange, arg.Reason, arg.MerchantID, arg.ID)
-	var i BillingScheduledChange
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.SubscriptionID,
-		&i.FromPriceID,
-		&i.PriceID,
-		&i.Quantity,
-		&i.UnitMrr,
-		&i.EffectiveAt,
-		&i.Source,
-		&i.PriceMigrationID,
-		&i.Status,
-		&i.BlockedReason,
-		&i.AcknowledgedShortNotice,
 		&i.CreatedAt,
 		&i.AppliedAt,
 		&i.CanceledAt,
@@ -91,10 +47,9 @@ func (q *Queries) BlockScheduledChange(ctx context.Context, arg BlockScheduledCh
 }
 
 const cancelScheduledChange = `-- name: CancelScheduledChange :one
-
 UPDATE billing.scheduled_changes SET status = 'canceled', canceled_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND status = 'scheduled'
-RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
+RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, status, created_at, applied_at, canceled_at, invoker, reason
 `
 
 type CancelScheduledChangeParams struct {
@@ -103,8 +58,6 @@ type CancelScheduledChangeParams struct {
 	ID         uuid.UUID
 }
 
-// Each transition out of scheduled answers the change, so a migration's move
-// can settle its migration in the same transaction.
 func (q *Queries) CancelScheduledChange(ctx context.Context, arg CancelScheduledChangeParams) (BillingScheduledChange, error) {
 	row := q.db.QueryRow(ctx, cancelScheduledChange, arg.Now, arg.MerchantID, arg.ID)
 	var i BillingScheduledChange
@@ -117,70 +70,7 @@ func (q *Queries) CancelScheduledChange(ctx context.Context, arg CancelScheduled
 		&i.Quantity,
 		&i.UnitMrr,
 		&i.EffectiveAt,
-		&i.Source,
-		&i.PriceMigrationID,
 		&i.Status,
-		&i.BlockedReason,
-		&i.AcknowledgedShortNotice,
-		&i.CreatedAt,
-		&i.AppliedAt,
-		&i.CanceledAt,
-		&i.Invoker,
-		&i.Reason,
-	)
-	return i, err
-}
-
-const createBlockedScheduledChange = `-- name: CreateBlockedScheduledChange :one
-INSERT INTO billing.scheduled_changes (
-    merchant_id, subscription_id, from_price_id, price_id, unit_mrr, effective_at,
-    source, price_migration_id, status, blocked_reason, acknowledged_short_notice
-) VALUES (
-    $1::uuid, $2::uuid, $3::uuid,
-    $4::uuid, $5::bigint, $6::timestamptz,
-    'migration', $7::uuid, 'blocked', $8::text, false
-)
-RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
-`
-
-type CreateBlockedScheduledChangeParams struct {
-	MerchantID       uuid.UUID
-	SubscriptionID   uuid.UUID
-	FromPriceID      uuid.UUID
-	PriceID          uuid.UUID
-	UnitMrr          int64
-	EffectiveAt      time.Time
-	PriceMigrationID uuid.UUID
-	BlockedReason    string
-}
-
-// A migration's move its provider cannot take: terminal.
-func (q *Queries) CreateBlockedScheduledChange(ctx context.Context, arg CreateBlockedScheduledChangeParams) (BillingScheduledChange, error) {
-	row := q.db.QueryRow(ctx, createBlockedScheduledChange,
-		arg.MerchantID,
-		arg.SubscriptionID,
-		arg.FromPriceID,
-		arg.PriceID,
-		arg.UnitMrr,
-		arg.EffectiveAt,
-		arg.PriceMigrationID,
-		arg.BlockedReason,
-	)
-	var i BillingScheduledChange
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.SubscriptionID,
-		&i.FromPriceID,
-		&i.PriceID,
-		&i.Quantity,
-		&i.UnitMrr,
-		&i.EffectiveAt,
-		&i.Source,
-		&i.PriceMigrationID,
-		&i.Status,
-		&i.BlockedReason,
-		&i.AcknowledgedShortNotice,
 		&i.CreatedAt,
 		&i.AppliedAt,
 		&i.CanceledAt,
@@ -194,34 +84,31 @@ const createScheduledChange = `-- name: CreateScheduledChange :one
 
 INSERT INTO billing.scheduled_changes (
     merchant_id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at,
-    source, price_migration_id, status, acknowledged_short_notice, invoker, reason, created_at
+    status, invoker, reason, created_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
     $4::uuid, $5::int, $6::bigint, $7::timestamptz,
-    $8::text, $9::uuid, 'scheduled', $10::bool,
-    $11::text, $12::text, $13::timestamptz
+    'scheduled', $8::text, $9::text, $10::timestamptz
 )
-RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
+RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, status, created_at, applied_at, canceled_at, invoker, reason
 `
 
 type CreateScheduledChangeParams struct {
-	MerchantID              uuid.UUID
-	SubscriptionID          uuid.UUID
-	FromPriceID             uuid.UUID
-	PriceID                 uuid.UUID
-	Quantity                *int32
-	UnitMrr                 int64
-	EffectiveAt             time.Time
-	Source                  string
-	PriceMigrationID        *uuid.UUID
-	AcknowledgedShortNotice bool
-	Invoker                 *string
-	Reason                  *string
-	CreatedAt               time.Time
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	FromPriceID    uuid.UUID
+	PriceID        uuid.UUID
+	Quantity       *int32
+	UnitMrr        int64
+	EffectiveAt    time.Time
+	Invoker        *string
+	Reason         *string
+	CreatedAt      time.Time
 }
 
-// billing.scheduled_changes: a subscription's change waiting for its renewal.
-// At most one is scheduled per subscription (scheduled_changes_subscription_id_key).
+// billing.scheduled_changes: a customer's or staff's change waiting for its
+// renewal. At most one is scheduled per subscription
+// (scheduled_changes_subscription_id_key).
 func (q *Queries) CreateScheduledChange(ctx context.Context, arg CreateScheduledChangeParams) (BillingScheduledChange, error) {
 	row := q.db.QueryRow(ctx, createScheduledChange,
 		arg.MerchantID,
@@ -231,9 +118,6 @@ func (q *Queries) CreateScheduledChange(ctx context.Context, arg CreateScheduled
 		arg.Quantity,
 		arg.UnitMrr,
 		arg.EffectiveAt,
-		arg.Source,
-		arg.PriceMigrationID,
-		arg.AcknowledgedShortNotice,
 		arg.Invoker,
 		arg.Reason,
 		arg.CreatedAt,
@@ -248,11 +132,7 @@ func (q *Queries) CreateScheduledChange(ctx context.Context, arg CreateScheduled
 		&i.Quantity,
 		&i.UnitMrr,
 		&i.EffectiveAt,
-		&i.Source,
-		&i.PriceMigrationID,
 		&i.Status,
-		&i.BlockedReason,
-		&i.AcknowledgedShortNotice,
 		&i.CreatedAt,
 		&i.AppliedAt,
 		&i.CanceledAt,
@@ -263,7 +143,7 @@ func (q *Queries) CreateScheduledChange(ctx context.Context, arg CreateScheduled
 }
 
 const getPendingScheduledChange = `-- name: GetPendingScheduledChange :one
-SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
+SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, status, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
   AND status = 'scheduled'
 `
@@ -285,11 +165,7 @@ func (q *Queries) GetPendingScheduledChange(ctx context.Context, arg GetPendingS
 		&i.Quantity,
 		&i.UnitMrr,
 		&i.EffectiveAt,
-		&i.Source,
-		&i.PriceMigrationID,
 		&i.Status,
-		&i.BlockedReason,
-		&i.AcknowledgedShortNotice,
 		&i.CreatedAt,
 		&i.AppliedAt,
 		&i.CanceledAt,
@@ -300,7 +176,7 @@ func (q *Queries) GetPendingScheduledChange(ctx context.Context, arg GetPendingS
 }
 
 const getScheduledChange = `-- name: GetScheduledChange :one
-SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
+SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, status, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -321,11 +197,7 @@ func (q *Queries) GetScheduledChange(ctx context.Context, arg GetScheduledChange
 		&i.Quantity,
 		&i.UnitMrr,
 		&i.EffectiveAt,
-		&i.Source,
-		&i.PriceMigrationID,
 		&i.Status,
-		&i.BlockedReason,
-		&i.AcknowledgedShortNotice,
 		&i.CreatedAt,
 		&i.AppliedAt,
 		&i.CanceledAt,
@@ -335,42 +207,8 @@ func (q *Queries) GetScheduledChange(ctx context.Context, arg GetScheduledChange
 	return i, err
 }
 
-const listMigrationMoves = `-- name: ListMigrationMoves :many
-SELECT subscription_id FROM billing.scheduled_changes
-WHERE merchant_id = $1::uuid AND price_migration_id = $2::uuid
-  AND subscription_id = ANY($3::uuid[])
-`
-
-type ListMigrationMovesParams struct {
-	MerchantID       uuid.UUID
-	PriceMigrationID uuid.UUID
-	SubscriptionIds  []uuid.UUID
-}
-
-// The subscriptions among ids a migration already made a move for, of any
-// status: a walk reaches each once.
-func (q *Queries) ListMigrationMoves(ctx context.Context, arg ListMigrationMovesParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listMigrationMoves, arg.MerchantID, arg.PriceMigrationID, arg.SubscriptionIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var subscription_id uuid.UUID
-		if err := rows.Scan(&subscription_id); err != nil {
-			return nil, err
-		}
-		items = append(items, subscription_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listPendingScheduledChanges = `-- name: ListPendingScheduledChanges :many
-SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
+SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, status, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
 WHERE merchant_id = $1::uuid AND subscription_id = ANY($2::uuid[])
   AND status = 'scheduled'
 `
@@ -399,11 +237,7 @@ func (q *Queries) ListPendingScheduledChanges(ctx context.Context, arg ListPendi
 			&i.Quantity,
 			&i.UnitMrr,
 			&i.EffectiveAt,
-			&i.Source,
-			&i.PriceMigrationID,
 			&i.Status,
-			&i.BlockedReason,
-			&i.AcknowledgedShortNotice,
 			&i.CreatedAt,
 			&i.AppliedAt,
 			&i.CanceledAt,
@@ -418,142 +252,4 @@ func (q *Queries) ListPendingScheduledChanges(ctx context.Context, arg ListPendi
 		return nil, err
 	}
 	return items, nil
-}
-
-const listScheduledMigrationChanges = `-- name: ListScheduledMigrationChanges :many
-SELECT merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason FROM billing.scheduled_changes
-WHERE merchant_id = $1::uuid AND price_migration_id = $2::uuid
-  AND status = 'scheduled'
-ORDER BY id
-`
-
-type ListScheduledMigrationChangesParams struct {
-	MerchantID       uuid.UUID
-	PriceMigrationID uuid.UUID
-}
-
-func (q *Queries) ListScheduledMigrationChanges(ctx context.Context, arg ListScheduledMigrationChangesParams) ([]BillingScheduledChange, error) {
-	rows, err := q.db.Query(ctx, listScheduledMigrationChanges, arg.MerchantID, arg.PriceMigrationID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingScheduledChange
-	for rows.Next() {
-		var i BillingScheduledChange
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.SubscriptionID,
-			&i.FromPriceID,
-			&i.PriceID,
-			&i.Quantity,
-			&i.UnitMrr,
-			&i.EffectiveAt,
-			&i.Source,
-			&i.PriceMigrationID,
-			&i.Status,
-			&i.BlockedReason,
-			&i.AcknowledgedShortNotice,
-			&i.CreatedAt,
-			&i.AppliedAt,
-			&i.CanceledAt,
-			&i.Invoker,
-			&i.Reason,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const settlePriceMigration = `-- name: SettlePriceMigration :exec
-UPDATE billing.destructive_actions a
-SET state = 'succeeded', finished_at = $1::timestamptz,
-    completion_sequence = coalesce(a.completion_sequence, nextval('billing.destructive_actions_admission_sequence_seq'::regclass))
-FROM billing.price_migrations m
-WHERE m.merchant_id = $2::uuid AND m.id = $3::uuid
-  AND a.merchant_id = m.merchant_id AND a.id = m.destructive_action_id
-  AND a.state IN ('started', 'uncertain') AND a.result = 'migration:' || m.id::text || ':prepared'
-  AND NOT EXISTS (SELECT 1 FROM billing.scheduled_changes s
-                  WHERE s.merchant_id = m.merchant_id AND s.price_migration_id = m.id AND s.status = 'scheduled')
-`
-
-type SettlePriceMigrationParams struct {
-	Now              time.Time
-	MerchantID       uuid.UUID
-	PriceMigrationID uuid.UUID
-}
-
-// A migration's command succeeds once Create recorded its every move and the
-// last of them resolved. A failed command, or one already finished, is left.
-func (q *Queries) SettlePriceMigration(ctx context.Context, arg SettlePriceMigrationParams) error {
-	_, err := q.db.Exec(ctx, settlePriceMigration, arg.Now, arg.MerchantID, arg.PriceMigrationID)
-	return err
-}
-
-const skipScheduledChange = `-- name: SkipScheduledChange :one
-UPDATE billing.scheduled_changes SET status = 'skipped', blocked_reason = $1::text
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND status = 'scheduled'
-  AND source = 'migration'
-RETURNING merchant_id, id, subscription_id, from_price_id, price_id, quantity, unit_mrr, effective_at, source, price_migration_id, status, blocked_reason, acknowledged_short_notice, created_at, applied_at, canceled_at, invoker, reason
-`
-
-type SkipScheduledChangeParams struct {
-	Reason     string
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// A migration's move that no longer applies (the subscription ended or left
-// the source price, or the target is gone): terminal.
-func (q *Queries) SkipScheduledChange(ctx context.Context, arg SkipScheduledChangeParams) (BillingScheduledChange, error) {
-	row := q.db.QueryRow(ctx, skipScheduledChange, arg.Reason, arg.MerchantID, arg.ID)
-	var i BillingScheduledChange
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.SubscriptionID,
-		&i.FromPriceID,
-		&i.PriceID,
-		&i.Quantity,
-		&i.UnitMrr,
-		&i.EffectiveAt,
-		&i.Source,
-		&i.PriceMigrationID,
-		&i.Status,
-		&i.BlockedReason,
-		&i.AcknowledgedShortNotice,
-		&i.CreatedAt,
-		&i.AppliedAt,
-		&i.CanceledAt,
-		&i.Invoker,
-		&i.Reason,
-	)
-	return i, err
-}
-
-const supersedeMovePushes = `-- name: SupersedeMovePushes :exec
-UPDATE billing.provider_intents
-SET status = 'superseded', last_failure_reason = 'the move resolved', lease_expires_at = NULL, updated_at = now()
-WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
-  AND intent_type = 'price_migration_push' AND payload->>'scheduled_change_id' = $3::uuid::text
-  AND status IN ('pending', 'failed_retryable')
-`
-
-type SupersedeMovePushesParams struct {
-	MerchantID        uuid.UUID
-	SubscriptionID    uuid.UUID
-	ScheduledChangeID uuid.UUID
-}
-
-// A resolved move's push still waiting is no longer needed; one in flight
-// finds its move resolved.
-func (q *Queries) SupersedeMovePushes(ctx context.Context, arg SupersedeMovePushesParams) error {
-	_, err := q.db.Exec(ctx, supersedeMovePushes, arg.MerchantID, arg.SubscriptionID, arg.ScheduledChangeID)
-	return err
 }

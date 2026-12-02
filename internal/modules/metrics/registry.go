@@ -1143,7 +1143,8 @@ const decidedBefore = `COALESCE(ev.decided_at < w.starts_at, false)`
 // renewalsFrom is each renewal still ahead of a live subscription: at its
 // period's end and every cycle after it until the range's end (@to), its
 // price's cycle as mrrhistory.PriceCycle reads it, d.k counting them from 0,
-// each with the scheduled change in force at it.
+// each with the scheduled change, or the price migration's move, in force at
+// it.
 const renewalsFrom = `billing.subscriptions s
 		JOIN billing.subscription_mrr sm ON sm.merchant_id = s.merchant_id AND sm.subscription_id = s.id
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
@@ -1163,7 +1164,8 @@ const renewalsFrom = `billing.subscriptions s
 			ELSE make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
 		LEFT JOIN billing.scheduled_changes sc ON sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
 			AND sc.status = 'scheduled' AND sc.effective_at <= d.due_at
-		LEFT JOIN billing.prices np ON np.merchant_id = sc.merchant_id AND np.id = sc.price_id`
+		LEFT JOIN LATERAL ` + migrationMoveOfS + ` mv ON mv.effective_at <= d.due_at
+		LEFT JOIN billing.prices np ON np.merchant_id = s.merchant_id AND np.id = COALESCE(sc.price_id, mv.price_id)`
 
 // monthSeconds is a month's seconds, 30.4375 days: a forecast's month.
 const monthSeconds = "2629800.0"
@@ -1173,9 +1175,10 @@ const monthSeconds = "2629800.0"
 const renewalsWhere = `s.deleted_at IS NULL AND sm.mrr > 0 AND s.current_period_ends_at > @as_of AND (sm.ends_at IS NULL OR sm.ends_at > @as_of)`
 
 // renewalNet is what a renewal will charge as scheduled: none at or after a
-// scheduled end, a scheduled change's price and seats where it applies.
+// scheduled end, a scheduled change's or migration move's price and seats
+// where it applies.
 const renewalNet = `CASE WHEN sm.ends_at IS NOT NULL AND d.due_at >= sm.ends_at THEN 0
-		ELSE COALESCE(np.amount, pr.amount) * greatest(COALESCE(sc.quantity, s.quantity), 1) END`
+		ELSE COALESCE(np.amount, pr.amount) * greatest(COALESCE(sc.quantity, mv.quantity, s.quantity), 1) END`
 
 // UnitMoney marks a measure whose cells are MoneyCell values: exact native
 // units of the row's currency (the registry scale, not always millionths).

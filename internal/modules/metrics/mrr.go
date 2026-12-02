@@ -464,8 +464,8 @@ FROM (
 // events (each line from the later of it and the decision, less at the
 // reversal) before each edge. While a downgrade of it is pending (created
 // before the edge, neither applied nor canceled before it) and no cancel is,
-// what its MRR there exceeds the target's by counts, read at each edge. A
-// blocked or skipped migration move never counts.
+// what its MRR there exceeds the target's by counts, read at each edge; a
+// price migration's move still pending counts from its rule's creation.
 func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	if len(leaves) != 1 || leaves[0].Name != "committed_loss" {
 		return stmt{}, fmt.Errorf("metrics: committed compiles committed_loss alone (registry bug)")
@@ -505,8 +505,14 @@ func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
   FROM billing.scheduled_changes x
   JOIN billing.subscriptions s ON s.merchant_id = x.merchant_id AND s.id = x.subscription_id
   JOIN billing.prices p ON p.merchant_id = x.merchant_id AND p.id = x.price_id
-  WHERE x.merchant_id = ` + m + ` AND x.status IN ('scheduled', 'applied', 'canceled') AND x.created_at < ` + last + ` AND x.created_at <= ` + asOf + `
+  WHERE x.merchant_id = ` + m + ` AND x.created_at < ` + last + ` AND x.created_at <= ` + asOf + `
     AND (x.status = 'scheduled' OR COALESCE(x.applied_at, x.canceled_at) >= ` + first + `)` + changes + `
+  UNION ALL
+  SELECT mv.subscription_id, mv.subscription_id, mv.created_at, NULL::timestamptz, p.currency,
+         least(mv.unit_mrr::numeric * mv.quantity, 1000000000000000)::bigint
+  FROM ` + migrationMovesSQL(m) + ` mv
+  JOIN billing.prices p ON p.merchant_id = ` + m + ` AND p.id = mv.price_id
+  WHERE mv.created_at < ` + last + ` AND mv.created_at <= ` + asOf + changes + `
 ), d AS (
   SELECT v.k, v.currency, greatest(v.level - v.target, 0) AS amount
   FROM (
@@ -708,10 +714,10 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure, del delinq
 	return stmt{family: FamRisk, sql: sql, args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
 
-// scheduledChangesSQL is the merchant's scheduled changes that move MRR,
-// priced now: the target's MRR for its seats less the subscription's, from
-// the renewal on or after the change's date (subscription_id, customer_id,
-// currency, effective_at, amount).
+// scheduledChangesSQL is the merchant's scheduled changes and price
+// migration moves that move MRR, priced now: the target's MRR for its seats
+// less the subscription's, from the renewal on or after the change's date
+// (subscription_id, customer_id, currency, effective_at, amount).
 func scheduledChangesSQL(m string) string {
 	return `(SELECT x.subscription_id, x.customer_id, x.currency, x.effective_at, x.target - x.mrr AS amount
     FROM (SELECT sm.subscription_id, sm.customer_id, sm.currency, sm.mrr, greatest(s.current_period_ends_at, c.effective_at) AS effective_at,
@@ -720,7 +726,15 @@ func scheduledChangesSQL(m string) string {
           JOIN billing.subscription_mrr sm ON sm.merchant_id = c.merchant_id AND sm.subscription_id = c.subscription_id
           JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id
           JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
-          WHERE c.merchant_id = ` + m + ` AND c.status = 'scheduled' AND sm.mrr > 0 AND sm.ends_at IS NULL AND p.currency = sm.currency) x
+          WHERE c.merchant_id = ` + m + ` AND c.status = 'scheduled' AND sm.mrr > 0 AND sm.ends_at IS NULL AND p.currency = sm.currency
+          UNION ALL
+          SELECT sm.subscription_id, sm.customer_id, sm.currency, sm.mrr, greatest(s.current_period_ends_at, mv.effective_at),
+                 least(mv.unit_mrr::numeric * mv.quantity, 1000000000000000)::bigint
+          FROM ` + migrationMovesSQL(m) + ` mv
+          JOIN billing.subscription_mrr sm ON sm.merchant_id = ` + m + ` AND sm.subscription_id = mv.subscription_id
+          JOIN billing.subscriptions s ON s.merchant_id = ` + m + ` AND s.id = mv.subscription_id
+          JOIN billing.prices p ON p.merchant_id = ` + m + ` AND p.id = mv.price_id
+          WHERE sm.mrr > 0 AND sm.ends_at IS NULL AND p.currency = sm.currency) x
     WHERE x.target <> x.mrr)`
 }
 

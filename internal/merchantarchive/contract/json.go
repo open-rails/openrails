@@ -39,7 +39,7 @@ var acceptedRenewalJSON = object(map[string]jsonRule{
 	"from_price_id": uuidValue, "from_product_id": uuidValue, "price_id": uuidValue, "product_id": uuidValue,
 	"product_name": textValue, "quantity": integerValue, "amount": moneyStringValue, "currency": textValue,
 	"period_start": textValue, "period_end": textValue, "access_duration_hours": nullable(integerValue), "provider_access_default": booleanValue,
-	"scheduled_change_id": uuidValue, "recurring_interval_months": integerValue, "calendar_anchor": textValue, "calendar_access_default": booleanValue,
+	"scheduled_change_id": uuidValue, "price_migration_id": uuidValue, "recurring_interval_months": integerValue, "calendar_anchor": textValue, "calendar_access_default": booleanValue,
 })
 
 // mandateJSON is the mandate lineage an operation cites; it is not card data.

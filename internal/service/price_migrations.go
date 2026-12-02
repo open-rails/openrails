@@ -4,105 +4,45 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/logx"
 )
 
-// CreatePriceMigration admits the migration as one command, its subscribers
-// and the sources it archives, archives the sources first, so no one buys
-// them while the cohort is counted, then records it. An archive that fails
-// is a warning on the migration, never a refusal of what happened. Once a
-// source is archived the migration is recorded even if the caller leaves;
-// should recording fail, the command stays open and the identical retry
-// records it under the same units.
+// CreatePriceMigration records the migration's rule, then, outliving the
+// caller, archives its sources as ordinary catalog edits, tells its
+// subscribers and queues the pushes due now. An archive that fails is a
+// warning on the migration, never a refusal. Repeating the request answers
+// the same migration and sends any notice still unsent.
 func (s *Service) CreatePriceMigration(ctx context.Context, p billing.CreatePriceMigrationParams) (*billing.PriceMigration, error) {
 	migrations := s.rt.PriceMigrationService
 	if migrations == nil {
 		return nil, errors.New("price migration service unavailable")
 	}
-	pending, prior, err := migrations.Admit(ctx, p)
+	pending, err := migrations.Create(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	if prior != nil {
-		// A replay: what the first left on sale is archived under its command.
-		for _, id := range pending.Archive {
-			if _, err := s.archiveUnder(ctx, pending.Action, id); err != nil {
-				prior.Warnings = append(prior.Warnings, archiveWarning(id, err))
-			}
-		}
-		return prior, nil
-	}
-	if len(pending.Archive) > 0 {
-		ctx = context.WithoutCancel(ctx)
-	}
+	ctx = context.WithoutCancel(ctx)
 	var warnings []string
-	archived := false
 	for _, id := range pending.Archive {
-		did, err := s.archiveUnder(ctx, pending.Action, id)
-		if err != nil {
-			warnings = append(warnings, archiveWarning(id, err))
+		if _, err := s.UpdatePrice(ctx, id, billing.UpdatePriceParams{Archived: catalog.Value(true)}); err != nil {
+			warnings = append(warnings, fmt.Sprintf("price %s is still on sale: archiving it failed (%v); archive it, then migrate its new subscribers", id, err))
 		}
-		archived = archived || did
 	}
-	migration, err := migrations.Record(ctx, pending)
+	id := pending.Migration.ID
+	if err := migrations.Notify(ctx, id); err != nil {
+		return nil, fmt.Errorf("price migration %s is recorded, but telling its subscribers failed (%w); repeat the request to tell the rest", id, err)
+	}
+	if err := migrations.PushDue(ctx, id); err != nil {
+		// The billing pass queues them.
+		migrations.Log.WarnContext(ctx, "price migration: queueing pushes failed", logx.Err(err), "price_migration_id", id.UUID())
+	}
+	migration, err := migrations.Get(ctx, id)
 	if err != nil {
-		return nil, migrations.Abandon(ctx, pending, archived, err)
+		return nil, err
 	}
 	migration.Warnings = append(migration.Warnings, warnings...)
 	return migration, nil
-}
-
-func archiveWarning(id billing.PriceID, err error) string {
-	return fmt.Sprintf("price %s is still on sale: archiving it failed (%v); archive it, then migrate its new subscribers", id, err)
-}
-
-// archiveUnder archives a source as any catalog edit does, under the catalog
-// lock and owning the field, as part of the command action admitted: it
-// spends no unit of its own and leaves the command to finish. A catalog
-// moved since its plan is planned again. It reports whether it archived.
-func (s *Service) archiveUnder(ctx context.Context, action *destructive.Action, id billing.PriceID) (bool, error) {
-	archived := true
-	for attempt := 1; ; attempt++ {
-		scope, err := catalogReadLocked(ctx, s, func(ctx context.Context, read *Service) (*catalogAdmission, error) {
-			mid, err := merchant.Require(ctx)
-			if err != nil {
-				return nil, err
-			}
-			before, err := readCatalogState(ctx, read.catalogDatabase().Gen(ctx), mid.UUID())
-			if err != nil {
-				return nil, err
-			}
-			objects, err := priceEditPlan(id, UpdatePriceRequest{Archived: &archived})(ctx, read, before)
-			if err != nil {
-				return nil, err
-			}
-			targets := map[catalogObject]bool{}
-			for _, obj := range objects {
-				targets[obj] = true
-			}
-			return &catalogAdmission{before: before, targets: targets, action: action, outer: true}, nil
-		})
-		if err != nil {
-			return false, err
-		}
-		if len(scope.targets) == 0 {
-			return false, nil
-		}
-		// The mutation itself, not the command around it, which would retry
-		// this stale plan.
-		_, err = s.deactivatePriceCommand(context.WithValue(ctx, catalogAdmissionKey{}, scope), id)
-		switch {
-		case err == nil:
-			return true, nil
-		case !errors.Is(err, errCatalogSnapshotMoved):
-			return false, err
-		case attempt == maxCatalogSnapshotAttempts:
-			return false, apperr.New(http.StatusConflict, billing.CodeCatalogRevisionConflict, "the catalog kept changing while archiving the source; retry")
-		}
-	}
 }

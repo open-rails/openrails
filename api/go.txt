@@ -564,7 +564,6 @@ pkg openrails/billing, const CodePlatformVaultMixedClass ErrorCode = "platform_v
 pkg openrails/billing, const CodePlatformVaultUnavailable ErrorCode = "platform_vault_unavailable"
 pkg openrails/billing, const CodePriceChangeCurrencyMismatch ErrorCode = "price_change_currency_mismatch"
 pkg openrails/billing, const CodePriceChangeTargetArchived ErrorCode = "price_change_target_archived"
-pkg openrails/billing, const CodePriceIncreaseNoticeTooShort ErrorCode = "price_increase_notice_too_short"
 pkg openrails/billing, const CodePriceKeyCadenceConflict ErrorCode = "price_key_cadence_conflict"
 pkg openrails/billing, const CodePriceKeyNotFound ErrorCode = "price_key_not_found"
 pkg openrails/billing, const CodePriceMigrationInProgress ErrorCode = "price_migration_in_progress"
@@ -934,11 +933,6 @@ pkg openrails/billing, const MessageSending MessageStatus = "sending"
 pkg openrails/billing, const MessageSent MessageStatus = "sent"
 pkg openrails/billing, const MessageTestEnvironment MessageStatus = "test_environment"
 pkg openrails/billing, const MessageUnavailable MessageError = "unavailable"
-pkg openrails/billing, const MigrationBlocked PriceMigrationDisposition = "blocked"
-pkg openrails/billing, const MigrationCancelAtPeriodEnd MigrationFallback = "cancel_at_period_end"
-pkg openrails/billing, const MigrationKeepGrandfathered MigrationFallback = "keep_grandfathered"
-pkg openrails/billing, const MigrationScheduled PriceMigrationDisposition = "scheduled"
-pkg openrails/billing, const MigrationSkipped PriceMigrationDisposition = "skipped"
 pkg openrails/billing, const NetworkAmex CardNetwork = "amex"
 pkg openrails/billing, const NetworkDiners CardNetwork = "diners"
 pkg openrails/billing, const NetworkDiscover CardNetwork = "discover"
@@ -1796,7 +1790,6 @@ pkg openrails/billing, type CreatePriceMigrationParams struct
 pkg openrails/billing, type CreatePriceMigrationParams struct, AcknowledgeShortNotice bool `json:"acknowledge_short_notice,omitempty"`
 pkg openrails/billing, type CreatePriceMigrationParams struct, ArchiveSource *bool `json:"archive_source,omitempty"`
 pkg openrails/billing, type CreatePriceMigrationParams struct, EffectiveAt time.Time `json:"effective_at,omitzero"`
-pkg openrails/billing, type CreatePriceMigrationParams struct, FallbackPolicy MigrationFallback `json:"fallback_policy,omitempty"`
 pkg openrails/billing, type CreatePriceMigrationParams struct, FromPriceID PriceID `json:"from_price_id,omitzero"`
 pkg openrails/billing, type CreatePriceMigrationParams struct, PriceKey string `json:"price_key,omitempty"`
 pkg openrails/billing, type CreatePriceMigrationParams struct, ProductKey string `json:"product_key,omitempty"`
@@ -3139,7 +3132,6 @@ pkg openrails/billing, type MetricsThreshold struct, From *time.Time `json:"from
 pkg openrails/billing, type MetricsThreshold struct, Label string `json:"label"`
 pkg openrails/billing, type MetricsThreshold struct, Until *time.Time `json:"until,omitempty"`
 pkg openrails/billing, type MetricsThreshold struct, Value float64 `json:"value"`
-pkg openrails/billing, type MigrationFallback string
 pkg openrails/billing, type MyInvoicePayURLParams struct
 pkg openrails/billing, type MyInvoicePayURLParams struct, Embedded bool `json:"embedded"`
 pkg openrails/billing, type NamingConfig struct
@@ -3690,53 +3682,44 @@ pkg openrails/billing, type PriceListParams struct, ProductKey string `form:"pro
 pkg openrails/billing, type PriceListParams struct, Recurring *bool `form:"recurring"`
 pkg openrails/billing, type PriceListParams struct, embedded PageRequest
 pkg openrails/billing, type PriceMigration struct
+pkg openrails/billing, type PriceMigration struct, AcknowledgedShortNotice bool `json:"acknowledged_short_notice"`
 pkg openrails/billing, type PriceMigration struct, Applied int `json:"applied"`
 pkg openrails/billing, type PriceMigration struct, Blocked int `json:"blocked"`
 pkg openrails/billing, type PriceMigration struct, Canceled int `json:"canceled"`
 pkg openrails/billing, type PriceMigration struct, CanceledAt *time.Time `json:"canceled_at"`
 pkg openrails/billing, type PriceMigration struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type PriceMigration struct, EffectiveAt time.Time `json:"effective_at"`
-pkg openrails/billing, type PriceMigration struct, FallbackPolicy MigrationFallback `json:"fallback_policy"`
 pkg openrails/billing, type PriceMigration struct, FromPriceID *PriceID `json:"from_price_id"`
 pkg openrails/billing, type PriceMigration struct, ID PriceMigrationID `json:"id"`
 pkg openrails/billing, type PriceMigration struct, Matched int `json:"matched"`
-pkg openrails/billing, type PriceMigration struct, Preparing bool `json:"preparing"`
+pkg openrails/billing, type PriceMigration struct, NoticeEndsAt *time.Time `json:"notice_ends_at"`
 pkg openrails/billing, type PriceMigration struct, PriceKey *string `json:"price_key"`
 pkg openrails/billing, type PriceMigration struct, ProductKey *string `json:"product_key"`
+pkg openrails/billing, type PriceMigration struct, Pushed int `json:"pushed"`
 pkg openrails/billing, type PriceMigration struct, Scheduled int `json:"scheduled"`
-pkg openrails/billing, type PriceMigration struct, Skipped int `json:"skipped"`
 pkg openrails/billing, type PriceMigration struct, ToPriceID PriceID `json:"to_price_id"`
 pkg openrails/billing, type PriceMigration struct, Warnings []string `json:"warnings"`
 pkg openrails/billing, type PriceMigrationCancel struct
 pkg openrails/billing, type PriceMigrationCancel struct, Canceled int `json:"canceled"`
 pkg openrails/billing, type PriceMigrationCancel struct, PriceMigration PriceMigration `json:"price_migration"`
 pkg openrails/billing, type PriceMigrationCancel struct, RailReleaseRequired []SubscriptionID `json:"rail_release_required"`
-pkg openrails/billing, type PriceMigrationDisposition string
 pkg openrails/billing, type PriceMigrationID [16]byte
 pkg openrails/billing, type PriceMigrationListParams struct
 pkg openrails/billing, type PriceMigrationListParams struct, IDs []PriceMigrationID `form:"ids,comma"`
 pkg openrails/billing, type PriceMigrationListParams struct, PriceKey string `form:"price_key"`
 pkg openrails/billing, type PriceMigrationListParams struct, ProductKey string `form:"product_key"`
 pkg openrails/billing, type PriceMigrationListParams struct, embedded PageRequest
-pkg openrails/billing, type PriceMigrationOutcome struct
-pkg openrails/billing, type PriceMigrationOutcome struct, Disposition PriceMigrationDisposition `json:"disposition"`
-pkg openrails/billing, type PriceMigrationOutcome struct, Rail Rail `json:"rail"`
-pkg openrails/billing, type PriceMigrationOutcome struct, Reason *string `json:"reason"`
-pkg openrails/billing, type PriceMigrationOutcome struct, SubscriptionID SubscriptionID `json:"subscription_id"`
 pkg openrails/billing, type PriceMigrationPreview struct
 pkg openrails/billing, type PriceMigrationPreview struct, Blocked int `json:"blocked"`
 pkg openrails/billing, type PriceMigrationPreview struct, ByRail map[string]*PriceMigrationRailCounts `json:"by_rail"`
-pkg openrails/billing, type PriceMigrationPreview struct, Classified int `json:"classified"`
 pkg openrails/billing, type PriceMigrationPreview struct, EffectiveAt time.Time `json:"effective_at"`
 pkg openrails/billing, type PriceMigrationPreview struct, Matched int `json:"matched"`
-pkg openrails/billing, type PriceMigrationPreview struct, Outcomes []PriceMigrationOutcome `json:"outcomes"`
+pkg openrails/billing, type PriceMigrationPreview struct, NoticeEndsAt *time.Time `json:"notice_ends_at"`
 pkg openrails/billing, type PriceMigrationPreview struct, Scheduled int `json:"scheduled"`
-pkg openrails/billing, type PriceMigrationPreview struct, Skipped int `json:"skipped"`
 pkg openrails/billing, type PriceMigrationPreview struct, ToPriceID *PriceID `json:"to_price_id"`
 pkg openrails/billing, type PriceMigrationRailCounts struct
 pkg openrails/billing, type PriceMigrationRailCounts struct, Auto int `json:"auto"`
 pkg openrails/billing, type PriceMigrationRailCounts struct, RequiresAction int `json:"requires_action"`
-pkg openrails/billing, type PriceMigrationRailCounts struct, Skipped int `json:"skipped"`
 pkg openrails/billing, type PriceProvider struct
 pkg openrails/billing, type PriceProvider struct, AccessDurationDefault bool `json:"access_duration_default"`
 pkg openrails/billing, type PriceProvider struct, Drift []DriftField `json:"drift"`
@@ -4295,6 +4278,7 @@ pkg openrails/billing, type SubscriptionHistoryBillingState struct, GraceEndsAt 
 pkg openrails/billing, type SubscriptionHistoryBillingState struct, LastRetryAt *time.Time `json:"last_retry_at,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryBillingState struct, NextRetryAt *time.Time `json:"next_retry_at,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryBillingState struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
+pkg openrails/billing, type SubscriptionHistoryBillingState struct, PriceID *PriceID `json:"price_id,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryBillingState struct, RetryAttempts *int `json:"retry_attempts,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryBillingState struct, TransientRetries *int `json:"transient_retries,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryChange struct
@@ -4302,6 +4286,7 @@ pkg openrails/billing, type SubscriptionHistoryChange struct, CardVersionID stri
 pkg openrails/billing, type SubscriptionHistoryChange struct, Decision string `json:"decision,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryChange struct, From SubscriptionHistoryBillingState `json:"from"`
 pkg openrails/billing, type SubscriptionHistoryChange struct, Kind string `json:"kind"`
+pkg openrails/billing, type SubscriptionHistoryChange struct, PriceMigrationID *PriceMigrationID `json:"price_migration_id,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryChange struct, To SubscriptionHistoryBillingState `json:"to"`
 pkg openrails/billing, type SubscriptionHistoryCoverage struct
 pkg openrails/billing, type SubscriptionHistoryCoverage struct, Gaps []string `json:"gaps"`

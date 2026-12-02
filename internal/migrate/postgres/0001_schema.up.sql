@@ -1039,15 +1039,13 @@ CREATE TABLE billing.price_migrations (
     from_product_id uuid,
     from_price_key text CHECK (from_price_key <> ''),
     to_price_id uuid NOT NULL,
+    unit_mrr bigint NOT NULL CHECK (unit_mrr >= 0),
     effective_at timestamptz NOT NULL,
-    fallback_policy text NOT NULL CHECK (fallback_policy IN ('keep_grandfathered', 'cancel_at_period_end')),
-    subscriptions_matched integer NOT NULL,
-    subscriptions_skipped integer NOT NULL,
+    notice_ends_at timestamptz,
+    acknowledged_short_notice boolean NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     canceled_at timestamptz,
-    destructive_action_id uuid,
     PRIMARY KEY (merchant_id, id),
-    CONSTRAINT price_migrations_destructive_action_fkey FOREIGN KEY (merchant_id, destructive_action_id) REFERENCES billing.destructive_actions (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT price_migrations_from_price_id_fkey FOREIGN KEY (merchant_id, from_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT price_migrations_from_product_id_fkey FOREIGN KEY (merchant_id, from_product_id) REFERENCES billing.products (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT price_migrations_to_price_id_fkey FOREIGN KEY (merchant_id, to_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
@@ -1055,21 +1053,22 @@ CREATE TABLE billing.price_migrations (
         (from_price_id IS NULL) = (from_price_key IS NOT NULL)
         AND (from_product_id IS NULL) = (from_price_key IS NULL)
     ),
-    CONSTRAINT price_migrations_counts_check CHECK (subscriptions_matched >= 0 AND subscriptions_skipped BETWEEN 0 AND subscriptions_matched)
+    CONSTRAINT price_migrations_notice_check CHECK (notice_ends_at IS NULL OR NOT acknowledged_short_notice)
 );
-COMMENT ON TABLE billing.price_migrations IS 'A bulk move of subscribers from one price to another, applied to each subscription at its first renewal on or after effective_at. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.price_migrations.fallback_policy IS 'For subscriptions OpenRails cannot move (CCBill, Solana, an unreachable NMI schedule): keep them on the old price, or record that they should end, which OpenRails does not do.';
-COMMENT ON COLUMN billing.price_migrations.canceled_at IS 'When its still-scheduled changes were canceled; a canceled migration is never re-driven.';
-COMMENT ON COLUMN billing.price_migrations.destructive_action_id IS 'The admitted action; unresolved changes keep its reservation.';
+COMMENT ON TABLE billing.price_migrations IS 'A rule moving the subscribers of one price, or of every version of a price key but the target that existed at creation, to another price: each subscription created by created_at moves at its first renewal on or after greatest(effective_at, notice_ends_at). Moves are computed, never stored. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.price_migrations.unit_mrr IS 'What one seat of to_price_id adds to MRR.';
+COMMENT ON COLUMN billing.price_migrations.notice_ends_at IS 'The end of the merchant''s notice window from created_at when the move raises a source''s cost per unit of time unacknowledged: no one moves before it.';
+COMMENT ON COLUMN billing.price_migrations.canceled_at IS 'When it stopped: moves not yet applied or pushed never happen.';
 
 CREATE INDEX price_migrations_created_at_id_idx ON billing.price_migrations (merchant_id, created_at DESC, id DESC);
-CREATE UNIQUE INDEX price_migrations_destructive_action_key ON billing.price_migrations (merchant_id, destructive_action_id)
-    WHERE destructive_action_id IS NOT NULL;
 CREATE INDEX price_migrations_from_key_created_at_id_idx ON billing.price_migrations (merchant_id, from_product_id, from_price_key, created_at DESC, id DESC)
     WHERE from_price_key IS NOT NULL;
 CREATE INDEX price_migrations_from_price_id_idx ON billing.price_migrations (merchant_id, from_price_id)
     WHERE from_price_id IS NOT NULL;
 CREATE INDEX price_migrations_to_price_id_idx ON billing.price_migrations (merchant_id, to_price_id);
+-- The push scan walks the live rules.
+CREATE INDEX price_migrations_live_idx ON billing.price_migrations (merchant_id, created_at, id)
+    WHERE canceled_at IS NULL;
 
 CREATE TABLE billing.catalog_limits (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -1491,6 +1490,9 @@ CREATE INDEX subscriptions_payment_method_id_current_period_ends_at_idx ON billi
 CREATE INDEX subscriptions_payment_method_id_idx ON billing.subscriptions (merchant_id, payment_method_id)
     WHERE payment_method_id IS NOT NULL;
 CREATE INDEX subscriptions_price_id_idx ON billing.subscriptions (merchant_id, price_id, id);
+-- A price migration's pushes: provider-run subscribers of a price by period end.
+CREATE INDEX subscriptions_price_id_period_end_idx ON billing.subscriptions (merchant_id, price_id, current_period_ends_at)
+    WHERE collection_policy <> 'engine';
 CREATE INDEX subscriptions_product_id_idx ON billing.subscriptions (merchant_id, product_id);
 CREATE INDEX subscriptions_psp_id_idx ON billing.subscriptions (merchant_id, psp_id);
 CREATE UNIQUE INDEX subscriptions_psp_id_rail_subscription_key_key ON billing.subscriptions (merchant_id, psp_id, rail_subscription_key)
@@ -1545,10 +1547,17 @@ CREATE TABLE billing.subscription_changes (
     actor text,
     executor text,
     operation_id uuid,
+    from_price_id uuid,
+    to_price_id uuid,
+    price_migration_id uuid,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT subscription_changes_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE RESTRICT,
-    CHECK (kind IN ('status', 'card_selection', 'default_card', 'card_version', 'retry_schedule', 'access')),
+    CONSTRAINT subscription_changes_from_price_id_fkey FOREIGN KEY (merchant_id, from_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT subscription_changes_to_price_id_fkey FOREIGN KEY (merchant_id, to_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT subscription_changes_price_migration_id_fkey FOREIGN KEY (merchant_id, price_migration_id) REFERENCES billing.price_migrations (merchant_id, id) ON DELETE RESTRICT,
+    CHECK (kind IN ('status', 'card_selection', 'default_card', 'card_version', 'retry_schedule', 'access', 'price')),
     CONSTRAINT subscription_changes_status_check CHECK ((kind = 'status') = (to_status IS NOT NULL)),
+    CONSTRAINT subscription_changes_price_check CHECK ((kind = 'price') = (to_price_id IS NOT NULL) AND (price_migration_id IS NULL OR kind = 'price')),
     CONSTRAINT subscription_changes_real_transition_check CHECK (
         kind <> 'status'
         OR from_status IS DISTINCT FROM to_status
@@ -1558,12 +1567,15 @@ CREATE TABLE billing.subscription_changes (
     CHECK (to_status IN ('pending', 'active', 'past_due', 'awaiting_method', 'canceled', 'unverified')),
     CHECK (cancel_type IN ('user', 'merchant', 'expired', 'chargeback', 'upgrade', 'provider', 'abandoned', 'unknown'))
 );
-COMMENT ON TABLE billing.subscription_changes IS 'Append-only subscription change log, written by internal/subscriptionlog in the writer''s transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, and a provider read''s shortening of access a book supplied (kind access: from_grace_ends_at the book''s end, NULL when open-ended; to_grace_ends_at the read''s). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.';
+COMMENT ON TABLE billing.subscription_changes IS 'Append-only subscription change log, written by internal/subscriptionlog in the writer''s transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read''s shortening of access a book supplied (kind access: from_grace_ends_at the book''s end, NULL when open-ended; to_grace_ends_at the read''s). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.';
 COMMENT ON COLUMN billing.subscription_changes.cancel_type IS 'The subscription''s cancel_type at transition time (meaningful for to_status=canceled).';
 COMMENT ON COLUMN billing.subscription_changes.occurred_at IS 'When the change was made: a subscription write''s by its writer''s clock (the subscription''s updated_at), an import''s at the instant it records; a default-card or card-version change when recorded.';
 
 CREATE INDEX subscription_changes_occurred_at_idx ON billing.subscription_changes (merchant_id, occurred_at);
 CREATE INDEX subscription_changes_subscription_id_occurred_at_idx ON billing.subscription_changes (merchant_id, subscription_id, occurred_at, id);
+-- A price migration's applied moves.
+CREATE INDEX subscription_changes_price_migration_id_idx ON billing.subscription_changes (merchant_id, price_migration_id, subscription_id)
+    WHERE price_migration_id IS NOT NULL;
 -- The destructive-action breaker counts customers' own cancels.
 CREATE INDEX subscription_changes_customer_cancel_idx ON billing.subscription_changes (occurred_at, merchant_id)
     WHERE kind = 'status' AND to_status = 'canceled' AND origin = 'user';
@@ -1618,11 +1630,7 @@ CREATE TABLE billing.scheduled_changes (
     quantity integer CHECK (quantity >= 1),
     unit_mrr bigint NOT NULL CHECK (unit_mrr >= 0),
     effective_at timestamptz NOT NULL,
-    source text NOT NULL,
-    price_migration_id uuid,
-    status text NOT NULL CHECK (status IN ('scheduled', 'applied', 'canceled', 'blocked', 'skipped')),
-    blocked_reason text,
-    acknowledged_short_notice boolean NOT NULL,
+    status text NOT NULL CHECK (status IN ('scheduled', 'applied', 'canceled')),
     created_at timestamptz NOT NULL DEFAULT now(),
     applied_at timestamptz,
     canceled_at timestamptz,
@@ -1631,29 +1639,19 @@ CREATE TABLE billing.scheduled_changes (
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT scheduled_changes_from_price_id_fkey FOREIGN KEY (merchant_id, from_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT scheduled_changes_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT scheduled_changes_price_migration_id_fkey FOREIGN KEY (merchant_id, price_migration_id) REFERENCES billing.price_migrations (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT scheduled_changes_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT scheduled_changes_blocked_check CHECK (
-        (status IN ('blocked', 'skipped')) = (blocked_reason IS NOT NULL)
-        AND (status NOT IN ('blocked', 'skipped') OR source = 'migration')
-        AND blocked_reason <> ''
-    ),
-    CONSTRAINT scheduled_changes_source_check CHECK (source IN ('change', 'migration') AND (source = 'migration') = (price_migration_id IS NOT NULL)),
-    CONSTRAINT scheduled_changes_staff_check CHECK ((invoker IS NULL) = (reason IS NULL) AND (invoker IS NULL OR source = 'change')),
+    CONSTRAINT scheduled_changes_staff_check CHECK ((invoker IS NULL) = (reason IS NULL)),
     CONSTRAINT scheduled_changes_applied_check CHECK ((status = 'applied') = (applied_at IS NOT NULL)),
     CONSTRAINT scheduled_changes_canceled_check CHECK ((status = 'canceled') = (canceled_at IS NOT NULL)),
     CONSTRAINT scheduled_changes_quantity_max_check CHECK (quantity <= 10000)
 );
-COMMENT ON TABLE billing.scheduled_changes IS 'A price or seat-count change to a subscription that waits for its next renewal (from the customer, staff or a price migration), and its outcome. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.scheduled_changes IS 'A customer''s or staff''s price or seat-count change to a subscription that waits for its next renewal, and its outcome. A price migration''s moves are its rule''s, never rows here. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.scheduled_changes.from_price_id IS 'The price billed when scheduled; the change applies only while it still is.';
-COMMENT ON COLUMN billing.scheduled_changes.acknowledged_short_notice IS 'A price increase inside the merchant''s notice window, acknowledged by the request.';
-COMMENT ON COLUMN billing.scheduled_changes.invoker IS 'Staff who scheduled it for the customer; NULL for the customer''s own change and a migration.';
+COMMENT ON COLUMN billing.scheduled_changes.invoker IS 'Staff who scheduled it for the customer; NULL for the customer''s own change.';
 COMMENT ON COLUMN billing.scheduled_changes.unit_mrr IS 'What one seat of price_id adds to MRR.';
 
 CREATE INDEX scheduled_changes_from_price_id_idx ON billing.scheduled_changes (merchant_id, from_price_id);
 CREATE INDEX scheduled_changes_price_id_idx ON billing.scheduled_changes (merchant_id, price_id);
-CREATE INDEX scheduled_changes_price_migration_id_idx ON billing.scheduled_changes (merchant_id, price_migration_id)
-    WHERE price_migration_id IS NOT NULL;
 CREATE INDEX scheduled_changes_subscription_id_idx ON billing.scheduled_changes (merchant_id, subscription_id);
 CREATE UNIQUE INDEX scheduled_changes_subscription_id_key ON billing.scheduled_changes (merchant_id, subscription_id)
     WHERE status = 'scheduled';

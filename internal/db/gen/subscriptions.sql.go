@@ -186,28 +186,56 @@ func (q *Queries) ClearSubscriptionDeletionMarker(ctx context.Context, arg Clear
 	return items, nil
 }
 
-const countMigrationCohort = `-- name: CountMigrationCohort :one
-SELECT count(*) FROM billing.subscriptions sub
+const countPriceCohort = `-- name: CountPriceCohort :many
+SELECT sub.price_id, sub.rail, sub.collection_policy, sub.psp_id, (sub.rail_subscription_id IS NOT NULL)::boolean AS has_rail_reference, count(*) AS subscriptions
+FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.price_id = ANY($2::uuid[])
   AND sub.status IN ('active', 'past_due', 'awaiting_method')
   AND sub.deleted_at IS NULL
+GROUP BY 1, 2, 3, 4, 5
 `
 
-type CountMigrationCohortParams struct {
+type CountPriceCohortParams struct {
 	MerchantID uuid.UUID
 	PriceIds   []uuid.UUID
 }
 
-// A price migration's cohort is every subscription still billing (or still
-// being dunned) on one of the prices: a past_due one that recovers would
-// otherwise renew on the old price. It is counted, then walked a page at a
-// time in (price, id) order up to its highest id when counted, after a
-// cursor that starts at the nil ids, so the walk is one index range.
-func (q *Queries) CountMigrationCohort(ctx context.Context, arg CountMigrationCohortParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countMigrationCohort, arg.MerchantID, arg.PriceIds)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+type CountPriceCohortRow struct {
+	PriceID          *uuid.UUID
+	Rail             string
+	CollectionPolicy string
+	PspID            uuid.UUID
+	HasRailReference bool
+	Subscriptions    int64
+}
+
+// A preview of a price migration: the prices' subscribers still billing (or
+// still being dunned), grouped by what decides each one's move.
+func (q *Queries) CountPriceCohort(ctx context.Context, arg CountPriceCohortParams) ([]CountPriceCohortRow, error) {
+	rows, err := q.db.Query(ctx, countPriceCohort, arg.MerchantID, arg.PriceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountPriceCohortRow
+	for rows.Next() {
+		var i CountPriceCohortRow
+		if err := rows.Scan(
+			&i.PriceID,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.PspID,
+			&i.HasRailReference,
+			&i.Subscriptions,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const countSubscriptionsByCustomer = `-- name: CountSubscriptionsByCustomer :one
@@ -1102,27 +1130,6 @@ func (q *Queries) GetSubscriptionByPSPSubIDForUpdate(ctx context.Context, arg Ge
 	return i, err
 }
 
-const lastMigrationCohortID = `-- name: LastMigrationCohortID :one
-SELECT sub.id FROM billing.subscriptions sub
-WHERE sub.merchant_id = $1::uuid AND sub.price_id = ANY($2::uuid[])
-  AND sub.status IN ('active', 'past_due', 'awaiting_method')
-  AND sub.deleted_at IS NULL
-ORDER BY sub.id DESC
-LIMIT 1
-`
-
-type LastMigrationCohortIDParams struct {
-	MerchantID uuid.UUID
-	PriceIds   []uuid.UUID
-}
-
-func (q *Queries) LastMigrationCohortID(ctx context.Context, arg LastMigrationCohortIDParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, lastMigrationCohortID, arg.MerchantID, arg.PriceIds)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const linkImportedSubscriptionPaymentMethod = `-- name: LinkImportedSubscriptionPaymentMethod :many
 UPDATE billing.subscriptions SET payment_method_id = $1::uuid, row_version = row_version + 1
 WHERE id = $2::uuid AND merchant_id = $3::uuid AND payment_method_id IS NULL
@@ -1304,7 +1311,23 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
       JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
       WHERE c.merchant_id = $3::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
         AND least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000) <> m.mrr
-        AND greatest(s.current_period_ends_at, c.effective_at) <= $6::timestamptz))
+        AND greatest(s.current_period_ends_at, c.effective_at) <= $6::timestamptz
+      UNION ALL
+      -- A live price migration's pending moves (price_migrations.sql).
+      SELECT s.id FROM billing.price_migrations g
+      JOIN billing.prices sp ON sp.merchant_id = g.merchant_id
+        AND (sp.id = g.from_price_id OR (sp.product_id = g.from_product_id AND sp.key = g.from_price_key AND sp.id <> g.to_price_id AND sp.created_at <= g.created_at))
+      JOIN billing.prices tp ON tp.merchant_id = g.merchant_id AND tp.id = g.to_price_id
+      JOIN billing.subscriptions s ON s.merchant_id = sp.merchant_id AND s.price_id = sp.id AND s.created_at <= g.created_at
+        AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail NOT IN ('ccbill', 'solana')
+      JOIN billing.subscription_mrr m ON m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+      WHERE g.merchant_id = $3::uuid AND g.canceled_at IS NULL AND m.mrr > 0 AND m.ends_at IS NULL AND tp.currency = m.currency AND NOT tp.archived
+        AND NOT (s.collection_policy = 'engine' AND (sp.billing_interval_months IS NOT NULL OR tp.billing_interval_months IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM billing.scheduled_changes c WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+        AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = s.merchant_id
+          AND i.idempotency_key = 'price_migration_push:' || g.id::text || ':' || s.id::text AND i.status IN ('failed_terminal', 'superseded', 'expired'))
+        AND least(g.unit_mrr::numeric * CASE WHEN tp.quantity IS NULL THEN 1 ELSE greatest(COALESCE(s.quantity, (tp.quantity->>'min')::integer), 1) END, 1000000000000000) <> m.mrr
+        AND greatest(s.current_period_ends_at, g.effective_at, g.notice_ends_at) <= $6::timestamptz))
   AND sub.merchant_id = $3::uuid AND ($7::uuid IS NULL OR sub.customer_id = $7::uuid)
   AND ($8::text IS NULL OR sub.status::text = $8::text)
   AND ($9::uuid IS NULL OR sub.price_id = $9::uuid)
@@ -1472,7 +1495,23 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
       JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
       WHERE c.merchant_id = $3::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
         AND least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000) <> m.mrr
-        AND greatest(s.current_period_ends_at, c.effective_at) <= $6::timestamptz))
+        AND greatest(s.current_period_ends_at, c.effective_at) <= $6::timestamptz
+      UNION ALL
+      -- A live price migration's pending moves (price_migrations.sql).
+      SELECT s.id FROM billing.price_migrations g
+      JOIN billing.prices sp ON sp.merchant_id = g.merchant_id
+        AND (sp.id = g.from_price_id OR (sp.product_id = g.from_product_id AND sp.key = g.from_price_key AND sp.id <> g.to_price_id AND sp.created_at <= g.created_at))
+      JOIN billing.prices tp ON tp.merchant_id = g.merchant_id AND tp.id = g.to_price_id
+      JOIN billing.subscriptions s ON s.merchant_id = sp.merchant_id AND s.price_id = sp.id AND s.created_at <= g.created_at
+        AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail NOT IN ('ccbill', 'solana')
+      JOIN billing.subscription_mrr m ON m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+      WHERE g.merchant_id = $3::uuid AND g.canceled_at IS NULL AND m.mrr > 0 AND m.ends_at IS NULL AND tp.currency = m.currency AND NOT tp.archived
+        AND NOT (s.collection_policy = 'engine' AND (sp.billing_interval_months IS NOT NULL OR tp.billing_interval_months IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM billing.scheduled_changes c WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+        AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = s.merchant_id
+          AND i.idempotency_key = 'price_migration_push:' || g.id::text || ':' || s.id::text AND i.status IN ('failed_terminal', 'superseded', 'expired'))
+        AND least(g.unit_mrr::numeric * CASE WHEN tp.quantity IS NULL THEN 1 ELSE greatest(COALESCE(s.quantity, (tp.quantity->>'min')::integer), 1) END, 1000000000000000) <> m.mrr
+        AND greatest(s.current_period_ends_at, g.effective_at, g.notice_ends_at) <= $6::timestamptz))
   AND sub.merchant_id = $3::uuid AND ($7::uuid IS NULL OR sub.customer_id = $7::uuid)
   AND ($8::text IS NULL OR sub.status::text = $8::text)
   AND ($9::uuid IS NULL OR sub.price_id = $9::uuid)
@@ -1639,7 +1678,23 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
       JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
       WHERE c.merchant_id = $3::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
         AND least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000) <> m.mrr
-        AND greatest(s.current_period_ends_at, c.effective_at) <= $6::timestamptz))
+        AND greatest(s.current_period_ends_at, c.effective_at) <= $6::timestamptz
+      UNION ALL
+      -- A live price migration's pending moves (price_migrations.sql).
+      SELECT s.id FROM billing.price_migrations g
+      JOIN billing.prices sp ON sp.merchant_id = g.merchant_id
+        AND (sp.id = g.from_price_id OR (sp.product_id = g.from_product_id AND sp.key = g.from_price_key AND sp.id <> g.to_price_id AND sp.created_at <= g.created_at))
+      JOIN billing.prices tp ON tp.merchant_id = g.merchant_id AND tp.id = g.to_price_id
+      JOIN billing.subscriptions s ON s.merchant_id = sp.merchant_id AND s.price_id = sp.id AND s.created_at <= g.created_at
+        AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail NOT IN ('ccbill', 'solana')
+      JOIN billing.subscription_mrr m ON m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+      WHERE g.merchant_id = $3::uuid AND g.canceled_at IS NULL AND m.mrr > 0 AND m.ends_at IS NULL AND tp.currency = m.currency AND NOT tp.archived
+        AND NOT (s.collection_policy = 'engine' AND (sp.billing_interval_months IS NOT NULL OR tp.billing_interval_months IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM billing.scheduled_changes c WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+        AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = s.merchant_id
+          AND i.idempotency_key = 'price_migration_push:' || g.id::text || ':' || s.id::text AND i.status IN ('failed_terminal', 'superseded', 'expired'))
+        AND least(g.unit_mrr::numeric * CASE WHEN tp.quantity IS NULL THEN 1 ELSE greatest(COALESCE(s.quantity, (tp.quantity->>'min')::integer), 1) END, 1000000000000000) <> m.mrr
+        AND greatest(s.current_period_ends_at, g.effective_at, g.notice_ends_at) <= $6::timestamptz))
   AND sub.merchant_id = $3::uuid AND ($7::uuid IS NULL OR sub.customer_id = $7::uuid)
   AND ($8::text IS NULL OR sub.status::text = $8::text)
   AND ($9::uuid IS NULL OR sub.price_id = $9::uuid)
@@ -1806,7 +1861,23 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
       JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
       WHERE c.merchant_id = $3::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
         AND least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000) <> m.mrr
-        AND greatest(s.current_period_ends_at, c.effective_at) <= $6::timestamptz))
+        AND greatest(s.current_period_ends_at, c.effective_at) <= $6::timestamptz
+      UNION ALL
+      -- A live price migration's pending moves (price_migrations.sql).
+      SELECT s.id FROM billing.price_migrations g
+      JOIN billing.prices sp ON sp.merchant_id = g.merchant_id
+        AND (sp.id = g.from_price_id OR (sp.product_id = g.from_product_id AND sp.key = g.from_price_key AND sp.id <> g.to_price_id AND sp.created_at <= g.created_at))
+      JOIN billing.prices tp ON tp.merchant_id = g.merchant_id AND tp.id = g.to_price_id
+      JOIN billing.subscriptions s ON s.merchant_id = sp.merchant_id AND s.price_id = sp.id AND s.created_at <= g.created_at
+        AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail NOT IN ('ccbill', 'solana')
+      JOIN billing.subscription_mrr m ON m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+      WHERE g.merchant_id = $3::uuid AND g.canceled_at IS NULL AND m.mrr > 0 AND m.ends_at IS NULL AND tp.currency = m.currency AND NOT tp.archived
+        AND NOT (s.collection_policy = 'engine' AND (sp.billing_interval_months IS NOT NULL OR tp.billing_interval_months IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM billing.scheduled_changes c WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+        AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = s.merchant_id
+          AND i.idempotency_key = 'price_migration_push:' || g.id::text || ':' || s.id::text AND i.status IN ('failed_terminal', 'superseded', 'expired'))
+        AND least(g.unit_mrr::numeric * CASE WHEN tp.quantity IS NULL THEN 1 ELSE greatest(COALESCE(s.quantity, (tp.quantity->>'min')::integer), 1) END, 1000000000000000) <> m.mrr
+        AND greatest(s.current_period_ends_at, g.effective_at, g.notice_ends_at) <= $6::timestamptz))
   AND sub.merchant_id = $3::uuid AND ($7::uuid IS NULL OR sub.customer_id = $7::uuid)
   AND ($8::text IS NULL OR sub.status::text = $8::text)
   AND ($9::uuid IS NULL OR sub.price_id = $9::uuid)
@@ -2201,96 +2272,6 @@ func (q *Queries) ListLiveSubscriptionsOnMethod(ctx context.Context, arg ListLiv
 	return items, nil
 }
 
-const listMigrationCohortPage = `-- name: ListMigrationCohortPage :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at FROM billing.subscriptions sub
-WHERE sub.merchant_id = $1::uuid AND sub.price_id = ANY($2::uuid[])
-  AND sub.status IN ('active', 'past_due', 'awaiting_method')
-  AND sub.deleted_at IS NULL
-  AND sub.id <= $3::uuid
-  AND (sub.price_id, sub.id) > ($4::uuid, $5::uuid)
-ORDER BY sub.price_id, sub.id
-LIMIT $6::int
-`
-
-type ListMigrationCohortPageParams struct {
-	MerchantID   uuid.UUID
-	PriceIds     []uuid.UUID
-	Through      uuid.UUID
-	AfterPriceID uuid.UUID
-	AfterID      uuid.UUID
-	RowLimit     int32
-}
-
-func (q *Queries) ListMigrationCohortPage(ctx context.Context, arg ListMigrationCohortPageParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, listMigrationCohortPage,
-		arg.MerchantID,
-		arg.PriceIds,
-		arg.Through,
-		arg.AfterPriceID,
-		arg.AfterID,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingSubscription
-	for rows.Next() {
-		var i BillingSubscription
-		if err := rows.Scan(
-			&i.ID,
-			&i.PriceID,
-			&i.ProductID,
-			&i.Status,
-			&i.Rail,
-			&i.CollectionPolicy,
-			&i.RailSubscriptionID,
-			&i.PaymentMethodID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.GraceEndsAt,
-			&i.LastRetryAt,
-			&i.RetryAttempts,
-			&i.NextRetryAt,
-			&i.CanceledAt,
-			&i.CancelType,
-			&i.CancelFeedback,
-			&i.GatewayResponse,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TierGroup,
-			&i.DeletionScheduledAt,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.PspID,
-			&i.DeletedAt,
-			&i.TransientRetries,
-			&i.LifecycleRev,
-			&i.RowVersion,
-			&i.DunningPolicy,
-			&i.AccessDurationHoursSnapshot,
-			&i.Quantity,
-			&i.ProviderAccessDefaultSnapshot,
-			&i.RailSubscriptionKey,
-			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
-			&i.UnverifiedReason,
-			&i.ProviderEndedAt,
-			&i.ResumedAt,
-			&i.ProviderReadAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRespelledSubscriptions = `-- name: ListRespelledSubscriptions :many
 SELECT r.ref::text AS ref, s.rail_subscription_id::text AS spelled
 FROM unnest($1::uuid[], $2::text[], $3::text[]) AS r(psp_id, rail, ref)
@@ -2350,7 +2331,23 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
                  WHERE c.merchant_id = $1::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
                    AND least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000) <> m.mrr
-                   AND greatest(s.current_period_ends_at, c.effective_at) <= $3::timestamptz)
+                   AND greatest(s.current_period_ends_at, c.effective_at) <= $3::timestamptz
+                 UNION ALL
+                 -- A live price migration's pending moves (price_migrations.sql).
+                 SELECT s.id FROM billing.price_migrations g
+                 JOIN billing.prices sp ON sp.merchant_id = g.merchant_id
+                   AND (sp.id = g.from_price_id OR (sp.product_id = g.from_product_id AND sp.key = g.from_price_key AND sp.id <> g.to_price_id AND sp.created_at <= g.created_at))
+                 JOIN billing.prices tp ON tp.merchant_id = g.merchant_id AND tp.id = g.to_price_id
+                 JOIN billing.subscriptions s ON s.merchant_id = sp.merchant_id AND s.price_id = sp.id AND s.created_at <= g.created_at
+                   AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail NOT IN ('ccbill', 'solana')
+                 JOIN billing.subscription_mrr m ON m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+                 WHERE g.merchant_id = $1::uuid AND g.canceled_at IS NULL AND m.mrr > 0 AND m.ends_at IS NULL AND tp.currency = m.currency AND NOT tp.archived
+                   AND NOT (s.collection_policy = 'engine' AND (sp.billing_interval_months IS NOT NULL OR tp.billing_interval_months IS NOT NULL))
+                   AND NOT EXISTS (SELECT 1 FROM billing.scheduled_changes c WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+                   AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = s.merchant_id
+                     AND i.idempotency_key = 'price_migration_push:' || g.id::text || ':' || s.id::text AND i.status IN ('failed_terminal', 'superseded', 'expired'))
+                   AND least(g.unit_mrr::numeric * CASE WHEN tp.quantity IS NULL THEN 1 ELSE greatest(COALESCE(s.quantity, (tp.quantity->>'min')::integer), 1) END, 1000000000000000) <> m.mrr
+                   AND greatest(s.current_period_ends_at, g.effective_at, g.notice_ends_at) <= $3::timestamptz)
   AND sub.merchant_id = $1::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
   AND ($5::text IS NULL OR sub.status::text = $5::text)
   AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
@@ -2497,7 +2494,23 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
                  WHERE c.merchant_id = $1::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
                    AND least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000) <> m.mrr
-                   AND greatest(s.current_period_ends_at, c.effective_at) <= $3::timestamptz)
+                   AND greatest(s.current_period_ends_at, c.effective_at) <= $3::timestamptz
+                 UNION ALL
+                 -- A live price migration's pending moves (price_migrations.sql).
+                 SELECT s.id FROM billing.price_migrations g
+                 JOIN billing.prices sp ON sp.merchant_id = g.merchant_id
+                   AND (sp.id = g.from_price_id OR (sp.product_id = g.from_product_id AND sp.key = g.from_price_key AND sp.id <> g.to_price_id AND sp.created_at <= g.created_at))
+                 JOIN billing.prices tp ON tp.merchant_id = g.merchant_id AND tp.id = g.to_price_id
+                 JOIN billing.subscriptions s ON s.merchant_id = sp.merchant_id AND s.price_id = sp.id AND s.created_at <= g.created_at
+                   AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail NOT IN ('ccbill', 'solana')
+                 JOIN billing.subscription_mrr m ON m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+                 WHERE g.merchant_id = $1::uuid AND g.canceled_at IS NULL AND m.mrr > 0 AND m.ends_at IS NULL AND tp.currency = m.currency AND NOT tp.archived
+                   AND NOT (s.collection_policy = 'engine' AND (sp.billing_interval_months IS NOT NULL OR tp.billing_interval_months IS NOT NULL))
+                   AND NOT EXISTS (SELECT 1 FROM billing.scheduled_changes c WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+                   AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = s.merchant_id
+                     AND i.idempotency_key = 'price_migration_push:' || g.id::text || ':' || s.id::text AND i.status IN ('failed_terminal', 'superseded', 'expired'))
+                   AND least(g.unit_mrr::numeric * CASE WHEN tp.quantity IS NULL THEN 1 ELSE greatest(COALESCE(s.quantity, (tp.quantity->>'min')::integer), 1) END, 1000000000000000) <> m.mrr
+                   AND greatest(s.current_period_ends_at, g.effective_at, g.notice_ends_at) <= $3::timestamptz)
   AND sub.merchant_id = $1::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
   AND ($5::text IS NULL OR sub.status::text = $5::text)
   AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
@@ -2642,7 +2655,23 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
                  WHERE c.merchant_id = $1::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
                    AND least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000) <> m.mrr
-                   AND greatest(s.current_period_ends_at, c.effective_at) <= $3::timestamptz)
+                   AND greatest(s.current_period_ends_at, c.effective_at) <= $3::timestamptz
+                 UNION ALL
+                 -- A live price migration's pending moves (price_migrations.sql).
+                 SELECT s.id FROM billing.price_migrations g
+                 JOIN billing.prices sp ON sp.merchant_id = g.merchant_id
+                   AND (sp.id = g.from_price_id OR (sp.product_id = g.from_product_id AND sp.key = g.from_price_key AND sp.id <> g.to_price_id AND sp.created_at <= g.created_at))
+                 JOIN billing.prices tp ON tp.merchant_id = g.merchant_id AND tp.id = g.to_price_id
+                 JOIN billing.subscriptions s ON s.merchant_id = sp.merchant_id AND s.price_id = sp.id AND s.created_at <= g.created_at
+                   AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail NOT IN ('ccbill', 'solana')
+                 JOIN billing.subscription_mrr m ON m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+                 WHERE g.merchant_id = $1::uuid AND g.canceled_at IS NULL AND m.mrr > 0 AND m.ends_at IS NULL AND tp.currency = m.currency AND NOT tp.archived
+                   AND NOT (s.collection_policy = 'engine' AND (sp.billing_interval_months IS NOT NULL OR tp.billing_interval_months IS NOT NULL))
+                   AND NOT EXISTS (SELECT 1 FROM billing.scheduled_changes c WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+                   AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = s.merchant_id
+                     AND i.idempotency_key = 'price_migration_push:' || g.id::text || ':' || s.id::text AND i.status IN ('failed_terminal', 'superseded', 'expired'))
+                   AND least(g.unit_mrr::numeric * CASE WHEN tp.quantity IS NULL THEN 1 ELSE greatest(COALESCE(s.quantity, (tp.quantity->>'min')::integer), 1) END, 1000000000000000) <> m.mrr
+                   AND greatest(s.current_period_ends_at, g.effective_at, g.notice_ends_at) <= $3::timestamptz)
   AND sub.merchant_id = $1::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
   AND ($5::text IS NULL OR sub.status::text = $5::text)
   AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
@@ -2787,7 +2816,23 @@ WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
                  JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
                  WHERE c.merchant_id = $1::uuid AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL AND p.currency = m.currency
                    AND least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000) <> m.mrr
-                   AND greatest(s.current_period_ends_at, c.effective_at) <= $3::timestamptz)
+                   AND greatest(s.current_period_ends_at, c.effective_at) <= $3::timestamptz
+                 UNION ALL
+                 -- A live price migration's pending moves (price_migrations.sql).
+                 SELECT s.id FROM billing.price_migrations g
+                 JOIN billing.prices sp ON sp.merchant_id = g.merchant_id
+                   AND (sp.id = g.from_price_id OR (sp.product_id = g.from_product_id AND sp.key = g.from_price_key AND sp.id <> g.to_price_id AND sp.created_at <= g.created_at))
+                 JOIN billing.prices tp ON tp.merchant_id = g.merchant_id AND tp.id = g.to_price_id
+                 JOIN billing.subscriptions s ON s.merchant_id = sp.merchant_id AND s.price_id = sp.id AND s.created_at <= g.created_at
+                   AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail NOT IN ('ccbill', 'solana')
+                 JOIN billing.subscription_mrr m ON m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+                 WHERE g.merchant_id = $1::uuid AND g.canceled_at IS NULL AND m.mrr > 0 AND m.ends_at IS NULL AND tp.currency = m.currency AND NOT tp.archived
+                   AND NOT (s.collection_policy = 'engine' AND (sp.billing_interval_months IS NOT NULL OR tp.billing_interval_months IS NOT NULL))
+                   AND NOT EXISTS (SELECT 1 FROM billing.scheduled_changes c WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+                   AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = s.merchant_id
+                     AND i.idempotency_key = 'price_migration_push:' || g.id::text || ':' || s.id::text AND i.status IN ('failed_terminal', 'superseded', 'expired'))
+                   AND least(g.unit_mrr::numeric * CASE WHEN tp.quantity IS NULL THEN 1 ELSE greatest(COALESCE(s.quantity, (tp.quantity->>'min')::integer), 1) END, 1000000000000000) <> m.mrr
+                   AND greatest(s.current_period_ends_at, g.effective_at, g.notice_ends_at) <= $3::timestamptz)
   AND sub.merchant_id = $1::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
   AND ($5::text IS NULL OR sub.status::text = $5::text)
   AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)

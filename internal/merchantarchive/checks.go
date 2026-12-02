@@ -126,7 +126,6 @@ var omittedColumns = map[string]string{
 	// counts its own. An approval is the source operator's: the destination's
 	// approves anew.
 	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by admitted_at",
-	"price_migrations": "destructive_action_id",
 	// Derived from the lines: a restored open invoice is not found by it.
 	"invoices": "lines_digest",
 	// When a usage account is next checked: restore schedules it again.

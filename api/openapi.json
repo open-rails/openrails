@@ -3929,7 +3929,7 @@
           "catalog"
         ],
         "operationId": "CreatePriceMigration",
-        "description": "CreatePriceMigration moves the subscribers of one price, or of every version of a price key, to another price at each one's renewal. It admits every subscriber it counts before reading any and reaches them a page at a time: preparing is true until the last page.",
+        "description": "CreatePriceMigration moves the subscribers of one price, or of every version of a price key, to another price at each one's renewal: one rule, applied as each renews. The same request again answers the same migration; prices a live migration already moves are refused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -3977,16 +3977,13 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
-          "catalog_revision_conflict",
-          "idempotency_key_reused",
           "invalid_param",
           "price_change_currency_mismatch",
           "price_change_target_archived",
           "price_key_not_found",
           "price_migration_in_progress",
           "price_not_found",
-          "product_not_found",
-          "rate_limit_exceeded"
+          "product_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -4238,7 +4235,7 @@
           "catalog"
         ],
         "operationId": "CancelPriceMigration",
-        "description": "CancelPriceMigration cancels the migration's still-scheduled moves.",
+        "description": "CancelPriceMigration stops the migration's moves not yet applied or pushed.",
         "parameters": [
           {
             "name": "id",
@@ -4286,8 +4283,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "invalid_param",
-          "price_migration_not_found",
-          "rebill_terms_committed"
+          "price_migration_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -17664,13 +17660,6 @@
           "acknowledge_short_notice": {
             "type": "boolean"
           },
-          "fallback_policy": {
-            "type": "string",
-            "enum": [
-              "cancel_at_period_end",
-              "keep_grandfathered"
-            ]
-          },
           "archive_source": {
             "type": "boolean"
           }
@@ -20165,7 +20154,6 @@
               "platform_vault_unavailable",
               "price_change_currency_mismatch",
               "price_change_target_archived",
-              "price_increase_notice_too_short",
               "price_key_cadence_conflict",
               "price_key_not_found",
               "price_migration_in_progress",
@@ -26944,20 +26932,27 @@
             "type": "string",
             "format": "date-time"
           },
-          "fallback_policy": {
-            "type": "string",
-            "enum": [
-              "cancel_at_period_end",
-              "keep_grandfathered"
+          "notice_ends_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
             ]
+          },
+          "acknowledged_short_notice": {
+            "type": "boolean"
           },
           "matched": {
             "type": "integer"
           },
-          "skipped": {
+          "scheduled": {
             "type": "integer"
           },
-          "scheduled": {
+          "pushed": {
             "type": "integer"
           },
           "applied": {
@@ -26984,9 +26979,6 @@
               }
             ]
           },
-          "preparing": {
-            "type": "boolean"
-          },
           "warnings": {
             "type": "array",
             "items": {
@@ -27001,16 +26993,16 @@
           "price_key",
           "to_price_id",
           "effective_at",
-          "fallback_policy",
+          "notice_ends_at",
+          "acknowledged_short_notice",
           "matched",
-          "skipped",
           "scheduled",
+          "pushed",
           "applied",
           "canceled",
           "blocked",
           "created_at",
           "canceled_at",
-          "preparing",
           "warnings"
         ]
       },
@@ -27036,47 +27028,6 @@
           "rail_release_required"
         ]
       },
-      "PriceMigrationOutcome": {
-        "type": "object",
-        "properties": {
-          "subscription_id": {
-            "type": "string"
-          },
-          "rail": {
-            "type": "string",
-            "enum": [
-              "ccbill",
-              "nmi",
-              "solana",
-              "stripe"
-            ]
-          },
-          "disposition": {
-            "type": "string",
-            "enum": [
-              "blocked",
-              "scheduled",
-              "skipped"
-            ]
-          },
-          "reason": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "subscription_id",
-          "rail",
-          "disposition",
-          "reason"
-        ]
-      },
       "PriceMigrationPreview": {
         "type": "object",
         "properties": {
@@ -27094,16 +27045,21 @@
             "type": "string",
             "format": "date-time"
           },
+          "notice_ends_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "matched": {
             "type": "integer"
           },
-          "classified": {
-            "type": "integer"
-          },
           "scheduled": {
-            "type": "integer"
-          },
-          "skipped": {
             "type": "integer"
           },
           "blocked": {
@@ -27128,24 +27084,16 @@
                 "type": "null"
               }
             ]
-          },
-          "outcomes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PriceMigrationOutcome"
-            }
           }
         },
         "required": [
           "to_price_id",
           "effective_at",
+          "notice_ends_at",
           "matched",
-          "classified",
           "scheduled",
-          "skipped",
           "blocked",
-          "by_rail",
-          "outcomes"
+          "by_rail"
         ]
       },
       "PriceMigrationRailCounts": {
@@ -27156,15 +27104,11 @@
           },
           "requires_action": {
             "type": "integer"
-          },
-          "skipped": {
-            "type": "integer"
           }
         },
         "required": [
           "auto",
-          "requires_action",
-          "skipped"
+          "requires_action"
         ]
       },
       "PriceProvider": {
@@ -27651,7 +27595,6 @@
               "platform_vault_unavailable",
               "price_change_currency_mismatch",
               "price_change_target_archived",
-              "price_increase_notice_too_short",
               "price_key_cadence_conflict",
               "price_key_not_found",
               "price_migration_in_progress",
@@ -30482,6 +30425,9 @@
       "SubscriptionHistoryBillingState": {
         "type": "object",
         "properties": {
+          "price_id": {
+            "type": "string"
+          },
           "payment_method_id": {
             "type": "string"
           },
@@ -30521,6 +30467,9 @@
             "$ref": "#/components/schemas/SubscriptionHistoryBillingState"
           },
           "card_version_id": {
+            "type": "string"
+          },
+          "price_migration_id": {
             "type": "string"
           }
         },
@@ -33027,11 +32976,6 @@
       "type": "invalid_request_error",
       "meaning": "The target price is archived."
     },
-    "price_increase_notice_too_short": {
-      "status": 422,
-      "type": "invalid_request_error",
-      "meaning": "effective_at is inside the merchant's notice window for a price increase."
-    },
     "price_key_cadence_conflict": {
       "status": 409,
       "type": "invalid_request_error",
@@ -33045,7 +32989,7 @@
     "price_migration_in_progress": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The same price migration is being created by another request; retry once it answers."
+      "meaning": "A live price migration already moves these prices' subscribers; cancel it first."
     },
     "price_migration_not_found": {
       "status": 404,
