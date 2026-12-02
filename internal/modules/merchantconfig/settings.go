@@ -17,6 +17,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
+// maxSettingDays bounds every day count in a merchant's settings: ten years,
+// far inside what a time.Duration holds.
+const maxSettingDays = 3650
+
 // Billing period boundaries a merchant's settings may name.
 const (
 	BillingBoundaryCalendarMonth = "calendar_month"
@@ -130,8 +134,8 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		}
 	}
 	for name, v := range map[string]*int{"reprice_notice_window_days": in.RepriceNoticeWindowDays, "arrears_grace_days": in.ArrearsGraceDays} {
-		if v != nil && *v < 0 {
-			return Settings{}, fmt.Errorf("%s must be >= 0", name)
+		if v != nil && (*v < 0 || *v > maxSettingDays) {
+			return Settings{}, fmt.Errorf("%s must be 0 to %d days", name, maxSettingDays)
 		}
 	}
 	cfg.AccountingTimezone, cfg.AccountingBasis = DefaultAccountingTimezone, billing.AccountingAccrual

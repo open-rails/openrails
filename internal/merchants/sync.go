@@ -33,7 +33,7 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 		return loaded, nil
 	}
 	if versioned(previous) && maps.Equal(previous.Revisions(), loaded.Revisions()) {
-		loaded.Rejected, loaded.Undeclared = previous.Rejected, previous.Undeclared
+		loaded.Rejected, loaded.Undeclared = stillRefused(previous, loaded), previous.Undeclared
 		return keepServed(previous, loaded), nil
 	}
 	set := loaded.Clone()
@@ -269,6 +269,38 @@ func versioned(set merchantdocs.Set) bool {
 		}
 	}
 	return true
+}
+
+// stillRefused is what a load that changed no served revision refuses: what
+// the source itself refused (a document that does not decode, new ones
+// included), and the earlier refusals of documents still served. A refused
+// document the source no longer holds is refused no more.
+func stillRefused(previous, loaded merchantdocs.Set) map[string]string {
+	out := maps.Clone(loaded.Rejected)
+	if out == nil {
+		out = map[string]string{}
+	}
+	served := loaded.Revisions()
+	for name, why := range previous.Rejected {
+		if _, refused := out[name]; refused {
+			continue
+		}
+		if _, ok := served[name]; !ok && isDocument(name) {
+			continue
+		}
+		out[name] = why
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// isDocument reports whether a refused name is a whole document, not part of
+// one (merchantconfig.UnitsDoc).
+func isDocument(name string) bool {
+	psp, custodian := merchantdocs.ParseDoc(name)
+	return name == merchantdocs.MerchantDoc || name == merchantdocs.MessagesDoc || psp != "" || custodian != ""
 }
 
 // keepServed puts back the previously served version of each rejected

@@ -1793,6 +1793,31 @@
       "name": "A delivery whose retries run out raises life.alerts.undeliverable and waits for its channel; its next try once the channel recovers sends it and clears the finding"
     },
     {
+      "id": "OR-J06-S143",
+      "journey": "J06",
+      "name": "A merchant day setting (arrears_grace_days, reprice_notice_window_days, a billing policy's delinquency_grace_days) past 3650 days is refused with invalid_param and changes nothing; 3650 is accepted"
+    },
+    {
+      "id": "OR-J06-S144",
+      "journey": "J06",
+      "name": "A local apply-merchant-config write against Vault is recorded once, as the CLI's, and a running engine serves it at once, before its own recheck"
+    },
+    {
+      "id": "OR-J06-S145",
+      "journey": "J06",
+      "name": "With Vault answering nothing, or reads but no write, a configuration edit and an alert-webhook create answer 503 service_unavailable with Retry-After within the write bound, reads keep answering from memory, and edits work again once Vault answers"
+    },
+    {
+      "id": "OR-J06-S146",
+      "journey": "J06",
+      "name": "A PSP or messages document added to Vault that does not decode, with no served revision changed, opens its not-served finding on a running engine's reload; fixing or deleting it closes the finding"
+    },
+    {
+      "id": "OR-J06-S147",
+      "journey": "J06",
+      "name": "A merchant document refused in Vault, whether it fails its checks or does not decode, keeps its served revision and names refused_revision; an edit merged into the served revision, one naming it and an alert-webhook create answer 409 revision_mismatch and leave it newest, and only an update naming refused_revision replaces it with the served document and the edit"
+    },
+    {
       "id": "OR-J06-S14",
       "journey": "J06",
       "name": "A threshold finding flapping within a day alerts once"

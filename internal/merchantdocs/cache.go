@@ -22,6 +22,27 @@ const Recheck = 30 * time.Second
 // loadTimeout bounds a load.
 const loadTimeout = 30 * time.Second
 
+// sourceWait bounds how long a write waits on the source, for each read or
+// write it makes and for the reload after it. Past it the caller is answered
+// ErrUnavailable; a load already begun still lands.
+const sourceWait = 10 * time.Second
+
+// UnavailableRetryAfter is when a caller answered ErrUnavailable may try
+// again.
+const UnavailableRetryAfter = 5 * time.Second
+
+// waitOnSource runs fn within sourceWait. Past it the source is unavailable;
+// the caller's own end stays its own.
+func waitOnSource[T any](ctx context.Context, fn func(context.Context) (T, error)) (T, error) {
+	wait, cancel := context.WithTimeout(ctx, sourceWait)
+	defer cancel()
+	out, err := fn(wait)
+	if err != nil && ctx.Err() == nil && wait.Err() != nil {
+		err = fmt.Errorf("%w: no answer within %s", ErrUnavailable, sourceWait)
+	}
+	return out, err
+}
+
 // SyncFunc reconciles a freshly loaded set with the identities Postgres
 // records and returns the set to serve; it may move documents into
 // Set.Rejected. previous is the set served before, zero on a first load.
@@ -195,9 +216,10 @@ func (c *Cache) Get(ctx context.Context, id billing.MerchantID) (Set, error) {
 	return c.load(ctx, id, e, false)
 }
 
-// Reload reads the merchant's configuration from its source now.
+// Reload reads the merchant's configuration from its source now, waiting at
+// most sourceWait.
 func (c *Cache) Reload(ctx context.Context, id billing.MerchantID) (Set, error) {
-	return c.load(ctx, id, c.entry(id), true)
+	return waitOnSource(ctx, func(ctx context.Context) (Set, error) { return c.load(ctx, id, c.entry(id), true) })
 }
 
 // Invalidate reloads the merchant in the background: another replica
@@ -350,11 +372,16 @@ func (c *Cache) loadNow(ctx context.Context, id billing.MerchantID, e *entry) (S
 		return previous, err
 	}
 	set, err := c.source.Load(ctx, id)
+	held := set.Revisions()
+	maps.Copy(held, set.RefusedRevisions)
 	c.mu.Lock()
 	reconcile := c.reconcile
 	c.mu.Unlock()
 	if err == nil && reconcile != nil {
 		set, err = reconcile(ctx, id, previous, set)
+	}
+	if err == nil {
+		set.RefusedRevisions = refusedRevisions(set.Rejected, held)
 	}
 	now := c.now()
 	e.mu.Lock()
@@ -379,6 +406,21 @@ func (c *Cache) loadNow(ctx context.Context, id billing.MerchantID, e *entry) (S
 	}
 	e.set, e.loaded, e.checked, e.failed = set, true, now, nil
 	return set, nil
+}
+
+// refusedRevisions are the source revisions, held, of the refused documents
+// that have one: a file's documents have none.
+func refusedRevisions(rejected map[string]string, held map[string]int64) map[string]int64 {
+	var out map[string]int64
+	for name := range rejected {
+		if revision := held[name]; revision > 0 {
+			if out == nil {
+				out = map[string]int64{}
+			}
+			out[name] = revision
+		}
+	}
+	return out
 }
 
 // refresh reloads in the background, once at a time; a request arriving
@@ -445,7 +487,7 @@ func (c *Cache) write(ctx context.Context, id billing.MerchantID, put func() err
 
 // PutMerchant writes the merchant document at revision cas.
 func (c *Cache) PutMerchant(ctx context.Context, id billing.MerchantID, doc Merchant, cas int64) (Set, error) {
-	return c.admittedWrite(ctx, id, MerchantDoc, doc, cas, func() (int64, error) {
+	return c.admittedWrite(ctx, id, MerchantDoc, doc, cas, func(ctx context.Context) (int64, error) {
 		written, err := c.source.PutMerchant(ctx, id, doc, cas)
 		return written.Revision, err
 	})
@@ -453,7 +495,7 @@ func (c *Cache) PutMerchant(ctx context.Context, id billing.MerchantID, doc Merc
 
 // PutPSP writes one PSP document at revision cas.
 func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, doc PSP, cas int64) (Set, error) {
-	return c.admittedWrite(ctx, id, PSPDoc(key), doc, cas, func() (int64, error) {
+	return c.admittedWrite(ctx, id, PSPDoc(key), doc, cas, func(ctx context.Context) (int64, error) {
 		written, err := c.source.PutPSP(ctx, id, key, doc, cas)
 		return written.Revision, err
 	})
@@ -461,7 +503,7 @@ func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, d
 
 // PutCustodian writes one custodian document at revision cas.
 func (c *Cache) PutCustodian(ctx context.Context, id billing.MerchantID, key string, doc Custodian, cas int64) (Set, error) {
-	return c.admittedWrite(ctx, id, CustodianDoc(key), doc, cas, func() (int64, error) {
+	return c.admittedWrite(ctx, id, CustodianDoc(key), doc, cas, func(ctx context.Context) (int64, error) {
 		written, err := c.source.PutCustodian(ctx, id, key, doc, cas)
 		return written.Revision, err
 	})

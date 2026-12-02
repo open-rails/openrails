@@ -85,6 +85,9 @@ func (s *store) editWebhooks(ctx context.Context, terms any, edit func([]merchan
 		if err != nil {
 			return err
 		}
+		if refused, ok := set.RefusedRevisions[merchantdocs.MerchantDoc]; ok {
+			return merchants.MerchantDocumentRefused(refused)
+		}
 		doc := set.Merchant.Value
 		hooks, err := edit(slices.Clone(doc.AlertWebhooks))
 		if err != nil {

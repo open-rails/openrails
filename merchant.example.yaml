@@ -192,13 +192,13 @@ profile:
 billing_period_boundary: ""
 # AlertEmail is the one mailbox critical alerts and test messages go to.
 alert_email: ""
-# RepriceNoticeWindowDays is how close to a renewal a price migration may not raise a price unacknowledged.
+# RepriceNoticeWindowDays is how close to a renewal a price migration may not raise a price unacknowledged: 0 to 3650 days.
 reprice_notice_window_days: 0
 # ProviderRefundAccess decides what a refund made in the provider's own dashboard does to access, on every rail: ProviderRefundRevokeOnFull (default), ProviderRefundRevokeOnAny or ProviderRefundKeep.
 provider_refund_access: ""
 # FraudWarningRefund decides what an actionable early fraud warning does: FraudWarningRefundCharge (default) or FraudWarningRecord.
 fraud_warning_refund: ""
-# ArrearsGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent.
+# ArrearsGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
 arrears_grace_days: 0
 # PSPRouting are ordered rules that pick one PSP before a purchase is attempted.
 psp_routing:
