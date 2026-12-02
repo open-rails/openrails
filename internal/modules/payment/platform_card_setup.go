@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -54,8 +53,8 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 	if !db.IsNotFound(err) {
 		return SavedCard{}, err
 	}
-	if posture := (controls.View{DB: d}).Posture(ctx, mid.UUID()); posture.ReadOnly() {
-		return SavedCard{}, ProviderWritesDisabled(posture.Reason)
+	if err := refuseWhileReadOnly(ctx, d, mid.UUID()); err != nil {
+		return SavedCard{}, err
 	}
 	cfg, proxy, bt, err := s.CustodianSaleService.basisTheory(ctx, req.PSPID.UUID())
 	if err != nil {

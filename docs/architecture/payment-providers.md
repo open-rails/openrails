@@ -241,6 +241,7 @@ operation per obligation (`provider_intents_obligation_unreleased_key`,
 Checks:
 - `Runner.executeByID` commits the `in_flight` claim before `Execute`; `Runner.record` writes the outcome on `LedgerWriteContext`.
 - `lostSubmission` (`internal/modules/money/lost_submission.go`) answers an unseen NMI charge with `life.submission.unresolved`, never a resend.
+- An engine renewal's order read before its sale (`obligationOutcome`) that fails, paced out or unanswered, sent nothing: it is retried and raises no `life.submission.unresolved` (OR-J26-S78).
 - OR-J11-S01 loses an accepted debit's answer and asserts one debit after recovery (`p.effects`); OR-J11-S04 refuses a replacement charge or another PSP meanwhile.
 - OR-J29-S01 (crash before submission) and OR-J29-S04 (two workers, expired lease) count `Submitted("/v1/payment_intents")`.
 

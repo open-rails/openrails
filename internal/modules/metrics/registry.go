@@ -290,7 +290,7 @@ var Dimensions = []Dimension{
 	{Name: "origin", Description: "who started a checkout: customer | merchant", Values: []string{"customer", "merchant"}},
 	{Name: "purchase_number", Description: "which paid purchase a checkout is for its customer: 1 (their first) | 2 | 3 | 4 | 5+", Values: []string{"1", "2", "3", "4", "5+"}},
 	{Name: "country", Description: "the customer's ISO 3166-1 alpha-2 country: the billing address's, else the card's, else the IP's a Cloudflare proxy reported; empty when none. On cash, the country of the checkout that bought the subscription"},
-	{Name: "country_source", Description: "which evidence gave country: billing_address | card | ip (empty when none)", Values: []string{"", "billing_address", "card", "ip"}},
+	{Name: "country_source", Description: "which evidence gave country: billing_address | ip (empty when none)", Values: []string{"", "billing_address", "ip"}},
 	{Name: "language", Description: "the customer's preferred language as its ISO 639 subtag (en, pt), empty when none"},
 	{Name: "attribution_source", Description: "where the merchant says the checkout came from (utm_source), empty when none"},
 	{Name: "attribution_medium", Description: "the merchant's attribution medium (utm_medium), empty when none"},
@@ -367,10 +367,9 @@ var (
 // checkoutFacts projects a checkout's recorded reporting dimensions.
 func checkoutFacts(o string) map[string]string {
 	return map[string]string{
-		"customer_type": `COALESCE(` + o + `.customer_type, '')`,
-		"country":       `COALESCE(` + o + `.billing_country, ` + o + `.card_country, ` + o + `.ip_country, '')`,
-		"country_source": `CASE WHEN ` + o + `.billing_country IS NOT NULL THEN 'billing_address' WHEN ` + o + `.card_country IS NOT NULL THEN 'card'
-			WHEN ` + o + `.ip_country IS NOT NULL THEN 'ip' ELSE '' END`,
+		"customer_type":         `COALESCE(` + o + `.customer_type, '')`,
+		"country":               `COALESCE(` + o + `.billing_country, ` + o + `.ip_country, '')`,
+		"country_source":        `CASE WHEN ` + o + `.billing_country IS NOT NULL THEN 'billing_address' WHEN ` + o + `.ip_country IS NOT NULL THEN 'ip' ELSE '' END`,
 		"language":              `COALESCE(split_part(` + o + `.language, '-', 1), '')`,
 		"attribution_source":    `COALESCE(` + o + `.attribution_source, '')`,
 		"attribution_medium":    `COALESCE(` + o + `.attribution_medium, '')`,
@@ -386,7 +385,7 @@ const checkoutRows = `(
 	SELECT id, merchant_id, customer_id, origin, currency, total, created_at, completed_at,
 		expired_at, CASE WHEN payment_status <> 'processing' THEN expires_at END AS expires_at,
 		opened_at, submitted_at, embedded, pay_url_secret_hash, purchase_number, customer_type, billing_country,
-		card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign,
+		ip_country, language, attribution_source, attribution_medium, attribution_campaign,
 		attribution_referrer, attribution_affiliate, invoice_id, status = 'complete' AS paid
 	FROM billing.checkout_sessions
 ) o`

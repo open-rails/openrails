@@ -4596,6 +4596,7 @@
           "card_declined",
           "customer_action_required",
           "customer_email_required",
+          "entitlement_required",
           "invalid_param",
           "payment_duplicate_refused",
           "payment_method_stale",
@@ -5707,6 +5708,7 @@
           "card_declined",
           "customer_action_required",
           "customer_email_required",
+          "entitlement_required",
           "invalid_param",
           "payment_duplicate_refused",
           "payment_method_stale",
@@ -9078,6 +9080,7 @@
         },
         "x-openrails-operation-limit": "off_channel",
         "x-openrails-errors": [
+          "entitlement_required",
           "idempotency_key_reused",
           "invalid_param",
           "invoice_action_not_allowed",
@@ -18511,7 +18514,6 @@
                 "type": "string",
                 "enum": [
                   "billing_address",
-                  "card",
                   "ip"
                 ]
               },
@@ -18521,16 +18523,6 @@
             ]
           },
           "billing_country": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "card_country": {
             "oneOf": [
               {
                 "type": "string"
@@ -18572,7 +18564,6 @@
           "country",
           "country_source",
           "billing_country",
-          "card_country",
           "ip_country",
           "language",
           "attribution"
@@ -19958,10 +19949,6 @@
             "type": "string",
             "format": "date-time"
           },
-          "last_seen_at": {
-            "type": "string",
-            "format": "date-time"
-          },
           "settings": {
             "$ref": "#/components/schemas/CustomerSettings"
           },
@@ -19992,7 +19979,6 @@
           "id",
           "contact",
           "created_at",
-          "last_seen_at",
           "settings",
           "balances",
           "default_payment_method_id",
@@ -25134,6 +25120,9 @@
               "items": {}
             }
           },
+          "truncated": {
+            "type": "boolean"
+          },
           "freshness": {
             "type": "array",
             "items": {
@@ -25157,6 +25146,7 @@
           "range",
           "columns",
           "rows",
+          "truncated",
           "freshness",
           "known_through"
         ]
@@ -34289,7 +34279,7 @@
     "provider_writes_disabled": {
       "status": 503,
       "type": "api_error",
-      "meaning": "Provider writes are off for the merchant, so it takes no payment; the message names why (the merchant's write posture)."
+      "meaning": "Provider writes are off for the merchant, so it takes no payment; staff find why in the merchant's write posture."
     },
     "provider_writes_held": {
       "status": 409,

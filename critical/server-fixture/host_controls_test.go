@@ -3,6 +3,7 @@
 package serverfixture_test
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -118,12 +119,15 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		outcomes := make([]answer, len(requests))
 		var wg sync.WaitGroup
 		gate := make(chan struct{})
+		// A claim stalled on the pool fails here, not at the test's deadline.
+		claims, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
 		for i, request := range requests {
 			wg.Add(1)
 			go func(i int, p billing.ProvisionMerchantParams) {
 				defer wg.Done()
 				<-gate
-				value, e := srv.ProvisionMerchant(t.Context(), p)
+				value, e := srv.ProvisionMerchant(claims, p)
 				outcomes[i] = answer{Result: value}
 				if e != nil {
 					outcomes[i].Error = e.Error()
@@ -147,6 +151,9 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		if err == nil {
 			result, err = srv.ListMerchants(t.Context(), p)
 		}
+	case "host-merchants-for-subject":
+		// The hosted portal's merchants for the AuthKit user ID.
+		result, err = srv.ListMerchantsForSubject(t.Context(), cmd.ID)
 	case "host-find":
 		var id billing.MerchantID
 		var name string

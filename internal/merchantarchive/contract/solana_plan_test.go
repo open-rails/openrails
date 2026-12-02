@@ -105,7 +105,7 @@ func TestNMISalePhoneExemption(t *testing.T) {
 		valid   bool
 	}{
 		{`{"phone":"+4915112345678"}`, true},
-		{`{"phone":"+378282246310005"}`, true},
+		{`{"phone":"+378282246310005"}`, false},
 		{`{"phone":"+4111111111111111"}`, false},
 		{`{"phone":"+3782 822463 10005"}`, false},
 		{`{"phone":"sk_live_example"}`, false},

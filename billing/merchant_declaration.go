@@ -4,8 +4,8 @@ package billing
 // entry holds it: its slug and the configuration beside it.
 // openrails.ParseMerchantDocument reads one.
 type MerchantDocument struct {
-	// Slug is the merchant's name. A manifest entry's is its key, and it
-	// refuses the field.
+	// Slug is the merchant's name. A manifest entry's is its key, and the
+	// field is ignored there with a warning.
 	Slug string `yaml:"slug,omitempty"`
 	// DisplayName is the merchant's name as its customers see it.
 	DisplayName string `yaml:"display_name"`

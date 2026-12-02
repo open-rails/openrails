@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
@@ -176,7 +177,30 @@ func TestHostDeps(t *testing.T) {
 			require.True(t, time.Now().Before(served), "not served once the login completed: %v", state)
 		}
 	})
-	t.Run("OR-J04-S77/a-vault-merchant-document-with-an-unknown-key-is-refused", func(t *testing.T) {
+	t.Run("OR-J04-S101/an-embedded-merchant-document-ignores-stale-keys-and-refuses-a-near-miss", func(t *testing.T) {
+		document := func(extra string) []byte { return []byte("slug: alpha\ndisplay_name: Alpha Embedded\n" + extra) }
+		// A host's file from before the keys were retired, and a stale one.
+		merchant, ignored, err := openrails.ParseMerchantDocument(document("card_vault: platform\ncharge_psps: [stripe]\nmonthly_floor: \"5000000\"\n"))
+		require.NoError(t, err, "stale and retired keys never stop the host")
+		require.Len(t, ignored, 3)
+		all := strings.Join(ignored, "\n")
+		require.Contains(t, all, "card_vault: retired:", "a retired key names what replaced it")
+		require.Contains(t, all, "charge_psps: retired:")
+		require.Contains(t, all, "monthly_floor: unknown field, ignored")
+		// The engine serves what the document declares.
+		a := newAuthorityWorld(t, func(w *world) {
+			declared := cfgMerchant(w.cfg, "alpha")
+			declared.DisplayName = merchant.DisplayName
+			setCfgMerchant(&w.cfg, "alpha", declared)
+		})
+		state, err := a.alpha.GetMerchantConfiguration(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, "Alpha Embedded", state.DisplayName)
+		// A typo of a PSP key refuses the document.
+		_, _, err = openrails.ParseMerchantDocument(document("psps:\n  main:\n    rail: stripe\n    environment: test\n    acount_id: acct_typo\n"))
+		require.ErrorContains(t, err, `did you mean "account_id"`)
+	})
+	t.Run("OR-J04-S77/a-vault-merchant-document-with-an-unknown-key-loads-without-it", func(t *testing.T) {
 		t.Setenv(vaulttest.AddrEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"))
 		t.Setenv(vaulttest.TokenEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN"))
 		vault := vaulttest.New(t)
@@ -188,16 +212,16 @@ func TestHostDeps(t *testing.T) {
 			}
 		})
 		vault.Put(t, "openrails/merchants/"+w.alpha.MerchantID().UUID().String()+"/merchant", map[string]any{"display_name": "Alpha", "monthly_floor": "5000000"})
-		// The next process to load it refuses it, naming the key.
+		// The next process to load it serves it without the key, and names it.
 		// The configuration loads after New returns.
 		engine, err := openrails.New(t.Context(), w.cfg, w.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 		probe := configurationProbe(t, engine)
-		const want = `unknown field "monthly_floor"`
 		require.Eventually(t, func() bool {
-			err := probe.Check(t.Context())
-			return err != nil && strings.Contains(err.Error(), want)
-		}, 30*time.Second, 50*time.Millisecond, want)
+			page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
+			return err == nil && len(page.Items) == 1 && page.Items[0].SubjectKey == "merchant: monthly_floor"
+		}, 30*time.Second, 50*time.Millisecond, "the unknown key is named")
+		require.Eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")
 	})
 }

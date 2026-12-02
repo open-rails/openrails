@@ -8,7 +8,7 @@ pkg openrails, func New(context.Context, Config, Deps) (*Engine, error)
 pkg openrails, func NewGate(*Client, GateDeps) (*Gate, error)
 pkg openrails, func NewRemote(string, RemoteOptions) (*Remote, error)
 pkg openrails, func Notifications(notify.Publisher, billing.MerchantID, ...string) *NotificationChannel
-pkg openrails, func ParseMerchantDocument([]byte) (billing.MerchantDocument, error)
+pkg openrails, func ParseMerchantDocument([]byte) (billing.MerchantDocument, []string, error)
 pkg openrails, func WithRiverClient(*river.Client[pgx.Tx]) StartOption
 pkg openrails, method (*BoundMerchantError) Error() string
 pkg openrails, method (*Client) AcknowledgeFindings(context.Context, billing.AcknowledgeFindingsParams) (*billing.FindingResults, error)
@@ -648,7 +648,6 @@ pkg openrails/billing, const CodeWebhookInvalid ErrorCode = "webhook_invalid"
 pkg openrails/billing, const CollectChargeAutomatically InvoiceCollectionMethod = "charge_automatically"
 pkg openrails/billing, const CollectSendInvoice InvoiceCollectionMethod = "send_invoice"
 pkg openrails/billing, const CountrySourceBillingAddress CountrySource = "billing_address"
-pkg openrails/billing, const CountrySourceCard CountrySource = "card"
 pkg openrails/billing, const CountrySourceIP CountrySource = "ip"
 pkg openrails/billing, const CreditFundingGrant CreditFundingSource = "grant"
 pkg openrails/billing, const CreditFundingImport CreditFundingSource = "import"
@@ -1731,7 +1730,6 @@ pkg openrails/billing, type CheckEntitlementsParams struct, Prefixes []string `j
 pkg openrails/billing, type CheckoutFacts struct
 pkg openrails/billing, type CheckoutFacts struct, Attribution Attribution `json:"attribution"`
 pkg openrails/billing, type CheckoutFacts struct, BillingCountry *string `json:"billing_country"`
-pkg openrails/billing, type CheckoutFacts struct, CardCountry *string `json:"card_country"`
 pkg openrails/billing, type CheckoutFacts struct, Country *string `json:"country"`
 pkg openrails/billing, type CheckoutFacts struct, CountrySource *CountrySource `json:"country_source"`
 pkg openrails/billing, type CheckoutFacts struct, CustomerType CustomerType `json:"customer_type"`
@@ -2045,7 +2043,6 @@ pkg openrails/billing, type Customer struct, Contact *CustomerContact `json:"con
 pkg openrails/billing, type Customer struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Customer struct, DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
 pkg openrails/billing, type Customer struct, ID CustomerID `json:"id"`
-pkg openrails/billing, type Customer struct, LastSeenAt time.Time `json:"last_seen_at"`
 pkg openrails/billing, type Customer struct, Settings CustomerSettings `json:"settings"`
 pkg openrails/billing, type Customer struct, TrustLevels []EffectiveTrustLevel `json:"trust_levels"`
 pkg openrails/billing, type CustomerAccount struct
@@ -3155,6 +3152,7 @@ pkg openrails/billing, type MetricsResult struct, KnownThrough *time.Time `json:
 pkg openrails/billing, type MetricsResult struct, Range MetricsResultRange `json:"range"`
 pkg openrails/billing, type MetricsResult struct, Rows [][]any `json:"rows"`
 pkg openrails/billing, type MetricsResult struct, Timezone string `json:"timezone"`
+pkg openrails/billing, type MetricsResult struct, Truncated bool `json:"truncated"`
 pkg openrails/billing, type MetricsResultRange struct
 pkg openrails/billing, type MetricsResultRange struct, From time.Time `json:"from"`
 pkg openrails/billing, type MetricsResultRange struct, To time.Time `json:"to"`

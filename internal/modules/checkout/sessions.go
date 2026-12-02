@@ -638,14 +638,14 @@ func (s *Session) Facts() *billing.CheckoutFacts {
 		return nil
 	}
 	out := &billing.CheckoutFacts{CustomerType: billing.CustomerType(*s.CustomerType), PurchaseNumber: int(*s.PurchaseNumber),
-		OpenedAt: s.OpenedAt, SubmittedAt: s.SubmittedAt, BillingCountry: s.BillingCountry, CardCountry: s.CardCountry,
+		OpenedAt: s.OpenedAt, SubmittedAt: s.SubmittedAt, BillingCountry: s.BillingCountry,
 		IPCountry: s.IpCountry, Language: s.Language,
 		Attribution: billing.Attribution{Source: s.AttributionSource, Medium: s.AttributionMedium, Campaign: s.AttributionCampaign,
 			Term: s.AttributionTerm, Content: s.AttributionContent, Referrer: s.AttributionReferrer, Affiliate: s.AttributionAffiliate}}
 	for _, evidence := range []struct {
 		country *string
 		source  billing.CountrySource
-	}{{s.BillingCountry, billing.CountrySourceBillingAddress}, {s.CardCountry, billing.CountrySourceCard}, {s.IpCountry, billing.CountrySourceIP}} {
+	}{{s.BillingCountry, billing.CountrySourceBillingAddress}, {s.IpCountry, billing.CountrySourceIP}} {
 		if evidence.country != nil {
 			country, source := *evidence.country, evidence.source
 			out.Country, out.CountrySource = &country, &source

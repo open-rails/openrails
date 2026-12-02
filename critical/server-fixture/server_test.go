@@ -49,8 +49,11 @@ type config struct {
 	Console, StaffMFA, StaffElsewhere bool
 	// MerchantCreation declares a hosted product's creation policy with
 	// FreeAllowance owned merchants and no payment-method check.
-	MerchantCreation                           bool
-	FreeAllowance                              int
+	MerchantCreation bool
+	FreeAllowance    int
+	// PoolMaxConns caps the one pool OpenRails and AuthKit share; 0 is
+	// pgxpool's default.
+	PoolMaxConns                               int32
 	Schema, Ready, ControlKey, FXURL, RedisURL string
 	CheckoutOrigin, PaymentAssets              string
 	At                                         time.Time
@@ -104,7 +107,12 @@ func TestServerFixture(t *testing.T) {
 	require.NoError(t, err)
 	var cfg config
 	require.NoError(t, json.Unmarshal(data, &cfg))
-	pool, err := pgxpool.New(t.Context(), os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	poolConfig, err := pgxpool.ParseConfig(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	require.NoError(t, err)
+	if cfg.PoolMaxConns > 0 {
+		poolConfig.MaxConns = cfg.PoolMaxConns
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), poolConfig)
 	require.NoError(t, err)
 	defer pool.Close()
 	var current atomic.Pointer[http.Handler]

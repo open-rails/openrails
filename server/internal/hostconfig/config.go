@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/url"
 	"strings"
@@ -45,6 +46,21 @@ type Config struct {
 	Logger LoggerConfig `yaml:"logger"`
 	// EnvFile is the .env file the load consumed; empty when none.
 	EnvFile string `yaml:"-"`
+	// Ignored are the keys the load did not read, unknown or misplaced,
+	// each with why; the binary warns of each (WarnIgnored).
+	Ignored []IgnoredKey `yaml:"-"`
+}
+
+// IgnoredKey is a configuration key the load ignored, and why.
+type IgnoredKey struct {
+	Key, Why string
+}
+
+// WarnIgnored logs each key the load ignored at WARN.
+func (c *Config) WarnIgnored(log *slog.Logger) {
+	for _, ignored := range c.Ignored {
+		log.Warn("config: ignoring a key OpenRails does not read", "key", ignored.Key, "reason", ignored.Why)
+	}
 }
 
 // AuthConfig is the auth section.

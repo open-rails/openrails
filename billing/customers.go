@@ -10,11 +10,10 @@ import (
 // growing list (subscriptions, payments, cards, entitlements, product access)
 // is its own paginated route.
 type Customer struct {
-	ID         CustomerID       `json:"id"`
-	Contact    *CustomerContact `json:"contact"`
-	CreatedAt  time.Time        `json:"created_at"`
-	LastSeenAt time.Time        `json:"last_seen_at"`
-	Settings   CustomerSettings `json:"settings"`
+	ID        CustomerID       `json:"id"`
+	Contact   *CustomerContact `json:"contact"`
+	CreatedAt time.Time        `json:"created_at"`
+	Settings  CustomerSettings `json:"settings"`
 	// Balances are the currencies the customer holds money, settings or debt in.
 	Balances []Balance `json:"balances"`
 	// DefaultPaymentMethodID is the customer's default card: it pays their

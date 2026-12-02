@@ -478,6 +478,27 @@ func TestDirectoryAuthority(t *testing.T) {
 		contactErased()
 		invoiceKept()
 	})
+	t.Run("OR-J07-S22/a-retried-erasure-of-a-customer-never-provisioned-answers-the-waiting-one", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, func(w *world) { w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 } })
+		remote := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
+		spent, waiting := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		for _, customer := range []billing.CustomerID{spent, waiting} {
+			_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+			require.NoError(t, err)
+		}
+		// The first spends the budget of one; the second waits, and the
+		// application's retries of it answer that erasure.
+		require.NoError(t, remote.EraseCustomer(t.Context(), spent))
+		for range 3 {
+			require.NoError(t, remote.EraseCustomer(t.Context(), waiting))
+		}
+		var erasures int
+		var state string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*), min(state) FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE merchant_id = $1 AND kind = 'erase_contact' AND target = $2",
+			a.alpha.MerchantID().UUID(), waiting.UUID().String()).Scan(&erasures, &state))
+		require.Equal(t, 1, erasures, "a retry is the same erasure and spends no more of the budget")
+		require.Equal(t, "reserved", state)
+	})
 	t.Run("OR-J07-S19/a-directorys-dates-pin-nothing-and-a-deleted-user-is-provisioned-again", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
 		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})

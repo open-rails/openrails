@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
@@ -24,7 +25,9 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/mandates"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -128,21 +131,23 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 // obligationOutcome reads the obligation's shared order before every new attempt,
 // including the first one in this database. A restored or stale copy may not
 // know about a provider charge yet. Recover qualified payment/refusal facts and
-// hold visible unresolved work. Reads cannot serialize independent senders.
+// hold visible unresolved work. Reads cannot serialize independent senders. A
+// read that fails (paced out, unanswered) sent nothing: it is retried, never a
+// submitted charge.
 func (h *SubscriptionCollectionHandler) obligationOutcome(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload) (intents.Outcome, bool) {
 	if in.Rail == "stripe" {
 		return intents.Outcome{}, false
 	}
 	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Resolver, "")
 	if err != nil {
-		return h.unresolved(ctx, in, p, "the obligation's order cannot be read before a new attempt: "+err.Error()), true
+		return intents.Retryable("the obligation's order cannot be read before a new attempt: " + err.Error()), true
 	}
 	if found {
 		return h.completePaid(ctx, in, p, receipt), true
 	}
 	attempts, err := intents.ReadNMIOrderAttempts(ctx, in, h.Resolver)
 	if err != nil {
-		return h.unresolved(ctx, in, p, "the obligation's attempts cannot be qualified before submission: "+err.Error()), true
+		return intents.Retryable("the obligation's attempts cannot be qualified before submission: " + err.Error()), true
 	}
 	if attempts.Declined {
 		refusal := intents.RecurringDecline{ResponseCode: attempts.DeclineCode, Reference: attempts.DeclineTransactionID, Issuer: attempts.DeclineIssuer, At: attempts.DeclineAt}
@@ -392,6 +397,9 @@ func (h *SubscriptionCollectionHandler) Verify(ctx context.Context, in gen.Billi
 		return h.verifyStripeEngine(ctx, in, p, reference)
 	}
 	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Resolver, reference)
+	if err != nil && unsubmitted && reference == "" {
+		return intents.Retryable("unsubmitted renewal's order cannot be read: " + err.Error())
+	}
 	if err != nil {
 		return h.unresolved(ctx, in, p, "engine receipt did not qualify: "+err.Error())
 	}
@@ -554,7 +562,7 @@ func (h *SubscriptionCollectionHandler) completePaid(ctx context.Context, in gen
 	if p.Instrument.Custodian == models.CustodianPlatform {
 		params.PaymentPSPID = p.Instrument.PSPID
 	}
-	if retained.ReversalKind() != "" {
+	if retained.ReversalKind() == "dispute" {
 		// A confirmed charge is a financial fact even while readonly or stale
 		// coverage holds its cancellation. Commit the idempotent payment first;
 		// this same retained operation keeps verifying the lifecycle separately.
@@ -568,7 +576,10 @@ func (h *SubscriptionCollectionHandler) completePaid(ctx context.Context, in gen
 		if err := h.renewMembership(ctx, d, current, p, retained, params, sub); err != nil {
 			return err
 		}
-		return h.renewalInvoicePaid(ctx, d, in, p, retained.TransactionID(), params.KeepCanceled)
+		if err := h.renewalInvoicePaid(ctx, d, in, p, retained.TransactionID(), params.KeepCanceled); err != nil || retained.ReversalKind() != "refund" {
+			return err
+		}
+		return h.refundedRenewalAccess(ctx, d, in, retained, params)
 	})
 }
 
@@ -581,13 +592,12 @@ func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *
 		}
 		current := sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) && sub.PriceID == p.Renewal.FromPriceID && sub.ProductID == p.Renewal.FromProductID
 		replay := sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodEnd) && sub.PriceID == p.Renewal.PriceID && sub.ProductID == p.Renewal.ProductID
-		if reversal := retained.ReversalKind(); reversal != "" {
+		// A disputed renewal is a fraud response: the membership ends. A
+		// refunded one renews as paid, then loses its own access by the
+		// merchant's refund policy; renewal stays scheduled.
+		if retained.ReversalKind() == "dispute" {
 			if sub.Status != models.StatusCanceled {
-				kind := models.CancelTypeMerchant
-				if reversal == "dispute" {
-					kind = models.CancelTypeChargeback
-				}
-				_, err := h.lifecycle(d).CancelMembershipTx(ctx, d, &subscriptions.CancelMembershipParams{SubscriptionID: &sub.ID, CancelType: kind, RevokeAccess: true})
+				_, err := h.lifecycle(d).CancelMembershipTx(ctx, d, &subscriptions.CancelMembershipParams{SubscriptionID: &sub.ID, CancelType: models.CancelTypeChargeback, RevokeAccess: true})
 				return err
 			}
 			return nil
@@ -620,6 +630,24 @@ func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *
 		}
 		return h.lifecycle(d).RenewMembership(ctx, params)
 	}
+}
+
+// refundedRenewalAccess applies the merchant's refund policy to a renewal
+// charge its provider reports refunded in full: that payment's access only.
+func (h *SubscriptionCollectionHandler) refundedRenewalAccess(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, retained intents.CollectedReceipt, params *subscriptions.RenewMembershipParams) error {
+	psp := params.Prepared.PSPID
+	if params.PaymentPSPID != uuid.Nil {
+		psp = params.PaymentPSPID
+	}
+	payment, err := payments.NewPaymentService(d, h.Clock).GetByPSPTransactionID(db.WithPSPID(ctx, psp), models.Rail(in.Rail), retained.TransactionID())
+	if err != nil {
+		return err
+	}
+	revoke, err := merchantconfig.ProviderRefundRevokes(ctx, d, payment.Amount, payment.Amount)
+	if err != nil || !revoke {
+		return err
+	}
+	return entitlements.NewEntitlementService(d, h.Clock).RevokeRefundedPaymentAccess(ctx, payment.ID)
 }
 func (h *SubscriptionCollectionHandler) completeDeclined(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, refusal intents.RecurringDecline) intents.Outcome {
 	outcome := intents.TerminalWithEvidence("engine renewal declined", map[string]any{"declined": true, "response_code": refusal.ResponseCode})

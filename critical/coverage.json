@@ -575,7 +575,7 @@
     {
       "id": "OR-J17-S08",
       "journey": "J17",
-      "name": "A Stripe resume Stripe cannot be told of (provider writes off) is refused, and nothing commits"
+      "name": "A Stripe resume is refused while provider writes are off, with the customer-safe message, and commits nothing"
     },
     {
       "id": "OR-J17-S09",
@@ -740,12 +740,12 @@
     {
       "id": "OR-J20-S09",
       "journey": "J20",
-      "name": "A full NMI dashboard refund ends the engine membership and prevents renewal, redelivery changes nothing, and a partial refund keeps access and renewal"
+      "name": "A full NMI dashboard refund revokes its payment's access and the engine membership keeps renewing, redelivery changes nothing, and a partial refund keeps access"
     },
     {
       "id": "OR-J20-S10",
       "journey": "J20",
-      "name": "A late NMI void revokes only the period its sale paid for, and a void of the latest sale ends the membership"
+      "name": "An NMI void revokes only the period its sale paid for and never cancels the membership, which keeps renewing"
     },
     {
       "id": "OR-J21-S01",
@@ -3090,7 +3090,7 @@
     {
       "id": "OR-J04-S77",
       "journey": "J04",
-      "name": "A Vault merchant document naming an unknown key is refused, as a manifest is"
+      "name": "A Vault merchant document naming an unknown key loads without it and a finding names the key, as a manifest does"
     },
     {
       "id": "OR-J25-S37",
@@ -3305,7 +3305,7 @@
     {
       "id": "OR-J42-S33",
       "journey": "J42",
-      "name": "A full refund that revokes access ends a subscription whose MRR counted its customer: the refund finalizes, its replay returns the same refund, and the customer leaves the distinct customers once, as one churn, with nothing below zero"
+      "name": "A refund that revokes access keeps the membership and its MRR; the cancel that follows takes the customer out once"
     },
     {
       "id": "OR-J42-S34",
@@ -3560,7 +3560,7 @@
     {
       "id": "OR-J39-S15",
       "journey": "J39",
-      "name": "An access end a refund caused sends no confirmation by default; the refund receipt is sent"
+      "name": "A refund that revokes access sends its receipt and no ending confirmation; the membership is not canceled"
     },
     {
       "id": "OR-J39-S16",
@@ -4010,7 +4010,7 @@
     {
       "id": "OR-J46-S22",
       "journey": "J46",
-      "name": "One customer's NMI charges book the chargeback against the closest"
+      "name": "One customer's NMI charges book the chargeback against the one inside its calendar day"
     },
     {
       "id": "OR-J46-S23",
@@ -4020,7 +4020,7 @@
     {
       "id": "OR-J46-S24",
       "journey": "J46",
-      "name": "An NMI chargeback matches its calendar day and a charge it can still reverse"
+      "name": "An NMI chargeback matches the one charge inside its calendar day; two inside it, one already refunded, are left for disputes attach"
     },
     {
       "id": "OR-J46-S25",
@@ -4480,7 +4480,7 @@
     {
       "id": "OR-J06-S84",
       "journey": "J06",
-      "name": "Every auth setting but auth.keys.path, and local_sign_in and admin_console.issuers, refuse boot as unknown keys from the file or the environment; the key path alone loads"
+      "name": "Auth settings beyond the key path, from the file or the environment, are ignored: the binary runs and warns naming each key"
     },
     {
       "id": "OR-J06-S85",
@@ -6546,6 +6546,91 @@
       "id": "OR-J62-S18",
       "journey": "J62",
       "name": "A converge asking whether a PSP's import holds a subscription waits for the import's deletion handing it over, then keeps it once under its unmapped plan"
+    },
+    {
+      "id": "OR-J46-S32",
+      "journey": "J46",
+      "name": "An NMI chargeback dated outside each of a customer's identical charges matches none by nearness and waits for disputes attach, unless every charge is one subscription's"
+    },
+    {
+      "id": "OR-J32-S16",
+      "journey": "J32",
+      "name": "A one-off command applies no manifest entry to a merchant a user claimed under the declared name; it refuses and names the binding"
+    },
+    {
+      "id": "OR-J32-S17",
+      "journey": "J32",
+      "name": "A user's merchant claim holds no pooled connection while it runs: twelve users' claims at once on a six-connection pool all complete, and an unverified user's claims are refused for the email before any lock"
+    },
+    {
+      "id": "OR-J07-S22",
+      "journey": "J07",
+      "name": "An application's retried EraseCustomer of a customer never provisioned answers its waiting erasure: one erasure, the budget spent once"
+    },
+    {
+      "id": "OR-J07-S23",
+      "journey": "J07",
+      "name": "The hosted portal lists only the merchants where the account signed in itself: a customer row a merchant made or asserted under its id lists nothing"
+    },
+    {
+      "id": "OR-J53-S46",
+      "journey": "J53",
+      "name": "A metrics query whose rows pass its limit answers truncated: true over the wire; the same series within its limit answers false"
+    },
+    {
+      "id": "OR-J26-S78",
+      "journey": "J26",
+      "name": "An engine NMI renewal whose order read fails before any sale is sent raises no submitted-charge finding and is retried; once NMI answers it is collected once"
+    },
+    {
+      "id": "OR-J20-S71",
+      "journey": "J20",
+      "name": "A Stripe refund unseen past Stripe's idempotency window raises life.refund.unresolved; the operator closes it with a receipt Stripe confirms is a succeeded refund of the charge for the reserved amount that OpenRails has not recorded and no other operation made, or a release only while Stripe lists no unrecorded refund of the charge"
+    },
+    {
+      "id": "OR-J06-S155",
+      "journey": "J06",
+      "name": "A Vault merchant document with a stale field and a retired key, and a PSP document with a stale field, none a near miss of a key, load without them: the PSP serves, a warning and a consistency.merchant_config.ignored_field finding name each field, the retired key's naming what replaced it, and removing them closes the findings"
+    },
+    {
+      "id": "OR-J27-S24",
+      "journey": "J27",
+      "name": "A tier change into a product with required entitlements, and a staff-recorded payment of an invoice for one, are refused entitlement_required when the customer does not hold them, as a purchase is; a recorded payment is checked at the time the customer paid"
+    },
+    {
+      "id": "OR-J06-S156",
+      "journey": "J06",
+      "name": "A CLI configuration file naming a misspelled field is refused, naming it and the field it nearly spells, and applies nothing"
+    },
+    {
+      "id": "OR-J06-S157",
+      "journey": "J06",
+      "name": "A standalone boot's manifest with keys that belong elsewhere (top-level users and catalogs, an entry's own slug) boots, applies the rest and warns naming where each belongs; an entry with a near miss of a key has its merchant document refused alone"
+    },
+    {
+      "id": "OR-J20-S72",
+      "journey": "J20",
+      "name": "An engine Stripe renewal read back refunded renews its period and loses only that payment's access by the merchant's refund policy; the membership is not canceled"
+    },
+    {
+      "id": "OR-J23-S68",
+      "journey": "J23",
+      "name": "An operator's catalog file naming a misspelled field (biling_interval_months) is refused by catalog apply, naming the field and the one it nearly spells, and applies nothing"
+    },
+    {
+      "id": "OR-J06-S158",
+      "journey": "J06",
+      "name": "A Vault document with a field that nearly spells one of its keys (takes_new_payment), or whose drop would empty a routing rule's match, is refused: its previous revision keeps serving and a high not_served finding says what it meant"
+    },
+    {
+      "id": "OR-J06-S159",
+      "journey": "J06",
+      "name": "A server config key that nearly spells one under auth, admin_console or captcha (admin_console.disabel), or a policy variable set in the environment, refuses boot with what it meant; a near miss elsewhere warns and the binary runs"
+    },
+    {
+      "id": "OR-J04-S101",
+      "journey": "J04",
+      "name": "An embedded host's merchant document with retired keys (card_vault, charge_psps) and a stale key parses, naming each for the host to log, and serves; one with a near miss of a key is refused with what it meant"
     }
   ]
 }

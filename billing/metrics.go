@@ -56,6 +56,11 @@ type MetricsResult struct {
 	Rows         [][]any             `json:"rows"`
 	CompareRange *MetricsResultRange `json:"compare_range,omitempty"`
 	CompareRows  [][]any             `json:"compare_rows,omitempty"`
+	// Truncated reports that the query held more rows than its limit (1000
+	// at most), in rows or compare_rows: they hold the first limit in the
+	// query's order. Narrow the range, coarsen the grain or filter to read
+	// the rest.
+	Truncated bool `json:"truncated"`
 	// Freshness is each PSP's known-through at the read. A figure or a
 	// series point summing several PSPs is known only through the earliest
 	// known-through of the stale PSPs holding records in the range that it

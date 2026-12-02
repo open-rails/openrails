@@ -122,8 +122,8 @@ func EventTypes() []string {
 
 // confirmedEndings are the reasons whose premium_ended confirms a
 // cancellation: the customer's, failed payments' or staff's. An ending
-// caused by a refund, a chargeback, the provider or the end of the paid term
-// sends none by default.
+// caused by a chargeback, the provider or the end of the paid term sends
+// none by default.
 var confirmedEndings = []subscriptions.PremiumEndReason{
 	subscriptions.PremiumEndReasonUserCancel, subscriptions.PremiumEndReasonAdmin,
 	subscriptions.PremiumEndReasonExpired, subscriptions.PremiumEndReasonNonRecoverable,

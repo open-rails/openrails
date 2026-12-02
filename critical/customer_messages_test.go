@@ -1096,25 +1096,35 @@ func TestCustomerMessages(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, ofType(log, "subscription_canceled"), "access ended with the cancel: one fact, one confirmation")
 	})
-	t.Run("OR-J39-S15/an-access-end-a-refund-caused-sends-no-confirmation-by-default", func(t *testing.T) {
+	t.Run("OR-J39-S15/a-refund-that-revokes-access-sends-its-receipt-and-no-ending", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
 		a.clock.Advance(time.Hour)
 		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
-		_, err = a.alpha.RefundPayment(t.Context(), "refund-and-end", paid.Items[0].ID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund and end"})
+		_, err = a.alpha.RefundPayment(t.Context(), "refund-not-cancel", paid.Items[0].ID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund, not a cancel"})
 		require.NoError(t, err)
-		subscriptionState(t, a, sub.ID, "canceled")
+		current := subscriptionState(t, a, sub.ID, "active")
+		require.Nil(t, current.CanceledAt, "a refund never cancels")
+		// The convergence notify pass records the revoked period's end.
+		database, err := producerDB(a.pool, a.schema)
+		require.NoError(t, err)
+		alice := customerOf(a.alice).UUID()
+		_, err = converge.NewConvergeEngine(database, a.clock).Converge(merchant.WithID(t.Context(), a.alpha.MerchantID()), converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &alice})
+		require.NoError(t, err)
 		liveMoney(t, a.world)
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
 		require.Contains(t, receipt.Text, "We refunded 10.00 USD")
-		log, err := customerMessages(t, a.alpha, customerOf(a.alice))
-		require.NoError(t, err)
-		ends := ofType(log, "premium_ended")
-		require.Len(t, ends, 1)
-		require.Equal(t, billing.MessageDisabled, ends[0].Status, "a refund's access end sends nothing by default")
+		var log []billing.CustomerMessage
+		require.Eventually(t, func() bool {
+			log, err = customerMessages(t, a.alpha, customerOf(a.alice))
+			return err == nil && len(ofType(log, "premium_ended")) > 0
+		}, 20*time.Second, 50*time.Millisecond, "the refunded period's access end is recorded")
+		for _, end := range ofType(log, "premium_ended") {
+			require.Equal(t, billing.MessageDisabled, end.Status, "a refund's access end confirms nothing by default")
+		}
 		require.Empty(t, ofType(log, "subscription_canceled"))
 		for _, email := range mail.to(a.alice.Email) {
 			require.NotContains(t, []string{"Your subscription to Alpha has ended", "Your subscription to Alpha was canceled", "Your subscription to Alpha is canceled"}, email.Subject)

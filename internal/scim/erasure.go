@@ -36,8 +36,9 @@ var errNoAdmissions = errorf(http.StatusServiceUnavailable, "", "erasure is not 
 const erasurePrefix = "scim-erase:"
 
 // erasureCommand erases row's User as it was provisioned: a later
-// provisioning of the same User is another erasure, and a contact never
-// provisioned is erased afresh by each call.
+// provisioning of the same User is another erasure. A contact never
+// provisioned has no episode to key it by: each call names a new erasure,
+// which admitErasure answers with the one still pending.
 func erasureCommand(ctx context.Context, row gen.BillingCustomer) (destructive.Command, error) {
 	var episode int64
 	if row.ContactProvisionedAt != nil {
@@ -98,7 +99,7 @@ func EraseCustomer(ctx context.Context, d *db.DB, a *destructive.Admissions, mid
 	if err != nil {
 		return err
 	}
-	action, err := a.AdmitErasure(ctx, command)
+	action, err := admitErasure(ctx, a, command)
 	if err == nil {
 		switch action.State {
 		case destructive.StateStarted, destructive.StateUncertain:
@@ -108,6 +109,17 @@ func EraseCustomer(ctx context.Context, d *db.DB, a *destructive.Admissions, mid
 		}
 	}
 	return err
+}
+
+// admitErasure answers a retry with the customer's erasure still pending
+// under the same terms and actor, so it spends the budget once; otherwise it
+// admits command.
+func admitErasure(ctx context.Context, a *destructive.Admissions, command destructive.Command) (destructive.Action, error) {
+	pending, found, err := a.FindPending(ctx, command.MerchantID, command.Target, command.Actor, command.Digest)
+	if err != nil || found {
+		return pending, err
+	}
+	return a.AdmitErasure(ctx, command)
 }
 
 // withdraw does a waiting erasure's reversible part at once: the User leaves

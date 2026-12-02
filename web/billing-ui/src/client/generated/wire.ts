@@ -412,9 +412,8 @@ export type CheckoutFacts = {
   opened_at: string | null
   submitted_at: string | null
   country: string | null
-  country_source: "billing_address" | "card" | "ip" | null
+  country_source: "billing_address" | "ip" | null
   billing_country: string | null
-  card_country: string | null
   ip_country: string | null
   language: string | null
   attribution: Attribution
@@ -766,7 +765,6 @@ export type Customer = {
   id: string
   contact: CustomerContact | null
   created_at: string
-  last_seen_at: string
   settings: CustomerSettings
   balances: Balance[]
   default_payment_method_id: string | null
@@ -1730,6 +1728,7 @@ export type MetricsResult = {
   rows: unknown[][]
   compare_range?: MetricsResultRange
   compare_rows?: unknown[][]
+  truncated: boolean
   freshness: PSPKnownThrough[]
   known_through: string | null
 }

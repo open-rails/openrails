@@ -53,6 +53,7 @@ func newMerchantConfigurationCmd(apply bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			cfg.WarnIgnored(slog.Default())
 			cmd.SetContext(hostconfig.NewContext(cmd.Context(), cfg))
 			return nil
 		},

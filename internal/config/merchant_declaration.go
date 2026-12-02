@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/user-intelligence/notify/webhook"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
@@ -147,30 +148,56 @@ func ValidateCCBillWebhookToken(token string) error {
 	return nil
 }
 
+// documentRetired are the keys a merchant document no longer takes, or never
+// held, with what replaced them or where they belong.
+var documentRetired = func() map[string]string {
+	out := maps.Clone(RetiredMerchantKeys)
+	out["issuer"] = "belongs in the host's code (MerchantDeclaration.Issuer)"
+	return out
+}()
+
 // ParseMerchantDocument parses one merchant YAML document, which names its
-// merchant with a required slug. Unknown fields are refused, so a typo fails
-// loudly instead of declaring a merchant with no PSPs.
-func ParseMerchantDocument(raw []byte) (billing.MerchantDocument, error) {
-	var probe map[string]any
-	if yaml.Unmarshal(raw, &probe) == nil {
-		if _, ok := probe["issuer"]; ok {
-			return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: issuer is not a document's: each host sets MerchantDeclaration.Issuer in its own code")
+// merchant with a required slug. A stale or retired field is dropped and
+// named in ignored ("path: why") for the host to log. A field that nearly
+// spells a key at its level, or whose drop would empty a psp_routing rule's
+// match, refuses the document, so a typo fails loudly instead of declaring a
+// merchant with no PSPs.
+func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []string, _ error) {
+	var tree map[string]any
+	if err := yaml.Unmarshal(raw, &tree); err != nil {
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+	}
+	if tree != nil {
+		w := configdocument.Walker{Tag: "yaml", Retired: documentRetired, Flat: DocumentKeys, Guarded: GuardedTypes}
+		fields := w.Strip(tree, reflect.TypeFor[billing.MerchantDocument]())
+		if err := configdocument.Refusal(fields); err != nil {
+			return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+		}
+		for _, field := range fields {
+			ignored = append(ignored, field.Path+": "+field.Reason())
+		}
+		if len(fields) > 0 {
+			clean, err := yaml.Marshal(tree)
+			if err != nil {
+				return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+			}
+			raw = clean
 		}
 	}
 	var m billing.MerchantDocument
 	if err := yaml.UnmarshalWithOptions(raw, &m, yaml.DisallowUnknownField()); err != nil {
-		return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: %w", err)
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 	}
 	if strings.TrimSpace(m.Slug) == "" {
-		return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: slug is required")
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: slug is required")
 	}
 	if err := billing.ValidateMerchantSlug(m.Slug); err != nil {
-		return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: %w", err)
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 	}
 	for _, key := range slices.Sorted(maps.Keys(m.PSPs)) {
 		p, err := NormalizePSPDeclaration(key, m.PSPs[key])
 		if err != nil {
-			return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: %w", err)
+			return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 		}
 		m.PSPs[key] = p
 	}
@@ -178,7 +205,7 @@ func ParseMerchantDocument(raw []byte) (billing.MerchantDocument, error) {
 		return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: %w", err)
 	}
 	m.Slug = billing.NormalizeMerchantSlug(m.Slug)
-	return m, nil
+	return m, ignored, nil
 }
 
 // ConfigurationFields names what m sets beyond its merchant's slug: what

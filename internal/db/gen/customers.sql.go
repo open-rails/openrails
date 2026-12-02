@@ -32,6 +32,7 @@ func (q *Queries) CountCustomersUpTo(ctx context.Context, arg CountCustomersUpTo
 }
 
 const createCustomer = `-- name: CreateCustomer :exec
+
 INSERT INTO billing.customers (id, merchant_id, issuer)
 VALUES ($1, $2, $3)
 ON CONFLICT (merchant_id, id) DO NOTHING
@@ -43,61 +44,14 @@ type CreateCustomerParams struct {
 	Issuer     *string
 }
 
+// A payable identity is (merchant_id, issuer, id) (OIDC Core §5.7): id is the
+// issuer's stable UUID subject, issuer NULL for the host's own users. The same
+// person can have independent billing relationships with merchants.
 // A customer's first authenticated request makes its row with the issuer of
 // its subject (NULL: the host's own users). An existing row is unchanged.
 func (q *Queries) CreateCustomer(ctx context.Context, arg CreateCustomerParams) error {
 	_, err := q.db.Exec(ctx, createCustomer, arg.ID, arg.MerchantID, arg.Issuer)
 	return err
-}
-
-const ensureCustomer = `-- name: EnsureCustomer :one
-
-INSERT INTO billing.customers (id, merchant_id)
-VALUES ($1, $2)
-ON CONFLICT (merchant_id, id) DO UPDATE SET
-  last_seen_at = now()
-RETURNING id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at
-`
-
-type EnsureCustomerParams struct {
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-}
-
-// A payable identity is (merchant_id, issuer, id) (OIDC Core §5.7): id is the
-// issuer's stable UUID subject, issuer NULL for the host's own users. The same
-// person can have independent billing relationships with merchants.
-// Refresh only the selected merchant's row. A new row is the host's own
-// user's (NULL issuer); an existing row keeps its issuer, which is identity.
-func (q *Queries) EnsureCustomer(ctx context.Context, arg EnsureCustomerParams) (BillingCustomer, error) {
-	row := q.db.QueryRow(ctx, ensureCustomer, arg.ID, arg.MerchantID)
-	var i BillingCustomer
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.Issuer,
-		&i.CreatedAt,
-		&i.LastSeenAt,
-		&i.BillingPolicy,
-		&i.SignedInAt,
-		&i.InvoiceNetTermsDays,
-		&i.InvoiceCollectionMethod,
-		&i.InvoicePoNumber,
-		&i.InvoiceTax,
-		&i.InvoiceBillingContacts,
-		&i.InvoiceMemo,
-		&i.LowBalanceAmounts,
-		&i.ContactEmail,
-		&i.ContactDisplayName,
-		&i.ContactUserName,
-		&i.ContactActive,
-		&i.ContactProvisionedAt,
-		&i.ContactDirectoryUpdatedAt,
-		&i.ContactUpdatedAt,
-		&i.DefaultPaymentMethodID,
-		&i.CollectionRevokedAt,
-	)
-	return i, err
 }
 
 const ensureCustomerRow = `-- name: EnsureCustomerRow :exec
@@ -137,7 +91,7 @@ func (q *Queries) EnsureCustomerRows(ctx context.Context, arg EnsureCustomerRows
 }
 
 const getCustomer = `-- name: GetCustomer :one
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
 WHERE merchant_id = $1 AND id = $2
 `
 
@@ -154,7 +108,6 @@ func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Billi
 		&i.MerchantID,
 		&i.Issuer,
 		&i.CreatedAt,
-		&i.LastSeenAt,
 		&i.BillingPolicy,
 		&i.SignedInAt,
 		&i.InvoiceNetTermsDays,
@@ -226,7 +179,7 @@ func (q *Queries) GetCustomerCollectionForShare(ctx context.Context, arg GetCust
 }
 
 const listCustomers = `-- name: ListCustomers :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers c
+SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers c
 WHERE c.merchant_id = $1
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -261,7 +214,6 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 			&i.MerchantID,
 			&i.Issuer,
 			&i.CreatedAt,
-			&i.LastSeenAt,
 			&i.BillingPolicy,
 			&i.SignedInAt,
 			&i.InvoiceNetTermsDays,
@@ -292,7 +244,7 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 }
 
 const listCustomersByIDRange = `-- name: ListCustomersByIDRange :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
 WHERE merchant_id = $1::uuid AND id BETWEEN $2::uuid AND $3::uuid
 ORDER BY created_at DESC, id DESC
 LIMIT $4::int
@@ -326,7 +278,6 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 			&i.MerchantID,
 			&i.Issuer,
 			&i.CreatedAt,
-			&i.LastSeenAt,
 			&i.BillingPolicy,
 			&i.SignedInAt,
 			&i.InvoiceNetTermsDays,
@@ -357,7 +308,7 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 }
 
 const listCustomersByIDs = `-- name: ListCustomersByIDs :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY created_at DESC, id DESC
 `
@@ -381,7 +332,6 @@ func (q *Queries) ListCustomersByIDs(ctx context.Context, arg ListCustomersByIDs
 			&i.MerchantID,
 			&i.Issuer,
 			&i.CreatedAt,
-			&i.LastSeenAt,
 			&i.BillingPolicy,
 			&i.SignedInAt,
 			&i.InvoiceNetTermsDays,
@@ -488,7 +438,7 @@ func (q *Queries) ListMemberCustomerIDs(ctx context.Context, arg ListMemberCusto
 }
 
 const listMemberCustomers = `-- name: ListMemberCustomers :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers c
+SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers c
 WHERE c.merchant_id = $1::uuid
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -532,7 +482,6 @@ func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustome
 			&i.MerchantID,
 			&i.Issuer,
 			&i.CreatedAt,
-			&i.LastSeenAt,
 			&i.BillingPolicy,
 			&i.SignedInAt,
 			&i.InvoiceNetTermsDays,
@@ -567,7 +516,8 @@ SELECT m.id, m.slug
 FROM billing.merchants m
 WHERE m.deleted_at IS NULL
   AND m.status = 'active'
-  AND m.id IN (SELECT c.merchant_id FROM billing.customers c WHERE c.id = $1::uuid AND c.issuer IS NULL)
+  AND m.id IN (SELECT c.merchant_id FROM billing.customers c
+               WHERE c.id = $1::uuid AND c.issuer IS NULL AND c.signed_in_at IS NOT NULL)
 ORDER BY m.slug
 `
 
@@ -579,6 +529,8 @@ type ListMerchantsForCustomerSubjectRow struct {
 // The hosted portal's "which merchants am I a customer of" directory, read
 // before any merchant is chosen: the host's own user's customers, never a
 // trusted issuer's with the same subject.
+// The merchants where the native account signed in itself: a customer row a
+// merchant made or asserted names no account.
 func (q *Queries) ListMerchantsForCustomerSubject(ctx context.Context, subject uuid.UUID) ([]ListMerchantsForCustomerSubjectRow, error) {
 	rows, err := q.db.Query(ctx, listMerchantsForCustomerSubject, subject)
 	if err != nil {

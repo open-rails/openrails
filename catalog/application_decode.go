@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/open-rails/openrails/internal/configdocument"
@@ -106,6 +108,9 @@ func applicationJSONNames(raw []byte, shape reflect.Type) error {
 				return fmt.Errorf("field \"key\" is not allowed: a %s's map key is its key", noun)
 			}
 			if !ok {
+				if meant := configdocument.NearMiss(name, slices.Collect(maps.Keys(fields))); meant != "" {
+					return fmt.Errorf("unknown field %q in catalog; did you mean %q? (schema names are case-sensitive)", name, meant)
+				}
 				return fmt.Errorf("unknown field %q in catalog (schema names are case-sensitive)", name)
 			}
 			if err := applicationJSONNames(value, field); err != nil {

@@ -15,8 +15,10 @@ type Config = billing.Config
 func DefaultConfig() Config { return billing.DefaultConfig() }
 
 // ParseMerchantDocument reads a merchant's document from YAML: a required
-// slug and the configuration beside it, refusing unknown fields. A
-// MerchantDeclaration's Issuer and Binding are set in code.
-func ParseMerchantDocument(raw []byte) (billing.MerchantDocument, error) {
+// slug and the configuration beside it. A stale or retired field (card_vault,
+// charge_psps) is dropped and named in ignored ("path: why") for the host to
+// log; a field that nearly spells a key ("did you mean") refuses the
+// document. A MerchantDeclaration's Issuer and Binding are set in code.
+func ParseMerchantDocument(raw []byte) (merchant billing.MerchantDocument, ignored []string, err error) {
 	return config.ParseMerchantDocument(raw)
 }

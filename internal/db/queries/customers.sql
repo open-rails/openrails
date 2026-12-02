@@ -2,15 +2,6 @@
 -- issuer's stable UUID subject, issuer NULL for the host's own users. The same
 -- person can have independent billing relationships with merchants.
 
--- name: EnsureCustomer :one
--- Refresh only the selected merchant's row. A new row is the host's own
--- user's (NULL issuer); an existing row keeps its issuer, which is identity.
-INSERT INTO billing.customers (id, merchant_id)
-VALUES (sqlc.arg(id), sqlc.arg(merchant_id))
-ON CONFLICT (merchant_id, id) DO UPDATE SET
-  last_seen_at = now()
-RETURNING *;
-
 -- name: CreateCustomer :exec
 -- A customer's first authenticated request makes its row with the issuer of
 -- its subject (NULL: the host's own users). An existing row is unchanged.
@@ -101,11 +92,14 @@ LIMIT sqlc.arg(row_limit)::int;
 -- before any merchant is chosen: the host's own user's customers, never a
 -- trusted issuer's with the same subject.
 -- name: ListMerchantsForCustomerSubject :many
+-- The merchants where the native account signed in itself: a customer row a
+-- merchant made or asserted names no account.
 SELECT m.id, m.slug
 FROM billing.merchants m
 WHERE m.deleted_at IS NULL
   AND m.status = 'active'
-  AND m.id IN (SELECT c.merchant_id FROM billing.customers c WHERE c.id = sqlc.arg(subject)::uuid AND c.issuer IS NULL)
+  AND m.id IN (SELECT c.merchant_id FROM billing.customers c
+               WHERE c.id = sqlc.arg(subject)::uuid AND c.issuer IS NULL AND c.signed_in_at IS NOT NULL)
 ORDER BY m.slug;
 
 -- name: GetCustomerCollection :one

@@ -221,7 +221,7 @@ Checks:
 - `merchantarchive`'s `excludedTables` lists `dashboard_configs`.
 
 ### 7. Work scales with activity
-Does not apply: reporting runs no background work; a query runs at request time, capped at 400 buckets and 1,000 rows.
+Does not apply: reporting runs no background work; a query runs at request time, capped at 400 buckets and 1,000 rows; a result cut at its limit says so (`truncated`).
 
 ### 8. Abuse protection
 Does not apply: staff and application routes only, with no public or customer entry point; OpenRails rate-limits no metrics route, and a layout is capped at 80 widgets.
