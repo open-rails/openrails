@@ -27,9 +27,6 @@ type AdmitParams struct {
 	CustomerID  CustomerID  `json:"customer_id"`
 	Invoker     string      `json:"invoker"`
 	InvokerType InvokerType `json:"invoker_type"`
-	// TrustLevel picks the request's spend windows; empty uses the customer's
-	// effective trust level (explicit, else by the merchant's trust_tiers).
-	TrustLevel string `json:"trust_level,omitempty"`
 	// Resource is attribution only.
 	Resource string           `json:"resource,omitempty"`
 	Currency catalog.Currency `json:"currency"`
@@ -39,8 +36,7 @@ type AdmitParams struct {
 	EstimatedAmount int64          `json:"estimated_amount,string"`
 	Usage           *UsageEstimate `json:"usage,omitempty"`
 	Source          string         `json:"source,omitempty"`
-	// Roles are the invoker's role UUIDs; role-scoped spend delegations gate
-	// on them.
+	// Roles are the invoker's role UUIDs.
 	Roles []uuid.UUID `json:"roles,omitempty"`
 }
 

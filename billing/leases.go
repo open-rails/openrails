@@ -74,8 +74,8 @@ type InFlight struct {
 // in order. N decides duplicates: a resent item answers its receipt, a
 // changed payload under a settled N is ErrIdempotencyKeyReused and a gap is
 // refused usage_out_of_order. SourceID is the merchant's call id; Amount the
-// stated amount a dynamic card charges. TrustLevel, Roles and Resource are
-// the invoker attributes billing policy resolves its spend windows from.
+// stated amount a dynamic card charges. Roles and Resource describe the
+// invoker and request.
 // AdmittedAt places the usage in the limit windows current when its request
 // was admitted; null, in those current when it settles.
 type LeaseUsage struct {
@@ -83,7 +83,6 @@ type LeaseUsage struct {
 	CustomerID  CustomerID       `json:"customer_id"`
 	Invoker     string           `json:"invoker"`
 	InvokerType InvokerType      `json:"invoker_type"`
-	TrustLevel  *string          `json:"trust_level"`
 	Roles       []uuid.UUID      `json:"roles"`
 	Resource    *string          `json:"resource"`
 	Currency    catalog.Currency `json:"currency"`
@@ -117,7 +116,6 @@ type ViewParams struct {
 	CustomerID  CustomerID       `json:"customer_id"`
 	Invoker     string           `json:"invoker"`
 	InvokerType InvokerType      `json:"invoker_type"`
-	TrustLevel  *string          `json:"trust_level"`
 	Roles       []uuid.UUID      `json:"roles"`
 	Resource    *string          `json:"resource"`
 	Currency    catalog.Currency `json:"currency"`
@@ -190,6 +188,7 @@ type View struct {
 // session not yet open has no window.
 type ViewLimit struct {
 	Limit          string              `json:"limit"`
+	Meter          string              `json:"meter"`
 	Unit           string              `json:"unit"`
 	Reset          *catalog.LimitReset `json:"reset"`
 	Overrun        catalog.Overrun     `json:"overrun"`
@@ -214,29 +213,19 @@ type ViewWindow struct {
 	Remaining int64      `json:"remaining,string"`
 }
 
-// LimitSet is what a request with a ViewParams' attributes claims after
-// policy resolution: the trust tier it was resolved at and where that came
-// from, the keys of its view's limits, in the order a refusal names them
-// (balance, spend windows, declared limits), the capacity its policy gives
-// each spend window (another policy may cap the same window otherwise), the
-// credit line it gives balance and the code balance refuses with, or a
-// Refusal whatever the request costs.
+// LimitSet names the limits claimed by a request after resolving its
+// effective tier and entitlements. SpendRates quotes the view currency in each
+// target currency used by a rated-spend limit. Its own currency has rate one.
 type LimitSet struct {
-	CustomerID       CustomerID       `json:"customer_id"`
-	Currency         catalog.Currency `json:"currency"`
-	TrustLevel       string           `json:"trust_level"`
-	TrustLevelSource TrustLevelSource `json:"trust_level_source"`
-	Limits           []string         `json:"limits"`
-	Capacities       []LimitCapacity  `json:"capacities"`
-	CreditLine       int64            `json:"credit_line,string"`
-	BalanceDenyCode  DenyCode         `json:"balance_deny_code"`
-	Refusal          *Refusal         `json:"refusal"`
-}
-
-// LimitCapacity is the capacity a limit set's policy gives one spend window.
-type LimitCapacity struct {
-	Limit    string `json:"limit"`
-	Capacity int64  `json:"capacity,string"`
+	CustomerID       CustomerID         `json:"customer_id"`
+	Currency         catalog.Currency   `json:"currency"`
+	TrustLevel       string             `json:"trust_level"`
+	TrustLevelSource TrustLevelSource   `json:"trust_level_source"`
+	Limits           []string           `json:"limits"`
+	SpendRates       map[string]float64 `json:"spend_rates"`
+	CreditLine       int64              `json:"credit_line,string"`
+	BalanceDenyCode  DenyCode           `json:"balance_deny_code"`
+	Refusal          *Refusal           `json:"refusal"`
 }
 
 // ViewPricing is how a gate costs a request of EventType in Currency: how

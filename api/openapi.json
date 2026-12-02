@@ -8220,7 +8220,7 @@
           "catalog"
         ],
         "operationId": "GetLimit",
-        "description": "GetLimit reads one product allowance.",
+        "description": "GetLimit reads one metered limit.",
         "parameters": [
           {
             "name": "key",
@@ -8277,7 +8277,7 @@
           "catalog"
         ],
         "operationId": "SetLimit",
-        "description": "SetLimit declares the limit under key whole, creating it or changing it. A limit with windows keeps its product, measurement and window (billing.ErrConflict).",
+        "description": "SetLimit declares the limit under key whole, creating it or changing it. A limit with windows keeps its audience, measurement and window (billing.ErrConflict).",
         "parameters": [
           {
             "name": "key",
@@ -8544,82 +8544,6 @@
         ],
         "x-openrails-error-sets": [
           "tier:application",
-          "request",
-          "event_store"
-        ]
-      }
-    },
-    "/v1/admin/customers/{customer_id}/limit-adjustments": {
-      "post": {
-        "tags": [
-          "admin"
-        ],
-        "operationId": "AdjustCustomerLimit",
-        "description": "AdjustCustomerLimit adds params.Amount to the capacity of the customer's current window of params.Limit only, and answers where it stands after. A retry with the same params.SourceID answers the line without adding again; other terms under it are billing.ErrIdempotencyKeyReused.",
-        "parameters": [
-          {
-            "name": "customer_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AdjustCustomerLimitParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CustomerLimit"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:customer:manage",
-          "root": "root:customer:manage"
-        },
-        "x-openrails-event-store": true,
-        "x-openrails-operation-limit": "grant",
-        "x-openrails-errors": [
-          "idempotency_key_reused",
-          "invalid_customer_id",
-          "invalid_param",
-          "limit_not_found",
-          "service_credential_customer_scope_denied"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
           "request",
           "event_store"
         ]
@@ -15500,7 +15424,7 @@
           "merchant_config"
         ],
         "operationId": "ApproveProposals",
-        "description": "ApproveProposals applies 1 to 100 proposals, each in its own transaction, under one approval run that `openrails undo-run` reverses. Only a person signed in, or the in-process host, approves; a change that refunds, revokes or cancels also needs merchant:customer:manage. idempotencyKey is required: a retry with it answers the first call's results.",
+        "description": "ApproveProposals applies 1 to 100 proposals, each in its own transaction, and records one approval run. Only a person signed in, or the in-process host, approves; a change that refunds, revokes or cancels also needs merchant:customer:manage. idempotencyKey is required: a retry with it answers the first call's results.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -15882,21 +15806,6 @@
             "items": {
               "type": "string"
             }
-          }
-        }
-      },
-      "AdjustCustomerLimitParams": {
-        "type": "object",
-        "properties": {
-          "limit": {
-            "type": "string"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "source_id": {
-            "type": "string"
           }
         }
       },
@@ -16382,6 +16291,16 @@
             "type": "integer"
           },
           "product": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tier": {
             "oneOf": [
               {
                 "type": "string"
@@ -17022,9 +16941,6 @@
               "owed_repayment",
               "owed_writeoff",
               "refund",
-              "refund_failed",
-              "refund_pending",
-              "refund_reversed",
               "spend"
             ]
           },
@@ -17327,12 +17243,6 @@
           "outstanding_cap_amount": {
             "type": "string",
             "description": "A number as a decimal string."
-          },
-          "spend_windows": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BudgetWindow"
-            }
           },
           "collection_threshold_amount": {
             "type": "string",
@@ -19112,17 +19022,12 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
-          "refunding_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
           "state": {
             "type": "string",
             "enum": [
               "active",
               "expired",
               "pending",
-              "refund_pending",
               "refunded",
               "scheduled",
               "spent"
@@ -19211,7 +19116,6 @@
           "remaining_amount",
           "expired_amount",
           "refunded_amount",
-          "refunding_amount",
           "state",
           "funding_source",
           "paid_amount",
@@ -19822,12 +19726,6 @@
               "$ref": "#/components/schemas/LowBalanceLine"
             }
           },
-          "limits": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LimitOverride"
-            }
-          },
           "billing_policy": {
             "oneOf": [
               {
@@ -19853,7 +19751,6 @@
           "credit_limits",
           "trust_levels",
           "low_balance_lines",
-          "limits",
           "billing_policy",
           "invoice_profile"
         ]
@@ -23592,16 +23489,6 @@
               "delegated"
             ]
           },
-          "trust_level": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "roles": {
             "type": "array",
             "items": {
@@ -23745,15 +23632,11 @@
           "product": {
             "type": "string"
           },
+          "tier": {
+            "type": "string"
+          },
           "meter": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string"
           },
           "unit": {
             "type": "string"
@@ -23786,8 +23669,6 @@
         },
         "required": [
           "key",
-          "product_id",
-          "product",
           "meter",
           "unit",
           "capacity",
@@ -23796,41 +23677,6 @@
           "revision",
           "created_at",
           "updated_at"
-        ]
-      },
-      "LimitCapacity": {
-        "type": "object",
-        "properties": {
-          "limit": {
-            "type": "string"
-          },
-          "capacity": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        },
-        "required": [
-          "limit",
-          "capacity"
-        ]
-      },
-      "LimitOverride": {
-        "type": "object",
-        "properties": {
-          "inherit": {
-            "type": "boolean"
-          },
-          "limit": {
-            "type": "string"
-          },
-          "capacity": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        },
-        "required": [
-          "limit",
-          "capacity"
         ]
       },
       "LimitReset": {
@@ -23890,11 +23736,18 @@
               "type": "string"
             }
           },
-          "capacities": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LimitCapacity"
-            }
+          "spend_rates": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "number"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "credit_line": {
             "type": "string",
@@ -23903,7 +23756,6 @@
           "balance_deny_code": {
             "type": "string",
             "enum": [
-              "budget_exceeded",
               "delegated_spend_not_allowed",
               "delinquent_unpaid_invoice",
               "failure_rate_limited",
@@ -23930,7 +23782,7 @@
           "trust_level",
           "trust_level_source",
           "limits",
-          "capacities",
+          "spend_rates",
           "credit_line",
           "balance_deny_code",
           "refusal"
@@ -29779,7 +29631,6 @@
           "deny_code": {
             "type": "string",
             "enum": [
-              "budget_exceeded",
               "delegated_spend_not_allowed",
               "delinquent_unpaid_invoice",
               "failure_rate_limited",
@@ -30290,6 +30141,9 @@
         "type": "object",
         "properties": {
           "product": {
+            "type": "string"
+          },
+          "tier": {
             "type": "string"
           },
           "meter": {
@@ -32038,12 +31892,6 @@
               "$ref": "#/components/schemas/LowBalanceLine"
             }
           },
-          "limits": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LimitOverride"
-            }
-          },
           "billing_policy": {
             "oneOf": [
               {
@@ -32924,6 +32772,9 @@
           "limit": {
             "type": "string"
           },
+          "meter": {
+            "type": "string"
+          },
           "unit": {
             "type": "string"
           },
@@ -33010,6 +32861,7 @@
         },
         "required": [
           "limit",
+          "meter",
           "unit",
           "reset",
           "overrun",
@@ -33121,16 +32973,6 @@
             "enum": [
               "customer",
               "delegated"
-            ]
-          },
-          "trust_level": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
             ]
           },
           "roles": {

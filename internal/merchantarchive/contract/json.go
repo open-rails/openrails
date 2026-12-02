@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 var initialMembershipTermsJSON = object(map[string]jsonRule{"collection_policy": textValue, "subscription_id": uuidValue, "payment_id": uuidValue, "customer_id": uuidValue, "psp_id": uuidValue, "product_id": uuidValue, "price_id": uuidValue, "payment_method_id": uuidValue, "product_name": textValue, "quantity": integerValue, "amount": moneyStringValue, "recurring_amount": moneyStringValue, "currency": textValue, "accepted_at": textValue, "period_start": textValue, "period_end": textValue, "pending": booleanValue, "cancel_after_initial": booleanValue, "access_duration_hours": nullable(integerValue), "provider_access_default": booleanValue,
@@ -209,6 +210,27 @@ func dictionary(r jsonRule) jsonRule {
 		return true
 	}
 }
+
+func lowBalanceAmountsJSON(v any) bool {
+	amounts, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	for currency, value := range amounts {
+		if moneyutil.NormalizeCurrency(currency) != currency || moneyutil.ValidateCurrency(currency) != nil {
+			return false
+		}
+		number, ok := value.(json.Number)
+		if !ok {
+			return false
+		}
+		if amount, err := number.Int64(); err != nil || amount < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func array(r jsonRule) jsonRule {
 	return func(v any) bool {
 		a, ok := v.([]any)
@@ -430,7 +452,7 @@ var jsonRules = map[string]jsonRule{
 
 	// A configuration history entry: its fields' values as the catalog and
 	// configuration documents hold them, credentials only as "changed".
-	"change_log.changes": object(map[string]jsonRule{"version": integerValue, "revision": integerValue, "application_id": textValue,
+	"merchant_config_changes.changes": object(map[string]jsonRule{"version": integerValue, "revision": integerValue, "application_id": textValue,
 		"fields": historyFields,
 		"move":   object(map[string]jsonRule{"price_id": textValue, "archived": booleanValue}),
 		"keys":   array(textValue), "from": textValue, "to": textValue, "price_id": textValue, "archived": booleanValue}),
@@ -447,6 +469,7 @@ var jsonRules = map[string]jsonRule{
 	// An invoice line's credit benefit per unit, frozen when the invoice was made.
 	"invoice_lines.credit_grant": nullable(object(map[string]jsonRule{"amount": moneyStringValue, "currency": textValue, "expires_after_days": integerValue})),
 	"customers.invoice_tax":      nullable(emptyObject), "customers.invoice_billing_contacts": nullable(contactsJSON),
+	"customers.low_balance_amounts": lowBalanceAmountsJSON,
 	"usage_receipts.lines": array(object(map[string]jsonRule{"period_starts_at": textValue, "period_ends_at": textValue, "meter_key": textValue, "cell": textValue, "print": textValue,
 		"requests": integerValue, "quantity": integerValue, "stated": integerValue, "amount": integerValue, "forgiven": integerValue})),
 	"usage_receipts.charges":          array(object(map[string]jsonRule{"running_charge_id": uuidValue, "starts_at": textValue, "ends_at": textValue, "amount": integerValue})),

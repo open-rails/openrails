@@ -18,9 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money/books"
-	"github.com/open-rails/openrails/internal/modules/money/credits"
 	"github.com/open-rails/openrails/internal/modules/money/owed"
-	"github.com/open-rails/openrails/internal/modules/purchasedcredits"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -332,16 +330,10 @@ func (s *PaymentService) ReserveRefund(ctx context.Context, originalPaymentID uu
 		if _, err := d.Gen(ctx).LockPaymentForRefund(ctx, gen.LockPaymentForRefundParams{MerchantID: mid.UUID(), PaymentID: originalPaymentID}); err != nil {
 			return err
 		}
-		credit := purchasedcredits.New(d, s.clock)
-		if err := credit.ValidateRefund(ctx, originalPaymentID, amount); err != nil {
-			return err
-		}
 		if reservation, err = scoped.reserveRefundLocked(ctx, originalPaymentID, reservationTransactionID, amount, reason, metadata); err != nil {
 			return err
 		}
-		// The credit the payment bought leaves the balance now, and comes
-		// back if the refund fails.
-		return credit.WithdrawRefund(ctx, originalPaymentID, reservation.ID, amount)
+		return nil
 	})
 	return reservation, err
 }
@@ -436,75 +428,14 @@ func (s *PaymentService) CompleteRefundReservation(ctx context.Context, reservat
 // (owed.SyncUsageReversals), before current's own general-ledger posting
 // (books.PostReversal), which finds a usage invoice payment's reversal booked.
 func (s *PaymentService) syncReversals(ctx context.Context, paymentID, current uuid.UUID) error {
-	if err := s.syncPurchasedCreditRefund(ctx, paymentID, current); err != nil {
-		return err
-	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
+		return err
+	}
+	if err := s.adjustPurchasedUnits(ctx, mid.UUID(), paymentID, current); err != nil {
 		return err
 	}
 	return owed.SyncUsageReversals(ctx, s.db, mid.UUID(), paymentID, s.now())
-}
-
-// syncPurchasedCreditRefund uses each settled reversal's identity. A dispute
-// recovery may restore only the credit withdrawn by that dispute; aggregating
-// cash reversals would accidentally undo unrelated voluntary refunds.
-func (s *PaymentService) syncPurchasedCreditRefund(ctx context.Context, paymentID, current uuid.UUID) error {
-	rows, err := s.ListRefunds(ctx, paymentID)
-	if err != nil {
-		return err
-	}
-	purchased := purchasedcredits.New(s.db, s.clock)
-	// ListRefunds is newest first. Each settled reversal's share of the lot
-	// is decided once, the first time it is seen: negative events oldest
-	// first, then their recoveries, so every recovery finds its reversal's.
-	// One decided here other than current is booked here too; the caller
-	// books current where its own effects put it.
-	var decided []uuid.UUID
-	apply := func(row *models.Payment, reversed *uuid.UUID) error {
-		d, err := purchased.ApplyReversal(ctx, paymentID, row.ID, reversed)
-		if d && row.ID != current {
-			decided = append(decided, row.ID)
-		}
-		return err
-	}
-	for i := len(rows) - 1; i >= 0; i-- {
-		row := rows[i]
-		if PaymentStatusSucceeded(row.Status) && row.Amount < 0 {
-			if err := apply(row, nil); err != nil {
-				return err
-			}
-		}
-	}
-	for i := len(rows) - 1; i >= 0; i-- {
-		row := rows[i]
-		if !PaymentStatusSucceeded(row.Status) || row.Amount <= 0 {
-			continue
-		}
-		var reversed *uuid.UUID
-		if raw, ok := row.Metadata["reverses_payment_id"].(string); ok {
-			id, err := uuid.Parse(raw)
-			if err != nil || id == uuid.Nil {
-				return errors.New("dispute recovery has invalid reversal identity")
-			}
-			reversed = &id
-		}
-		if err := apply(row, reversed); err != nil {
-			return err
-		}
-	}
-	for _, id := range decided {
-		if err := books.PostReversal(ctx, s.db, id, s.now()); err != nil {
-			return err
-		}
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	// What the payment's pending refunds withdrew of its lot follows every
-	// settled reversal.
-	return credits.New(s.db.Gen(ctx), mid.UUID(), s.now).SyncRefunding(ctx, paymentID)
 }
 
 func (s *PaymentService) CompleteProviderAttempt(ctx context.Context, attemptID uuid.UUID, providerTransactionID string, metadata map[string]any) (*models.Payment, error) {
@@ -621,23 +552,7 @@ func (s *PaymentService) MarkFailed(ctx context.Context, id uuid.UUID) error {
 		if current.Status != PaymentStatusPendingValue && current.Status != PaymentStatusFailedValue {
 			return errors.New("a succeeded refund cannot be released")
 		}
-		if err := scoped.markFailed(ctx, id); err != nil {
-			return err
-		}
-		lot, err := d.Gen(ctx).GetPurchasedCreditGrant(ctx, gen.GetPurchasedCreditGrantParams{MerchantID: mid.UUID(), PaymentID: *payment.RefundedPaymentID})
-		if err != nil {
-			if db.IsNotFound(err) {
-				return nil
-			}
-			return err
-		}
-		// ReleaseRefund retires what it returns to a lapsed lot; expire
-		// anything else lapsed in the same currency too.
-		if err := purchasedcredits.New(d, s.clock).ReleaseRefund(ctx, *payment.RefundedPaymentID, id); err != nil {
-			return err
-		}
-		_, err = credits.New(d.Gen(ctx), mid.UUID(), s.now).ExpireLapsed(ctx, payment.CustomerID, lot.Unit)
-		return err
+		return scoped.markFailed(ctx, id)
 	})
 }
 

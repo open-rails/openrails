@@ -3,7 +3,6 @@ package reconcile
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -42,8 +41,7 @@ type PruneParams struct {
 
 // PruneResult tallies one PSP's prune pass.
 type PruneResult struct {
-	// RunID is the maintenance_runs id when Apply wrote anything — the handle
-	// `openrails undo-run --run <id>` reverses.
+	// RunID identifies the maintenance record for an applied prune.
 	RunID                  uuid.UUID
 	Subscriptions          int // soft-deleted (Apply) or would-delete (dry-run)
 	SubscriptionsSkipped   int // excess but it granted access
@@ -95,9 +93,7 @@ func (e *ErrPruneCountMismatch) Error() string {
 // account-bound and fails closed (a row whose PSP this pass did not pull is out
 // of scope, never "maybe ours"):
 //
-//   - Nothing is deleted: eligible rows are soft-deleted (deleted_at) and
-//     stamped with a maintenance_runs id, so `openrails undo-run --run <id>`
-//     reverses the pass.
+//   - Eligible rows are soft-deleted and linked to the maintenance run.
 //   - An empty remote set refuses, in the SQL and here, rather than matching
 //     everything.
 //   - Pending payments and chargebacks the snapshot cannot list are excluded.
@@ -250,7 +246,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 		return res, nil
 	}
 
-	// --- open the run BEFORE writing, so a crash mid-pass stays reversible ---
+	// Open the maintenance record before writing.
 	runID := uuidutil.NewV7()
 	coverage, err := json.Marshal(snap.Coverage)
 	if err != nil {
@@ -274,7 +270,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	now := time.Now().UTC()
 	for _, subID := range eligibleSubs {
 		// Soft-delete the dependent mirror rows then the subscription atomically,
-		// all stamped with the run so the rollback restores them together.
+		// all stamped with the same maintenance run.
 		if err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			tq := gen.New(tx)
 			cs, e := tq.PruneSoftDeleteCollectionAttemptsBySubscription(ctx, gen.PruneSoftDeleteCollectionAttemptsBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now, RunID: runID})
@@ -329,7 +325,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 
 // prunedBookedPayment raises a finding for a pruned payment whose money the
 // general ledger booked: its cash and any application stand until a person
-// reverses them or undoes the prune.
+// reverses them.
 func prunedBookedPayment(ctx context.Context, q *gen.Queries, p gen.BillingPayment, runID uuid.UUID) error {
 	booked, err := q.PaymentBookedCash(ctx, gen.PaymentBookedCashParams{MerchantID: p.MerchantID, CustomerID: p.CustomerID, Currency: p.Currency, PaymentID: p.ID.String()})
 	if err != nil || !booked {
@@ -339,7 +335,7 @@ func prunedBookedPayment(ctx context.Context, q *gen.Queries, p gen.BillingPayme
 	if err != nil {
 		return err
 	}
-	action := "The pruned payment's cash and its application remain in the general ledger; reverse them if the prune stands, or undo the prune."
+	action := "The pruned payment's cash and its application remain in the general ledger. Review whether they need a reversal."
 	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: p.MerchantID, FindingType: "books.payment.pruned",
 		CauseKey: runID.String(), SubjectKey: "payment:" + p.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
@@ -356,7 +352,7 @@ func prunedRecognisingSubscription(ctx context.Context, q *gen.Queries, mid, sub
 	if err != nil {
 		return err
 	}
-	action := "The pruned subscription's revenue schedules keep recognising; end its service if the prune stands, or undo the prune."
+	action := "The pruned subscription's revenue schedules keep recognising. Review whether the service should end."
 	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: mid, FindingType: "books.subscription.pruned",
 		CauseKey: runID.String(), SubjectKey: "subscription:" + subID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
@@ -372,116 +368,14 @@ func affectedJSON(res PruneResult) []byte {
 	return b
 }
 
-// finishRunFailed marks a partially-applied run failed and returns the original
-// error. Rows it already stamped stay stamped — that is exactly what makes the
-// partial damage reversible by run id.
+// finishRunFailed records the partial run and returns the original error.
 func finishRunFailed(ctx context.Context, q *gen.Queries, merchantID, runID uuid.UUID, res PruneResult, cause error) error {
 	if _, err := q.FinishDestructiveRun(ctx, gen.FinishDestructiveRunParams{
 		MerchantID: merchantID, ID: runID, Status: "failed", Now: time.Now().UTC(), Affected: affectedJSON(res),
 	}); err != nil {
 		return fmt.Errorf("%w (and could not mark run %s failed: %v)", cause, runID, err)
 	}
-	return fmt.Errorf("%w — run %s is reversible with `openrails undo-run --run %s`", cause, runID, runID)
-}
-
-// RollbackResult tallies one reversal.
-type RollbackResult struct {
-	RunID              uuid.UUID
-	Subscriptions      int64
-	Payments           int64
-	CollectionAttempts int64
-	ProductAccess      int64
-}
-
-// RollbackDestructiveRun reverses one prune run by id: every row that run
-// soft-deleted has its deleted_at and stamp cleared, in one transaction. Only
-// rows carrying this run's id are restored, so an unrelated soft delete is
-// never resurrected. A unique or exclusion conflict (the provider re-created
-// what the prune removed) aborts the whole rollback rather than half-restoring.
-// A rollback is not a complete operation: `rollback → pull → converge` is.
-// Must run merchant-scoped.
-func RollbackDestructiveRun(ctx context.Context, database *db.DB, runID uuid.UUID, actor string) (RollbackResult, error) {
-	var res RollbackResult
-	merchantID, err := merchant.Require(ctx)
-	if err != nil {
-		return res, err
-	}
-	mid := merchantID.UUID()
-	res.RunID = runID
-
-	run, err := database.Gen(ctx).GetDestructiveRun(ctx, gen.GetDestructiveRunParams{MerchantID: mid, ID: runID})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return res, fmt.Errorf("destructive run %s not found for this merchant", runID)
-		}
-		return res, fmt.Errorf("load destructive run %s: %w", runID, err)
-	}
-	if run.Status == "reversed" {
-		return res, fmt.Errorf("destructive run %s was already reversed", runID)
-	}
-	// This reverse only clears soft-delete tombstones. A converge-enforce run
-	// overwrote row values, so running this against one would restore nothing,
-	// leave its queued provider writes free to fire, and still mark the run
-	// reversed.
-	if run.Kind != DestructiveRunKindPrune {
-		return res, fmt.Errorf("destructive run %s is kind %q; this reverse only handles %q runs. Use `openrails undo-run --run %s`, which dispatches on kind",
-			runID, run.Kind, DestructiveRunKindPrune, runID)
-	}
-	if actor == "" {
-		actor = "unknown"
-	}
-
-	if err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		tq := gen.New(tx)
-		now := time.Now().UTC()
-		var e error
-		ids, e := tq.ListSubscriptionIDsOfDestructiveRun(ctx, gen.ListSubscriptionIDsOfDestructiveRunParams{MerchantID: mid, RunID: runID})
-		if e != nil {
-			return fmt.Errorf("list subscriptions to restore: %w", e)
-		}
-		undo := subscriptionlog.By(ctx, "")
-		undo.Undo = true
-		restored, e := subscriptionlog.Write(ctx, tq, mid, ids, undo, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.RestoreSubscriptionsByDestructiveRun(ctx, gen.RestoreSubscriptionsByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now, Ids: ids})
-		})
-		if e != nil {
-			return fmt.Errorf("restore subscriptions: %w", e)
-		}
-		res.Subscriptions = int64(len(restored))
-		payments, e := tq.RestorePaymentsByDestructiveRun(ctx, gen.RestorePaymentsByDestructiveRunParams{MerchantID: mid, RunID: runID})
-		if e != nil {
-			return fmt.Errorf("restore payments: %w", e)
-		}
-		res.Payments = int64(len(payments))
-		for _, r := range payments {
-			if e := paymentlog.ChangedFrom(ctx, tq, mid, r.ID, func(p *gen.BillingPayment) { p.DeletedAt, p.DestructiveRunID = r.OldDeletedAt, &runID }); e != nil {
-				return fmt.Errorf("restore payment %s: %w", r.ID, e)
-			}
-		}
-		if res.CollectionAttempts, e = tq.RestoreCollectionAttemptsByDestructiveRun(ctx, gen.RestoreCollectionAttemptsByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now}); e != nil {
-			return fmt.Errorf("restore collection attempts: %w", e)
-		}
-		access, e := tq.RestoreAccessByDestructiveRun(ctx, gen.RestoreAccessByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now})
-		if e != nil {
-			return fmt.Errorf("restore entitlements: %w", e)
-		}
-		res.ProductAccess = int64(len(access))
-		if e := accesslog.Changed(ctx, tq, mid, access); e != nil {
-			return e
-		}
-		if _, e = tq.MarkDestructiveRunReversed(ctx, gen.MarkDestructiveRunReversedParams{MerchantID: mid, ID: runID, Now: now, ReversedBy: actor}); e != nil {
-			return fmt.Errorf("mark run reversed: %w", e)
-		}
-		if _, e = findings.CloseWith(ctx, tq, mid, func(q *gen.Queries) ([]uuid.UUID, error) {
-			return q.ResolvePrunedBooksFindings(ctx, gen.ResolvePrunedBooksFindingsParams{MerchantID: mid, RunID: runID.String()})
-		}); e != nil {
-			return fmt.Errorf("resolve the books' prune findings: %w", e)
-		}
-		return nil
-	}); err != nil {
-		return RollbackResult{RunID: runID}, err
-	}
-	return res, nil
+	return fmt.Errorf("%w (maintenance run %s)", cause, runID)
 }
 
 func canPruneTransactionWindow(coverage SnapshotCoverage, since, until time.Time) bool {

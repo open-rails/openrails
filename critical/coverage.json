@@ -855,7 +855,7 @@
     {
       "id": "OR-J24-S25",
       "journey": "J24",
-      "name": "A trust level's policy is its own limit set, and usage reported with its attributes counts in its spend window"
+      "name": "A customer tier change selects a different catalog limit and usage already metered in that month keeps counting"
     },
     {
       "id": "OR-J24-S26",
@@ -880,7 +880,7 @@
     {
       "id": "OR-J24-S32",
       "journey": "J24",
-      "name": "Trust levels whose spend windows share a key but not a cap carry their own capacities and are each refused by their own cap"
+      "name": "Different effective customer tiers select distinct catalog limits with their own capacities"
     },
     {
       "id": "OR-J24-S33",
@@ -905,7 +905,7 @@
     {
       "id": "OR-J24-S38",
       "journey": "J24",
-      "name": "Usage counts in the spend windows of the invoker attributes it reports, batch usage with none in the customer's own"
+      "name": "Batch and invoker-attributed usage from one customer count in the customer's same tier limit"
     },
     {
       "id": "OR-J24-S39",
@@ -925,12 +925,12 @@
     {
       "id": "OR-J24-S42",
       "journey": "J24",
-      "name": "A view request no gate could decide on, or whose customer's policy cannot be resolved, is refused alone: the sync settles its usage (in no spend window for that customer) and answers its other views"
+      "name": "A missing FX quote leaves capture retryable and refuses only views that require that quote"
     },
     {
       "id": "OR-J24-S43",
       "journey": "J24",
-      "name": "Usage counts in the spend window current at its admission to the millisecond: items admitted either side of a window's end in one second count apart"
+      "name": "Usage counts toward the limit boundary active at admission, even for items admitted either side of a reset within one second"
     },
     {
       "id": "OR-J24-S45",
@@ -1190,7 +1190,7 @@
     {
       "id": "OR-J31-S14",
       "journey": "J31",
-      "name": "Open limit windows and staff adjustments move with the book: lifetime and current-window usage and adjustments survive a round trip"
+      "name": "Open limit windows and staff resets move with the book, preserving usage and reset replays"
     },
     {
       "id": "OR-J31-S15",
@@ -1555,12 +1555,12 @@
     {
       "id": "OR-J23-S09",
       "journey": "J23",
-      "name": "A customer override replaces its products' capacity and inherit restores it"
+      "name": "A customer settings request cannot replace the product allowance"
     },
     {
       "id": "OR-J23-S10",
       "journey": "J23",
-      "name": "A limit adjustment adds to the current window only, once per source_id"
+      "name": "Staff cannot add capacity to a customer limit window"
     },
     {
       "id": "OR-J23-S11",
@@ -1595,7 +1595,7 @@
     {
       "id": "OR-J23-S18",
       "journey": "J23",
-      "name": "Invokers with the same limits share their windows; another trust level is held against its own"
+      "name": "Different invokers of one customer share its effective tier's metered allowance"
     },
     {
       "id": "OR-J23-S19",
@@ -1630,7 +1630,7 @@
     {
       "id": "OR-J23-S33",
       "journey": "J23",
-      "name": "A spend window that names no currency is in its policy's policy_currency, converted to the request's"
+      "name": "USD and EUR rated spend both count in one USD-metered limit, and further admission in either currency is refused"
     },
     {
       "id": "OR-J23-S35",
@@ -1665,7 +1665,7 @@
     {
       "id": "OR-J23-S42",
       "journey": "J23",
-      "name": "One billing policy caps what is owed and spend per window, each refusing on its own, and a customer's own credit limit overrides the policy's cap"
+      "name": "The billing policy caps what is owed, the tier's metered limit caps spend, and a customer's credit limit can override the policy's credit line"
     },
     {
       "id": "OR-J23-S43",
@@ -1690,7 +1690,7 @@
     {
       "id": "OR-J23-S47",
       "journey": "J23",
-      "name": "A customer's explicit trust level beats the merchant's tier rules, and a request's own trust level picks that request's spend windows"
+      "name": "A named customer tier overrides earned rules for admission until staff clear it"
     },
     {
       "id": "OR-J23-S48",
@@ -1706,6 +1706,16 @@
       "id": "OR-J23-S50",
       "journey": "J23",
       "name": "A customer's credit line and delinquency grace follow the billing policy of its computed trust tier, money the merchant recorded counting as paid"
+    },
+    {
+      "id": "OR-J23-S54",
+      "journey": "J23",
+      "name": "A payment recorded by a replica still serving older trust rules keeps the customer's last tier and queues its refresh; a customer whose first tier is pending has its view refused alone while one batch settles both customers' usage; a replica serving the active rules refreshes both at once"
+    },
+    {
+      "id": "OR-J23-S55",
+      "journey": "J23",
+      "name": "Publishing changed trust rules waits on no customer's tier row and recomputes none: the tiers computed before serve until the queued refresh recomputes them under the new rules"
     },
     {
       "id": "OR-J29-S07",
@@ -2190,7 +2200,7 @@
     {
       "id": "OR-J34-S43",
       "journey": "J34",
-      "name": "A restore waits a day, by the deployment's clock, after a prune that can still be undone"
+      "name": "A restore waits while a prune is running and can replay immediately once it finishes"
     },
     {
       "id": "OR-J34-S44",
@@ -2455,12 +2465,12 @@
     {
       "id": "OR-J22-S51",
       "journey": "J22",
-      "name": "A refund the provider refuses gives back the credit it took off the balance, its money never left deferral"
+      "name": "A refused refund leaves the paid units, their deferred value, and balance alerts alone."
     },
     {
       "id": "OR-J22-S52",
       "journey": "J22",
-      "name": "A refund refused after its lot lapsed expires the credit it gives back, and its money breaks"
+      "name": "An expiring lot expires normally while a refund is pending. A refusal leaves the expired units and the posted breakage intact."
     },
     {
       "id": "OR-J22-S54",
@@ -2470,17 +2480,17 @@
     {
       "id": "OR-J22-S55",
       "journey": "J22",
-      "name": "A refused whole-pack refund of an arrears customer still expires at its lapse"
+      "name": "An arrears customer keeps available credits during a pending refund. After refusal those credits still expire."
     },
     {
       "id": "OR-J22-S56",
       "journey": "J22",
-      "name": "A refund settling for less than it withdrew after the lapse retires the difference"
+      "name": "Two partial refunds settle after the source lot expires. Their cash posts and the lot keeps its expired units."
     },
     {
       "id": "OR-J22-S57",
       "journey": "J22",
-      "name": "Units a settled refund gives back to an arrears customer's lot still expire at its lapse"
+      "name": "The settled fraction of a refund removes only its cumulative rounded units. An arrears customer’s remaining units still expire."
     },
     {
       "id": "OR-J26-S54",
@@ -2975,17 +2985,17 @@
     {
       "id": "OR-J22-S07",
       "journey": "J22",
-      "name": "A pending refund of a mixed invoice's credit line takes the line's whole credit lot off the balance when it is requested"
+      "name": "A pending refund leaves purchased credits available. Settlement posts usage first and removes the matching available credit."
     },
     {
       "id": "OR-J22-S08",
       "journey": "J22",
-      "name": "Refunds and chargebacks of a mixed invoice reverse the credit line first, then the rest, and a won dispute restores what it took"
+      "name": "A cash reversal returns a credit line’s paid amount before the rest of the invoice. A won dispute recovers the cash."
     },
     {
       "id": "OR-J22-S09",
       "journey": "J22",
-      "name": "Credit a won dispute restores stays with the customer: an earlier refund that found the mixed invoice's credit line already returned keeps the share it settled with"
+      "name": "A toolkit refund finds no units after the credit line is charged back. A won dispute recovers cash without reissuing units."
     },
     {
       "id": "OR-J22-S10",
@@ -3095,7 +3105,7 @@
     {
       "id": "OR-J42-S08",
       "journey": "J42",
-      "name": "A prune is a correction, not churn, and removes the pruned subscription's scheduled churn; undoing it is a correction back that writes the churn again"
+      "name": "A prune records a maintenance result and an MRR correction, and removes the affected subscription's scheduled churn"
     },
     {
       "id": "OR-J42-S11",
@@ -3485,7 +3495,7 @@
     {
       "id": "OR-J48-S07",
       "journey": "J48",
-      "name": "Refunding a pack's payment takes that lot's unspent units first, refuses a refund whose share is spent, books a chargeback's spent share as consumed, and a won dispute returns what the chargeback took, with no cash leg in the unit"
+      "name": "A partial refund removes live units, a chargeback caps at the available balance, and a won dispute recovers cash. A fresh grant compensates the customer."
     },
     {
       "id": "OR-J48-S08",
@@ -3495,7 +3505,7 @@
     {
       "id": "OR-J48-S09",
       "journey": "J48",
-      "name": "Reversals of a multi-line invoice's pack apply in the order they settle: a chargeback settling before an earlier pending refund takes the line's share first, back from what the refund withdrew, the refund then keeps the rest, each share is recorded once, in the general ledger, and a won dispute restores what the chargeback took"
+      "name": "Two reversals of one purchased pack take its apportioned available units in settlement order. A recovery leaves those units removed."
     },
     {
       "id": "OR-J48-S10",
@@ -3795,7 +3805,7 @@
     {
       "id": "OR-J46-S07",
       "journey": "J46",
-      "name": "An actionable early fraud warning is a fraud report Visa counts once; without waiting for the merchant's destructive arming it refunds the charge in full once (fraud_warning, fraudulent at Stripe), ends what it paid for and blocks the card whatever events repeat it; one an event calls unactionable is not acted on; a charge in dispute is not refunded; a charge with nothing left to refund is still ended; recording reports only refunds nothing; below a full posture the response waits with one alerting finding and runs when the posture is raised"
+      "name": "An actionable early fraud warning is a fraud report Visa counts once; without waiting for the merchant's destructive arming it refunds the charge in full once (fraud_warning, fraudulent at Stripe), ends what it paid for and blocks the card whatever events repeat it; one an event calls unactionable is not acted on; a charge in dispute is not refunded; a charge with nothing left to refund is still ended; a credit purchase is refundable after its credits were spent; recording reports only refunds nothing; below a full posture the response waits with one alerting finding and runs when the posture is raised"
     },
     {
       "id": "OR-J46-S17",
@@ -3855,12 +3865,17 @@
     {
       "id": "OR-J46-S28",
       "journey": "J46",
-      "name": "A chargeback of a partly spent credit pack removes its unused credit, preserves credit already bought with another card for metered usage, and books one reversal when replayed"
+      "name": "Credits are one balance: a chargeback of a partly spent credit pack takes the credit its cash bought from the pack's own lot, then from credit bought with another card; replayed, it books one reversal and takes nothing more"
     },
     {
       "id": "OR-J46-S29",
       "journey": "J46",
       "name": "A chargeback notice of one of a customer's two NMI schedules on one card ends what the reversed charge bought and deletes the charged schedule at NMI though destructive actions are disarmed, its stop naming the case; the other schedule, whose payment stands, waits for arming, then gets a merchant cancel naming the case, keeps access to the end of its paid period, is deleted at NMI and then ends; NMI's renewal run never bills the card again"
+    },
+    {
+      "id": "OR-J46-S30",
+      "journey": "J46",
+      "name": "A chargeback's shortfall comes out of the customer's other live credit lots, soonest expiry first, paid or given, credit without expiry last; a chargeback the balance cannot cover takes what is left, records it and leaves nothing owed"
     },
     {
       "id": "OR-J43-S08",
@@ -4055,7 +4070,7 @@
     {
       "id": "OR-J41-S13",
       "journey": "J41",
-      "name": "A prune that hides booked money or a recognising subscription raises a finding its undo resolves"
+      "name": "A prune that hides booked money or a recognising subscription raises a finding"
     },
     {
       "id": "OR-J41-S14",
@@ -4140,7 +4155,7 @@
     {
       "id": "OR-J41-S31",
       "journey": "J41",
-      "name": "A reversal's share of a credit lot, card credits or a merchant's own unit, is decided when it settles: a refund that found the lot returned takes none of what a won dispute restores"
+      "name": "A reversal that drew zero units retains that decision through a recovery, a fresh grant or purchase, and replay."
     },
     {
       "id": "OR-J41-S32",
@@ -4205,12 +4220,12 @@
     {
       "id": "OR-J40-S15",
       "journey": "J40",
-      "name": "A won dispute repays again only owed still outstanding: the rest returns to the balance with its money, and the payment refunds after"
+      "name": "Credit paid toward usage stays paid after a chargeback and its recovery."
     },
     {
       "id": "OR-J40-S16",
       "journey": "J40",
-      "name": "Two partial recoveries of a chargeback, with and without reopened owed, follow the units they restore and end exact"
+      "name": "Partial recoveries restore the exact cash and reverse the original contra amounts. Credit and debt keep their balances."
     },
     {
       "id": "OR-J40-S17",
@@ -4235,7 +4250,7 @@
     {
       "id": "OR-J40-S42",
       "journey": "J40",
-      "name": "Staff partial and full refunds of spent purchased credit return 409 resource_conflict and move nothing"
+      "name": "A refund of fully spent credit records zero units. Replay leaves a later purchase intact and the cash booked once."
     },
     {
       "id": "OR-J04-S80",
@@ -5231,6 +5246,11 @@
       "id": "OR-J39-S31",
       "journey": "J39",
       "name": "A merchant email hold pauses the queued receipt without spending an attempt, keeps its billing fact visible and refuses a test email. The receipt sends once when capacity returns."
+    },
+    {
+      "id": "OR-J39-S32",
+      "journey": "J39",
+      "name": "Two workers that observed the same queued receipt admit one attempt and send one email"
     },
     {
       "id": "OR-J37-S76",

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/modules/leases"
 	"github.com/open-rails/openrails/internal/modules/limits"
@@ -31,7 +32,7 @@ meters:
 limits:
   quota:
     product: plan
-    capacity: '100'
+    capacity: '10'
     meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
@@ -147,26 +148,25 @@ products:
           pricing: {model: dynamic}
 `
 
-// sameWindowTrust caps one spend window apart by trust level.
-func sameWindowTrust(w *world) {
+// goldTrust defines the named tier a fixture can give a customer.
+func goldTrust(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.BillingPolicies = []billing.BillingPolicy{
-		{Name: "free", SpendWindows: []billing.BudgetWindow{{Key: "month", WindowSeconds: 30 * 24 * 3600, Limit: 1000, Currency: "USD"}}},
-		{Name: "gold", SpendWindows: []billing.BudgetWindow{{Key: "month", WindowSeconds: 30 * 24 * 3600, Limit: 5000, Currency: "USD"}}},
-	}
+	m.BillingPolicies = []billing.BillingPolicy{{Name: "free"}, {Name: "gold"}}
 	m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "free"}, {PolicyName: "gold", Tier: "gold"}}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
-// goldTrust hold a gold trust level against its own spend window.
-func goldTrust(w *world) {
-	m := cfgMerchant(w.cfg, "alpha")
-	m.BillingPolicies = []billing.BillingPolicy{
-		{Name: "free", SpendWindows: []billing.BudgetWindow{{Key: "free-month", WindowSeconds: 30 * 24 * 3600, Limit: 1000, Currency: "USD"}}},
-		{Name: "gold", SpendWindows: []billing.BudgetWindow{{Key: "gold-month", WindowSeconds: 30 * 24 * 3600, Limit: 5000, Currency: "USD"}}},
-	}
-	m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "free"}, {PolicyName: "gold", Tier: "gold"}}
-	setCfgMerchant(&w.cfg, "alpha", m)
+func setGoldSpendLimits(t *testing.T, w *world) {
+	t.Helper()
+	month := catalog.LimitReset{Kind: catalog.ResetMonth}
+	setTierSpendLimit(t, w.alpha, "free-month", "free", "USD", 1000, month)
+	setTierSpendLimit(t, w.alpha, "gold-month", "gold", "USD", 5000, month)
+}
+
+func setCustomerTier(t *testing.T, w *world, customer billing.CustomerID, currency catalog.Currency, tier string) {
+	t.Helper()
+	_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: currency, TrustLevel: tier}}})
+	require.NoError(t, err)
 }
 
 // boundOf is a pricing's highest marginal price of a meter.
@@ -187,12 +187,6 @@ func boundOf(t *testing.T, out *billing.SyncLeasesResult, meter string) int64 {
 func workReport(customer billing.CustomerID, id string, units int64) billing.LeaseUsage {
 	return billing.LeaseUsage{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "work",
 		Dimensions: map[string]int64{"units": units}, Source: "critical", SourceID: id}
-}
-
-func overrideLimit(t *testing.T, w *world, customer billing.CustomerID, limit string, capacity int64) {
-	t.Helper()
-	_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{Limits: []billing.LimitOverride{{Limit: limit, Capacity: capacity}}})
-	require.NoError(t, err)
 }
 
 func TestLeaseVersions(t *testing.T) {
@@ -367,31 +361,28 @@ func TestLeaseVersions(t *testing.T) {
 		require.NotContains(t, out.LimitSets[2].Limits, "quota", "a host-stated request claims no named-unit limit")
 		balance(t, w.alpha, one, 1000, 0, 1000)
 	})
-	t.Run("OR-J24-S25/a-trust-levels-policy-is-its-own-limit-set-and-usage-counts-in-its-window", func(t *testing.T) {
+	t.Run("OR-J24-S25/changing-the-customers-tier-keeps-metered-usage-in-the-current-month", func(t *testing.T) {
 		w := newWorld(t, goldTrust)
 		usageMeter(t, w.alpha, 100)
+		setGoldSpendLimits(t, w)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 10_000)
-		plain := computeView(customer)
-		plain.Invoker = "apiKey:plain"
-		gold := computeView(customer)
-		gold.Invoker, gold.TrustLevel = "apiKey:gold", ptr("gold")
+		req := computeView(customer)
+		req.Invoker = "apiKey:plain"
 		lease := newLease()
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Views: []billing.ViewParams{plain, gold}})
-		plainSet, goldSet := out.LimitSets[0], out.LimitSets[1]
-		require.Len(t, plainSet.Limits, 2)
-		require.Len(t, goldSet.Limits, 2)
-		require.NotEqual(t, plainSet.Limits[1], goldSet.Limits[1], "another trust level's policy claims its own spend window")
-
-		// Usage reported with the gold invoker's attributes counts in the gold
-		// window, not the free one.
-		work := usageInput(customer, "gold-work", 3)
-		work.Invoker, work.TrustLevel = "apiKey:gold", ptr("gold")
-		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: numbered(1, work), Views: []billing.ViewParams{plain, gold}})
+		out := syncLease(t, w.alpha, billing.SyncLeasesParams{
+			LeaseID: lease, Usage: numbered(1, usageInput(customer, "before-promotion", 3)), Views: []billing.ViewParams{req},
+		})
 		require.Empty(t, out.Usage.Refused)
-		v := viewOf(t, out, customer)
-		require.EqualValues(t, 300, lineOf(t, v, goldSet.Limits[1]).Used)
-		require.Zero(t, lineOf(t, v, plainSet.Limits[1]).Used)
+		require.Equal(t, []string{"balance", "free-month"}, out.LimitSets[0].Limits)
+		require.EqualValues(t, 300, lineOf(t, viewOf(t, out, customer), "free-month").Used)
+
+		setCustomerTier(t, w, customer, "USD", "gold")
+		req.Invoker = "apiKey:gold"
+		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Views: []billing.ViewParams{req}})
+		require.Equal(t, []string{"balance", "gold-month"}, out.LimitSets[0].Limits)
+		require.EqualValues(t, 300, lineOf(t, viewOf(t, out, customer), "gold-month").Used,
+			"metered usage earlier in the month still counts after promotion")
 	})
 	t.Run("OR-J24-S26/a-view-never-opens-a-session-and-the-first-use-opens-it-at-its-admission", func(t *testing.T) {
 		w := newWorld(t)
@@ -431,7 +422,6 @@ func TestLeaseVersions(t *testing.T) {
 		applyLimits(t, w.alpha, crossingQuota)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24)
-		overrideLimit(t, w, customer, "quota", 10)
 		settleUsage(t, w.alpha, newLease(), numbered(1, workReport(customer, "most", 8))...)
 		work := func(id string, units int64) billing.AdmitParams {
 			p := usageAdmission(customer, id, "work", map[string]int64{"units": units}, nil)
@@ -454,10 +444,10 @@ func TestLeaseVersions(t *testing.T) {
 	t.Run("OR-J24-S29/concurrent-syncs-on-the-same-customers-never-deadlock", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, unitPlan)
+		setProductQuotaCapacity(t, w.alpha, "quota", 10)
 		customers := []billing.CustomerID{billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())}
 		for _, c := range customers {
 			grantLimitProduct(t, w.alpha, c, "plan", 24)
-			overrideLimit(t, w, c, "quota", 10)
 		}
 		var wg sync.WaitGroup
 		errs := make(chan error, 64)
@@ -546,28 +536,24 @@ func TestLeaseVersions(t *testing.T) {
 		balance(t, w.alpha, customer, 800, 200, 1000)
 	})
 
-	t.Run("OR-J24-S32/trust-levels-whose-spend-windows-share-a-key-but-not-a-cap-decide-apart", func(t *testing.T) {
-		w := newWorld(t, sameWindowTrust)
+	t.Run("OR-J24-S32/different-customer-tiers-are-enforced-at-their-catalog-capacities", func(t *testing.T) {
+		w := newWorld(t, goldTrust)
 		usageMeter(t, w.alpha, 100)
-		customer := billing.CustomerID(uuid.New())
-		fund(t, w.alpha, customer, "funded", 10_000)
-		plain := computeView(customer)
-		plain.Invoker = "apiKey:plain"
-		gold := computeView(customer)
-		gold.Invoker, gold.TrustLevel = "apiKey:gold", ptr("gold")
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{plain, gold}})
-		plainSet, goldSet := out.LimitSets[0], out.LimitSets[1]
-		require.Equal(t, plainSet.Limits, goldSet.Limits, "both claim the same window")
-		require.Len(t, plainSet.Capacities, 1)
-		require.Len(t, goldSet.Capacities, 1)
-		require.EqualValues(t, 1000, plainSet.Capacities[0].Capacity, "each under its own cap")
-		require.EqualValues(t, 5000, goldSet.Capacities[0].Capacity)
-		// Each is decided against its own cap.
-		plainWork := usageAdmission(customer, "plain-15", "compute", map[string]int64{"units": 15}, nil)
-		plainWork.Invoker = "apiKey:plain"
-		requireDenied(t, admitOne(t, w.alpha, plainWork), billing.DenyBudgetExceeded)
-		goldWork := usageAdmission(customer, "gold-15", "compute", map[string]int64{"units": 15}, nil)
-		goldWork.Invoker, goldWork.TrustLevel = "apiKey:gold", "gold"
+		setGoldSpendLimits(t, w)
+		free, gold := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		fund(t, w.alpha, free, "funded", 10_000)
+		fund(t, w.alpha, gold, "funded", 10_000)
+		setCustomerTier(t, w, gold, "USD", "gold")
+
+		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(free), computeView(gold)}})
+		require.Equal(t, []string{"balance", "free-month"}, out.LimitSets[0].Limits)
+		require.Equal(t, []string{"balance", "gold-month"}, out.LimitSets[1].Limits)
+		require.EqualValues(t, 1000, lineOf(t, viewOf(t, out, free), "free-month").Capacity)
+		require.EqualValues(t, 5000, lineOf(t, viewOf(t, out, gold), "gold-month").Capacity)
+
+		freeWork := usageAdmission(free, "free-15", "compute", map[string]int64{"units": 15}, nil)
+		requireLimitReached(t, admitOne(t, w.alpha, freeWork), "free-month")
+		goldWork := usageAdmission(gold, "gold-15", "compute", map[string]int64{"units": 15}, nil)
 		require.True(t, admitOne(t, w.alpha, goldWork).Allowed())
 	})
 	t.Run("OR-J24-S33/usage-without-a-grant-opens-no-window-and-a-lapsed-grants-windows-keep-counting", func(t *testing.T) {
@@ -696,8 +682,10 @@ func TestLeaseVersions(t *testing.T) {
 }
 
 func TestLimitArchive(t *testing.T) {
-	t.Run("OR-J31-S14/open-limit-windows-and-staff-adjustments-move-with-the-book", func(t *testing.T) {
+	t.Run("OR-J31-S14/open-limit-windows-and-staff-resets-move-with-the-book", func(t *testing.T) {
 		source := newWorld(t)
+		now := source.clock.Now().UTC()
+		advanceTo(source, time.Date(now.Year(), now.Month(), 15, 12, 0, 0, 0, time.UTC))
 		applyLimits(t, source.alpha, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -713,28 +701,43 @@ limits:
     capacity: '100'
     meter: work
     unit: requests
-    reset: {kind: fixed, window_seconds: 2592000, anchor: first_use}
+    reset: {kind: month}
 products:
   plan: {display_name: Plan}
+  metered: {display_name: Metered, prices: {work: {kind: metered, currency: USD, metered: {meter: work, pricing: {model: dynamic}}}}}
 `)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, source.alpha, customer, "plan", 24*30)
-		_, err := source.alpha.AdjustCustomerLimit(t.Context(), customer, billing.AdjustCustomerLimitParams{Limit: "ever", Amount: 500, SourceID: "ever-bonus"})
+		use := func(key string, units int64) {
+			item := workReport(customer, key, units)
+			item.Amount = ptr(int64(0))
+			lease := newLease()
+			settleUsage(t, source.alpha, lease, numbered(1, item)...)
+			syncLease(t, source.alpha, billing.SyncLeasesParams{LeaseID: lease, Close: true})
+		}
+		use("before-reset", 100)
+		require.Zero(t, customerLimit(t, source.alpha, customer, "monthly").Remaining)
+		source.clock.Advance(time.Second)
+		params := billing.ResetCustomerLimitParams{Limit: "monthly", SourceID: "monthly-reset"}
+		reset, err := source.alpha.ResetCustomerLimit(t.Context(), customer, params)
 		require.NoError(t, err)
-		_, err = source.alpha.AdjustCustomerLimit(t.Context(), customer, billing.AdjustCustomerLimitParams{Limit: "monthly", Amount: 50, SourceID: "monthly-bonus"})
-		require.NoError(t, err)
+		require.EqualValues(t, 100, reset.Remaining)
+		use("after-reset", 20)
 		ever, monthly := customerLimit(t, source.alpha, customer, "ever"), customerLimit(t, source.alpha, customer, "monthly")
-		require.EqualValues(t, 1500, ever.Capacity)
-		require.EqualValues(t, 150, monthly.Capacity)
+		require.EqualValues(t, 120, ever.Used)
+		require.EqualValues(t, 20, monthly.Used)
+		require.Equal(t, reset.WindowStartsAt, monthly.WindowStartsAt)
 
 		archive := archiveBytes(t, source.alpha)
-		_, target := archiveTarget(t, source)
+		restored, target := archiveTarget(t, source)
+		advanceTo(restored, source.clock.Now())
 		_, err = target.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err)
-		require.Equal(t, ever, customerLimit(t, target, customer, "ever"), "a lifetime limit's window moves with its adjustment")
-		require.Equal(t, monthly, customerLimit(t, target, customer, "monthly"), "an open window moves with its adjustment")
-		retried, err := target.AdjustCustomerLimit(t.Context(), customer, billing.AdjustCustomerLimitParams{Limit: "ever", Amount: 500, SourceID: "ever-bonus"})
+		require.Equal(t, ever, customerLimit(t, target, customer, "ever"))
+		require.Equal(t, monthly, customerLimit(t, target, customer, "monthly"))
+		restored.clock.Advance(time.Second)
+		retried, err := target.ResetCustomerLimit(t.Context(), customer, params)
 		require.NoError(t, err)
-		require.Equal(t, ever, *retried, "a staff adjustment's retry adds nothing at the destination")
+		require.Equal(t, monthly, *retried, "a restored reset key replays without resetting again")
 	})
 }

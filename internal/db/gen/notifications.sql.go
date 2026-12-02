@@ -41,6 +41,29 @@ func (q *Queries) ClearInboxRestore(ctx context.Context, merchantID uuid.UUID) e
 	return err
 }
 
+const getNotificationFactForDelivery = `-- name: GetNotificationFactForDelivery :one
+SELECT data, occurred_at FROM billing.eventlog_events
+WHERE merchant_id=$1::uuid AND id=$2::text AND erased_at IS NULL
+`
+
+type GetNotificationFactForDeliveryParams struct {
+	MerchantID uuid.UUID
+	ID         string
+}
+
+type GetNotificationFactForDeliveryRow struct {
+	Data       []byte
+	OccurredAt time.Time
+}
+
+// An erased or pruned fact has no customer-visible payload to send.
+func (q *Queries) GetNotificationFactForDelivery(ctx context.Context, arg GetNotificationFactForDeliveryParams) (GetNotificationFactForDeliveryRow, error) {
+	row := q.db.QueryRow(ctx, getNotificationFactForDelivery, arg.MerchantID, arg.ID)
+	var i GetNotificationFactForDeliveryRow
+	err := row.Scan(&i.Data, &i.OccurredAt)
+	return i, err
+}
+
 const inboxRestoreRequired = `-- name: InboxRestoreRequired :one
 SELECT EXISTS (SELECT 1 FROM billing.merchant_controls
 WHERE merchant_id = $1::uuid AND inbox_restore_required)::boolean AS required
@@ -149,6 +172,24 @@ func (q *Queries) LockNotificationOrdering(ctx context.Context, merchantID uuid.
 	return err
 }
 
+const notificationFactExists = `-- name: NotificationFactExists :one
+SELECT EXISTS (SELECT 1 FROM billing.eventlog_events
+               WHERE merchant_id=$1::uuid AND id=$2::text)::boolean AS found
+`
+
+type NotificationFactExistsParams struct {
+	MerchantID uuid.UUID
+	ID         string
+}
+
+// Erased facts still own their deduplication identity.
+func (q *Queries) NotificationFactExists(ctx context.Context, arg NotificationFactExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, notificationFactExists, arg.MerchantID, arg.ID)
+	var found bool
+	err := row.Scan(&found)
+	return found, err
+}
+
 const premiumEndedNotificationExistsSince = `-- name: PremiumEndedNotificationExistsSince :one
 SELECT EXISTS(SELECT 1 FROM billing.eventlog_events WHERE merchant_id=$1::uuid
 AND subject_id=$2::uuid::text AND event_type='premium_ended' AND source='notification'
@@ -197,43 +238,6 @@ func (q *Queries) PublishNotificationIssue(ctx context.Context, arg PublishNotif
 	var revision int64
 	err := row.Scan(&revision)
 	return revision, err
-}
-
-const recordNotification = `-- name: RecordNotification :one
-INSERT INTO billing.customer_messages (merchant_id, customer_id, event_id, event_type, channel, status, attempts)
-SELECT $1::uuid, $2::uuid, $3::uuid, $4::text, 'email', 'queued', 0
-WHERE NOT EXISTS (SELECT 1 FROM billing.eventlog_events
-                  WHERE merchant_id = $1::uuid AND id = 'ntf_' || $3::uuid::text)
-ON CONFLICT (merchant_id, event_id, channel) DO NOTHING
-RETURNING id, created_at
-`
-
-type RecordNotificationParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	ID         uuid.UUID
-	EventType  string
-}
-
-type RecordNotificationRow struct {
-	ID        uuid.UUID
-	CreatedAt time.Time
-}
-
-// A customer billing fact's email message, queued once by the fact's id: no
-// row when its message was logged before or the fact is in the event log,
-// erased or not. Only billingfact.Record runs it, appending the fact to the log
-// and queueing the message's send job in the same transaction.
-func (q *Queries) RecordNotification(ctx context.Context, arg RecordNotificationParams) (RecordNotificationRow, error) {
-	row := q.db.QueryRow(ctx, recordNotification,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.ID,
-		arg.EventType,
-	)
-	var i RecordNotificationRow
-	err := row.Scan(&i.ID, &i.CreatedAt)
-	return i, err
 }
 
 const requireInboxRestore = `-- name: RequireInboxRestore :execrows

@@ -18,7 +18,7 @@ import (
 var ErrCreditGrantNotFound = money.ErrCreditGrantNotFound
 
 // maxSourceIDBytes bounds a caller's source_id, as the tables holding it do;
-// maxInvokerBytes its invoker, as credit_grants does.
+// maxInvokerBytes its invoker, as credit_lots does.
 const (
 	maxSourceIDBytes = 255
 	maxInvokerBytes  = 512

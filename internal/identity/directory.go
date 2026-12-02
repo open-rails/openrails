@@ -568,7 +568,7 @@ func (d Layered) SearchCustomers(ctx context.Context, mid billing.MerchantID, qu
 	return ranked(found, created, strings.TrimSpace(query), limit), nil
 }
 
-// Kept reads billing.customer_contacts.
+// Kept reads the directory contact held on billing.customers.
 type Kept struct{ DB *db.DB }
 
 func (k Kept) Contacts(ctx context.Context, merchantID billing.MerchantID, ids []uuid.UUID) (map[uuid.UUID]Contact, error) {
@@ -582,7 +582,7 @@ func (k Kept) Contacts(ctx context.Context, merchantID billing.MerchantID, ids [
 	}
 	for _, row := range rows {
 		if contact, ok := KeptContact(row); ok {
-			out[row.CustomerID] = contact
+			out[row.ID] = contact
 		}
 	}
 	return out, nil
@@ -637,12 +637,12 @@ const maxSearch = 1000
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // KeptContact is a kept row as a contact; an erased one is none.
-func KeptContact(row gen.BillingCustomerContact) (Contact, bool) {
-	if row.Email == nil && row.DisplayName == nil && row.UserName == nil && row.Active == nil {
+func KeptContact(row gen.BillingCustomer) (Contact, bool) {
+	if row.ContactEmail == nil && row.ContactDisplayName == nil && row.ContactUserName == nil && row.ContactActive == nil {
 		return Contact{}, false
 	}
-	synced := row.UpdatedAt.UTC()
-	return Contact{CustomerID: row.CustomerID, Email: deref(row.Email), Name: deref(row.DisplayName), Username: deref(row.UserName), Active: row.Active, SyncedAt: &synced}, true
+	synced := row.ContactUpdatedAt.UTC()
+	return Contact{CustomerID: row.ID, Email: deref(row.ContactEmail), Name: deref(row.ContactDisplayName), Username: deref(row.ContactUserName), Active: row.ContactActive, SyncedAt: &synced}, true
 }
 
 func deref(s *string) string {

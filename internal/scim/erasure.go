@@ -38,14 +38,14 @@ const erasurePrefix = "scim-erase:"
 // erasureCommand erases row's User as it was provisioned: a later
 // provisioning of the same User is another erasure, and a contact never
 // provisioned is erased afresh by each call.
-func erasureCommand(ctx context.Context, row gen.BillingCustomerContact) (destructive.Command, error) {
+func erasureCommand(ctx context.Context, row gen.BillingCustomer) (destructive.Command, error) {
 	var episode int64
-	if row.ProvisionedAt != nil {
-		episode = row.ProvisionedAt.UnixNano()
+	if row.ContactProvisionedAt != nil {
+		episode = row.ContactProvisionedAt.UnixNano()
 	}
-	user, at := row.CustomerID.String(), strconv.FormatInt(episode, 10)
+	user, at := row.ID.String(), strconv.FormatInt(episode, 10)
 	key := erasurePrefix + user + ":" + at
-	if row.ProvisionedAt == nil {
+	if row.ContactProvisionedAt == nil {
 		id, err := uuid.NewV7()
 		if err != nil {
 			return destructive.Command{}, err
@@ -79,7 +79,7 @@ func (s *Server) deleteUser(ctx context.Context, mid billing.MerchantID, id stri
 	if e != nil {
 		return e
 	}
-	return s.erasureError(ctx, EraseCustomer(ctx, s.DB, s.Admissions, mid, row.CustomerID))
+	return s.erasureError(ctx, EraseCustomer(ctx, s.DB, s.Admissions, mid, row.ID))
 }
 
 // EraseCustomer erases the customer's personal data and keeps its billing.
@@ -87,16 +87,10 @@ func (s *Server) deleteUser(ctx context.Context, mid billing.MerchantID, id stri
 func EraseCustomer(ctx context.Context, d *db.DB, a *destructive.Admissions, mid billing.MerchantID, customer uuid.UUID) error {
 	ctx = merchant.WithID(ctx, mid)
 	q := d.Gen(ctx)
-	if _, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: customer}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		return err
-	}
 	row, err := q.GetCustomerContactForUpdate(ctx, gen.GetCustomerContactForUpdateParams{MerchantID: mid.UUID(), CustomerID: customer})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		row = gen.BillingCustomerContact{MerchantID: mid.UUID(), CustomerID: customer}
+		return nil
 	case err != nil:
 		return err
 	}
@@ -139,12 +133,12 @@ func withdraw(ctx context.Context, d *db.DB, action destructive.Action) error {
 // clearContact empties the contact of the User provisioned at episode, dated
 // by the erasure's arrival so an older report cannot restore it. A User
 // provisioned again since is a newer report and keeps its contact.
-func clearContact(ctx context.Context, q *gen.Queries, row gen.BillingCustomerContact, episode, at time.Time) error {
-	if row.ProvisionedAt != nil && !row.ProvisionedAt.Equal(episode) {
+func clearContact(ctx context.Context, q *gen.Queries, row gen.BillingCustomer, episode, at time.Time) error {
+	if row.ContactUpdatedAt == nil || (row.ContactProvisionedAt != nil && !row.ContactProvisionedAt.Equal(episode)) {
 		return nil
 	}
 	_, err := q.UpdateCustomerContact(ctx, gen.UpdateCustomerContactParams{
-		MerchantID: row.MerchantID, CustomerID: row.CustomerID, DirectoryUpdatedAt: latest(at, row.DirectoryUpdatedAt),
+		MerchantID: row.MerchantID, CustomerID: row.ID, DirectoryUpdatedAt: latest(at, row.ContactDirectoryUpdatedAt),
 	})
 	return err
 }
@@ -171,7 +165,7 @@ func RunErasure(ctx context.Context, d *db.DB, a *destructive.Admissions, action
 				return err
 			}
 		}
-		if err := q.EraseCustomerMessages(ctx, gen.EraseCustomerMessagesParams{MerchantID: action.MerchantID, CustomerID: user}); err != nil {
+		if err := db.MessageReceipts(q).DeleteSubject(ctx, tx, action.MerchantID, user); err != nil {
 			return err
 		}
 		if err := q.EraseCustomerInvoiceAttribution(ctx, gen.EraseCustomerInvoiceAttributionParams{MerchantID: action.MerchantID, CustomerID: user}); err != nil {

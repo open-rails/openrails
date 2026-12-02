@@ -485,8 +485,9 @@ func TestCustomerDirectory(t *testing.T) {
 // book's declared customer lands it; an empty value is none.
 func declareContact(t *testing.T, pool *pgxpool.Pool, schema string, merchant billing.MerchantID, customer billing.CustomerID, username, email string) {
 	t.Helper()
-	_, err := pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{schema, "customer_contacts"}.Sanitize()+
-		" (merchant_id, customer_id, email, user_name, directory_updated_at) VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), now())",
+	result, err := pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{schema, "customers"}.Sanitize()+
+		" SET contact_email = NULLIF($3, ''), contact_user_name = NULLIF($4, ''), contact_directory_updated_at = now(), contact_updated_at = now() WHERE merchant_id = $1 AND id = $2",
 		merchant.UUID(), customer.UUID(), email, username)
 	require.NoError(t, err)
+	require.EqualValues(t, 1, result.RowsAffected())
 }

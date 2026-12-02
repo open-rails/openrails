@@ -1,11 +1,13 @@
 package riverjobs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -135,7 +137,7 @@ type CleanupResult struct {
 	AbandonedCheckouts     int64
 	LimitWindows           int64
 	Leases                 int64
-	LimitAdjustments       int64
+	LimitResets            int64
 	UsageTotals            int64
 	WebhookHealthDays      int64
 	ListedRebills          int64
@@ -197,7 +199,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 	}
 
 	dueWork := func(after *uuid.UUID, limit int32) ([]uuid.UUID, error) {
-		return directory.ListRetentionWorkMerchants(ctx, gen.ListRetentionWorkMerchantsParams{
+		merchants, err := directory.ListRetentionWorkMerchants(ctx, gen.ListRetentionWorkMerchantsParams{
 			WebhookCutoff:            now.Add(-config.WebhookEventRetention),
 			AttemptCutoff:            now.Add(-config.PaymentAttemptRetention),
 			SubscriptionChangeCutoff: now.Add(-retention.SubscriptionChanges),
@@ -210,12 +212,22 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 			LimitWindowCutoff:        now.Add(-retention.LimitWindows),
 			ReachedLimitWindowCutoff: now.Add(-retention.ReachedLimitWindows),
 			ReplayCutoff:             now.Add(-retention.Leases),
-			MessageCutoff:            now.Add(-retention.CustomerMessages),
 			ListedRebillCutoff:       now.Add(-retention.ListedRebills),
 			UsageTotalsCutoff:        now.Add(-retention.UsageTotals),
 			After:                    after,
 			MerchantLimit:            limit,
 		})
+		if err != nil {
+			return nil, err
+		}
+		receipts, err := db.MessageReceipts(directory).ScopesDue(ctx, directory.DBTX(), now.Add(-retention.CustomerMessages), after, limit)
+		if err != nil {
+			return nil, err
+		}
+		merchants = append(merchants, receipts...)
+		slices.SortFunc(merchants, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+		merchants = slices.Compact(merchants)
+		return merchants[:min(len(merchants), int(limit))], nil
 	}
 
 	merchantIDs, err := dueWork(after, cleanupMerchantBatch)
@@ -239,7 +251,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 		}
 	}
 
-	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "solana_pay_references", result.SolanaPayReferences, "run_leases", result.RunLeases, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "rebill_cycles", result.RebillCycles, "subscription_changes", result.SubscriptionChanges, "collection_attempts", result.CollectionAttempts, "unpaid_invoices", result.UnpaidInvoices, "abandoned_checkouts", result.AbandonedCheckouts, "limit_windows", result.LimitWindows, "leases", result.Leases, "limit_adjustments", result.LimitAdjustments, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "provider_listed_rebills", result.ListedRebills, "operator_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "operation_log", result.OperationLog, "released_parks", result.ReleasedParks, "customer_messages", result.CustomerMessages})
+	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "solana_pay_references", result.SolanaPayReferences, "run_leases", result.RunLeases, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "rebill_cycles", result.RebillCycles, "subscription_changes", result.SubscriptionChanges, "collection_attempts", result.CollectionAttempts, "unpaid_invoices", result.UnpaidInvoices, "abandoned_checkouts", result.AbandonedCheckouts, "limit_windows", result.LimitWindows, "leases", result.Leases, "limit_resets", result.LimitResets, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "provider_listed_rebills", result.ListedRebills, "operator_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "operation_log", result.OperationLog, "released_parks", result.ReleasedParks, "customer_messages", result.CustomerMessages})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)
@@ -415,9 +427,9 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 			MerchantID: mid, Cutoff: now.Add(-retention.Leases), RowLimit: limit,
 		})
 	})
-	sweep("delete limit adjustments", &result.LimitAdjustments, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-		return q.DeleteLimitAdjustmentsBefore(ctx, gen.DeleteLimitAdjustmentsBeforeParams{
-			MerchantID: mid, Cutoff: now.Add(-retention.LimitAdjustments), RowLimit: limit,
+	sweep("delete limit resets", &result.LimitResets, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
+		return q.DeleteLimitResetsBefore(ctx, gen.DeleteLimitResetsBeforeParams{
+			MerchantID: mid, Cutoff: now.Add(-retention.LimitResets), RowLimit: limit,
 		})
 	})
 	// A pricing period's running totals once no usage can enter it.
@@ -464,9 +476,7 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 
 	// Customer messages' delivery records, kept as dispute evidence.
 	sweep("delete customer messages", &result.CustomerMessages, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-		return q.DeleteCustomerMessagesBefore(ctx, gen.DeleteCustomerMessagesBeforeParams{
-			MerchantID: mid, Cutoff: now.Add(-retention.CustomerMessages), RowLimit: limit,
-		})
+		return db.MessageReceipts(q).DeleteBefore(ctx, q.DBTX(), mid, now.Add(-retention.CustomerMessages), limit)
 	})
 
 	if capped {
