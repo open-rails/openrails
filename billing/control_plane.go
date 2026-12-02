@@ -32,8 +32,7 @@ var (
 	ErrRenamesDisabled = errors.New("merchants: merchant renames are disabled")
 	// ErrInvalidMerchantSlug wraps the slug validation detail.
 	ErrInvalidMerchantSlug = errors.New("control plane provision: invalid slug")
-	// ErrMerchantNameTaken: another live merchant holds the name, or holds it
-	// as an unexpired former name.
+	// ErrMerchantNameTaken: another live merchant holds the name.
 	ErrMerchantNameTaken = errors.New("merchants: merchant name is taken")
 	// ErrMerchantSlugReserved: a user claimed a reserved name or one outside
 	// the creation pattern.
@@ -43,9 +42,9 @@ var (
 	ErrMerchantCreationRefused               = errors.New("controlplane: merchant creation refused")
 	ErrMerchantCreationEmailUnverified       = errors.New("merchant creation requires a verified email")
 	ErrMerchantCreationPaymentMethodRequired = errors.New("merchant creation beyond the free allowance requires a payment method on file")
-	// ErrMerchantGroupReleasePending: a retirement committed but its group
-	// release has not; CompletePendingMerchantRetirements retries it.
-	ErrMerchantGroupReleasePending = errors.New("merchants: retired merchant group release pending")
+	// ErrMerchantGroupDeletionPending: a merchant is deleted but its
+	// permission group is not yet; CompletePendingGroupDeletions retries it.
+	ErrMerchantGroupDeletionPending = errors.New("merchants: deleted merchant's permission group deletion pending")
 )
 
 // ProvisionMerchantParams provisions a merchant by name.
@@ -69,14 +68,6 @@ type ProvisionMerchantResult struct {
 	GroupID string
 	// Created reports whether this call claimed the name.
 	Created bool
-}
-
-// MerchantRenameTooSoonError is a merchant's own rename within the naming
-// policy's rename interval: NextRenameAt is when it may rename again.
-type MerchantRenameTooSoonError struct{ NextRenameAt time.Time }
-
-func (e *MerchantRenameTooSoonError) Error() string {
-	return "merchants: the next rename is allowed at " + e.NextRenameAt.UTC().Format(time.RFC3339)
 }
 
 // MerchantStatus is a merchant's directory state.
@@ -195,52 +186,51 @@ type FleetSeries struct {
 	Volume []FleetWeeklyVolume `json:"volume"`
 }
 
-// MerchantRetirementCursor is the keyset position after a candidate.
-type MerchantRetirementCursor struct {
+// UnusedMerchantCursor is the keyset position after an unused merchant.
+type UnusedMerchantCursor struct {
 	CreatedAt  time.Time
 	MerchantID MerchantID
 }
 
-// MerchantRetirementCandidateListParams pages live, group-bound, unreserved
-// merchants created before CreatedBefore, oldest first.
-type MerchantRetirementCandidateListParams struct {
+// UnusedMerchantListParams pages live, group-bound, unreserved merchants
+// created before CreatedBefore that never used OpenRails (no customers,
+// payments, subscriptions, PSPs or catalog), oldest first.
+type UnusedMerchantListParams struct {
 	CreatedBefore time.Time
-	After         *MerchantRetirementCursor
+	After         *UnusedMerchantCursor
 	// Limit is the page size, 1..500.
 	Limit int
 }
 
-// MerchantRetirementCandidate is one merchant and its activity fact.
-type MerchantRetirementCandidate struct {
+// UnusedMerchant is a merchant that never used OpenRails.
+type UnusedMerchant struct {
 	MerchantID MerchantID
 	Slug       string
 	GroupID    string
 	CreatedAt  time.Time
-	// Used reports any retirement-blocking activity.
-	Used bool
 }
 
-// MerchantRetirementCandidatePage is one keyset page; Next is nil at the end.
-type MerchantRetirementCandidatePage struct {
-	Candidates []MerchantRetirementCandidate
-	Next       *MerchantRetirementCursor
+// UnusedMerchantPage is one keyset page; Next is nil at the end.
+type UnusedMerchantPage struct {
+	Merchants []UnusedMerchant
+	Next      *UnusedMerchantCursor
 }
 
-// MerchantRetirementRefusal names why a merchant was not retired.
-type MerchantRetirementRefusal string
+// UnusedMerchantRefusal names why a merchant was not deleted as unused.
+type UnusedMerchantRefusal string
 
 const (
-	MerchantRetirementRefusedNotLive       MerchantRetirementRefusal = "not_live"
-	MerchantRetirementRefusedGroupMismatch MerchantRetirementRefusal = "group_mismatch"
-	MerchantRetirementRefusedReserved      MerchantRetirementRefusal = "reserved"
-	MerchantRetirementRefusedActive        MerchantRetirementRefusal = "active"
+	UnusedMerchantRefusedNotLive       UnusedMerchantRefusal = "not_live"
+	UnusedMerchantRefusedGroupMismatch UnusedMerchantRefusal = "group_mismatch"
+	UnusedMerchantRefusedReserved      UnusedMerchantRefusal = "reserved"
+	UnusedMerchantRefusedUsed          UnusedMerchantRefusal = "used"
 )
 
-// MerchantRetirement reports one retirement attempt: Retired once the
-// tombstone is committed, Refusal otherwise.
-type MerchantRetirement struct {
-	Retired bool
-	Refusal MerchantRetirementRefusal
+// UnusedMerchantDeletion reports one deletion of an unused merchant: Deleted
+// once its deletion is committed, Refusal otherwise.
+type UnusedMerchantDeletion struct {
+	Deleted bool
+	Refusal UnusedMerchantRefusal
 }
 
 // MerchantPurgeInventory is what purging a merchant would destroy: row
@@ -294,8 +284,8 @@ type MerchantName struct {
 	Name string     `json:"name"`
 }
 
-// RenameMerchantParams renames the merchant; the former name keeps
-// forwarding to it under the deployment's naming policy.
+// RenameMerchantParams renames the merchant; its former name resolves
+// nothing.
 type RenameMerchantParams struct {
 	Name string `json:"name"`
 }

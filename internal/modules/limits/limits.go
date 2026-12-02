@@ -169,7 +169,7 @@ func (c Customer) Granted(ctx context.Context) (map[string]bool, error) {
 	return out, nil
 }
 
-// latest is each limit's newest window.
+// latest is each limit's newest stored start.
 func (c Customer) latest(ctx context.Context) (map[string]Stored, error) {
 	rows, err := c.Q.ListLatestLimitWindows(ctx, gen.ListLatestLimitWindowsParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID})
 	if err != nil {
@@ -177,7 +177,7 @@ func (c Customer) latest(ctx context.Context) (map[string]Stored, error) {
 	}
 	out := make(map[string]Stored, len(rows))
 	for _, r := range rows {
-		out[r.LimitKey] = Stored{StartsAt: r.WindowStartsAt.UTC(), EndsAt: r.WindowEndsAt, ReachedAt: r.ReachedAt, UpdatedAt: r.UpdatedAt}
+		out[r.LimitKey] = Stored{StartsAt: r.WindowStartsAt.UTC(), EndsAt: r.WindowEndsAt.UTC()}
 	}
 	return out, nil
 }
@@ -220,11 +220,7 @@ func (c Customer) read(ctx context.Context, defs []Definition, subject bool) ([]
 		if subject && !granted {
 			continue
 		}
-		var newest *Stored
-		if s, ok := latest[def.Key]; ok {
-			newest = &s
-		}
-		line, err := c.standing(ctx, def, capacity, granted, newest)
+		line, err := c.standing(ctx, def, capacity, newestOf(latest, def.Key))
 		if err != nil {
 			return nil, err
 		}
@@ -233,7 +229,16 @@ func (c Customer) read(ctx context.Context, defs []Definition, subject bool) ([]
 	return out, nil
 }
 
-// window is where the limit's current window is.
+func newestOf(latest map[string]Stored, key string) *Stored {
+	if s, ok := latest[key]; ok {
+		return &s
+	}
+	return nil
+}
+
+// window is where the limit's current window is. newest is the limit's
+// newest stored start: a first-use window tiles from it, and a calendar
+// window restarts at a staff reset inside it.
 func (c Customer) window(ctx context.Context, def Definition, newest *Stored) (Window, error) {
 	anchors := Anchors{Period: func(at time.Time) (time.Time, time.Time, error) {
 		if c.Period == nil {
@@ -255,11 +260,16 @@ func (c Customer) window(ctx context.Context, def Definition, newest *Stored) (W
 		}
 	}
 	w, err := Locate(def.Reset, newest, anchors, c.Now)
-	if err != nil || !def.Reset.Kind.Calendar() {
+	if err != nil || !def.Reset.Kind.Calendar() || newest == nil || !newest.StartsAt.After(w.StartsAt) {
 		return w, err
 	}
-	start, err := c.Q.LatestCalendarLimitReset(ctx, gen.LatestCalendarLimitResetParams{
-		MerchantID: c.MerchantID, CustomerID: c.CustomerID, LimitKey: def.Key, CalendarStart: w.StartsAt, At: c.Now,
+	if !newest.StartsAt.After(c.Now) {
+		w.StartsAt = newest.StartsAt
+		return w, nil
+	}
+	// A reset after now: the one before it, if any.
+	start, err := c.Q.LatestLimitWindowStart(ctx, gen.LatestLimitWindowStartParams{
+		MerchantID: c.MerchantID, CustomerID: c.CustomerID, LimitKey: def.Key, After: w.StartsAt, At: c.Now,
 	})
 	switch {
 	case err == nil:
@@ -270,27 +280,23 @@ func (c Customer) window(ctx context.Context, def Definition, newest *Stored) (W
 	return w, err
 }
 
-// stored is the row of window w, if it has one.
-func (c Customer) stored(ctx context.Context, key string, w Window, newest *Stored) (*Stored, error) {
+// stored reports whether first-use window w has its start stored.
+func (c Customer) stored(ctx context.Context, key string, w Window, newest *Stored) (bool, error) {
 	if newest != nil && newest.StartsAt.Equal(w.StartsAt) {
-		return newest, nil
+		return true, nil
 	}
 	if newest == nil || newest.StartsAt.Before(w.StartsAt) {
-		return nil, nil
+		return false, nil
 	}
-	r, err := c.Q.GetLimitWindow(ctx, gen.GetLimitWindowParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, LimitKey: key, WindowStartsAt: w.StartsAt})
+	_, err := c.Q.GetLimitWindow(ctx, gen.GetLimitWindowParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, LimitKey: key, WindowStartsAt: w.StartsAt})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return false, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	return &Stored{StartsAt: r.WindowStartsAt.UTC(), EndsAt: r.WindowEndsAt, ReachedAt: r.ReachedAt, UpdatedAt: r.UpdatedAt}, nil
+	return err == nil, err
 }
 
-// standing is the customer's allowance, usage and holds for one limit. A granted
-// limit found at capacity records reached_at.
-func (c Customer) standing(ctx context.Context, def Definition, base int64, granted bool, newest *Stored) (billing.CustomerLimit, error) {
+// standing is the customer's allowance, usage and holds for one limit.
+func (c Customer) standing(ctx context.Context, def Definition, base int64, newest *Stored) (billing.CustomerLimit, error) {
 	line := billing.CustomerLimit{CustomerID: billing.CustomerID(c.CustomerID), Limit: def.Key, Unit: def.Unit, Capacity: base}
 	w, err := c.window(ctx, def, newest)
 	if err != nil {
@@ -301,21 +307,10 @@ func (c Customer) standing(ctx context.Context, def Definition, base int64, gran
 		return line, nil
 	}
 	claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: base, Overrun: def.Overrun}
-	var row *gen.GetLimitWindowRow
-	if stored, err := c.stored(ctx, def.Key, w, newest); err != nil {
-		return line, err
-	} else if stored != nil {
-		row = &gen.GetLimitWindowRow{LimitKey: def.Key, WindowStartsAt: stored.StartsAt, WindowEndsAt: stored.EndsAt, ReachedAt: stored.ReachedAt}
-	}
 	h := c.holder()
 	s, err := h.standing(ctx, claim)
 	if err != nil {
 		return line, err
-	}
-	if granted {
-		if err := h.Reach(ctx, claim, s, row); err != nil {
-			return line, err
-		}
 	}
 	line.Capacity, line.Used, line.Held = s.Capacity, s.Settled, s.Held
 	switch def.Reset.Kind {
@@ -346,20 +341,9 @@ func Applies(def Definition, meters map[string]Meter, currency, eventType string
 	return eventType != "" && Counts(def, meters, eventType)
 }
 
-// CurrentWindows returns the claims a customer sees now, including any
-// calendar reset that has taken effect.
+// CurrentWindows are the claims of the limits granted now, a staff reset
+// of a calendar limit applied.
 func (c Customer) CurrentWindows(ctx context.Context, defs []Definition) (map[string]Claim, error) {
-	return c.windows(ctx, defs, true)
-}
-
-// Windows places usage in its limit window. Calendar allowances count while
-// ungranted, so a later product upgrade sees the usage already incurred.
-// The intake caller applies its batched reset receipts at each admitted instant.
-func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Claim, error) {
-	return c.windows(ctx, defs, false)
-}
-
-func (c Customer) windows(ctx context.Context, defs []Definition, applyCalendarResets bool) (map[string]Claim, error) {
 	c.Now = c.Now.UTC()
 	capacities, err := c.capacities(ctx)
 	if err != nil {
@@ -372,45 +356,123 @@ func (c Customer) windows(ctx context.Context, defs []Definition, applyCalendarR
 	out := make(map[string]Claim, len(defs))
 	for _, def := range defs {
 		capacity, granted := c.allowance(def, capacities)
-		var newest *Stored
-		if s, ok := latest[def.Key]; ok {
-			newest = &s
-		}
-		if def.Reset.Kind.Calendar() && !applyCalendarResets {
-			window, err := Locate(def.Reset, nil, Anchors{}, c.Now)
-			if err != nil {
-				return nil, err
-			}
-			out[def.Key] = Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: window,
-				Capacity: capacity, Overrun: def.Overrun, Ungranted: !granted,
-				Stored: newest != nil && newest.StartsAt.Equal(window.StartsAt)}
+		if !granted {
 			continue
 		}
-		if !granted && newest == nil && def.Tier == "" {
-			continue
-		}
-		w, err := c.window(ctx, def, newest)
+		w, err := c.window(ctx, def, newestOf(latest, def.Key))
 		if err != nil {
 			return nil, err
 		}
-		stored := false
-		if w.Open {
-			row, err := c.stored(ctx, def.Key, w, newest)
-			if err != nil {
-				return nil, err
-			}
-			stored = row != nil
-		}
-		if !granted && !stored {
-			continue
-		}
-		claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: capacity, Overrun: def.Overrun, Ungranted: !granted, Stored: stored}
+		claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: capacity, Overrun: def.Overrun}
 		if !w.Open {
 			claim.Window, claim.Opens = Opening(def.Reset, c.Now), true
 		}
 		out[def.Key] = claim
 	}
 	return out, nil
+}
+
+// Windows places usage in its limit windows: a granted limit's; a calendar
+// limit's granted or not, so a later upgrade sees the usage already
+// incurred; and, while the customer does not hold it, a limit's window a
+// grant of it reached: a first-use window the grant opened, or one its
+// product's access overlapped. The intake applies calendar resets at each
+// admitted instant.
+func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Claim, error) {
+	c.Now = c.Now.UTC()
+	capacities, err := c.capacities(ctx)
+	if err != nil {
+		return nil, err
+	}
+	latest, err := c.latest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var held map[string]heldUntil
+	out := make(map[string]Claim, len(defs))
+	for _, def := range defs {
+		capacity, granted := c.allowance(def, capacities)
+		claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Capacity: capacity, Overrun: def.Overrun, Ungranted: !granted}
+		newest := newestOf(latest, def.Key)
+		switch {
+		case def.Reset.Kind.Calendar():
+			if claim.Window, err = Locate(def.Reset, nil, Anchors{}, c.Now); err != nil {
+				return nil, err
+			}
+		case FirstUse(def.Reset):
+			if !granted && newest == nil {
+				continue
+			}
+			w, err := c.window(ctx, def, newest)
+			if err != nil {
+				return nil, err
+			}
+			if w.Open {
+				if claim.Stored, err = c.stored(ctx, def.Key, w, newest); err != nil {
+					return nil, err
+				}
+			}
+			if !granted && !claim.Stored {
+				continue
+			}
+			claim.Window = w
+			if !w.Open {
+				claim.Window, claim.Opens = Opening(def.Reset, c.Now), true
+			}
+		default:
+			if !granted {
+				if held == nil {
+					if held, err = c.held(ctx); err != nil {
+						return nil, err
+					}
+				}
+				if _, ok := held[def.Key]; !ok {
+					continue
+				}
+			}
+			if claim.Window, err = c.window(ctx, def, nil); err != nil {
+				return nil, err
+			}
+			if !granted && !held[def.Key].reaches(def.Reset, claim.Window, c.Now) {
+				continue
+			}
+		}
+		out[def.Key] = claim
+	}
+	return out, nil
+}
+
+// heldUntil is when the customer's access to a limit's product ended, among
+// its access started by now.
+type heldUntil struct {
+	indefinite bool
+	at         time.Time
+}
+
+// held is how long the customer held each product limit's product.
+func (c Customer) held(ctx context.Context) (map[string]heldUntil, error) {
+	rows, err := c.Q.ListLimitGrantEnds(ctx, gen.ListLimitGrantEndsParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, At: c.Now})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]heldUntil, len(rows))
+	for _, r := range rows {
+		out[r.LimitKey] = heldUntil{indefinite: r.Indefinite, at: r.HeldUntil.UTC()}
+	}
+	return out, nil
+}
+
+// reaches reports access that overlapped window w: for a rolling or rate
+// limit, the span its standing reads at now.
+func (h heldUntil) reaches(reset catalog.LimitReset, w Window, now time.Time) bool {
+	from := w.StartsAt
+	switch reset.Kind {
+	case catalog.ResetRolling:
+		from = RollingFrom(reset.WindowSeconds, now)
+	case catalog.ResetRate:
+		from = RateFrom(reset.WindowSeconds, now)
+	}
+	return h.indefinite || h.at.After(from)
 }
 
 // Next is the window after w of a limit whose windows end: the next tile of

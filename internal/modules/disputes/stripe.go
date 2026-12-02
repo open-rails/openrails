@@ -39,9 +39,6 @@ type StripeDispute struct {
 			NetworkReasonCode string `json:"network_reason_code"`
 		} `json:"card"`
 	} `json:"payment_method_details"`
-	EvidenceDetails struct {
-		DueBy int64 `json:"due_by"`
-	} `json:"evidence_details"`
 }
 
 // Kind is what the dispute is, by its status and case type.
@@ -70,10 +67,6 @@ func (d StripeDispute) Report(psp uuid.UUID, payment *models.Payment, at time.Ti
 	}
 	if d.Created > 0 {
 		r.DisputedAt = time.Unix(d.Created, 0).UTC()
-	}
-	if due := d.EvidenceDetails.DueBy; due > 0 {
-		t := time.Unix(due, 0).UTC()
-		r.EvidenceDueAt = &t
 	}
 	return r, nil
 }
@@ -130,7 +123,7 @@ func (s *Service) RecordPulledDisputes(ctx context.Context, psp uuid.UUID, provi
 	return errors.Join(errs...)
 }
 
-// RaiseUnknownCharge records that a dispute or fraud report names a charge
+// RaiseUnknownCharge records that a dispute or fraud warning names a charge
 // OpenRails has no record of: staff find where it was taken.
 func (s *Service) RaiseUnknownCharge(ctx context.Context, d *db.DB, psp uuid.UUID, ref, charge string) error {
 	if _, err := merchant.Require(ctx); err != nil {

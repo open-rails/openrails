@@ -29,7 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -43,7 +43,7 @@ import (
 // them, and makes it one event in the event store, carrying its priced meter
 // cells (under the card print in force, in its pricing period) and the limit
 // windows that count it, located when it was admitted. A failed item is not
-// priced: what its grace leaves is charged at once, with its own ledger legs.
+// priced: what its grace leaves is charged at once, with its own balance transactions.
 //
 // Intake is two steps per batch in the caller's transaction, gathered in its
 // UsageSettlement: PrepareUsageTx validates, prices and locates, writing
@@ -145,12 +145,11 @@ type UsageIntake struct {
 	now    time.Time
 }
 
-// limitOpening is a session or first-use window a batch opens, or a granted
-// window it gives a row.
+// limitOpening is a session or first-use window a batch opens, or the next
+// tile of a granted first-use window it stores the start of.
 type limitOpening struct {
-	key      string
-	window   limits.Window
-	capacity int64
+	key    string
+	window limits.Window
 }
 
 // failedCharge is what a failed item's grace did not forgive.
@@ -261,17 +260,17 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	// Rows, accounts and anchors are made and read for all customers at once.
 	var customers []uuid.UUID
 	if len(accounts) > 0 {
-		balances := make([]ledger.CustomerCurrency, len(accounts))
+		balances := make([]balance.CustomerCurrency, len(accounts))
 		for i, a := range accounts {
 			if i == 0 || a.customer != accounts[i-1].customer {
 				customers = append(customers, a.customer)
 			}
-			balances[i] = ledger.CustomerCurrency{Customer: a.customer, Currency: a.currency}
+			balances[i] = balance.CustomerCurrency{Customer: a.customer, Currency: a.currency}
 		}
 		if err := q.EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: merchantID, Ids: customers}); err != nil {
 			return nil, err
 		}
-		if err := ledger.New(q, merchantID).EnsureCustomerBalances(ctx, balances); err != nil {
+		if err := s.balances(q, merchantID).EnsureMany(ctx, balances); err != nil {
 			return nil, err
 		}
 	}
@@ -694,7 +693,7 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 			}
 		}
 		if len(customers) > 0 {
-			rows, err := q.ListCalendarLimitResets(ctx, gen.ListCalendarLimitResetsParams{
+			rows, err := q.ListLimitResets(ctx, gen.ListLimitResetsParams{
 				MerchantID: b.merchant, CustomerIds: slices.Collect(maps.Keys(customers)), Since: b.now.Add(-retention.UsageIngestWindow),
 			})
 			if err != nil {
@@ -770,8 +769,7 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 			}
 			windows[k] = current
 		}
-		// Every limit takes the usage in its window: a granted one's, or an
-		// ungranted one's row that exists.
+		// Every limit Windows places takes the usage in its window.
 		for _, def := range defs {
 			c, ok := current[def.Key]
 			if !ok {
@@ -800,7 +798,6 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 						break
 					}
 				}
-				c.Stored = c.Stored && c.Window.StartsAt.Equal(window.StartsAt)
 				c.Window = window
 			}
 			if c.Opens && over(limits.Opening(def.Reset, at), b.now) || !c.Opens && over(bucketed(def.Reset, c.Window, at), b.now) {
@@ -810,9 +807,10 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 			switch {
 			case c.Opens:
 				w = b.opening(customer, def, c, at)
-			case !c.Ungranted && !c.Stored && def.Reset.Kind != catalog.ResetRolling && def.Reset.Kind != catalog.ResetRate:
-				// Granted usage gives its window a row: should the grant lapse,
-				// later usage still counts there while the window lasts.
+			case !c.Ungranted && !c.Stored && limits.FirstUse(def.Reset):
+				// Granted usage stores the start of a first-use window's next
+				// tile: it anchors the tiles after once the first one's start
+				// is gone, and usage counts there should the grant lapse.
 				b.keep(customer, def.Key, c)
 			}
 			add(def.Key, bucketed(def.Reset, w, at), units)
@@ -851,19 +849,19 @@ func (b *UsageIntake) opening(customer uuid.UUID, def limits.Definition, c limit
 		}
 	}
 	w := limits.Opening(def.Reset, at)
-	b.opens[customer] = append(b.opens[customer], limitOpening{key: def.Key, window: w, capacity: c.Capacity})
+	b.opens[customer] = append(b.opens[customer], limitOpening{key: def.Key, window: w})
 	b.opened[customer] = true
 	return w
 }
 
-// keep records the row of a granted window that has none.
+// keep stores the start of a granted first-use window that has none.
 func (b *UsageIntake) keep(customer uuid.UUID, key string, c limits.Claim) {
 	for _, o := range b.opens[customer] {
 		if o.key == key && o.window.StartsAt.Equal(c.Window.StartsAt) {
 			return
 		}
 	}
-	b.opens[customer] = append(b.opens[customer], limitOpening{key: key, window: c.Window, capacity: c.Capacity})
+	b.opens[customer] = append(b.opens[customer], limitOpening{key: key, window: c.Window})
 }
 
 // over reports a window that ended at or before now.
@@ -1088,7 +1086,7 @@ func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *Usa
 		})
 		for _, o := range opens {
 			if err := q.EnsureLimitWindow(ctx, gen.EnsureLimitWindowParams{MerchantID: b.merchant, CustomerID: c, LimitKey: o.key,
-				WindowStartsAt: o.window.StartsAt, WindowEndsAt: o.window.EndsAt, Capacity: o.capacity, AsOf: b.now}); err != nil {
+				WindowStartsAt: o.window.StartsAt, WindowEndsAt: *o.window.EndsAt, AsOf: b.now}); err != nil {
 				return err
 			}
 		}

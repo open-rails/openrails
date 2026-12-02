@@ -78,7 +78,7 @@ type WebhookDispatcher struct {
 	// ObserveEnqueuer schedules the read of a catalog object a Stripe
 	// product.* or price.* event names.
 	ObserveEnqueuer ProviderObjectObserveEnqueuer
-	// Disputes records disputes and fraud reports and alerts on them.
+	// Disputes records disputes and fraud warnings and alerts on them.
 	Disputes *disputes.Service
 	Log      *slog.Logger
 }

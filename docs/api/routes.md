@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (205), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (206), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`, `provisioning` (the merchant's provisioning token, or an application holding the route's permission, as `application`). Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -235,6 +235,7 @@ Revenue, sales and the dashboard, read-only, with `RouteGroups.Metrics`.
 | POST | `/v1/metrics/batch` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | `QueryMetricsBatchParams` | 200 `application/x-ndjson` of `MetricsBatchAnswer` |  |
 | GET | `/v1/metrics/schema` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | — | 200 `MetricsSchema` |  |
 | GET | `/v1/metrics/dispute-programs` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | — | 200 `ListPage<DisputeStanding>` |  |
+| GET | `/v1/metrics/revenue-report` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | — | 200 `RevenueReport` |  |
 | GET | `/v1/metrics/dashboard` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | — | 200 `Dashboard` |  |
 
 ## Access

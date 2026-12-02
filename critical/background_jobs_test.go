@@ -202,7 +202,7 @@ func TestBackgroundJobs(t *testing.T) {
 		require.NotContains(t, health, "openrails.customer_messages_dispatch", "a fact queues its message's job; no pass dispatches")
 		require.NotContains(t, health, "openrails.nmi_history", "NMI's own history is no job")
 		for _, scan := range []string{"openrails.usage_posting", "openrails.dunning", "openrails.credit_expiry", "openrails.delinquency", "openrails.invoice_expiry",
-			"openrails.revenue_recognition", "openrails.stored_card_refresh_due"} {
+			"openrails.stored_card_refresh_due"} {
 			require.NotContains(t, health, scan, "a scan runs in the billing pass; it is no job kind")
 		}
 		require.NotContains(t, health, "openrails.operation_wakes")
@@ -337,7 +337,7 @@ func TestBackgroundJobs(t *testing.T) {
 			require.NoError(t, err)
 			lots[client] = grants[0].ID
 		}
-		restore := storageFault(t, w, w.schema, "ledger_transfers", fmt.Sprintf("NEW.merchant_id = '%s'::uuid", w.alpha.MerchantID().UUID()))
+		restore := storageFault(t, w, w.schema, "balance_transactions", fmt.Sprintf("NEW.merchant_id = '%s'::uuid", w.alpha.MerchantID().UUID()))
 		w.clock.Advance(time.Hour)
 		fleet := startFleet(t, w)
 		runRegisteredFails(t, fleet, "openrails.billing_pass")

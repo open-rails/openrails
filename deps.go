@@ -10,8 +10,8 @@ import (
 	vaultapi "github.com/hashicorp/vault/api"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
-	"github.com/open-rails/authkit/notify"
 	"github.com/open-rails/authkit/userinfo"
+	"github.com/open-rails/user-intelligence/notify"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/open-rails/openrails/billing"
@@ -76,9 +76,9 @@ type Deps struct {
 	// (RouteGroups.Programmatic); without either, customers get no email.
 	UserInfo userinfo.Lookup
 
-	// Notifications is the optional account-inbox channel. It records notices
-	// or durable remote delivery in the billing transaction. Nil disables this
-	// channel only; retained billing events are still recorded.
+	// Notifications publishes selected customer notices to the host's inbox
+	// (User Intelligence) in the billing transaction; Notifications builds
+	// the usual one. Nil publishes none; billing events are still recorded.
 	Notifications *NotificationChannel
 
 	// CheckoutAssets is the built payment page (web/pay) rooted at
@@ -143,11 +143,12 @@ type EmailAddress struct {
 	Address string
 }
 
-// NotificationChannel connects billing to an account inbox (Deps.Notifications).
-// Recipient returns false for identities intentionally outside the
-// destination's namespace. An error leaves the billing transaction retryable.
-// The sink must not perform network delivery inside ApplyTx: a remote
-// implementation enqueues locally.
+// NotificationChannel connects billing to the host's inbox (Deps.Notifications).
+// Sink is the inbox's producer for OpenRails: in process, or a queue in the
+// billing database (notify/river); it never delivers over the network inside
+// the billing transaction. Recipient maps a customer to its inbox user ID and
+// returns false for one outside the inbox's namespace; an error leaves the
+// billing transaction retryable.
 type NotificationChannel struct {
 	Sink      notify.Publisher
 	Recipient func(context.Context, NotificationRecipient) (accountID string, deliver bool, err error)

@@ -1,10 +1,10 @@
 package intents
 
 import (
-	"context"
 	"encoding/json"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -17,7 +17,9 @@ const TypeNMIVaultDiscard = "nmi_vault_discard"
 
 // irreversibleIntentTypes are the provider writes OpenRails cannot undo: a
 // subscription stopped at its provider, a vaulted card deleted, money
-// refunded. The runner gates every send and counts each logical intent once.
+// refunded. The destructive-action breaker holds each at execution while its
+// scope is tripped, and counts one no admitted action spent for. The schema's
+// provider_intents_irreversible_idx lists the same types.
 var irreversibleIntentTypes = []string{
 	TypeCCBillCancelSubscription,
 	TypeHyperSwitchMethodDelete,
@@ -35,8 +37,14 @@ func IsIrreversibleIntentType(intentType string) bool {
 	return slices.Contains(irreversibleIntentTypes, intentType)
 }
 
-// IrreversibleIntentTypes lists operations that may wait under a breaker hold.
+// IrreversibleIntentTypes returns the breaker's types, sorted.
 func IrreversibleIntentTypes() []string { return slices.Clone(irreversibleIntentTypes) }
+
+// BreakerOperations are the provider operation types the breaker counts.
+func BreakerOperations() destructive.ProviderOperations {
+	writes := slices.DeleteFunc(IrreversibleIntentTypes(), func(t string) bool { return t == TypeNMIVaultDiscard })
+	return destructive.ProviderOperations{Writes: writes, Cleanups: []string{TypeNMIVaultDiscard}}
+}
 
 // armedIntentTypes are the writes the merchant's destructive arming holds:
 // the deletes convergence and operators queue.
@@ -58,34 +66,44 @@ func ArmedIntentTypes() []string {
 	return out
 }
 
-// ExternalWriteActor uses the verified principal that initiated an intent.
-func ExternalWriteActor(ctx context.Context, in gen.BillingProviderIntent) destructive.Actor {
-	var credential string
-	if in.Credential != nil {
-		credential = *in.Credential
-	}
-	if in.ApprovedBy != nil && in.OriginatorIssuer != nil && in.OriginatorID != nil {
-		return destructive.Actor{Issuer: *in.OriginatorIssuer, ID: *in.OriginatorID, Credential: credential}
-	}
-	if action, ok := destructive.ActionFromContext(ctx); ok && in.DestructiveActionID != nil && action.ID == *in.DestructiveActionID {
-		return action.Actor
-	}
-	if in.OriginatorIssuer != nil && in.OriginatorID != nil {
-		return destructive.Actor{Issuer: *in.OriginatorIssuer, ID: *in.OriginatorID, Credential: credential}
-	}
-	if in.Actor != nil && *in.Actor != "" {
-		return destructive.Actor{Issuer: destructive.UnqualifiedActorIssuer, ID: *in.Actor, Credential: credential}
-	}
-	return destructive.Actor{Issuer: "openrails:" + in.Origin, ID: in.IntentType}
+// spentAtAdmission reports a write whose action the breaker counted when it
+// was asked for: a command's (its admitted action) or a customer's own
+// cancel or card removal. Any other write is its own action, counted once
+// sent.
+func spentAtAdmission(in gen.BillingProviderIntent) bool {
+	return in.DestructiveActionID != nil || in.Origin == string(OriginUser)
 }
 
-func writeSpend(ctx context.Context, in gen.BillingProviderIntent) destructive.Spend {
+// writeSpend is the breaker's view of an irreversible write at execution. An
+// approved system write is its approver's: they cannot reset a trip it opens.
+func writeSpend(in gen.BillingProviderIntent) destructive.Spend {
 	class := destructive.Actions
 	if in.IntentType == TypeNMIVaultDiscard {
 		class = destructive.DeclineCleanup
 	}
+	actor, approved := approverOf(in)
+	if !approved {
+		actor = destructive.Actor{Issuer: "openrails:" + in.Origin, ID: in.IntentType}
+	}
 	return destructive.Spend{MerchantID: in.MerchantID, Class: class, Units: 1,
-		Actor: ExternalWriteActor(ctx, in), Kind: in.IntentType, Target: "provider_intent:" + in.ID.String()}
+		Actor: actor, Kind: in.IntentType, Target: "provider_intent:" + in.ID.String()}
+}
+
+// approverOf is the person whose approval made a system write theirs, read
+// from approved_by (the history's staff:<invoker key>): issuer|id for a
+// foreign invoker, the deployment's own issuer left unnamed otherwise.
+func approverOf(in gen.BillingProviderIntent) (destructive.Actor, bool) {
+	if in.ApprovedBy == nil {
+		return destructive.Actor{}, false
+	}
+	key, ok := strings.CutPrefix(*in.ApprovedBy, "staff:")
+	if !ok || strings.TrimSpace(key) == "" {
+		return destructive.Actor{}, false
+	}
+	if issuer, id, foreign := strings.Cut(key, "|"); foreign && issuer != "" && id != "" {
+		return destructive.Actor{Issuer: issuer, ID: id}, true
+	}
+	return destructive.Actor{Issuer: destructive.UnqualifiedActorIssuer, ID: key}, true
 }
 
 // breakerTripKeys are the breaker scopes whose open trip keeps a merchant's

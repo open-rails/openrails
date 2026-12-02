@@ -13,13 +13,11 @@ import (
 )
 
 const getCustomerPeriodAnchor = `-- name: GetCustomerPeriodAnchor :one
-SELECT LEAST(
-    (SELECT MIN(lt.created_at) FROM billing.ledger_transfers lt
-     WHERE lt.merchant_id = $1::uuid AND lt.customer_id = $2::uuid
-       AND lt.currency = $3::text AND lt.book = 'units'),
-    (SELECT a.created_at FROM billing.ledger_accounts a
-     WHERE a.merchant_id = $1::uuid AND a.customer_id = $2::uuid
-       AND a.currency = $3::text AND a.account_type = 'customer_units'))::timestamptz AS period_anchor
+SELECT COALESCE((SELECT b.created_at FROM billing.balances b
+    WHERE b.merchant_id = $1::uuid AND b.customer_id = $2::uuid
+      AND b.currency = $3::text),
+    (SELECT c.created_at FROM billing.customers c
+    WHERE c.merchant_id = $1::uuid AND c.id = $2::uuid))::timestamptz AS period_anchor
 `
 
 type GetCustomerPeriodAnchorParams struct {
@@ -30,6 +28,8 @@ type GetCustomerPeriodAnchorParams struct {
 
 // A customer's first recorded activity in a currency: its first units-book transfer or
 // the opening of its balance account. Anniversary periods are anchored on it.
+// The anchor of a customer's anniversary usage periods: when its balance in
+// the currency opened, else when it was created.
 func (q *Queries) GetCustomerPeriodAnchor(ctx context.Context, arg GetCustomerPeriodAnchorParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, getCustomerPeriodAnchor, arg.MerchantID, arg.CustomerID, arg.Currency)
 	var period_anchor time.Time
@@ -38,20 +38,17 @@ func (q *Queries) GetCustomerPeriodAnchor(ctx context.Context, arg GetCustomerPe
 }
 
 const listCustomerPeriodAnchors = `-- name: ListCustomerPeriodAnchors :many
-SELECT c.customer_id::uuid AS customer_id, LEAST(
-    (SELECT MIN(lt.created_at) FROM billing.ledger_transfers lt
-     WHERE lt.merchant_id = $1::uuid AND lt.customer_id = c.customer_id
-       AND lt.currency = $2::text AND lt.book = 'units'),
-    (SELECT a.created_at FROM billing.ledger_accounts a
-     WHERE a.merchant_id = $1::uuid AND a.customer_id = c.customer_id
-       AND a.currency = $2::text AND a.account_type = 'customer_units'))::timestamptz AS period_anchor
-FROM unnest($3::uuid[]) AS c(customer_id)
+SELECT c.customer_id::uuid AS customer_id, COALESCE(b.created_at, k.created_at)::timestamptz AS period_anchor
+FROM unnest($1::uuid[]) AS c(customer_id)
+LEFT JOIN billing.balances b
+  ON b.merchant_id = $2::uuid AND b.customer_id = c.customer_id AND b.currency = $3::text
+LEFT JOIN billing.customers k ON k.merchant_id = $2::uuid AND k.id = c.customer_id
 `
 
 type ListCustomerPeriodAnchorsParams struct {
+	CustomerIds []uuid.UUID
 	MerchantID  uuid.UUID
 	Currency    string
-	CustomerIds []uuid.UUID
 }
 
 type ListCustomerPeriodAnchorsRow struct {
@@ -61,7 +58,7 @@ type ListCustomerPeriodAnchorsRow struct {
 
 // GetCustomerPeriodAnchor for many customers in one currency.
 func (q *Queries) ListCustomerPeriodAnchors(ctx context.Context, arg ListCustomerPeriodAnchorsParams) ([]ListCustomerPeriodAnchorsRow, error) {
-	rows, err := q.db.Query(ctx, listCustomerPeriodAnchors, arg.MerchantID, arg.Currency, arg.CustomerIds)
+	rows, err := q.db.Query(ctx, listCustomerPeriodAnchors, arg.CustomerIds, arg.MerchantID, arg.Currency)
 	if err != nil {
 		return nil, err
 	}

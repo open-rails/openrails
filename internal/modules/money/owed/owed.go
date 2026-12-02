@@ -12,39 +12,27 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
-	"github.com/open-rails/openrails/internal/modules/money/books"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
 // Repay applies min(owed, funded) of a just-funded credit lot to what the
-// customer owes, in the caller's transaction and under its customer lock.
-// Every leg is an owed_repayment transfer on the lot at the funding's
-// coordinate, so the funding's own once-only deposit makes the repayment
-// once-only too; the general ledger repays the receivable at face
-// (books.RepayFromCredit). It returns the amount repaid.
+// customer owes, in the caller's transaction and under its customer lock:
+// one owed_repayment on the lot per invoice it pays, at the funding's key, so
+// the lot's own once-only deposit makes the repayment once-only too. It
+// returns the amount repaid.
 func Repay(ctx context.Context, d *db.DB, merchantID uuid.UUID, lot gen.BillingCreditLot, funded int64, now time.Time) (int64, error) {
 	q := d.Gen(ctx)
 	currency, customer := lot.Unit, lot.CustomerID
-	l := ledger.New(q, merchantID)
-	gl := books.New(q, merchantID)
-	// The funding coordinate credits.Lots.Materialize deposits the lot at.
-	coord := ledger.Coord{Operation: ledger.OpDeposit, Source: "grant", SourceID: lot.ID.String()}
+	book := balance.New(q, merchantID, func() time.Time { return now })
+	// The key the lot's deposit posts at.
+	coord := balance.Coord{Operation: balance.OpDeposit, Source: "grant", SourceID: lot.ID.String()}
 	return settle(ctx, d, merchantID, customer, currency, funded, nil, now, func(amount int64, invoice *uuid.UUID) error {
 		legCoord := coord
 		if invoice != nil {
 			legCoord.SourceID = lot.ID.String() + ":" + invoice.String()
 		}
-		// The repayment moves no money: its transfer is the invoice's record.
-		leg, err := l.RepayOwed(ctx, customer, currency, amount, legCoord, lot.ID, invoice)
-		if err != nil {
-			return err
-		}
-		current, err := q.GetCreditLot(ctx, gen.GetCreditLotParams{MerchantID: merchantID, ID: lot.ID})
-		if err != nil {
-			return err
-		}
-		return gl.RepayFromCredit(ctx, books.CreditLotOf(current), leg.Amount,
-			books.Coord{Operation: books.Operation(leg.Operation), Source: leg.Source, SourceID: leg.SourceID}, leg.EffectiveAt)
+		_, err := book.Repay(ctx, customer, currency, amount, legCoord, lot.ID, invoice)
+		return err
 	})
 }
 
@@ -60,7 +48,7 @@ func settle(ctx context.Context, d *db.DB, merchantID, customer uuid.UUID, curre
 		return 0, nil
 	}
 	q := d.Gen(ctx)
-	owed, err := ledger.New(q, merchantID).OutstandingOwed(ctx, customer, currency)
+	owed, err := balance.New(q, merchantID, func() time.Time { return now }).Owed(ctx, customer, currency)
 	if err != nil || owed <= 0 {
 		return 0, err
 	}

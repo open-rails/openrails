@@ -21,9 +21,9 @@ import (
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/notificationinbox"
+	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -219,7 +219,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		if err := notificationinbox.WithdrawInvoice(ctx, d, result.Invoice.CustomerID, result.Invoice.ID); err != nil {
 			return result, err
 		}
-		if err := books.ApplyRecorded(ctx, d, result.Invoice.ID); err != nil {
+		if err := servicelog.Record(ctx, q, mid.UUID(), result.Invoice.ID, nil); err != nil {
 			return result, err
 		}
 	}

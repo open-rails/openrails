@@ -11,13 +11,13 @@ VALUES (sqlc.arg(id)::uuid, sqlc.arg(slug)::text, 'active', NULLIF(sqlc.arg(grou
 ON CONFLICT DO NOTHING
 RETURNING id;
 
--- Includes retired rows so a group cannot silently acquire a new identity.
+-- Includes deleted rows so a group cannot silently acquire a new identity.
 -- name: GetMerchantByGroupID :one
 SELECT * FROM billing.merchants WHERE permission_group_id = sqlc.arg(group_id)::text;
 
--- name: GetUnretiredLiveMerchant :one
+-- name: GetLiveMerchant :one
 SELECT * FROM billing.merchants
-WHERE id = sqlc.arg(id)::uuid AND deleted_at IS NULL AND retired_at IS NULL;
+WHERE id = sqlc.arg(id)::uuid AND deleted_at IS NULL;
 
 -- name: ListLiveMerchantsByGroupIDs :many
 SELECT id, slug, permission_group_id::text AS group_id
@@ -26,34 +26,18 @@ WHERE permission_group_id = ANY(sqlc.arg(group_ids)::text[]) AND deleted_at IS N
 ORDER BY slug;
 
 -- name: LockMerchantNameForRename :one
-SELECT slug, slug_changed_at, now()::timestamptz AS now
-FROM billing.merchants
+SELECT slug FROM billing.merchants
 WHERE id = sqlc.arg(id)::uuid AND deleted_at IS NULL
 FOR UPDATE;
 
 -- name: RenameMerchant :exec
-UPDATE billing.merchants SET slug = sqlc.arg(slug)::text, slug_changed_at = now(), updated_at = now()
+UPDATE billing.merchants SET slug = sqlc.arg(slug)::text, updated_at = now()
 WHERE id = sqlc.arg(id)::uuid;
 
--- name: InsertMerchantSlugAlias :exec
-INSERT INTO billing.merchant_slug_aliases (slug, merchant_id, expires_at)
-VALUES (
-    sqlc.arg(slug)::text, sqlc.arg(merchant_id)::uuid,
-    CASE WHEN sqlc.arg(forever)::boolean THEN NULL
-         ELSE now() + sqlc.arg(retention_seconds)::float8 * interval '1 second' END
-);
-
--- A live name or an unexpired former name; the slug returned is the current one.
--- name: GetMerchantBySlugOrAlias :one
-SELECT m.id, m.slug, m.status, m.permission_group_id
-FROM billing.merchants m
-WHERE m.slug = sqlc.arg(slug)::text AND m.deleted_at IS NULL
-UNION ALL
-SELECT m.id, m.slug, m.status, m.permission_group_id
-FROM billing.merchant_slug_aliases a
-JOIN billing.merchants m ON m.id = a.merchant_id
-WHERE a.slug = sqlc.arg(slug)::text AND (a.expires_at IS NULL OR a.expires_at > now()) AND m.deleted_at IS NULL
-LIMIT 1;
+-- name: GetLiveMerchantBySlug :one
+SELECT id, slug, status, permission_group_id
+FROM billing.merchants
+WHERE slug = sqlc.arg(slug)::text AND deleted_at IS NULL;
 
 -- name: RecordPurgeInventory :one
 INSERT INTO billing.maintenance_runs (merchant_id, kind, status, inventory_manifest, inventory_total_rows, finished_at)

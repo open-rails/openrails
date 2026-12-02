@@ -365,9 +365,6 @@ func (h *StripeTierChangeIntentHandler) advanceUpgrade(r *stripeStepRun) intents
 		if err := h.requireFrozenSubscription(r.ctx, r.p); err != nil {
 			return commitTierRefusal(r.ctx, h.Purchases.SubscriptionService.Database(), r.in, intents.Terminal(err.Error()), h.Purchases.now())
 		}
-		if err := intents.AdmitCharge(r.ctx, h.Purchases.SubscriptionService.Database(), r.in, h.Purchases.now()); err != nil {
-			return intents.Parked(err.Error())
-		}
 		var outcome intents.Outcome
 		var ok bool
 		if step, outcome, ok = h.fence(r, stripeStepUpdate); !ok {
@@ -385,12 +382,7 @@ func (h *StripeTierChangeIntentHandler) advanceUpgrade(r *stripeStepRun) intents
 			}
 			step.Subscription = &state
 			return true, nil
-		}, func() (intents.Outcome, bool) {
-			if err := intents.AdmitCharge(r.ctx, h.Purchases.SubscriptionService.Database(), r.in, h.Purchases.now()); err != nil {
-				return intents.Parked(err.Error()), false
-			}
-			return h.submitUpdate(r, step)
-		})
+		}, func() (intents.Outcome, bool) { return h.submitUpdate(r, step) })
 		if !ok {
 			return outcome
 		}

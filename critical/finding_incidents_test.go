@@ -147,7 +147,7 @@ func TestFindingIncidents(t *testing.T) {
 		for range 5 {
 			raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: uuid.NewString()})
 		}
-		raise(t, a.world, database, findings.Observation{FindingType: "books.account.opened_late", SubjectKey: "receivable/USD"})
+		raise(t, a.world, database, findings.Observation{FindingType: "credits.dispute_credit", SubjectKey: "payment:" + uuid.NewString()})
 		summary, err := a.alpha.GetFindingSummary(t.Context())
 		require.NoError(t, err)
 		require.EqualValues(t, 1, summary.NeedsAttention, "five records of one cause are one issue; an informational finding is none")
@@ -163,7 +163,7 @@ func TestFindingIncidents(t *testing.T) {
 		info, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Class: billing.FindingClassInfo})
 		require.NoError(t, err)
 		require.Len(t, info.Items, 1)
-		require.Equal(t, "books.account.opened_late", info.Items[0].Type)
+		require.Equal(t, "credits.dispute_credit", info.Items[0].Type)
 	})
 
 	t.Run("OR-J06-S16/acknowledge-and-snooze-hold-an-episode-and-a-new-one-needs-its-own", func(t *testing.T) {

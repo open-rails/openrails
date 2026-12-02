@@ -27,7 +27,7 @@ var errTierRulesChanged = errors.New("merchant trust rules changed during refres
 
 // ErrTierPending is an account whose first tier waits for a replica that can
 // evaluate the active rules: it has no last tier to serve.
-var ErrTierPending = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "customer trust tier is awaiting its first evaluation")
+var ErrTierPending = apperr.New(http.StatusServiceUnavailable, billing.CodeTrustTierPending, "customer trust tier is awaiting its first evaluation")
 
 // EffectiveTier resolves an account's stored tier: its explicit tier, else
 // its last earned tier, which serves while a refresh is due. pending is an

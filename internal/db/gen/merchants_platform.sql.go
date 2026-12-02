@@ -57,28 +57,28 @@ func (q *Queries) GetPlatformMerchantLastPayment(ctx context.Context, merchantID
 	return created_at, err
 }
 
-const listLedgerAuditMerchants = `-- name: ListLedgerAuditMerchants :many
+const listAuditMerchants = `-- name: ListAuditMerchants :many
 SELECT id, slug
 FROM billing.merchants
 ORDER BY slug
 `
 
-type ListLedgerAuditMerchantsRow struct {
+type ListAuditMerchantsRow struct {
 	ID   uuid.UUID
 	Slug string
 }
 
-// ListLedgerAuditMerchants is an on-demand fleet integrity sweep. It must list
+// ListAuditMerchants is an on-demand fleet integrity sweep. It must list
 // the complete merchant directory so an audit cannot silently omit a tenant.
-func (q *Queries) ListLedgerAuditMerchants(ctx context.Context) ([]ListLedgerAuditMerchantsRow, error) {
-	rows, err := q.db.Query(ctx, listLedgerAuditMerchants)
+func (q *Queries) ListAuditMerchants(ctx context.Context) ([]ListAuditMerchantsRow, error) {
+	rows, err := q.db.Query(ctx, listAuditMerchants)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListLedgerAuditMerchantsRow
+	var items []ListAuditMerchantsRow
 	for rows.Next() {
-		var i ListLedgerAuditMerchantsRow
+		var i ListAuditMerchantsRow
 		if err := rows.Scan(&i.ID, &i.Slug); err != nil {
 			return nil, err
 		}
@@ -207,7 +207,7 @@ UPDATE billing.merchants m
    SET status     = 'active',
        deleted_at = NULL,
        updated_at = current_timestamp
- WHERE m.id = $1 AND m.retired_at IS NULL
+ WHERE m.id = $1 AND m.permission_group_deleted_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM billing.maintenance_runs r
                    WHERE r.merchant_id = m.id AND r.kind = 'merchant_purge' AND r.affected->>'database_purged' = 'true')
 RETURNING m.id, m.slug, m.status, m.created_at, m.updated_at, m.deleted_at
@@ -222,7 +222,8 @@ type RestorePlatformMerchantRow struct {
 	DeletedAt *time.Time
 }
 
-// A retired merchant, or one whose rows a purge removed, stays deleted.
+// A merchant whose permission group is deleted, or whose rows a purge
+// removed, stays deleted.
 func (q *Queries) RestorePlatformMerchant(ctx context.Context, id uuid.UUID) (RestorePlatformMerchantRow, error) {
 	row := q.db.QueryRow(ctx, restorePlatformMerchant, id)
 	var i RestorePlatformMerchantRow

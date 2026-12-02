@@ -40,7 +40,8 @@ route's documentation; this page is about the tasks.
   stops its background work.
 - `Client.MerchantID()` is the merchant the handle acts on.
 - `Client.ActingFor(invoker)` returns a handle whose calls act for a signed-in
-  person. Operation audit records use the same identity as an HTTP call. In process, a call that names no one is the host's own work.
+  person: the destructive-action breaker names them exactly as on their own
+  HTTP call. In process, a call that names no one is the host's own work.
   On a remote handle it is an error: there the credential names the caller.
 - `Client.Uncached()` returns a handle that skips the read caches
   ([caching](#caching)).
@@ -625,7 +626,7 @@ return nil
 |---|---|
 | `ListPayments`, `GetPayment` | payments and refunds, with their invoice |
 | `ListPaymentAttempts`, `GetPaymentAttempt` | each provider attempt, with its decline |
-| `ListDisputes`, `GetDispute` | each provider dispute (inquiry, chargeback or prevented), with its network, reason family, code, dates and outcome |
+| `ListDisputes`, `GetDispute` | each case a processor reports about a charge (inquiry, chargeback, prevented or fraud warning), with its network, reason family, code, dates and outcome, and a fraud warning's response |
 | `RefundPayment` | refund through the PSP, in full or in part; `RefundReason` says why (default `requested_by_customer`), `Reason` in the merchant's words; `RevokeAccess` ends what the payment bought; takes `idempotencyKey` |
 | `RecordExternalPayment` | money received outside OpenRails for one invoice, idempotent on its transaction id: part or all of what a usage invoice owes, or another invoice's total (else `409 payment_exceeds_due`); an invoice with a recurring line is refused |
 
@@ -770,7 +771,7 @@ The catalog declares a product allowance once under `limits`, with `product`, `m
 
 `reset.kind` accepts `week` and `month` for UTC calendar windows. Weeks start on Monday. Other supported windows are `fixed`, `billing_period`, `session`, `rolling`, `rate` and `lifetime`. Calendar allowances count usage before a product upgrade, so a higher tier sees the usage already counted in its window. `overrun: admit_while_positive` lets the crossing request finish. `require_estimate` admits only an estimate that fits.
 
-`ResetCustomerLimit` starts a new counting boundary for the remaining calendar week or month. Live holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another.
+`ResetCustomerLimit` restarts the customer's calendar week or month of a limit now: usage admitted from then counts in the new window until the calendar window ends. Live holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another. `reason` (1 to 500 characters) says why; the staff action audit (the `admin_limit_reset` log record) keeps it with who reset the limit.
 
 Refusals are verdicts, not errors:
 
@@ -850,13 +851,13 @@ gate with its own lease.
 | Method | Use it to |
 |---|---|
 | `ListCustomerLimits` | where the customer `CustomerLimitListParams` names stands on each limit, then a `balance` line per currency (`GET /v1/me/limits` is the customer's own) |
-| `ResetCustomerLimit` | start a new counting boundary in the current calendar week or month; the limit keeps the product allowance |
+| `ResetCustomerLimit` | restart the current calendar week or month now, with a reason; the limit keeps the product allowance |
 
 **Resource limits.** Each catalog limit names a meter, capacity and window, and belongs to one product or one trust tier. The gate enforces every applicable limit through the same Hold, Capture and Release path. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Product and tier changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active holds.
 
 **Billing policies.** A billing policy sets what a customer may owe in its `policy_currency` and its collection, delinquency and failed-usage terms. Bindings select a named policy for a trust tier or merchant default. A customer's explicit policy assignment takes precedence. The balance check enforces available funds and arrears separately from resource quotas.
 
-**Trust tiers.** The merchant declares `trust_tiers` in ascending order. A customer's settled payments, reversals, and first-paid age determine the highest tier it earns per currency. An explicit account tier overrides the earned tier. Payment updates and the billing pass maintain the effective tier. Changed rules take effect at once and the tiers are recomputed under them after, a page at a time; until then, and while a replica serving other rules than the active ones records a payment, a tier keeps the last value earned; a customer whose first tier is still pending is refused alone at admission (`503 service_unavailable`), and its reported usage counts in the default tier. Gates read it in their views. Rated-spend limits use the effective tier in the meter's currency, so choosing another request currency cannot bypass the quota.
+**Trust tiers.** The merchant declares `trust_tiers` in ascending order. A customer's settled payments, reversals, and first-paid age determine the highest tier it earns per currency. An explicit account tier overrides the earned tier. Payment updates and the billing pass maintain the effective tier. Changed rules take effect at once and the tiers are recomputed under them after, a page at a time; until then, and while a replica serving other rules than the active ones records a payment, a tier keeps the last value earned; a customer whose first tier is still pending is refused alone at admission (`503 trust_tier_pending`), and its reported usage, failed requests included, counts in the default tier. Gates read it in their views. Rated-spend limits use the effective tier in the meter's currency, so choosing another request currency cannot bypass the quota.
 
 ```yaml guide:trust-tiers
 billing_policies:
@@ -884,7 +885,7 @@ Usage needs the deployment's event store (ClickHouse). Without one `GET /v1/conf
 
 Each item is one event in the event store, written once the sync commits and before it answers: once it answers, every view and limit reads it, and the balance holds its price as pending. A resend inserts nothing twice. While the store is out of reach a sync answers `503 service_unavailable` and settles nothing; resend it. Should the store fail after the commit, the usage is still charged but missing from history and limits.
 
-Until it posts, usage is pending: `GetBalance`'s `PendingAmount` at the prices it was taken at, already off `AvailableAmount`, so gates refuse as if it had posted. It posts to the ledger once a day, after the day ends in the merchant's `accounting.timezone`, before a usage invoice, before a credit lot's expiry, revocation or refund, and before an invoice is paid from the balance; a top-up or grant posts nothing. A posting takes, per pricing period, the price of the period's whole usage before it, less what earlier postings took, and what running charges accrued since they last posted, as one receipt: one deduction per credit lot drawn, then owed for the rest. So a tiered price is the price of the period's total however its usage arrived, and late usage posts with the next posting. A volume price that falls as the period grows credits the difference back at the posting that takes the usage. Read what was used with `GET /v1/me/usage` (staff: `GetUsage`), the posting's receipt on `ListBalanceTransactions` (`usage`: `through`, its `lines` per period and meter, its running `charges`), or `QueryMetrics`.
+Until it posts, usage is pending: `GetBalance`'s `PendingAmount` at the prices it was taken at, already off `AvailableAmount`, so gates refuse as if it had posted. It posts to the balance once a day, after the day ends in the merchant's `accounting.timezone`, before a usage invoice, before a credit lot's expiry, revocation or refund, and before an invoice is paid from the balance; a top-up or grant posts nothing. A posting takes, per pricing period, the price of the period's whole usage before it, less what earlier postings took, and what running charges accrued since they last posted, as one receipt: one deduction per credit lot drawn, then owed for the rest. So a tiered price is the price of the period's total however its usage arrived, and late usage posts with the next posting. A volume price that falls as the period grows credits the difference back at the posting that takes the usage. Read what was used with `GET /v1/me/usage` (staff: `GetUsage`), the posting's receipt on `ListBalanceTransactions` (`usage`: `through`, its `lines` per period and meter, its running `charges`), or `QueryMetrics`.
 
 **Usage over time.** `GET /v1/me/usage` totals a window by event type, invoker or meter (`group_by`), on the days of `timezone` (any IANA zone; the merchant's `accounting.timezone` when absent). `GET /v1/me/usage/series` answers the same groups per bucket: `interval` is `hour`, `day`, `week` (from Monday) or `month`, and the window widens to whole buckets of the zone, each named by its local start as a UTC instant (`starts_at`), empty ones included. Buckets start at each day's first instant, so a day the clocks change has 23 or 25 hours. A series of more than 1,000 buckets (`billing.MaxUsageBuckets`; a month by hour fits) is `400 too_many_buckets`. Staff read both with `GetUsage` and `GetUsageSeries`. Each item counts at the price it was taken at, failed usage's charge included; where a volume tier's price falls as the period grows, the fall is the `discount` of the report and of its bucket, so amounts less discounts are what posts. History is kept by event type and meter for as long as the deployment runs; it does not keep the invoker, so `group_by=invoker` reads the raw events, kept 90 days, and a window that starts before them is `400 usage_events_expired`.
 
@@ -1001,8 +1002,7 @@ and `destructive.hold_cleared`, among others. Customer notices
   retry decision and a `recovery_action` you map to a page. Re-read before
   acting.
 - `MerchantProfile.NotificationURL(type)` picks the profile URL for a notice.
-- Embedded, `Deps.Notifications` publishes selected notices to an AuthKit
-  account inbox in the billing transaction ([embedded.md](embedded.md)).
+- Embedded, `Deps.Notifications` publishes selected notices to the host's inbox (User Intelligence) in the billing transaction ([embedded.md](embedded.md#account-inbox)).
 
 ## Customer messages
 
@@ -1121,6 +1121,7 @@ merchant's destructive actions to be armed ([standalone.md](standalone.md#mercha
 | `GetMetricsSchema` | the measures, dimensions and grains a query may name, with each measure's group (`business` or `ops`), direction and thresholds |
 | `QueryMetrics` | cash, payment, recurring revenue, retention, renewal, usage and ops measures, grouped and bucketed |
 | `QueryMetricsBatch` | a page's queries in one request, each answered as soon as it is computed, the page's currency settled first and applied where a query's measures take one |
+| `GetRevenueReport` | an accounting month's revenue per currency and product: recognised revenue by account, deferred revenue and unspent credit as it opened and closed, credits sold, breakage, what is owed and processor fees; a past month reads the same every time |
 | `ListDisputePrograms` | each card PSP's standing in the dispute monitoring programs (Visa VAMP, Mastercard's excessive chargeback and fraud programs, Stripe's guidance, the PSP's `dispute_ratio_limit`) for a month: ratio so far, projected, level and thresholds |
 | `GetDashboard`, `SetDashboard` | the console dashboard's saved layout, or the health overview built for the merchant's profile |
 
@@ -1158,11 +1159,11 @@ return err
 
 ## Destructive holds
 
-Every destructive action, whoever asks, counts once against one breaker: refunds, cancellations (a customer's own included), card removals, access and credit revocations, write-offs, substantive catalog or configuration changes and irreversible provider writes, the in-process host's own calls included. Its quotas are per rolling hour and day, per merchant and per deployment, and grow with active customers ([quotas](standalone.md#destructive-action-breaker)). Past one the action is denied `429` with `Retry-After` and the scope trips (a **hold**): staff are alerted, new destructive actions in the scope are refused and queued irreversible provider writes held, until the windows roll back under quota or a person resets it. An admitted action that never starts stops counting after 15 minutes. SCIM contact erasures keep their own per-merchant budget and hold ([contacts](#customers)).
+Every destructive action, whoever asks, counts once against one breaker: refunds, cancellations (a customer's own included), card removals, access and credit revocations, write-offs, substantive catalog or configuration changes and irreversible provider writes, the in-process host's own calls included. Its quotas are per rolling hour and day, per merchant and per deployment, and grow with active customers ([quotas](standalone.md#destructive-action-breaker)). Past one the action is denied `429` with `Retry-After` and the scope trips (a **hold**): staff are alerted, new destructive actions in the scope are refused and queued irreversible provider writes held, for 24 hours from the trip, or until a person resets it sooner. An admitted action that never starts stops counting after 15 minutes. SCIM contact erasures keep their own per-merchant budget and hold ([contacts](#customers)).
 
 | Method | Use it to |
 |---|---|
-| `ListDestructiveHolds` | the merchant's trips and erasure holds, and the deployment's open trip wherever it opened; an open trip's `EndsAt` is when its windows roll back under quota |
+| `ListDestructiveHolds` | the merchant's trips and erasure holds, and the deployment's open trip wherever it opened; an open trip's `EndsAt` is a day after it tripped; an erasure hold's is nil, until a person clears it |
 | `ClearDestructiveHold` | reset a trip after review, with a reason: a merchant trip with `merchant:config:manage`, a deployment trip with `root:admin-rate-limits:unlock` |
 | `ClearErasureHold` | clear the merchant's contact-erasure hold, with `merchant:provisioning:manage` alone |
 

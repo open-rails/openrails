@@ -364,7 +364,7 @@ func TestMerchantControls(t *testing.T) {
 		require.Empty(t, view.RebillHold(t.Context(), mid))
 		require.True(t, destructive.New(database).CheckMerchant(t.Context(), mid).Allowed)
 		input := saleInput(t, a, p)
-		_, err := a.pool.Exec(t.Context(), "ALTER TABLE "+pgx.Identifier{a.schema, "merchant_controls"}.Sanitize()+" RENAME TO merchant_controls_away")
+		_, err := a.pool.Exec(t.Context(), "ALTER TABLE "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" RENAME COLUMN writes TO writes_away")
 		require.NoError(t, err)
 		require.True(t, view.Posture(t.Context(), mid).ReadOnly(), "unreadable writes are readonly")
 		require.NotEmpty(t, view.RebillHold(t.Context(), mid), "unreadable rebills are held")
@@ -378,7 +378,7 @@ func TestMerchantControls(t *testing.T) {
 		for _, c := range []struct{ name, raise, held string }{
 			{"full", "full", "(processor review)"},
 			{"limited", "limited", "(processor review)"},
-			// No controls of its own: readonly as OpenRails creates a merchant.
+			// Its controls as OpenRails creates a merchant: readonly.
 			{"as-created", "full", "the merchant's writes are readonly: "},
 		} {
 			t.Run(c.name, func(t *testing.T) {
@@ -387,7 +387,7 @@ func TestMerchantControls(t *testing.T) {
 				a, p := newNMIWorld(t, func(w *world) { w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil)) })
 				deleteAt, schedules := canceledNMIMemberships(t, a, p)
 				if c.name == "as-created" {
-					_, err := a.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{a.schema, "merchant_controls"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
+					_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" SET writes = DEFAULT, rebills_held = DEFAULT, destructive_armed = DEFAULT WHERE id = $1", a.alpha.MerchantID().UUID())
 					require.NoError(t, err)
 					require.Regexp(t, `alpha\s+readonly\s+held\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", "alpha"))
 				} else {
@@ -438,6 +438,75 @@ func TestMerchantControls(t *testing.T) {
 					return true
 				}, 20*time.Second, 100*time.Millisecond, "each delete is recorded as succeeded")
 			})
+		}
+	})
+	t.Run("OR-J06-S148/a-new-merchant-is-readonly-rebills-held-and-disarmed-on-its-row", func(t *testing.T) {
+		w := newWorld(t, asCreated)
+		database := worldDB(t, w)
+		view := controls.View{DB: database}
+		for _, client := range []*openrails.Client{w.alpha, w.beta} {
+			mid := client.MerchantID()
+			var writes string
+			var held, armed, inboxHeld bool
+			var firstPull *time.Time
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT writes, rebills_held, destructive_armed, first_pull_completed_at, inbox_restore_required FROM "+
+				pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE id = $1", mid.UUID()).Scan(&writes, &held, &armed, &firstPull, &inboxHeld))
+			require.Equal(t, "readonly", writes, "a new merchant writes nothing")
+			require.True(t, held, "its renewals wait")
+			require.False(t, armed, "its destructive actions are disarmed")
+			require.Nil(t, firstPull)
+			require.False(t, inboxHeld)
+			requireNewMerchantControls(t, client)
+			require.Empty(t, controlsHistory(t, client), "no change is recorded")
+			require.True(t, view.Posture(t.Context(), mid.UUID()).ReadOnly())
+			require.True(t, strings.HasPrefix(view.RebillHold(t.Context(), mid.UUID()), controls.RebillsHeldPrefix))
+			require.False(t, destructive.New(database).CheckMerchant(t.Context(), mid.UUID()).Allowed)
+		}
+	})
+	t.Run("OR-J06-S149/each-switch-change-is-recorded-with-its-actor-and-reason-and-takes-effect", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, asCreated)
+		database := worldDB(t, a.world)
+		view := controls.View{DB: database}
+		gate := destructive.New(database)
+		mid := a.alpha.MerchantID().UUID()
+		stored := func(column string) any {
+			t.Helper()
+			var value any
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT "+pgx.Identifier{column}.Sanitize()+" FROM "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" WHERE id = $1", mid).Scan(&value))
+			return value
+		}
+		for i, step := range []struct {
+			column        string
+			before, after any
+			reason        string
+			inEffect      func() bool
+		}{
+			{"writes", "readonly", "full", "the PSP is reviewed", func() bool { return !view.Posture(t.Context(), mid).Limited() }},
+			{"rebills_held", true, false, "renewals are reviewed", func() bool { return view.RebillHold(t.Context(), mid) == "" }},
+			{"destructive_armed", false, true, "the first pull's findings are reviewed", func() bool { return gate.CheckMerchant(t.Context(), mid).Allowed }},
+		} {
+			require.Equal(t, step.before, stored(step.column))
+			require.False(t, step.inEffect(), "%s is not in effect before its change", step.column)
+			status, raw := a.request(t, http.MethodPatch, "/v1/merchant/controls", a.aliceToken, map[string]any{step.column: step.after, "reason": step.reason})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var c billing.MerchantControls
+			require.NoError(t, json.Unmarshal(raw, &c))
+			require.Equal(t, a.alice.ID, *c.ChangedBy)
+			require.Equal(t, step.reason, *c.Reason)
+			require.Equal(t, step.after, stored(step.column), "the merchant's row holds the change")
+			require.True(t, step.inEffect(), "%s takes effect", step.column)
+			entries := controlsHistory(t, a.alpha)
+			require.Len(t, entries, i+1, "one entry per change")
+			entry := entries[i]
+			require.True(t, strings.HasPrefix(string(entry.Actor), "staff:"), "the person who changed it: %s", entry.Actor)
+			require.Equal(t, billing.LogSourceConsole, entry.Source)
+			require.Equal(t, step.reason, *entry.Reason)
+			require.True(t, c.ChangedAt.Equal(entry.OccurredAt), "the controls' last change is the history's: %s, %s", c.ChangedAt, entry.OccurredAt)
+			before, after := changedField(t, entry, step.column)
+			require.Equal(t, step.before, before)
+			require.Equal(t, step.after, after)
+			_, by := changedField(t, entry, "changed_by")
+			require.Equal(t, a.alice.ID, by)
 		}
 	})
 	t.Run("OR-J06-S98/arming-a-copy-of-the-book-runs-what-the-copy-held", func(t *testing.T) {

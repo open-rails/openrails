@@ -7,8 +7,8 @@ SELECT EXISTS (
     WHERE id = sqlc.arg(id)::uuid AND status = 'active' AND deleted_at IS NULL
 );
 
--- name: CheckBillingRestoreLedger :exec
-SELECT billing.check_billing_restore_ledger(sqlc.arg(merchant_id)::uuid);
+-- name: CheckBillingRestoreBalances :exec
+SELECT billing.check_billing_restore_balances(sqlc.arg(merchant_id)::uuid);
 
 -- name: GetCompletedBillingRestore :one
 -- The merchant's restore that landed, if one did: its digest and rows.

@@ -24,7 +24,7 @@ func (s *Service) Wake(ctx context.Context) error {
 		}
 		txDB := s.DB.NewWithPgxTx(tx)
 		for _, row := range rows {
-			if err := disputejob.QueueProtection(ctx, txDB, row.MerchantID, disputejob.Subject(row.Subject), row.ID); err != nil {
+			if err := disputejob.QueueProtection(ctx, txDB, row.MerchantID, row.ID); err != nil {
 				return err
 			}
 		}

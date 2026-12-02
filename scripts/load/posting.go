@@ -334,7 +334,7 @@ func runPass(ctx context.Context, fleet *river.Client[pgx.Tx]) *PassResult {
 	}
 }
 
-// checkPostedOnce compares, per customer, what the ledger took for usage
+// checkPostedOnce compares, per customer, what the balances took for usage
 // with ClickHouse's deduplicated total: every event posted once.
 func (e *env) checkPostedOnce(ctx context.Context, r *PostingResult, schema string, merchant billing.MerchantID) {
 	posted := map[string]int64{}

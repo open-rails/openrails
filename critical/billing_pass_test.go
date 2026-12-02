@@ -512,7 +512,7 @@ func TestBillingPass(t *testing.T) {
 		require.True(t, invoice.ExpiresAt.Before(nextHour(due)), "it expires by the pass after the renewal")
 		fleet := quietFleet(t, a.world)
 		// The pass at the hour fails partway: credit expiry cannot post.
-		restore := storageFault(t, a.world, a.schema, "ledger_transfers", "NEW.transfer_type = 'credit_expire'")
+		restore := storageFault(t, a.world, a.schema, "balance_transactions", "NEW.type = 'expire'")
 		first := nextHour(due)
 		advanceTo(a.world, first)
 		require.True(t, runPass(t, fleet), "a scan that fails fails the pass")
@@ -543,7 +543,7 @@ func TestBillingPass(t *testing.T) {
 		}
 		fleet := quietFleet(t, w)
 		require.Eventually(t, func() bool { return progress(t.Context()) == nil }, 20*time.Second, 50*time.Millisecond, "a fresh leader")
-		restore := storageFault(t, w, w.schema, "ledger_transfers", "NEW.transfer_type = 'credit_expire'")
+		restore := storageFault(t, w, w.schema, "balance_transactions", "NEW.type = 'expire'")
 		advanceTo(w, nextHour(lapse))
 		require.True(t, runPass(t, fleet))
 		require.NoError(t, progress(t.Context()), "an hour late is not a day overdue")

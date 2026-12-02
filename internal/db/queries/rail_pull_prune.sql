@@ -75,7 +75,6 @@ SELECT
 -- name: PruneSoftDeleteCollectionAttemptsBySubscription :execrows
 UPDATE billing.collection_attempts
 SET deleted_at = sqlc.arg(now)::timestamptz,
-    destructive_run_id = sqlc.arg(run_id)::uuid,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND subscription_id = sqlc.arg(subscription_id)::uuid
@@ -84,7 +83,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- name: PruneSoftDeleteAccessBySubscription :many
 UPDATE billing.product_access
 SET deleted_at = sqlc.arg(now)::timestamptz,
-    destructive_run_id = sqlc.arg(run_id)::uuid,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND source_type IN ('subscription', 'grace')
@@ -95,7 +93,6 @@ RETURNING id;
 -- name: PruneSoftDeleteSubscriptionByID :many
 UPDATE billing.subscriptions
 SET deleted_at = sqlc.arg(now)::timestamptz,
-    destructive_run_id = sqlc.arg(run_id)::uuid,
     row_version = row_version + 1,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = subscriptions.product_id FOR SHARE),
     updated_at = sqlc.arg(now)::timestamptz
@@ -106,10 +103,8 @@ RETURNING *;
 
 -- name: PruneSoftDeletePaymentByID :execrows
 UPDATE billing.payments
-SET deleted_at = sqlc.arg(now)::timestamptz,
-    destructive_run_id = sqlc.arg(run_id)::uuid
+SET deleted_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-
   AND id = sqlc.arg(id)::uuid
   AND deleted_at IS NULL;
 
@@ -143,11 +138,3 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY started_at DESC
 LIMIT sqlc.arg(lim)::int;
 
--- name: StampProviderIntentsForRun :execrows
--- Attribute the provider operations queued by this subscription change to its run.
-UPDATE billing.provider_intents
-SET destructive_run_id = sqlc.arg(run_id)::uuid
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND subscription_id = sqlc.arg(subscription_id)::uuid
-  AND destructive_run_id IS NULL
-  AND created_at >= sqlc.arg(since)::timestamptz;

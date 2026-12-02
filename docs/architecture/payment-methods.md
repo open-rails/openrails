@@ -84,7 +84,9 @@ When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new defau
 ### Removal
 
 `DeletePaymentMethod` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved
-operation or an in-flight charge uses the card. The provider delete spends against the external-write breaker before dispatch. A staff or host request also records its `delete_payment_method` audit command. `FencePaymentMethodDeletion` locks the card (its
+operation or an in-flight charge uses the card. The customer's own removal is admitted against the
+destructive-action breaker with its operation, which counts it; a staff or host removal is admitted as
+`delete_payment_method` instead. `FencePaymentMethodDeletion` locks the card (its
 `park_reason` names the operation), then a request-only operation
 (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`)
 verifies, then executes. Only on the provider's confirmation is the row
@@ -211,7 +213,10 @@ Checks:
 ### 9. Destructive-action safeguards
 
 OpenRails never removes a card on its own: a closed card ends its mandates and
-asks the customer. A provider removal spends the external-write budget whoever requested it. The operation records `origin` and `actor`. A user-origin removal requires the signed-in customer's authority (`validatePaymentMethodDeleteAuthority`).
+asks the customer. A customer's removal and a staff one (a destructive admission,
+OR-J34-S34) both count against the destructive-action breaker; it
+is attributed by `origin` and `actor`, and a user-origin removal must be the
+signed-in customer's (`validatePaymentMethodDeleteAuthority`).
 
 Checks:
 - OR-J12-S07: under a `readonly` write posture a removal sends nothing.

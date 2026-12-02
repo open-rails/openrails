@@ -23,11 +23,11 @@ type LockCustomerForSpendParams struct {
 	MerchantID uuid.UUID
 }
 
-// modules/money serialization: balance comes from the ledger (ledger.sql),
-// credit lots are grants (grants.sql), and the per-customer spend mutex is a
-// FOR NO KEY UPDATE lock on the customers row.
+// modules/money serialization: a balance is balances and balance_transactions
+// (balance.sql), credit lots are credit_lots.sql, and the per-customer spend
+// mutex is a FOR NO KEY UPDATE lock on the customers row.
 // The per-customer spend mutex: every spend, capture and deposit path locks this
-// row before touching the customer's ledger. NO KEY: rows that only reference
+// row before touching the customer's balance. NO KEY: rows that only reference
 // the customer (its MRR) take KEY SHARE and never wait on it. Returns the
 // customer id.
 func (q *Queries) LockCustomerForSpend(ctx context.Context, arg LockCustomerForSpendParams) (uuid.UUID, error) {

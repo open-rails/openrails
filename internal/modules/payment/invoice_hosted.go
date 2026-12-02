@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/externalwrite"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -89,7 +88,6 @@ func (s *CollectionAttemptService) payInvoiceHosted(ctx context.Context, in Invo
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	ctx = externalwrite.WithChargeDispatch(db.WithPSPID(ctx, option.PSPID))
 	if models.Rail(option.Rail) == models.RailCCBill {
 		return InvoiceCharge{}, s.payInvoiceCCBill(ctx, in, *option, attemptID, returnURL)
 	}
@@ -101,8 +99,8 @@ func (s *CollectionAttemptService) payInvoiceHosted(ctx context.Context, in Invo
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	err = purchase.admitHostedCharge(ctx, mid.UUID(), "stripe_checkout", attemptID.String(), func(ctx context.Context, d *db.DB) error {
-		q := d.Gen(ctx)
+	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.db.NewWithPgxTx(tx).Gen(ctx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: invoice.CustomerID}); err != nil {
 			return err
 		}
@@ -111,7 +109,7 @@ func (s *CollectionAttemptService) payInvoiceHosted(ctx context.Context, in Invo
 			return err
 		}
 		now := s.now().UTC().Truncate(time.Microsecond)
-		if err := s.releaseLapsedCCBill(ctx, d, &current, now); err != nil {
+		if err := s.releaseLapsedCCBill(ctx, s.db.NewWithPgxTx(tx), &current, now); err != nil {
 			return err
 		}
 		switch {

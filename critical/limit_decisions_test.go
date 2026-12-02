@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -175,21 +174,6 @@ func requireDenied(t *testing.T, d decided, code billing.DenyCode) *billing.Refu
 	require.NotNil(t, refusal)
 	require.Equal(t, code, refusal.DenyCode)
 	return refusal
-}
-
-func limitsReached(t *testing.T, client *openrails.Client, from, to time.Time) int64 {
-	t.Helper()
-	result, err := client.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"limits_reached"},
-		Range: &billing.MetricsRange{From: from.Format(time.RFC3339), To: to.Format(time.RFC3339)}})
-	require.NoError(t, err)
-	var total int64
-	for _, row := range result.Rows {
-		var n int64
-		_, err := fmt.Sscan(fmt.Sprint(row[len(row)-1]), &n)
-		require.NoError(t, err)
-		total += n
-	}
-	return total
 }
 
 func setTierSpendLimit(t *testing.T, client *openrails.Client, key, tier, unit string, capacity int64, reset catalog.LimitReset) {
@@ -371,12 +355,11 @@ func TestLimitDecisions(t *testing.T) {
 		balance(t, w.alpha, thin, 6000, 0, 6000)
 	})
 
-	t.Run("OR-J23-S16/an-overrun-settles-past-capacity-and-records-reached-once", func(t *testing.T) {
+	t.Run("OR-J23-S16/an-overrun-settles-past-capacity-and-refuses-until-a-refill", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, unitPlan)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24)
-		began := w.clock.Now()
 		work := func(id string, n int64) billing.AdmitParams {
 			p := usageAdmission(customer, id, "work", map[string]int64{"units": n}, nil)
 			p.Usage.Amount = ptr(int64(0))
@@ -388,12 +371,10 @@ func TestLimitDecisions(t *testing.T) {
 
 		estimate := admitOne(t, w.alpha, work("estimate", 60))
 		require.True(t, estimate.Allowed())
-		require.Zero(t, limitsReached(t, w.alpha, began.Add(-time.Hour), began.Add(time.Hour)), "60 of 100 in flight is short of capacity")
 		estimate.capture(t, units(130))
 		quota := customerLimit(t, w.alpha, customer, "quota")
 		require.EqualValues(t, 130, quota.Used, "usage above its estimate settles in full")
 		require.EqualValues(t, -30, quota.Remaining)
-		require.EqualValues(t, 1, limitsReached(t, w.alpha, began.Add(-time.Hour), began.Add(time.Hour)))
 		requireLimitReached(t, admitOne(t, w.alpha, work("refused", 1)), "quota")
 
 		// Increasing the product allowance makes room in the same window.
@@ -405,7 +386,18 @@ func TestLimitDecisions(t *testing.T) {
 		require.EqualValues(t, 170, quota.Used)
 		require.EqualValues(t, 150, quota.Capacity)
 		requireLimitReached(t, admitOne(t, w.alpha, work("refused-again", 1)), "quota")
-		require.EqualValues(t, 1, limitsReached(t, w.alpha, began.Add(-time.Hour), began.Add(time.Hour)), "a window records reaching capacity once")
+
+		// Reaching capacity is recorded nowhere: no measure counts it.
+		schema, err := w.alpha.GetMetricsSchema(t.Context())
+		require.NoError(t, err)
+		for _, m := range schema.Measures {
+			require.NotEqual(t, "limits_reached", m.Name)
+		}
+		for _, d := range schema.Dimensions {
+			require.NotEqual(t, "limit", d.Name)
+		}
+		_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"limits_reached"}, Range: &billing.MetricsRange{Last: "30d"}})
+		require.Equal(t, "unknown_measure", metricRefusals(t, err)["measures[0]"]["code"])
 	})
 
 	t.Run("OR-J23-S17/a-delegated-invoker-is-refused-and-takes-nothing", func(t *testing.T) {

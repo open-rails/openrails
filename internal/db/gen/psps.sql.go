@@ -166,7 +166,7 @@ WHERE p.rail = 'ccbill'
   AND p.merchant_id <> $2::uuid
   AND split_part(p.account_id, '-', 1) = $3::text
   AND p.superseded_at IS NULL
-  AND m.deleted_at IS NULL AND m.retired_at IS NULL
+  AND m.deleted_at IS NULL
 ORDER BY p.merchant_id, p.id
 `
 

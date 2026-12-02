@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -22,7 +21,7 @@ import (
 // in one currency, one line per accrual source, due at finalization plus the
 // customer's net terms. A funded balance, remittances and collections pay it,
 // in part or whole; it is numbered and complete once paid. The money module
-// owns the ledger side of each transition; these are the invoice's.
+// owns the balance side of each transition; these are the invoice's.
 
 // Changed runs in the transaction of every change to what a usage invoice has
 // due or whether it is open, with the invoice before (zero for a new one) and
@@ -30,12 +29,8 @@ import (
 // transition it made there. The delinquency module installs it.
 var Changed func(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, now time.Time) error
 
-// changed brings the invoice's allowance for doubtful accounts to its state,
-// then runs Changed.
+// changed runs Changed.
 func changed(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, now time.Time) error {
-	if err := books.New(d.Gen(ctx), after.MerchantID).SettleAllowance(ctx, after.ID, now); err != nil {
-		return err
-	}
 	if Changed == nil {
 		return nil
 	}
