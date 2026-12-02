@@ -669,6 +669,64 @@ func (q *Queries) LockCheckoutSession(ctx context.Context, arg LockCheckoutSessi
 	return i, err
 }
 
+const markCheckoutSessionSubmitted = `-- name: MarkCheckoutSessionSubmitted :exec
+UPDATE billing.checkout_sessions
+SET submitted_at = coalesce(submitted_at, $1::timestamptz),
+    ip_country = coalesce(ip_country, $2::text),
+    language = coalesce(language, $3::text)
+WHERE merchant_id = $4::uuid AND id = $5::uuid
+  AND customer_id = $6::uuid AND status = 'open'
+  AND expires_at > $1::timestamptz
+`
+
+type MarkCheckoutSessionSubmittedParams struct {
+	Now        time.Time
+	IpCountry  *string
+	Language   *string
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+}
+
+func (q *Queries) MarkCheckoutSessionSubmitted(ctx context.Context, arg MarkCheckoutSessionSubmittedParams) error {
+	_, err := q.db.Exec(ctx, markCheckoutSessionSubmitted,
+		arg.Now,
+		arg.IpCountry,
+		arg.Language,
+		arg.MerchantID,
+		arg.ID,
+		arg.CustomerID,
+	)
+	return err
+}
+
+const recordCheckoutLatePayment = `-- name: RecordCheckoutLatePayment :execrows
+UPDATE billing.checkout_sessions
+SET payment_id = $1::uuid, payment_status = 'succeeded', updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid
+  AND status = 'expired' AND payment_id IS NULL
+`
+
+type RecordCheckoutLatePaymentParams struct {
+	PaymentID  uuid.UUID
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) RecordCheckoutLatePayment(ctx context.Context, arg RecordCheckoutLatePaymentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordCheckoutLatePayment,
+		arg.PaymentID,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const releaseCheckoutClaims = `-- name: ReleaseCheckoutClaims :execrows
 DELETE FROM billing.ownership_claims
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid

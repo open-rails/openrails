@@ -114,7 +114,7 @@ INSERT INTO billing.payments (
     metadata, purchased_at, created_at, card_brand,
     card_last4, customer_id, psp_id,
     attempt_kind, failure_code, failure_reason, reversal_kind, token_type,
-    money_movement, invoice_id, quantity, refund_reason, payment_method_id
+    money_movement, invoice_id, checkout_session_id, quantity, refund_reason, payment_method_id
 ) VALUES (
     $1::uuid, $2::uuid, $3::text, $4::text,
     $5::text, $6::bigint, $7::bigint,
@@ -130,7 +130,7 @@ INSERT INTO billing.payments (
     $21::uuid,
     $22, $23, $24, $25,
     $26,
-    $27::text, $28::uuid, $29::int, $30::text, $31::uuid
+    $27::text, $28::uuid, $29::uuid, $30::int, $31::text, $32::uuid
 )
 `
 
@@ -163,6 +163,7 @@ type CreatePaymentParams struct {
 	TokenType         *string
 	MoneyMovement     string
 	InvoiceID         *uuid.UUID
+	CheckoutSessionID *uuid.UUID
 	Quantity          *int32
 	RefundReason      *string
 	PaymentMethodID   *uuid.UUID
@@ -201,6 +202,7 @@ func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) (i
 		arg.TokenType,
 		arg.MoneyMovement,
 		arg.InvoiceID,
+		arg.CheckoutSessionID,
 		arg.Quantity,
 		arg.RefundReason,
 		arg.PaymentMethodID,
@@ -219,7 +221,7 @@ INSERT INTO billing.payments (
     metadata, purchased_at, created_at, card_brand,
     card_last4, customer_id, psp_id,
     attempt_kind, failure_code, failure_reason, reversal_kind, token_type,
-    money_movement, invoice_id, quantity, refund_reason, payment_method_id
+    money_movement, invoice_id, checkout_session_id, quantity, refund_reason, payment_method_id
 ) VALUES (
     $1::uuid, $2::uuid, $3::text, $4::text,
     $5::text, $6::bigint, $7::bigint,
@@ -235,7 +237,7 @@ INSERT INTO billing.payments (
     $21::uuid,
     $22, $23, $24, $25,
     $26,
-    $27::text, $28::uuid, $29::int, $30::text, $31::uuid
+    $27::text, $28::uuid, $29::uuid, $30::int, $31::text, $32::uuid
 )
 ON CONFLICT DO NOTHING
 `
@@ -269,6 +271,7 @@ type CreatePaymentIfNotExistsParams struct {
 	TokenType         *string
 	MoneyMovement     string
 	InvoiceID         *uuid.UUID
+	CheckoutSessionID *uuid.UUID
 	Quantity          *int32
 	RefundReason      *string
 	PaymentMethodID   *uuid.UUID
@@ -304,6 +307,7 @@ func (q *Queries) CreatePaymentIfNotExists(ctx context.Context, arg CreatePaymen
 		arg.TokenType,
 		arg.MoneyMovement,
 		arg.InvoiceID,
+		arg.CheckoutSessionID,
 		arg.Quantity,
 		arg.RefundReason,
 		arg.PaymentMethodID,
