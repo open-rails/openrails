@@ -48,6 +48,8 @@ type Price struct {
 	// Retired: the provider no longer sells it (inactive, gone, or its
 	// Stripe product is). It keeps resolving and billing.
 	Retired bool `json:"retired,omitempty"`
+	// CreatedAt is when the provider made it (Stripe), zero when unstated.
+	CreatedAt time.Time `json:"-"`
 }
 
 // Stated is the price as a subscription states it: its terms, not whether
@@ -144,19 +146,39 @@ func (c *Catalogs) Reader(ctx context.Context, psp merchants.PSPScope) (Reader, 
 	return nil, ErrNoCatalog
 }
 
-// Flag keeps the bindings of p's plan or price on psp true to what a read at
-// at saw: retired from the first read that saw it so, until one sees it sold.
-func Flag(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, p Price, at time.Time) error {
-	if p.Ref == "" {
+// Sighting is what one read of the provider saw of a plan or price, as of the
+// instant the read began.
+type Sighting struct {
+	Price Price
+	At    time.Time
+}
+
+// Flag keeps the bindings of a sighted plan or price on psp true to it:
+// retired from the first read that saw it so, until one sees it sold. An
+// older sighting never overwrites a newer one.
+func Flag(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, s Sighting) error {
+	if s.Price.Ref == "" {
 		return nil
 	}
-	_, err := q.FlagBoundProviderRef(ctx, gen.FlagBoundProviderRefParams{MerchantID: merchantID, PspID: psp, Ref: p.Ref, Retired: p.Retired, SeenAt: at.UTC()})
+	_, err := q.FlagBoundProviderRef(ctx, gen.FlagBoundProviderRefParams{MerchantID: merchantID, PspID: psp, Ref: s.Price.Ref, Retired: s.Price.Retired, SeenAt: s.At.UTC()})
 	return err
 }
 
+// MissingRetires reports whether the provider answering it has no such plan
+// or price is evidence it is gone. Stripe's resource_missing is: the key was
+// proven to be the PSP's account before it was armed. NMI's E_NOT_FOUND is
+// not: it answers the same for a plan another account's key never held, so
+// only a pull whose roster is plausible (Refresh) takes it as gone.
+func MissingRetires(psp merchants.PSPScope) bool { return psp.Rail != "nmi" }
+
 // Read reads one plan or price of psp by id and flags its bindings with what
-// it saw; one the provider has none of is retired. found is false then.
+// it saw. found is false when the provider answers it has none; the price is
+// then retired, and flagged so where MissingRetires.
 func (c *Catalogs) Read(ctx context.Context, reader Reader, psp merchants.PSPScope, ref string) (Price, bool, error) {
+	return c.read(ctx, reader, psp, ref, MissingRetires(psp))
+}
+
+func (c *Catalogs) read(ctx context.Context, reader Reader, psp merchants.PSPScope, ref string, missingRetires bool) (Price, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return Price{}, false, err
@@ -168,13 +190,17 @@ func (c *Catalogs) Read(ctx context.Context, reader Reader, psp merchants.PSPSco
 	}
 	if !found {
 		p = Price{Ref: ref, Retired: true}
+		if !missingRetires {
+			return p, false, nil
+		}
 	}
-	return p, found, Flag(ctx, c.DB.Gen(ctx), mid.UUID(), psp.ID, p, at)
+	return p, found, Flag(ctx, c.DB.Gen(ctx), mid.UUID(), psp.ID, Sighting{Price: p, At: at})
 }
 
 // Refresh reads every plan or price a live provider price of psp binds and
-// flags its binding. One that cannot be read is logged and left for the next
-// read; it fails nothing.
+// flags its binding. Its caller has read a plausible roster with the same
+// key, so a plan the provider answers it has none of is gone. One that cannot
+// be read is logged and left for the next read; it fails nothing.
 func (c *Catalogs) Refresh(ctx context.Context, reader Reader, psp merchants.PSPScope) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -197,7 +223,7 @@ func (c *Catalogs) Refresh(ctx context.Context, reader Reader, psp merchants.PSP
 			continue
 		}
 		seen[b.Ref] = true
-		if _, _, err := c.Read(ctx, reader, psp, b.Ref); err != nil {
+		if _, _, err := c.read(ctx, reader, psp, b.Ref, true); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

@@ -112,7 +112,7 @@ var omittedColumns = map[string]string{
 	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by approval_reason canceled_at canceled_by cancel_reason admitted_at blocked_by",
 	// What a read of the provider last saw of a bound plan or price: the
 	// destination's reads see it again.
-	"price_psp_bindings": "provider_retired_at",
+	"price_psp_bindings": "provider_retired_at provider_seen_at",
 	// The earned tier is evaluated from the payments restored
 	// (paymentlog.Rebuild); the destination checks and tells its own alerts.
 	"money_accounts": "earned_tier tier_next_at tier_rules_generation low_alerted_at depleted_alerted_at",

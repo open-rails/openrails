@@ -310,8 +310,6 @@ export const billingAdminMessages = {
   "Re-link requested": "Re-link requested",
   "Reached ": "Reached ",
   "Reading roster": "Reading roster",
-  "Reads the PSP's catalog, customers, subscriptions and history, read-only. Nothing lands before you apply it.":
-    "Reads the PSP's catalog, customers, subscriptions and history, read-only. Nothing lands before you apply it.",
   "Pull PSP": "Pull PSP",
   "Pull a PSP": "Pull a PSP",
   "Pull started": "Pull started",

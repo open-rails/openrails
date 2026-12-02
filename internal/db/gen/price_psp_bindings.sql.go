@@ -31,7 +31,7 @@ func (q *Queries) CountPriceEdit(ctx context.Context, arg CountPriceEditParams) 
 const deletePricePSPBindings = `-- name: DeletePricePSPBindings :many
 DELETE FROM billing.price_psp_bindings
 WHERE merchant_id = $1::uuid AND price_id = $2::uuid
-RETURNING psp_id, COALESCE(plan_id, price_ref, '')::text AS ref, provider_retired_at
+RETURNING psp_id, COALESCE(plan_id, price_ref, '')::text AS ref, provider_retired_at, provider_seen_at
 `
 
 type DeletePricePSPBindingsParams struct {
@@ -43,6 +43,7 @@ type DeletePricePSPBindingsRow struct {
 	PspID             uuid.UUID
 	Ref               string
 	ProviderRetiredAt *time.Time
+	ProviderSeenAt    *time.Time
 }
 
 // A link rewrite: what each removed link's provider read last saw.
@@ -55,7 +56,12 @@ func (q *Queries) DeletePricePSPBindings(ctx context.Context, arg DeletePricePSP
 	var items []DeletePricePSPBindingsRow
 	for rows.Next() {
 		var i DeletePricePSPBindingsRow
-		if err := rows.Scan(&i.PspID, &i.Ref, &i.ProviderRetiredAt); err != nil {
+		if err := rows.Scan(
+			&i.PspID,
+			&i.Ref,
+			&i.ProviderRetiredAt,
+			&i.ProviderSeenAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -68,12 +74,12 @@ func (q *Queries) DeletePricePSPBindings(ctx context.Context, arg DeletePricePSP
 
 const insertPricePSPBinding = `-- name: InsertPricePSPBinding :execrows
 INSERT INTO billing.price_psp_bindings
-(merchant_id, price_id, psp_id, rail, plan_id, price_ref, recurring_billing_option_id, plan_pda, flex_id, configuration, provider_retired_at)
+(merchant_id, price_id, psp_id, rail, plan_id, price_ref, recurring_billing_option_id, plan_pda, flex_id, configuration, provider_retired_at, provider_seen_at)
 SELECT $1::uuid, $2::uuid, psp.id, psp.rail,
     $3, $4, $5, $6, $7, $8::jsonb,
-    $9::timestamptz
+    $9::timestamptz, $10::timestamptz
 FROM billing.prices owned_price
-JOIN billing.psps psp ON psp.merchant_id = owned_price.merchant_id AND psp.id = $10::uuid
+JOIN billing.psps psp ON psp.merchant_id = owned_price.merchant_id AND psp.id = $11::uuid
 WHERE owned_price.merchant_id=$1::uuid AND owned_price.id=$2::uuid
 `
 
@@ -87,6 +93,7 @@ type InsertPricePSPBindingParams struct {
 	FlexID                   *string
 	Configuration            []byte
 	ProviderRetiredAt        *time.Time
+	ProviderSeenAt           *time.Time
 	PspID                    uuid.UUID
 }
 
@@ -102,6 +109,7 @@ func (q *Queries) InsertPricePSPBinding(ctx context.Context, arg InsertPricePSPB
 		arg.FlexID,
 		arg.Configuration,
 		arg.ProviderRetiredAt,
+		arg.ProviderSeenAt,
 		arg.PspID,
 	)
 	if err != nil {
@@ -111,7 +119,7 @@ func (q *Queries) InsertPricePSPBinding(ctx context.Context, arg InsertPricePSPB
 }
 
 const listPricePSPBindings = `-- name: ListPricePSPBindings :many
-SELECT b.merchant_id, b.price_id, b.psp_id, b.rail, b.plan_id, b.price_ref, b.recurring_billing_option_id, b.plan_pda, b.flex_id, b.configuration, b.provider_retired_at, p.key AS psp_key, (p.superseded_at IS NOT NULL)::boolean AS superseded
+SELECT b.merchant_id, b.price_id, b.psp_id, b.rail, b.plan_id, b.price_ref, b.recurring_billing_option_id, b.plan_pda, b.flex_id, b.configuration, b.provider_retired_at, b.provider_seen_at, p.key AS psp_key, (p.superseded_at IS NOT NULL)::boolean AS superseded
 FROM billing.price_psp_bindings b
 JOIN billing.psps p ON p.id = b.psp_id AND p.merchant_id = b.merchant_id
 WHERE b.merchant_id = $1::uuid AND (cardinality($2::uuid[]) = 0 OR b.price_id = ANY($2::uuid[]))
@@ -137,6 +145,7 @@ type ListPricePSPBindingsRow struct {
 	FlexID                   *string
 	Configuration            []byte
 	ProviderRetiredAt        *time.Time
+	ProviderSeenAt           *time.Time
 	PspKey                   string
 	Superseded               bool
 }
@@ -162,6 +171,7 @@ func (q *Queries) ListPricePSPBindings(ctx context.Context, arg ListPricePSPBind
 			&i.FlexID,
 			&i.Configuration,
 			&i.ProviderRetiredAt,
+			&i.ProviderSeenAt,
 			&i.PspKey,
 			&i.Superseded,
 		); err != nil {

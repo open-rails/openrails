@@ -164,6 +164,7 @@ type stripeJSON struct {
 	Deleted    bool            `json:"deleted"`
 	Product    json.RawMessage `json:"product"`
 	Currency   string          `json:"currency"`
+	Created    int64           `json:"created"`
 	UnitAmount *int64          `json:"unit_amount"`
 	Recurring  *struct {
 		Interval      string `json:"interval"`
@@ -189,6 +190,9 @@ func StripePrice(raw json.RawMessage) (Price, error) {
 		return Price{}, fmt.Errorf("stripe price is unreadable")
 	}
 	p := Price{Ref: s.ID, Name: strings.TrimSpace(s.Nickname), ProductRef: stripeRef(s.Product), Retired: !s.Active || s.Deleted}
+	if s.Created > 0 {
+		p.CreatedAt = time.Unix(s.Created, 0).UTC()
+	}
 	if code := moneyutil.NormalizeCurrency(s.Currency); currencyCode.MatchString(code) {
 		p.Currency = code
 	}

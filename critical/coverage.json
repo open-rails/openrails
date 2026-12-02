@@ -6635,12 +6635,32 @@
     {
       "id": "OR-J38-S132",
       "journey": "J38",
-      "name": "A bound plan or price the provider retires flags its binding: the pull reads each bound plan by id and lists no catalog, a later read keeps when it was first seen retired, a read seeing it sold clears it, a 404 that is not the provider's not-found is no evidence, and an archived or deleted Stripe product retires its price; no copy of a provider's catalog is stored"
+      "name": "A bound plan or price the provider retires flags its binding: the pull reads each bound plan by id and lists no catalog, a later pull keeps when it was first seen retired, a read seeing it sold clears it, a 404 that is not the provider's own not-found (NMI or Stripe) is no evidence, and an archived or deleted Stripe product retires its price; no copy of a provider's catalog is stored"
     },
     {
       "id": "OR-J15-S130",
       "journey": "J15",
       "name": "Stripe catalog events keep bindings and an unmapped price's record true from a live read: a created live unmapped price raises its record with the terms read, archiving it clears the record, and a product archived then restored flags then clears its bound price"
+    },
+    {
+      "id": "OR-J38-S133",
+      "journey": "J38",
+      "name": "A catalog apply naming a provider price whose NMI plan is gone, and which no import staged, keeps the price's terms with a warning and lands the rest; the price is retired only once a pull whose roster is plausible finds the plan gone"
+    },
+    {
+      "id": "OR-J38-S134",
+      "journey": "J38",
+      "name": "An NMI not-found alone (as a key reading another account answers for every plan) retires no binding: verify reports the price missing and leaves it sold, and reads in sync once NMI answers for the plan again"
+    },
+    {
+      "id": "OR-J15-S131",
+      "journey": "J15",
+      "name": "A converge-kept orphan on an NMI plan that is then deleted, with no import, maps on the terms its schedule stated on the orphan's record, and the subscription lands"
+    },
+    {
+      "id": "OR-J15-S132",
+      "journey": "J15",
+      "name": "A Stripe price made since the PSP's last pull is raised whichever of its events the coalesced read follows, and one the pull saw is not raised even announced as created"
     }
   ]
 }

@@ -309,6 +309,7 @@ func TestProviderTrailing(t *testing.T) {
 		tw := newTrailWorld(t, "stripe")
 		tw.stripe.AddProduct("prod_pulled", "Pulled")
 		tw.stripe.AddPrice(stripemock.Price{ID: "price_pulled", Product: "prod_pulled", Amount: 900, Interval: "month"})
+		tw.clock.Advance(time.Minute)
 		tw.pulled(t, "stripe")
 
 		tw.stripe.AddProduct("prod_new", "New")
@@ -1012,5 +1013,55 @@ func TestProviderTrailing(t *testing.T) {
 		completedOnce(t, tw.fleet, kindObserve)
 		require.True(t, retired())
 		require.NotContains(t, tw.findings(t, "catalog.price.unmapped"), "price_gold")
+	})
+
+	t.Run("OR-J15-S131/an-orphan-on-a-deleted-nmi-plan-maps-on-its-records-terms", func(t *testing.T) {
+		tw := newTrailWorld(t, "nmi")
+		tw.nmi.AddPlan(nmimock.Plan{ID: "bronze", Name: "Bronze", Amount: "5.00", Days: 30})
+		vault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "3333"})
+		tw.ownVault(t, customerOf(tw.bob), vault)
+		sub := tw.nmiSchedule(t, vault, "bronze", "5.00")
+		nmiNotice(t, tw.server.URL, "evt_bronze", "recurring.subscription.add", map[string]any{"subscription_id": sub})
+		completedOnce(t, tw.fleet, kindConverge)
+		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, sub).Type)
+
+		// NMI deletes the plan, which no import staged: mapping it takes the
+		// terms the schedule stated, kept on its record, and lands it.
+		tw.nmi.RemovePlan("bronze")
+		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "bronze", DisplayName: "Bronze", Entitlements: []string{"member:bronze"}})
+		require.NoError(t, err)
+		price, err := tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-bronze", PSP: "nmi", PlanID: "bronze", Archived: true})
+		require.NoError(t, err, "a plan gone from the gateway maps on what its orphan's schedule stated")
+		require.EqualValues(t, 5_000_000, price.UnitAmount)
+		require.Equal(t, 720, *price.BillingIntervalHours)
+		completedOnce(t, tw.fleet, kindPlace, kindConverge)
+		subs := tw.subscriptions(t, customerOf(tw.bob))
+		require.Len(t, subs, 1)
+		require.Equal(t, price.ID, *subs[0].PriceID)
+		require.True(t, tw.entitled(t, customerOf(tw.bob), "member:bronze"))
+		require.NotNil(t, tw.findings(t, "catalog.price.unmapped")["bronze"].ResolvedAt)
+	})
+
+	t.Run("OR-J15-S132/a-stripe-price-made-since-the-pull-is-raised-whichever-event-its-read-follows", func(t *testing.T) {
+		tw := newTrailWorld(t, "stripe")
+		tw.stripe.AddProduct("prod_old", "Old")
+		tw.stripe.AddPrice(stripemock.Price{ID: "price_old", Product: "prod_old", Amount: 900, Interval: "month"})
+		tw.clock.Advance(time.Minute)
+		tw.pulled(t, "stripe")
+
+		// A price made after the pull whose update arrives before its create:
+		// the one read both coalesce into raises it.
+		tw.stripe.AddProduct("prod_new", "New")
+		tw.stripe.AddPrice(stripemock.Price{ID: "price_new", Product: "prod_new", Amount: 1200, Interval: "month"})
+		tw.send(t, "price.updated", stripemock.Object{"id": "price_new", "object": "price"})
+		tw.send(t, "price.created", stripemock.Object{"id": "price_new", "object": "price"})
+		require.Len(t, completedOnce(t, tw.fleet, kindObserve), 1, "both events coalesce into one read")
+		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, "price_new").Type)
+
+		// One the pull saw is the import's to list, even announced as created.
+		tw.send(t, "price.created", stripemock.Object{"id": "price_old", "object": "price"})
+		completedOnce(t, tw.fleet, kindObserve)
+		require.NotContains(t, tw.orphans(t), "price_old")
+		require.NotContains(t, tw.findings(t, "catalog.price.unmapped"), "price_old")
 	})
 }

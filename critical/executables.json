@@ -4261,6 +4261,18 @@
     ],
     "OR-J15-S130": [
       "TestProviderTrailing/OR-J15-S130/stripe-catalog-events-keep-bindings-and-an-unmapped-price-true-from-a-live-read"
+    ],
+    "OR-J38-S133": [
+      "TestPSPImport/OR-J38-S133/a-catalog-apply-keeps-a-provider-price-whose-plan-is-gone"
+    ],
+    "OR-J38-S134": [
+      "TestPSPImport/OR-J38-S134/a-lone-nmi-not-found-flags-nothing"
+    ],
+    "OR-J15-S131": [
+      "TestProviderTrailing/OR-J15-S131/an-orphan-on-a-deleted-nmi-plan-maps-on-its-records-terms"
+    ],
+    "OR-J15-S132": [
+      "TestProviderTrailing/OR-J15-S132/a-stripe-price-made-since-the-pull-is-raised-whichever-event-its-read-follows"
     ]
   }
 }

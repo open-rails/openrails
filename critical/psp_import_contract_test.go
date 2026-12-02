@@ -361,6 +361,15 @@ func (iw *importWorld) catalog(t *testing.T, params billing.ProviderCatalogListP
 	return out
 }
 
+// retiredAt is when the binding of a plan or price was first seen retired;
+// nil while it is sold.
+func (iw *importWorld) retiredAt(t *testing.T, ref string) *time.Time {
+	t.Helper()
+	var at *time.Time
+	require.NoError(t, iw.pool.QueryRow(t.Context(), "SELECT provider_retired_at FROM "+iw.table("price_psp_bindings")+" WHERE COALESCE(plan_id, price_ref) = $1", ref).Scan(&at))
+	return at
+}
+
 // plans are the plans an import's staged subscriptions name, by ref.
 func (iw *importWorld) plans(t *testing.T, id billing.PSPImportID, mapped *bool) map[string]billing.PSPImportPlan {
 	t.Helper()
@@ -1359,7 +1368,7 @@ func TestPSPImport(t *testing.T) {
 		require.NoError(t, err, "a plan gone from the gateway still maps")
 		require.EqualValues(t, 15_000_000, legacyPrice.UnitAmount)
 		require.Equal(t, 720, *legacyPrice.BillingIntervalHours)
-		require.True(t, legacyPrice.Provider.Retired)
+		require.False(t, legacyPrice.Provider.Retired, "NMI's lone not-found is no evidence: a plausible pull decides")
 		// One neither NMI nor a staged subscription knows is refused.
 		_, err = iw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: legacyProduct.ID, Key: "nmi-nowhere", PSP: "nmi", PlanID: "nowhere"})
 		requireCode(t, err, billing.CodeInvalidParam)
@@ -1371,6 +1380,11 @@ func TestPSPImport(t *testing.T) {
 		recs := iw.apply(t, imp.ID)
 		requireLanded(t, recs[gold])
 		requireLanded(t, recs[legacy])
+		iw.clock.Advance(time.Hour)
+		iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}, HistorySince: &since})
+		legacyNow, err := iw.alpha.GetPrice(t.Context(), legacyPrice.ID)
+		require.NoError(t, err)
+		require.True(t, legacyNow.Provider.Retired, "the next pull, its roster plausible, finds the plan gone")
 
 		// NMI does not answer: the list is a refusal to retry, never a stale
 		// copy; the import's plans need no NMI.
@@ -1415,12 +1429,7 @@ func TestPSPImport(t *testing.T) {
 		var gone *string
 		require.NoError(t, iw.pool.QueryRow(t.Context(), "SELECT to_regclass($1)::text", pgx.Identifier{iw.schema, "provider_catalog_objects"}.Sanitize()).Scan(&gone))
 		require.Nil(t, gone, "no copy of a provider's catalog is stored")
-		retiredAt := func(ref string) *time.Time {
-			t.Helper()
-			var at *time.Time
-			require.NoError(t, iw.pool.QueryRow(t.Context(), "SELECT provider_retired_at FROM "+iw.table("price_psp_bindings")+" WHERE COALESCE(plan_id, price_ref) = $1", ref).Scan(&at))
-			return at
-		}
+		retiredAt := func(ref string) *time.Time { return iw.retiredAt(t, ref) }
 		retired := func(price *billing.Price) bool {
 			t.Helper()
 			got, err := iw.alpha.GetPrice(t.Context(), price.ID)
@@ -1455,11 +1464,12 @@ func TestPSPImport(t *testing.T) {
 		// Seen gone again, it keeps when it was first seen gone; NMI restoring
 		// it clears the flag at the next read.
 		iw.clock.Advance(time.Hour)
+		iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}, HistorySince: &since})
+		require.Equal(t, first, retiredAt("silver"))
 		verified, err := iw.alpha.VerifyPrice(t.Context(), prices["silver"].ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SyncStatusMissing, verified.Provider.SyncStatus)
 		require.True(t, verified.Provider.Retired)
-		require.Equal(t, first, retiredAt("silver"))
 		iw.nmi.AddPlan(nmimock.Plan{ID: "silver", Name: "Silver", Amount: "10.00", Days: 30})
 		verified, err = iw.alpha.VerifyPrice(t.Context(), prices["silver"].ID)
 		require.NoError(t, err)
@@ -1516,6 +1526,96 @@ func TestPSPImport(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, a.Provider.Retired)
 		require.Nil(t, retiredAt("price_a"))
+		// A Stripe 404 that is not resource_missing (a moved route, a proxy)
+		// is no evidence either.
+		iw.stripe.Intercept(func(r *http.Request) bool { return r.URL.Path == "/v1/prices/price_a" }, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			return answer(r, http.StatusNotFound, `{"error":{"type":"invalid_request_error","message":"Unrecognized request URL"}}`), nil
+		})
+		a, err = iw.alpha.VerifyPrice(t.Context(), stripePrices["a"].ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SyncStatusUnknown, a.Provider.SyncStatus)
+		require.False(t, a.Provider.Retired)
+		require.Nil(t, retiredAt("price_a"))
+		iw.stripe.ClearIntercepts()
+		require.Empty(t, iw.nmi.Unexpected())
+	})
+
+	t.Run("OR-J38-S133/a-catalog-apply-keeps-a-provider-price-whose-plan-is-gone", func(t *testing.T) {
+		iw := newImportWorld(t, "nmi")
+		start := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
+		iw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
+		iw.nmi.AddPlan(nmimock.Plan{ID: "silver", Name: "Silver", Amount: "10.00", Days: 30})
+		apply := func(prices string) *billing.CatalogApplicationReceipt {
+			t.Helper()
+			document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  gold:\n    display_name: Gold\n    entitlements: [member:gold]\n    provider_prices:\n" + prices))
+			require.NoError(t, err)
+			receipt, err := iw.alphaRemote.ApplyCatalog(t.Context(), document)
+			require.NoError(t, err)
+			return receipt
+		}
+		price := func(key string) billing.Price {
+			t.Helper()
+			prices, err := iw.alpha.ListPrices(t.Context(), billing.PriceListParams{ProductKey: "gold", Key: key})
+			require.NoError(t, err)
+			require.Len(t, prices.Items, 1, key)
+			return prices.Items[0]
+		}
+		goldLine := "      nmi-gold: {psp: nmi, plan_id: gold, archived: true}\n"
+		require.Empty(t, apply(goldLine).Warnings)
+		gold := price("nmi-gold")
+
+		// NMI deletes gold, which no import staged: the next apply keeps its
+		// price's terms with a warning and lands the rest.
+		iw.nmi.RemovePlan("gold")
+		receipt := apply(goldLine + "      nmi-silver: {psp: nmi, plan_id: silver, archived: true}\n")
+		require.Len(t, receipt.Warnings, 1)
+		require.Equal(t, "nmi-gold", receipt.Warnings[0].Key)
+		require.False(t, receipt.Warnings[0].Refused)
+		require.Contains(t, receipt.Warnings[0].Message, "keeps its terms")
+		kept := price("nmi-gold")
+		require.Equal(t, gold.ID, kept.ID)
+		require.EqualValues(t, 20_000_000, kept.UnitAmount)
+		require.False(t, kept.Provider.Retired, "NMI's lone not-found is no evidence")
+		require.Nil(t, iw.retiredAt(t, "gold"))
+		require.EqualValues(t, 10_000_000, price("nmi-silver").UnitAmount)
+
+		// A pull whose roster is plausible finds it gone.
+		iw.nmiMember(t, iw.alice.Email, "silver", "10.00", start)
+		since := start.Add(-24 * time.Hour)
+		iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}, HistorySince: &since})
+		retired, err := iw.alpha.GetPrice(t.Context(), gold.ID)
+		require.NoError(t, err)
+		require.True(t, retired.Provider.Retired)
+		require.NotNil(t, iw.retiredAt(t, "gold"))
+		require.Empty(t, iw.nmi.Unexpected())
+	})
+
+	t.Run("OR-J38-S134/a-lone-nmi-not-found-flags-nothing", func(t *testing.T) {
+		iw := newImportWorld(t, "nmi")
+		iw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
+		prices := iw.premium(t, "gold")
+
+		// The PSP's key now reads another account: NMI answers E_NOT_FOUND for
+		// every plan, as it does for one deleted.
+		iw.nmi.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/plans/")
+		},
+			func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+				return answer(r, http.StatusNotFound, `{"type":"notFound","error_code":"E_NOT_FOUND","message":"not found"}`), nil
+			})
+		verified, err := iw.alpha.VerifyPrice(t.Context(), prices["gold"].ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SyncStatusMissing, verified.Provider.SyncStatus)
+		require.False(t, verified.Provider.Retired, "a lone not-found retires nothing")
+		require.Nil(t, iw.retiredAt(t, "gold"))
+		stored, err := iw.alpha.GetPrice(t.Context(), prices["gold"].ID)
+		require.NoError(t, err)
+		require.False(t, stored.Provider.Retired)
+
+		iw.nmi.ClearIntercepts()
+		verified, err = iw.alpha.VerifyPrice(t.Context(), prices["gold"].ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SyncStatusInSync, verified.Provider.SyncStatus)
 		require.Empty(t, iw.nmi.Unexpected())
 	})
 }

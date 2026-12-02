@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -39,9 +38,9 @@ func (s *PriceService) UpdatePSPLinks(ctx context.Context, priceID uuid.UUID, li
 		written := int64(len(removed))
 		// A rewritten link to the same object keeps what its provider was
 		// last seen saying of it.
-		retired := map[boundRef]*time.Time{}
+		last := map[boundRef]gen.DeletePricePSPBindingsRow{}
 		for _, r := range removed {
-			retired[boundRef{r.PspID, r.Ref}] = r.ProviderRetiredAt
+			last[boundRef{r.PspID, r.Ref}] = r
 		}
 		seen := map[uuid.UUID]bool{}
 		var bound []boundRef
@@ -90,7 +89,8 @@ func (s *PriceService) UpdatePSPLinks(ctx context.Context, priceID uuid.UUID, li
 			delete(cfg, models.RailKeyPSPID)
 			delete(cfg, models.RailKeyRail)
 			if ref := cmp.Or(params.PlanID, params.PriceRef); ref != nil {
-				params.ProviderRetiredAt = retired[boundRef{account.ID, *ref}]
+				was := last[boundRef{account.ID, *ref}]
+				params.ProviderRetiredAt, params.ProviderSeenAt = was.ProviderRetiredAt, was.ProviderSeenAt
 			}
 			params.Configuration, err = models.ToJSONB(cfg)
 			if err != nil {

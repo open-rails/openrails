@@ -1185,6 +1185,8 @@ type BillingPricePspBinding struct {
 	Configuration            []byte
 	// When a read of the provider first saw the bound plan or price no longer sold (inactive, gone, or its Stripe product is); cleared when one sees it sold again. The price keeps resolving and billing.
 	ProviderRetiredAt *time.Time
+	// When the read that last set provider_retired_at began: an older read never overwrites a newer one.
+	ProviderSeenAt *time.Time
 }
 
 // The things a merchant sells (catalog products): name, tier group, ownership rule, entitlements and the credit a purchase grants; prices belong to a product. A product is archived or soft-deleted, never removed. Retention: permanent, never pruned.

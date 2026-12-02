@@ -16,13 +16,15 @@ WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.psp_id = sqlc.arg(psp_id
 ORDER BY 1;
 
 -- name: FlagBoundProviderRef :execrows
--- What a provider read saw of a bound plan or price: retired keeps the
--- instant it was first seen so, sold again clears it.
+-- What a read that began at seen_at saw of a bound plan or price: retired
+-- keeps the instant it was first seen so, sold again clears it. An older
+-- read never overwrites a newer one.
 UPDATE billing.price_psp_bindings
-SET provider_retired_at = CASE WHEN sqlc.arg(retired)::boolean THEN sqlc.arg(seen_at)::timestamptz END
+SET provider_retired_at = CASE WHEN sqlc.arg(retired)::boolean THEN COALESCE(provider_retired_at, sqlc.arg(seen_at)::timestamptz) END,
+    provider_seen_at = sqlc.arg(seen_at)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND plan_pda IS NULL
   AND (plan_id = sqlc.arg(ref)::text OR price_ref = sqlc.arg(ref)::text)
-  AND (provider_retired_at IS NULL) = sqlc.arg(retired)::boolean;
+  AND (provider_seen_at IS NULL OR provider_seen_at <= sqlc.arg(seen_at)::timestamptz);
 
 -- name: ListPSPUnmappedPriceFindings :many
 -- A PSP's open unmapped-price findings, each with the provider subscriptions
@@ -54,10 +56,26 @@ WHERE sqlc.narg(mapped)::boolean IS NULL OR (mapped.public_id IS NOT NULL) = sql
 ORDER BY plans.plan
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: GetStagedPlanTerms :one
--- The terms the newest staged subscription of a PSP states for a plan.
-SELECT (data->'plan_terms')::jsonb AS terms FROM billing.import_records
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND kind = 'subscription'
-  AND data->>'plan' = sqlc.arg(plan)::text AND data ? 'plan_terms'
-ORDER BY updated_at DESC, id DESC
+-- name: GetStatedPlanTerms :one
+-- The terms the newest subscription read from a PSP states for a plan: a
+-- staged import record's, else an open record of the plan's unmapped cause
+-- (cause_key).
+SELECT stated.terms FROM (
+    SELECT (r.data->'plan_terms')::jsonb AS terms, r.updated_at AS seen_at, 0 AS pick
+    FROM billing.import_records r
+    WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = sqlc.arg(psp_id)::uuid AND r.kind = 'subscription'
+      AND r.data->>'plan' = sqlc.arg(plan)::text AND r.data ? 'plan_terms'
+    UNION ALL
+    SELECT (o.evidence->'terms')::jsonb, o.last_seen_at, 1
+    FROM billing.operator_findings f
+    JOIN billing.operator_finding_records o ON o.merchant_id = f.merchant_id AND o.finding_id = f.id
+    WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.finding_type = 'catalog.price.unmapped' AND f.psp_id = sqlc.arg(psp_id)::uuid
+      AND f.cause_key = sqlc.arg(cause_key)::text AND f.resolved_at IS NULL AND o.cleared_at IS NULL AND o.evidence ? 'terms'
+) stated
+ORDER BY stated.pick, stated.seen_at DESC
 LIMIT 1;
+
+-- name: GetPSPLastPulledAt :one
+-- When the PSP's newest roster read began; the epoch when none has.
+SELECT COALESCE(max(as_of), 'epoch'::timestamptz)::timestamptz AS pulled_at FROM billing.imports
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND kind = 'roster';

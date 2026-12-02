@@ -14,10 +14,11 @@ import (
 
 const flagBoundProviderRef = `-- name: FlagBoundProviderRef :execrows
 UPDATE billing.price_psp_bindings
-SET provider_retired_at = CASE WHEN $1::boolean THEN $2::timestamptz END
+SET provider_retired_at = CASE WHEN $1::boolean THEN COALESCE(provider_retired_at, $2::timestamptz) END,
+    provider_seen_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND psp_id = $4::uuid AND plan_pda IS NULL
   AND (plan_id = $5::text OR price_ref = $5::text)
-  AND (provider_retired_at IS NULL) = $1::boolean
+  AND (provider_seen_at IS NULL OR provider_seen_at <= $2::timestamptz)
 `
 
 type FlagBoundProviderRefParams struct {
@@ -28,8 +29,9 @@ type FlagBoundProviderRefParams struct {
 	Ref        string
 }
 
-// What a provider read saw of a bound plan or price: retired keeps the
-// instant it was first seen so, sold again clears it.
+// What a read that began at seen_at saw of a bound plan or price: retired
+// keeps the instant it was first seen so, sold again clears it. An older
+// read never overwrites a newer one.
 func (q *Queries) FlagBoundProviderRef(ctx context.Context, arg FlagBoundProviderRefParams) (int64, error) {
 	result, err := q.db.Exec(ctx, flagBoundProviderRef,
 		arg.Retired,
@@ -44,23 +46,58 @@ func (q *Queries) FlagBoundProviderRef(ctx context.Context, arg FlagBoundProvide
 	return result.RowsAffected(), nil
 }
 
-const getStagedPlanTerms = `-- name: GetStagedPlanTerms :one
-SELECT (data->'plan_terms')::jsonb AS terms FROM billing.import_records
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND kind = 'subscription'
-  AND data->>'plan' = $3::text AND data ? 'plan_terms'
-ORDER BY updated_at DESC, id DESC
+const getPSPLastPulledAt = `-- name: GetPSPLastPulledAt :one
+SELECT COALESCE(max(as_of), 'epoch'::timestamptz)::timestamptz AS pulled_at FROM billing.imports
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND kind = 'roster'
+`
+
+type GetPSPLastPulledAtParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// When the PSP's newest roster read began; the epoch when none has.
+func (q *Queries) GetPSPLastPulledAt(ctx context.Context, arg GetPSPLastPulledAtParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, getPSPLastPulledAt, arg.MerchantID, arg.PspID)
+	var pulled_at time.Time
+	err := row.Scan(&pulled_at)
+	return pulled_at, err
+}
+
+const getStatedPlanTerms = `-- name: GetStatedPlanTerms :one
+SELECT stated.terms FROM (
+    SELECT (r.data->'plan_terms')::jsonb AS terms, r.updated_at AS seen_at, 0 AS pick
+    FROM billing.import_records r
+    WHERE r.merchant_id = $1::uuid AND r.psp_id = $2::uuid AND r.kind = 'subscription'
+      AND r.data->>'plan' = $3::text AND r.data ? 'plan_terms'
+    UNION ALL
+    SELECT (o.evidence->'terms')::jsonb, o.last_seen_at, 1
+    FROM billing.operator_findings f
+    JOIN billing.operator_finding_records o ON o.merchant_id = f.merchant_id AND o.finding_id = f.id
+    WHERE f.merchant_id = $1::uuid AND f.finding_type = 'catalog.price.unmapped' AND f.psp_id = $2::uuid
+      AND f.cause_key = $4::text AND f.resolved_at IS NULL AND o.cleared_at IS NULL AND o.evidence ? 'terms'
+) stated
+ORDER BY stated.pick, stated.seen_at DESC
 LIMIT 1
 `
 
-type GetStagedPlanTermsParams struct {
+type GetStatedPlanTermsParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 	Plan       string
+	CauseKey   string
 }
 
-// The terms the newest staged subscription of a PSP states for a plan.
-func (q *Queries) GetStagedPlanTerms(ctx context.Context, arg GetStagedPlanTermsParams) ([]byte, error) {
-	row := q.db.QueryRow(ctx, getStagedPlanTerms, arg.MerchantID, arg.PspID, arg.Plan)
+// The terms the newest subscription read from a PSP states for a plan: a
+// staged import record's, else an open record of the plan's unmapped cause
+// (cause_key).
+func (q *Queries) GetStatedPlanTerms(ctx context.Context, arg GetStatedPlanTermsParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getStatedPlanTerms,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Plan,
+		arg.CauseKey,
+	)
 	var terms []byte
 	err := row.Scan(&terms)
 	return terms, err

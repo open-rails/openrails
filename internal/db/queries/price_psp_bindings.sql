@@ -18,15 +18,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = sqlc.arg(rail)::text
 -- A link rewrite: what each removed link's provider read last saw.
 DELETE FROM billing.price_psp_bindings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = sqlc.arg(price_id)::uuid
-RETURNING psp_id, COALESCE(plan_id, price_ref, '')::text AS ref, provider_retired_at;
+RETURNING psp_id, COALESCE(plan_id, price_ref, '')::text AS ref, provider_retired_at, provider_seen_at;
 
 -- name: InsertPricePSPBinding :execrows
 -- A link states its PSP's rail.
 INSERT INTO billing.price_psp_bindings
-(merchant_id, price_id, psp_id, rail, plan_id, price_ref, recurring_billing_option_id, plan_pda, flex_id, configuration, provider_retired_at)
+(merchant_id, price_id, psp_id, rail, plan_id, price_ref, recurring_billing_option_id, plan_pda, flex_id, configuration, provider_retired_at, provider_seen_at)
 SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(price_id)::uuid, psp.id, psp.rail,
     sqlc.narg(plan_id), sqlc.narg(price_ref), sqlc.narg(recurring_billing_option_id), sqlc.narg(plan_pda), sqlc.narg(flex_id), sqlc.arg(configuration)::jsonb,
-    sqlc.narg(provider_retired_at)::timestamptz
+    sqlc.narg(provider_retired_at)::timestamptz, sqlc.narg(provider_seen_at)::timestamptz
 FROM billing.prices owned_price
 JOIN billing.psps psp ON psp.merchant_id = owned_price.merchant_id AND psp.id = sqlc.arg(psp_id)::uuid
 WHERE owned_price.merchant_id=sqlc.arg(merchant_id)::uuid AND owned_price.id=sqlc.arg(price_id)::uuid;

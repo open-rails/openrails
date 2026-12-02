@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -97,14 +98,18 @@ func (w *ProviderObjectObserveWorker) Work(ctx context.Context, job *river.Job[w
 		if !found {
 			price = providercatalog.Price{Ref: args.Ref, Retired: true}
 		}
-		// A price an event creates, live and unmapped, is new since the last
-		// pull: raise it. One updated is the import's to list.
-		raise := args.EventType == "price.created" && found && !price.Retired
 		return catalogs.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			q := gen.New(tx)
-			if err := providercatalog.Flag(ctx, q, args.MerchantID, psp.ID, price, at); err != nil {
+			if err := providercatalog.Flag(ctx, q, args.MerchantID, psp.ID, providercatalog.Sighting{Price: price, At: at}); err != nil {
 				return err
 			}
+			// A live price made since the PSP's last roster read is new to
+			// the merchant: raise it. One the pull saw is the import's to list.
+			pulled, err := q.GetPSPLastPulledAt(ctx, gen.GetPSPLastPulledAtParams{MerchantID: args.MerchantID, PspID: psp.ID})
+			if err != nil {
+				return err
+			}
+			raise := found && !price.Retired && !price.CreatedAt.IsZero() && !price.CreatedAt.Before(pulled.Truncate(time.Second))
 			return blocks.SyncPrice(ctx, q, args.MerchantID, psp.ID, args.Ref, price.Retired, raise, map[string]any{"terms": price})
 		})
 	})
