@@ -279,7 +279,7 @@ func (s *CollectionAttemptService) solanaSignerAvailable(ctx context.Context) er
 // Standalone: "https://api.mysite.com" → routes at /v1/*
 // Embedded:   "https://api.mysite.com/billing" → routes at /billing/v1/*
 //
-// Generated URLs follow the pattern: PublicURL + "/v1/invoice-attempts/:id/solana-pay"
+// The invoice payment flow uses this origin for its Solana Pay URL.
 func (s *CollectionAttemptService) getAPIBaseURL() string {
 	if s.config == nil {
 		return ""

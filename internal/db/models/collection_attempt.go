@@ -9,7 +9,7 @@ import (
 )
 
 // PurchaseKind is the offer category used by processor routing policies.
-// Invoice attempts themselves are owned by invoices and carry no mode.
+// Collection attempts themselves are owned by invoices and carry no mode.
 type PurchaseKind string
 
 const (

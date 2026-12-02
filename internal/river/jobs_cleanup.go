@@ -383,7 +383,7 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 			})
 		}))
 
-	// Invoice attempts that expired without reaching a provider, then the
+	// Collection attempts that expired without reaching a provider, then the
 	// unpaid closed invoices that never started one.
 	sweep("delete abandoned collection attempts", &result.CollectionAttempts, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
 		return q.DeleteAbandonedCollectionAttemptsBefore(ctx, gen.DeleteAbandonedCollectionAttemptsBeforeParams{
