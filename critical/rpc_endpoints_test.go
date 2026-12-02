@@ -199,7 +199,7 @@ func TestSolanaEndpoints(t *testing.T) {
 		// The not-found answer cooled nothing: the next payment's reads still
 		// go to the merchant's rpc_url first.
 		reads := front.served(merchantEndpoint)
-		status, raw := s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: *invoice.Lines[0].PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "solana-invoice-again"})
+		status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: *invoice.Lines[0].PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "solana-invoice-again"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var next billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &next))

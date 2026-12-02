@@ -3163,6 +3163,9 @@
     "OR-J14-S72": [
       "TestNMIEngineRenewalRecovery/OR-J14-S72/suspend-ends-access-at-the-allowance-after-a-merchant-refusal"
     ],
+    "OR-J14-S73": [
+      "TestCheckoutSessionRenewal/OR-J14-S73/a-renewal-reuses-checkout-attribution-without-creating-a-session"
+    ],
     "OR-J04-S90": [
       "TestSubmittedRenewalGrace/OR-J04-S90/a-sent-renewal-keeps-access-until-its-answer"
     ],

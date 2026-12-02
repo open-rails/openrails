@@ -61,7 +61,6 @@ const (
 	CodeLineUnavailable             ErrorCode = "line_unavailable"
 	CodeQuantityNotAllowed          ErrorCode = "quantity_not_allowed"
 	CodeTotalChanged                ErrorCode = "total_changed"
-	CodePaymentInProgress           ErrorCode = "payment_in_progress"
 	CodeInvoiceNotPayable           ErrorCode = "invoice_not_payable"
 	CodeInvoiceNotCancelable        ErrorCode = "invoice_not_cancelable"
 	CodeInvoiceNotVoidable          ErrorCode = "invoice_not_voidable"
@@ -410,7 +409,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeLineUnavailable, 422, invalid, "A line cannot be bought; param names it and metadata.code says why."},
 	{CodeQuantityNotAllowed, 422, invalid, "A quantity was sent for a price that is not sold per seat."},
 	{CodeTotalChanged, 409, invalid, "The total changed. Preview it again."},
-	{CodePaymentInProgress, 409, invalid, "Read the checkout or invoice for the unresolved payment's status."},
 	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid, void, canceled or expired."},
 	{CodeInvoiceNotCancelable, 409, invalid, "Only an open checkout, or one awaiting the customer's action, can be canceled."},
 	{CodeInvoiceNotVoidable, 409, invalid, "An open merchant invoice can be voided while its payment is idle or awaiting the customer."},

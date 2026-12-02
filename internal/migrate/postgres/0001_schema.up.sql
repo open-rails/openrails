@@ -1803,6 +1803,8 @@ CREATE UNIQUE INDEX checkout_sessions_pay_url_key ON billing.checkout_sessions (
 CREATE INDEX checkout_sessions_id_idx ON billing.checkout_sessions (id);
 CREATE INDEX checkout_sessions_customer_created_idx ON billing.checkout_sessions (merchant_id, customer_id, created_at DESC, id DESC);
 CREATE INDEX checkout_sessions_created_idx ON billing.checkout_sessions (merchant_id, created_at DESC, id DESC);
+CREATE INDEX checkout_sessions_completed_idx ON billing.checkout_sessions (merchant_id, completed_at)
+    WHERE purchase_number IS NOT NULL AND completed_at IS NOT NULL;
 CREATE INDEX checkout_sessions_due_idx ON billing.checkout_sessions (merchant_id, expires_at)
     WHERE status = 'open' AND payment_status <> 'processing';
 CREATE INDEX checkout_sessions_expired_idx ON billing.checkout_sessions (merchant_id, expired_at)
@@ -1821,7 +1823,7 @@ CREATE TABLE billing.checkout_session_lines (
     ownership text NOT NULL CHECK (ownership IN ('unique', 'consumable', 'extend')),
     claim_key text,
     billing_interval_hours integer CHECK (billing_interval_hours > 0),
-    billing_interval_months integer CHECK (billing_interval_hours IS NULL AND billing_interval_months BETWEEN 1 AND 1200),
+    billing_interval_months integer CHECK (billing_interval_months BETWEEN 1 AND 1200),
     access_duration_hours integer CHECK (access_duration_hours > 0),
     credit_grant jsonb,
     provider_access_default boolean NOT NULL DEFAULT false,

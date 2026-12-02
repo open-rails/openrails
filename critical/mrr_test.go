@@ -161,11 +161,10 @@ func mrrPlan(t *testing.T, client *openrails.Client, key string, price billing.C
 func buyMRRPlan(t *testing.T, a *authorityWorld, provider *providerLedger, price billing.PriceID, total int64, key string) *billing.Subscription {
 	t.Helper()
 	token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(total), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}, ExpectedTotal: ptr(total), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
 	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
@@ -444,7 +443,7 @@ func TestMRR(t *testing.T) {
 		require.NoError(t, err)
 		bob := customerOf(a.bob)
 		// Bob buys the membership on CCBill's FlexForm.
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}},
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}},
 			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var invoice billing.Invoice

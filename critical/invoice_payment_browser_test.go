@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// invoicePaymentBrowser opens alice's open Solana invoice in the built
+// invoicePaymentBrowser opens a merchant-issued Solana invoice in the built
 // InvoicePayment, against the real router, and runs the browser case. The
 // page holds the invoice as its creation answered it ("given"), or prepares
 // a checkout for a price with a BuyButton ("buy").
@@ -40,11 +40,19 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	var invoice billing.Invoice
 	var created json.RawMessage
 	if !slices.Contains(mode, "buy") {
-		status, raw := s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}}, map[string]string{"Idempotency-Key": "browser-invoice"})
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		require.NoError(t, json.Unmarshal(raw, &invoice))
+		issued, err := s.alpha.CreateInvoice(t.Context(), billing.CreateInvoiceParams{
+			CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID)),
+			Lines:      []billing.InvoiceLineParams{{PriceID: price.ID}},
+		})
+		require.NoError(t, err)
+		invoice = *issued
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
-		created = raw
+		require.Equal(t, billing.InvoiceOriginMerchant, invoice.Origin)
+		if slices.Contains(mode, "given") {
+			status, raw := s.request(t, http.MethodGet, "/v1/me/invoices/"+invoice.ID.String(), s.aliceToken, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			created = raw
+		}
 	}
 
 	target, err := url.Parse(s.server.URL)

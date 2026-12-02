@@ -369,16 +369,16 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			require.NoError(t, err)
 			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 23_000_000, BillingIntervalHours: ptr(24)}})
 			require.NoError(t, err)
-			buy := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(23_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method.ID}}
+			buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(23_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method.ID}}
 			vendor.mu.Lock()
 			vendor.dropSaleReply = true
 			vendor.mu.Unlock()
-			status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, buy, map[string]string{"Idempotency-Key": "merchant-owned-bt-sale"})
+			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "merchant-owned-bt-sale"})
 			require.Equal(t, 201, status, string(raw))
 			var invoice billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &invoice))
 			journal.money(t, 1, 2300)
-			status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, buy, map[string]string{"Idempotency-Key": "merchant-owned-bt-sale"})
+			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "merchant-owned-bt-sale"})
 			require.Equal(t, 201, status, string(raw))
 			var recovered billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &recovered))

@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -56,12 +55,11 @@ func newMixedSale(t *testing.T, configure ...func(*world)) *mixedSale {
 
 func (m *mixedSale) buy(t *testing.T, key string) billing.PaymentID {
 	t.Helper()
-	input := billing.CreateMyInvoiceParams{Lines: m.lines, ExpectedTotal: ptr(int64(100_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: m.lines, ExpectedTotal: ptr(int64(100_000_000)), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: m.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
-	status, raw := m.a.request(t, http.MethodPost, "/v1/me/invoices", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+	status, raw := m.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	invoice := paidCheckoutInvoice(t, m.a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return *invoice.Payment.PaymentID

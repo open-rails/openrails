@@ -5,7 +5,7 @@ OpenRails records each committed billing fact in an ordered, retained event log 
 ## Concepts
 
 - **Fact**: one immutable row of the event log, id `hev_…` (source `host`) or `ntf_…` (source `notification`). A customer's erasure clears its notification facts' subject and data (`erased_at`); each keeps its position and id, and no read lists it.
-- **Host event**: a typed financial transition (`billing.HostEventType`): `payment.settled`, `invoice.*`, `delinquency.*`, `balance.low`, `balance.depleted`, `product.entitlements_changed`, `mandate.revoked`, `destructive.hold_opened`, `destructive.hold_cleared`, `psp.stale`, `psp.recovered` (`billing.PSPHostEvent`, once per crossing of a PSP's stale episode: [payment providers](payment-providers.md#staying-in-sync)).
+- **Host event**: a typed financial transition (`billing.HostEventType`): `payment.settled`, `invoice.*`, `checkout.session.completed`, `checkout.session.expired`, `delinquency.*`, `balance.low`, `balance.depleted`, `product.entitlements_changed`, `mandate.revoked`, `destructive.hold_opened`, `destructive.hold_cleared`, `psp.stale`, `psp.recovered` (`billing.PSPHostEvent`, once per crossing of a PSP's stale episode: [payment providers](payment-providers.md#staying-in-sync)).
 - **Notification fact**: a customer-facing fact (`models.NotificationEventType`), e.g. `payment_method_failed`, `premium_ended`, `usage_charged`, `balance_low`.
 - **Cursor**: an opaque position in one merchant's stream, bound to its epoch, merchant and type filter.
 

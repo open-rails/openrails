@@ -186,15 +186,14 @@ func TestPaymentMethodContracts(t *testing.T) {
 		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
 		pay := func(bearer string, method billing.PaymentMethodID, key string) (int, []byte) {
-			return a.request(t, http.MethodPost, "/v1/me/invoices", bearer, billing.CreateMyInvoiceParams{
+			return a.request(t, http.MethodPost, "/v1/me/checkout-sessions", bearer, billing.CreateMyCheckoutSessionParams{
 				Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
 				Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method},
 			}, map[string]string{"Idempotency-Key": key})
 		}
 		status, raw = pay(a.bobToken, bobCard.ID, "bob-saved-card")
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
+		invoice := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 		status, raw = save(a.bobToken, card)
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
@@ -267,7 +266,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		}
 		finished := make(chan response, 1)
 		go func() {
-			status, raw, err := a.do(t.Context(), http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "owned-card-sale"})
+			status, raw, err := a.do(t.Context(), http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "owned-card-sale"})
 			finished <- response{status, raw, err}
 		}()
 		select {
@@ -289,7 +288,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		var accepted billing.Invoice
 		require.NoError(t, json.Unmarshal(answer.raw, &accepted))
 		require.Equal(t, billing.InvoicePaid, accepted.Status)
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "owned-card-sale"})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "owned-card-sale"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var replay billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &replay))
@@ -353,8 +352,8 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.NoError(t, err)
 		price, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 		require.NoError(t, err)
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &old.ID}}
-		status, raw = nmi.request(t, http.MethodPost, "/v1/me/invoices", nmi.aliceToken, input, map[string]string{"Idempotency-Key": "removed-card-purchase"})
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &old.ID}}
+		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, input, map[string]string{"Idempotency-Key": "removed-card-purchase"})
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_stale"`)
 		journal.money(t, 0, 0)

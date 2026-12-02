@@ -325,8 +325,11 @@ func (s *solanaWorld) invoice(t *testing.T, recurring bool) billing.Invoice {
 	}
 	price, err := s.alpha.CreatePrice(t.Context(), priceInput)
 	require.NoError(t, err)
-	status, raw := s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "solana-invoice"})
-	require.Equal(t, http.StatusCreated, status, string(raw))
+	bill := billFor(t, s.authorityWorld, "solana-invoice", price.ID)
+	status, raw := s.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", s.aliceToken,
+		billing.PayInvoiceParams{Payment: billing.InvoicePaymentParams{TokenSymbol: "USDC"}, ExpectedTotal: bill.Total},
+		map[string]string{"Idempotency-Key": "solana-invoice"})
+	require.Equal(t, http.StatusOK, status, string(raw))
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
 	require.NotEqual(t, billing.InvoicePaid, invoice.Status)
@@ -712,7 +715,7 @@ func TestSolanaContracts(t *testing.T) {
 			require.NoError(t, err)
 			price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 			require.NoError(t, err)
-			status, raw := s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "wrong-chain-purchase"})
+			status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{TokenSymbol: "USDC"}}, map[string]string{"Idempotency-Key": "wrong-chain-purchase"})
 			require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 			require.Contains(t, string(raw), `"code":"payment_option_unavailable"`)
 			payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID))})

@@ -19,7 +19,7 @@ import (
 // checkoutAs opens the buyer's (token's) invoice of price from client.
 func checkoutAs(t *testing.T, a *authorityWorld, token string, price billing.PriceID, client string) billing.Invoice {
 	t.Helper()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", token, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}},
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}},
 		map[string]string{"X-Forwarded-For": viaCloudflare(client)})
 	require.Contains(t, []int{http.StatusCreated, http.StatusOK}, status, string(raw))
 	var invoice billing.Invoice

@@ -198,7 +198,7 @@ func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingBalanceTrans
 	row, err := b.q.InsertBalanceTransaction(ctx, gen.InsertBalanceTransactionParams{
 		MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Type: string(t.Type), LotID: t.Lot,
 		Amount: t.Amount, Owed: t.Owed, InvoiceID: t.Invoice, PaymentID: t.Payment,
-		Operation: string(t.Coord.Operation), Source: t.Coord.Source, SourceID: t.Coord.SourceID, Invoker: t.Invoker, Resource: t.Resource,
+		Operation: string(t.Coord.Operation), Source: t.Coord.Source, SourceID: t.Coord.SourceID, Invoker: present(t.Invoker), Resource: present(t.Resource),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		existing, err := b.q.GetBalanceTransactionAtKey(ctx, gen.GetBalanceTransactionAtKeyParams{
@@ -222,7 +222,7 @@ func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingBalanceTrans
 			return gen.BillingBalanceTransaction{}, false, fmt.Errorf("balance: lot %s is not the customer's", *t.Lot)
 		}
 	}
-	if err := b.q.AddBalance(ctx, gen.AddBalanceParams{MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Amount: t.Amount, Owed: t.Owed}); err != nil {
+	if err := b.move(ctx, t); err != nil {
 		return gen.BillingBalanceTransaction{}, false, fmt.Errorf("balance: move %s's balance: %w", t.Customer, err)
 	}
 	if err := db.RecordBalanceChange(ctx, b.q, db.BalanceChange{
@@ -232,6 +232,24 @@ func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingBalanceTrans
 		return gen.BillingBalanceTransaction{}, false, err
 	}
 	return row, true, nil
+}
+
+// move applies a posted movement to the customer's balances row, opening it
+// at the first movement in the currency.
+func (b *Book) move(ctx context.Context, t Transaction) error {
+	n, err := b.q.MoveBalance(ctx, gen.MoveBalanceParams{MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Amount: t.Amount, Owed: t.Owed})
+	if err != nil || n == 1 {
+		return err
+	}
+	return b.q.AddBalance(ctx, gen.AddBalanceParams{MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Amount: t.Amount, Owed: t.Owed})
+}
+
+// present is s, or nil when it names nothing: absent text is NULL.
+func present(s *string) *string {
+	if s == nil || *s == "" {
+		return nil
+	}
+	return s
 }
 
 // CustomerCurrency names one customer's balance in a currency.

@@ -33,7 +33,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		defer gate.unblock()
 		body, err := json.Marshal(input)
 		require.NoError(t, err)
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, child.url+"/v1/me/invoices", bytes.NewReader(body))
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, child.url+"/v1/me/checkout-sessions", bytes.NewReader(body))
 		require.NoError(t, err)
 		present(t, a.auth, request, a.aliceToken)
 		request.Header.Set("Content-Type", "application/json")

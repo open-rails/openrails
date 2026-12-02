@@ -649,7 +649,6 @@ WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND starts_at <= $4::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE($5::timestamptz, $4::timestamptz))
 ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
-FOR UPDATE
 `
 
 type ListSpendableCreditLotsParams struct {
@@ -667,9 +666,9 @@ type ListSpendableCreditLotsRow struct {
 	Available int64
 }
 
-// Live lots (started and unexpired) with units left, locked in spend order:
-// soonest expiry first. A posting through an instant draws the lots that had
-// not lapsed just before it (live_at).
+// Live lots (started and unexpired) with units left, in spend order: soonest
+// expiry first. A posting through an instant draws the lots that had not
+// lapsed just before it (live_at). Reads only; a draw locks them.
 func (q *Queries) ListSpendableCreditLots(ctx context.Context, arg ListSpendableCreditLotsParams) ([]ListSpendableCreditLotsRow, error) {
 	rows, err := q.db.Query(ctx, listSpendableCreditLots,
 		arg.MerchantID,
@@ -685,6 +684,64 @@ func (q *Queries) ListSpendableCreditLots(ctx context.Context, arg ListSpendable
 	var items []ListSpendableCreditLotsRow
 	for rows.Next() {
 		var i ListSpendableCreditLotsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Units,
+			&i.ExpiresAt,
+			&i.Available,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockSpendableCreditLots = `-- name: LockSpendableCreditLots :many
+SELECT id, units, expires_at, units_remaining AS available
+FROM billing.credit_lots
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
+  AND unit = $3::text AND units_remaining > 0
+  AND starts_at <= $4::timestamptz
+  AND (expires_at IS NULL OR expires_at > COALESCE($5::timestamptz, $4::timestamptz))
+ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
+FOR UPDATE
+`
+
+type LockSpendableCreditLotsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	AsOf       time.Time
+	LiveAt     *time.Time
+}
+
+type LockSpendableCreditLotsRow struct {
+	ID        uuid.UUID
+	Units     int64
+	ExpiresAt *time.Time
+	Available int64
+}
+
+// ListSpendableCreditLots, locked in spend order for a draw.
+func (q *Queries) LockSpendableCreditLots(ctx context.Context, arg LockSpendableCreditLotsParams) ([]LockSpendableCreditLotsRow, error) {
+	rows, err := q.db.Query(ctx, lockSpendableCreditLots,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.AsOf,
+		arg.LiveAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockSpendableCreditLotsRow
+	for rows.Next() {
+		var i LockSpendableCreditLotsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Units,

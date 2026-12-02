@@ -459,7 +459,7 @@ A price id is `product-key:price-key:v1` (`billing.ParsePriceID`). Edits are mer
 
 ## Invoices and checkout
 
-Every bill is an invoice: a purchase, a renewal OpenRails or a provider runs, a usage bill. An invoice's lines are priced and frozen; its payments are the money that moved. `status` is `open`, `paid`, `canceled`, `expired`, `void` or `uncollectible`. An invoice stays open while its payment is processing; `collection_owner` says who collects (`engine`, `nmi_schedule`, `provider`). Only a customer's own purchase (`origin: customer`) expires, a day after it is made, as a Stripe Checkout session does; a merchant invoice, a renewal and a usage bill never do. The customer's `GET /v1/me/invoices` leaves out purchases that expired unpaid; the merchant's list keeps them.
+Create a checkout session when a customer is choosing and paying for a purchase. It freezes the selected lines and total for 24 hours. Once payment succeeds, the session becomes `complete` and its `invoice_id` identifies the numbered paid invoice. Issue an invoice directly when a customer owes a bill you want them to pay later. Subscription renewals and usage bills also use invoices. Their frozen lines describe what was billed, and the payments record the money that moved.
 
 **In the browser** the signed-in customer buys with billing-ui. Your server reads
 the products it sells (`ListProducts`, `billing.BuyerPrices`) into its page:
@@ -485,70 +485,50 @@ for _, product := range listed.Items {
   fallbacks={{ ccbill: { for: ["stripe"], afterFailures: 2 } }} />
 ```
 
-A button creates the customer's invoice (`POST /v1/me/invoices`) and pays it in a
-dialog (`<InvoicePayment>`), or, on a site in `checkout.embed_origins`, frames its
-pay URL (`<EmbeddedPayment>`). Asked again for the same lines, OpenRails answers
-the customer's open invoice, so a reload or a second click pays one invoice.
-`fallbacks` keeps a PSP back until the PSPs it stands in for failed
-`afterFailures` times on the invoice. `onPaid` is a hint: confirm access from your
-own gate.
+A button opens the customer's checkout session (`POST /v1/me/checkout-sessions`) and pays it with `<CheckoutPayment>`. On a site in `checkout.embed_origins`, it can frame the session's pay URL with `<EmbeddedPayment>`. `fallbacks` offers a backup provider after the selected providers have failed `afterFailures` times on that session. `onPaid` receives the completed session. Confirm access from your server before displaying purchased content.
 
-**From your server** (and the SaaS path), create the invoice for the customer with
-a pay URL and send them there:
+**From your server**, create a checkout session with a hosted payment link and redirect the customer to that link.
 
 ```go guide:checkout
 // key is made when the buyer decides, stored, and resent on every retry.
-invoice, err := shop.CreateInvoice(ctx, key, billing.CreateInvoiceParams{
+session, err := shop.CreateCheckoutSession(ctx, key, billing.CreateCheckoutSessionParams{
 	CustomerID: customer,
 	Lines:      []billing.InvoiceLineParams{{PriceID: price}},
-	PayURL: &billing.InvoicePayURLParams{
-		SuccessURL: "https://shop.example/thanks?invoice={INVOICE_ID}",
+	PayURL: &billing.CheckoutPayURLParams{
+		SuccessURL: "https://shop.example/thanks?checkout={CHECKOUT_SESSION_ID}",
 		CancelURL:  new("https://shop.example/cart"),
 	},
 })
 if err != nil {
 	return "", err
 }
-return *invoice.PayURL, nil // redirect the buyer there
+return *session.PayURL, nil // redirect the buyer there
 ```
 
-**Checkout facts.** Pass where the customer came from as `Attribution` (`billing.InvoiceAttribution`: source, medium, campaign, term and content as your `utm_*`, referrer, affiliate; term and content are kept for your own reads, never metrics dimensions) on `CreateInvoice`, or as billing-ui's `attribution` prop on `BuyButton`, `ProductList` and `Cart`. Attribution never refuses an invoice: a field over 100 bytes, unprintable, or carrying an email address or card number is left out (null on the invoice); a referrer keeps only its host. Browser-supplied attribution is unverified: set an affiliate you pay on invoices your server creates. Staff and application reads of a checkout carry `checkout`: `customer_type` (`new`, `returning`, or `reactivated` for a former subscriber with no subscription now), `purchase_number` (the customer's paid purchases before it, plus one), `opened_at` (the payment form first loaded), `submitted_at` (the first pay request), `billing_country`, `ip_country` (`CF-IPCountry`, read only from Cloudflare's published ranges; the address is never stored), `card_country` (null until cards' issuing countries are recorded), `country` with its `country_source`, `language` and `attribution`. The customer's own reads show `checkout: null`. billing-ui sends its `BillingProvider` `locale` (or the client's `language`) as `Accept-Language`, which the invoice records. A renewal names the checkout that bought its subscription (`renewal.checkout_invoice_id`).
+Keep the creation key with the purchase and resend it on retry to recover the same session and pay URL. The session has a separate key for each payment attempt. If its response is lost, read `/{id}/collection-attempt` using the original payment key. Customer preview, create, list, read, pay, confirm and expire are under `/v1/me/checkout-sessions`. Create can use the current cart or explicit price lines, and can include payment when it also supplies the expected total and a key. Payment success emits `checkout.session.completed` with the invoice ID and `invoice.paid`. Use [events](#events) or a server-side read to verify the purchase before fulfilling it in your application.
 
-Generate the idempotency key when the buyer decides to buy, store it with the
-cart, and resend it on every retry: the same key recovers the same invoice and URL;
-a new key is a new purchase (a duplicate subscription or permanent product is
-refused, a timed pass or credit pack sells again). Fulfil on the `invoice.paid`
-event ([events](#events)) or a read of the invoice, never on billing-ui's `onPaid`
-or the redirect to `success_url`.
+**Attribution.** Pass `Attribution` on `CreateCheckoutSession` or use billing-ui's `attribution` prop on `BuyButton`, `ProductList` and `Cart`. OpenRails drops invalid fields, reduces referrers to their host, and keeps campaign term and content for merchant reads. Set commission-bearing affiliate values through your server. Merchant session reads show the checkout facts, including attribution and funnel timestamps. billing-ui sends the `BillingProvider` locale as `Accept-Language`.
 
-- The pay URL is `/pay/<invoice>#<secret>` on the deployment's **checkout origin**,
-  which must differ from the API, issuer and frontend origins: the page runs the
-  PSPs' scripts. Without one, an invoice asking for a pay URL is
-  `400 pay_url_unavailable` ([embedded.md](embedded.md),
-  [standalone.md](standalone.md#configuration-reference)).
-- `success_url` and `cancel_url` may name any https site; `{INVOICE_ID}` becomes the
-  invoice's id. The URL lasts an hour (30 minutes to 24 hours with `ExpiresAt`);
-  the invoice stays open after it. Ordinary invoice reads show `pay_url: null`.
-- `SavedPaymentMethods` offers the customer's saved cards; set it only when your
-  site signed them in. `Embedded: true` makes a URL your registered sites frame.
-- The page takes cards in the PSP's own fields, runs a bank's challenge in place,
-  offers Apple Pay and Google Pay with a Stripe `publishable_key`, and stops after
-  ten declined cards (`409 pay_url_attempts_exhausted`).
+**Hosted links.** The pay page runs on a separate checkout origin ([embedded](embedded.md#checkout-page), [standalone](standalone.md#the-payment-page)). A checkout link is `/pay/<checkout_session>#<secret>` and expires with the session. Its `success_url` and `cancel_url` can use `{CHECKOUT_SESSION_ID}`. For a bill issued through `CreateInvoice`, the link is `/pay/<invoice>#<secret>` and the placeholder is `{INVOICE_ID}`. That link lasts an hour by default, configurable from 30 minutes to 24 hours. The bill stays open after the link expires. Set `SavedPaymentMethods` only for customers your site has signed in. Set `Embedded: true` to frame the page on a registered origin.
 
-Paying in the customer's own API (`POST /v1/me/invoices` with `payment`, or `/{id}/pay`) takes exactly one of a saved card `{payment_method_id}`, a new one `{token, psp_id}`, a Solana wallet's token `{token_symbol}` or a hosted page's `{return_url}`; a card charge naming no card is `400 payment_method_required`. One provider request charges and saves a new card; a declined card is not saved. In the EEA and UK a new card is kept for later only with `reusable: true`, the customer's unticked opt-in. `requires_action` carries `next_action`: `authenticate` (run the PSP's script, then `confirm`), `redirect_to_url` (CCBill, Stripe-hosted Checkout), or `solana_pay` (a QR code or wallet link; the wallet signs a transaction OpenRails builds, and the invoice completes when it lands). A decline is `402` with the invoice open again for another card.
+**Payment.** Send one of a saved card (`payment_method_id`), a PSP token and `psp_id`, a Solana token symbol, or a return URL for a provider-hosted page. Pay requests include the expected total and an idempotency key. An action-required response can ask the customer to authenticate, follow a hosted page, or sign a Solana wallet transaction. Use confirm after they take the requested action. In the EEA and UK a new card is kept for reuse only with the customer's opt-in (`reusable: true`).
 
-**Billing fields.** As Stripe does, a new card's form asks for the billing country always and the postal code only in the US, where it is required. The merchant's `checkout.billing_fields` changes that: `country` is `required` (the default), `optional` or `hidden`; `postal_code` is `auto` (the default: the US only), `required`, `optional` or `hidden`. OpenRails enforces them on a new NMI or platform-vault card, saved (`POST /v1/me/payment-methods`) or paid with (`payment.billing_details`): a required detail that is missing is `400 billing_details_required`, its `param` naming it, and a hidden one sent is dropped before the provider sees it. Stripe's Payment Element collects a Stripe card's address by Stripe's own rules. billing-ui's card forms read the fields from `GET /v1/me/config` (`payment.billing_fields`).
+**Billing fields.** The merchant's `checkout.billing_fields` controls the billing country and postal code requested with a new card. Country defaults to required and postal code defaults to required in the US. The NMI and platform vault flows enforce these settings for card saves and pays using `payment.billing_details`. Stripe's Payment Element collects its own fields. billing-ui reads the configuration from `GET /v1/me/config`.
 
 | Method | Use it to |
 |---|---|
-| `PreviewInvoice` | price lines, with refusals and the `payment_options` that can take them |
-| `CreateInvoice` | a bill for a customer: open until paid or canceled, it never expires; only that customer pays it, signed in or through `pay_url`; takes `idempotencyKey` |
-| `GetInvoice`, `ListInvoices` | read invoices: filter by customer, price, subscription, `origin` (`customer`, `merchant`, `subscription`, `usage`), status, overdue |
-| `GetInvoiceCollectionAttempt` | the outcome of one pay attempt by its idempotency key, after a lost response |
-| `VoidInvoice` | void an open merchant invoice while its payment is idle or waiting for the customer |
-| `WaiveInvoiceBalance` | void a usage invoice and write off what it owes |
-| `MarkInvoiceUncollectible` | stop collecting and keep the debt |
-| `ListRenewals`, `GetRenewal` | renewal bills OpenRails runs |
+| `PreviewCheckoutSession` | Price the purchase and see line refusals and available payment options |
+| `CreateCheckoutSession` | Freeze a customer's purchase, optionally with a hosted link |
+| `GetCheckoutSession`, `ListCheckoutSessions` | Read customer purchases as merchant staff |
+| `GetCheckoutCollectionAttempt` | Recover the outcome of a checkout payment by its original key |
+| `ExpireCheckoutSession` | Abandon an open checkout |
+| `PreviewInvoice`, `CreateInvoice` | Price and issue a bill for separate collection |
+| `GetInvoice`, `ListInvoices` | Read bills and the paid invoices produced by checkout |
+| `GetInvoiceCollectionAttempt` | Recover the outcome of an invoice payment by its original key |
+| `VoidInvoice` | Close an open merchant bill while its payment is idle or waiting for the customer |
+| `WaiveInvoiceBalance` | Void a usage invoice and write off what it owes |
+| `MarkInvoiceUncollectible` | Stop collecting and keep the debt |
+| `ListRenewals`, `GetRenewal` | Read renewal bills OpenRails runs |
 
 ### Content-Security-Policy
 
@@ -989,7 +969,7 @@ cursor. `EventReader()` adapts the client to the helpers module's
 
 The envelope: `id`, `merchant_id`, `source`, `type`, `version`, `occurred_at`,
 `recorded_at`, `subject` and `data`, money as decimal strings. Host events are
-the `billing.HostEventType` constants: `invoice.paid`, `invoice.expired`,
+the `billing.HostEventType` constants: `checkout.session.completed`, `checkout.session.expired`, `invoice.paid`, `invoice.expired`,
 `invoice.payment_failed`, `mandate.revoked`, `delinquency.*`, `balance.low`,
 `balance.depleted`, `product.entitlements_changed`, `destructive.hold_opened`
 and `destructive.hold_cleared`, among others. Customer notices

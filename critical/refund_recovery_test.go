@@ -28,10 +28,9 @@ func purchasedSale(t *testing.T, configure ...func(*world)) (*authorityWorld, *p
 	t.Helper()
 	a, p := newPaymentWorld(t, configure...)
 	input := saleInput(t, a, p)
-	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "sale-for-refund"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "sale-for-refund"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	var invoice billing.Invoice
-	require.NoError(t, json.Unmarshal(raw, &invoice))
+	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
 	return a, p, invoice

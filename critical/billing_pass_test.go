@@ -143,10 +143,10 @@ func passRan(t *testing.T, fleet *river.Client[pgx.Tx], event *river.Event) bool
 }
 
 // openInvoices counts the invoices still open in storage.
-func openInvoices(t *testing.T, w *world) int {
+func openCheckoutSessions(t *testing.T, w *world) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "invoices"}.Sanitize()+" WHERE status = 'open'").Scan(&n))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "checkout_sessions"}.Sanitize()+" WHERE status = 'open'").Scan(&n))
 	return n
 }
 
@@ -160,7 +160,7 @@ func blockedBy(t *testing.T, w *world, holder int32) int {
 
 // holdInvoice locks the invoice's row, as a writer would, until unlock: a pass
 // reaching it waits.
-func holdInvoice(t *testing.T, w *world, invoice billing.InvoiceID) (holder int32, unlock func()) {
+func holdCheckoutSession(t *testing.T, w *world, invoice billing.CheckoutSessionID) (holder int32, unlock func()) {
 	t.Helper()
 	conn, err := w.pool.Acquire(t.Context())
 	require.NoError(t, err)
@@ -174,7 +174,7 @@ func holdInvoice(t *testing.T, w *world, invoice billing.InvoiceID) (holder int3
 		})
 	}
 	t.Cleanup(unlock)
-	_, err = tx.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{w.schema, "invoices"}.Sanitize()+" WHERE id = $1 FOR UPDATE", invoice.UUID())
+	_, err = tx.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{w.schema, "checkout_sessions"}.Sanitize()+" WHERE id = $1 FOR UPDATE", invoice.UUID())
 	require.NoError(t, err)
 	require.NoError(t, tx.QueryRow(t.Context(), "SELECT pg_backend_pid()").Scan(&holder))
 	return holder, unlock
@@ -383,16 +383,16 @@ func TestBillingPass(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "tidied-invoice", 9_990_000, nil)
 		invoice := openPurchase(t, a, price.ID, 1)
-		expires := *invoice.ExpiresAt
+		expires := invoice.ExpiresAt
 		advanceTo(a.world, expires.Add(time.Minute))
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: 9_990_000, Payment: billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "past-expiry"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: 9_990_000, Payment: billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "past-expiry"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
-		require.Contains(t, string(raw), `"code":"invoice_not_payable"`, "past its expiry an invoice is not payable, pass or no pass")
+		require.Contains(t, string(raw), `"code":"checkout_session_not_payable"`, "past its expiry an invoice is not payable, pass or no pass")
 		advanceTo(a.world, nextHour(expires))
 		require.False(t, runPass(t, fleet))
-		expired, err := a.alphaRemote.GetInvoice(t.Context(), invoice.ID)
+		expired, err := a.alphaRemote.GetCheckoutSession(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.InvoiceExpired, expired.Status)
+		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 		require.Empty(t, p.effects(t))
 	})
 	t.Run("OR-J04-S37/an-invoice-expiry-backlog-past-one-batch-drains-in-one-pass", func(t *testing.T) {
@@ -404,11 +404,11 @@ func TestBillingPass(t *testing.T) {
 		// quantities, each its own checkout.
 		var expires time.Time
 		for i := range 201 {
-			expires = *openPurchase(t, a, price.ID, i+1).ExpiresAt
+			expires = openPurchase(t, a, price.ID, i+1).ExpiresAt
 		}
 		advanceTo(a.world, nextHour(expires))
 		require.False(t, runPass(t, fleet))
-		require.Zero(t, openInvoices(t, a.world), "one pass expires the whole backlog")
+		require.Zero(t, openCheckoutSessions(t, a.world), "one pass expires the whole backlog")
 		require.Empty(t, p.effects(t))
 	})
 	t.Run("OR-J04-S38/a-pass-that-starts-while-one-runs-exits", func(t *testing.T) {
@@ -416,7 +416,7 @@ func TestBillingPass(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "overlapped-invoice", 9_990_000, nil)
 		invoice := openPurchase(t, a, price.ID, 1)
-		advanceTo(a.world, nextHour(*invoice.ExpiresAt))
+		advanceTo(a.world, nextHour(invoice.ExpiresAt))
 		// The first pass reaches the invoice and waits on it.
 		conn, err := a.pool.Acquire(t.Context())
 		require.NoError(t, err)
@@ -424,7 +424,7 @@ func TestBillingPass(t *testing.T) {
 		tx, err := conn.Begin(t.Context())
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		_, err = tx.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" WHERE id = $1 FOR UPDATE", invoice.ID.UUID())
+		_, err = tx.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{a.schema, "checkout_sessions"}.Sanitize()+" WHERE id = $1 FOR UPDATE", invoice.ID.UUID())
 		require.NoError(t, err)
 		var holder int32
 		require.NoError(t, tx.QueryRow(t.Context(), "SELECT pg_backend_pid()").Scan(&holder))
@@ -434,7 +434,7 @@ func TestBillingPass(t *testing.T) {
 		require.NoError(t, err)
 		require.Eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond)
 		passExits(t, fleet)
-		require.Equal(t, 1, openInvoices(t, a.world), "it ran no scan")
+		require.Equal(t, 1, openCheckoutSessions(t, a.world), "it ran no scan")
 		require.NoError(t, tx.Rollback(t.Context()))
 		deadline := time.NewTimer(60 * time.Second)
 		defer deadline.Stop()
@@ -449,15 +449,15 @@ func TestBillingPass(t *testing.T) {
 				t.Fatal("the first pass did not finish")
 			}
 		}
-		require.Zero(t, openInvoices(t, a.world), "the first pass takes what is due")
+		require.Zero(t, openCheckoutSessions(t, a.world), "the first pass takes what is due")
 	})
 	t.Run("OR-J04-S80/two-passes-started-together-one-scans-the-other-exits-and-neither-holds-a-session", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, withTaggedSessions)
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "raced-invoice", 9_990_000, nil)
 		invoice := openPurchase(t, a, price.ID, 1)
-		advanceTo(a.world, nextHour(*invoice.ExpiresAt))
-		holder, unlock := holdInvoice(t, a.world, invoice.ID)
+		advanceTo(a.world, nextHour(invoice.ExpiresAt))
+		holder, unlock := holdCheckoutSession(t, a.world, invoice.ID)
 		defer unlock()
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
@@ -469,7 +469,7 @@ func TestBillingPass(t *testing.T) {
 		require.False(t, reported(t, a.world, exited.Job.ID), "the pass that found the other running exits without a report")
 		require.Eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond, "the other scans")
 		require.Equal(t, 1, blockedBy(t, a.world, holder), "and only it")
-		require.Equal(t, 1, openInvoices(t, a.world))
+		require.Equal(t, 1, openCheckoutSessions(t, a.world))
 		require.Equal(t, 1, liveLeases(t, a.world, "openrails.billing_pass.run"))
 		require.Zero(t, heldSessions(t, a.world), "the running pass holds a lease row, not a session")
 		unlock()
@@ -477,7 +477,7 @@ func TestBillingPass(t *testing.T) {
 		ran := awaitAnyJob(t, events, ids)
 		require.Equal(t, river.EventKindJobCompleted, ran.Kind)
 		require.True(t, reported(t, a.world, ran.Job.ID))
-		require.Zero(t, openInvoices(t, a.world), "the running pass takes what is due")
+		require.Zero(t, openCheckoutSessions(t, a.world), "the running pass takes what is due")
 		require.Zero(t, liveLeases(t, a.world, "openrails.billing_pass.run"), "and frees its lease")
 	})
 	t.Run("OR-J04-S81/a-dead-passs-lease-lapses-and-the-next-pass-runs", func(t *testing.T) {
@@ -485,7 +485,7 @@ func TestBillingPass(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "after-a-crash", 9_990_000, nil)
 		purchase := openPurchase(t, a, price.ID, 1)
-		advanceTo(a.world, nextHour(*purchase.ExpiresAt))
+		advanceTo(a.world, nextHour(purchase.ExpiresAt))
 		// A pass whose process dies stops renewing its lease and never frees it.
 		alive, die := context.WithCancel(t.Context())
 		dead, err := worldDB(t, a.world).TryPassLease(alive, "openrails.billing_pass", 5*time.Second)
@@ -493,10 +493,10 @@ func TestBillingPass(t *testing.T) {
 		require.NotNil(t, dead)
 		die()
 		passExits(t, fleet)
-		require.Equal(t, 1, openInvoices(t, a.world), "and runs no scan")
+		require.Equal(t, 1, openCheckoutSessions(t, a.world), "and runs no scan")
 		require.Eventually(t, func() bool { return liveLeases(t, a.world, "openrails.billing_pass.run") == 0 }, 20*time.Second, 100*time.Millisecond, "the dead pass's lease lapses")
 		require.False(t, runPass(t, fleet))
-		require.Zero(t, openInvoices(t, a.world), "the next pass takes what is due")
+		require.Zero(t, openCheckoutSessions(t, a.world), "the next pass takes what is due")
 		require.Zero(t, liveLeases(t, a.world, "openrails.billing_pass.run"))
 	})
 	t.Run("OR-J04-S47/the-next-pass-takes-what-a-failed-or-missed-pass-left-due", func(t *testing.T) {
@@ -518,7 +518,7 @@ func TestBillingPass(t *testing.T) {
 		require.True(t, runPass(t, fleet), "a scan that fails fails the pass")
 		renewalSettled(t, a, p, sub, due)
 		require.Zero(t, lotExpired(t, a.alpha, lots[0].ID))
-		tidied, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"invoice.expired"}, Limit: 10})
+		tidied, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"checkout.session.expired"}, Limit: 10})
 		require.NoError(t, err)
 		require.Len(t, tidied.Events, 1, "the scans after the failed one still run")
 		require.Equal(t, invoice.ID.String(), tidied.Events[0].Subject.ID)

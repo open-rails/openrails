@@ -115,8 +115,14 @@ func TestCredits(t *testing.T) {
 		require.Len(t, grants, 1)
 		require.True(t, grants[0].Replayed)
 
+		// A balance is the customer's own: a grant it cannot hold is refused.
+		full := billing.CustomerID(uuid.New())
 		_, err = a.alphaRemote.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{
-			CustomerID: billing.CustomerID(uuid.New()), Currency: "USD", Amount: math.MaxInt64,
+			CustomerID: full, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "before-overflow",
+		}})
+		require.NoError(t, err)
+		_, err = a.alphaRemote.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{
+			CustomerID: full, Currency: "USD", Amount: math.MaxInt64 - 999,
 			Source: "critical", SourceID: "overflow",
 		}})
 		failure := requireCode(t, err, billing.CodeInvalidParam)

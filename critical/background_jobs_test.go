@@ -362,18 +362,17 @@ func TestBackgroundJobs(t *testing.T) {
 		require.NoError(t, fleet.Start(t.Context()))
 		_, price := publicSale(t, a, "retained-invoice", 9_990_000, nil)
 		unpaid := openPurchase(t, a, price.ID, 1)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+unpaid.ID.String()+"/cancel", a.aliceToken, nil)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+unpaid.ID.String()+"/expire", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		challenged := saleInput(t, a, p)
 		p.core.SetDecline("4242", "auth")
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, challenged, map[string]string{"Idempotency-Key": "abandoned-challenge"})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, challenged, map[string]string{"Idempotency-Key": "abandoned-challenge"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var waiting billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &waiting))
+		waiting := readCheckout(t, raw)
 		require.Equal(t, billing.InvoicePaymentRequiresAction, waiting.Payment.Status)
 		attempt := func() string {
 			var state string
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "collection_attempts"}.Sanitize()+" WHERE invoice_id = $1", waiting.ID.UUID()).Scan(&state))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "collection_attempts"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&state))
 			return state
 		}
 		require.Contains(t, []string{"created", "requires_action"}, attempt())
@@ -407,15 +406,15 @@ func TestBackgroundJobs(t *testing.T) {
 
 		w.clock.Advance(91 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		_, err = a.alphaRemote.GetInvoice(t.Context(), unpaid.ID)
+		_, err = a.alphaRemote.GetCheckoutSession(t.Context(), unpaid.ID)
 		require.NoError(t, err, "the invoice expiry deletes nothing")
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
-		_, err = a.alphaRemote.GetInvoice(t.Context(), unpaid.ID)
+		_, err = a.alphaRemote.GetCheckoutSession(t.Context(), unpaid.ID)
 		require.NoError(t, err, "an unpaid closed invoice is kept 397 days")
 		require.Zero(t, leaseCount(), "a lease 61 days past its last sync is deleted")
 		w.clock.Advance(307 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
-		_, err = a.alphaRemote.GetInvoice(t.Context(), unpaid.ID)
+		_, err = a.alphaRemote.GetCheckoutSession(t.Context(), unpaid.ID)
 		require.ErrorIs(t, err, billing.ErrNotFound)
 	})
 	t.Run("OR-J29-S40/cleanup-continues-past-a-full-batch-of-merchants", func(t *testing.T) {

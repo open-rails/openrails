@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -25,11 +24,10 @@ func TestCheckout(t *testing.T) {
 		before, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
 		token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID, Quantity: ptr(3)}}, ExpectedTotal: ptr(int64(29_970_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "purchase-once"})
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID, Quantity: ptr(3)}}, ExpectedTotal: ptr(int64(29_970_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "purchase-once"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
+		invoice := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.Equal(t, billing.InvoicePaymentSucceeded, invoice.Payment.Status)
 		require.EqualValues(t, 29_970_000, invoice.Total)
@@ -75,11 +73,10 @@ func TestCheckout(t *testing.T) {
 		require.Equal(t, 1, completed)
 		// A card kept for this purchase only still names the card it charged.
 		once := provider.core.NewPaymentMethod(stripemock.Card{Brand: "mastercard", Last4: "4444"})
-		input = billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(false), Payment: &billing.InvoicePaymentParams{Token: once}}
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "purchase-unkept-card"})
+		input = billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(false), Payment: &billing.InvoicePaymentParams{Token: once}}
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "purchase-unkept-card"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var unkept billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &unkept))
+		unkept := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, billing.InvoicePaid, unkept.Status)
 		money, err = a.alpha.GetPayment(t.Context(), *unkept.Payment.PaymentID)
 		require.NoError(t, err)
@@ -93,12 +90,11 @@ func TestCheckout(t *testing.T) {
 		require.NoError(t, err)
 		nmiPrice, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: nmiProduct.ID, Key: "nmi-download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
 		require.NoError(t, err)
-		input = billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: nmiPrice.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(false),
+		input = billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: nmiPrice.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(false),
 			Payment: &billing.InvoicePaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "mastercard", Last4: "5454", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
-		status, raw = nmi.request(t, http.MethodPost, "/v1/me/invoices", nmi.aliceToken, input, map[string]string{"Idempotency-Key": "nmi-unkept-card"})
+		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, input, map[string]string{"Idempotency-Key": "nmi-unkept-card"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var nmiInvoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &nmiInvoice))
+		nmiInvoice := paidCheckoutInvoice(t, nmi, raw)
 		require.Equal(t, billing.InvoicePaid, nmiInvoice.Status, string(raw))
 		money, err = nmi.alpha.GetPayment(t.Context(), *nmiInvoice.Payment.PaymentID)
 		require.NoError(t, err)

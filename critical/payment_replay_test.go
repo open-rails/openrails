@@ -15,13 +15,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func saleInput(t *testing.T, a *authorityWorld, p *providerLedger) billing.CreateMyInvoiceParams {
+func saleInput(t *testing.T, a *authorityWorld, p *providerLedger) billing.CreateMyCheckoutSessionParams {
 	t.Helper()
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "sale", DisplayName: "Sale", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"sale:owned"}})
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sale", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 	require.NoError(t, err)
-	return billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	return billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 }
 
 func TestPaymentReplay(t *testing.T) {
@@ -75,33 +75,30 @@ func TestPaymentReplay(t *testing.T) {
 		for range 2 {
 			go func() {
 				<-start
-				s, b, e := a.do(t.Context(), http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "concurrent-purchase"})
+				s, b, e := a.do(t.Context(), http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "concurrent-purchase"})
 				results <- result{s, b, e}
 			}()
 		}
 		close(start)
-		var accepted []billing.Invoice
+		var accepted []billing.CheckoutSession
 		observed := []result{<-results, <-results}
 		for _, r := range observed {
 			require.NoError(t, r.err)
 			if r.status == http.StatusConflict {
-				require.Contains(t, string(r.raw), `"code":"idempotency_key_in_use"`)
+				require.Contains(t, string(r.raw), "payment_in_progress")
 				continue
 			}
-			require.Equal(t, http.StatusCreated, r.status, string(r.raw))
-			var invoice billing.Invoice
-			require.NoError(t, json.Unmarshal(r.raw, &invoice))
-			accepted = append(accepted, invoice)
+			require.Contains(t, []int{http.StatusCreated, http.StatusOK}, r.status, string(r.raw))
+			accepted = append(accepted, readCheckout(t, r.raw))
 		}
 		require.NotEmpty(t, accepted)
 		for _, invoice := range accepted {
 			require.Equal(t, accepted[0].ID, invoice.ID)
 		}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "concurrent-purchase"})
-		require.Equal(t, http.StatusCreated, status, "idempotent replay preserves the original status and body: "+string(raw))
-		var replay billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &replay))
-		require.Equal(t, accepted[0].ID, replay.ID)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "concurrent-purchase"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		replay := paidCheckoutInvoice(t, a, raw)
+		require.Equal(t, &accepted[0].ID, replay.CheckoutSessionID)
 		require.Equal(t, billing.InvoicePaid, replay.Status)
 		effects := p.effects(t)
 		require.Len(t, effects, 1)
@@ -114,14 +111,13 @@ func TestPaymentReplay(t *testing.T) {
 	t.Run("OR-J10-S03/accepted-key-refuses-changed-purchase", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		input := saleInput(t, a, p)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "meaning-of-purchase"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "meaning-of-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var first billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &first))
+		first := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, billing.InvoicePaid, first.Status)
 		input.Lines[0].Quantity = ptr(2)
 		input.ExpectedTotal = ptr(int64(60_000_000))
-		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "meaning-of-purchase"})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "meaning-of-purchase"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"idempotency_key_reused"`)
 		effects := p.effects(t)

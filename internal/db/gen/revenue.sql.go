@@ -140,7 +140,7 @@ func (q *Queries) GetPurchaseAccessByPayment(ctx context.Context, arg GetPurchas
 }
 
 const listInvoiceReceipts = `-- name: ListInvoiceReceipts :many
-SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.list_amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.credit_adjustment_units, p.discount_code, p.discount_reason, p.discount_metadata, p.metadata, p.purchased_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.attempt_kind, p.failure_code, p.failure_reason, p.reversal_kind, p.token_type, p.deleted_at, p.money_movement, p.invoice_id, p.quantity, p.refund_reason, p.payment_method_id FROM billing.payments p
+SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.list_amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.credit_adjustment_units, p.discount_code, p.discount_reason, p.discount_metadata, p.metadata, p.purchased_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.attempt_kind, p.failure_code, p.failure_reason, p.reversal_kind, p.token_type, p.deleted_at, p.money_movement, p.invoice_id, p.checkout_session_id, p.quantity, p.refund_reason, p.payment_method_id FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id
 WHERE p.merchant_id = $1::uuid AND p.invoice_id = $2::uuid
   AND p.amount > 0 AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL
@@ -197,6 +197,7 @@ func (q *Queries) ListInvoiceReceipts(ctx context.Context, arg ListInvoiceReceip
 			&i.DeletedAt,
 			&i.MoneyMovement,
 			&i.InvoiceID,
+			&i.CheckoutSessionID,
 			&i.Quantity,
 			&i.RefundReason,
 			&i.PaymentMethodID,
@@ -260,27 +261,32 @@ const setInvoiceLineService = `-- name: SetInvoiceLineService :execrows
 UPDATE billing.invoice_lines
 SET service_starts_at = $1::timestamptz, service_ends_at = $2::timestamptz,
     service_ended_at = CASE WHEN $3::timestamptz < $2::timestamptz
-        THEN GREATEST($3::timestamptz, $1::timestamptz) END
-WHERE merchant_id = $4::uuid AND id = $5::uuid AND service_starts_at IS NULL
+        THEN GREATEST($3::timestamptz, $1::timestamptz) END,
+    product_access_id = COALESCE(product_access_id, $4::uuid)
+WHERE merchant_id = $5::uuid AND id = $6::uuid AND service_starts_at IS NULL
 `
 
 type SetInvoiceLineServiceParams struct {
-	StartsAt   time.Time
-	EndsAt     time.Time
-	EndedAt    *time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
+	StartsAt        time.Time
+	EndsAt          time.Time
+	EndedAt         *time.Time
+	ProductAccessID *uuid.UUID
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
 }
 
 // Revenue's facts on invoice lines: the service a paid line sells, set by
 // fulfilment, and an early end, set by the end hooks. Revenue itself is
 // computed on read (internal/modules/money/revenue).
-// Records the service a paid line sells, once.
+// Records the service a paid line sells, once, and the access window that
+// serves it when the line does not name it yet: its end hooks find the line
+// by it.
 func (q *Queries) SetInvoiceLineService(ctx context.Context, arg SetInvoiceLineServiceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setInvoiceLineService,
 		arg.StartsAt,
 		arg.EndsAt,
 		arg.EndedAt,
+		arg.ProductAccessID,
 		arg.MerchantID,
 		arg.ID,
 	)

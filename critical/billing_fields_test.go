@@ -66,7 +66,7 @@ func (s *billingShop) save(t *testing.T, details *billing.BillingDetails) (int, 
 // also vaults it with its billing.
 func (s *billingShop) buy(t *testing.T, details *billing.BillingDetails, key string) (int, []byte) {
 	t.Helper()
-	return s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: s.price}}, ExpectedTotal: ptr(int64(10_000_000)),
+	return s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: s.price}}, ExpectedTotal: ptr(int64(10_000_000)),
 		Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: s.token(), BillingDetails: details}}, map[string]string{"Idempotency-Key": key})
 }
 
@@ -122,7 +122,7 @@ func TestBillingFields(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, invoices.Items, "a refused one-call buy makes no invoice")
 
-		status, raw = s.request(t, http.MethodPost, "/v1/me/invoices", s.aliceToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: s.price}}})
+		status, raw = s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: s.price}}})
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
 		var invoice billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &invoice))

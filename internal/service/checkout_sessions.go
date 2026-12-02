@@ -5,20 +5,25 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // PreviewCheckoutSession prices the customer's cart or the given lines.
@@ -80,6 +85,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
 		return nil, false, false, err
 	}
+	var pay invoicePayment
 	if p.Payment != nil {
 		switch {
 		case p.PayURL != nil:
@@ -89,7 +95,8 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 		case key == "":
 			return nil, false, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required with a payment.")
 		}
-		if _, err := readInvoicePayment(p.Payment, p.Reusable); err != nil {
+		pay, err = readInvoicePayment(p.Payment, p.Reusable)
+		if err != nil {
 			return nil, false, false, err
 		}
 	}
@@ -100,7 +107,12 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 	facts.Attribution = s.attribution(ctx, p.Attribution)
 	in := checkout.CreateInput{
 		CustomerID: actor.Customer.UUID(), Origin: billing.CheckoutSessionOriginCustomer, Lines: p.Lines, FromCart: p.Cart,
-		ExpectedTotal: p.ExpectedTotal, Facts: facts, Charge: p.Payment != nil,
+		ExpectedTotal: p.ExpectedTotal, Facts: facts,
+	}
+	if p.Payment != nil {
+		in.CheckPayment = func(ctx context.Context, quote *invoices.Quote) error {
+			return s.checkoutPaymentUsable(ctx, quote, pay, actor.Customer)
+		}
 	}
 	if key != "" {
 		in.Key = "customer:" + actor.Customer.String() + ":" + key
@@ -143,6 +155,62 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 	view, err := s.checkoutView(ctx, session, &actor)
 	s.showNewCheckoutURL(ctx, view, url)
 	return view, replayed, false, err
+}
+
+// checkoutPaymentUsable verifies that the supplied payment can collect the
+// quote before its session is written or another session's claim is replaced.
+func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quote, pay invoicePayment, customer billing.CustomerID) error {
+	_, inexact := moneyutil.NativeToRailMinorExact(quote.Currency, quote.Total)
+	if pay.solana == nil && pay.hosted == nil && inexact != nil {
+		return invoices.ErrOptionMissing
+	}
+	options, err := s.rt.CollectionAttemptService.CustomerInvoiceOptions(ctx, customer.UUID(), quote.Prices(), quote.Products())
+	if err != nil {
+		return err
+	}
+	switch {
+	case pay.card != nil:
+		option, err := payment.NewCardOption(options, pay.card.PSPID)
+		if err != nil {
+			return err
+		}
+		_, err = s.rt.CollectionAttemptService.NewCardBilling(ctx, *option, pay.card.Billing)
+		return err
+	case pay.solana != nil:
+		_, err := payment.SolanaOption(options, pay.solana.PSPID)
+		return err
+	case pay.hosted != nil:
+		if err := s.rt.CollectionAttemptService.CheckReturnURL(ctx, pay.hosted.ReturnURL); err != nil {
+			return err
+		}
+		option, err := payment.HostedOption(options, pay.hosted.PSPID)
+		if err != nil {
+			return err
+		}
+		if inexact != nil && models.Rail(option.Rail) != models.RailCCBill {
+			return invoices.ErrOptionMissing
+		}
+		return nil
+	}
+	pm, err := s.rt.PaymentMethodService.ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
+	if err != nil {
+		return fmt.Errorf("%w: %w", payment.ErrPaymentMethodStale, err)
+	}
+	if pm.Status != paymentmethods.StatusActive {
+		return fmt.Errorf("%w: the card is %s", payment.ErrPaymentMethodStale, pm.Status)
+	}
+	for _, o := range options {
+		if models.BasisTheoryCustody(pm.Custodian) {
+			if slices.Contains(o.SavedPaymentMethodIDs, pay.method) {
+				return nil
+			}
+			continue
+		}
+		if strings.EqualFold(string(pm.Rail), o.Rail) && pm.ChargeableOn(o.PSPID) {
+			return nil
+		}
+	}
+	return invoices.ErrOptionMissing
 }
 
 // CreateMerchantCheckoutSession prepares a purchaser's checkout from the
@@ -360,6 +428,10 @@ func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor
 	}
 	defer release()
 	session, err := s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())
+	if err != nil {
+		return nil, err
+	}
+	session, err = s.rt.Checkouts.ExpireIfDue(ctx, session)
 	if err != nil {
 		return nil, err
 	}

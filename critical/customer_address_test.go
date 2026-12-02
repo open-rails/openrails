@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"testing"
@@ -33,12 +32,11 @@ func TestCustomerAddress(t *testing.T) {
 		require.NoError(t, err)
 
 		// Alice buys in person through a trusted proxy: the sale names her address.
-		buy := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, buy, map[string]string{"Idempotency-Key": "addressed-purchase", "X-Forwarded-For": "203.0.113.7"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "addressed-purchase", "X-Forwarded-For": "203.0.113.7"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		var invoice billing.Invoice
-		require.NoError(t, json.Unmarshal(raw, &invoice))
+		invoice := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 		sales := sent("sale", false)
 		require.Len(t, sales, 1)

@@ -233,6 +233,15 @@ func TestCustomerBindingContracts(t *testing.T) {
 		voided, err := w.alpha.VoidInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, voided.Status)
+		session, err := w.alpha.CreateCheckoutSession(t.Context(), "standalone-mapped-checkout", billing.CreateCheckoutSessionParams{
+			CustomerID: customer, Lines: []billing.InvoiceLineParams{{PriceID: price.ID}},
+		})
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
+		require.Contains(t, w.hostResult(t, removeMerchant, nil), "open checkouts")
+		expired, err := w.alpha.ExpireCheckoutSession(t.Context(), session.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 		require.Empty(t, w.hostResult(t, removeMerchant, nil))
 		status, raw = w.request(t, http.MethodGet, path, w.AliceToken, nil)
 		require.Equal(t, http.StatusForbidden, status, string(raw))

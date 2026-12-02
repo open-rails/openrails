@@ -47,7 +47,7 @@ func TestFinancialFailures(t *testing.T) {
 			return err
 		}
 		t.Cleanup(func() { require.NoError(t, remove(context.Background())) })
-		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "storage-abort-sale"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "storage-abort-sale"})
 		if status < 400 {
 			var response billing.Invoice
 			require.NoError(t, json.Unmarshal(raw, &response))
@@ -95,7 +95,7 @@ func TestFinancialFailures(t *testing.T) {
 		status, refused := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, map[string]any{"psp_id": psps.Items[0].ID, "pan": pan, "cvc": cvc})
 		require.Equal(t, http.StatusBadRequest, status, string(refused))
 		input := saleInput(t, a, p)
-		status, purchase := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "redacted-purchase"})
+		status, purchase := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "redacted-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(purchase))
 		var outputs bytes.Buffer
 		outputs.Write(refused)
