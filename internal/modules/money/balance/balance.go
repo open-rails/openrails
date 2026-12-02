@@ -181,7 +181,7 @@ func (b *Book) LockCustomer(ctx context.Context, customer uuid.UUID) error {
 }
 
 // Post is the one durable balance write. Under the customer's lock it
-// inserts the transaction at its key; applied is true when this call
+// inserts the transaction at its key, dated on the book's clock; applied is true when this call
 // inserted it, drawing its lot by a negative amount and moving the
 // customer's balance and owed. A replay moves nothing and returns the
 // transaction that landed, even if the original emptied the balance.
@@ -195,10 +195,12 @@ func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingBalanceTrans
 	if err := b.LockCustomer(ctx, t.Customer); err != nil {
 		return gen.BillingBalanceTransaction{}, false, err
 	}
+	at := b.now().UTC().Truncate(time.Microsecond)
 	row, err := b.q.InsertBalanceTransaction(ctx, gen.InsertBalanceTransactionParams{
 		MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Type: string(t.Type), LotID: t.Lot,
 		Amount: t.Amount, Owed: t.Owed, InvoiceID: t.Invoice, PaymentID: t.Payment,
 		Operation: string(t.Coord.Operation), Source: t.Coord.Source, SourceID: t.Coord.SourceID, Invoker: present(t.Invoker), Resource: present(t.Resource),
+		OccurredAt: at,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		existing, err := b.q.GetBalanceTransactionAtKey(ctx, gen.GetBalanceTransactionAtKeyParams{
@@ -214,7 +216,7 @@ func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingBalanceTrans
 		return gen.BillingBalanceTransaction{}, false, fmt.Errorf("balance: post %s %s: %w", t.Type, t.Coord, err)
 	}
 	if t.Amount < 0 && t.Lot != nil {
-		n, err := b.q.DrawCreditLot(ctx, gen.DrawCreditLotParams{MerchantID: b.merchant, ID: *t.Lot, CustomerID: t.Customer, Units: -t.Amount})
+		n, err := b.q.DrawCreditLot(ctx, gen.DrawCreditLotParams{MerchantID: b.merchant, ID: *t.Lot, CustomerID: t.Customer, Units: -t.Amount, At: at})
 		if err != nil {
 			return gen.BillingBalanceTransaction{}, false, fmt.Errorf("balance: draw lot %s: %w", *t.Lot, err)
 		}

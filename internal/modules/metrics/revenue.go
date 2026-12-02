@@ -124,12 +124,15 @@ ORDER BY p.purchased_at, p.id`
 FROM bills b
 JOIN billing.payments p ON p.merchant_id = b.merchant_id AND p.invoice_id = b.id
 JOIN billing.credit_lots lot ON lot.merchant_id = p.merchant_id AND lot.payment_id = p.id AND lot.paid_amount IS NOT NULL
-LEFT JOIN billing.balance_transactions x ON x.merchant_id = lot.merchant_id AND x.lot_id = lot.id AND x.type = 'refund'
-    AND EXISTS (SELECT 1 FROM billing.payments r WHERE r.merchant_id = x.merchant_id AND r.id = x.payment_id AND r.refunded_payment_id = lot.payment_id)`
+LEFT JOIN LATERAL (
+    SELECT x.merchant_id, x.lot_id, x.payment_id, x.amount, x.created_at, x.id FROM billing.balance_transactions x
+    JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payment_id
+    WHERE x.merchant_id = lot.merchant_id AND x.lot_id = lot.id AND x.type = 'refund' AND r.refunded_payment_id = lot.payment_id
+) x ON true`
 
 	// revenueUnitSQL: the lots' money each line priced in a merchant's unit
 	// was paid with, by spend.
-	revenueUnitSQL = revenueScope + `SELECT x.invoice_id, x.source_id, x.amount, x.created_at, lot.paid_amount, COALESCE(lot.paid_currency, lot.unit), lot.units, lot.source,
+	revenueUnitSQL = revenueScope + `SELECT x.invoice_id, x.source_id, x.amount, x.occurred_at, lot.paid_amount, COALESCE(lot.paid_currency, lot.unit), lot.units, lot.source,
        (SELECT COALESCE(sum(y.amount), 0) FROM billing.balance_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.lot_id = x.lot_id AND (y.created_at, y.id) < (x.created_at, x.id))::bigint
 FROM bills b
@@ -145,10 +148,10 @@ JOIN billing.provider_bills pb ON pb.merchant_id = b.merchant_id AND pb.invoice_
 WHERE pb.settled_at IS NOT NULL
 ORDER BY pb.invoice_id, pb.settled_at, pb.created_at`
 
-	// revenueMovesSQL: the balance movements dated in [$2, $3), with the lot
+	// revenueMovesSQL: the balance movements that happened in [$2, $3), with the lot
 	// each names and, for a reversal's withdrawal, whether the lot is the
 	// reversed purchase's own (its cash returns the money).
-	revenueMovesSQL = `SELECT x.type, x.currency, x.amount, x.owed, x.created_at, x.invoice_id IS NOT NULL,
+	revenueMovesSQL = `SELECT x.type, x.currency, x.amount, x.owed, x.occurred_at, x.invoice_id IS NOT NULL,
        lot.paid_amount, COALESCE(lot.paid_currency, lot.unit), lot.units, COALESCE(lot.source, ''), COALESCE('prod_' || lot.product_id::text, ''),
        COALESCE((SELECT sum(y.amount) FROM billing.balance_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.lot_id = x.lot_id AND (y.created_at, y.id) < (x.created_at, x.id)), 0)::bigint,
@@ -157,7 +160,7 @@ FROM billing.balance_transactions x
 LEFT JOIN billing.credit_lots lot ON lot.merchant_id = x.merchant_id AND lot.id = x.lot_id
 LEFT JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payment_id AND x.type = 'refund'
 LEFT JOIN billing.invoices ri ON ri.merchant_id = r.merchant_id AND ri.id = r.invoice_id
-WHERE x.merchant_id = $1 AND x.created_at >= $2 AND x.created_at < $3`
+WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 
 	// revenueOwedSQL: usage owed as it accrued, dated in [$2, $3).
 	revenueOwedSQL = `SELECT o.currency, o.accrued_at, o.amount FROM billing.owed_items o
@@ -180,21 +183,26 @@ WHERE r.reversal_kind IS NOT NULL AND r.status = 'succeeded' AND r.deleted_at IS
 ORDER BY r.refunded_payment_id, r.created_at, r.id`
 
 	// revenueLotsSQL: the lots with money (bought, or usage given back in a
-	// currency) open at $2 and made before $3, with their movements.
-	revenueLotsSQL = `SELECT lot.id, lot.paid_amount, COALESCE(lot.paid_currency, lot.unit), lot.units, lot.source, COALESCE('prod_' || lot.product_id::text, ''), x.amount, x.created_at
+	// currency) open at $2, with their movements before $3.
+	revenueLotsSQL = `SELECT lot.id, lot.paid_amount, COALESCE(lot.paid_currency, lot.unit), lot.units, lot.source, COALESCE('prod_' || lot.product_id::text, ''), x.amount, x.occurred_at
 FROM billing.credit_lots lot
-JOIN billing.balance_transactions x ON x.merchant_id = lot.merchant_id AND x.lot_id = lot.id
-WHERE lot.merchant_id = $1 AND COALESCE(lot.emptied_at, 'infinity'::timestamptz) > $2 AND lot.created_at < $3
+JOIN billing.balance_transactions x ON x.merchant_id = lot.merchant_id AND x.lot_id = lot.id AND x.occurred_at < $3
+WHERE lot.merchant_id = $1 AND COALESCE(lot.emptied_at, 'infinity'::timestamptz) > $2
   AND (lot.paid_amount IS NOT NULL OR lot.source = 'usage_reversal')
 ORDER BY lot.id, x.created_at, x.id`
 
 	// revenueHeldSQL: credit held and usage owed in each currency as each edge
-	// passes: today's balances less what moved from the edge on.
-	revenueHeldSQL = `SELECT e.edge, b.currency, (b.amount - COALESCE(f.amount, 0))::bigint, (b.owed - COALESCE(f.owed, 0))::bigint
+	// passes: today's balances less what moved from the edge on. Usage owed
+	// is dated as it accrued (its owed items), as revenue reads it; the other
+	// movements as they happened.
+	revenueHeldSQL = `SELECT e.edge, b.currency, (b.amount - COALESCE(f.amount, 0))::bigint, (b.owed - COALESCE(f.owed, 0) - COALESCE(o.owed, 0))::bigint
 FROM unnest($2::timestamptz[]) AS e(edge)
 CROSS JOIN (SELECT currency, sum(amount)::bigint AS amount, sum(owed)::bigint AS owed FROM billing.balances WHERE merchant_id = $1 GROUP BY currency) b
-LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount, sum(x.owed)::bigint AS owed FROM billing.balance_transactions x
-    WHERE x.merchant_id = $1 AND x.created_at >= e.edge AND x.currency = b.currency) f ON true`
+LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount, sum(x.owed) FILTER (WHERE x.type <> 'owed_accrual' OR x.owed < 0)::bigint AS owed
+    FROM billing.balance_transactions x
+    WHERE x.merchant_id = $1 AND x.occurred_at >= e.edge AND x.currency = b.currency) f ON true
+LEFT JOIN LATERAL (SELECT sum(o.amount)::bigint AS owed FROM billing.owed_items o
+    WHERE o.merchant_id = $1 AND o.accrued_at >= e.edge AND o.currency = b.currency AND o.source_type = 'owed_accrual') o ON true`
 )
 
 // revenueRead is what one plan reads of revenue.

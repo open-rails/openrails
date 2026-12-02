@@ -125,8 +125,7 @@ func creditsAndUsageOnBothBases(t *testing.T) {
 		bought := a.clock.Now()
 		s.buy(t, s.pack(t, "bases-pack", 11_000_000, 10_000_000, 1), 10_000_000, "bases-pack")
 		s.spend(t, 1_000_000, "bases-one")
-		// A lot's money is dated when the lot and its spends were stored,
-		// on the database's clock.
+		// A lot's money is dated when its movements happened.
 		heldAt := time.Now().Add(time.Hour)
 		held := billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"account"},
 			Range:   &billing.MetricsRange{From: bought.Add(-time.Hour).Format(time.RFC3339), To: heldAt.Format(time.RFC3339)},

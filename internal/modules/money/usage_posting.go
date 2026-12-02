@@ -34,11 +34,11 @@ import (
 // settled quantity (posted and taken) less the price of what posted before,
 // card by card; and each running charge from its last posting through the
 // posting's instant. The periods whose price rose and the running charges
-// are spent together: the lots first, one credit_spend each, the rest owed
+// are spent together: the lots first, one spend each, the rest owed
 // in one owed_accrual split by meter, at (usage_posting, usage_receipt:<id>,
-// 1). A period whose price fell (a volume tier) is credited at the same
-// coordinate, as a lot. The totals it took fold into each period's posted
-// row.
+// 1). A period whose price fell (a volume tier) is credited first, as a lot
+// the spend may draw, at the receipt's source under its own source_id. The
+// totals it took fold into each period's posted row.
 //
 // The daily posting runs once the accounting-zone day of a customer's oldest
 // pending usage or running charge ends (the billing pass's first scan) and
@@ -581,7 +581,7 @@ func (r *receipt) owedShares(dated func(end time.Time) time.Time, chargesAt time
 }
 
 // creditFall credits what the periods whose price fell took beyond it, as a
-// lot that never lapses, at the receipt's coordinate.
+// lot that never lapses, at the receipt's source.
 func (s *MoneyService) creditFall(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, receiptID uuid.UUID, coord balance.Coord,
 	amount int64, now time.Time) error {
 	// The revenue it takes back is the lot's, worth its units at face.

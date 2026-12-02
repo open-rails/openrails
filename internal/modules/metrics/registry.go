@@ -1723,7 +1723,7 @@ var Deferred = []string{
 // Caveats are documented limitations surfaced verbatim in /schema.
 var Caveats = []string{
 	"money is gross of processor fees but for cash's fee kind: the fees processors report (Stripe's, on charges, refunds and disputes; NMI's and CCBill's are not read)",
-	"recognized_revenue, scheduled_revenue and balance are computed on read from paid invoice lines, payments, credit lots and their balance transactions; a past month reads the same once later activity lands. Credit and usage money is dated by the database's clock",
+	"recognized_revenue, scheduled_revenue and balance are computed on read from paid invoice lines, payments, credit lots and their balance transactions; a past month reads the same once later activity lands. A balance movement is dated when it happened, usage owed as it accrued",
 	"money never sums across currencies; when a money measure is grouped without a single-currency filter, 'currency' is added as an implicit group-by dimension",
 	"cash is signed: refunds, chargebacks and fees are negative, a won dispute's return positive; its total is net cash. recognized_revenue is signed by account the same way; its total is net revenue",
 	"MRR measures read the MRR movements as of the query, cached for 60 seconds: a cancellation at period end is a movement dated at its end, counted once it passes; netted per customer and currency per transaction. At-risk MRR now reads state; its past reads cases of the subscriptions' own status, so card_expiring and delinquent have no history",

@@ -2372,6 +2372,7 @@ CREATE TABLE billing.balance_transactions (
     source_id text NOT NULL CHECK (octet_length(source_id) BETWEEN 1 AND 512),
     invoker text CHECK (octet_length(invoker) BETWEEN 1 AND 512),
     resource text CHECK (resource <> ''),
+    occurred_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT balance_transactions_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
@@ -2391,6 +2392,7 @@ CREATE TABLE billing.balance_transactions (
 );
 COMMENT ON TABLE billing.balance_transactions IS 'Every movement of a customer''s balance and of what it owes, single-entry and append-only: amount moves the balance (and the lot it names), owed what the customer owes in arrears. Never updated: a reversal is a new row. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.balance_transactions.type IS 'deposit (a lot''s units added); spend (drawn from a lot; positive: usage given back as a new lot); expire (a lot''s rest lapsed); refund (live units a settled refund or chargeback withdrew); owed_accrual (usage owed; negative: taken back), owed_payment (collected), owed_writeoff (waived), owed_repayment (paid from a lot: amount and owed fall together), owed_reopened (owed again after a chargeback).';
+COMMENT ON COLUMN billing.balance_transactions.occurred_at IS 'When the movement happened on the clock of the write that made it, as payments and owed items are dated: revenue and balances are read at it. created_at is when it was stored.';
 COMMENT ON COLUMN billing.balance_transactions.operation IS 'The engine-composed kind of money write (capture, spend, deposit, usage_posting, ...): with source and source_id the once-only key a caller''s retry lands on.';
 COMMENT ON COLUMN billing.balance_transactions.payment_id IS 'The payment the movement records: the usage invoice payment that paid owed, or the reversal whose adjustment withdrew units.';
 
@@ -2402,7 +2404,7 @@ COMMENT ON INDEX billing.balance_transactions_lot_once_key IS 'One deposit and o
 CREATE INDEX balance_transactions_customer_id_created_at_idx ON billing.balance_transactions (merchant_id, customer_id, currency, created_at DESC, id);
 CREATE INDEX balance_transactions_lot_id_idx ON billing.balance_transactions (merchant_id, lot_id, id)
     WHERE lot_id IS NOT NULL;
-CREATE INDEX balance_transactions_created_at_idx ON billing.balance_transactions (merchant_id, created_at);
+CREATE INDEX balance_transactions_occurred_at_idx ON billing.balance_transactions (merchant_id, occurred_at);
 CREATE INDEX balance_transactions_payment_id_idx ON billing.balance_transactions (merchant_id, payment_id)
     WHERE payment_id IS NOT NULL;
 CREATE INDEX balance_transactions_invoice_id_idx ON billing.balance_transactions (merchant_id, invoice_id)

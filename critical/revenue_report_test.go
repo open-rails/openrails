@@ -35,8 +35,14 @@ func revenueReport(t *testing.T) {
 	buy(t, a, s.p, "s15-annual", []billing.InvoiceLineParams{{PriceID: calendarPrice(t, a, "s15-annual", 120_000_000, 12)}}, 120_000_000)
 	lifetime := buy(t, a, s.p, "s15-lifetime", []billing.InvoiceLineParams{{PriceID: oneOffPrice(t, a, "s15-lifetime", 30_000_000, nil)}}, 30_000_000)
 
-	// Owed beyond the balance, repaid at face by a gift.
-	s.owes(t, 3_000_000, "s15-owed")
+	// Owed beyond the balance, posted once New York's day ends (04:00 UTC),
+	// then repaid at face by a gift.
+	_, err = a.alpha.UpdateCustomer(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 100_000_000}}})
+	require.NoError(t, err)
+	spend(t, a.alpha, s.customer, "s15-owed", 3_000_000)
+	s.fleet = quietFleet(t, w)
+	a.clock.Advance(time.Date(2026, time.June, 11, 4, 1, 0, 0, time.UTC).Sub(a.clock.Now()))
+	require.False(t, runPass(t, s.fleet))
 	_, err = a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "s15-gift"}})
 	require.NoError(t, err)
 	balance(t, a.alpha, s.customer, 2_000_000, 0, 2_000_000)
@@ -91,8 +97,7 @@ func revenueReport(t *testing.T) {
 	require.EqualValues(t, 113_138_889, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"), "the annual plan's other eleven and a third months")
 	require.EqualValues(t, 104_462_367, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-07-31"), "the annual plan's 103.037635 and the monthly plan's 1.424732")
 
-	// Credit and usage money is dated as it was stored, on the database's
-	// clock: read over the whole run. The owed $3 accrued; the credit spent is
+	// Credit and usage money, read over the whole run. The owed $3 accrued; the credit spent is
 	// $0.909090; the pack's ten lapsed credits and the second pack's ten the
 	// chargeback took are breakage; the chargeback found the pack consumed.
 	run := window(w)

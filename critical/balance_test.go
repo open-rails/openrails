@@ -125,8 +125,8 @@ func balanceIsLotsAndTransactions(t *testing.T) {
 		"UPDATE " + booksTable(w, "credit_lots") + " SET units_remaining = units_remaining + 1 WHERE merchant_id = $1 AND units_remaining < units",
 		"UPDATE " + booksTable(w, "credit_lots") + " SET units = units + 1 WHERE merchant_id = $1",
 		"UPDATE " + booksTable(w, "balances") + " SET amount = -1 WHERE merchant_id = $1",
-		"INSERT INTO " + booksTable(w, "balance_transactions") + " (merchant_id, customer_id, currency, type, lot_id, amount, owed, operation, source, source_id)" +
-			" SELECT merchant_id, customer_id, unit, 'deposit', id, units, 0, 'deposit', 'grant', id::text FROM " + booksTable(w, "credit_lots") + " WHERE merchant_id = $1",
+		"INSERT INTO " + booksTable(w, "balance_transactions") + " (merchant_id, customer_id, currency, type, lot_id, amount, owed, operation, source, source_id, occurred_at)" +
+			" SELECT merchant_id, customer_id, unit, 'deposit', id, units, 0, 'deposit', 'grant', id::text || '/again', now() FROM " + booksTable(w, "credit_lots") + " WHERE merchant_id = $1",
 	} {
 		_, err := w.pool.Exec(t.Context(), statement, mid)
 		require.Error(t, err, statement)
