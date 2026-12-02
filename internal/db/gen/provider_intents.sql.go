@@ -2448,7 +2448,7 @@ func (q *Queries) MarkProviderIntentFailedTerminal(ctx context.Context, arg Mark
 const markProviderIntentSent = `-- name: MarkProviderIntentSent :execrows
 UPDATE billing.provider_intents SET sent_attempt = attempts
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND status = 'in_flight'
-  AND attempts = $3::int
+  AND attempts = $3::int AND sent_attempt IS DISTINCT FROM attempts
 `
 
 type MarkProviderIntentSentParams struct {
@@ -2457,8 +2457,9 @@ type MarkProviderIntentSentParams struct {
 	Attempt    int32
 }
 
-// The breaker admits the in-flight intent's current attempt to the provider:
-// only the claim that holds it, never a stale executor's.
+// The breaker admits the in-flight intent's current attempt to the provider
+// once: only the claim that holds it, never a stale executor's, and never a
+// second executor holding the same attempt.
 func (q *Queries) MarkProviderIntentSent(ctx context.Context, arg MarkProviderIntentSentParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markProviderIntentSent, arg.MerchantID, arg.ID, arg.Attempt)
 	if err != nil {

@@ -3870,7 +3870,7 @@
     {
       "id": "OR-J43-S13",
       "journey": "J43",
-      "name": "A parked or stale claim never counts as sent: a stale executor marks nothing, and a park of an admitted attempt clears its mark"
+      "name": "A parked or stale claim never counts as sent: a stale executor marks nothing, a second executor holding an attempt already marked marks nothing, and a park of an admitted attempt clears its mark"
     },
     {
       "id": "OR-J43-S14",

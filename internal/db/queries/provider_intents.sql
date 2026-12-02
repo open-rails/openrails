@@ -333,11 +333,12 @@ ORDER BY created_at DESC, id
 LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
 
 -- name: MarkProviderIntentSent :execrows
--- The breaker admits the in-flight intent's current attempt to the provider:
--- only the claim that holds it, never a stale executor's.
+-- The breaker admits the in-flight intent's current attempt to the provider
+-- once: only the claim that holds it, never a stale executor's, and never a
+-- second executor holding the same attempt.
 UPDATE billing.provider_intents SET sent_attempt = attempts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'in_flight'
-  AND attempts = sqlc.arg(attempt)::int;
+  AND attempts = sqlc.arg(attempt)::int AND sent_attempt IS DISTINCT FROM attempts;
 
 
 -- name: GetProviderIntentByIdempotencyKey :one
