@@ -228,6 +228,10 @@ func TestKnownThrough(t *testing.T) {
 		})
 		b := importNMIBook(t, a, p, 24*time.Hour, 3*24*time.Hour, 4*24*time.Hour)
 		fleet := quietFleet(t, a.world)
+		// The book's history read runs before business time jumps: run after,
+		// it reads the first renewal as history and renews it itself, and the
+		// read this scenario dates its known-through by never happens.
+		workSettled(t, fleet)
 		var down atomic.Bool
 		p.core.FailRequests(func(r *http.Request) bool { return down.Load() && strings.HasSuffix(r.URL.Path, "/query.php") }, http.StatusServiceUnavailable, 1_000_000)
 

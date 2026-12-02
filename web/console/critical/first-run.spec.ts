@@ -199,6 +199,10 @@ test("one-merchant-switcher-and-the-profile-menu", async ({ page }, info) => {
     page.getByRole("menuitem", { name: "New merchant" })
   ).toBeVisible()
   await page.keyboard.press("Escape")
+  // Escape closes it: its menu leaves once its exit animation ends.
+  await expect(
+    page.getByRole("menu", { name: "Merchant", exact: true })
+  ).toHaveCount(0)
 
   // 2. The profile button is the far right of the top bar; the overview's
   // period row sits at the right beneath it.
@@ -219,7 +223,7 @@ test("one-merchant-switcher-and-the-profile-menu", async ({ page }, info) => {
 
   // 3. Its menu names the person and holds account settings and sign-out.
   await profile.click()
-  const menu = page.getByRole("menu")
+  const menu = page.getByRole("menu", { name: "Account", exact: true })
   await expect(menu).toContainText("owner")
   await menu.getByRole("menuitem", { name: "Account settings" }).click()
   await expect(page).toHaveURL(/\/admin\/account$/)
