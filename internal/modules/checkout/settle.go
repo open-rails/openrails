@@ -180,6 +180,14 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 	p := gen.CompleteCheckoutSessionParams{MerchantID: row.MerchantID, ID: row.ID, InvoiceID: id, Now: now}
 	if charge != nil && charge.PaymentID != uuid.Nil {
 		p.PaymentID = &charge.PaymentID
+		if charge.PaymentMethodID != uuid.Nil {
+			p.PaymentMethodID = &charge.PaymentMethodID
+			if _, err := q.SetInvoicePaymentMethod(ctx, gen.SetInvoicePaymentMethodParams{
+				MerchantID: row.MerchantID, ID: id, PaymentMethodID: charge.PaymentMethodID, Now: now,
+			}); err != nil {
+				return "", err
+			}
+		}
 	}
 	n, err = q.CompleteCheckoutSession(ctx, p)
 	if err != nil {

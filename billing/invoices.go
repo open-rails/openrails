@@ -43,6 +43,8 @@ type InvoiceOrigin string
 const (
 	InvoiceOriginCustomer InvoiceOrigin = "customer"
 	InvoiceOriginMerchant InvoiceOrigin = "merchant"
+	// InvoiceOriginCheckout is the paid invoice issued by a completed checkout.
+	InvoiceOriginCheckout InvoiceOrigin = "checkout"
 	// InvoiceOriginSubscription is a renewal of an engine-owned subscription:
 	// one per period, due when it starts. Its automatic collection and
 	// retries are its attempts; a failed one leaves it open for the customer

@@ -14,11 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/externalwrite"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -49,37 +51,39 @@ const hostedFlow = "hosted"
 // payInvoiceHosted opens the key's hosted attempt on the invoice; a key already
 // used answers where its attempt stands.
 func (s *CollectionAttemptService) payInvoiceHosted(ctx context.Context, in InvoicePayInput) (InvoiceCharge, error) {
-	invoice := in.Invoice
-	return s.payHosted(ctx, in, hostedPayable{
-		id: invoice.ID, customer: invoice.CustomerID, currency: invoice.Currency, total: invoice.Total,
-		publicID: billing.InvoiceID(invoice.ID).String(), items: invoice.Items(), invoice: invoice,
-	})
+	return s.payHosted(ctx, in, invoicePayable(in.Invoice))
 }
 
-// PayCheckoutHosted opens the same hosted attempt for a checkout session.
-func (s *CollectionAttemptService) PayCheckoutHosted(ctx context.Context, session *checkout.Session, in InvoicePayInput) (InvoiceCharge, error) {
-	if session == nil || in.Hosted == nil || in.User == nil || in.Key == "" {
-		return InvoiceCharge{}, ErrCollectionAttemptValidation
-	}
-	items := make([]string, 0, len(session.Lines))
-	for _, line := range session.Lines {
-		items = append(items, line.Description)
-	}
-	return s.payHosted(ctx, in, hostedPayable{
-		id: session.ID, customer: session.CustomerID, currency: session.Currency, total: session.Total,
-		publicID: billing.CheckoutSessionID(session.ID).String(), items: strings.Join(items, ", "), session: session,
-	})
-}
-
-type hostedPayable struct {
+type payable struct {
 	id, customer              uuid.UUID
 	currency, publicID, items string
 	total                     int64
+	recurring                 bool
 	invoice                   *invoices.Invoice
 	session                   *checkout.Session
 }
 
-func (p hostedPayable) owns(attempt gen.BillingCollectionAttempt) bool {
+func invoicePayable(invoice *invoices.Invoice) payable {
+	return payable{
+		id: invoice.ID, customer: invoice.CustomerID, currency: invoice.Currency, total: invoice.Total,
+		publicID: billing.InvoiceID(invoice.ID).String(), items: invoice.Items(), invoice: invoice, recurring: invoice.HasRecurring(),
+	}
+}
+
+func checkoutPayable(session *checkout.Session) payable {
+	items := make([]string, 0, len(session.Lines))
+	var recurring bool
+	for _, line := range session.Lines {
+		items = append(items, line.Description)
+		recurring = recurring || line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil
+	}
+	return payable{
+		id: session.ID, customer: session.CustomerID, currency: session.Currency, total: session.Total,
+		publicID: billing.CheckoutSessionID(session.ID).String(), items: strings.Join(items, ", "), session: session, recurring: recurring,
+	}
+}
+
+func (p payable) owns(attempt gen.BillingCollectionAttempt) bool {
 	if attempt.CustomerID != p.customer {
 		return false
 	}
@@ -89,7 +93,7 @@ func (p hostedPayable) owns(attempt gen.BillingCollectionAttempt) bool {
 	return attempt.InvoiceID != nil && *attempt.InvoiceID == p.id
 }
 
-func (s *CollectionAttemptService) payHosted(ctx context.Context, in InvoicePayInput, target hostedPayable) (InvoiceCharge, error) {
+func (s *CollectionAttemptService) payHosted(ctx context.Context, in InvoicePayInput, target payable) (InvoiceCharge, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return InvoiceCharge{}, err
@@ -175,85 +179,113 @@ func (s *CollectionAttemptService) payHosted(ctx context.Context, in InvoicePayI
 	return InvoiceCharge{}, err
 }
 
-func (s *CollectionAttemptService) startHostedAttempt(ctx context.Context, d *db.DB, merchantID uuid.UUID, target hostedPayable, id uuid.UUID, option InvoiceOption, state []byte) error {
-	q := d.Gen(ctx)
-	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: target.customer}); err != nil {
+func (s *CollectionAttemptService) startHostedAttempt(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, id uuid.UUID, option InvoiceOption, state []byte) error {
+	now := s.now().UTC().Truncate(time.Microsecond)
+	p, err := s.lockPayable(ctx, d, merchantID, target, now)
+	if err != nil {
 		return err
 	}
-	now := s.now().UTC().Truncate(time.Microsecond)
+	p.ID, p.Rail, p.PspID, p.RailState = id, option.Rail, option.PSPID, state
+	p.Status = string(models.CollectionAttemptStatusRequiresAction)
+	if err := startCollectionAttempt(ctx, d.Gen(ctx), p, target, nil); err != nil {
+		return err
+	}
+	return s.setPayablePending(ctx, d, merchantID, target, id, billing.InvoicePaymentRequiresAction, now)
+}
+
+// lockPayable verifies the frozen terms and claims in the attempt's admission
+// transaction. Invoice and checkout admissions take the customer lock first.
+func (s *CollectionAttemptService) lockPayable(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, now time.Time) (gen.CreateCollectionAttemptParams, error) {
+	q := d.Gen(ctx)
+	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: target.customer}); err != nil {
+		return gen.CreateCollectionAttemptParams{}, err
+	}
 	p := gen.CreateCollectionAttemptParams{
-		ID: id, MerchantID: merchantID, CustomerID: target.customer, Rail: option.Rail,
-		Status: string(models.CollectionAttemptStatusRequiresAction), Amount: target.total, Currency: target.currency,
-		ExpiresAt: now.Add(collectionAttemptTTL), RailState: state, PspID: option.PSPID, Now: now,
+		MerchantID: merchantID, CustomerID: target.customer, Amount: target.total, Currency: target.currency,
+		ExpiresAt: now.Add(collectionAttemptTTL), Now: now,
 	}
 	if target.session != nil {
 		current, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: target.id})
 		if err != nil {
-			return err
+			return p, err
 		}
 		if current.CustomerID != target.customer || current.Total != target.total || current.Currency != target.currency ||
 			current.Status != string(billing.CheckoutSessionOpen) || !current.ExpiresAt.After(now) {
-			return checkout.ErrNotPayable
+			return p, checkout.ErrNotPayable
 		}
 		if current.PaymentStatus == string(billing.InvoicePaymentProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction) {
-			return invoices.ErrInProgress
+			return p, invoices.ErrInProgress
 		}
 		if err := s.checkouts.StillBuyable(ctx, q, target.session, now); err != nil {
-			return err
+			return p, err
 		}
 		p.CheckoutSessionID, p.ExpiresAt = &current.ID, current.ExpiresAt
-	} else {
-		current, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: merchantID, ID: target.id})
-		if err != nil {
-			return err
-		}
-		if err := s.releaseLapsedCCBill(ctx, d, &current, now); err != nil {
-			return err
-		}
-		switch {
-		case current.PaymentStatus == string(billing.InvoicePaymentProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
-			return invoices.ErrInProgress
-		case !invoices.Payable(current, now), current.CustomerID != target.customer, current.Total != target.total, current.Currency != target.currency:
-			return invoices.ErrNotPayable
-		}
-		if err := s.invoices.StillBuyable(ctx, q, target.invoice, now); err != nil {
-			return err
-		}
-		p.InvoiceID = current.ID
-		if current.ExpiresAt != nil && current.ExpiresAt.Before(p.ExpiresAt) {
-			p.ExpiresAt = *current.ExpiresAt
-		}
+		return p, nil
 	}
+	current, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: merchantID, ID: target.id})
+	if err != nil {
+		return p, err
+	}
+	if err := s.releaseLapsedCCBill(ctx, d, &current, now); err != nil {
+		return p, err
+	}
+	switch {
+	case current.CollectionOwner != string(billing.InvoiceCollectionEngine):
+		return p, invoices.ErrNotPayable
+	case current.PaymentStatus == string(billing.InvoicePaymentProcessing) || current.PaymentStatus == string(billing.InvoicePaymentRequiresAction):
+		return p, invoices.ErrInProgress
+	case !invoices.Payable(current, now), current.CustomerID != target.customer, current.Total != target.total, current.Currency != target.currency:
+		return p, invoices.ErrNotPayable
+	}
+	if err := s.invoices.StillBuyable(ctx, q, target.invoice, now); err != nil {
+		return p, err
+	}
+	p.InvoiceID = current.ID
+	if current.ExpiresAt != nil && current.ExpiresAt.Before(p.ExpiresAt) {
+		p.ExpiresAt = *current.ExpiresAt
+	}
+	return p, nil
+}
+
+func startCollectionAttempt(ctx context.Context, q *gen.Queries, p gen.CreateCollectionAttemptParams, target payable, charged *uuid.UUID) error {
 	if err := q.CreateCollectionAttempt(ctx, p); err != nil {
 		return err
 	}
 	if target.session != nil {
 		n, err := q.StartCheckoutCollectionAttempt(ctx, gen.StartCheckoutCollectionAttemptParams{
-			MerchantID: merchantID, ID: target.id, AttemptID: id, PspID: option.PSPID, Now: now,
+			MerchantID: p.MerchantID, ID: target.id, AttemptID: p.ID, PspID: p.PspID, PaymentMethodID: charged, Now: p.Now,
 		})
-		if err != nil || n != 1 {
-			return errors.Join(err, checkout.ErrNotPayable)
+		if err == nil && n != 1 {
+			return checkout.ErrNotPayable
 		}
-		n, err = q.SetCheckoutPaymentPending(ctx, gen.SetCheckoutPaymentPendingParams{
-			MerchantID: merchantID, ID: target.id, AttemptID: id, PaymentStatus: string(billing.InvoicePaymentRequiresAction), Now: now,
-		})
-		if err != nil || n != 1 {
-			return errors.Join(err, checkout.ErrNotPayable)
-		}
-		return nil
+		return err
 	}
-	n, err := q.StartCollectionAttempt(ctx, gen.StartCollectionAttemptParams{MerchantID: merchantID, ID: target.id, AttemptID: id, PspID: option.PSPID, Now: now})
-	if err != nil || n != 1 {
-		return errors.Join(err, invoices.ErrNotPayable)
+	n, err := q.StartCollectionAttempt(ctx, gen.StartCollectionAttemptParams{
+		MerchantID: p.MerchantID, ID: target.id, AttemptID: p.ID, PspID: p.PspID, PaymentMethodID: charged, Now: p.Now,
+	})
+	if err == nil && n != 1 {
+		return invoices.ErrNotPayable
 	}
-	n, err = q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: merchantID, ID: target.id, AttemptID: id, PaymentStatus: string(billing.InvoicePaymentRequiresAction), Now: now})
-	if err != nil || n != 1 {
-		return errors.Join(err, invoices.ErrNotPayable)
-	}
-	return nil
+	return err
 }
 
-func (s *CollectionAttemptService) declineHostedAttempt(ctx context.Context, d *db.DB, target hostedPayable, id uuid.UUID, failure *billing.PaymentFailure) error {
+// setPayablePending also handles a result that settled during a retry by
+// updating only the open document that still owns this attempt.
+func (s *CollectionAttemptService) setPayablePending(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, attemptID uuid.UUID, status billing.InvoicePaymentStatus, now time.Time) error {
+	q := d.Gen(ctx)
+	if target.session != nil {
+		_, err := q.SetCheckoutPaymentPending(ctx, gen.SetCheckoutPaymentPendingParams{
+			MerchantID: merchantID, ID: target.id, AttemptID: attemptID, PaymentStatus: string(status), Now: now,
+		})
+		return err
+	}
+	_, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{
+		MerchantID: merchantID, ID: target.id, AttemptID: attemptID, PaymentStatus: string(status), Now: now,
+	})
+	return err
+}
+
+func (s *CollectionAttemptService) declineHostedAttempt(ctx context.Context, d *db.DB, target payable, id uuid.UUID, failure *billing.PaymentFailure) error {
 	if target.session != nil {
 		return s.checkouts.Declined(ctx, d, target.id, id, failure)
 	}
@@ -434,26 +466,64 @@ func (s *CollectionAttemptService) stripeCheckoutSession(ctx context.Context, id
 	return out, json.Unmarshal(body, &out)
 }
 
-// CheckoutHostedAction reads the current session's own hosted page.
-func (s *CollectionAttemptService) CheckoutHostedAction(ctx context.Context, session *checkout.Session) (*billing.NextAction, error) {
-	attempt, err := s.checkoutHostedAttempt(ctx, session)
+// CheckoutNextAction reads the single current attempt's customer action.
+func (s *CollectionAttemptService) CheckoutNextAction(ctx context.Context, session *checkout.Session, principal billingauth.Payer, resolver intents.StripeEngineServiceResolver) (*billing.NextAction, error) {
+	attempt, err := s.checkoutAttempt(ctx, session)
 	if err != nil || attempt == nil {
 		return nil, err
 	}
-	return invoiceHostedAction(*attempt), nil
-}
-
-// ConfirmCheckoutHosted verifies a hosted payment with the PSP.
-func (s *CollectionAttemptService) ConfirmCheckoutHosted(ctx context.Context, session *checkout.Session) error {
-	attempt, err := s.checkoutHostedAttempt(ctx, session)
-	if err != nil || attempt == nil {
-		return err
+	switch {
+	case hostedAttempt(*attempt), ccbillAttempt(*attempt):
+		return invoiceHostedAction(*attempt), nil
 	}
-	_, err = s.confirmInvoiceHosted(ctx, *attempt)
-	return err
+	purchase := s.purchaseService
+	if purchase == nil || resolver == nil {
+		return nil, errors.New("checkout authentication is unavailable")
+	}
+	operation, err := s.InvoiceOperation(ctx, attempt.ID)
+	if err != nil {
+		return nil, err
+	}
+	return purchase.authenticateAction(ctx, operation, principal, resolver)
 }
 
-func (s *CollectionAttemptService) checkoutHostedAttempt(ctx context.Context, session *checkout.Session) (*gen.BillingCollectionAttempt, error) {
+// ConfirmCheckout verifies the current attempt after the customer acted.
+func (s *CollectionAttemptService) ConfirmCheckout(ctx context.Context, session *checkout.Session, principal billingauth.Payer) (InvoiceCharge, error) {
+	if session.PaymentStatus != string(billing.InvoicePaymentRequiresAction) && session.PaymentStatus != string(billing.InvoicePaymentProcessing) {
+		return InvoiceCharge{}, nil
+	}
+	attempt, err := s.checkoutAttempt(ctx, session)
+	if err != nil || attempt == nil {
+		return InvoiceCharge{}, err
+	}
+	if hostedAttempt(*attempt) {
+		return s.confirmInvoiceHosted(ctx, *attempt)
+	}
+	purchase := s.purchaseService
+	if purchase == nil {
+		return InvoiceCharge{}, errors.New("checkout confirmation is unavailable")
+	}
+	operation, err := s.InvoiceOperation(ctx, attempt.ID)
+	if err != nil {
+		return InvoiceCharge{}, err
+	}
+	if operation.Rail == string(models.RailStripe) {
+		if _, err := purchase.confirmStripeAuthentication(ctx, operation.ID, principal); err != nil {
+			return InvoiceCharge{}, err
+		}
+	} else if purchase.Intents != nil {
+		if _, err := purchase.Intents.VerifyByID(ctx, operation.ID); err != nil {
+			return InvoiceCharge{}, err
+		}
+	}
+	current, err := intents.NewStore(s.db).Get(ctx, operation.ID)
+	if err != nil {
+		return InvoiceCharge{}, err
+	}
+	return s.afterCardCharge(ctx, checkoutPayable(session), attempt.ID, current)
+}
+
+func (s *CollectionAttemptService) checkoutAttempt(ctx context.Context, session *checkout.Session) (*gen.BillingCollectionAttempt, error) {
 	if session.AttemptID == nil {
 		return nil, nil
 	}
@@ -465,9 +535,6 @@ func (s *CollectionAttemptService) checkoutHostedAttempt(ctx context.Context, se
 	}
 	if attempt.CheckoutSessionID == nil || *attempt.CheckoutSessionID != session.ID || attempt.CustomerID != session.CustomerID {
 		return nil, ErrCollectionAttemptConflict
-	}
-	if !hostedAttempt(attempt) {
-		return nil, nil
 	}
 	return &attempt, nil
 }

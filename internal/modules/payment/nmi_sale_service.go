@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -41,7 +42,8 @@ type NMISaleService struct {
 	// in this flow goes through it; there is no direct provider call here.
 	Intents *intents.Runner
 	// Invoices settles an invoice sale in its completion transaction.
-	Invoices *invoices.Service
+	Invoices  *invoices.Service
+	Checkouts *checkout.Service
 	// Custody charges cards a Basis Theory custodian holds.
 	Custody *CustodianSaleService
 }

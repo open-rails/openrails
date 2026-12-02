@@ -339,6 +339,20 @@ func (s *Session) View() billing.CheckoutSession {
 		out.SavedPaymentMethods = s.SavedPaymentMethods != nil && *s.SavedPaymentMethods
 		out.Embedded = s.Embedded != nil && *s.Embedded
 	}
+	if len(s.LastPaymentError) > 0 {
+		var failure billing.PaymentFailure
+		if json.Unmarshal(s.LastPaymentError, &failure) == nil {
+			out.Payment.LastPaymentError = &failure
+		}
+	}
+	if s.PaymentMethodID != nil {
+		id := billing.PaymentMethodID(*s.PaymentMethodID)
+		out.Payment.PaymentMethodID = &id
+	}
+	if s.PaymentID != nil {
+		id := billing.PaymentID(*s.PaymentID)
+		out.Payment.PaymentID = &id
+	}
 	if s.InvoiceID != nil {
 		id := billing.InvoiceID(*s.InvoiceID)
 		out.InvoiceID = &id

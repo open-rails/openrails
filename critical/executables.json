@@ -3271,6 +3271,9 @@
     "OR-J08-S76": [
       "TestCheckoutSessionLifecycle/OR-J08-S76/a-hosted-checkout-issues-one-invoice-only-at-settlement"
     ],
+    "OR-J08-S77": [
+      "TestCheckoutSessionLifecycle/OR-J08-S77/a-card-decline-and-a-later-success-keep-distinct-checkout-receipts"
+    ],
     "OR-J08-S75": [
       "TestMerchantInvoicesStayOpen/OR-J08-S75/money-on-a-void-bill-is-refunded"
     ],

@@ -107,7 +107,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 -- name: CompleteCheckoutSession :execrows
 UPDATE billing.checkout_sessions
 SET status = 'complete', payment_status = 'succeeded', invoice_id = sqlc.arg(invoice_id)::uuid,
-    payment_id = sqlc.narg(payment_id)::uuid, last_payment_error = NULL,
+    payment_id = sqlc.narg(payment_id)::uuid, payment_method_id = sqlc.narg(payment_method_id)::uuid, last_payment_error = NULL,
     completed_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status IN ('open', 'expired') AND invoice_id IS NULL;

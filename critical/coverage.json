@@ -5153,6 +5153,11 @@
       "name": "A hosted checkout has no invoice until its provider settles it; it then issues one paid invoice and both host events"
     },
     {
+      "id": "OR-J08-S77",
+      "journey": "J08",
+      "name": "A checkout card decline leaves no invoice; a successful retry issues one invoice while retaining both attempt receipts"
+    },
+    {
       "id": "OR-J08-S75",
       "journey": "J08",
       "name": "A provider payment observed after a merchant bill was voided is recorded and refunded without fulfilling its lines"
