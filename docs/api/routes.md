@@ -41,7 +41,7 @@ A customer acting on its own account.
 | POST | `/v1/me/invoices` | customer | — | `CreateMyInvoiceParams` | 200 `Invoice`<br>201 `Invoice` | `Idempotency-Key` |
 | GET | `/v1/me/invoices` | customer | — | — | 200 `ListPage<Invoice>` |  |
 | GET | `/v1/me/invoices/{id}` | customer | — | — | 200 `Invoice` |  |
-| GET | `/v1/me/invoices/{id}/payment-attempt` | customer | — | — | 200 `InvoicePaymentAttempt` | `Idempotency-Key` |
+| GET | `/v1/me/invoices/{id}/collection-attempt` | customer | — | — | 200 `CollectionAttempt` | `Idempotency-Key` |
 | POST | `/v1/me/invoices/{id}/pay` | customer | — | `PayInvoiceParams` | 200 `Invoice` | `Idempotency-Key` |
 | POST | `/v1/me/invoices/{id}/confirm` | customer | — | `ConfirmInvoiceParams` | 200 `Invoice` |  |
 | POST | `/v1/me/invoices/{id}/pay-url-failure` | customer | — | — | 204 — |  |
@@ -253,7 +253,7 @@ The host backend's own calls, with `RouteGroups.Programmatic`: an application th
 | Method | Path | Tier | Permission | Request | Response | Notes |
 |---|---|---|---|---|---|---|
 | POST | `/v1/app/invoices/preview` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `PreviewInvoiceParams` | 200 `InvoicePreview` |  |
-| GET | `/v1/app/invoices/{id}/payment-attempt` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `InvoicePaymentAttempt` | `Idempotency-Key` |
+| GET | `/v1/app/invoices/{id}/collection-attempt` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `CollectionAttempt` | `Idempotency-Key` |
 | POST | `/v1/app/invoices` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `CreateInvoiceParams` | 200 `Invoice`<br>201 `Invoice` | `Idempotency-Key` |
 | POST | `/v1/app/invoices/{id}/cancel` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `Invoice` |  |
 | POST | `/v1/app/entitlements/check` | application | `merchant:entitlements:read`<br>`root:entitlements:read` | `CheckEntitlementsParams` | 200 `EntitlementCheck` |  |

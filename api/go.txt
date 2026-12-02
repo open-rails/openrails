@@ -63,7 +63,7 @@ pkg openrails, method (*Client) GetFinding(context.Context, billing.FindingID) (
 pkg openrails, method (*Client) GetFindingSummary(context.Context) (*billing.FindingSummary, error)
 pkg openrails, method (*Client) GetForecast(context.Context, billing.ForecastParams) (*billing.Forecast, error)
 pkg openrails, method (*Client) GetInvoice(context.Context, billing.InvoiceID) (*billing.Invoice, error)
-pkg openrails, method (*Client) GetInvoicePaymentAttempt(context.Context, string, billing.InvoiceID) (*billing.InvoicePaymentAttempt, error)
+pkg openrails, method (*Client) GetInvoiceCollectionAttempt(context.Context, string, billing.InvoiceID) (*billing.CollectionAttempt, error)
 pkg openrails, method (*Client) GetLimit(context.Context, string) (*billing.Limit, error)
 pkg openrails, method (*Client) GetMerchantConfiguration(context.Context) (*billing.MerchantConfigurationState, error)
 pkg openrails, method (*Client) GetMerchantControls(context.Context) (*billing.MerchantControls, error)
@@ -465,6 +465,8 @@ pkg openrails/billing, const CodeCardNotSaved ErrorCode = "card_not_saved"
 pkg openrails/billing, const CodeCardRequiresHTTPS ErrorCode = "card_requires_https"
 pkg openrails/billing, const CodeCatalogBenefitOverlap ErrorCode = "catalog_benefit_overlap"
 pkg openrails/billing, const CodeCatalogRevisionConflict ErrorCode = "catalog_revision_conflict"
+pkg openrails/billing, const CodeCollectionAttemptClosed ErrorCode = "collection_attempt_closed"
+pkg openrails/billing, const CodeCollectionAttemptExpired ErrorCode = "collection_attempt_expired"
 pkg openrails/billing, const CodeCredentialExpired ErrorCode = "credential_expired"
 pkg openrails/billing, const CodeCredentialRevoked ErrorCode = "credential_revoked"
 pkg openrails/billing, const CodeCreditGrantNotFound ErrorCode = "credit_grant_not_found"
@@ -507,8 +509,6 @@ pkg openrails/billing, const CodeInvalidQuery ErrorCode = "invalid_query"
 pkg openrails/billing, const CodeInvalidRequestBody ErrorCode = "invalid_request_body"
 pkg openrails/billing, const CodeInvalidSettlementStatusRequest ErrorCode = "invalid_settlement_status_request"
 pkg openrails/billing, const CodeInvoiceActionNotAllowed ErrorCode = "invoice_action_not_allowed"
-pkg openrails/billing, const CodeInvoiceAttemptClosed ErrorCode = "invoice_attempt_closed"
-pkg openrails/billing, const CodeInvoiceAttemptExpired ErrorCode = "invoice_attempt_expired"
 pkg openrails/billing, const CodeInvoiceHasRecurringLine ErrorCode = "invoice_has_recurring_line"
 pkg openrails/billing, const CodeInvoiceLineUnavailable ErrorCode = "invoice_line_unavailable"
 pkg openrails/billing, const CodeInvoiceNotCancelable ErrorCode = "invoice_not_cancelable"
@@ -1167,6 +1167,7 @@ pkg openrails/billing, func NewPriceID(string, string, int64) (PriceID, error)
 pkg openrails/billing, func NormalizeMerchantSlug(string) string
 pkg openrails/billing, func ParseAlertWebhookID(string) (AlertWebhookID, error)
 pkg openrails/billing, func ParseBalanceTransactionID(string) (BalanceTransactionID, error)
+pkg openrails/billing, func ParseCollectionAttemptID(string) (CollectionAttemptID, error)
 pkg openrails/billing, func ParseCreditGrantID(string) (CreditGrantID, error)
 pkg openrails/billing, func ParseCustomerID(string) (CustomerID, error)
 pkg openrails/billing, func ParseCustomerMessageID(string) (CustomerMessageID, error)
@@ -1174,7 +1175,6 @@ pkg openrails/billing, func ParseDestructiveHoldID(string) (DestructiveHoldID, e
 pkg openrails/billing, func ParseDisputeID(string) (DisputeID, error)
 pkg openrails/billing, func ParseFindingID(string) (FindingID, error)
 pkg openrails/billing, func ParseHostEventID(string) (HostEventID, error)
-pkg openrails/billing, func ParseInvoiceAttemptID(string) (InvoiceAttemptID, error)
 pkg openrails/billing, func ParseInvoiceID(string) (InvoiceID, error)
 pkg openrails/billing, func ParseInvoiceLineID(string) (InvoiceLineID, error)
 pkg openrails/billing, func ParseLeaseID(string) (LeaseID, error)
@@ -1218,6 +1218,7 @@ pkg openrails/billing, method (*Card) LastFour() string
 pkg openrails/billing, method (*Card) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*Card) Zero()
 pkg openrails/billing, method (*CatalogApplicationReceipt) String() string
+pkg openrails/billing, method (*CollectionAttemptID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CreateProductParams) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*CreditGrantID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CustomerID) UnmarshalText([]byte) error
@@ -1226,7 +1227,6 @@ pkg openrails/billing, method (*DestructiveHoldID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*DisputeID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*FindingID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*HostEventID) UnmarshalText([]byte) error
-pkg openrails/billing, method (*InvoiceAttemptID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*InvoiceID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*InvoiceLineID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*LeaseID) UnmarshalText([]byte) error
@@ -1271,6 +1271,10 @@ pkg openrails/billing, method (Card) MarshalJSON() ([]byte, error)
 pkg openrails/billing, method (Card) MarshalText() ([]byte, error)
 pkg openrails/billing, method (Card) String() string
 pkg openrails/billing, method (CatalogConflict) String() string
+pkg openrails/billing, method (CollectionAttemptID) IsZero() bool
+pkg openrails/billing, method (CollectionAttemptID) MarshalText() ([]byte, error)
+pkg openrails/billing, method (CollectionAttemptID) String() string
+pkg openrails/billing, method (CollectionAttemptID) UUID() uuid.UUID
 pkg openrails/billing, method (Config) WithDefaults() Config
 pkg openrails/billing, method (CreatePSPParams) Fields() map[string]string
 pkg openrails/billing, method (CreditGrantID) IsZero() bool
@@ -1307,10 +1311,6 @@ pkg openrails/billing, method (HostEventID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (HostEventID) String() string
 pkg openrails/billing, method (HostEventID) UUID() uuid.UUID
 pkg openrails/billing, method (ImportReason) Transient() bool
-pkg openrails/billing, method (InvoiceAttemptID) IsZero() bool
-pkg openrails/billing, method (InvoiceAttemptID) MarshalText() ([]byte, error)
-pkg openrails/billing, method (InvoiceAttemptID) String() string
-pkg openrails/billing, method (InvoiceAttemptID) UUID() uuid.UUID
 pkg openrails/billing, method (InvoiceID) IsZero() bool
 pkg openrails/billing, method (InvoiceID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (InvoiceID) String() string
@@ -1704,6 +1704,17 @@ pkg openrails/billing, type ClearDestructiveHoldParams struct
 pkg openrails/billing, type ClearDestructiveHoldParams struct, Reason string `json:"reason"`
 pkg openrails/billing, type ClickHouseConfig struct
 pkg openrails/billing, type ClickHouseConfig struct, Database string `yaml:"-"`
+pkg openrails/billing, type CollectionAttempt struct
+pkg openrails/billing, type CollectionAttempt struct, Amount int64 `json:"amount,string"`
+pkg openrails/billing, type CollectionAttempt struct, AttemptID CollectionAttemptID `json:"attempt_id"`
+pkg openrails/billing, type CollectionAttempt struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type CollectionAttempt struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type CollectionAttempt struct, InvoiceID InvoiceID `json:"invoice_id"`
+pkg openrails/billing, type CollectionAttempt struct, PSPID PSPID `json:"psp_id"`
+pkg openrails/billing, type CollectionAttempt struct, PaymentID *PaymentID `json:"payment_id,omitempty"`
+pkg openrails/billing, type CollectionAttempt struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
+pkg openrails/billing, type CollectionAttempt struct, State string `json:"state"`
+pkg openrails/billing, type CollectionAttemptID [16]byte
 pkg openrails/billing, type Config struct
 pkg openrails/billing, type Config struct, Captcha CaptchaAccount `yaml:"captcha"`
 pkg openrails/billing, type Config struct, CardVault CardVaultConfig `yaml:"card_vault"`
@@ -2545,7 +2556,6 @@ pkg openrails/billing, type Invoice struct, Total int64 `json:"total,string"`
 pkg openrails/billing, type Invoice struct, UncollectibleAt *time.Time `json:"uncollectible_at"`
 pkg openrails/billing, type Invoice struct, Usage *InvoiceUsage `json:"usage"`
 pkg openrails/billing, type Invoice struct, VoidedAt *time.Time `json:"voided_at"`
-pkg openrails/billing, type InvoiceAttemptID [16]byte
 pkg openrails/billing, type InvoiceAttribution struct
 pkg openrails/billing, type InvoiceAttribution struct, Affiliate *string `json:"affiliate"`
 pkg openrails/billing, type InvoiceAttribution struct, Campaign *string `json:"campaign"`
@@ -2629,16 +2639,6 @@ pkg openrails/billing, type InvoicePayment struct, NextAction *NextAction `json:
 pkg openrails/billing, type InvoicePayment struct, PaymentID *PaymentID `json:"payment_id"`
 pkg openrails/billing, type InvoicePayment struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
 pkg openrails/billing, type InvoicePayment struct, Status InvoicePaymentStatus `json:"status"`
-pkg openrails/billing, type InvoicePaymentAttempt struct
-pkg openrails/billing, type InvoicePaymentAttempt struct, Amount int64 `json:"amount,string"`
-pkg openrails/billing, type InvoicePaymentAttempt struct, AttemptID InvoiceAttemptID `json:"attempt_id"`
-pkg openrails/billing, type InvoicePaymentAttempt struct, Currency catalog.Currency `json:"currency"`
-pkg openrails/billing, type InvoicePaymentAttempt struct, CustomerID CustomerID `json:"customer_id"`
-pkg openrails/billing, type InvoicePaymentAttempt struct, InvoiceID InvoiceID `json:"invoice_id"`
-pkg openrails/billing, type InvoicePaymentAttempt struct, PSPID PSPID `json:"psp_id"`
-pkg openrails/billing, type InvoicePaymentAttempt struct, PaymentID *PaymentID `json:"payment_id,omitempty"`
-pkg openrails/billing, type InvoicePaymentAttempt struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
-pkg openrails/billing, type InvoicePaymentAttempt struct, State string `json:"state"`
 pkg openrails/billing, type InvoicePaymentOption struct
 pkg openrails/billing, type InvoicePaymentOption struct, Accepts []string `json:"accepts"`
 pkg openrails/billing, type InvoicePaymentOption struct, FailedAttempts int `json:"failed_attempts"`

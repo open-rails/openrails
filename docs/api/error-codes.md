@@ -31,6 +31,8 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `card_requires_https` | 400 | `invalid_request_error` | Card data is accepted only over HTTPS. |
 | `catalog_benefit_overlap` | 409 | `invalid_request_error` | Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group. |
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
+| `collection_attempt_closed` | 409 | `invalid_request_error` | The collection attempt already completed or was canceled. |
+| `collection_attempt_expired` | 410 | `invalid_request_error` | The collection attempt expired before it was paid. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
 | `credit_grant_not_found` | 404 | `invalid_request_error` | The credit grant does not exist. |
@@ -74,8 +76,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `invalid_request_body` | 400 | `invalid_request_error` | The request body could not be read or is not one JSON value. |
 | `invalid_settlement_status_request` | 400 | `invalid_request_error` | A settlement status read needs a customer and a price. |
 | `invoice_action_not_allowed` | 409 | `invalid_request_error` | The invoice's origin or status does not allow this action. |
-| `invoice_attempt_closed` | 409 | `invalid_request_error` | The invoice attempt already completed or was canceled. |
-| `invoice_attempt_expired` | 410 | `invalid_request_error` | The invoice attempt expired before it was paid. |
 | `invoice_has_recurring_line` | 409 | `invalid_request_error` | An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid. |
 | `invoice_line_unavailable` | 422 | `invalid_request_error` | A line cannot be bought; param names it and metadata.code says why. |
 | `invoice_not_cancelable` | 409 | `invalid_request_error` | Only an open invoice, or one awaiting the customer's action, can be canceled. |

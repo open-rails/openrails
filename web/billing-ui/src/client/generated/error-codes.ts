@@ -26,6 +26,8 @@ export type OpenRailsErrorCode =
   | "card_requires_https"
   | "catalog_benefit_overlap"
   | "catalog_revision_conflict"
+  | "collection_attempt_closed"
+  | "collection_attempt_expired"
   | "credential_expired"
   | "credential_revoked"
   | "credit_grant_not_found"
@@ -69,8 +71,6 @@ export type OpenRailsErrorCode =
   | "invalid_request_body"
   | "invalid_settlement_status_request"
   | "invoice_action_not_allowed"
-  | "invoice_attempt_closed"
-  | "invoice_attempt_expired"
   | "invoice_has_recurring_line"
   | "invoice_line_unavailable"
   | "invoice_not_cancelable"
@@ -229,6 +229,8 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   card_requires_https: { status: 400, type: "invalid_request_error", meaning: "Card data is accepted only over HTTPS." },
   catalog_benefit_overlap: { status: 409, type: "invalid_request_error", meaning: "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group." },
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
+  collection_attempt_closed: { status: 409, type: "invalid_request_error", meaning: "The collection attempt already completed or was canceled." },
+  collection_attempt_expired: { status: 410, type: "invalid_request_error", meaning: "The collection attempt expired before it was paid." },
   credential_expired: { status: 401, type: "authentication_error", meaning: "The credential has expired." },
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },
   credit_grant_not_found: { status: 404, type: "invalid_request_error", meaning: "The credit grant does not exist." },
@@ -272,8 +274,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   invalid_request_body: { status: 400, type: "invalid_request_error", meaning: "The request body could not be read or is not one JSON value." },
   invalid_settlement_status_request: { status: 400, type: "invalid_request_error", meaning: "A settlement status read needs a customer and a price." },
   invoice_action_not_allowed: { status: 409, type: "invalid_request_error", meaning: "The invoice's origin or status does not allow this action." },
-  invoice_attempt_closed: { status: 409, type: "invalid_request_error", meaning: "The invoice attempt already completed or was canceled." },
-  invoice_attempt_expired: { status: 410, type: "invalid_request_error", meaning: "The invoice attempt expired before it was paid." },
   invoice_has_recurring_line: { status: 409, type: "invalid_request_error", meaning: "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid." },
   invoice_line_unavailable: { status: 422, type: "invalid_request_error", meaning: "A line cannot be bought; param names it and metadata.code says why." },
   invoice_not_cancelable: { status: 409, type: "invalid_request_error", meaning: "Only an open invoice, or one awaiting the customer's action, can be canceled." },

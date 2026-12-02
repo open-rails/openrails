@@ -33,13 +33,13 @@ func (c *Client) PreviewInvoice(ctx context.Context, params billing.PreviewInvoi
 	return &out, nil
 }
 
-// GetInvoicePaymentAttempt reads one retained purchase payment attempt by
+// GetInvoiceCollectionAttempt reads one retained purchase payment attempt by
 // idempotencyKey, its original POST /me/invoices/{id}/pay Idempotency-Key.
 // It does not look up create-invoice-with-payment or renewal/usage keys,
 // retry or perform a provider write.
-func (c *Client) GetInvoicePaymentAttempt(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.InvoicePaymentAttempt, error) {
-	var out billing.InvoicePaymentAttempt
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/invoices/{id}/payment-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
+func (c *Client) GetInvoiceCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.CollectionAttempt, error) {
+	var out billing.CollectionAttempt
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/invoices/{id}/collection-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
