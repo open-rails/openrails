@@ -130,6 +130,95 @@ func TestRenewalAgreements(t *testing.T) {
 		require.Equal(t, 2, *renewed.Quantity)
 		require.EqualValues(t, 2000, lastCharge(t, provider, 3))
 	})
+
+	t.Run("OR-J14-S74/seats-renew-at-their-purchased-unit-price", func(t *testing.T) {
+		w, provider, member := boughtSeats(t, 3)
+		// The invoice's sale is the agreement: $10 a seat, not $30.
+		w.clock.Advance(member.CurrentPeriodEndsAt.Sub(w.clock.Now()))
+		fleet := startFleet(t, w.world)
+		renewed := renewedAt(t, w, fleet, member.ID, *member.CurrentPeriodEndsAt, *member.CurrentPeriodEndsAt)
+		require.Equal(t, ptr(3), renewed.Quantity)
+		require.EqualValues(t, 3_000, lastCharge(t, provider, 2), "the first renewal sends the same 3000 cents")
+		cycles, err := w.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: member.ID})
+		require.NoError(t, err)
+		require.Len(t, cycles.Items, 1)
+		require.Equal(t, "collected", cycles.Items[0].Outcome)
+		require.EqualValues(t, 30_000_000, cycles.Items[0].Amount)
+		bills, err := w.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{SubscriptionID: member.ID, Origin: billing.InvoiceOriginSubscription})
+		require.NoError(t, err)
+		require.Len(t, bills.Items, 1)
+		require.EqualValues(t, 30_000_000, bills.Items[0].Total)
+		require.Len(t, bills.Items[0].Lines, 1)
+		require.Equal(t, ptr(3), bills.Items[0].Lines[0].Quantity)
+		require.EqualValues(t, 10_000_000, bills.Items[0].Lines[0].UnitAmount)
+
+		// That renewal's collection, the next agreement, keeps the seat price.
+		renewedAt(t, w, fleet, member.ID, *renewed.CurrentPeriodEndsAt, *renewed.CurrentPeriodEndsAt)
+		require.EqualValues(t, 3_000, lastCharge(t, provider, 3))
+	})
+
+	t.Run("OR-J14-S75/a-seat-upgrade-renews-at-its-new-unit-price", func(t *testing.T) {
+		w, provider, member := boughtSeats(t, 3)
+		_, err := w.alpha.UpdateProduct(t.Context(), member.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("team-level"), TierRank: catalog.Value(1)})
+		require.NoError(t, err)
+		plus, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "team-plus", DisplayName: "Team Plus", TierGroup: ptr("team-level"), TierRank: 2, Entitlements: []string{"team:plus"}})
+		require.NoError(t, err)
+		price, err := w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: plus.ID, Key: "team-plus-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
+		require.NoError(t, err)
+		w.clock.Advance(12 * time.Hour)
+		status, raw := w.request(t, http.MethodPost, "/v1/me/subscriptions/"+member.ID.String()+"/change", w.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "seat-upgrade"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var changed billing.SubscriptionChange
+		require.NoError(t, json.Unmarshal(raw, &changed))
+		require.Equal(t, "succeeded", changed.Status, string(raw))
+		require.NotNil(t, changed.SubscriptionID)
+		require.EqualValues(t, 4_500, lastCharge(t, provider, 2), "three $20 seats less the unused half of three $10 seats")
+		upgraded, err := w.alpha.GetSubscription(t.Context(), *changed.SubscriptionID)
+		require.NoError(t, err)
+		require.Equal(t, ptr(3), upgraded.Quantity)
+
+		// The upgrade's membership is the agreement: three seats at $20.
+		w.clock.Advance(upgraded.CurrentPeriodEndsAt.Sub(w.clock.Now()))
+		fleet := startFleet(t, w.world)
+		renewed := renewedAt(t, w, fleet, upgraded.ID, *upgraded.CurrentPeriodEndsAt, *upgraded.CurrentPeriodEndsAt)
+		require.Equal(t, price.ID, *renewed.PriceID)
+		require.Equal(t, ptr(3), renewed.Quantity)
+		require.EqualValues(t, 6_000, lastCharge(t, provider, 3))
+		cycles, err := w.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: upgraded.ID})
+		require.NoError(t, err)
+		require.Len(t, cycles.Items, 1)
+		require.Equal(t, "collected", cycles.Items[0].Outcome)
+		require.EqualValues(t, 60_000_000, cycles.Items[0].Amount)
+	})
+}
+
+// boughtSeats is alice buying seats of a $10-a-seat daily team price on an
+// invoice with a kept card; the engine renews it.
+func boughtSeats(t *testing.T, seats int) (*authorityWorld, *providerLedger, *billing.Subscription) {
+	t.Helper()
+	w, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+	team, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
+	require.NoError(t, err)
+	seat, err := w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
+	require.NoError(t, err)
+	total := int64(seats) * 10_000_000
+	invoice := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: seat.ID, Quantity: ptr(seats)}}, ExpectedTotal: ptr(total), Reusable: ptr(true),
+		Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	status, raw := w.request(t, http.MethodPost, "/v1/me/invoices", w.aliceToken, invoice, map[string]string{"Idempotency-Key": "team-seats"})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	var bought billing.Invoice
+	require.NoError(t, json.Unmarshal(raw, &bought))
+	require.Equal(t, billing.InvoiceComplete, bought.Status, string(raw))
+	require.EqualValues(t, total, bought.Total)
+	require.Len(t, bought.Lines, 1)
+	require.Equal(t, ptr(seats), bought.Lines[0].Quantity)
+	require.EqualValues(t, 10_000_000, bought.Lines[0].UnitAmount)
+	require.EqualValues(t, int64(seats)*1_000, lastCharge(t, provider, 1), "each $10 seat is sent as 1000 cents")
+	require.NotNil(t, bought.Lines[0].SubscriptionID)
+	member, err := w.alpha.GetSubscription(t.Context(), *bought.Lines[0].SubscriptionID)
+	require.NoError(t, err)
+	require.Equal(t, ptr(seats), member.Quantity)
+	return w, provider, member
 }
 
 func TestSubscriptionGrantRevocations(t *testing.T) {
