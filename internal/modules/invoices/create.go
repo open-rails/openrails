@@ -1,7 +1,6 @@
 package invoices
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -37,37 +36,6 @@ func (s *Service) Preview(ctx context.Context, customerID uuid.UUID, lines []bil
 	return s.Quote(ctx, s.DB.Gen(ctx), mid.UUID(), customerID, lines, uuid.Nil, s.now())
 }
 
-// PreviewToReplace prices the customer's own lines as FindOrCreate buys
-// them: the first refused line, when held by their open invoice that
-// FindOrCreate would cancel for this one, is priced as if that invoice were
-// gone.
-func (s *Service) PreviewToReplace(ctx context.Context, customerID uuid.UUID, lines []billing.InvoiceLineParams) (*Quote, error) {
-	quote, err := s.Preview(ctx, customerID, lines)
-	if err != nil {
-		return nil, err
-	}
-	i := quote.Refused()
-	if i < 0 {
-		return quote, nil
-	}
-	held, ok := (&LineError{Index: i, Refusal: *quote.Lines[i].Refusal}).HeldBy()
-	if !ok {
-		return quote, nil
-	}
-	replaceable, err := s.replaceable(ctx, customerID, held)
-	if err != nil {
-		return nil, err
-	}
-	if !replaceable {
-		return quote, nil
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return s.Quote(ctx, s.DB.Gen(ctx), mid.UUID(), customerID, lines, held, s.now())
-}
-
 // CreateInput is a new invoice. IdempotencyKey is the request's scoped key,
 // kept on the invoice with the request's digest.
 type CreateInput struct {
@@ -77,31 +45,13 @@ type CreateInput struct {
 	ExpectedTotal  *int64
 	IdempotencyKey string
 	RequestDigest  []byte
-	// TTL is a customer purchase's lifetime; no other invoice expires.
-	TTL time.Duration
-	// FromCart buys the customer's cart instead of Lines, emptying it in the
-	// invoice's transaction.
-	FromCart bool
 	// Attach runs in the invoice's transaction once the invoice exists, before a
 	// zero total completes it: the payment page is written with it.
 	Attach func(ctx context.Context, q *gen.Queries, invoice uuid.UUID) error
-	// LinesDigest names a customer invoice's lines (LinesDigest): FindOrCreate
-	// answers the customer's open invoice of the same lines instead.
-	LinesDigest []byte
 	// Checkout is what the creating request tells of the customer; an open
 	// invoice found instead keeps its own.
 	Checkout CheckoutFacts
-	// BalanceKey is a customer request's scoped Idempotency-Key and
-	// BalanceDigest its digest: an invoice in a merchant's unit, paid as it is
-	// created, keeps them, so a retry answers it.
-	BalanceKey    string
-	BalanceDigest []byte
 }
-
-var (
-	errUnitInvoiceKey       = apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "An invoice in a merchant's unit is paid from the balance as it is created: the Idempotency-Key header is required.")
-	errUnitInvoiceKeyReused = apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "The Idempotency-Key named another invoice in a merchant's unit.")
-)
 
 // LineKey is one line as LinesDigest names it: its price (by storage id),
 // quantity and customer-chosen amount.
@@ -135,77 +85,6 @@ type staleOpenInvoice struct{ id uuid.UUID }
 
 func (e *staleOpenInvoice) Error() string { return "invoices: the open invoice of these lines expired" }
 
-// FindOrCreate answers the customer's open, unexpired invoice of
-// in.LinesDigest's lines (found), else creates it as Create does. One
-// customer's invoices are made one at a time, so two requests make one invoice.
-// The customer's open invoice of other lines that holds what these buy (another
-// price of the product, left unpaid after a decline) is canceled for this
-// one, so the customer pays the price they chose; an invoice whose payment is
-// in flight keeps the claim and the lines are refused.
-func (s *Service) FindOrCreate(ctx context.Context, in CreateInput) (*Invoice, bool, error) {
-	if len(in.LinesDigest) == 0 {
-		return nil, false, errors.New("invoices: find-or-create needs the lines' digest")
-	}
-	for range 3 {
-		invoice, found, err := s.create(ctx, in)
-		var stale *staleOpenInvoice
-		var refused *LineError
-		switch {
-		case errors.As(err, &stale):
-			err = s.close(ctx, in.CustomerID, stale.id, billing.InvoiceExpired)
-		case errors.As(err, &refused):
-			held, ok := refused.HeldBy()
-			if !ok {
-				return nil, false, err
-			}
-			replaced, rerr := s.replace(ctx, in.CustomerID, held)
-			if rerr != nil {
-				return nil, false, rerr
-			}
-			if !replaced {
-				return nil, false, err
-			}
-			err = nil
-		default:
-			return invoice, found, err
-		}
-		if err != nil {
-			return nil, false, err
-		}
-	}
-	return nil, false, errOpenInvoiceClosing
-}
-
-// replace cancels the customer's own open invoice held when it is replaceable.
-func (s *Service) replace(ctx context.Context, customerID, held uuid.UUID) (bool, error) {
-	replaceable, err := s.replaceable(ctx, customerID, held)
-	if err != nil || !replaceable {
-		return false, err
-	}
-	err = s.close(ctx, customerID, held, billing.InvoiceCanceled)
-	if errors.Is(err, ErrNotCancelable) || errors.Is(err, ErrNotFound) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
-// replaceable reports whether held is the customer's own invoice that buys
-// only what is being chosen again and is still open for OpenRails to cancel:
-// not another origin's, a cart's other lines, or one whose payment started.
-// close rechecks it under the invoice's lock.
-func (s *Service) replaceable(ctx context.Context, customerID, held uuid.UUID) (bool, error) {
-	invoice, err := s.GetForCustomer(ctx, customerID, held)
-	if errors.Is(err, ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return invoice.Origin == string(billing.InvoiceOriginCustomer) && len(invoice.Lines) == 1 &&
-		invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) && invoice.Status == string(billing.InvoiceOpen) &&
-		invoice.PaymentStatus != string(billing.InvoicePaymentProcessing), nil
-}
-
 var errOpenInvoiceClosing = apperr.New(http.StatusConflict, billing.CodeResourceConflict, "The customer's open invoice of these lines is closing; try again.")
 
 // Create freezes lines into an invoice and claims what its unique lines buy.
@@ -213,7 +92,7 @@ var errOpenInvoiceClosing = apperr.New(http.StatusConflict, billing.CodeResource
 // ErrTotalChanged. An invoice with nothing to pay is paid at once.
 func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) {
 	for range 3 {
-		invoice, _, err := s.create(ctx, in)
+		invoice, err := s.create(ctx, in)
 		var stale *staleOpenInvoice
 		if !errors.As(err, &stale) {
 			return invoice, err
@@ -225,16 +104,15 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 	return nil, errOpenInvoiceClosing
 }
 
-func (s *Service) create(ctx context.Context, in CreateInput) (*Invoice, bool, error) {
+func (s *Service) create(ctx context.Context, in CreateInput) (*Invoice, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	if in.CustomerID == uuid.Nil || (in.Origin == billing.InvoiceOriginCustomer) != (in.TTL > 0) || (in.IdempotencyKey == "") != (len(in.RequestDigest) == 0) {
-		return nil, false, errors.New("invoice needs a customer, a keyed digest, and a lifetime exactly when a customer buys")
+	if in.CustomerID == uuid.Nil || (in.IdempotencyKey == "") != (len(in.RequestDigest) == 0) {
+		return nil, errors.New("invoice needs a customer and a matching keyed digest")
 	}
 	id := uuidutil.NewV7()
-	found := false
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.DB.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
@@ -245,51 +123,8 @@ func (s *Service) create(ctx context.Context, in CreateInput) (*Invoice, bool, e
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: in.CustomerID}); err != nil {
 			return err
 		}
-		// A retry of an invoice in a merchant's unit, which the balance paid as
-		// it was created, answers that invoice before anything else is read.
-		if in.BalanceKey != "" && in.IdempotencyKey == "" {
-			prior, err := q.GetInvoiceByIdempotencyKey(ctx, gen.GetInvoiceByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: in.BalanceKey})
-			switch {
-			case err == nil && (prior.CustomerID != in.CustomerID || !bytes.Equal(prior.RequestDigest, in.BalanceDigest)):
-				return errUnitInvoiceKeyReused
-			case err == nil:
-				id, found = prior.ID, true
-				return nil
-			case !db.IsNotFound(err):
-				return err
-			}
-		}
-		if len(in.LinesDigest) > 0 {
-			open, err := q.GetOpenInvoiceByLines(ctx, gen.GetOpenInvoiceByLinesParams{MerchantID: mid.UUID(), CustomerID: in.CustomerID, LinesDigest: in.LinesDigest})
-			switch {
-			case err == nil && open.ExpiresAt != nil && !open.ExpiresAt.After(s.now()):
-				return &staleOpenInvoice{id: open.ID}
-			case err == nil:
-				// Answering it is ordering again: the customer still holds what
-				// its products require.
-				lines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: mid.UUID(), InvoiceIds: []uuid.UUID{open.ID}})
-				if err != nil {
-					return err
-				}
-				if err := entitled(ctx, q, mid.UUID(), in.CustomerID, string(in.Origin), lines, s.now()); err != nil {
-					return err
-				}
-				id, found = open.ID, true
-				return nil
-			case !errors.Is(err, pgx.ErrNoRows):
-				return err
-			}
-		}
-		lines := in.Lines
-		if in.FromCart {
-			taken, err := s.TakeCart(ctx, q, mid.UUID(), in.CustomerID)
-			if err != nil {
-				return err
-			}
-			lines = taken
-		}
 		now := s.now()
-		quote, err := s.Quote(ctx, q, mid.UUID(), in.CustomerID, lines, uuid.Nil, now)
+		quote, err := s.Quote(ctx, q, mid.UUID(), in.CustomerID, in.Lines, uuid.Nil, now)
 		if err != nil {
 			return err
 		}
@@ -300,26 +135,12 @@ func (s *Service) create(ctx context.Context, in CreateInput) (*Invoice, bool, e
 			return ErrTotalChanged
 		}
 		unit := InMerchantUnit(quote.Currency)
-		keyed, digest := in.IdempotencyKey, in.RequestDigest
-		// An invoice in a merchant's unit is paid as it is created: it keeps
-		// its key, which answers a retry instead of spending again.
-		if unit && quote.Total > 0 && keyed == "" {
-			if in.BalanceKey == "" {
-				return errUnitInvoiceKey
-			}
-			keyed, digest = in.BalanceKey, in.BalanceDigest
-		}
 		var key *string
-		if keyed != "" {
-			key = &keyed
+		if in.IdempotencyKey != "" {
+			key = &in.IdempotencyKey
 		}
 		params := gen.CreateInvoiceParams{MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID, Origin: string(in.Origin),
-			Currency: quote.Currency, Total: quote.Total, IdempotencyKey: key, RequestDigest: digest, LinesDigest: in.LinesDigest,
-			Now: now}
-		if in.TTL > 0 {
-			expires := now.Add(in.TTL)
-			params.ExpiresAt = &expires
-		}
+			Currency: quote.Currency, Total: quote.Total, IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now}
 		// Spending a merchant's units is not a checkout: no facts.
 		if !unit {
 			if err := checkoutFacts(ctx, q, &params, in.Checkout, now); err != nil {
@@ -367,6 +188,11 @@ func (s *Service) create(ctx context.Context, in CreateInput) (*Invoice, bool, e
 			if l.ClaimKey == "" {
 				continue
 			}
+			if err := q.ReleaseLapsedPurchaseClaims(ctx, gen.ReleaseLapsedPurchaseClaimsParams{
+				MerchantID: mid.UUID(), CustomerID: in.CustomerID, ClaimKeys: []string{l.ClaimKey}, Now: now,
+			}); err != nil {
+				return err
+			}
 			n, err := q.ClaimOwnership(ctx, gen.ClaimOwnershipParams{MerchantID: mid.UUID(), CustomerID: in.CustomerID, ClaimKey: l.ClaimKey, InvoiceID: id, Now: now})
 			if err != nil {
 				return err
@@ -409,10 +235,9 @@ func (s *Service) create(ctx context.Context, in CreateInput) (*Invoice, bool, e
 		return err
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	invoice, err := s.Get(ctx, id)
-	return invoice, found, err
+	return s.Get(ctx, id)
 }
 
 // Get reads an invoice of the context's merchant.

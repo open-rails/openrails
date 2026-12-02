@@ -58,10 +58,10 @@ const (
 	// Invoices.
 	CodeAlreadyOwned                ErrorCode = "already_owned"
 	CodeEntitlementRequired         ErrorCode = "entitlement_required"
-	CodeInvoiceLineUnavailable      ErrorCode = "invoice_line_unavailable"
+	CodeLineUnavailable             ErrorCode = "line_unavailable"
 	CodeQuantityNotAllowed          ErrorCode = "quantity_not_allowed"
-	CodeInvoiceTotalChanged         ErrorCode = "invoice_total_changed"
-	CodeInvoicePaymentInProgress    ErrorCode = "invoice_payment_in_progress"
+	CodeTotalChanged                ErrorCode = "total_changed"
+	CodePaymentInProgress           ErrorCode = "payment_in_progress"
 	CodeInvoiceNotPayable           ErrorCode = "invoice_not_payable"
 	CodeInvoiceNotCancelable        ErrorCode = "invoice_not_cancelable"
 	CodeInvoiceNotVoidable          ErrorCode = "invoice_not_voidable"
@@ -403,10 +403,10 @@ var errorCodes = []ErrorCodeInfo{
 	// Invoices.
 	{CodeAlreadyOwned, 409, invalid, "The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume."},
 	{CodeEntitlementRequired, 403, invalid, "A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks."},
-	{CodeInvoiceLineUnavailable, 422, invalid, "A line cannot be bought; param names it and metadata.code says why."},
+	{CodeLineUnavailable, 422, invalid, "A line cannot be bought; param names it and metadata.code says why."},
 	{CodeQuantityNotAllowed, 422, invalid, "A quantity was sent for a price that is not sold per seat."},
-	{CodeInvoiceTotalChanged, 409, invalid, "The invoice's total is not expected_total; preview it again."},
-	{CodeInvoicePaymentInProgress, 409, invalid, "A payment on this invoice is unresolved; read the invoice."},
+	{CodeTotalChanged, 409, invalid, "The total changed. Preview it again."},
+	{CodePaymentInProgress, 409, invalid, "Read the checkout or invoice for the unresolved payment's status."},
 	{CodeInvoiceNotPayable, 409, invalid, "The invoice takes no payment: it is paid, void, canceled or expired."},
 	{CodeInvoiceNotCancelable, 409, invalid, "Only an open checkout, or one awaiting the customer's action, can be canceled."},
 	{CodeInvoiceNotVoidable, 409, invalid, "An open merchant invoice can be voided while its payment is idle or awaiting the customer."},

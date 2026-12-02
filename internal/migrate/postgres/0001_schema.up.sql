@@ -2195,7 +2195,7 @@ CREATE UNIQUE INDEX checkout_sessions_invoice_key ON billing.checkout_sessions (
 CREATE UNIQUE INDEX checkout_sessions_idempotency_key ON billing.checkout_sessions (merchant_id, idempotency_key)
     WHERE idempotency_key IS NOT NULL;
 CREATE UNIQUE INDEX checkout_sessions_open_lines_key ON billing.checkout_sessions (merchant_id, customer_id, lines_digest)
-    WHERE status = 'open' AND payment_status <> 'processing' AND lines_digest IS NOT NULL;
+    WHERE status = 'open' AND lines_digest IS NOT NULL;
 CREATE UNIQUE INDEX checkout_sessions_pay_url_key ON billing.checkout_sessions (pay_url_secret_hash)
     WHERE pay_url_secret_hash IS NOT NULL;
 CREATE INDEX checkout_sessions_id_idx ON billing.checkout_sessions (id);

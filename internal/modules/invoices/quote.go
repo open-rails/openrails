@@ -404,25 +404,35 @@ func (s *Service) refuseOwned(ctx context.Context, q *gen.Queries, merchantID, c
 	return nil
 }
 
-// lapsedHolders are the claims' holding invoices past their expiry, whose
-// claims refuse nothing: a create expires them before it claims.
+// lapsedHolders identifies expired purchase holders that can release a claim.
 func lapsedHolders(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, claims []gen.BillingOwnershipClaim, at time.Time) (map[uuid.UUID]bool, error) {
-	var ids []uuid.UUID
+	var invoiceIDs, sessionIDs []uuid.UUID
 	for _, c := range claims {
-		if c.HolderType == "invoice" {
-			ids = append(ids, c.HolderID)
+		switch c.HolderType {
+		case "invoice":
+			invoiceIDs = append(invoiceIDs, c.HolderID)
+		case "checkout_session":
+			sessionIDs = append(sessionIDs, c.HolderID)
 		}
 	}
 	out := map[uuid.UUID]bool{}
-	if len(ids) == 0 {
-		return out, nil
+	if len(invoiceIDs) != 0 {
+		rows, err := q.ListInvoicesByIDs(ctx, gen.ListInvoicesByIDsParams{MerchantID: merchantID, Ids: invoiceIDs})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			out[row.ID] = Expired(row, at)
+		}
 	}
-	rows, err := q.ListInvoicesByIDs(ctx, gen.ListInvoicesByIDsParams{MerchantID: merchantID, Ids: ids})
-	if err != nil {
-		return nil, err
-	}
-	for _, o := range rows {
-		out[o.ID] = Expired(o, at)
+	if len(sessionIDs) != 0 {
+		rows, err := q.ListLapsedCheckoutHolders(ctx, gen.ListLapsedCheckoutHoldersParams{MerchantID: merchantID, Ids: sessionIDs, Now: at})
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range rows {
+			out[id] = true
+		}
 	}
 	return out, nil
 }

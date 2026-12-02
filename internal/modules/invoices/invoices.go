@@ -43,8 +43,8 @@ var (
 	ErrNotCancelable  = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "The invoice cannot be canceled.")
 	ErrNotVoidable    = apperr.New(http.StatusConflict, billing.CodeInvoiceNotVoidable, "The invoice cannot be voided.")
 	ErrRenewalCancel  = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "A renewal is not canceled; cancel its subscription.")
-	ErrInProgress     = apperr.New(http.StatusConflict, billing.CodeInvoicePaymentInProgress, "A payment on this invoice is unresolved.")
-	ErrTotalChanged   = apperr.New(http.StatusConflict, billing.CodeInvoiceTotalChanged, "The invoice's total is not expected_total.")
+	ErrInProgress     = apperr.New(http.StatusConflict, billing.CodePaymentInProgress, "A payment on this invoice is unresolved.")
+	ErrTotalChanged   = apperr.New(http.StatusConflict, billing.CodeTotalChanged, "The invoice's total is not expected_total.")
 	ErrOptionMissing  = apperr.New(http.StatusUnprocessableEntity, billing.CodePaymentOptionUnavailable, "No PSP that can take these lines accepts this payment.")
 	ErrRecurringLine  = apperr.New(http.StatusConflict, billing.CodeInvoiceHasRecurringLine, "An invoice with a recurring line is paid by its customer; it cannot be recorded as paid.")
 	ErrAmountNotTotal = apperr.New(http.StatusConflict, billing.CodePaymentExceedsDue, "A recorded payment must equal the invoice's total.")
@@ -62,16 +62,6 @@ func (e *LineError) Error() string {
 	return fmt.Sprintf("lines[%d]: %s", e.Index, e.Refusal.Message)
 }
 
-// HeldBy is the customer's other invoice whose claim refused the line: the
-// invoice of other lines FindOrCreate replaces when it can.
-func (e *LineError) HeldBy() (uuid.UUID, bool) {
-	if e.Refusal.Code != RefusalAlreadyOwned || e.Refusal.OwnedBy == nil {
-		return uuid.Nil, false
-	}
-	id, err := billing.ParseInvoiceID(*e.Refusal.OwnedBy)
-	return id.UUID(), err == nil
-}
-
 // Code is the wire error code.
 func (e *LineError) Code() billing.ErrorCode {
 	switch e.Refusal.Code {
@@ -82,7 +72,7 @@ func (e *LineError) Code() billing.ErrorCode {
 	case RefusalEntitlementRequired:
 		return billing.CodeEntitlementRequired
 	}
-	return billing.CodeInvoiceLineUnavailable
+	return billing.CodeLineUnavailable
 }
 
 // Line refusal codes.

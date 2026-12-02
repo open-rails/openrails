@@ -115,7 +115,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 	}
 	var url string
 	if p.PayURL != nil {
-		payOrigin, err := s.payURLOrigin(ctx, billing.CreateMyInvoiceParams{PayURL: p.PayURL})
+		payOrigin, err := s.embeddedCheckoutOrigin(ctx, p.PayURL.Embedded)
 		if err != nil {
 			return nil, false, false, err
 		}

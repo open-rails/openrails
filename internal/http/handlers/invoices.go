@@ -149,64 +149,6 @@ func writeInvoice(r *httprequest.Request, invoice *billing.Invoice) {
 	r.JSON(http.StatusOK, invoice)
 }
 
-// PreviewMyInvoice handles POST /v1/me/invoices/preview.
-func PreviewMyInvoice(r *httprequest.Request) {
-	var body billing.PreviewMyInvoiceParams
-	if !r.BindJSON(&body) {
-		return
-	}
-	actor := invoiceActor(r, false)
-	svc := invoiceService(r)
-	if actor == nil || svc == nil {
-		return
-	}
-	preview, err := svc.PreviewInvoice(r.Request.Context(), *actor, body)
-	if err != nil {
-		writeInvoiceError(r, err)
-		return
-	}
-	r.SuccessJSON(preview)
-}
-
-// CreateMyInvoice handles POST /v1/me/invoices: the one-call buy when a payment
-// is named, the invoice and its embedded pay URL when a pay URL is, an open
-// invoice to pay later otherwise. Asked again for the same lines, it answers
-// the customer's open invoice of them. A pay URL offers the customer's saved
-// cards, so only the merchant's own signed-in person asks for one.
-func CreateMyInvoice(r *httprequest.Request) {
-	var body billing.CreateMyInvoiceParams
-	if !r.BindJSON(&body) || refuseCardNumber(r, body) {
-		return
-	}
-	if body.PayURL != nil && !signedInPerson(r) {
-		return
-	}
-	actor := invoiceActor(r, body.Payment != nil)
-	if actor == nil {
-		return
-	}
-	// A one-call buy's key names its payment attempt, and an invoice in a
-	// merchant's unit, paid as it is created, keeps it; otherwise the invoice
-	// is the customer's open invoice of the same lines.
-	var key string
-	if body.Payment != nil || strings.TrimSpace(r.Request.Header.Get("Idempotency-Key")) != "" {
-		if key = invoiceKey(r); key == "" {
-			return
-		}
-	}
-	svc := invoiceService(r)
-	if svc == nil {
-		return
-	}
-	ctx := intents.WithInvoiceCaptchaSubjects(r.Request.Context(), middleware.SubjectKeysFromContext(r.Request.Context()))
-	answer, err := svc.CreateInvoice(ctx, *actor, body, key)
-	if err != nil {
-		writeInvoiceError(r, err)
-		return
-	}
-	answerInvoice(r, answer)
-}
-
 // PayMyInvoice handles POST /v1/me/invoices/{id}/pay.
 func PayMyInvoice(r *httprequest.Request) {
 	body, ok := readPaymentRequest(r)
@@ -274,25 +216,6 @@ func ConfirmMyInvoice(r *httprequest.Request) {
 		return
 	}
 	answerInvoice(r, answer)
-}
-
-// CancelMyInvoice handles POST /v1/me/invoices/{id}/cancel.
-func CancelMyInvoice(r *httprequest.Request) {
-	actor := invoiceActor(r, false)
-	if actor == nil {
-		return
-	}
-	id, ok := invoiceID(r)
-	svc := invoiceService(r)
-	if !ok || svc == nil {
-		return
-	}
-	invoice, err := svc.CancelInvoice(r.Request.Context(), *actor, id)
-	if err != nil {
-		writeInvoiceError(r, err)
-		return
-	}
-	writeInvoice(r, invoice)
 }
 
 // ReportMyPayURLFailure handles POST /v1/me/invoices/{id}/pay-url-failure: the

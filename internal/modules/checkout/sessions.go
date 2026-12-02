@@ -142,7 +142,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 				MerchantID: merchantID, CustomerID: in.CustomerID, LinesDigest: in.LinesDigest,
 			})
 			switch {
-			case err == nil && prior.ExpiresAt.After(now):
+			case err == nil && (prior.ExpiresAt.After(now) || prior.PaymentStatus == string(billing.InvoicePaymentProcessing)):
 				if in.ExpectedTotal != nil && *in.ExpectedTotal != prior.Total {
 					return invoices.ErrTotalChanged
 				}
@@ -274,6 +274,19 @@ func replaceableCheckout(ctx context.Context, q *gen.Queries, merchantID, custom
 }
 
 func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, quote *invoices.Quote, now time.Time) error {
+	var keys []string
+	for _, line := range quote.Lines {
+		if line.ClaimKey != "" {
+			keys = append(keys, line.ClaimKey)
+		}
+	}
+	if len(keys) != 0 {
+		if err := q.ReleaseLapsedPurchaseClaims(ctx, gen.ReleaseLapsedPurchaseClaimsParams{
+			MerchantID: row.MerchantID, CustomerID: row.CustomerID, ClaimKeys: keys, IncludeLegacy: true, Now: now,
+		}); err != nil {
+			return err
+		}
+	}
 	for i, line := range quote.Lines {
 		p := gen.CreateCheckoutSessionLineParams{
 			MerchantID: row.MerchantID, CheckoutSessionID: row.ID, Position: int32(i),

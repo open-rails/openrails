@@ -5193,6 +5193,11 @@
       "name": "Creating and paying a checkout in one call requires an idempotency key, and a replay returns the same session and invoice"
     },
     {
+      "id": "OR-J08-S82",
+      "journey": "J08",
+      "name": "The customer invoice surface reads, pays and confirms issued bills after customer invoice creation, preview and cancellation go away"
+    },
+    {
       "id": "OR-J08-S75",
       "journey": "J08",
       "name": "A provider payment observed after a merchant bill was voided is recorded and refunded without fulfilling its lines"

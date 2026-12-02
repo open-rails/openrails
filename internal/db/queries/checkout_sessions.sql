@@ -36,8 +36,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND idempotency_key = sqlc.arg(i
 -- name: GetOpenCheckoutSessionByLines :one
 SELECT * FROM billing.checkout_sessions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND lines_digest = sqlc.arg(lines_digest)::bytea AND status = 'open'
-  AND payment_status <> 'processing';
+  AND lines_digest = sqlc.arg(lines_digest)::bytea AND status = 'open';
 
 -- name: CreateCheckoutSessionLine :exec
 INSERT INTO billing.checkout_session_lines (
@@ -252,3 +251,27 @@ SET attribution_source = NULL, attribution_medium = NULL, attribution_campaign =
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND num_nonnulls(attribution_source, attribution_medium, attribution_campaign, attribution_term,
       attribution_content, attribution_referrer, attribution_affiliate) > 0;
+
+-- name: ListLapsedCheckoutHolders :many
+SELECT id FROM billing.checkout_sessions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
+  AND (status = 'expired' OR status = 'open' AND payment_status <> 'processing' AND expires_at <= sqlc.arg(now)::timestamptz);
+
+-- name: ReleaseLapsedPurchaseClaims :exec
+-- The caller holds the customer row before replacing any claim. The expiry
+-- pass still records the expired document and abandons its attempt.
+DELETE FROM billing.ownership_claims c
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.customer_id = sqlc.arg(customer_id)::uuid
+  AND c.claim_key = ANY(sqlc.arg(claim_keys)::text[])
+  AND (
+    c.holder_type = 'checkout_session' AND EXISTS (
+        SELECT 1 FROM billing.checkout_sessions s
+        WHERE s.merchant_id = c.merchant_id AND s.id = c.checkout_session_id
+          AND (s.status = 'expired' OR s.status = 'open' AND s.payment_status <> 'processing' AND s.expires_at <= sqlc.arg(now)::timestamptz)
+    )
+    OR sqlc.arg(include_legacy)::boolean AND c.holder_type = 'invoice' AND EXISTS (
+        SELECT 1 FROM billing.invoices i
+        WHERE i.merchant_id = c.merchant_id AND i.id = c.invoice_id AND i.origin = 'customer'
+          AND (i.status = 'expired' OR i.status = 'open' AND i.payment_status <> 'processing' AND i.expires_at <= sqlc.arg(now)::timestamptz)
+    )
+);

@@ -3300,6 +3300,9 @@
     "OR-J08-S81": [
       "TestCheckoutSessionLifecycle/OR-J08-S81/a-single-call-purchase-replays-its-session-and-invoice"
     ],
+    "OR-J08-S82": [
+      "TestCheckoutSessionLifecycle/OR-J08-S82/shoppers-use-checkout-and-can-still-pay-an-issued-bill"
+    ],
     "OR-J08-S75": [
       "TestMerchantInvoicesStayOpen/OR-J08-S75/money-on-a-void-bill-is-refunded"
     ],
