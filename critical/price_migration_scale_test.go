@@ -192,7 +192,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		}{{"hour-spent", true}, {"room-for-one", false}} {
 			t.Run(c.name, func(t *testing.T) {
 				a, p, alice := purchasedMembershipWith(t, 24, merchantHourly(1))
-				bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "ceiling-bob")
+				membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "ceiling-bob")
 				target := migrationPrice(t, a, alice, "ceiling-target", 30_000_000)
 				if c.spent {
 					dispatches(t, a.world, a.alpha, 1, "price-migration-provider")
