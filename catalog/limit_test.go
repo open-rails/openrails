@@ -42,8 +42,8 @@ limits:
 	} {
 		app, err := ParseApplicationYAML([]byte(document))
 		require.NoError(t, err, document)
-		require.Len(t, app.Ignored, 1, document)
-		require.Contains(t, app.Ignored[0], ignored, document)
+		require.Len(t, app.Ignored(), 1, document)
+		require.Contains(t, app.Ignored()[0], ignored, document)
 	}
 	for document, refusal := range map[string]string{
 		"schema_version: 1\nlimits:\n  spend: {meter: tokens, unit: USD, capacity: 100, reset: {kind: month}}\n": "a currency limit requires the rated-spend meter",

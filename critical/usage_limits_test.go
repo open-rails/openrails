@@ -229,8 +229,8 @@ func TestUsageLimits(t *testing.T) {
 		const document = "schema_version: 1\nmeters:\n  tokens: {event_type: chat, value_property: tokens, aggregation: sum}\nlimits:\n  weekly:\n    unit: usage_units\n    reset: {kind: lifetime}\n    rate_cards: [{meter: tokens, price: {model: per_unit, per_unit: {unit_amount: \"1\"}}}]\n"
 		parsed, err := catalog.ParseApplicationYAML([]byte(document))
 		require.NoError(t, err, "a catalog file loads without the field")
-		require.Len(t, parsed.Ignored, 1)
-		require.Contains(t, parsed.Ignored[0], `unknown field "rate_cards"`)
+		require.Len(t, parsed.Ignored(), 1)
+		require.Contains(t, parsed.Ignored()[0], `unknown field "rate_cards"`)
 		status, raw := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, json.RawMessage(`{"schema_version": 1,
 			"meters": {"tokens": {"event_type": "chat", "value_property": "tokens", "aggregation": "sum"}},
 			"limits": {"weekly": {"unit": "usage_units", "reset": {"kind": "lifetime"}, "rate_cards": [{"meter": "tokens", "price": {"model": "per_unit", "per_unit": {"unit_amount": "1"}}}]}}}`))

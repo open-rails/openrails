@@ -33,8 +33,8 @@ func ApplyCatalog(r *httprequest.Request) {
 		return
 	}
 	// A request body refuses what a document would ignore.
-	if len(application.Ignored) > 0 {
-		r.ErrorCode(billing.CodeInvalidRequestBody, application.Ignored[0])
+	if ignored := application.Ignored(); len(ignored) > 0 {
+		r.ErrorCode(billing.CodeInvalidRequestBody, ignored[0])
 		return
 	}
 	svc, ok := newAdminBillingService(r)

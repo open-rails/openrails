@@ -61,7 +61,7 @@ func ApplyMerchantCatalog(ctx context.Context, logger *slog.Logger, opts Catalog
 	if err != nil {
 		return nil, err
 	}
-	for _, field := range params.Ignored {
+	for _, field := range params.Ignored() {
 		if logger == nil {
 			break
 		}

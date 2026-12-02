@@ -67,7 +67,7 @@ func ParseApplicationJSON(raw []byte) (*Application, error) {
 	if err := out.Validate(); err != nil {
 		return nil, err
 	}
-	out.Ignored = ignored
+	out.ignored = ignored
 	return &out, nil
 }
 
