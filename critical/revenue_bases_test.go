@@ -22,7 +22,7 @@ import (
 )
 
 // Revenue on both bases over a known history: recognized_revenue and
-// balance computed on read, cash the payments and the processor fees.
+// balance computed on read, cash the payments, gross of processor fees.
 func TestRevenueBases(t *testing.T) {
 	t.Run("OR-J53-S10/a-subscription-a-purchase-a-refund-and-a-won-dispute-equal-the-books-and-the-payments", subscriptionsOnBothBases)
 	t.Run("OR-J53-S11/credits-spent-and-lapsed-and-usage-owed-and-collected-equal-the-books", creditsAndUsageOnBothBases)
@@ -85,18 +85,18 @@ func subscriptionsOnBothBases(t *testing.T) {
 	net := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"recognized_revenue"}, Range: window, Filters: map[string][]string{"currency": {"USD"}}}))
 	require.EqualValues(t, 18_250_000, whole(t, net["recognized_revenue"]), "net revenue")
 
-	// Cash: what came in and went out, the dispute's money back, and the
-	// fees Stripe took, as the payments and processor_fees hold them.
+	// Cash: what came in and went out and the dispute's money back, as the
+	// payments hold them, gross of the fees Stripe took: cash has no fee kind.
 	cash := keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time", "cash_kind"}, Grain: "month", Range: window}),
 		"cash", "time", "cash_kind")
-	require.Equal(t, cashOf(t, w, york, from, to), cash, "cash is the payments and the fees")
-	fees := cash[june+"|fee"]
-	require.Negative(t, fees, "Stripe's fees leave the cash")
+	require.Equal(t, cashOf(t, w, york, from, to), cash, "cash is the payments")
 	require.Equal(t, map[string]int64{june + "|payment": 25_000_000, june + "|chargeback": -10_000_000, june + "|dispute_won": 10_000_000,
-		june + "|refund": -2_000_000, june + "|fee": fees}, cash)
-	require.Equal(t, map[string]int64{"subscription_revenue": 20_000_000, "one_time_revenue": 3_000_000, "": fees},
+		june + "|refund": -2_000_000}, cash, "gross of Stripe's fees")
+	require.Equal(t, map[string]int64{"subscription_revenue": 20_000_000, "one_time_revenue": 3_000_000},
 		keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"account"}, Range: window}), "cash", "account"),
 		"both bases split by the revenue account the money funds")
+	_, err = a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"cash"}, Range: window, Filters: map[string][]string{"cash_kind": {"fee"}}})
+	require.Equal(t, "invalid_filter_value", metricRefusals(t, err)["filters.cash_kind"]["code"], "cash has no fee kind")
 
 	// Deferred revenue as each month ends (the months ahead as of now), each
 	// named by its start: as June ended, the plan's July.
@@ -267,15 +267,13 @@ func keyed(t *testing.T, rows []map[string]any, measure string, cols ...string) 
 	return out
 }
 
-// cashOf is the settled payments and reversals by month in zone and kind,
-// and the processor fees, as they left the cash.
+// cashOf is the settled payments and reversals by month in zone and kind.
 func cashOf(t *testing.T, w *world, zone *time.Location, from, to time.Time) map[string]int64 {
 	t.Helper()
 	rows, err := w.pool.Query(t.Context(), "SELECT date_trunc('month', p.occurred_at, $2), CASE WHEN p.refunded_payment_id IS NULL THEN 'payment'"+
 		" WHEN p.reversal_kind = 'refund' THEN 'refund' WHEN p.reversal_kind = 'chargeback' THEN 'chargeback' ELSE 'dispute_won' END, sum(p.amount)::bigint"+
-		" FROM "+booksTable(w, "payments")+" p WHERE p.merchant_id = $1 AND (p.reversal_kind IS NULL OR p.status = 'succeeded') AND p.occurred_at >= $3 AND p.occurred_at < $4 GROUP BY 1, 2"+
-		" UNION ALL SELECT date_trunc('month', f.occurred_at, $2), 'fee', -sum(f.amount)::bigint FROM "+booksTable(w, "processor_fees")+" f"+
-		" WHERE f.merchant_id = $1 AND f.occurred_at >= $3 AND f.occurred_at < $4 GROUP BY 1, 2", w.alpha.MerchantID().UUID(), zone.String(), from, to)
+		" FROM "+booksTable(w, "payments")+" p WHERE p.merchant_id = $1 AND (p.reversal_kind IS NULL OR p.status = 'succeeded') AND p.occurred_at >= $3 AND p.occurred_at < $4 GROUP BY 1, 2",
+		w.alpha.MerchantID().UUID(), zone.String(), from, to)
 	require.NoError(t, err)
 	defer rows.Close()
 	out := map[string]int64{}
@@ -294,8 +292,8 @@ func cashOf(t *testing.T, w *world, zone *time.Location, from, to time.Time) map
 
 // Revenue, deferred revenue and credit figures are computed on read from the
 // billing record: each measure plans by index over the payments, invoices and
-// their lines, credit lots, balance transactions and processor fees, and a
-// past month reads the same once later activity lands.
+// their lines, credit lots and balance transactions, and a past month reads
+// the same once later activity lands.
 func TestRevenueOnRead(t *testing.T) {
 	t.Run("OR-J53-S19/revenue-figures-plan-by-index-and-a-past-month-stays", revenueFiguresPlanByIndex)
 }
@@ -314,7 +312,7 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	york, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
 	mid := a.alpha.MerchantID().UUID()
-	indexed := []string{"payments", "invoices", "invoice_lines", "credit_lots", "balance_transactions", "money_accounts", "processor_fees"}
+	indexed := []string{"payments", "invoices", "invoice_lines", "credit_lots", "balance_transactions", "money_accounts"}
 	planned := 0
 	for _, zone := range []*time.Location{time.UTC, york} {
 		for _, name := range []string{"recognized_revenue", "balance", "credits_sold", "cash", "scheduled_revenue"} {

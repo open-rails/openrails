@@ -56,7 +56,7 @@ var opsRoutes = []Route{
 	{Method: GET, Path: "/v1/metrics/revenue-report", Group: Metrics, Auth: AuthMerchant, Name: "GetRevenueReport",
 		Doc: "GetRevenueReport is the figures of the accounting month params.Month names (YYYY-MM in the merchant's " +
 			"accounting timezone), per currency and product: recognised revenue by account, deferred revenue, unspent " +
-			"credit and usage owed as it opens and closes, credits sold and processor fees. A past month reads the same " +
+			"credit and usage owed as it opens and closes, and credits sold. A past month reads the same " +
 			"every time; the console downloads it as CSV.",
 		Query: billing.GetRevenueReportParams{}, Responses: []Reply{{200, billing.RevenueReport{}}}, Errors: codes("invalid_param", "service_unavailable"), Handler: h(handlers.MerchantRevenueReport)},
 	{Method: GET, Path: "/v1/metrics/dashboard", Group: Metrics, Auth: AuthMerchant, Name: "GetDashboard",

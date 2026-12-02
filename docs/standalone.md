@@ -969,7 +969,7 @@ openrails prune list --merchant <name>
 
 ## Retention
 
-Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (balance transactions, credit lots, processor fees, payments, invoices, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
+Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (balance transactions, credit lots, payments, invoices, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
 
 | Table | Deleted |
 |---|---|

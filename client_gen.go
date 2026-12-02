@@ -1389,8 +1389,8 @@ func (c *Client) ListDisputePrograms(ctx context.Context, params billing.Dispute
 // GetRevenueReport is the figures of the accounting month params.Month names
 // (YYYY-MM in the merchant's accounting timezone), per currency and product:
 // recognised revenue by account, deferred revenue, unspent credit and usage
-// owed as it opens and closes, credits sold and processor fees. A past month
-// reads the same every time; the console downloads it as CSV.
+// owed as it opens and closes, and credits sold. A past month reads the same
+// every time; the console downloads it as CSV.
 func (c *Client) GetRevenueReport(ctx context.Context, params billing.GetRevenueReportParams) (*billing.RevenueReport, error) {
 	var out billing.RevenueReport
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/metrics/revenue-report", query: params}, &out); err != nil {

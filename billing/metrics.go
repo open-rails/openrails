@@ -341,14 +341,12 @@ const (
 	// Usage owed as the month opens and closes.
 	RevenueFigureUsageOwedOpening RevenueFigure = "usage_owed_opening"
 	RevenueFigureUsageOwedClosing RevenueFigure = "usage_owed_closing"
-	// Fees processors reported in the month; negative when given back.
-	RevenueFigureProcessorFees RevenueFigure = "processor_fees"
 )
 
 // RevenueReport is an accounting month's revenue figures for an accountant's
 // books: [From, To) in Timezone, one line per currency, product and figure
 // that is not zero. A line with no product is money no product names (usage
-// owed, fees, a credit lot's consumed share a reversal took). The figures are
+// owed, a credit lot's consumed share a reversal took). The figures are
 // computed from append-only facts, so a past month reads the same every
 // time; closing it is the accounting system's.
 type RevenueReport struct {

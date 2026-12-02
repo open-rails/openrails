@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -107,12 +106,8 @@ type Mock struct {
 	// thinEvents are the v2 events a thin destination was sent, by id.
 	thinEvents map[string]Object
 
-	// balances are the balance transactions for charges, refunds and disputes,
-	// settled in settlement at settleRate when it
-	// is set.
-	balances   map[string]Object
-	settlement string
-	settleRate float64
+	// balances are the balance transactions for charges, refunds and disputes.
+	balances map[string]Object
 }
 
 // New starts a Mock on a loopback listener; see URL and Close.
@@ -688,24 +683,18 @@ func (m *Mock) chargeLocked(pi Object) Object {
 	return ch
 }
 
-// chargeFee is Stripe's card fee on a settled amount: 2.9% plus 30 minor
-// units, rounded half up.
-func chargeFee(settled int64) int64 { return (settled*29+500)/1000 + 30 }
+// chargeFee is Stripe's card fee on an amount: 2.9% plus 30 minor units,
+// rounded half up.
+func chargeFee(amount int64) int64 { return (amount*29+500)/1000 + 30 }
 
-// DisputeFee is what a dispute's balance transaction charges, in minor units
-// of the settlement currency.
+// DisputeFee is what a dispute's balance transaction charges, in minor units.
 const DisputeFee int64 = 1500
 
 // balanceLocked records the balance transaction a charge, refund or dispute
-// makes: amount in the presentment currency, settled in the settlement
-// currency at its rate when one is set, with fee on the settled amount.
+// makes, in its own currency, with fee on the amount.
 func (m *Mock) balanceLocked(typ, category, source string, amount int64, currency string, fee func(int64) int64) Object {
-	settled, cur := amount, strings.ToLower(currency)
-	var rate any
-	if m.settlement != "" && m.settlement != cur {
-		settled, cur, rate = int64(math.Round(float64(amount)*m.settleRate)), m.settlement, m.settleRate
-	}
-	magnitude := settled
+	cur := strings.ToLower(currency)
+	magnitude := amount
 	if magnitude < 0 {
 		magnitude = -magnitude
 	}
@@ -714,8 +703,8 @@ func (m *Mock) balanceLocked(typ, category, source string, amount int64, currenc
 	if f != 0 {
 		details = append(details, Object{"amount": f, "currency": cur, "type": "stripe_fee", "description": "Stripe processing fees"})
 	}
-	bt := Object{"object": "balance_transaction", "id": m.id("txn"), "amount": settled, "currency": cur, "fee": f, "fee_details": details, "net": settled - f,
-		"type": typ, "reporting_category": category, "source": source, "created": m.now().Unix(), "exchange_rate": rate, "status": "available"}
+	bt := Object{"object": "balance_transaction", "id": m.id("txn"), "amount": amount, "currency": cur, "fee": f, "fee_details": details, "net": amount - f,
+		"type": typ, "reporting_category": category, "source": source, "created": m.now().Unix(), "exchange_rate": nil, "status": "available"}
 	m.balances[bt["id"].(string)] = bt
 	return bt
 }

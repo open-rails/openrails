@@ -38,12 +38,6 @@ SELECT count(*) FROM billing.disputes WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsDisputes :exec
 DELETE FROM billing.disputes WHERE merchant_id = $1;
 
--- name: CountMerchantRowsStripeFeeReads :one
-SELECT count(*) FROM billing.stripe_fee_reads WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsStripeFeeReads :exec
-DELETE FROM billing.stripe_fee_reads WHERE merchant_id = $1;
-
 -- name: CountMerchantRowsPayments :one
 SELECT count(*) FROM billing.payments WHERE merchant_id = $1;
 

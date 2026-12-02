@@ -1366,8 +1366,8 @@ export const billingAdminMessages = {
   "How much MRR changed: new, expansion and reactivation, less contraction and churn.":
     "How much MRR changed: new, expansion and reactivation, less contraction and churn.",
   "Revenue earned in the window.": "Revenue earned in the window.",
-  "Cash collected in the window, less refunds, chargebacks and fees.":
-    "Cash collected in the window, less refunds, chargebacks and fees.",
+  "Cash collected in the window, less refunds and chargebacks.":
+    "Cash collected in the window, less refunds and chargebacks.",
   "Everyone holding access: from a subscription, a grant or comp, or a purchase. Each person counts once, in the first state that holds.":
     "Everyone holding access: from a subscription, a grant or comp, or a purchase. Each person counts once, in the first state that holds.",
   "Customers who stopped paying, of those subscribed as the window began.":
@@ -1605,12 +1605,11 @@ export const billingAdminMessages = {
   "This customer's card": "This customer's card",
   "is also on another account:": "is also on another account:",
   "and others": "and others",
-  "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees, per currency and product, for your accountant. A past month reads the same every time.":
-    "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees, per currency and product, for your accountant. A past month reads the same every time.",
+  "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, and credits sold, per currency and product, for your accountant. A past month reads the same every time.":
+    "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, and credits sold, per currency and product, for your accountant. A past month reads the same every time.",
   "Monthly revenue report": "Monthly revenue report",
   "Net revenue": "Net revenue",
   "Deferred revenue": "Deferred revenue",
   "Unspent credit": "Unspent credit",
   "Credits sold": "Credits sold",
-  "Processor fees": "Processor fees",
 } as const

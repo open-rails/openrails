@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
-	"github.com/open-rails/openrails/internal/stripefees"
 )
 
 // AttachNMIChargeback books an unmatched case against the charge the operator
@@ -102,10 +101,10 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 		if err := d.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txDB := d.DB.NewWithPgxTx(tx)
 			q := txDB.Gen(ctx)
-			old, err := q.LockDispute(ctx, gen.LockDisputeParams{MerchantID: mid.UUID(), ID: disputeID})
-			if err != nil {
+			if _, err := q.LockDispute(ctx, gen.LockDisputeParams{MerchantID: mid.UUID(), ID: disputeID}); err != nil {
 				return fmt.Errorf("lock dispute: %w", err)
 			}
+			var err error
 			dispute, err = q.AttachDisputePayment(ctx, gen.AttachDisputePaymentParams{
 				MerchantID: mid.UUID(), ID: disputeID, PaymentID: paymentID, CustomerID: payment.CustomerID,
 				Amount: payment.Amount, Currency: payment.Currency, Network: string(network), Reason: string(classified),
@@ -115,9 +114,6 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 			}
 			if err != nil {
 				return fmt.Errorf("attach dispute payment: %w", err)
-			}
-			if err := stripefees.DisputeChanged(ctx, q, &old, &dispute); err != nil {
-				return err
 			}
 			if err := disputejob.QueueProtection(ctx, txDB, mid.UUID(), disputeID); err != nil {
 				return err

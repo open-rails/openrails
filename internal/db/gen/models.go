@@ -1242,21 +1242,6 @@ type BillingPricePspBinding struct {
 	Configuration            []byte
 }
 
-// Fees a processor reported taking, one per provider balance transaction: processing fees on charges and refunds, dispute fees. A fee given back is negative. Retention: permanent, never pruned.
-type BillingProcessorFee struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	// The provider's balance transaction id (Stripe txn_...): once per PSP.
-	BalanceTransaction string
-	// What the fee was for: the provider's charge, refund or dispute id.
-	Ref        string
-	Kind       string
-	Amount     int64
-	Currency   string
-	OccurredAt time.Time
-	CreatedAt  time.Time
-}
-
 // The things a merchant sells (catalog products): name, tier group, ownership rule, entitlements and the credit a purchase grants; prices belong to a product. A product is archived or soft-deleted, never removed. Retention: permanent, never pruned.
 type BillingProduct struct {
 	ID          uuid.UUID
@@ -1705,20 +1690,6 @@ type BillingStoredCardCheck struct {
 	MerchantID      uuid.UUID
 	PaymentMethodID uuid.UUID
 	DueAt           time.Time
-}
-
-// Stripe charges, refunds and disputes whose processing fees have not yet been read from Stripe and recorded in processor_fees; a row goes once read.
-type BillingStripeFeeRead struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	// A charge, payment intent or invoice, a refund, or a dispute.
-	Ref  string
-	Kind string
-	// Next read; backs off on failure and after eight waits (infinity) until fees.unread is fixed.
-	DueAt     time.Time
-	Attempts  int32
-	LastError *string
-	CreatedAt time.Time
 }
 
 // Customers' subscriptions to recurring prices, whether OpenRails or the PSP runs the billing: status, current period, card, retry state and how it ended.

@@ -57,7 +57,7 @@ func TestBalanceGuards(t *testing.T) {
 		// No SQL function keeps a balance, a lot, a paid total or a rollup:
 		// none of the old writers exists, and none writes the balance tables.
 		rows, err := w.pool.Query(t.Context(), "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1"+
-			" AND (p.proname = ANY($2) OR p.prosrc ~* '(update|insert into)\\s+billing\\.(money_accounts|balance_transactions|credit_lots|processor_fees)\\M') ORDER BY 1",
+			" AND (p.proname = ANY($2) OR p.prosrc ~* '(update|insert into)\\s+billing\\.(money_accounts|balance_transactions|credit_lots)\\M') ORDER BY 1",
 			w.schema, []string{"ledger_transfers_apply_counters", "ledger_transfers_apply_lot_counters", "ledger_transfers_apply_lot_deferred",
 				"ledger_transfers_queue_rollups", "settle_ledger_rollups", "record_sign_breach", "guard_ledger_rollups", "guard_ledger_account_facts",
 				"credit_lots_require_books", "payment_paid_totals", "running_charge_total", "end_revenue_schedules", "add_network_activity",
@@ -71,7 +71,7 @@ func TestBalanceGuards(t *testing.T) {
 		// lots whose remaining units only fall.
 		rows, err = w.pool.Query(t.Context(), "SELECT c.relname || '.' || t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace"+
 			" WHERE n.nspname = $1 AND NOT t.tgisinternal AND c.relname = ANY($2)", w.schema,
-			[]string{"credit_lots", "balance_transactions", "money_accounts", "processor_fees"})
+			[]string{"credit_lots", "balance_transactions", "money_accounts"})
 		require.NoError(t, err)
 		triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
@@ -79,7 +79,6 @@ func TestBalanceGuards(t *testing.T) {
 			"credit_lots.guard_credit_lot_facts", "credit_lots.immutable_credit_lots_truncate",
 			"balance_transactions.immutable_balance_transactions", "balance_transactions.immutable_balance_transactions_truncate",
 			"money_accounts.guard_money_account", "money_accounts.immutable_money_accounts_truncate",
-			"processor_fees.immutable_processor_fees", "processor_fees.immutable_processor_fees_truncate",
 		}, triggers)
 
 		// A guard holds whoever writes: the schema's owner here.

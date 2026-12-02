@@ -43,7 +43,7 @@ var merchantOwnedTables = []string{
 	"payment_attempts", "rebill_cycles", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
-	"collection_attempts", "product_access", "stripe_fee_reads", "disputes", "payments", "subscriptions",
+	"collection_attempts", "product_access", "disputes", "payments", "subscriptions",
 	// money_accounts: its settings and earned tier; the balance stays.
 	"money_accounts", "payment_methods", "psp_customers",
 	// The directory's copy of the merchant's customers and the tokens it
@@ -53,8 +53,8 @@ var merchantOwnedTables = []string{
 	// stream lock, which billing takes last too; host facts expire.
 	"eventlog_events",
 	// The append-only balance_transactions and credit_lots (and the money
-	// accounts' balances and processor fees beside them) are immutable and
-	// intentionally NOT row-purged here — which is also why a merchant whose credit lots pin
+	// accounts' balances beside them) are immutable and intentionally NOT
+	// row-purged here — which is also why a merchant whose credit lots pin
 	// payments/products cannot be purged at all; see
 	// ErrPurgeBlockedByRetainedHistory. Products, prices and their owner bindings are retained
 	// with the tombstoned merchant; they can only be archived. The configuration
@@ -80,8 +80,6 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsPayments(ctx, id)
 	case "disputes":
 		return q.CountMerchantRowsDisputes(ctx, id)
-	case "stripe_fee_reads":
-		return q.CountMerchantRowsStripeFeeReads(ctx, id)
 	case "payment_attempts":
 		return q.CountMerchantRowsPaymentAttempts(ctx, id)
 	case "rebill_cycles":
@@ -136,8 +134,6 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsPayments(ctx, id)
 	case "disputes":
 		return q.PurgeMerchantRowsDisputes(ctx, id)
-	case "stripe_fee_reads":
-		return q.PurgeMerchantRowsStripeFeeReads(ctx, id)
 	case "payment_attempts":
 		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
 	case "rebill_cycles":
@@ -176,7 +172,7 @@ func notCaptured(counts map[string]int, secrets int) []string {
 		fmt.Sprintf("CONFIGURATION. %d Vault configuration documents are listed by name; no credential is ever read or written out. "+
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
-		"THE APPEND-ONLY SPINE. balance_transactions, money_accounts' balances, credit_lots, processor_fees, " +
+		"THE APPEND-ONLY SPINE. balance_transactions, money_accounts' balances, credit_lots, " +
 			"subscription_changes and the configuration history (merchant_config_changes) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",

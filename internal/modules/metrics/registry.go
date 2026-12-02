@@ -59,7 +59,7 @@ const (
 type Family string
 
 const (
-	FamPayments       Family = "payments"        // flow over billing.payments and processor_fees (occurred_at)
+	FamPayments       Family = "payments"        // flow over billing.payments (occurred_at)
 	FamGrants         Family = "grants"          // flow over credit-purchase grant lots (created_at)
 	FamUsage          Family = "usage"           // flow over the event store's usage history (day)
 	FamUsageCharged   Family = "usage_charged"   // flow over usage history, one row per charge (day)
@@ -247,8 +247,8 @@ const (
 	// reversal (refund, chargeback, won dispute) names its charge, its kind
 	// and its status. Charges and settled reversals count; a pending or
 	// failed refund does not.
-	settledRow     = `(NOT p.fee AND (p.reversal_kind IS NULL OR p.status = 'succeeded'))`
-	reversalKindOf = `CASE WHEN p.fee THEN 'fee' WHEN p.refunded_payment_id IS NULL THEN '%s'
+	settledRow     = `(p.reversal_kind IS NULL OR p.status = 'succeeded')`
+	reversalKindOf = `CASE WHEN p.refunded_payment_id IS NULL THEN '%s'
 		WHEN p.reversal_kind = 'refund' THEN 'refund'
 		WHEN p.reversal_kind = 'chargeback' THEN 'chargeback'
 		ELSE 'dispute_won' END`
@@ -263,7 +263,7 @@ var Dimensions = []Dimension{
 	{Name: "currency", Description: "currency code; added implicitly when a money measure is grouped without a single-currency filter"},
 	{Name: "rail", Description: "payment rail: nmi, ccbill, stripe or solana"},
 	{Name: "psp", Description: "the PSP's id (psp_…), empty when none"},
-	{Name: "account", Description: "where the money sits. On recognized_revenue: subscription_revenue | one_time_revenue | usage_revenue (usage owed as it accrued, and credit spent at its lot's rate) | breakage_revenue (credit that lapsed or a reversal withdrew) (revenue, adding) | refunds | chargebacks | revenue_adjustments (non-cash settlement, usage given back, owed written off, owed repaid from credit below its face) (contra revenue, subtracting). On balance: deferred_revenue (paid service not yet delivered) | deferred_revenue_credit (prepaid credit, in money) | usage_receivable (usage owed) | customer_units (credit held, per unit at face). On cash and payments the revenue account the payment's bill funds: subscription_revenue | one_time_revenue | usage_revenue (a usage invoice or a bill of credit only; empty on a fee)", Values: accountValues},
+	{Name: "account", Description: "where the money sits. On recognized_revenue: subscription_revenue | one_time_revenue | usage_revenue (usage owed as it accrued, and credit spent at its lot's rate) | breakage_revenue (credit that lapsed or a reversal withdrew) (revenue, adding) | refunds | chargebacks | revenue_adjustments (non-cash settlement, usage given back, owed written off, owed repaid from credit below its face) (contra revenue, subtracting). On balance: deferred_revenue (paid service not yet delivered) | deferred_revenue_credit (prepaid credit, in money) | usage_receivable (usage owed) | customer_units (credit held, per unit at face). On cash and payments the revenue account the payment's bill funds: subscription_revenue | one_time_revenue | usage_revenue (a usage invoice or a bill of credit only)", Values: accountValues},
 	{Name: "product_id", Description: "product id (prod_<uuid>, the catalog's spelling)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseProductID(s) })},
 	{Name: "product_group", Description: "what a customer holds as one product: a tier group, whose tiers are one product (tier_group:<name>), else the product (prod_<uuid>)"},
 	{Name: "price_id", Description: "immutable price id (product:price:v1)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParsePriceID(s) })},
@@ -296,7 +296,7 @@ var Dimensions = []Dimension{
 	{Name: "attribution_campaign", Description: "the merchant's attribution campaign (utm_campaign), empty when none"},
 	{Name: "attribution_referrer", Description: "the host of the referrer the merchant reported, empty when none"},
 	{Name: "attribution_affiliate", Description: "the affiliate the merchant reported, empty when none"},
-	{Name: "cash_kind", Description: "what moved the cash: payment | refund | chargeback | dispute_won (a won dispute's return) | fee (a processor fee a processor reported: Stripe's, on charges, refunds and disputes)", Values: []string{"payment", "refund", "chargeback", "dispute_won", "fee"}},
+	{Name: "cash_kind", Description: "what moved the cash: payment | refund | chargeback | dispute_won (a won dispute's return)", Values: []string{"payment", "refund", "chargeback", "dispute_won"}},
 	{Name: "payment_kind", Description: "sale | refund | chargeback | dispute_won", Values: []string{"sale", "refund", "chargeback", "dispute_won"}},
 	{Name: "charge", Description: "priced usage: charged (billed to the customer) | forgiven (failed usage the customer's grace absorbed)", Values: []string{"charged", "forgiven"}},
 	{Name: "rate_card", Description: "metered event type (the usage's event_type; the key rate cards price)"},
@@ -704,7 +704,7 @@ var families = map[Family]familySpec{
 	},
 	FamPayments: {
 		Kind:      "flow",
-		From:      paymentsFrom,
+		From:      `billing.payments p`,
 		TimeExpr:  `p.occurred_at`,
 		DimJoins:  paymentJoins(),
 		DimExprs:  paymentDimExprs(),
@@ -1259,9 +1259,9 @@ var Measures = registry(declared)
 var declared = []Measure{
 	// --- cash and payments ------------------------------------------------------
 	{Name: "cash", Class: ClassAdditive, Family: FamPayments, Money: true, Unit: UnitMoney, Direction: UpIsGood,
-		Description: "cash income: money received less money returned and processor fees, signed by cash_kind: payment and dispute_won add, refund, chargeback and fee subtract; the total is net cash. The cash basis of revenue (recognized_revenue is the accrual basis), by account as the payment's bill funds it",
-		Formula:     "SUM(signed amount) over settled payments, their reversals and the processor fees reported",
-		Agg:         sum(`p.amount`, `(`+settledRow+`) OR p.fee`),
+		Description: "cash income: money received less money returned, gross of processor fees, signed by cash_kind: payment and dispute_won add, refund and chargeback subtract; the total is net cash. The cash basis of revenue (recognized_revenue is the accrual basis), by account as the payment's bill funds it",
+		Formula:     "SUM(signed amount) over settled payments and their reversals",
+		Agg:         sum(`p.amount`, settledRow),
 		Dims:        with(cashDims, "cash_kind", "refund_reason")},
 	{Name: "payments", Class: ClassAdditive, Family: FamPayments, Unit: "count", Direction: Neutral,
 		Description: "settled payments and reversals, by payment_kind: sale, refund, chargeback, dispute_won",
@@ -1749,10 +1749,10 @@ var Deferred = []string{
 
 // Caveats are documented limitations surfaced verbatim in /schema.
 var Caveats = []string{
-	"money is gross of processor fees but for cash's fee kind: the fees processors report (Stripe's, on charges, refunds and disputes; NMI's and CCBill's are not read)",
+	"money is gross of processor fees on every rail: OpenRails records no fees",
 	"recognized_revenue, scheduled_revenue and balance are computed on read from paid invoice lines, payments, credit lots and their balance transactions; a past month reads the same once later activity lands. A balance movement is dated when it happened, usage owed as it accrued",
 	"money never sums across currencies; when a money measure is grouped without a single-currency filter, 'currency' is added as an implicit group-by dimension",
-	"cash is signed: refunds, chargebacks and fees are negative, a won dispute's return positive; its total is net cash. recognized_revenue is signed by account the same way; its total is net revenue",
+	"cash is signed: refunds and chargebacks are negative, a won dispute's return positive; its total is net cash. recognized_revenue is signed by account the same way; its total is net revenue",
 	"MRR measures read the MRR movements as of the query, cached for 60 seconds: a cancellation at period end is a movement dated at its end, counted once it passes; netted per customer and currency per transaction. At-risk MRR now reads state; its past reads cases of the subscriptions' own status, so card_expiring and delinquent have no history",
 	"a level's series (a snapshot: mrr, members, balance, at-risk MRR) reads each bucket as it ends, the range's end for the last and never after the query's instant, so its last point is its figure; without a time grouping it reads the range's end. A rate's opening base reads each bucket's start",
 	"token_type exists from its instrumentation onward: NULL/legacy rows read 'unknown' and are excluded from token_type-filtered analyses; kind on payments exists from instrumentation onward; older and imported rows read 'unknown'. Declines are measured on attempts, not payments: Stripe- and CCBill-owned renewals are recorded as their providers report them",

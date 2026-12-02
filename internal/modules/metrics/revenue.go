@@ -37,8 +37,8 @@ var incomeAccounts = func() []string {
 var balanceAccounts = []string{"deferred_revenue", "deferred_revenue_credit", "usage_receivable", "customer_units"}
 
 // paymentAccounts are the revenue accounts a payment's bill funds, as cash
-// and payments split by account; a fee funds none.
-var paymentAccounts = []string{"", string(revenue.SubscriptionRevenue), string(revenue.OneTimeRevenue), string(revenue.UsageRevenue)}
+// and payments split by account.
+var paymentAccounts = []string{string(revenue.SubscriptionRevenue), string(revenue.OneTimeRevenue), string(revenue.UsageRevenue)}
 
 // accountValues is the account dimension's vocabulary.
 var accountValues = func() []string {
@@ -54,25 +54,12 @@ var accountValues = func() []string {
 // paymentAccount is the revenue account a payment's bill funds: a usage
 // invoice's or a bill of credit lines only is usage revenue (a lot's money is
 // recognised as it is spent or lapses), a subscription's subscription
-// revenue, any other one-time revenue. A processor fee funds none.
-const paymentAccount = `CASE WHEN p.fee THEN ''
-	WHEN EXISTS (SELECT 1 FROM billing.invoices ui WHERE ui.merchant_id = p.merchant_id AND ui.id = p.invoice_id AND ui.origin = 'usage')
+// revenue, any other one-time revenue.
+const paymentAccount = `CASE WHEN EXISTS (SELECT 1 FROM billing.invoices ui WHERE ui.merchant_id = p.merchant_id AND ui.id = p.invoice_id AND ui.origin = 'usage')
 		OR (SELECT bool_and(cl.credit_grant IS NOT NULL) FROM billing.invoice_lines cl WHERE cl.merchant_id = p.merchant_id AND cl.invoice_id = p.invoice_id)
 		THEN 'usage_revenue'
 	WHEN p.subscription_id IS NOT NULL THEN 'subscription_revenue'
 	ELSE 'one_time_revenue' END`
-
-// paymentsFrom is the payments family's rows: each payment and reversal, and
-// each processor fee a PSP reported, signed as it left the cash (a fee given
-// back adds).
-const paymentsFrom = `(SELECT pm.merchant_id, pm.occurred_at, pm.amount, pm.currency, pm.status, pm.rail, pm.psp_id, pm.subscription_id,
-		pm.invoice_id, pm.checkout_session_id, pm.refunded_payment_id, pm.reversal_kind, pm.refund_reason, pm.card_brand, pm.token_type, false AS fee
-	FROM billing.payments pm
-	UNION ALL
-	SELECT pf.merchant_id, pf.occurred_at, -pf.amount, pf.currency, NULL, fp.rail, pf.psp_id, NULL, NULL, NULL, NULL, NULL,
-		NULL, NULL, NULL, true
-	FROM billing.processor_fees pf
-	LEFT JOIN billing.psps fp ON fp.merchant_id = pf.merchant_id AND fp.id = pf.psp_id) p`
 
 // revenueScope is the invoices a range's revenue reads: those with a line
 // still earning from $2 (the earliest instant read), and those with a payment

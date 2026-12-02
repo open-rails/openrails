@@ -2589,7 +2589,7 @@ export type RevenueReport = {
 export type RevenueReportLine = {
   currency: string
   product_id: string | null
-  figure: "breakage_revenue" | "chargebacks" | "credit_closing" | "credit_opening" | "credits_sold" | "deferred_revenue_closing" | "deferred_revenue_opening" | "one_time_revenue" | "processor_fees" | "refunds" | "revenue_adjustments" | "subscription_revenue" | "usage_owed_closing" | "usage_owed_opening" | "usage_revenue"
+  figure: "breakage_revenue" | "chargebacks" | "credit_closing" | "credit_opening" | "credits_sold" | "deferred_revenue_closing" | "deferred_revenue_opening" | "one_time_revenue" | "refunds" | "revenue_adjustments" | "subscription_revenue" | "usage_owed_closing" | "usage_owed_opening" | "usage_revenue"
   amount: string
 }
 

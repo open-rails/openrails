@@ -1,6 +1,6 @@
 # Revenue and balances
 
-OpenRails is a billing engine, not an accounting system. Money's record is `payments` (charges, refunds, chargebacks, won disputes) and `invoices` with their lines and the service each paid line sells; customers' prepaid balances are credit lots and an append-only log of `balance_transactions`. Recognised revenue, deferred revenue and the credit liability are computed on read from those facts; OpenRails keeps no general ledger. Closing a month belongs to the merchant's accounting system, which the monthly revenue report feeds.
+OpenRails is a billing engine, not an accounting system. Money's record is `payments` (charges, refunds, chargebacks, won disputes) and `invoices` with their lines and the service each paid line sells; customers' prepaid balances are credit lots and an append-only log of `balance_transactions`. Recognised revenue, deferred revenue and the credit liability are computed on read from those facts; OpenRails keeps no general ledger and records no processor fees: payments figures are gross on every rail. Closing a month belongs to the merchant's accounting system, which the monthly revenue report feeds.
 
 ## Concepts
 
@@ -16,19 +16,17 @@ OpenRails is a billing engine, not an accounting system. Money's record is `paym
 
 **Revenue on read.** `internal/modules/money/revenue` is a pure fold. A completed invoice's money is allocated as its payments paid it (`revenue.Bill.Apply`): the non-cash settlement and each payment in turn fill what the lines still lack, a provider's discount line reducing the others; the bill is paid when the last money it took arrived. A reversal takes the payment's credit lot first, then what it left unapplied, then each line it funds pro rata; a won dispute brings back what its chargeback took, in its proportions. Each line then recognises its money (`revenue.Line.Postings`): a reversal while the service runs reduces the price with catch-up, its earned share to `refunds` or `chargebacks`; from the service's end it is all contra. A line priced in a merchant's unit earns its spends' lot money, per currency the lots were paid in. Credit money is recognised as it moves: a spend outside an invoice is usage revenue at the lot's rate, an expiry or a withdrawal from a lot other than the reversed purchase's own is breakage. Usage owed is revenue as it accrues (positive `owed_accrual` transactions, by `occurred_at`); a write-off, usage given back and owed repaid from credit below its face are revenue adjustments, a usage payment's refund is contra and its chargeback's loss beyond the owed it reopened too.
 
-**Figures.** The metrics engine reads the measures `recognized_revenue`, `scheduled_revenue` and `balance` (`deferred_revenue`, `deferred_revenue_credit`, `usage_receivable`, `customer_units`) through loaders that read by index for the range, and folds them in Go (`internal/modules/metrics/revenue.go`); `credits_sold` sums paid lots' `paid_amount` as each was made; `cash`'s `fee` kind reads `processor_fees`. `GET /v1/metrics/revenue-report` answers an accounting month's figures per currency and product, which the console downloads as CSV. Past months rest on append-only facts and read the same every time, except after a prune (a recorded run) or an early end written after its month closed. Changing `accounting.timezone` re-buckets past months.
-
-**Processor fees.** `fees.StripeReader` reads each Stripe balance transaction of a charge, refund or dispute queued in `stripe_fee_reads` and records its fee once in `processor_fees` (`processing` or `dispute`, negative when given back), in the transaction's currency. A read that keeps failing raises `fees.unread`.
+**Figures.** The metrics engine reads the measures `recognized_revenue`, `scheduled_revenue` and `balance` (`deferred_revenue`, `deferred_revenue_credit`, `usage_receivable`, `customer_units`) through loaders that read by index for the range, and folds them in Go (`internal/modules/metrics/revenue.go`); `credits_sold` sums paid lots' `paid_amount` as each was made; `cash` sums settled payments and their reversals. `GET /v1/metrics/revenue-report` answers an accounting month's figures per currency and product, which the console downloads as CSV. Past months rest on append-only facts and read the same every time, except after a prune (a recorded run) or an early end written after its month closed. Changing `accounting.timezone` re-buckets past months.
 
 ## Interfaces
 
 - Go: `Client.GetBalance` (`billing.Balance`) and `Client.ListBalanceTransactions` (`billing.BalanceTransaction`; a usage deduction carries `Usage`) read balances; `Client.ListCreditGrants` and `Client.GetCreditGrant` read lots; `Client.GetRevenueReport` (`billing.RevenueReport`) reads a month's figures.
 - HTTP: `GET /v1/admin/customers/{customer_id}/balance` and `GET /v1/admin/customers/{customer_id}/balance/transactions` (`merchant:customer:read`); the customer's `GET /v1/me` and `GET /v1/me/balance/transactions`; `GET /v1/metrics/revenue-report` (`merchant:metrics:read`).
 - Metrics: `recognized_revenue`, `scheduled_revenue`, `balance`, `credits_sold`, `cash` ([reporting](reporting.md#measures)).
-- Jobs: the `openrails.stripe_fees` and `openrails.credit_expiry` scans of `openrails.billing_pass` ([River jobs](../river-jobs.md)).
+- Jobs: the `openrails.credit_expiry` scan of `openrails.billing_pass` ([River jobs](../river-jobs.md)).
 - Configuration: `accounting.timezone` ([merchant configuration](merchant-configuration.md)).
 - CLI: `openrails balance-audit [--merchant=…] [--format=table|json]`.
-- Findings: `credits.dispute_credit`, `fees.unread`.
+- Findings: `credits.dispute_credit`.
 
 ## Guarantees
 
@@ -36,7 +34,7 @@ OpenRails is a billing engine, not an accounting system. Money's record is `paym
 Does not apply: balances and revenue call no provider; they record what other systems commit, inside their transaction.
 
 ### 2. Agreement with providers
-Does not apply: the processor fees are read from the provider once each; the rest holds no provider state.
+Does not apply: balances and revenue hold no provider state.
 
 ### 3. Exact money
 Amounts are `int64` native units. A lot's worth is floored in big integers and the fold's shares in 128 bits, spread with cumulative rounding so parts sum exactly (`revenue.Share`, `revenue.Spread`, `revenue.Worth`). Nothing converts between currencies.
@@ -60,7 +58,7 @@ Checks:
 - `balance_transactions_type_check` fixes each type's signs and whether it names a lot.
 
 ### 6. Data lifecycle
-`balance_transactions`, `credit_lots` and `processor_fees` are `Permanent`; `money_accounts` and `stripe_fee_reads` are `State` (`internal/retention/tables.go`). All four tables move with the merchant archive (a money account without its earned tier, which the restore evaluates again), and a restore whose lot or balance disagrees with its transactions is refused at commit (`check_billing_restore_balances`).
+`balance_transactions` and `credit_lots` are `Permanent`; `money_accounts` is `State` (`internal/retention/tables.go`). All three tables move with the merchant archive (a money account without its earned tier, which the restore evaluates again), and a restore whose lot or balance disagrees with its transactions is refused at commit (`check_billing_restore_balances`).
 
 Checks:
 - `ownedTables` lists them (`internal/merchantarchive/owned_tables.go`).
@@ -79,20 +77,20 @@ Checks:
 - The customer reads use `selfAccountCustomer` and `pagination.Limit`.
 
 ### 9. Destructive-action safeguards
-Nothing deletes or rewrites a balance transaction, a lot's facts, a processor fee or a line's service: a correction is a new movement. Staff commands that move money are admitted where they start: `destructive.Refund`, `destructive.WaiveInvoice`.
+Nothing deletes or rewrites a balance transaction, a lot's facts or a line's service: a correction is a new movement. Staff commands that move money are admitted where they start: `destructive.Refund`, `destructive.WaiveInvoice`.
 
 Checks:
-- `immutable_balance_transactions`, `guard_credit_lot_facts`, `immutable_balance_facts`, `immutable_processor_fees` and `guard_invoice_line_service` exist (OR-J40-S64).
+- `immutable_balance_transactions`, `guard_credit_lot_facts`, `immutable_balance_facts` and `guard_invoice_line_service` exist (OR-J40-S64).
 
 ## Tests
 
-Journeys J22 (credits), J40 (balances and fees), J41 (revenue recognition) and J53 (revenue reporting), plus restore in J31.
+Journeys J22 (credits), J40 (balances), J41 (revenue recognition) and J53 (revenue reporting), plus restore in J31.
 
 - OR-J22-S64: a balance is its lots and transactions, and none of them can be rewritten (`TestBalance`).
 - OR-J22-S65: a spend, an expiry and a refund on one customer commit in lock order without overdraw; another customer never waits (`TestBalance`).
 - OR-J22-S66: a unit's scale is its lots' and survives a restart; a unit only prices name takes a rescaled file's scale (`TestBalance`).
 - OR-J40-S06 and OR-J40-S64: concurrent top-ups commit; the derived state is written by Go and the tables keep only their guards (`TestBalanceGuards`).
-- OR-J40-S10 to S18, S20 to S22, S28, S29, S40 to S42, S66: credit money, usage owed and processor fees in pinned micros (`TestCreditBooks`, `TestCreditBooksEdges`, `TestUsageReceivable`, `TestProcessorFees`).
+- OR-J40-S10 to S18, S20 to S22, S28, S29, S42: credit money and usage owed in pinned micros (`TestCreditBooks`, `TestCreditBooksEdges`, `TestUsageReceivable`).
 - OR-J41-S01 to S05, S07 to S12, S14, S16, S18 to S20, S22, S24 to S31, S34 to S36: recognition, early ends and reversals in pinned micros (`TestRevenueRecognition`, `TestRevenueReversals`).
 - OR-J53-S10 to S12: revenue on both bases (`TestRevenueBases`); OR-J53-S15: a New York merchant's June and July reports (`TestRevenueReport`); OR-J53-S19: every measure plans by index and a past month stays (`TestRevenueOnRead`).
 - OR-J31-S02: a restore whose lot or balance disagrees with its transactions is refused (`TestLedgerMaintenance`).

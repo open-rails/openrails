@@ -1106,7 +1106,7 @@ merchant's destructive actions to be armed ([standalone.md](standalone.md#mercha
 | `GetMetricsSchema` | the measures, dimensions and grains a query may name, with each measure's group (`business` or `ops`), direction and thresholds |
 | `QueryMetrics` | cash, payment, recurring revenue, retention, renewal, usage and ops measures, grouped and bucketed |
 | `QueryMetricsBatch` | a page's queries in one request, each answered as soon as it is computed, the page's currency settled first and applied where a query's measures take one |
-| `GetRevenueReport` | an accounting month's revenue per currency and product: recognised revenue by account, deferred revenue and unspent credit as it opened and closed, credits sold, breakage, what is owed and processor fees; a past month reads the same every time |
+| `GetRevenueReport` | an accounting month's revenue per currency and product: recognised revenue by account, deferred revenue and unspent credit as it opened and closed, credits sold, breakage and what is owed; a past month reads the same every time |
 | `ListDisputePrograms` | each card PSP's standing in the dispute monitoring programs (Visa VAMP, Mastercard's excessive chargeback and fraud programs, Stripe's guidance, the PSP's `dispute_ratio_limit`) for a month: ratio so far, projected, level and thresholds |
 | `GetDashboard`, `SetDashboard` | the console dashboard's saved layout, or the health overview built for the merchant's profile |
 

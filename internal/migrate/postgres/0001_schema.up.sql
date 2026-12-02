@@ -2447,30 +2447,6 @@ END;
 $$;
 REVOKE ALL ON FUNCTION billing.check_billing_restore_balances(p_merchant uuid) FROM PUBLIC;
 
-CREATE TABLE billing.processor_fees (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    psp_id uuid NOT NULL,
-    balance_transaction text NOT NULL CHECK (octet_length(balance_transaction) BETWEEN 1 AND 255),
-    ref text NOT NULL CHECK (octet_length(ref) BETWEEN 1 AND 255),
-    kind text NOT NULL CHECK (kind IN ('processing', 'dispute')),
-    amount bigint NOT NULL CHECK (amount <> 0),
-    currency text NOT NULL CHECK (currency IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR')),
-    occurred_at timestamptz NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, psp_id, balance_transaction),
-    CONSTRAINT processor_fees_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id)
-);
-COMMENT ON TABLE billing.processor_fees IS 'Fees a processor reported taking, one per provider balance transaction: processing fees on charges and refunds, dispute fees. A fee given back is negative. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.processor_fees.balance_transaction IS 'The provider''s balance transaction id (Stripe txn_...): once per PSP.';
-COMMENT ON COLUMN billing.processor_fees.ref IS 'What the fee was for: the provider''s charge, refund or dispute id.';
-
-CREATE INDEX processor_fees_occurred_at_idx ON billing.processor_fees (merchant_id, occurred_at);
-
-CREATE TRIGGER immutable_processor_fees BEFORE DELETE OR UPDATE ON billing.processor_fees
-    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE TRIGGER immutable_processor_fees_truncate BEFORE TRUNCATE ON billing.processor_fees
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
 CREATE TABLE billing.carts (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     customer_id uuid NOT NULL,
@@ -3068,29 +3044,6 @@ CREATE INDEX disputes_closed_at_idx ON billing.disputes (merchant_id, closed_at)
 CREATE INDEX disputes_waiting_idx ON billing.disputes (merchant_id, id)
     WHERE responded_at IS NULL AND (kind = 'chargeback' OR response IN ('pending', 'refunded', 'nothing_to_refund'));
 
--- Stripe charges, refunds and disputes whose processor fees are yet to be
--- read. The payment or dispute that records one queues it in its own
--- transaction; the billing pass reads its balance transactions from Stripe
--- and records each fee once in processor_fees. A read that fails waits and is read again:
--- a fee never holds up the money movement it belongs to.
-CREATE TABLE billing.stripe_fee_reads (
-    merchant_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    ref text NOT NULL CHECK (ref <> ''),
-    kind text NOT NULL CHECK (kind IN ('payment', 'refund', 'dispute')),
-    due_at timestamptz NOT NULL,
-    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-    last_error text CHECK (last_error <> ''),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, psp_id, ref),
-    CONSTRAINT stripe_fee_reads_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
-);
-COMMENT ON TABLE billing.stripe_fee_reads IS 'Stripe charges, refunds and disputes whose processing fees have not yet been read from Stripe and recorded in processor_fees; a row goes once read.';
-COMMENT ON COLUMN billing.stripe_fee_reads.ref IS 'A charge, payment intent or invoice, a refund, or a dispute.';
-COMMENT ON COLUMN billing.stripe_fee_reads.due_at IS 'Next read; backs off on failure and after eight waits (infinity) until fees.unread is fixed.';
-
-CREATE INDEX stripe_fee_reads_due_at_idx ON billing.stripe_fee_reads (due_at, merchant_id, psp_id, ref);
-
 -- ---------------------------------------------------------------------------
 -- Imports and history
 -- ---------------------------------------------------------------------------
@@ -3528,7 +3481,7 @@ CREATE TRIGGER eventlog_immutable BEFORE UPDATE ON billing.eventlog_events
 CREATE TABLE billing.operator_findings (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    finding_type text NOT NULL CHECK (finding_type ~ '^(pull|derive|life|consistency|notify|catalog|credits|fees|mrr|card|import)\.[a-z0-9_]+(\.[a-z0-9_]+)?$'),
+    finding_type text NOT NULL CHECK (finding_type ~ '^(pull|derive|life|consistency|notify|catalog|credits|mrr|card|import)\.[a-z0-9_]+(\.[a-z0-9_]+)?$'),
     rail text,
     psp_id uuid,
     cause_key text NOT NULL,

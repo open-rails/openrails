@@ -14489,7 +14489,7 @@
           "metrics"
         ],
         "operationId": "GetRevenueReport",
-        "description": "GetRevenueReport is the figures of the accounting month params.Month names (YYYY-MM in the merchant's accounting timezone), per currency and product: recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, credits sold and processor fees. A past month reads the same every time; the console downloads it as CSV.",
+        "description": "GetRevenueReport is the figures of the accounting month params.Month names (YYYY-MM in the merchant's accounting timezone), per currency and product: recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, and credits sold. A past month reads the same every time; the console downloads it as CSV.",
         "parameters": [
           {
             "name": "month",
@@ -30099,7 +30099,6 @@
               "deferred_revenue_closing",
               "deferred_revenue_opening",
               "one_time_revenue",
-              "processor_fees",
               "refunds",
               "revenue_adjustments",
               "subscription_revenue",
