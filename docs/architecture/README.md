@@ -6,8 +6,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 
 | System | Covers | Page |
 |---|---|---|
-| Books | The units book (prepaid balances, credit lots, usage owed) and the general ledger, per merchant and currency | [books.md](books.md) |
-| Revenue recognition | Revenue schedules, recognised monthly in the accounting timezone; deferred revenue and breakage; adjustments for refunds and chargebacks | in [books.md](books.md#cash-and-revenue-recognition) |
+| Revenue and balances | Customers' balances (credit lots and balance transactions, usage owed); revenue, deferred revenue and credit liability computed on read from paid lines, payments and lots; the monthly revenue report | [revenue.md](revenue.md) |
 | Catalog | Products, fixed and metered prices, meters and limits; the catalog document and applying it; price migrations | [catalog.md](catalog.md) |
 | Invoices and checkout | Invoices (one-off, renewal, usage), carts, previews, the payment page | [invoices.md](invoices.md) |
 | Subscriptions | The state machine, renewals, cancel and resume, plan and seat changes | [subscriptions.md](subscriptions.md) |
@@ -39,7 +38,7 @@ Every system keeps these. A page says how, or why one does not apply.
 
 1. **Exactly-once provider calls.** A charge, refund or other change at a payment provider is recorded before it is sent, so a crash or a lost response never repeats it or loses track of it.
 2. **Agreement with providers.** OpenRails' records match the provider's, even when callbacks arrive late, twice or never.
-3. **Exact money.** Amounts are integer micros in the currency's registered scale; each provider receives exactly the value it expects; the books never mix currencies.
+3. **Exact money.** Amounts are integer micros in the currency's registered scale; each provider receives exactly the value it expects; money never mixes currencies.
 4. **Access control and tenant isolation.** Every route declares its tier and permission, and the gate fails closed: the route catalog refuses a merchant, application or provisioning route without its permission pair, `Mount` fails a route whose permissions the Authenticator does not know, and a scenario generated from the catalog refuses every route to a credential lacking its permission. A merchant route acts on the one merchant its credential is bound to, a customer route only as the signed-in customer, and every tenant query names its merchant.
 5. **Contracts match the code.** The Go API, HTTP routes and schema snapshots in `api/` are regenerated with every change, and the in-process and remote clients answer alike. Before v1.0.0 any of them may change; from v1.0.0 they change only by adding to them ([compatibility](../../compatibility/README.md)).
 6. **Data lifecycle.** Every table has a retention class saying how its rows leave it: permanent (never), rows (deleted past an age) or state (gone when the thing is). The class is stated in the table's comment and `internal/retention`. Schema migrations themselves are migratekit's (`internal/migrate`).
