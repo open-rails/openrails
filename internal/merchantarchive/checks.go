@@ -55,7 +55,6 @@ var excludedTables = map[string]string{
 	"solana_pay_references":      "transient Solana Pay watch state; pending references refuse the archive",
 	"solana_pay_receipts":        "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
-	"network_activity_daily":        "derived: rebuilt from the payments, disputes and fraud_reports restored (paymentlog.Rebuild)",
 	"customer_tiers":                "derived: evaluated from the payments restored (paymentlog.Rebuild)",
 	"imports":                       "import working state: the destination imports its book and pulls its PSPs again",
 	"import_records":                "import working state: what each source id landed as; the destination imports again",
@@ -106,7 +105,6 @@ var excludedColumns = map[string]string{
 
 	"price_keys":                    "merchant_id product_id key revision created_at updated_at",
 	"customer_tiers":                "merchant_id customer_id currency earned_tier next_tier_at rules_generation",
-	"network_activity_daily":        "merchant_id psp_id rail network currency day_at sales sales_amount refunds refund_amount chargebacks chargeback_amount fraud_chargebacks fraud_chargeback_amount fraud_reports fraud_report_amount",
 	"ledger_type_totals":            "merchant_id book currency account_type psp_id credits_posted debits_posted",
 	"ledger_daily":                  "merchant_id book currency account_type bucket_at transfer_type psp_id product_id credits debits",
 	"provider_listed_rebills":       "merchant_id psp_id transaction_key subscription_key amount listed_at",

@@ -193,7 +193,7 @@ var merchantCols = map[Family]string{
 	FamCheckouts:      "o.merchant_id",
 	FamSales:          "o.merchant_id",
 	FamDisputes:       "d.merchant_id",
-	FamFraudReports:   "fr.merchant_id",
+	FamFraudWarnings:  "fw.merchant_id",
 	FamNetwork:        "na.merchant_id",
 	FamNetworkPrior:   "nap.merchant_id",
 	FamRisk:           "e.merchant_id",

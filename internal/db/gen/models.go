@@ -261,44 +261,49 @@ type BillingDestructiveHold struct {
 	ClearReason          *string
 }
 
-// Disputes over a charge (inquiries, chargebacks, cases resolved before filing), one row per provider case, with their status and money outcome. Retention: permanent, never pruned.
+// What a processor reports about a charge, one row per provider case: an inquiry, a chargeback, a dispute resolved before it was filed, or an issuer's fraud warning; with its status, the payments that moved its money and the response OpenRails took. Retention: permanent, never pruned.
 type BillingDispute struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	PspID      uuid.UUID
 	Rail       string
-	// The rail's case id: a Stripe dispute, an NMI chargeback (else entry: and a digest of the batch entry's own fields, never its charge) or a CCBill transaction (else the subscription).
+	// The rail's case id: a Stripe dispute or early fraud warning, an NMI chargeback (else entry: and a digest of the batch entry's own fields, never its charge) or a CCBill transaction (else the subscription).
 	ProviderRef string
 	CustomerID  *uuid.UUID
 	// The disputed charge; NULL when the rail's report matched no single charge (customer_id is then the customer the report named, or NULL when it named none).
 	PaymentID *uuid.UUID
-	// prevented: resolved before filing (an RDR refund or a Compelling Evidence 3.0 block); unknown: nothing is booked. Only a chargeback counts in network ratios.
+	// prevented: resolved before filing (an RDR refund or a Compelling Evidence 3.0 block); fraud_warning: an issuer's fraud report (Visa TC40, Mastercard SAFE) the rail passed on; unknown: nothing is booked. Network ratios count chargebacks, and Visa's fraud warnings too.
 	Kind    string
 	Network string
-	// The reason family of reason_code or provider_reason.
+	// The reason family of reason_code or provider_reason; fraud for a fraud warning.
 	Reason string
 	// The network's reason code (Visa 10.4, Mastercard 4853), verbatim.
 	ReasonCode *string
-	// The provider's reason, verbatim.
+	// The provider's reason, verbatim; a fraud warning's fraud type.
 	ProviderReason *string
 	// NULL, with currency, when the report named no currency it could be matched in.
 	Amount   *int64
 	Currency *string
-	// closed: an inquiry or prevention that never became a chargeback; unreported: the rail never reports outcomes.
+	// closed: an inquiry or prevention that never became a chargeback; unreported: the rail reports no outcome (an NMI or CCBill chargeback, a fraud warning).
 	Status     string
 	DisputedAt time.Time
 	// When the case became a chargeback; it dates the chargeback in network ratios.
-	ChargebackAt  *time.Time
-	EvidenceDueAt *time.Time
-	ClosedAt      *time.Time
-	// The negative payments row that reversed the charge.
+	ChargebackAt *time.Time
+	ClosedAt     *time.Time
+	// The negative payments row that took the charge's money back: a chargeback, an RDR refund or a fraud warning's refund.
 	ReversalPaymentID *uuid.UUID
 	// The positive payments row that returned a won dispute's money.
 	RecoveryPaymentID *uuid.UUID
-	// The provider refund an RDR resolution absorbed (Stripe re_), so it is booked once.
+	// The provider refund an RDR resolution absorbed, so it is booked once.
 	AbsorbedRefundRef *string
 	// A case a pull found is acted on only once the merchant is armed.
 	ObservedVia string
+	// A fraud warning: whether the charge could still be refunded to head off a dispute, while every report of it says so.
+	Actionable *bool
+	// A fraud warning's response: pending (awaiting the merchant's refund policy), recorded (the report only), refunded, nothing_to_refund, or disputed (a dispute or chargeback decides the charge).
+	Response *string
+	// A fraud warning: when the charge was refunded, what it paid for ended and its card blocked.
+	EndedAt *time.Time
 	// When the automatic response (card blocked, its other provider-billed subscriptions canceled at period end) finished.
 	RespondedAt *time.Time
 	CreatedAt   time.Time
@@ -344,34 +349,6 @@ type BillingExternalWriteAdmission struct {
 	Target            string
 	AdmittedAt        time.Time
 	AdmissionSequence int64
-}
-
-// An issuer's fraud report on a charge (Visa TC40, Mastercard SAFE, a Stripe early fraud warning) and the response to it, such as a refund to head off a dispute. Retention: permanent, never pruned.
-type BillingFraudReport struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	PspID      uuid.UUID
-	Rail       string
-	// A Stripe early fraud warning id.
-	ProviderRef string
-	CustomerID  uuid.UUID
-	PaymentID   uuid.UUID
-	Network     string
-	FraudType   string
-	// Whether the charge could still be refunded to head off a dispute when the report arrived.
-	Actionable bool
-	Amount     int64
-	Currency   string
-	ReportedAt time.Time
-	// pending: an actionable report awaiting the merchant's refund; recorded: the report only; disputed: a dispute or chargeback decides the charge.
-	Action          string
-	RefundPaymentID *uuid.UUID
-	// When the charge was refunded, what it paid for ended and its card blocked.
-	EndedAt *time.Time
-	// When the response, canceling the card's other provider-billed subscriptions at period end, finished.
-	RespondedAt *time.Time
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
 }
 
 // Idempotency-Key records of API requests, one per merchant, operation and key: the first request's result, which a retry replays instead of acting twice. Retention: rows are deleted at expires_at.
@@ -976,26 +953,6 @@ type BillingMrrRiskEpisode struct {
 	MrrAtEntry     int64
 	LeftAt         *time.Time
 	MrrAtExit      *int64
-}
-
-// Daily card-network counts per PSP, network and currency: sales, refunds, chargebacks, fraud chargebacks and fraud reports, for chargeback and fraud ratios.
-type BillingNetworkActivityDaily struct {
-	MerchantID            uuid.UUID
-	PspID                 uuid.UUID
-	Rail                  string
-	Network               string
-	Currency              string
-	DayAt                 time.Time
-	Sales                 int64
-	SalesAmount           int64
-	Refunds               int64
-	RefundAmount          int64
-	Chargebacks           int64
-	ChargebackAmount      int64
-	FraudChargebacks      int64
-	FraudChargebackAmount int64
-	FraudReports          int64
-	FraudReportAmount     int64
 }
 
 // A revision counter per customer inbox notice (e.g. a failed payment on one subscription), so its publishes and withdrawals reach the account inbox in order.

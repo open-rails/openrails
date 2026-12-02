@@ -133,7 +133,7 @@ func (p Program) InForce(month time.Time) []Level {
 	return out
 }
 
-// Activity is what a window of a PSP's network activity counted.
+// Activity is what a window of a PSP's records counted on a network.
 type Activity struct {
 	Sales, Chargebacks, FraudChargebacks, FraudReports int64
 	// SalesAmountUSD and FraudChargebackAmountUSD are USD charges only.
@@ -159,16 +159,44 @@ type Window struct {
 	Prior Activity
 }
 
-// WindowFor is the evaluation window of the month containing now (or of an
-// ended month): the month so far from the 7th day, and before it the last 30
-// days, scaled to the month. So far takes in now's own day. days are the
-// PSP's daily activity of one network from the start of the month before
-// last.
-func WindowFor(month, now time.Time, days map[time.Time]Activity) Window {
+// span is an evaluation's days: so far is [from, to), the prior period
+// [priorFrom, from), and factor scales so far to the whole month.
+type span struct {
+	priorFrom, from, to time.Time
+	factor              float64
+}
+
+// spanOf is the evaluation of the month containing now (or of an ended
+// month): the month so far from the 7th day, and before it the last 30
+// days, scaled to the month. So far takes in now's own day.
+func spanOf(month, now time.Time) span {
 	month = time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
 	next := month.AddDate(0, 1, 0)
 	now = now.UTC()
 	dayEnd := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
+	monthDays := next.Sub(month).Hours() / 24
+	switch elapsed := now.Sub(month).Hours() / 24; {
+	case !now.Before(next):
+		return span{month.AddDate(0, -1, 0), month, next, 1}
+	case elapsed >= 7:
+		return span{month.AddDate(0, -1, 0), month, dayEnd, monthDays / elapsed}
+	}
+	start := dayEnd.AddDate(0, 0, -30)
+	return span{start.AddDate(0, 0, -30), start, dayEnd, monthDays / 30}
+}
+
+// Span is [from, to), the days an evaluation of the month containing now
+// reads: at most 62.
+func Span(month, now time.Time) (time.Time, time.Time) {
+	s := spanOf(month, now)
+	return s.priorFrom, s.to
+}
+
+// WindowFor is the evaluation window of the month containing now (or of an
+// ended month), from days: the PSP's daily activity on one network over its
+// Span.
+func WindowFor(month, now time.Time, days map[time.Time]Activity) Window {
+	s := spanOf(month, now)
 	sum := func(from, to time.Time) Activity {
 		var a Activity
 		for day, act := range days {
@@ -178,18 +206,8 @@ func WindowFor(month, now time.Time, days map[time.Time]Activity) Window {
 		}
 		return a
 	}
-	w := Window{Month: month}
-	monthDays := next.Sub(month).Hours() / 24
-	switch elapsed := now.Sub(month).Hours() / 24; {
-	case !now.Before(next):
-		w.SoFar, w.Factor, w.Prior = sum(month, next), 1, sum(month.AddDate(0, -1, 0), month)
-	case elapsed >= 7:
-		w.SoFar, w.Factor, w.Prior = sum(month, dayEnd), monthDays/elapsed, sum(month.AddDate(0, -1, 0), month)
-	default:
-		start := dayEnd.AddDate(0, 0, -30)
-		w.SoFar, w.Factor, w.Prior = sum(start, dayEnd), monthDays/30, sum(start.AddDate(0, 0, -30), start)
-	}
-	return w
+	return Window{Month: time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC),
+		SoFar: sum(s.from, s.to), Factor: s.factor, Prior: sum(s.priorFrom, s.from)}
 }
 
 // Standing is a program's figures for one PSP in one window.

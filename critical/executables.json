@@ -2143,7 +2143,7 @@
       "TestDisputes/OR-J46-S05/an-nmi-batch-records-every-entry"
     ],
     "OR-J46-S13": [
-      "TestDisputes/OR-J46-S13/the-rollup-equals-its-records-after-a-restore"
+      "TestDisputes/OR-J46-S13/a-restored-book-has-the-sources-program-standings"
     ],
     "OR-J46-S22": [
       "TestDisputes/OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-closest"
@@ -2178,6 +2178,9 @@
     ],
     "OR-J46-S30": [
       "TestDisputes/OR-J46-S30/a-chargeback-draws-other-lots-soonest-expiry-first-and-stops-at-zero"
+    ],
+    "OR-J46-S31": [
+      "TestDisputes/OR-J46-S31/the-program-ratios-are-read-from-the-records"
     ],
     "OR-J43-S08": [
       "TestOperationsHistory/OR-J43-S08/an-operation-is-recorded-before-its-provider-call-and-survives-a-crash"
