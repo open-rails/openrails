@@ -1,9 +1,11 @@
 import type { AdminClient, PageRequest } from "./client"
 
 import type {
+  BillingImportResult,
   CreatePSPImportParams,
   CreateProviderPriceParams,
   Customer,
+  DeclaredBilling,
   LinkPSPImportParams,
   ListPage,
   PSPImport,
@@ -49,6 +51,18 @@ export interface ParkedFilters {
 // pull, its mapping and what webhooks could not land.
 export function createImportEndpoints(client: AdminClient) {
   const { api } = client
+
+  const previewBillingImport = (book: DeclaredBilling) =>
+    api<BillingImportResult>("/merchant/billing-import/preview", {
+      method: "POST",
+      body: book,
+    })
+
+  const applyBillingImport = (book: DeclaredBilling) =>
+    api<BillingImportResult>("/merchant/billing-import", {
+      method: "POST",
+      body: book,
+    })
 
   const listPSPImports = (
     filters: PSPImportFilters,
@@ -137,6 +151,8 @@ export function createImportEndpoints(client: AdminClient) {
     })
 
   return {
+    previewBillingImport,
+    applyBillingImport,
     listPSPImports,
     getPSPImport,
     createPSPImport,

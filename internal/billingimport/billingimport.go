@@ -56,7 +56,11 @@ type Options struct {
 	// Import is the roster run this book lands for; zero lands it as the
 	// merchant's book.
 	Import uuid.UUID
+	// Preview returns the landing's outcomes and rolls back the transaction.
+	Preview bool
 }
+
+var errPreviewComplete = errors.New("book import preview complete")
 
 // Record kinds a book writes.
 const (
@@ -148,15 +152,20 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		if err := reconcile.RefreshImportReads(ctx, q, merchantID.UUID(), []uuid.UUID{run}); err != nil {
 			return fmt.Errorf("count the book's waiting reads: %w", err)
 		}
+		if opts.Preview {
+			return errPreviewComplete
+		}
 		return failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeComplete, Kind: FailpointKind})
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errPreviewComplete) {
 		return res, err
 	}
-	refreshStatistics(ctx, logger, database, len(res.Imported)+len(res.Updated))
-	// A response lost after the commit: the book's replay is what recovers.
-	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: FailpointKind}); err != nil {
-		return res, err
+	if !opts.Preview {
+		refreshStatistics(ctx, logger, database, len(res.Imported)+len(res.Updated))
+		// A response lost after the commit: the book's replay is what recovers.
+		if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: FailpointKind}); err != nil {
+			return res, err
+		}
 	}
 	for _, list := range [][]string{res.Imported, res.Updated, res.Skipped, res.Blocked} {
 		sort.Strings(list)
