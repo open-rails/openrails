@@ -289,8 +289,8 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if err != nil {
 		return nil, err
 	}
-	// MRR and revenue-runoff reads are cached for a minute, in Redis when
-	// configured.
+	// MRR and revenue-runoff reads are cached for metrics.CacheTTL (10
+	// minutes), in Redis when configured.
 	if nilRedis(redisClient) {
 		serviceInstances.MetricsService.Cache(nil, clock.Now)
 	} else {
