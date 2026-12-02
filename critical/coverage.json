@@ -4230,7 +4230,7 @@
     {
       "id": "OR-J04-S88",
       "journey": "J04",
-      "name": "Behind PgBouncer, a usage policy lock waits for its holder on a direct session, a merchant pull lease admits one holder, and four concurrent revocations by an actor allowed two an hour revoke at most two and leave the actor held"
+      "name": "Behind PgBouncer, a usage policy lock waits for its holder on a direct session, a merchant pull lease admits one holder, and four concurrent revocations at a merchant allowed two an hour revoke at most two and trip it once; the trip refuses even a revoke the hour has room for until a person resets it, after which exactly two fit and the next trips again"
     },
     {
       "id": "OR-J04-S89",
