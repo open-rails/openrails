@@ -1352,6 +1352,7 @@ CREATE INDEX money_accounts_usage_due_at_idx ON billing.money_accounts (usage_du
     WHERE usage_due_at IS NOT NULL;
 CREATE INDEX money_accounts_usage_post_due_at_idx ON billing.money_accounts (usage_post_due_at, merchant_id, customer_id, currency)
     WHERE usage_post_due_at IS NOT NULL;
+CREATE INDEX money_accounts_usage_queued_idx ON billing.money_accounts (merchant_id) WHERE usage_post_due_at IS NOT NULL;
 
 -- An account carries its balance: it is never deleted, and neither its key
 -- nor when its balance opened changes.
