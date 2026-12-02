@@ -5816,6 +5816,16 @@
       "id": "OR-J61-S34",
       "journey": "J61",
       "name": "An imported CCBill cancel whose book ends far past CCBill's expiry ends at that expiry once DataLink's history lists its cancellation: its access and its own end move there and its churn is dated there once its signup dates its start, the book's end is kept, the change log records it and the read's finding lists it; the same book again moves nothing back, and nothing is written to CCBill"
+    },
+    {
+      "id": "OR-J61-S35",
+      "journey": "J61",
+      "name": "Exact provider subscription identity coalesces aliases and retries, refuses conflicting declarations regardless of order, preserves newer evidence and holds new charge-only rows for verified identity"
+    },
+    {
+      "id": "OR-J38-S102",
+      "journey": "J38",
+      "name": "The same canonical CCBill subscription ID on two subaccounts lands separately and replay preserves each account's subscription, provider spelling and import record"
     }
   ]
 }

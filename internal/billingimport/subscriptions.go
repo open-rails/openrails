@@ -53,6 +53,9 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	for _, f := range facts {
 		sources = append(sources, f.recordSource)
 		if f.d.RailSubscriptionID != "" {
+			if f.d.SourceID != f.recordSource {
+				sources = append(sources, f.d.SourceID)
+			}
 			lookup.PspIds, lookup.Rails, lookup.Refs = append(lookup.PspIds, f.psp), append(lookup.Rails, string(f.d.Rail)), append(lookup.Refs, f.d.RailSubscriptionID)
 		}
 	}
@@ -76,7 +79,8 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	// landed as, pending or resolved.
 	var charged []uuid.UUID
 	for _, f := range facts {
-		if rec, ok := records[f.d.SourceID]; ok && f.d.RailTransactionID != "" && rec.ObjectID != nil {
+		if rec, ok := records[f.d.SourceID]; ok && rec.ObjectID != nil &&
+			(f.d.RailTransactionID != "" || rec.State == stateAwaitingSchedule || rec.State == stateUnresolved) {
 			charged = append(charged, *rec.ObjectID)
 		}
 	}
@@ -122,6 +126,14 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	for _, f := range facts {
 		key := f.key()
 		rec, recorded := records[f.recordSource]
+		if f.d.RailSubscriptionID != "" {
+			if legacy, ok := records[f.d.SourceID]; ok && legacy.ObjectID != nil {
+				if pending, loaded := held[legacy.ObjectID.String()]; loaded && pending.PspID == f.psp && pending.RailSubscriptionID == nil {
+					l.refuseSubscription(f, billing.ImportReasonScheduleHeld, "the earlier charge-only subscription is awaiting provider verification")
+					continue
+				}
+			}
+		}
 		if f.d.RailTransactionID != "" {
 			if !recorded || rec.ObjectID == nil {
 				l.refuseSubscription(f, billing.ImportReasonInvalid, "verify the provider subscription id before applying this subscription")
@@ -136,6 +148,16 @@ func (l *landing) subscriptions(ctx context.Context) error {
 		sub, exists := held[key]
 		if exists {
 			byID[sub.ID] = sub
+		}
+		if recorded && l.bookImport && len(rec.Data) > 0 {
+			if rec.ManualCustomerID != nil && *rec.ManualCustomerID != f.d.Customer.UUID() {
+				l.refuseSubscription(f, billing.ImportReasonForeignCustomer, "the provider import has a different manual customer link")
+				continue
+			}
+			if rec.ManualPriceID != nil && (f.price == nil || f.price.ID != *rec.ManualPriceID) {
+				l.refuseSubscription(f, billing.ImportReasonInvalid, "the provider import has a different manual price")
+				continue
+			}
 		}
 		if recorded && rec.AppliedAsOf != nil && rec.AppliedAsOf.After(l.book.AsOf) {
 			l.res.Skipped = append(l.res.Skipped, f.d.SourceID)
@@ -227,8 +249,14 @@ func (l *landing) groupSubscriptions(facts []subFact) ([]subFact, map[string][]s
 		}
 		groups[f.recordSource] = append(groups[f.recordSource], f)
 	}
+	keys := make([]string, 0, len(groups))
+	for key := range groups {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
 	aliases := map[string][]string{}
-	for _, group := range groups {
+	for _, key := range keys {
+		group := groups[key]
 		slices.SortFunc(group, func(a, b subFact) int { return strings.Compare(a.d.SourceID, b.d.SourceID) })
 		first := group[0]
 		if slices.ContainsFunc(group[1:], func(f subFact) bool {

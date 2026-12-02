@@ -351,17 +351,24 @@ func (l *landing) blocked(kind, source string, code billing.ImportReason, detail
 func (l *landing) writeRecords(ctx context.Context) error {
 	if len(l.records) > 0 {
 		p := gen.UpsertImportOutcomesParams{MerchantID: l.merchant, ImportID: l.run, Book: l.bookImport}
-		written := make(map[[2]string]bool, len(l.records))
+		indices := make(map[[2]string]int, len(l.records))
+		records := make([]outcome, 0, len(l.records))
 		for _, o := range l.records {
-			key := [2]string{o.kind, o.source}
-			if o.recordSource != "" {
-				key[1] = o.recordSource
+			if o.recordSource == "" {
+				o.recordSource = o.source
 			}
-			if written[key] {
+			key := [2]string{o.kind, o.recordSource}
+			if i, exists := indices[key]; exists {
+				if records[i].state == stateBlocked && o.state != stateBlocked {
+					records[i] = o
+				}
 				continue
 			}
-			written[key] = true
-			p.Kinds, p.SourceIds, p.PspIds, p.ProviderRefs = append(p.Kinds, o.kind), append(p.SourceIds, key[1]), append(p.PspIds, o.psp), append(p.ProviderRefs, o.providerRef)
+			indices[key] = len(records)
+			records = append(records, o)
+		}
+		for _, o := range records {
+			p.Kinds, p.SourceIds, p.PspIds, p.ProviderRefs = append(p.Kinds, o.kind), append(p.SourceIds, o.recordSource), append(p.PspIds, o.psp), append(p.ProviderRefs, o.providerRef)
 			p.CustomerIds, p.ObjectIds, p.States, p.Reasons = append(p.CustomerIds, o.customer), append(p.ObjectIds, o.object), append(p.States, o.state), append(p.Reasons, o.reason)
 			p.PendingEnds = append(p.PendingEnds, o.pendingEnd)
 			var observed string

@@ -505,8 +505,10 @@ type BillingImportRecord struct {
 	ManualPriceID *uuid.UUID
 	// A book's end reason and feedback, held while a provider read keeps the subscription live. When its provider ends it, the reason applies where the end states none (provider, unknown) and the feedback where it has none, never to a chargeback; any other cancel that says why drops it.
 	PendingEnd []byte
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// Evidence time of the latest applied declaration of a subscription.
+	AppliedAsOf *time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // Every bill a customer pays or owes (purchase, merchant invoice, renewal whoever collects it, usage bill): its frozen total in one currency and its payment state. Retention: unpaid canceled and expired invoices that never started a payment attempt are deleted 397 days after they closed; every other invoice is permanent.

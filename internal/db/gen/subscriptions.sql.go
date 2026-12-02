@@ -2335,53 +2335,6 @@ func (q *Queries) ListMigrationCohortPage(ctx context.Context, arg ListMigration
 	return items, nil
 }
 
-const listRespelledSubscriptions = `-- name: ListRespelledSubscriptions :many
-SELECT r.ref::text AS ref, s.rail_subscription_id::text AS spelled
-FROM unnest($1::uuid[], $2::text[], $3::text[]) AS r(psp_id, rail, ref)
-JOIN billing.subscriptions s ON s.merchant_id = $4::uuid AND s.psp_id = r.psp_id AND s.rail = r.rail
-    AND s.rail_subscription_key = billing.rail_subscription_key(r.rail, r.ref) AND s.deleted_at IS NULL
-WHERE s.rail_subscription_id <> r.ref
-`
-
-type ListRespelledSubscriptionsParams struct {
-	PspIds     []uuid.UUID
-	Rails      []string
-	Refs       []string
-	MerchantID uuid.UUID
-}
-
-type ListRespelledSubscriptionsRow struct {
-	Ref     string
-	Spelled string
-}
-
-// The rows naming these provider ids by identity but spelled otherwise: ref
-// as given, spelled as stored.
-func (q *Queries) ListRespelledSubscriptions(ctx context.Context, arg ListRespelledSubscriptionsParams) ([]ListRespelledSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, listRespelledSubscriptions,
-		arg.PspIds,
-		arg.Rails,
-		arg.Refs,
-		arg.MerchantID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListRespelledSubscriptionsRow
-	for rows.Next() {
-		var i ListRespelledSubscriptionsRow
-		if err := rows.Scan(&i.Ref, &i.Spelled); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listScheduledSubscriptionsPage = `-- name: ListScheduledSubscriptionsPage :many
 SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.resumed_at, sub.provider_read_at FROM billing.subscriptions sub
 WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
