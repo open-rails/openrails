@@ -376,10 +376,11 @@ func TestBlocks(t *testing.T) {
 		settleOperations(t, fleet)
 		f := causeFinding(t, a.alpha, "life.block.destructive")
 
-		// An operator cancels the waiting delete, the merchant still disarmed:
-		// nothing waits on the cause, and the recheck closes its finding.
+		// The host cancels the waiting delete in process (a person-only
+		// action), the merchant still disarmed: nothing waits on the cause,
+		// and the recheck closes its finding.
 		op := opsOf(t, a.world, "nmi_delete_subscription")[0]
-		canceled, err := a.alphaRemote.CancelProviderIntents(t.Context(), billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(op.ID)}, Reason: "the schedule is stopped by hand"})
+		canceled, err := a.alpha.CancelProviderIntents(t.Context(), billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(op.ID)}, Reason: "the schedule is stopped by hand"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)
 		runRegistered(t, fleet, "openrails.block_recheck", 1)
