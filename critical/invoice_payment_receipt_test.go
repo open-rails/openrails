@@ -26,7 +26,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
 		require.Equal(t, billing.InvoicePaymentRequiresPaymentMethod, invoice.Payment.Status, "an untouched cart has no admitted payment")
-		path := "/v1/me/invoices/" + invoice.ID.String() + "/payment-attempt"
+		path := "/v1/me/invoices/" + invoice.ID.String() + "/collection-attempt"
 		key := map[string]string{"Idempotency-Key": "accepted-payment"}
 		status, raw := a.request(t, http.MethodGet, path, a.aliceToken, nil, key)
 		require.Equal(t, http.StatusNotFound, status, string(raw))
@@ -117,6 +117,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.Equal(t, invoice.ID, receipt.InvoiceID)
 		require.Equal(t, customer, receipt.CustomerID)
 		require.False(t, receipt.AttemptID.IsZero())
+		require.Contains(t, string(raw), `"attempt_id":"cat_`)
 		require.Equal(t, "succeeded", receipt.State)
 		require.Equal(t, completed.Payment.PaymentID, receipt.PaymentID)
 		require.NotNil(t, receipt.PaymentMethodID)
@@ -171,7 +172,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		mapped := httptest.NewServer(mux)
 		defer mapped.Close()
 		a.server = mapped
-		mappedPath := "/receipt-map/invoices/" + invoice.ID.String() + "/payment-attempt"
+		mappedPath := "/receipt-map/invoices/" + invoice.ID.String() + "/collection-attempt"
 		status, raw = a.request(t, http.MethodGet, mappedPath, a.aliceToken, nil, key)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.JSONEq(t, string(original), string(raw))
