@@ -9,7 +9,6 @@ import {
 
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 import type {
-  ParkedFilters,
   ProviderCatalogFilters,
   PSPImportFilters,
   PSPImportRecordFilters,
@@ -54,7 +53,6 @@ const keysOf = (root: () => readonly string[]) => ({
   import: (id: string) => [...root(), "psp-imports", id] as const,
   providerCatalog: () => [...root(), "provider-catalog"] as const,
   providerReads: () => [...root(), "provider-reads"] as const,
-  parked: () => [...root(), "parked"] as const,
   catalog: () => [...root(), "catalog"] as const,
   ops: () => [...root(), "ops"] as const,
   notifications: () => [...root(), "notifications"] as const,
@@ -158,14 +156,6 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
         enabled: Boolean(psp && ref),
         meta: { errorAction: "Load provider price" },
       }),
-    parked: (filters: ParkedFilters, limit: number, cursor?: string) =>
-      queryOptions({
-        queryKey: [...importKeys.parked(), filters, limit, cursor],
-        queryFn: ({ signal }) =>
-          api.listParkedSubscriptions(filters, { limit, cursor }, signal),
-        placeholderData: keepPreviousData,
-        meta: { errorAction: "Load parked subscriptions" },
-      }),
     customers: (ids: string[]) =>
       queryOptions({
         queryKey: [...queryRoot(), "customers", "ids", ids],
@@ -214,7 +204,7 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
           queryClient.invalidateQueries({ queryKey: keys.imports() }),
       })
     },
-    // Mapping releases parks and resolves findings on the server.
+    // Mapping places what waited on the price on the server.
     mapPrice: (queryClient: QueryClient) => {
       const keys = pinnedKeys()
       return mutationOptions({
@@ -224,7 +214,6 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
           Promise.all(
             [
               keys.providerCatalog(),
-              keys.parked(),
               keys.imports(),
               keys.catalog(),
               keys.ops(),

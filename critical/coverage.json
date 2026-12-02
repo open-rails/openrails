@@ -1900,7 +1900,7 @@
     {
       "id": "OR-J06-S11",
       "journey": "J06",
-      "name": "One unmapped price with many parked subscriptions is one finding listing them all, and one alert"
+      "name": "One unmapped price with many subscriptions waiting on it is one finding listing them all as its records, and one alert"
     },
     {
       "id": "OR-J06-S12",
@@ -2145,7 +2145,7 @@
     {
       "id": "OR-J38-S33",
       "journey": "J38",
-      "name": "An unmapped price's finding links to its Map dialog on the catalog and offers Dismiss, never Resolve; mapping a parked Stripe signup's price from the Parked page lands it once and resolves the finding"
+      "name": "An unmapped price's finding links to its Map dialog on the catalog and offers Dismiss, never Resolve, and lists the subscriptions waiting on it as its records; mapping an orphaned Stripe signup's price lands it once and resolves the finding"
     },
     {
       "id": "OR-J38-S34",
@@ -2160,52 +2160,42 @@
     {
       "id": "OR-J15-S09",
       "journey": "J15",
-      "name": "A Stripe signup on an unmapped price parks without retries and lands exactly once, with its bill, when the price is mapped"
+      "name": "A Stripe signup on an unmapped price is kept as a record of the price's finding without retries and lands exactly once, with its bill, when the price is mapped"
     },
     {
       "id": "OR-J15-S10",
       "journey": "J15",
-      "name": "A Stripe subscription whose customer is linked to no one parks with a high finding and lands once when the customer is linked"
+      "name": "A Stripe subscription whose customer is linked to no one is kept as a record of the customer's high finding and lands once when the customer is linked"
     },
     {
       "id": "OR-J15-S11",
       "journey": "J15",
-      "name": "A held Stripe subscription moved onto an unmapped price keeps its paid tier and parks; mapping the price moves it once"
+      "name": "A held Stripe subscription moved onto an unmapped price keeps its paid tier and waits on the price; mapping it moves the tier once"
     },
     {
       "id": "OR-J15-S12",
       "journey": "J15",
-      "name": "A mapping committed while converge reads the unmapped price strands no park: the park re-reads it under its lock"
+      "name": "A mapping committed while converge reads the unmapped price strands no orphan: the keep reads the mapping first; a keep its fix raced past is placed by the recheck of the open orphan causes"
     },
     {
       "id": "OR-J15-S13",
       "journey": "J15",
-      "name": "An NMI subscription OpenRails does not hold is adopted for the vault's one owner on a mapped plan, parks otherwise, waits for the first pull and drops invoice ids; its queued read owns it: no Verifier read, no unresolved bill"
+      "name": "An NMI subscription OpenRails does not hold is adopted for the vault's one owner on a mapped plan, waits on its plan or vault otherwise, is the import's while it stages it and drops invoice ids; its queued read owns it: no Verifier read, no unresolved bill"
     },
     {
       "id": "OR-J15-S14",
       "journey": "J15",
-      "name": "A parked subscription an import lands closes as landed and its finding resolves"
+      "name": "An orphaned subscription an import lands clears, and its finding resolves"
     },
     {
       "id": "OR-J15-S15",
       "journey": "J15",
-      "name": "Two hosts on one merchant and schema park once and land one subscription and one payment"
-    },
-    {
-      "id": "OR-J15-S16",
-      "journey": "J15",
-      "name": "Parked subscriptions list newest first by PSP, reason and release, paged, for merchant configuration readers only"
-    },
-    {
-      "id": "OR-J15-S120",
-      "journey": "J15",
-      "name": "An unmapped plan's parked subscriptions list by its PSP and plan (price_ref), the list behind its issue; a plan without its PSP is refused"
+      "name": "Two hosts on one merchant and schema keep one orphan and land one subscription and one payment"
     },
     {
       "id": "OR-J15-S17",
       "journey": "J15",
-      "name": "With no import yet, an unlinked Stripe subscription parks with its high finding, and linking its customer lands it at once and resolves the finding"
+      "name": "With no import yet, an unlinked Stripe subscription waits with its high finding, and linking its customer lands it at once and resolves the finding"
     },
     {
       "id": "OR-J15-S18",
@@ -2220,12 +2210,12 @@
     {
       "id": "OR-J15-S20",
       "journey": "J15",
-      "name": "An NMI schedule OpenRails does not hold that names no plan raises a high finding naming it once no import stages it, parks nothing, and the finding resolves when NMI deletes it"
+      "name": "An NMI schedule OpenRails does not hold that names no plan raises a high finding naming it once no import stages it, keeps no orphan, and the finding resolves when NMI deletes it"
     },
     {
       "id": "OR-J15-S21",
       "journey": "J15",
-      "name": "Only an import that is pulling, or stages a subscription unlanded, owns it: before any import and after a failed one its park raises a finding, a pulling import resolves it, and that pull failing wakes the park to raise it again"
+      "name": "An import holds what it stages unlanded until it is applied, fails or is deleted: before any import, after a failed one and while a pull has not staged it, a subscription waits as an orphan with its finding; staging it clears its record, and deleting the import hands it back as an orphan from what it staged, with no provider read"
     },
     {
       "id": "OR-J38-S26",
@@ -3960,7 +3950,7 @@
     {
       "id": "OR-J46-S16",
       "journey": "J46",
-      "name": "A dispute update or an early fraud warning on a charge OpenRails does not know is answered with a finding, never retried"
+      "name": "A dispute update or an early fraud warning on a charge OpenRails does not know is answered and kept as a record of the charge's finding, asking no person within its race"
     },
     {
       "id": "OR-J46-S05",
@@ -5490,7 +5480,7 @@
     {
       "id": "OR-J15-S99",
       "journey": "J15",
-      "name": "An import's recovery read of a PSP declared without credentials parks a day without an error or a retry, the PSP logs once that it is held, and credentials added to Vault outside OpenRails wake the read, which runs without anyone queuing it"
+      "name": "An import's recovery read of a PSP declared without credentials waits on them: its row names the cause and its job ends without an error, a retry or a poll; the PSP logs once that it is held, and credentials added to Vault outside OpenRails release the read, which runs without anyone queuing it"
     },
     {
       "id": "OR-J16-S73",
@@ -6165,7 +6155,7 @@
     {
       "id": "OR-J15-S28",
       "journey": "J15",
-      "name": "When an import's reads are done, NMI's live roster is walked: a schedule the book lacks on a vault a customer holds lands on that customer and is read, its charges recorded; one on a vault no customer holds raises a customer_unlinked record of life.subscription.unattributed"
+      "name": "A live NMI schedule the book lacks lands on its vault's one customer from NMI's record and is read before the history; one on a vault no customer holds waits as a record of the vault's finding"
     },
     {
       "id": "OR-J15-S29",
@@ -6501,6 +6491,41 @@
       "id": "OR-J12-S94",
       "journey": "J12",
       "name": "A card removal set aside before it ran keeps a platform card from export, and the person's retry revives the same removal, which erases the card"
+    },
+    {
+      "id": "OR-J62-S09",
+      "journey": "J62",
+      "name": "Mapping a price places what waited on it: a subscription an applied import could not land and one a webhook named, both records of the price's one finding, land once; the finding closes with its last record and the import's record blocked on the price waits no longer"
+    },
+    {
+      "id": "OR-J62-S10",
+      "journey": "J62",
+      "name": "A Stripe dispute on a charge OpenRails has not recorded is kept as a record of the charge's finding, holding none of the cardholder's details; once the charge is recorded the dispute attaches to it and its chargeback reverses it once"
+    },
+    {
+      "id": "OR-J62-S11",
+      "journey": "J62",
+      "name": "A CCBill void before its sale is answered and kept with no person asked; past its race a person is asked, and when the sale lands the kept void applies to it and the finding closes"
+    },
+    {
+      "id": "OR-J62-S12",
+      "journey": "J62",
+      "name": "A PSP read held by missing credentials names its cause: hours on, no scan or wake reaches the provider, its cause's finding counts it, and restoring the credentials reads it once and closes the finding"
+    },
+    {
+      "id": "OR-J62-S13",
+      "journey": "J62",
+      "name": "A book of twenty thousand NMI members with their cards lands in one import, locking no orphan cause of its rows"
+    },
+    {
+      "id": "OR-J62-S14",
+      "journey": "J62",
+      "name": "A kept provider fact's finding is never resolved whole and a discard needs notes; a person's discard keeps their name and why, and the fact seen again is stored on the discarded record without reopening it"
+    },
+    {
+      "id": "OR-J62-S15",
+      "journey": "J62",
+      "name": "A merchant holding an open orphan record is refused a billing archive naming them, and no longer once its cause is fixed and it is placed"
     }
   ]
 }

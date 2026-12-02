@@ -10,7 +10,6 @@ import type {
   ListPage,
   PSPImport,
   PSPImportRecord,
-  ParkedSubscription,
   Price,
   ProviderCatalogObject,
   ProviderRead,
@@ -38,17 +37,7 @@ export interface ProviderCatalogFilters {
   import?: string
 }
 
-// price_ref, with psp, is one provider plan: an unmapped plan's issue lists
-// the subscriptions it parks.
-export interface ParkedFilters {
-  psp?: string
-  reason?: ParkedSubscription["reason"]
-  price_ref?: string
-  released?: boolean
-}
-
-// PSP imports, the observed provider catalog and parked subscriptions: the
-// pull, its mapping and what webhooks could not land.
+// PSP imports and the observed provider catalog: the pull and its mapping.
 export function createImportEndpoints(client: AdminClient) {
   const { api } = client
 
@@ -121,16 +110,6 @@ export function createImportEndpoints(client: AdminClient) {
   const createProviderPrice = (params: CreateProviderPriceParams) =>
     api<Price>("/catalog/provider-prices", { method: "POST", body: params })
 
-  const listParkedSubscriptions = (
-    filters: ParkedFilters,
-    page: PageRequest,
-    signal?: AbortSignal
-  ) =>
-    api<ListPage<ParkedSubscription>>("/merchant/parked-subscriptions", {
-      query: { ...filters, ...page },
-      signal,
-    })
-
   // listProviderReads is how far each PSP is read at its provider.
   const listProviderReads = (signal?: AbortSignal) =>
     api<ListPage<ProviderRead>>("/merchant/provider-reads", { signal })
@@ -161,7 +140,6 @@ export function createImportEndpoints(client: AdminClient) {
     applyPSPImport,
     listProviderCatalog,
     createProviderPrice,
-    listParkedSubscriptions,
     listProviderReads,
     createProviderRead,
     customersByIds,

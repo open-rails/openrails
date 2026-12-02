@@ -96,7 +96,7 @@ func (o *Observer) List(ctx context.Context, p billing.ProviderCatalogListParams
 		}
 		if r.Kind == string(Price) {
 			item.Terms = &billing.ProviderCatalogTerms{StatedAmount: r.Amount, Currency: (*catalog.Currency)(r.Currency), BillingIntervalHours: intOf(r.BillingIntervalHours), BillingIntervalMonths: intOf(r.BillingIntervalMonths)}
-			item.Parked = new(int(r.Parked))
+			item.Waiting = new(int(r.Waiting))
 			if r.Finding != uuid.Nil {
 				item.Finding = new(billing.FindingID(r.Finding))
 			}

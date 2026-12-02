@@ -9,12 +9,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/parking"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
 
@@ -57,9 +56,9 @@ func (s *RailCustomerService) Upsert(ctx context.Context, userID, rail, customer
 	return LinkPSPCustomer(ctx, s.DB, customerRowID, pspID, customerID, time.Now().UTC())
 }
 
-// LinkPSPCustomer links a PSP's remote customer to a customer and wakes the
-// subscriptions parked waiting for it, in one transaction (a savepoint within
-// the caller's).
+// LinkPSPCustomer links a PSP's remote customer to a customer and releases
+// the orphans waiting for it, in one transaction (a savepoint within the
+// caller's).
 func LinkPSPCustomer(ctx context.Context, database *db.DB, customerID, pspID uuid.UUID, remoteRef string, at time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -72,8 +71,7 @@ func LinkPSPCustomer(ctx context.Context, database *db.DB, customerID, pspID uui
 		}); err != nil {
 			return err
 		}
-		_, err := parking.Wake(ctx, txdb, pspID, billing.ParkCustomerUnlinked, remoteRef)
-		return err
+		return blocks.ReleaseOrphans(ctx, txdb.Gen(ctx), mid.UUID(), blocks.CustomerUnlinked(pspID, remoteRef))
 	})
 }
 
@@ -90,7 +88,7 @@ func ClaimPSPCustomer(ctx context.Context, database *db.DB, customerID, pspID uu
 	if err != nil || claimed == 0 {
 		return false, err
 	}
-	_, err = parking.Wake(ctx, database, pspID, billing.ParkCustomerUnlinked, remoteRef)
+	err = blocks.ReleaseOrphans(ctx, database.Gen(ctx), mid.UUID(), blocks.CustomerUnlinked(pspID, remoteRef))
 	return err == nil, err
 }
 

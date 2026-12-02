@@ -192,53 +192,6 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 	return err
 }
 
-const listLandedParkSubjects = `-- name: ListLandedParkSubjects :many
-SELECT s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by FROM billing.operator_finding_records s
-JOIN billing.operator_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
-WHERE s.merchant_id = $1::uuid AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
-  AND s.subject_key = ANY($2::text[]) AND s.cleared_at IS NULL
-  AND f.psp_id = $3::uuid
-`
-
-type ListLandedParkSubjectsParams struct {
-	MerchantID       uuid.UUID
-	SubscriptionRefs []string
-	PspID            uuid.UUID
-}
-
-// Select a landed subscription's open records on its PSP's park findings.
-func (q *Queries) ListLandedParkSubjects(ctx context.Context, arg ListLandedParkSubjectsParams) ([]BillingOperatorFindingRecord, error) {
-	rows, err := q.db.Query(ctx, listLandedParkSubjects, arg.MerchantID, arg.SubscriptionRefs, arg.PspID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingOperatorFindingRecord
-	for rows.Next() {
-		var i BillingOperatorFindingRecord
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.FindingID,
-			&i.FindingType,
-			&i.SubjectKey,
-			&i.LastSeenAt,
-			&i.ClearedAt,
-			&i.Evidence,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DismissedAt,
-			&i.DismissedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listPendingImportEnds = `-- name: ListPendingImportEnds :many
 SELECT pending_end FROM billing.import_records
 WHERE merchant_id = $1::uuid AND object_id = $2::uuid AND kind = 'subscription'
@@ -475,42 +428,6 @@ func (q *Queries) ReleaseInactiveDefaults(ctx context.Context, arg ReleaseInacti
 			return nil, err
 		}
 		items = append(items, customer_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const releaseLandedParks = `-- name: ReleaseLandedParks :many
-UPDATE billing.parked_provider_subscriptions p
-SET released_at = now(), released_by = 'landed'
-WHERE p.merchant_id = $1::uuid AND p.psp_id = $2::uuid
-  AND billing.rail_subscription_key(p.rail, p.subscription_ref) = $3::text
-  AND p.released_at IS NULL
-RETURNING p.subscription_ref
-`
-
-type ReleaseLandedParksParams struct {
-	MerchantID          uuid.UUID
-	PspID               uuid.UUID
-	RailSubscriptionKey string
-}
-
-// A provider subscription that landed is no longer parked.
-func (q *Queries) ReleaseLandedParks(ctx context.Context, arg ReleaseLandedParksParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, releaseLandedParks, arg.MerchantID, arg.PspID, arg.RailSubscriptionKey)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var subscription_ref string
-		if err := rows.Scan(&subscription_ref); err != nil {
-			return nil, err
-		}
-		items = append(items, subscription_ref)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -291,3 +291,13 @@ WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.object_id = sqlc.arg(obj
   AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id
       AND s.status <> 'canceled' AND s.deleted_at IS NULL)
 RETURNING r.import_id, r.psp_id;
+
+-- name: ListPSPImportUnlandedSubscriptions :many
+-- The import's staged subscriptions it did not land, a page after the
+-- cursor: what its review queue hands to orphans once it is applied, failed
+-- or deleted.
+SELECT * FROM billing.import_records
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid AND kind = 'subscription'
+  AND state IN ('unmatched', 'linked', 'conflict', 'blocked') AND id > sqlc.arg(after_id)::uuid
+ORDER BY id
+LIMIT sqlc.arg(row_limit)::int;

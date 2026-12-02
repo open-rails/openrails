@@ -43,11 +43,11 @@ A book never cancels anything at a provider, records no payment, invoice, ledger
 
 `ListProviderReads` is how far each PSP is read at its provider, the console's Data › Provider imports: the catch-up (its imported subscriptions read of total, from `import_records`; the reads queued in `psp_reads`, verifications aside, and the next due; when it finishes at the last hour's pace) and the daily read (its `transactions` mark and how many transactions its latest read answered, `psp_refresh_watermarks.rows_read`). `CreateProviderRead` is the one manual refresh: the subscriptions named or the named customers' on that PSP (`requested` reads), or the PSP's transactions in a window of at most 92 days read again (`openrails.psp_transactions` with `from` and `to`; the mark does not move); a new roster import reads the whole account. Only NMI is read.
 
-While a roster import is pulling, or holds a subscription staged, it owns it (`parking.ImportOwns`); an unheld live NMI schedule seen by webhook lands through `Importer.AdoptNMISubscription`.
+Until a roster import is applied, fails or is deleted, the subscriptions it staged unlanded are its review's (`blocks.ImportHolds`); then what still cannot land is handed to its cause as an orphan, from what it staged and with no provider read (`Importer.handOff`, [findings](findings.md)), and mapping a plan returns the records blocked on it to linked for its next Apply. An unheld live NMI schedule seen by webhook lands through `Importer.AdoptNMISubscription`.
 
 ## Interfaces
 
-- **Go** (`*Client`): `ImportBilling`, `PreviewBillingImport`, `CreatePSPImport`, `ListPSPImports`, `GetPSPImport`, `UpdatePSPImport`, `DeletePSPImport`, `ListPSPImportRecords`, `LinkPSPImport`, `ApplyPSPImport`, `ListProviderCatalog`, `ListParkedSubscriptions`, `ListProviderReads`, `CreateProviderRead`.
+- **Go** (`*Client`): `ImportBilling`, `PreviewBillingImport`, `CreatePSPImport`, `ListPSPImports`, `GetPSPImport`, `UpdatePSPImport`, `DeletePSPImport`, `ListPSPImportRecords`, `LinkPSPImport`, `ApplyPSPImport`, `ListProviderCatalog`, `ListProviderReads`, `CreateProviderRead`.
 - **HTTP** (`MerchantConfig`): `POST /v1/merchant/billing-import` and its `preview`, `/v1/merchant/psp-imports` and its `records`, `link` and `apply`, `GET /v1/merchant/provider-catalog`, `GET` and `POST /v1/merchant/provider-reads`; `import.*` findings, each naming its `import_id`, by `GET /v1/merchant/findings`.
 - **Docs**: [imports](../client.md#imports-and-archives).
 

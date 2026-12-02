@@ -82,23 +82,6 @@ WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_
   AND pm.custodian IN ('basis_theory', 'platform') AND pm.status = 'active'
 ON CONFLICT (merchant_id, payment_method_id) DO UPDATE SET due_at = '-infinity';
 
--- name: ReleaseLandedParks :many
--- A provider subscription that landed is no longer parked.
-UPDATE billing.parked_provider_subscriptions p
-SET released_at = now(), released_by = 'landed'
-WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid
-  AND billing.rail_subscription_key(p.rail, p.subscription_ref) = sqlc.arg(rail_subscription_key)::text
-  AND p.released_at IS NULL
-RETURNING p.subscription_ref;
-
--- name: ListLandedParkSubjects :many
--- Select a landed subscription's open records on its PSP's park findings.
-SELECT s.* FROM billing.operator_finding_records s
-JOIN billing.operator_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
-  AND s.subject_key = ANY(sqlc.arg(subscription_refs)::text[]) AND s.cleared_at IS NULL
-  AND f.psp_id = sqlc.arg(psp_id)::uuid;
-
 -- name: RecordCardVersionChanges :exec
 -- A new version of a card is a change of every live subscription renewing on
 -- it.

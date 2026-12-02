@@ -13,29 +13,30 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/psphold"
+	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // PSPReadsWorker reads one PSP's due psp_reads rows in its rail's batches
 // (reconcile.Verifier.ReadQueued) and sleeps until its next row is due. A
-// held PSP (psphold) parks it a day; a change of the PSP's configuration
-// wakes it.
+// held PSP's (psphold) rows wait on its credentials and the job ends: the
+// cause's release wakes it.
 type PSPReadsWorker struct {
-	WorkerDefaults[reconcile.PSPReadsArgs]
+	WorkerDefaults[pspreads.Args]
 	Verifier *reconcile.Verifier
 	// NMIResolver tells a held NMI PSP.
 	NMIResolver railresolve.NMIClientResolver
 }
 
-func (PSPReadsWorker) Kind() string { return reconcile.KindPSPReads }
+func (PSPReadsWorker) Kind() string { return pspreads.Kind }
 
-func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[reconcile.PSPReadsArgs]) error {
+func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[pspreads.Args]) error {
 	if w.Verifier == nil {
 		return river.JobCancel(errors.New("psp reads: verifier not wired"))
 	}
 	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
-	if readingPSP(ctx, job.JobRow, reconcile.KindPSPReads, reconcile.KindPSPCatchUp) {
+	if readingPSP(ctx, job.JobRow, pspreads.Kind, reconcile.KindPSPCatchUp) {
 		// One run reads a PSP at a time: a run that began while another run
 		// of the job, or the PSP's catch-up, was reading waits, whichever
 		// job was queued first.
@@ -60,12 +61,8 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[reconcile.PSPR
 			return err
 		}
 		if held != nil {
-			// The PSP's catch-up reports the hold; this sleeps until a
-			// change of its configuration wakes it.
-			if job.Args.Again {
-				return sleep(psphold.Recheck)
-			}
-			return psphold.Sleep(ctx, job.JobRow)
+			psphold.Note(ctx, w.Verifier.Log, held)
+			return w.Verifier.BlockReads(ctx, mid, psp, held.Cause())
 		}
 	}
 	wait, err := w.Verifier.ReadQueued(ctx, mid, psp)

@@ -25,8 +25,10 @@ func TestCauseKeys(t *testing.T) {
 		{Breaker("cleanup:deployment"), "breaker:cleanup:deployment", KindBreaker, OwnerOperator, true, "life.block.breaker"},
 		{PSPCredentials(psp), "psp.credentials:" + psp.String(), KindPSPCredentials, OwnerOperator, false, "life.block.psp_credentials"},
 		{PSPUnavailable(psp), "psp.unavailable:" + psp.String(), KindPSPUnavailable, OwnerTime, false, ""},
-		{PriceUnmapped(psp, "plan:gold"), "price.unmapped:" + psp.String() + ":plan:gold", KindPriceUnmapped, OwnerOperator, false, ""},
-		{CustomerUnlinked(psp, "cus_1"), "customer.unlinked:" + psp.String() + ":cus_1", KindCustomerUnlinked, OwnerOperator, false, ""},
+		{PriceUnmapped(psp, "plan:gold"), "price.unmapped:" + psp.String() + ":plan:gold", KindPriceUnmapped, OwnerOperator, false, "catalog.price.unmapped"},
+		{CustomerUnlinked(psp, "cus_1"), "customer.unlinked:" + psp.String() + ":cus_1", KindCustomerUnlinked, OwnerOperator, false, "life.customer.unlinked"},
+		{ChargeUnknown(psp, "ch_1"), "charge.unknown:" + psp.String() + ":ch_1", KindChargeUnknown, OwnerOperator, false, "life.charge.unknown"},
+		{SubscriptionUnknown(psp, "sub_1"), "subscription.unknown:" + psp.String() + ":sub_1", KindSubscriptionUnknown, OwnerOperator, false, "life.subscription.unknown"},
 	} {
 		if string(c.cause) != c.key {
 			t.Errorf("%s: key %s", c.key, c.cause)
@@ -42,7 +44,7 @@ func TestCauseKeys(t *testing.T) {
 			t.Errorf("%s: psp %s %t", c.key, got, ok)
 		}
 	}
-	for _, bad := range []string{"", "merchant", "merchant.writes", "merchant.readonly:x", "breaker", "breaker:", "psp.credentials:not-a-uuid", "price.unmapped:" + psp.String(), "unknown:x"} {
+	for _, bad := range []string{"", "merchant", "merchant.writes", "merchant.readonly:x", "breaker", "breaker:", "psp.credentials:not-a-uuid", "price.unmapped:" + psp.String(), "charge.unknown:" + psp.String() + ":", "unknown:x"} {
 		if _, err := Parse(bad); err == nil {
 			t.Errorf("%q parsed", bad)
 		}

@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/modules/disputes"
+	"github.com/open-rails/openrails/internal/modules/payments/rails"
 
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/alerting"
@@ -38,6 +40,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
+
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
@@ -1190,6 +1193,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 		return err
 	}
 
+	unknown := false
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := s.DB.NewWithPgxTx(tx)
 		repo := subscriptions.NewSubscriptionRepo(txdb)
@@ -1198,11 +1202,8 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 		sub, err := repo.GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), pSubscriptionID)
 		if err != nil {
 			if db.IsNotFound(err) {
-				// The void may race NewSaleSuccess: a retryable error (CCBill
-				// redelivers on non-2xx) applies the reversal once the sale
-				// exists, so the sale never grants access for a voided charge.
-				s.Log.WarnContext(ctx, "Void event for unknown subscription; retrying until the sale materializes", "rail_subscription_id", pSubscriptionID, "void_amount", moneyutil.FormatRailMinor(voidAmountCents, currency), "void_transaction_id", voidTransactionID)
-				return fmt.Errorf("subscription %q not found for CCBill void: %w", pSubscriptionID, err)
+				unknown = true
+				return nil
 			}
 			return fmt.Errorf("failed to get subscription: %w", err)
 		}
@@ -1255,7 +1256,24 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	if unknown {
+		// The void may race NewSaleSuccess: it applies once the sale lands,
+		// so the sale never grants access for a voided charge.
+		return s.keepForSubscription(ctx, pSubscriptionID)
+	}
 	return nil
+}
+
+// keepForSubscription keeps the event, which names a subscription OpenRails
+// has no record of, until the subscription lands (keepEvent).
+func (s *CCBillWebhookService) keepForSubscription(ctx context.Context, subscriptionID string) error {
+	psp, err := db.RequirePSPID(ctx)
+	if err != nil {
+		return err
+	}
+	cause := blocks.SubscriptionUnknown(psp, rails.SubscriptionKey(string(models.RailCCBill), subscriptionID))
+	body := picked(s.Data.EventBody, "transactionId", "subscriptionId", "clientAccnum", "clientSubacc", "timestamp", "amount", "currency", "currencyCode", "reason", "cardType")
+	return keepEvent(ctx, s.DB, cause, string(models.RailCCBill), string(s.Data.EventType), s.stableDedupeEventKey(), body, s.now())
 }
 
 func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
@@ -1280,6 +1298,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 	}
 	var ledgerErr error
 	var chargebackRepairAlert *alerting.LedgerRepair
+	unknown := false
 
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
@@ -1288,11 +1307,8 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), pSubscriptionID)
 		if err != nil {
 			if db.IsNotFound(err) {
-				// The chargeback may race the sale webhook: a retryable error
-				// (CCBill redelivers on non-2xx) terminates the subscription once
-				// the sale exists.
-				s.Log.ErrorContext(ctx, "Chargeback event for unknown subscription; retrying until the sale materializes", "rail_subscription_id", pSubscriptionID, "chargeback_amount", moneyutil.FormatRailMinor(chargebackAmountCents, currency))
-				return fmt.Errorf("subscription %q not found for CCBill chargeback: %w", pSubscriptionID, err)
+				unknown = true
+				return nil
 			}
 			return fmt.Errorf("failed to get subscription: %w", err)
 		}
@@ -1395,6 +1411,12 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		return nil
 	}); err != nil {
 		return err
+	}
+	if unknown {
+		// The chargeback may race the sale webhook: it terminates the
+		// subscription once the sale lands.
+		s.Log.WarnContext(ctx, "Chargeback event for unknown subscription; kept until the sale lands", "rail_subscription_id", pSubscriptionID, "chargeback_amount", moneyutil.FormatRailMinor(chargebackAmountCents, currency))
+		return s.keepForSubscription(ctx, pSubscriptionID)
 	}
 	if chargebackRepairAlert != nil {
 		if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), *chargebackRepairAlert); err != nil {

@@ -286,6 +286,18 @@ func resolveFinding(r *httprequest.Request, can StaffCan) {
 		r.ErrorCode(billing.CodePermissionRequired, "destructive incidents require explicit operator clearance")
 		return
 	}
+	// Kept provider facts are not resolved away: their cause's fix places
+	// them, and one is discarded only as a person's dismissal saying why.
+	if spec, ok := findings.Lookup(string(finding.Type)); ok && spec.Kept {
+		if outcome != billing.FindingDismiss {
+			r.ErrorCode(billing.CodeFindingNotActionable, "its records are provider facts no read restores: fix their cause, or discard one by dismissing it with notes saying why")
+			return
+		}
+		if notes == "" {
+			r.APIError(api.Coded(billing.CodeInvalidParam, "discarding a kept provider fact says why").WithParam("notes"))
+			return
+		}
+	}
 	if !findingIsOpen(finding) {
 		r.ErrorCode(billing.CodeResourceConflict, "finding already resolved (status="+string(finding.Status)+", resolution="+finding.Resolution+")")
 		return

@@ -34,7 +34,7 @@ transport and TanStack Query cache. It reads `GET /v1/admin/access`
 (`src/admin/lib/capabilities.ts`), or takes the host's read as `access`, and shows only the areas the caller may use:
 customer support (customers, subscriptions, payments, invoices), catalog, merchant
 configuration (settings, ops: findings, proposals, PSP imports, records, provider
-prices, parked) and metrics (dashboard, reports). Hidden areas grant nothing; the
+prices) and metrics (dashboard, reports). Hidden areas grant nothing; the
 API checks every request. Requests go through `src/admin/lib/api` (`AdminClient`,
 `ApiError` with registry codes); most bodies use the generated wire types, while
 metrics and dashboard types are hand-written in `src/admin/lib/api/metrics.ts`. The

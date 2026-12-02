@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -41,6 +42,8 @@ type trailWorld struct {
 const (
 	kindConverge = "openrails.subscription_converge"
 	kindObserve  = "openrails.provider_object_observe"
+	// kindPlace places a released cause's orphans again.
+	kindPlace = "openrails.orphans_place"
 )
 
 // newTrailWorld is a running trail world; no PSP has an import yet.
@@ -146,27 +149,36 @@ func (tw *trailWorld) invoicePaid(t *testing.T, sub string) string {
 	return tw.send(t, "invoice.paid", tw.stripe.Subscription(sub)["latest_invoice"].(stripemock.Object))
 }
 
-func (tw *trailWorld) parks(t *testing.T, params billing.ParkedSubscriptionListParams) []billing.ParkedSubscription {
+// orphans are alpha's open orphan records.
+func (tw *trailWorld) orphans(t *testing.T) map[string]orphan {
 	t.Helper()
-	params.Limit = 100
-	page, err := tw.alphaRemote.ListParkedSubscriptions(t.Context(), params)
-	require.NoError(t, err)
-	return page.Items
+	return openOrphans(t, tw.world)
 }
 
-// findings are the open and auto-resolved findings of one type, by subject.
+// orphan is the open orphan record holding ref.
+func (tw *trailWorld) orphan(t *testing.T, ref string) orphan {
+	t.Helper()
+	held := tw.orphans(t)
+	o, ok := held[ref]
+	require.True(t, ok, "no orphan holds %s: %+v", ref, held)
+	return o
+}
+
+// findings are the open and auto-resolved findings of one type, by cause and
+// by the record last seen, each also by the provider reference it names.
 func (tw *trailWorld) findings(t *testing.T, kind string) map[string]billing.Finding {
 	t.Helper()
 	out := map[string]billing.Finding{}
 	for _, status := range []billing.FindingStatus{"fixed", ""} {
 		page, err := tw.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: kind, Status: status, PageRequest: billing.PageRequest{Limit: 100}})
 		require.NoError(t, err)
-		// A finding is found by its cause and by the record it last saw.
 		for _, f := range page.Items {
 			if f.CauseKey != "" {
 				out[f.CauseKey] = f
+				out[causeRef(f.CauseKey)] = f
 			}
 			out[f.SubjectKey] = f
+			out[subjectRef(f.SubjectKey)] = f
 		}
 	}
 	return out
@@ -279,17 +291,6 @@ func awaitActive(t *testing.T, tw *trailWorld, customer billing.CustomerID) {
 	}, time.Minute, 100*time.Millisecond, "the adoption's read of NMI settles it")
 }
 
-func openPark(t *testing.T, parks []billing.ParkedSubscription, ref string) billing.ParkedSubscription {
-	t.Helper()
-	for _, p := range parks {
-		if p.SubscriptionRef == ref {
-			return p
-		}
-	}
-	t.Fatalf("no park for %s in %+v", ref, parks)
-	return billing.ParkedSubscription{}
-}
-
 func TestProviderTrailing(t *testing.T) {
 	t.Run("OR-J15-S08/stripe-price-event-raises-one-finding", func(t *testing.T) {
 		tw := newTrailWorld(t, "stripe")
@@ -324,7 +325,7 @@ func TestProviderTrailing(t *testing.T) {
 		tw.stripe.SetPriceActive("price_new", false)
 		tw.send(t, "price.updated", stripemock.Object{"id": "price_new", "object": "price"})
 		completedOnce(t, tw.fleet, kindObserve)
-		require.NotNil(t, tw.findings(t, "catalog.price.unmapped")["price_new"].ResolvedAt, "a retired price with no parks is resolved")
+		require.NotNil(t, tw.findings(t, "catalog.price.unmapped")["price_new"].ResolvedAt, "a retired price nothing waits on is resolved")
 
 		tw.stripe.SetPriceActive("price_pulled", false)
 		tw.send(t, "price.updated", stripemock.Object{"id": "price_pulled", "object": "price"})
@@ -335,7 +336,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, "webhook", tw.catalog(t, billing.ProviderCatalogListParams{PSP: "stripe"})["price:price_pulled"].ObservedVia)
 	})
 
-	t.Run("OR-J15-S09/stripe-unmapped-signup-parks-then-lands-once", func(t *testing.T) {
+	t.Run("OR-J15-S09/stripe-unmapped-signup-waits-then-lands-once", func(t *testing.T) {
 		tw := newTrailWorld(t, "stripe")
 		tw.stripe.AddProduct("prod_gold", "Gold")
 		tw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
@@ -346,22 +347,23 @@ func TestProviderTrailing(t *testing.T) {
 		event := tw.invoicePaid(t, sub)
 		completedOnce(t, tw.fleet, kindConverge)
 
-		parks := tw.parks(t, billing.ParkedSubscriptionListParams{})
-		require.Len(t, parks, 1)
-		park := openPark(t, parks, sub)
-		require.Equal(t, billing.ParkPriceUnmapped, park.Reason)
-		require.Equal(t, "price_gold", *park.PriceRef)
-		require.Nil(t, park.Subscription)
+		orphans := tw.orphans(t)
+		require.Len(t, orphans, 1)
+		o := tw.orphan(t, sub)
+		require.Equal(t, "catalog.price.unmapped", o.Type)
+		require.Equal(t, "price.unmapped:"+tw.psp(t, "stripe").UUID().String()+":price_gold", o.Cause)
+		require.Equal(t, "price_gold", o.Evidence["price"])
 		finding := tw.findings(t, "catalog.price.unmapped")["price_gold"]
 		require.Equal(t, "high", finding.Severity)
-		require.EqualValues(t, 1, finding.Evidence["parked"])
+		require.EqualValues(t, 1, finding.SubjectCount)
 		require.Empty(t, tw.subscriptions(t, customerOf(tw.alice)))
-		require.Equal(t, "read", tw.catalog(t, billing.ProviderCatalogListParams{PSP: "stripe"})["price:price_gold"].ObservedVia, "the parked price is observed")
+		require.Equal(t, "read", tw.catalog(t, billing.ProviderCatalogListParams{PSP: "stripe"})["price:price_gold"].ObservedVia, "the unmapped price is observed")
+		require.EqualValues(t, 1, *tw.catalog(t, billing.ProviderCatalogListParams{PSP: "stripe"})["price:price_gold"].Waiting)
 
 		product := tw.stripeProduct(t, "gold", "member:gold")
 		require.False(t, tw.entitled(t, customerOf(tw.alice), "member:gold"))
 		price := tw.mapStripe(t, product, "stripe-gold", "price_gold")
-		completedOnce(t, tw.fleet, kindConverge)
+		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1)
 		require.Equal(t, price.ID, *subs[0].PriceID)
@@ -370,11 +372,8 @@ func TestProviderTrailing(t *testing.T) {
 		payments, err := tw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "its bill is recorded once")
-		closed := openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}), sub)
-		require.Equal(t, billing.ParkLanded, *closed.ReleasedBy)
-		require.Equal(t, subs[0].ID, *closed.Subscription)
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}))
-		require.NotNil(t, tw.findings(t, "catalog.price.unmapped")["price_gold"].ResolvedAt)
+		require.Empty(t, tw.orphans(t), "it landed: its record cleared")
+		require.NotNil(t, tw.findings(t, "catalog.price.unmapped")["price_gold"].ResolvedAt, "the finding closes with its last record")
 
 		require.NoError(t, tw.stripe.Redeliver(t.Context(), event))
 		tw.invoicePaid(t, sub)
@@ -383,7 +382,7 @@ func TestProviderTrailing(t *testing.T) {
 		payments, err = tw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)
-		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}), 1)
+		require.Empty(t, tw.orphans(t))
 
 		// A second subscription for the product she holds lands beside it:
 		// Stripe bills it either way.
@@ -391,14 +390,14 @@ func TestProviderTrailing(t *testing.T) {
 		tw.stripe.TagSubscription(second, "user_id", tw.alice.ID, start)
 		tw.invoicePaid(t, second)
 		completedOnce(t, tw.fleet, kindConverge)
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), "nothing parks")
-		require.NotContains(t, tw.findings(t, "life.subscription.unattributed"), second)
+		require.Empty(t, tw.orphans(t), "nothing waits")
+		require.NotContains(t, tw.findings(t, "life.customer.unlinked"), second)
 		both := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, both, 2)
 		require.ElementsMatch(t, []string{sub, second}, []string{*both[0].RailSubscriptionID, *both[1].RailSubscriptionID})
 	})
 
-	t.Run("OR-J15-S10/stripe-unattributed-customer-parks-and-lands-on-link", func(t *testing.T) {
+	t.Run("OR-J15-S10/stripe-unlinked-customer-waits-and-lands-on-link", func(t *testing.T) {
 		tw := newTrailWorld(t, "stripe")
 		tw.stripe.AddProduct("prod_gold", "Gold")
 		tw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
@@ -410,23 +409,23 @@ func TestProviderTrailing(t *testing.T) {
 		tw.invoicePaid(t, sub)
 		completedOnce(t, tw.fleet, kindConverge)
 
-		park := openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), sub)
-		require.Equal(t, billing.ParkCustomerUnlinked, park.Reason)
-		require.Equal(t, customer, *park.CustomerRef)
-		finding := tw.findings(t, "life.subscription.unattributed")[sub]
+		o := tw.orphan(t, sub)
+		require.Equal(t, "life.customer.unlinked", o.Type)
+		require.Equal(t, customer, causeRef(o.Cause))
+		require.Equal(t, customer, o.Evidence["customer"])
+		finding := tw.findings(t, "life.customer.unlinked")[sub]
 		require.Equal(t, "high", finding.Severity)
 		require.Nil(t, finding.ResolvedAt)
 		require.Empty(t, tw.subscriptions(t, customerOf(tw.bob)))
 
 		tw.send(t, "checkout.session.completed", stripemock.Object{"id": "cs_link_bob", "object": "checkout.session", "mode": "setup", "status": "complete",
 			"customer": customer, "metadata": map[string]string{"user_id": tw.bob.ID}})
-		completedOnce(t, tw.fleet, kindConverge)
+		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		subs := tw.subscriptions(t, customerOf(tw.bob))
 		require.Len(t, subs, 1)
 		require.True(t, tw.entitled(t, customerOf(tw.bob), "member:gold"))
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}))
-		require.Equal(t, billing.ParkLanded, *openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}), sub).ReleasedBy)
-		require.NotNil(t, tw.findings(t, "life.subscription.unattributed")[sub].ResolvedAt)
+		require.Empty(t, tw.orphans(t))
+		require.NotNil(t, tw.findings(t, "life.customer.unlinked")[sub].ResolvedAt)
 	})
 
 	t.Run("OR-J15-S11/stripe-move-to-unmapped-price-keeps-tier", func(t *testing.T) {
@@ -457,44 +456,44 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, basic.ID, *kept.PriceID, "the paid tier stays")
 		require.Equal(t, billing.SubscriptionActive, kept.Status)
 		require.True(t, tw.entitled(t, customerOf(tw.alice), "member:basic"))
-		park := openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), sub)
-		require.Equal(t, billing.ParkPriceUnmapped, park.Reason)
-		require.Equal(t, "price_pro", *park.PriceRef)
-		require.Equal(t, held[0].ID, *park.Subscription)
+		o := tw.orphan(t, sub)
+		require.Equal(t, "catalog.price.unmapped", o.Type)
+		require.Equal(t, "price_pro", o.Evidence["price"])
+		require.Equal(t, held[0].ID.UUID().String(), o.Evidence["subscription_id"])
 		require.Equal(t, "high", tw.findings(t, "catalog.price.unmapped")["price_pro"].Severity)
 
 		pro := tw.mapStripe(t, tw.stripeProduct(t, "pro", "member:pro"), "stripe-pro", "price_pro")
-		completedOnce(t, tw.fleet, kindConverge)
+		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		moved, err := tw.alpha.GetSubscription(t.Context(), held[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, pro.ID, *moved.PriceID, "one tier move")
 		require.Len(t, tw.subscriptions(t, customerOf(tw.alice)), 1)
 		require.True(t, tw.entitled(t, customerOf(tw.alice), "member:pro"))
-		require.Equal(t, billing.ParkConverged, *openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}), sub).ReleasedBy)
+		require.Empty(t, tw.orphans(t), "converged, its record cleared")
 		require.NotNil(t, tw.findings(t, "catalog.price.unmapped")["price_pro"].ResolvedAt)
 		require.Equal(t, []int64{9_000_000, 10_000_000}, paidAmounts(t, tw, customerOf(tw.alice)), "the deferred proration bill lands once its price is mapped")
 
-		// A one-off item on an unmapped price defers its bill and parks the
-		// held subscription on that price; mapping it lands the bill.
+		// A one-off item on an unmapped price defers its bill and keeps the
+		// held subscription waiting on that price; mapping it lands the bill.
 		tw.stripe.AddProduct("prod_addon", "Add-on")
 		tw.stripe.AddPrice(stripemock.Price{ID: "price_addon", Product: "prod_addon", Amount: 500, Interval: "month"})
 		tw.send(t, "invoice.paid", tw.stripe.ChargeInvoiceItem(sub, "price_addon", 500))
 		completedOnce(t, tw.fleet, kindConverge)
-		addon := openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), sub)
-		require.Equal(t, billing.ParkPriceUnmapped, addon.Reason)
-		require.Equal(t, "price_addon", *addon.PriceRef)
+		addon := tw.orphan(t, sub)
+		require.Equal(t, "catalog.price.unmapped", addon.Type)
+		require.Equal(t, "price_addon", addon.Evidence["price"])
 		require.Equal(t, "high", tw.findings(t, "catalog.price.unmapped")["price_addon"].Severity)
 		require.Equal(t, []int64{9_000_000, 10_000_000}, paidAmounts(t, tw, customerOf(tw.alice)), "the add-on bill waits")
 		tw.mapStripe(t, tw.stripeProduct(t, "addon", "member:addon"), "stripe-addon", "price_addon")
-		completedOnce(t, tw.fleet, kindConverge)
+		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		require.Equal(t, []int64{5_000_000, 9_000_000, 10_000_000}, paidAmounts(t, tw, customerOf(tw.alice)))
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}))
+		require.Empty(t, tw.orphans(t))
 		moved, err = tw.alpha.GetSubscription(t.Context(), held[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, pro.ID, *moved.PriceID, "an add-on never moves the tier")
 	})
 
-	t.Run("OR-J15-S12/mapping-during-converge-strands-no-park", func(t *testing.T) {
+	t.Run("OR-J15-S12/mapping-during-converge-strands-no-orphan", func(t *testing.T) {
 		tw := newTrailWorld(t, "stripe")
 		tw.stripe.AddProduct("prod_gold", "Gold")
 		tw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
@@ -521,60 +520,37 @@ func TestProviderTrailing(t *testing.T) {
 		}
 		price := tw.mapStripe(t, product, "stripe-gold", "price_gold")
 		gate.Release()
-		completedOnce(t, tw.fleet, kindConverge)
+		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1)
 		require.Equal(t, price.ID, *subs[0].PriceID)
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), "no park is stranded")
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}), "the park re-read the mapping under its lock")
+		require.Empty(t, tw.orphans(t), "no orphan is stranded")
+		require.Empty(t, tw.findings(t, "catalog.price.unmapped"), "the keep read the mapping before keeping")
 
-		// Park waits on the cause's lock (held here as a mapping in flight
-		// would) and the mapping waits behind it: whichever goes first, the
-		// subscription lands once and no park stays open.
+		// A keep and a fix that race past each other take no lock: the fix's
+		// release finds nothing yet and the keep read the price unmapped. The
+		// recheck of the open orphan causes places what they stranded: here a
+		// binding written with no release at all.
 		tw.stripe.AddProduct("prod_silver", "Silver")
 		tw.stripe.AddPrice(stripemock.Price{ID: "price_silver", Product: "prod_silver", Amount: 900, Interval: "month"})
-		silver := tw.stripeProduct(t, "silver", "member:silver")
-		lock, err := tw.pool.Begin(t.Context())
-		require.NoError(t, err)
-		defer func() { _ = lock.Rollback(context.Background()) }()
-		cause := "openrails.park:" + tw.alpha.MerchantID().UUID().String() + ":" + tw.psp(t, "stripe").UUID().String() + ":price_unmapped:price_silver"
-		_, err = lock.Exec(t.Context(), "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", cause)
-		require.NoError(t, err)
-		waiting := func(n int) {
-			require.Eventually(t, func() bool {
-				var got int
-				err := tw.pool.QueryRow(t.Context(), "SELECT count(DISTINCT l.pid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database()").Scan(&got)
-				return err == nil && got >= n
-			}, 30*time.Second, 20*time.Millisecond)
-		}
+		tw.stripe.AddPrice(stripemock.Price{ID: "price_bronze", Product: "prod_silver", Amount: 900, Interval: "month"})
 		bobSub := tw.stripe.AddSubscription(tw.stripe.AddCustomer(tw.bob.Email, "Bob", nil), "pm_bob", "price_silver", 900, start, start.AddDate(0, 1, 0))
 		tw.stripe.TagSubscription(bobSub, "user_id", tw.bob.ID, start)
 		tw.invoicePaid(t, bobSub)
-		queued, err := tw.fleet.JobList(t.Context(), river.NewJobListParams().Kinds(kindConverge).States(rivertype.JobStateScheduled))
-		require.NoError(t, err)
-		require.Len(t, queued.Jobs, 1)
-		_, err = tw.fleet.JobRetry(t.Context(), queued.Jobs[0].ID)
-		require.NoError(t, err)
-		waiting(1)
-		mapped := make(chan error, 1)
-		go func() {
-			_, err := tw.alphaRemote.CreateProviderPrice(context.Background(), billing.CreateProviderPriceParams{ProductID: silver, Key: "stripe-silver", PSP: "stripe", PriceID: "price_silver"})
-			mapped <- err
-		}()
-		waiting(2)
-		require.NoError(t, lock.Rollback(t.Context()))
-		select {
-		case err := <-mapped:
-			require.NoError(t, err)
-		case <-time.After(30 * time.Second):
-			t.Fatal("the mapping never committed")
-		}
 		completedOnce(t, tw.fleet, kindConverge)
+		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, bobSub).Type)
+		tw.mapStripe(t, tw.stripeProduct(t, "silver", "member:silver"), "stripe-silver", "price_bronze")
+		_, err = tw.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{tw.schema, "price_psp_bindings"}.Sanitize()+" SET price_ref = 'price_silver' WHERE merchant_id = $1 AND price_ref = 'price_bronze'",
+			tw.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, bobSub).Type, "nothing released it")
+		runRegistered(t, tw.fleet, "openrails.block_recheck", 1)
+		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		require.Len(t, tw.subscriptions(t, customerOf(tw.bob)), 1)
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), "no park is stranded")
+		require.Empty(t, tw.orphans(t), "no orphan is stranded")
 	})
 
-	t.Run("OR-J15-S13/nmi-unheld-subscription-adopts-or-parks", func(t *testing.T) {
+	t.Run("OR-J15-S13/nmi-unheld-subscription-adopts-or-waits", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
 		tw.nmi.AddPlan(nmimock.Plan{ID: "silver", Name: "Silver", Amount: "10.00", Days: 30})
@@ -583,23 +559,21 @@ func TestProviderTrailing(t *testing.T) {
 		gold, err := tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
 
-		// (d) With no import yet, an unmapped plan parks with its finding;
-		// once an import stages the schedule unlanded, the import owns it.
+		// (d) With no import yet, an unmapped plan's subscription waits on it
+		// with its finding; once an import stages the schedule unlanded, the
+		// import's review holds it and its record leaves.
 		early := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
 		earlySub := tw.nmiSchedule(t, early, "silver", "10.00")
 		nmiNotice(t, tw.server.URL, "evt_early", "recurring.subscription.add", map[string]any{"subscription_id": earlySub})
 		completedOnce(t, tw.fleet, kindConverge)
-		require.False(t, openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), earlySub).ImportOwned, "no import owns it")
+		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, earlySub).Type, "no import holds it")
 		require.Equal(t, "high", tw.findings(t, "catalog.price.unmapped")["silver"].Severity)
 		imp := tw.pulled(t, "nmi")
 		require.Equal(t, billing.PSPImportUnmatched, tw.records(t, imp.ID)[earlySub].State)
 		nmiNotice(t, tw.server.URL, "evt_early_again", "recurring.subscription.update", map[string]any{"subscription_id": earlySub})
 		completedOnce(t, tw.fleet, kindConverge)
-		require.True(t, openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), earlySub).ImportOwned, "the import stages it unlanded")
-		// An open episode keeps its gravest severity; its count drops.
-		silver := tw.findings(t, "catalog.price.unmapped")["silver"]
-		require.Equal(t, "high", silver.Severity)
-		require.EqualValues(t, 0, silver.Evidence["parked"], "a park the import owns no longer counts")
+		require.NotContains(t, tw.orphans(t), earlySub, "the import stages it unlanded")
+		require.NotNil(t, tw.findings(t, "catalog.price.unmapped")["silver"].ResolvedAt, "its last record left")
 
 		// (a) One owner, mapped plan: adopted once.
 		aliceVault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
@@ -626,30 +600,30 @@ func TestProviderTrailing(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "the provider's sale lands once")
 		require.Equal(t, reads, tw.nmi.Reads()["v5:plans/{id}"], "a plan the pull observed is not read again")
-		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), 1, "only the import-owned park")
+		require.Empty(t, tw.orphans(t))
 
 		// A second schedule for a product the owner already holds is adopted
 		// beside it: NMI bills it either way.
 		twice := tw.nmiSchedule(t, aliceVault, "gold", "20.00")
 		nmiNotice(t, tw.server.URL, "evt_twice", "recurring.subscription.add", map[string]any{"subscription_id": twice})
 		completedOnce(t, tw.fleet, kindConverge)
-		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), 1, "only the import-owned park")
-		require.NotContains(t, tw.findings(t, "life.subscription.unattributed"), twice)
+		require.Empty(t, tw.orphans(t))
+		require.NotContains(t, tw.findings(t, "life.customer.unlinked"), twice)
 		both := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, both, 2)
 		require.ElementsMatch(t, []string{adopted, twice}, []string{*both[0].RailSubscriptionID, *both[1].RailSubscriptionID})
 
-		// (b) A vault no one owns parks unlinked.
+		// (b) A vault no one owns waits on its link.
 		stranger := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "2222"})
 		unowned := tw.nmiSchedule(t, stranger, "gold", "20.00")
 		nmiNotice(t, tw.server.URL, "evt_unowned", "recurring.subscription.add", map[string]any{"subscription_id": unowned})
 		completedOnce(t, tw.fleet, kindConverge)
-		park := openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), unowned)
-		require.Equal(t, billing.ParkCustomerUnlinked, park.Reason)
-		require.Equal(t, stranger, *park.CustomerRef)
-		require.Equal(t, "high", tw.findings(t, "life.subscription.unattributed")[unowned].Severity)
+		o := tw.orphan(t, unowned)
+		require.Equal(t, "life.customer.unlinked", o.Type)
+		require.Equal(t, stranger, causeRef(o.Cause))
+		require.Equal(t, "high", tw.findings(t, "life.customer.unlinked")[unowned].Severity)
 
-		// (c) An unmapped plan parks; mapping it lands the subscription.
+		// (c) An unmapped plan's subscription waits; mapping it lands it.
 		tw.nmi.AddPlan(nmimock.Plan{ID: "bronze", Name: "Bronze", Amount: "5.00", Days: 30})
 		bobVault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "3333"})
 		tw.ownVault(t, customerOf(tw.bob), bobVault)
@@ -658,15 +632,16 @@ func TestProviderTrailing(t *testing.T) {
 		nmiNotice(t, tw.server.URL, "evt_bronze", "recurring.subscription.add", map[string]any{"subscription_id": bronzeSub})
 		completedOnce(t, tw.fleet, kindConverge)
 		require.Equal(t, reads+1, tw.nmi.Reads()["v5:plans/{id}"], "an unseen plan is read once by id")
-		park = openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{Reason: billing.ParkPriceUnmapped}), bronzeSub)
-		require.Equal(t, "bronze", *park.PriceRef)
+		o = tw.orphan(t, bronzeSub)
+		require.Equal(t, "catalog.price.unmapped", o.Type)
+		require.Equal(t, "bronze", o.Evidence["price"])
 		require.Equal(t, "high", tw.findings(t, "catalog.price.unmapped")["bronze"].Severity)
 		bronzeProduct, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "bronze", DisplayName: "Bronze", Entitlements: []string{"member:bronze"}})
 		require.NoError(t, err)
 		_, err = tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: bronzeProduct.ID, Key: "nmi-bronze", PSP: "nmi", PlanID: "bronze"})
 		require.NoError(t, err)
 		require.Equal(t, reads+1, tw.nmi.Reads()["v5:plans/{id}"], "mapping reads the observed plan")
-		completedOnce(t, tw.fleet, kindConverge)
+		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		require.Len(t, tw.subscriptions(t, customerOf(tw.bob)), 1)
 		require.True(t, tw.entitled(t, customerOf(tw.bob), "member:bronze"))
 		require.NotNil(t, tw.findings(t, "catalog.price.unmapped")["bronze"].ResolvedAt)
@@ -674,10 +649,10 @@ func TestProviderTrailing(t *testing.T) {
 		// (e) An invoice id is no subscription: dropped.
 		nmiNotice(t, tw.server.URL, "evt_order", "transaction.sale.success", map[string]any{"transaction_id": "t9", "order_id": "one-off-order-9"})
 		completedOnce(t, tw.fleet, kindConverge)
-		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), 2, "the import-owned and the unowned vault stay parked")
+		require.Equal(t, []string{unowned}, slices.Collect(maps.Keys(tw.orphans(t))), "the unowned vault's subscription still waits")
 	})
 
-	t.Run("OR-J15-S14/park-closes-when-import-lands-it", func(t *testing.T) {
+	t.Run("OR-J15-S14/an-orphan-an-import-lands-clears", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
 		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
@@ -688,7 +663,7 @@ func TestProviderTrailing(t *testing.T) {
 		sub := tw.nmiSchedule(t, vault, "gold", "20.00")
 		nmiNotice(t, tw.server.URL, "evt_unlinked", "recurring.subscription.add", map[string]any{"subscription_id": sub})
 		completedOnce(t, tw.fleet, kindConverge)
-		require.Equal(t, billing.ParkCustomerUnlinked, openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), sub).Reason)
+		require.Equal(t, "life.customer.unlinked", tw.orphan(t, sub).Type)
 
 		imp := tw.pulled(t, "nmi")
 		recs := tw.records(t, imp.ID)
@@ -698,12 +673,9 @@ func TestProviderTrailing(t *testing.T) {
 		require.Contains(t, []billing.PSPImportRecordState{billing.PSPImportAwaitingRead, billing.PSPImportRead}, recs[sub].State, "it landed: %v", deref(recs[sub].Reason))
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1)
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}))
-		closed := openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}), sub)
-		require.Equal(t, billing.ParkLanded, *closed.ReleasedBy)
-		require.Equal(t, subs[0].ID, *closed.Subscription)
-		require.NotNil(t, tw.findings(t, "life.subscription.unattributed")[sub].ResolvedAt)
-		settle(t, tw.fleet, kindConverge)
+		require.Empty(t, tw.orphans(t), "landing it cleared its record")
+		require.NotNil(t, tw.findings(t, "life.customer.unlinked")[sub].ResolvedAt)
+		settle(t, tw.fleet, kindPlace, kindConverge)
 		require.Len(t, tw.subscriptions(t, customerOf(tw.alice)), 1)
 	})
 
@@ -736,112 +708,23 @@ func TestProviderTrailing(t *testing.T) {
 		}
 		nmiNotice(t, second.URL, "evt_shared_sale", "transaction.sale.success", map[string]any{"transaction_id": "t1", "subscription": map[string]any{"subscription_id": sub}})
 		completedOnce(t, tw.fleet, kindConverge)
-		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), 1, "one park")
+		require.Len(t, tw.orphans(t), 1, "one orphan")
 
 		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
 		require.NoError(t, err)
 		_, err = tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
 		nmiNotice(t, second.URL, "evt_shared_update", "recurring.subscription.update", map[string]any{"subscription_id": sub})
-		completedOnce(t, tw.fleet, kindConverge)
+		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		require.Len(t, tw.subscriptions(t, customerOf(tw.alice)), 1, "one subscription")
 		awaitActive(t, tw, customerOf(tw.alice))
 		payments, err := tw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "one payment")
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}))
+		require.Empty(t, tw.orphans(t))
 	})
 
-	t.Run("OR-J15-S16/list-parked-subscriptions", func(t *testing.T) {
-		tw := newTrailWorld(t, "nmi")
-		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
-		var refs []string
-		for i := range 3 {
-			vault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: fmt.Sprintf("%04d", 5000+i)})
-			refs = append(refs, tw.nmiSchedule(t, vault, "gold", "20.00"))
-		}
-		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
-		require.NoError(t, err)
-		for i, ref := range refs {
-			if i == 2 {
-				_, err = tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
-				require.NoError(t, err)
-			}
-			nmiNotice(t, tw.server.URL, "evt_list_"+ref, "recurring.subscription.add", map[string]any{"subscription_id": ref})
-			completedOnce(t, tw.fleet, kindConverge)
-		}
-		parks := tw.parks(t, billing.ParkedSubscriptionListParams{})
-		require.Len(t, parks, 3)
-		require.Equal(t, refs[2], parks[0].SubscriptionRef, "newest first")
-		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{Reason: billing.ParkCustomerUnlinked}), 3, "mapping re-parked the first two as unlinked")
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{Reason: billing.ParkPriceUnmapped}))
-		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{PSP: "nmi"}), 3)
-		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{PSP: tw.psp(t, "nmi").String()}), 3)
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}))
-
-		first, err := tw.alphaRemote.ListParkedSubscriptions(t.Context(), billing.ParkedSubscriptionListParams{PageRequest: billing.PageRequest{Limit: 2}})
-		require.NoError(t, err)
-		require.Len(t, first.Items, 2)
-		require.NotEmpty(t, first.Next)
-		rest, err := tw.alphaRemote.ListParkedSubscriptions(t.Context(), billing.ParkedSubscriptionListParams{PageRequest: billing.PageRequest{Limit: 2, Cursor: first.Next}})
-		require.NoError(t, err)
-		require.Len(t, rest.Items, 1)
-		require.Empty(t, rest.Next)
-		require.Equal(t, refs[0], rest.Items[0].SubscriptionRef)
-
-		_, err = tw.alphaRemote.ListParkedSubscriptions(t.Context(), billing.ParkedSubscriptionListParams{PSP: "nope"})
-		status, code := refusalCode(t, err)
-		require.Equal(t, http.StatusNotFound, status)
-		require.Equal(t, billing.CodePSPNotFound, code)
-		_, err = tw.alphaRemote.ListParkedSubscriptions(t.Context(), billing.ParkedSubscriptionListParams{Reason: "lost"})
-		status, _ = refusalCode(t, err)
-		require.Equal(t, http.StatusBadRequest, status)
-		status, raw := tw.request(t, http.MethodGet, "/v1/merchant/parked-subscriptions", tw.bobToken, nil)
-		require.Contains(t, []int{http.StatusForbidden, http.StatusUnauthorized, http.StatusNotFound}, status, string(raw))
-		require.False(t, strings.Contains(string(raw), refs[0]), "a customer token reads no park")
-	})
-
-	t.Run("OR-J15-S120/an-unmapped-plans-parked-subscriptions-list-by-its-psp-and-plan", func(t *testing.T) {
-		tw := newTrailWorld(t, "nmi")
-		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
-		tw.nmi.AddPlan(nmimock.Plan{ID: "silver", Name: "Silver", Amount: "10.00", Days: 30})
-		var gold []string
-		for i, plan := range []string{"gold", "gold", "silver"} {
-			vault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: fmt.Sprintf("%04d", 6000+i)})
-			ref := tw.nmiSchedule(t, vault, plan, map[string]string{"gold": "20.00", "silver": "10.00"}[plan])
-			if plan == "gold" {
-				gold = append(gold, ref)
-			}
-			nmiNotice(t, tw.server.URL, "evt_plan_"+ref, "recurring.subscription.add", map[string]any{"subscription_id": ref})
-			completedOnce(t, tw.fleet, kindConverge)
-		}
-		require.Len(t, tw.parks(t, billing.ParkedSubscriptionListParams{Reason: billing.ParkPriceUnmapped}), 3)
-		// An unmapped plan's issue lists the subscriptions it parks: its PSP
-		// and plan name them.
-		list := func(query string) (int, billing.ListPage[billing.ParkedSubscription]) {
-			status, raw := tw.request(t, http.MethodGet, "/v1/merchant/parked-subscriptions?"+query, tw.alphaKey.Secret, nil)
-			var page billing.ListPage[billing.ParkedSubscription]
-			if status == http.StatusOK {
-				require.NoError(t, json.Unmarshal(raw, &page))
-			}
-			return status, page
-		}
-		status, page := list("psp=nmi&price_ref=gold")
-		require.Equal(t, http.StatusOK, status)
-		require.Len(t, page.Items, 2)
-		for _, park := range page.Items {
-			require.Equal(t, "gold", *park.PriceRef)
-			require.Contains(t, gold, park.SubscriptionRef)
-		}
-		status, page = list("psp=nmi&price_ref=silver")
-		require.Equal(t, http.StatusOK, status)
-		require.Len(t, page.Items, 1)
-		// A plan is a PSP's: without one it names nothing.
-		status, _ = list("price_ref=gold")
-		require.Equal(t, http.StatusBadRequest, status)
-	})
-
-	t.Run("OR-J15-S17/stripe-unlinked-before-any-import-parks-with-its-finding", func(t *testing.T) {
+	t.Run("OR-J15-S17/stripe-unlinked-before-any-import-waits-with-its-finding", func(t *testing.T) {
 		tw := newTrailWorld(t, "stripe")
 		tw.stripe.AddProduct("prod_gold", "Gold")
 		tw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
@@ -851,23 +734,19 @@ func TestProviderTrailing(t *testing.T) {
 		sub := tw.stripe.AddSubscription(customer, "pm_bob", "price_gold", 1500, start, start.AddDate(0, 1, 0))
 		tw.invoicePaid(t, sub)
 		completedOnce(t, tw.fleet, kindConverge)
-		park := openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), sub)
-		require.Equal(t, billing.ParkCustomerUnlinked, park.Reason)
-		require.False(t, park.ImportOwned, "no import exists, so none owns it")
-		finding := tw.findings(t, "life.subscription.unattributed")[sub]
-		require.Equal(t, "high", finding.Severity, "the park raises its finding")
+		require.Equal(t, "life.customer.unlinked", tw.orphan(t, sub).Type, "no import exists, so none holds it")
+		finding := tw.findings(t, "life.customer.unlinked")[sub]
+		require.Equal(t, "high", finding.Severity, "its record raises its finding")
 		require.Nil(t, finding.ResolvedAt)
 
 		tw.send(t, "checkout.session.completed", stripemock.Object{"id": "cs_link_bob", "object": "checkout.session", "mode": "subscription", "status": "complete",
 			"customer": customer, "subscription": sub, "metadata": map[string]string{"user_id": tw.bob.ID}})
-		completedOnce(t, tw.fleet, kindConverge)
+		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		subs := tw.subscriptions(t, customerOf(tw.bob))
 		require.Len(t, subs, 1, "the link lands it at once")
 		require.True(t, tw.entitled(t, customerOf(tw.bob), "member:gold"))
-		closed := openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}), sub)
-		require.Equal(t, billing.ParkLanded, *closed.ReleasedBy)
-		require.Equal(t, subs[0].ID, *closed.Subscription)
-		require.NotNil(t, tw.findings(t, "life.subscription.unattributed")[sub].ResolvedAt)
+		require.Empty(t, tw.orphans(t))
+		require.NotNil(t, tw.findings(t, "life.customer.unlinked")[sub].ResolvedAt)
 	})
 
 	t.Run("OR-J15-S18/held-stripe-subscription-ends-only-on-resource-missing", func(t *testing.T) {
@@ -964,7 +843,7 @@ func TestProviderTrailing(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond, "its tombstone ends it")
 	})
 
-	t.Run("OR-J15-S20/nmi-schedule-with-no-plan-raises-a-finding-and-parks-nothing", func(t *testing.T) {
+	t.Run("OR-J15-S20/nmi-schedule-with-no-plan-raises-a-finding-and-keeps-no-orphan", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		staged := tw.nmiSchedule(t, tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"}), "", "10.00")
 		imp := tw.pulled(t, "nmi")
@@ -982,10 +861,9 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, "high", finding.Severity)
 		require.Nil(t, finding.ResolvedAt)
 		require.Equal(t, "plan_missing", finding.Evidence["reason"])
-		require.Equal(t, later, finding.SubjectKey, "the finding names the schedule")
-		require.Contains(t, *finding.RecommendedAction, "give each a plan at the provider")
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), "no fix could wake a park")
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}))
+		require.Equal(t, "subscription:"+later, finding.SubjectKey, "the finding names the schedule")
+		require.Contains(t, *finding.RecommendedAction, "give each a plan and a customer at the provider")
+		require.Empty(t, tw.orphans(t), "no fix of a cause could place it")
 
 		nmiNotice(t, tw.server.URL, "evt_later_again", "recurring.subscription.update", map[string]any{"subscription_id": later})
 		completedOnce(t, tw.fleet, kindConverge)
@@ -999,7 +877,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.NotNil(t, tw.findings(t, "life.subscription.unattributed")[later].ResolvedAt, "a schedule gone at NMI settles it")
 	})
 
-	t.Run("OR-J15-S21/only-a-pulling-or-staging-import-owns-a-subscription", func(t *testing.T) {
+	t.Run("OR-J15-S21/an-import-holds-what-it-stages-until-it-is-applied-fails-or-is-deleted", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
 		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
@@ -1013,11 +891,11 @@ func TestProviderTrailing(t *testing.T) {
 		sub := tw.nmiSchedule(t, tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "2222"}), "gold", "20.00")
 		nmiNotice(t, tw.server.URL, "evt_unowned", "recurring.subscription.add", map[string]any{"subscription_id": sub})
 		completedOnce(t, tw.fleet, kindConverge)
-		require.False(t, openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), sub).ImportOwned, "a failed import owns nothing")
-		require.Nil(t, tw.findings(t, "life.subscription.unattributed")[sub].ResolvedAt)
+		require.Equal(t, "life.customer.unlinked", tw.orphan(t, sub).Type, "a failed import holds nothing")
+		require.Nil(t, tw.findings(t, "life.customer.unlinked")[sub].ResolvedAt)
 
-		// An import pulling owns it; once that pull fails, its park wakes
-		// and raises the finding again.
+		// A pull that has not staged it holds nothing either: it stays an
+		// orphan, and that pull failing changes nothing.
 		arrived, refuse := make(chan struct{}), make(chan struct{})
 		var once sync.Once
 		tw.nmi.Intercept(func(r *http.Request) bool {
@@ -1040,18 +918,29 @@ func TestProviderTrailing(t *testing.T) {
 		}
 		nmiNotice(t, tw.server.URL, "evt_while_pulling", "recurring.subscription.update", map[string]any{"subscription_id": sub})
 		completedOnce(t, tw.fleet, kindConverge)
-		require.True(t, openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), sub).ImportOwned, "a pulling import owns it")
-		require.NotNil(t, tw.findings(t, "life.subscription.unattributed")[sub].ResolvedAt, "its finding resolves")
+		require.Equal(t, "life.customer.unlinked", tw.orphan(t, sub).Type, "a pull that staged nothing holds nothing")
 		close(refuse)
 		tw.await(t, pulling.ID, billing.PSPImportFailed)
-		completedOnce(t, tw.fleet, kindConverge)
-		require.False(t, openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), sub).ImportOwned, "the failed pull's park wakes and no import owns it")
-		require.Nil(t, tw.findings(t, "life.subscription.unattributed")[sub].ResolvedAt, "its finding opens again")
+		require.Equal(t, "life.customer.unlinked", tw.orphan(t, sub).Type)
 
+		// Its pull staging it unlanded, the import's review holds it: its
+		// record leaves and the finding closes.
 		tw.nmi.ClearIntercepts()
-		tw.pulled(t, "nmi")
+		imp := tw.pulled(t, "nmi")
+		require.Equal(t, billing.PSPImportUnmatched, tw.records(t, imp.ID)[sub].State)
 		nmiNotice(t, tw.server.URL, "evt_staged", "recurring.subscription.update", map[string]any{"subscription_id": sub})
 		completedOnce(t, tw.fleet, kindConverge)
-		require.True(t, openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), sub).ImportOwned, "its pull stages it unlanded")
+		require.NotContains(t, tw.orphans(t), sub, "its pull stages it unlanded")
+		require.NotNil(t, tw.findings(t, "life.customer.unlinked")[sub].ResolvedAt)
+
+		// Deleting the import hands what it staged to its orphans, from what
+		// it staged, with no provider read.
+		reads := len(tw.nmi.Calls())
+		require.NoError(t, tw.api.DeletePSPImport(t.Context(), imp.ID))
+		o := tw.orphan(t, sub)
+		require.Equal(t, "life.customer.unlinked", o.Type, "the deleted import's staged subscription is an orphan again")
+		require.Equal(t, imp.ID.UUID().String(), o.Evidence["import"])
+		require.Nil(t, tw.findings(t, "life.customer.unlinked")[sub].ResolvedAt, "its finding opens again")
+		require.Equal(t, reads, len(tw.nmi.Calls()), "handing over reads nothing at NMI")
 	})
 }

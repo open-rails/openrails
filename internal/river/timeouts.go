@@ -6,6 +6,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/notice"
+	"github.com/open-rails/openrails/internal/pspreads"
 
 	"github.com/riverqueue/river"
 
@@ -67,9 +68,10 @@ var kinds = map[string]time.Duration{
 	KindFindingAlerts:                    DefaultTimeout,
 	KindBlockRecheck:                     DefaultTimeout,
 	blocks.DueKind:                       DefaultTimeout,
+	blocks.PlaceKind:                     DefaultTimeout,
 	reconcile.KindCCBillHistory:          time.Hour,
 	reconcile.KindPSPCatchUp:             time.Hour,
-	reconcile.KindPSPReads:               time.Hour,
+	pspreads.Kind:                        time.Hour,
 	reconcile.KindPSPHistory:             time.Hour,
 	reconcile.KindPSPTransactions:        time.Hour,
 	KindStripeWebhookReconcile:           DefaultTimeout,

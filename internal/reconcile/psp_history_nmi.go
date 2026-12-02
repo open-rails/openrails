@@ -12,12 +12,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -33,12 +35,15 @@ const (
 )
 
 const (
-	// FindingHistoryUnplaced is a provider charge the history read could not
-	// place on a subscription: recorded as its customer's payment, or, with
-	// no customer holding its vault, recorded nowhere.
+	// FindingHistoryUnplaced is a provider charge the history read placed on
+	// no subscription of its vault's customer: recorded as the customer's
+	// payment. One on a vault no customer holds is an orphan of the vault
+	// (blocks.CustomerUnlinked).
 	FindingHistoryUnplaced = "life.history.unplaced"
 	// FindingHistoryUnknownSchedule is a schedule the provider charged on a
-	// known customer's vault that OpenRails holds no subscription of.
+	// known customer's vault that OpenRails holds no subscription of and NMI's
+	// record cannot land. One whose plan is unmapped is no finding: its
+	// charges are orphans of the plan (blocks.PriceUnmapped).
 	FindingHistoryUnknownSchedule = "life.history.unknown_schedule"
 )
 
@@ -176,27 +181,41 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 			if err := recordUnplacedCharge(ctx, d, merchantID, psp, c, now); err != nil {
 				return err
 			}
+		case c.raw.Vault() != "":
+			// No customer holds its vault: it is placed once one does.
+			if err := keepCharge(ctx, d, merchantID, blocks.CustomerUnlinked(psp, c.raw.Vault()), c.raw); err != nil {
+				return err
+			}
 		default:
-			if err := noteHistory(ctx, q, merchantID, psp, FindingHistoryUnplaced, "transaction:"+id, map[string]any{"transaction_id": id, "vault": c.raw.Vault()},
-				"NMI holds this charge on a vault no customer of this merchant holds: it is recorded nowhere. Declare the customer's vault in a later import."); err != nil {
+			if err := noteHistory(ctx, q, merchantID, psp, FindingHistoryUnplaced, "transaction:"+id, map[string]any{"transaction_id": id},
+				"NMI holds this charge on no vault: it is recorded nowhere."); err != nil {
 				return err
 			}
 		}
 	}
 	// A schedule NMI charged on a known customer's vault that OpenRails
 	// holds no subscription of lands from NMI's own record, its charges
-	// with it; one NMI's record cannot land is a finding naming them.
+	// with it; one whose plan is unmapped keeps its charges until it is
+	// mapped; one NMI's record cannot land otherwise is a finding naming them.
 	for schedule, ids := range unknown {
 		var charges []RemoteTransaction
 		for _, id := range ids {
 			charges = append(charges, byID[id].txns...)
 		}
-		sub, why, err := landNMISchedule(ctx, d, client, merchantID, psp, unknownCustomer[schedule], schedule, charges, now)
+		sub, why, plan, err := landNMISchedule(ctx, d, client, merchantID, psp, unknownCustomer[schedule], schedule, charges, now)
 		if err != nil {
 			return err
 		}
 		if sub != uuid.Nil {
 			bySub[sub] = append(bySub[sub], charges...)
+			continue
+		}
+		if plan != "" {
+			for _, id := range ids {
+				if err := keepCharge(ctx, d, merchantID, blocks.PriceUnmapped(psp, plan), byID[id].raw); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if err := noteHistory(ctx, q, merchantID, psp, FindingHistoryUnknownSchedule, "nmi_schedule:"+schedule,
@@ -321,16 +340,66 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmi.NMIClient,
 }
 
 // landNMISchedule lands a schedule NMI charged on a known customer's vault
-// from NMI's own record, read by id: NMI lists no deleted schedule.
-func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merchantID, psp, customer uuid.UUID, schedule string, charges []RemoteTransaction, now time.Time) (uuid.UUID, string, error) {
+// from NMI's own record, read by id: NMI lists no deleted schedule. One it
+// cannot land answers why, and its plan when that is unmapped.
+func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merchantID, psp, customer uuid.UUID, schedule string, charges []RemoteTransaction, now time.Time) (uuid.UUID, string, string, error) {
 	rec, live, err := client.GetSubscription(nmi.Bulk(ctx), schedule)
 	if err != nil {
-		return uuid.Nil, "", fmt.Errorf("nmi schedule %s: %w", schedule, err)
+		return uuid.Nil, "", "", fmt.Errorf("nmi schedule %s: %w", schedule, err)
 	}
 	if strings.TrimSpace(rec.ID) == "" {
-		return uuid.Nil, "NMI holds no schedule " + schedule + " under this key", nil
+		return uuid.Nil, "NMI holds no schedule " + schedule + " under this key", "", nil
 	}
-	return landNMIRecord(ctx, d, merchantID, psp, customer, rec, live, charges, now)
+	sub, why, err := landNMIRecord(ctx, d, merchantID, psp, customer, rec, live, charges, now)
+	if plan := strings.TrimSpace(nmiTerms(rec, live, now).PlanID); err == nil && sub == uuid.Nil && plan != "" && why == unmappedPlanReason(plan, psp) {
+		return sub, why, plan, nil
+	}
+	return sub, why, "", err
+}
+
+// keepCharge keeps an NMI charge the history cannot place as an orphan of
+// cause, whose release places it again (PlaceTransactions). A cause fixed
+// meanwhile leaves it to the next read.
+func keepCharge(ctx context.Context, d *db.DB, merchantID uuid.UUID, cause blocks.Cause, raw nmi.QueryTransaction) error {
+	// Kept as its ids, amounts and actions: no cardholder's email.
+	raw.Email = ""
+	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return blocks.Keep(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, blocks.Orphan{Cause: cause, Kind: blocks.OrphanTransaction,
+			Ref: strings.TrimSpace(raw.TransactionID), Rail: string(models.RailNMI), Facts: map[string]any{"transaction": raw, "vault": raw.Vault()}})
+	})
+	if errors.Is(err, blocks.ErrCauseFixed) {
+		d.Log.InfoContext(ctx, "psp history: a charge's cause was fixed as it was read; the next read places it", "transaction_id", raw.TransactionID, "cause", cause)
+		return nil
+	}
+	return err
+}
+
+// PlaceTransactions places NMI charges kept as orphans (blocks.OrphanTransaction)
+// again, as the history places what it reads: their cause was released.
+func (v *Verifier) PlaceTransactions(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, raw []json.RawMessage) error {
+	v.init()
+	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
+		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
+		switch {
+		case arming == PSPArmingUnavailable:
+			return fmt.Errorf("place nmi charges of %s: %w", psp, ErrPSPConfigUnavailable)
+		case arming != PSPArmed || provider != ProviderNMI:
+			return fmt.Errorf("place nmi charges of %s: the PSP is not armed", psp)
+		}
+		client, _ := NMIReader(armed)
+		if client == nil {
+			return fmt.Errorf("place nmi charges of %s: no NMI reader", psp)
+		}
+		txns := make([]nmi.QueryTransaction, 0, len(raw))
+		for _, r := range raw {
+			var t nmi.QueryTransaction
+			if err := json.Unmarshal(r, &t); err != nil {
+				return err
+			}
+			txns = append(txns, t)
+		}
+		return recordNMIHistory(ctx, v.DB, v.lifecycle(), client, mid.UUID(), psp, txns, true, v.Clock.Now().UTC().Truncate(time.Second))
+	})
 }
 
 // landNMIRecord lands NMI's record of a schedule on customer: its start, the

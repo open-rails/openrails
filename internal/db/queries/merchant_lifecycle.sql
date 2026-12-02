@@ -113,3 +113,12 @@ SELECT count(*) FROM billing.provisioning_tokens WHERE merchant_id = $1;
 
 -- name: PurgeMerchantRowsProvisioningTokens :exec
 DELETE FROM billing.provisioning_tokens WHERE merchant_id = $1;
+
+-- name: CountMerchantKeptProviderFacts :one
+SELECT count(*) FROM billing.operator_finding_records WHERE merchant_id = $1 AND (evidence ? 'event' OR evidence ? 'transaction');
+
+-- name: PurgeMerchantKeptProviderFacts :exec
+-- A purge drops the provider facts orphan records keep; their findings stay
+-- with the tombstoned merchant.
+UPDATE billing.operator_finding_records SET evidence = evidence - 'event' - 'transaction', updated_at = now()
+WHERE merchant_id = $1 AND (evidence ? 'event' OR evidence ? 'transaction');

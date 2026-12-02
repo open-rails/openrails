@@ -292,3 +292,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'stripe'
   AND psp_id = sqlc.arg(psp_id)::uuid AND rail_method_ref = sqlc.arg(rail_method_ref)::text
   AND status = 'active'
 RETURNING id;
+
+-- name: ListVaultOwners :many
+-- The customers holding live cards in one vault of the PSP; adoption needs
+-- exactly one.
+SELECT DISTINCT customer_id FROM billing.payment_methods
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
+  AND rail_customer_ref = sqlc.arg(vault)::text AND status <> 'removed'
+ORDER BY customer_id
+LIMIT 2;

@@ -243,6 +243,20 @@ func (s *Service) update(ctx context.Context, q *gen.Queries, existing gen.Billi
 	if err != nil {
 		return Case{}, fmt.Errorf("update dispute %s: %w", existing.ProviderRef, err)
 	}
+	// A case recorded before its charge takes the charge once it is recorded
+	// (its event kept, blocks.ChargeUnknown): a chargeback's customer review
+	// and protection follow then.
+	if existing.PaymentID == nil && r.Payment != nil {
+		amount, currency := r.Payment.Amount, r.Payment.Currency
+		if row.Amount != nil && row.Currency != nil {
+			amount, currency = *row.Amount, *row.Currency
+		}
+		if row, err = q.AttachDisputePayment(ctx, gen.AttachDisputePaymentParams{MerchantID: row.MerchantID, ID: row.ID, PaymentID: r.Payment.ID,
+			CustomerID: r.Payment.CustomerID, Amount: amount, Currency: currency, Network: row.Network, Reason: row.Reason}); err != nil {
+			return Case{}, fmt.Errorf("attach dispute %s to its charge: %w", existing.ProviderRef, err)
+		}
+		became = became || row.Kind == string(billing.DisputeChargeback)
+	}
 	return Case{BillingDispute: row, BecameChargeback: became, Noticed: existing.ObservedVia == "pull" && row.ObservedVia == "notice"}, nil
 }
 

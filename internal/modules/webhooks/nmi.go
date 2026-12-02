@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/disputes"
@@ -21,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/alerting"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 
@@ -36,6 +38,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
+
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -1237,13 +1240,17 @@ func (s *NMIWebhookService) handleVoidSuccess(ctx context.Context) error {
 				}
 			}
 		} else {
-			// The void may race the sale webhook: a retryable error (NMI
-			// redelivers on non-2xx) applies it once the sale lands.
+			// The void may race the sale webhook: it applies once the sale is
+			// recorded.
 			if body, perr := s.parseTransactionEventBody(); perr == nil && quietUnknownObject(ctx, s.Log, s.DB, nmiBookID(body.MerchantDefinedFields), txnID) {
 				return nil
 			}
-			s.Log.WarnContext(ctx, "Unable to resolve original payment for NMI void", "transaction_id", txnID)
-			return fmt.Errorf("unable to resolve original payment for NMI void transaction %q", txnID)
+			psp, err := db.RequirePSPID(ctx)
+			if err != nil {
+				return err
+			}
+			// Kept as its ids and amounts, never its billing details.
+			return keepEvent(ctx, s.DB, blocks.ChargeUnknown(psp, txnID), s.Rail, string(s.Data.EventType), s.Data.EventID, body, s.now())
 		}
 	}
 

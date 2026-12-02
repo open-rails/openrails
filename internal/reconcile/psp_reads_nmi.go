@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -19,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/parking"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -125,10 +125,10 @@ func (n *nmiPSPReader) liveSchedules(ctx context.Context) (map[string][]string, 
 }
 
 // WalkRoster lands each live schedule of NMI's roster the book neither
-// holds nor parks, one an OpenRails book stamped aside (its purchase lands
+// holds nor keeps unplaced, one an OpenRails book stamped aside (its purchase lands
 // it): on the one customer holding its vault, from NMI's record, as the
 // history lands a schedule it charged. One it cannot land so (its vault held
-// by none or several, its plan unmapped, an import owning it) is left to
+// by none or several, its plan unmapped, an import holding it) is left to
 // converge.
 func (n *nmiPSPReader) WalkRoster(ctx context.Context, psp uuid.UUID, now time.Time) ([]uuid.UUID, []string, error) {
 	mid, err := merchant.Require(ctx)
@@ -151,7 +151,7 @@ func (n *nmiPSPReader) WalkRoster(ctx context.Context, psp uuid.UUID, now time.T
 		return nil, nil, nil
 	}
 	q := n.db.Gen(ctx)
-	gaps, err := q.ListRosterGaps(ctx, gen.ListRosterGapsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs})
+	gaps, err := q.ListRosterGaps(ctx, gen.ListRosterGapsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs, FindingTypes: blocks.UnplacedFindingTypes()})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -165,7 +165,7 @@ func (n *nmiPSPReader) WalkRoster(ctx context.Context, psp uuid.UUID, now time.T
 				return landed, append(rest, ref), err
 			}
 		}
-		owned, err := parking.ImportOwns(ctx, q, psp, ref)
+		owned, err := blocks.ImportHolds(ctx, q, mid.UUID(), psp, ref)
 		if err != nil {
 			return landed, append(rest, ref), err
 		}

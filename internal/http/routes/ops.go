@@ -103,6 +103,8 @@ var opsRoutes = []Route{
 		Doc: "ResolveFinding approves the recommendation of one open finding, or of one of its records " +
 			"(params.SubjectKey), or resolves the finding's episode: a person handled its cause. Approving a " +
 			"refund, cancellation or product-access recommendation also needs what that action's own route " +
-			"needs: merchant:customer:manage.",
+			"needs: merchant:customer:manage. A finding of kept provider facts (an orphan cause) is never " +
+			"resolved whole: fixing its cause places them, and one is discarded only by dismissing its record " +
+			"with notes saying why.",
 		Request: billing.ResolveFindingParams{}, Responses: []Reply{{200, billing.FindingResolution{}}}, Errors: codes("finding_action_failed", "finding_not_actionable", "finding_requires_merchant_config", "idempotency_key_reused", "invalid_param", "payment_not_found", "payment_not_refundable", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"), Bind: func(e *Env) router.Handler { return h(handlers.AdminResolveFinding(e.staffCan)) }},
 }

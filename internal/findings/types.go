@@ -14,8 +14,9 @@ var registry = []Spec{
 	{Type: "card.account_updater.unauthorized", Label: "Card vault refused the account updater", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "card.vault.card_gone", Label: "Card vault no longer holds a card", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 
-	// The catalog.
-	{Type: "catalog.price.unmapped", Label: "Provider price maps to no price", Severity: SeverityMedium, Class: ClassIssue, Cause: "price", Resolver: ResolvedByRecovery, Alert: AlertEmail},
+	// The catalog. An unmapped price's orphans (blocks.KindPriceUnmapped) are
+	// its records: the subscriptions billing it, or the price alone.
+	{Type: "catalog.price.unmapped", Label: "Provider price maps to no price", Severity: SeverityMedium, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Kept: true},
 
 	// Consistency of OpenRails' own records and configuration.
 	{Type: "consistency.dangling_billing_policy", Label: "Billing policy names nothing", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
@@ -67,7 +68,6 @@ var registry = []Spec{
 	{Type: "life.disputes.customer_review", Label: "Customer with disputes to review", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 	{Type: "life.disputes.response_waiting", Label: "Payment protection waiting", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.disputes.threshold", Label: "Dispute rate past its program's threshold", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
-	{Type: "life.disputes.unknown_charge", Label: "Dispute of an unknown charge", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.due_pass.refused", Label: "Renewal the due pass could not bill", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.dunning.funnel", Label: "Dunning funnel", Severity: SeverityLow, Class: ClassInfo, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertNone},
 	{Type: "life.history.unknown_schedule", Label: "NMI history names an unknown schedule", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
@@ -92,7 +92,12 @@ var registry = []Spec{
 	{Type: "life.submission.unresolved", Label: "Renewal charge outcome unknown", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.schedule.unresolved", Label: "Provider schedules with unproven terms", Severity: SeverityMedium, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRead, Alert: AlertWebhook},
 	{Type: "life.subscription.price_mismatch", Label: "Provider bills other terms than the price", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
-	{Type: "life.subscription.unattributed", Label: "Provider subscription with no customer", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail},
+	{Type: "life.subscription.unattributed", Label: "Provider subscription naming no plan or customer", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail},
+	// Orphans (blocks.Keep) of causes one of many alike: one finding per
+	// cause, alerting once per PSP while one is open.
+	{Type: "life.charge.unknown", Label: "Provider events on an unknown charge", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Group: true, Kept: true},
+	{Type: "life.customer.unlinked", Label: "Provider customer linked to no customer", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Group: true, Kept: true},
+	{Type: "life.subscription.unknown", Label: "Provider events on an unknown subscription", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Group: true, Kept: true},
 	{Type: "life.terminal_outcome.held", Label: "Subscription endings held", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.tier_change.proration_unresolved", Label: "Upgrade proration unknown", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.tier_change.provider_update_stuck", Label: "Upgrade stuck at the provider", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},

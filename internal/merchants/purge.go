@@ -49,6 +49,9 @@ var merchantOwnedTables = []string{
 	// The directory's copy of the merchant's customers and the tokens it
 	// pushes them with.
 	"customer_contacts", "provisioning_tokens",
+	// The provider events and charges orphan records keep (their bodies;
+	// the records stay with their findings).
+	"kept_provider_facts",
 	// eventlog_events: the customers' notification facts, cleared under the
 	// stream lock, which billing takes last too; host facts expire.
 	"eventlog_events",
@@ -102,6 +105,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsCustomerContacts(ctx, id)
 	case "provisioning_tokens":
 		return q.CountMerchantRowsProvisioningTokens(ctx, id)
+	case "kept_provider_facts":
+		return q.CountMerchantKeptProviderFacts(ctx, id)
 	default:
 		return 0, fmt.Errorf("merchants: no count query for table %q", table)
 	}
@@ -154,6 +159,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsCustomerContacts(ctx, id)
 	case "provisioning_tokens":
 		return q.PurgeMerchantRowsProvisioningTokens(ctx, id)
+	case "kept_provider_facts":
+		return q.PurgeMerchantKeptProviderFacts(ctx, id)
 	default:
 		return fmt.Errorf("merchants: no purge query for table %q", table)
 	}
@@ -543,7 +550,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	rows, err := s.pool.Query(ctx, `
 		SELECT table_name FROM information_schema.tables
 		 WHERE table_schema = $1 AND table_name = ANY($2)
-	`, s.pool.Schema(), append([]string{"customers"}, merchantOwnedTables...))
+	`, s.pool.Schema(), append([]string{"customers", "operator_finding_records"}, merchantOwnedTables...))
 	if err != nil {
 		return nil, fmt.Errorf("merchants: list existing merchant tables: %w", err)
 	}
@@ -560,6 +567,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 		return nil, err
 	}
 	present["customer_contacts"] = present["customers"]
+	present["kept_provider_facts"] = present["operator_finding_records"]
 	// Preserve the canonical order from merchantOwnedTables.
 	out := make([]string, 0, len(present))
 	for _, t := range merchantOwnedTables {

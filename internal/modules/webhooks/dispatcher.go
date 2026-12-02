@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/disputes"
 
 	"github.com/jonboulle/clockwork"
+
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/identity"
@@ -113,22 +114,28 @@ func (d *WebhookDispatcher) Process(ctx context.Context, event *WebhookMessage) 
 // resolution failure rejects the webhook, retryably, so the provider
 // redelivers once the rail is armed; never default-allow.
 func (h CCBillWebhookHandler) Apply(ctx context.Context, d *WebhookDispatcher, event *WebhookMessage) error {
-	if d.RailConfigs == nil {
-		return fmt.Errorf("ccbill webhook rejected: rail resolution is not configured")
-	}
-	proc, err := d.RailConfigs.RailConfig(ctx, string(models.RailCCBill), event.PspID)
+	service, err := d.ccbillService(ctx, event.PspID, CCBillWebhookEvent{EventType: CCBillWebhookEventType(event.EventType), EventBody: json.RawMessage(event.Payload)}, h.Log)
 	if err != nil {
-		return fmt.Errorf("ccbill webhook rejected: %w", err)
+		return err
+	}
+	return service.HandleCCBillWebhook(ctx)
+}
+
+// ccbillService is the CCBill webhook service for one event to the routed
+// account.
+func (d *WebhookDispatcher) ccbillService(ctx context.Context, accountID string, data CCBillWebhookEvent, log *slog.Logger) (*CCBillWebhookService, error) {
+	if d.RailConfigs == nil {
+		return nil, fmt.Errorf("ccbill webhook rejected: rail resolution is not configured")
+	}
+	proc, err := d.RailConfigs.RailConfig(ctx, string(models.RailCCBill), accountID)
+	if err != nil {
+		return nil, fmt.Errorf("ccbill webhook rejected: %w", err)
 	}
 	ccbillConfig := proc.ToCCBillConfig()
 	if ccbillConfig.ClientAccNum == "" || ccbillConfig.ClientSubAcc == "" {
-		return fmt.Errorf("ccbill webhook rejected: armed account %q is not a valid clientAccnum-clientSubacc pair", proc.EffectiveAccountID())
+		return nil, fmt.Errorf("ccbill webhook rejected: armed account %q is not a valid clientAccnum-clientSubacc pair", proc.EffectiveAccountID())
 	}
-	data := CCBillWebhookEvent{
-		EventType: CCBillWebhookEventType(event.EventType),
-		EventBody: json.RawMessage(event.Payload),
-	}
-	service := CCBillWebhookService{
+	return &CCBillWebhookService{
 		Clock:                        d.Clock,
 		Data:                         data,
 		DB:                           d.DB,
@@ -144,9 +151,8 @@ func (h CCBillWebhookHandler) Apply(ctx context.Context, d *WebhookDispatcher, e
 		CollectionAttemptService:     d.CollectionAttemptService,
 		MoneyService:                 d.MoneyService,
 		Disputes:                     d.Disputes,
-		Log:                          h.Log,
-	}
-	return service.HandleCCBillWebhook(ctx)
+		Log:                          log,
+	}, nil
 }
 
 // Apply verifies the queued NMI signature through the handler, then builds and
@@ -223,7 +229,14 @@ func (h StripeWebhookHandler) Apply(ctx context.Context, d *WebhookDispatcher, e
 		reader.HTTPClient = d.StripeClients.ReadOnlyClient(0)
 		paymentState = reader
 	}
-	service := StripeWebhookService{
+	service := d.stripeService(paymentState, h.Log)
+	return service.HandleStripeWebhook(ctx, event.Payload)
+}
+
+// stripeService is the Stripe webhook service, reading payment state with
+// paymentState when an event needs it.
+func (d *WebhookDispatcher) stripeService(paymentState *payments.HTTPStripePaymentStateReader, log *slog.Logger) *StripeWebhookService {
+	return &StripeWebhookService{
 		DB:                           d.DB,
 		PriceService:                 d.PriceService,
 		ProductService:               d.ProductService,
@@ -240,9 +253,8 @@ func (h StripeWebhookHandler) Apply(ctx context.Context, d *WebhookDispatcher, e
 		ObserveEnqueuer:          d.ObserveEnqueuer,
 		StripePaymentState:       paymentState,
 		Disputes:                 d.Disputes,
-		Log:                      h.Log,
+		Log:                      log,
 	}
-	return service.HandleStripeWebhook(ctx, event.Payload)
 }
 
 func stripeEventNeedsPaymentState(eventType string) bool {

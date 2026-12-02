@@ -263,34 +263,6 @@ func (q *Queries) DeleteOrphanRunLeases(ctx context.Context, arg DeleteOrphanRun
 	return result.RowsAffected(), nil
 }
 
-const deleteReleasedParksBefore = `-- name: DeleteReleasedParksBefore :execrows
-DELETE FROM billing.parked_provider_subscriptions
-WHERE merchant_id = $1::uuid
-  AND id IN (
-    SELECT pk.id FROM billing.parked_provider_subscriptions pk
-    WHERE pk.merchant_id = $1::uuid
-      AND pk.released_at < $2::timestamptz
-    ORDER BY pk.released_at
-    LIMIT $3::int
-)
-`
-
-type DeleteReleasedParksBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-// A finding still being seen is kept however long ago it was resolved: an
-// ignored drift that persists must not come back as new.
-func (q *Queries) DeleteReleasedParksBefore(ctx context.Context, arg DeleteReleasedParksBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteReleasedParksBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteResolvedFindingsBefore = `-- name: DeleteResolvedFindingsBefore :execrows
 DELETE FROM billing.operator_findings
 WHERE merchant_id = $1::uuid
@@ -310,6 +282,8 @@ type DeleteResolvedFindingsBeforeParams struct {
 	RowLimit   int32
 }
 
+// A finding still being seen is kept however long ago it was resolved: an
+// ignored drift that persists must not come back as new.
 func (q *Queries) DeleteResolvedFindingsBefore(ctx context.Context, arg DeleteResolvedFindingsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteResolvedFindingsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
@@ -366,6 +340,54 @@ func (q *Queries) DeleteWebhookHealthDaysBefore(ctx context.Context, arg DeleteW
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const listExpiredKeptFacts = `-- name: ListExpiredKeptFacts :many
+SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.operator_finding_records
+WHERE merchant_id = $1::uuid AND (evidence ? 'event' OR evidence ? 'transaction')
+  AND last_seen_at < $2::timestamptz
+ORDER BY last_seen_at
+LIMIT $3::int
+`
+
+type ListExpiredKeptFactsParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// The merchant's orphan records holding a kept body last seen before the
+// cutoff, oldest first, a batch.
+func (q *Queries) ListExpiredKeptFacts(ctx context.Context, arg ListExpiredKeptFactsParams) ([]BillingOperatorFindingRecord, error) {
+	rows, err := q.db.Query(ctx, listExpiredKeptFacts, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingOperatorFindingRecord
+	for rows.Next() {
+		var i BillingOperatorFindingRecord
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.FindingID,
+			&i.FindingType,
+			&i.SubjectKey,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.Evidence,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listRetentionWorkMerchants = `-- name: ListRetentionWorkMerchants :many
@@ -433,10 +455,10 @@ FROM (
         AND pi.updated_at < $10::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT pk.merchant_id AS mid
-       FROM billing.parked_provider_subscriptions pk
-      WHERE ($1::uuid IS NULL OR pk.merchant_id > $1::uuid)
-        AND pk.released_at < $11::timestamptz
+    (SELECT DISTINCT kr.merchant_id AS mid
+       FROM billing.operator_finding_records kr
+      WHERE ($1::uuid IS NULL OR kr.merchant_id > $1::uuid)
+        AND (kr.evidence ? 'event' OR kr.evidence ? 'transaction') AND kr.last_seen_at < $11::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT lw.merchant_id AS mid
@@ -485,7 +507,7 @@ type ListRetentionWorkMerchantsParams struct {
 	CounterCutoff            time.Time
 	FindingCutoff            time.Time
 	ProviderWriteCutoff      time.Time
-	ParkCutoff               time.Time
+	KeptCutoff               time.Time
 	LimitWindowCutoff        time.Time
 	ReplayCutoff             time.Time
 	UsageTotalsCutoff        time.Time
@@ -507,7 +529,7 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.CounterCutoff,
 		arg.FindingCutoff,
 		arg.ProviderWriteCutoff,
-		arg.ParkCutoff,
+		arg.KeptCutoff,
 		arg.LimitWindowCutoff,
 		arg.ReplayCutoff,
 		arg.UsageTotalsCutoff,

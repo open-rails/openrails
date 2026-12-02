@@ -143,11 +143,4 @@ var merchantRoutes = []Route{
 			"last observed it, each price with the provider price mapping it. With Import it lists the plans that " +
 			"import's subscriptions name: map each by creating a provider price.",
 		Query: billing.ProviderCatalogListParams{}, Responses: []Reply{{200, billing.ListPage[billing.ProviderCatalogObject]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "psp_not_found", "resource_not_found", "service_unavailable"), Handler: h(handlers.ListProviderCatalog)},
-	// Live provider subscriptions converge could not land (unmapped price,
-	// unlinked customer, product already held), open or closed.
-	{Method: GET, Path: "/v1/merchant/parked-subscriptions", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListParkedSubscriptions",
-		Doc: "ListParkedSubscriptions lists the live provider subscriptions OpenRails could not land, newest " +
-			"first: open parks, or closed ones with Released. Mapping a park's price or linking its customer " +
-			"lands it.",
-		Query: billing.ParkedSubscriptionListParams{}, Responses: []Reply{{200, billing.ListPage[billing.ParkedSubscription]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "psp_not_found", "service_unavailable"), Handler: h(handlers.ListParkedSubscriptions)},
 }

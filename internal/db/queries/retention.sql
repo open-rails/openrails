@@ -67,10 +67,10 @@ FROM (
         AND pi.updated_at < sqlc.arg(provider_write_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT pk.merchant_id AS mid
-       FROM billing.parked_provider_subscriptions pk
-      WHERE (sqlc.narg(after)::uuid IS NULL OR pk.merchant_id > sqlc.narg(after)::uuid)
-        AND pk.released_at < sqlc.arg(park_cutoff)::timestamptz
+    (SELECT DISTINCT kr.merchant_id AS mid
+       FROM billing.operator_finding_records kr
+      WHERE (sqlc.narg(after)::uuid IS NULL OR kr.merchant_id > sqlc.narg(after)::uuid)
+        AND (kr.evidence ? 'event' OR kr.evidence ? 'transaction') AND kr.last_seen_at < sqlc.arg(kept_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT lw.merchant_id AS mid
@@ -130,17 +130,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 
 -- A finding still being seen is kept however long ago it was resolved: an
 -- ignored drift that persists must not come back as new.
--- name: DeleteReleasedParksBefore :execrows
-DELETE FROM billing.parked_provider_subscriptions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id IN (
-    SELECT pk.id FROM billing.parked_provider_subscriptions pk
-    WHERE pk.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND pk.released_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY pk.released_at
-    LIMIT sqlc.arg(row_limit)::int
-);
-
 -- name: DeleteResolvedFindingsBefore :execrows
 DELETE FROM billing.operator_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
@@ -277,3 +266,12 @@ WHERE key IN (
     ORDER BY l.key
     LIMIT sqlc.arg(row_limit)::int
 );
+
+-- name: ListExpiredKeptFacts :many
+-- The merchant's orphan records holding a kept body last seen before the
+-- cutoff, oldest first, a batch.
+SELECT * FROM billing.operator_finding_records
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND (evidence ? 'event' OR evidence ? 'transaction')
+  AND last_seen_at < sqlc.arg(cutoff)::timestamptz
+ORDER BY last_seen_at
+LIMIT sqlc.arg(row_limit)::int;

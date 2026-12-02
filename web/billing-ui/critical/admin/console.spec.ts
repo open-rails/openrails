@@ -161,15 +161,17 @@ test("console-pull-link-map-apply-lands-once", async ({ page }) => {
   await expect(page.getByText("in_sync", { exact: true })).toBeVisible()
 })
 
-test("console-parked-signup-lands-after-mapping", async ({ page }) => {
+test("console-orphaned-signup-lands-after-mapping", async ({ page }) => {
   const fx = await fixture<{ subscription: string; finding: string }>(page)
   await open(page, `/ops?finding=${fx.finding}`)
   const finding = page.locator("tr", { hasText: "catalog.price.unmapped" })
   await expect(finding.getByRole("button", { name: "Resolve" })).toHaveCount(0)
   await expect(finding.getByRole("button", { name: "Dismiss" })).toBeVisible()
-  // The linked issue opens on the subscriptions its unmapped plan parks.
-  const parked = page.getByTestId("parked-on-plan")
-  await expect(parked.locator(`li[data-ref="${fx.subscription}"]`)).toBeVisible()
+  // The linked issue opens on the subscriptions waiting on its price.
+  const records = page.getByTestId("affected-records")
+  await expect(
+    records.locator(`li[data-subject="subscription:${fx.subscription}"]`)
+  ).toBeVisible()
   // Its link opens the price's Map dialog on the catalog; mapping lands them.
   await finding.getByRole("link", { name: "Map in catalog" }).click()
   const map = page.getByRole("dialog")
@@ -178,7 +180,7 @@ test("console-parked-signup-lands-after-mapping", async ({ page }) => {
   await map.getByLabel("Product").selectOption({ label: "gold (gold)" })
   await map.getByRole("button", { name: "Map", exact: true }).click()
   await expect(page.getByText("Price mapped")).toBeVisible()
-  // Mapping wakes the parked subscription's converge; run it now.
+  // Mapping places what waited on the price; run its converge now.
   await act(page, "settle")
   // Stripe bills it and keeps the card: staff are offered no card change.
   await open(page, "/subscriptions", "owner")

@@ -54,7 +54,7 @@ func DecideAlert(f gen.BillingOperatorFinding, groupSeverity string, now time.Ti
 		f.OpenedAt.Sub(*f.PreviousResolvedAt) < spec.Hold {
 		return AlertDecision{Claim: true, CarryAck: f.AcknowledgedEpisode != nil && *f.AcknowledgedEpisode == f.Episode-1}
 	}
-	if spec.Alert == AlertNone || spec.Cause == CauseSubject && groupSeverity != "" && SeverityRank(f.Severity) >= SeverityRank(groupSeverity) {
+	if spec.Alert == AlertNone || spec.Grouped() && groupSeverity != "" && SeverityRank(f.Severity) >= SeverityRank(groupSeverity) {
 		return AlertDecision{Claim: true}
 	}
 	return AlertDecision{Send: true, Channel: spec.Alert, Claim: true}

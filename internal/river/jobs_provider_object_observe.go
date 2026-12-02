@@ -13,10 +13,10 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
-	"github.com/open-rails/openrails/internal/modules/parking"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/wakejobs"
 )
@@ -89,8 +89,7 @@ func (w *ProviderObjectObserveWorker) Work(ctx context.Context, job *river.Job[w
 		// the last pull: raise it. A pulled one is the import's to list.
 		raise := before == nil && obj != nil && !obj.Retired
 		return objects.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := parking.SyncPriceFinding(ctx, gen.New(tx), args.MerchantID, args.PSPID, args.Ref, raise)
-			return err
+			return blocks.SyncPrice(ctx, gen.New(tx), args.MerchantID, args.PSPID, args.Ref, raise)
 		})
 	})
 }
