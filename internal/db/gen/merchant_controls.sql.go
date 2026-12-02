@@ -78,7 +78,7 @@ FROM billing.merchants m
 LEFT JOIN billing.merchant_config_changes l ON l.merchant_id = m.id AND l.id = (
     SELECT e.id FROM billing.merchant_config_changes e
     WHERE e.merchant_id = m.id AND e.object_type = 'controls' AND e.object_id = m.id::text
-    ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1)
+    ORDER BY e.id DESC LIMIT 1)
 WHERE m.id = $1::uuid
 `
 
@@ -94,7 +94,10 @@ type GetMerchantControlsRow struct {
 }
 
 // A merchant's controls, its last recorded change of them, and whether this
-// database is the one the billing book was armed in.
+// database is the one the billing book was armed in. The last change is the
+// one written last: a merchant's control changes serialize and their ids are
+// the database's time-ordered uuidv7, while occurred_at is each writer's own
+// clock (a CLI's wall clock, an engine's).
 func (q *Queries) GetMerchantControls(ctx context.Context, merchantID *uuid.UUID) (GetMerchantControlsRow, error) {
 	row := q.db.QueryRow(ctx, getMerchantControls, merchantID)
 	var i GetMerchantControlsRow
@@ -118,7 +121,7 @@ FROM billing.merchants m
 LEFT JOIN billing.merchant_config_changes l ON l.merchant_id = m.id AND l.id = (
     SELECT e.id FROM billing.merchant_config_changes e
     WHERE e.merchant_id = m.id AND e.object_type = 'controls' AND e.object_id = m.id::text
-    ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1)
+    ORDER BY e.id DESC LIMIT 1)
 WHERE m.deleted_at IS NULL
 ORDER BY m.slug
 `
@@ -136,7 +139,7 @@ type ListMerchantControlsRow struct {
 }
 
 // CROSS-MERCHANT: every merchant in the directory with its controls and their
-// last recorded change, by name.
+// last recorded change (written last, as GetMerchantControls), by name.
 func (q *Queries) ListMerchantControls(ctx context.Context) ([]ListMerchantControlsRow, error) {
 	rows, err := q.db.Query(ctx, listMerchantControls)
 	if err != nil {
