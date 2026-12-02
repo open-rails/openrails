@@ -409,6 +409,7 @@ export type CheckoutPayURLParams = {
 export type CheckoutSession = {
   id: string
   customer_id: string
+  customer_contact?: CustomerContact
   origin: "customer" | "merchant"
   status: "complete" | "expired" | "open"
   currency: string
@@ -1284,6 +1285,7 @@ export type Invoice = {
   id: string
   customer_id: string
   customer_contact?: CustomerContact
+  checkout_session_id?: string
   origin: "checkout" | "customer" | "merchant" | "subscription" | "usage"
   status: "canceled" | "expired" | "open" | "paid" | "uncollectible" | "void"
   collection_owner: "engine" | "nmi_schedule" | "provider"

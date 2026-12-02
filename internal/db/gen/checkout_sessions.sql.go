@@ -635,6 +635,153 @@ func (q *Queries) ListCheckoutSessionLines(ctx context.Context, arg ListCheckout
 	return items, nil
 }
 
+const listCheckoutSessionLinesByIDs = `-- name: ListCheckoutSessionLinesByIDs :many
+SELECT merchant_id, checkout_session_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, billing_interval_months, access_duration_hours, credit_grant, provider_access_default
+FROM billing.checkout_session_lines
+WHERE merchant_id = $1::uuid AND checkout_session_id = ANY($2::uuid[])
+ORDER BY checkout_session_id, "position"
+`
+
+type ListCheckoutSessionLinesByIDsParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+func (q *Queries) ListCheckoutSessionLinesByIDs(ctx context.Context, arg ListCheckoutSessionLinesByIDsParams) ([]BillingCheckoutSessionLine, error) {
+	rows, err := q.db.Query(ctx, listCheckoutSessionLinesByIDs, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingCheckoutSessionLine
+	for rows.Next() {
+		var i BillingCheckoutSessionLine
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.CheckoutSessionID,
+			&i.Position,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Description,
+			&i.Quantity,
+			&i.UnitAmount,
+			&i.Amount,
+			&i.Ownership,
+			&i.ClaimKey,
+			&i.BillingIntervalHours,
+			&i.BillingIntervalMonths,
+			&i.AccessDurationHours,
+			&i.CreditGrant,
+			&i.ProviderAccessDefault,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCheckoutSessions = `-- name: ListCheckoutSessions :many
+SELECT s.merchant_id, s.id, s.customer_id, s.origin, s.status, s.currency, s.total, s.idempotency_key, s.request_digest, s.lines_digest, s.invoice_id, s.attempt_id, s.payment_id, s.payment_method_id, s.psp_id, s.payment_status, s.last_payment_error, s.expires_at, s.completed_at, s.expired_at, s.created_at, s.updated_at, s.pay_url_secret_hash, s.success_url, s.cancel_url, s.saved_payment_methods, s.embedded, s.customer_type, s.purchase_number, s.opened_at, s.submitted_at, s.billing_country, s.card_country, s.ip_country, s.language, s.attribution_source, s.attribution_medium, s.attribution_campaign, s.attribution_term, s.attribution_content, s.attribution_referrer, s.attribution_affiliate
+FROM billing.checkout_sessions s
+WHERE s.merchant_id = $1::uuid
+  AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
+  AND ($3::text IS NULL OR $3::text = CASE
+       WHEN s.status = 'open' AND s.payment_status <> 'processing' AND s.expires_at <= $4::timestamptz THEN 'expired'
+       ELSE s.status END)
+  AND ($5::text IS NULL OR s.origin = $5::text)
+  AND ($6::timestamptz IS NULL
+       OR (s.created_at, s.id) < ($6::timestamptz, $7::uuid))
+ORDER BY s.created_at DESC, s.id DESC
+LIMIT $8::int
+`
+
+type ListCheckoutSessionsParams struct {
+	MerchantID     uuid.UUID
+	CustomerID     *uuid.UUID
+	Status         *string
+	Now            time.Time
+	Origin         *string
+	AfterCreatedAt *time.Time
+	AfterID        *uuid.UUID
+	RowLimit       int32
+}
+
+func (q *Queries) ListCheckoutSessions(ctx context.Context, arg ListCheckoutSessionsParams) ([]BillingCheckoutSession, error) {
+	rows, err := q.db.Query(ctx, listCheckoutSessions,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Status,
+		arg.Now,
+		arg.Origin,
+		arg.AfterCreatedAt,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingCheckoutSession
+	for rows.Next() {
+		var i BillingCheckoutSession
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.Origin,
+			&i.Status,
+			&i.Currency,
+			&i.Total,
+			&i.IdempotencyKey,
+			&i.RequestDigest,
+			&i.LinesDigest,
+			&i.InvoiceID,
+			&i.AttemptID,
+			&i.PaymentID,
+			&i.PaymentMethodID,
+			&i.PspID,
+			&i.PaymentStatus,
+			&i.LastPaymentError,
+			&i.ExpiresAt,
+			&i.CompletedAt,
+			&i.ExpiredAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.PayUrlSecretHash,
+			&i.SuccessUrl,
+			&i.CancelUrl,
+			&i.SavedPaymentMethods,
+			&i.Embedded,
+			&i.CustomerType,
+			&i.PurchaseNumber,
+			&i.OpenedAt,
+			&i.SubmittedAt,
+			&i.BillingCountry,
+			&i.CardCountry,
+			&i.IpCountry,
+			&i.Language,
+			&i.AttributionSource,
+			&i.AttributionMedium,
+			&i.AttributionCampaign,
+			&i.AttributionTerm,
+			&i.AttributionContent,
+			&i.AttributionReferrer,
+			&i.AttributionAffiliate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueCheckoutSessions = `-- name: ListDueCheckoutSessions :many
 SELECT id FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND status = 'open' AND payment_status <> 'processing'
@@ -728,6 +875,37 @@ func (q *Queries) LockCheckoutSession(ctx context.Context, arg LockCheckoutSessi
 		&i.AttributionAffiliate,
 	)
 	return i, err
+}
+
+const markCheckoutSessionOpened = `-- name: MarkCheckoutSessionOpened :exec
+UPDATE billing.checkout_sessions
+SET opened_at = $1::timestamptz,
+    ip_country = coalesce(ip_country, $2::text),
+    language = coalesce(language, $3::text)
+WHERE merchant_id = $4::uuid AND id = $5::uuid
+  AND customer_id = $6::uuid AND status = 'open'
+  AND payment_status <> 'processing' AND expires_at > $1::timestamptz AND opened_at IS NULL
+`
+
+type MarkCheckoutSessionOpenedParams struct {
+	Now        time.Time
+	IpCountry  *string
+	Language   *string
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+}
+
+func (q *Queries) MarkCheckoutSessionOpened(ctx context.Context, arg MarkCheckoutSessionOpenedParams) error {
+	_, err := q.db.Exec(ctx, markCheckoutSessionOpened,
+		arg.Now,
+		arg.IpCountry,
+		arg.Language,
+		arg.MerchantID,
+		arg.ID,
+		arg.CustomerID,
+	)
+	return err
 }
 
 const markCheckoutSessionSubmitted = `-- name: MarkCheckoutSessionSubmitted :exec

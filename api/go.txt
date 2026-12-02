@@ -91,6 +91,7 @@ pkg openrails, method (*Client) LinkPSPImport(context.Context, billing.PSPImport
 pkg openrails, method (*Client) ListAlertWebhooks(context.Context, billing.AlertWebhookListParams) (*billing.ListPage[billing.AlertWebhook], error)
 pkg openrails, method (*Client) ListBalanceTransactions(context.Context, billing.CustomerID, billing.BalanceTransactionListParams) (*billing.ListPage[billing.BalanceTransaction], error)
 pkg openrails, method (*Client) ListChanges(context.Context, billing.LogListParams) (*billing.ListPage[billing.LogEntry], error)
+pkg openrails, method (*Client) ListCheckoutSessions(context.Context, billing.CheckoutSessionListParams) (*billing.ListPage[billing.CheckoutSession], error)
 pkg openrails, method (*Client) ListConnections(context.Context) (*billing.ListPage[billing.Connection], error)
 pkg openrails, method (*Client) ListCreditGrants(context.Context, billing.CreditGrantListParams) (*billing.ListPage[billing.CreditGrant], error)
 pkg openrails, method (*Client) ListCustodians(context.Context) (*billing.ListPage[billing.Custodian], error)
@@ -131,6 +132,7 @@ pkg openrails, method (*Client) ListSubscriptionChangeOptions(context.Context, b
 pkg openrails, method (*Client) ListSubscriptions(context.Context, billing.SubscriptionListParams) (*billing.ListPage[billing.Subscription], error)
 pkg openrails, method (*Client) MarkInvoiceUncollectible(context.Context, billing.InvoiceID) (*billing.Invoice, error)
 pkg openrails, method (*Client) MerchantID() billing.MerchantID
+pkg openrails, method (*Client) PreviewCheckoutSession(context.Context, billing.PreviewInvoiceParams) (*billing.InvoicePreview, error)
 pkg openrails, method (*Client) PreviewInvoice(context.Context, billing.PreviewInvoiceParams) (*billing.InvoicePreview, error)
 pkg openrails, method (*Client) PreviewMessage(context.Context, billing.PreviewMessageParams) (*billing.MessagePreview, error)
 pkg openrails, method (*Client) PreviewPSPRouting(context.Context, billing.PreviewPSPRoutingParams) (*billing.PSPRoutingPreview, error)
@@ -1720,6 +1722,7 @@ pkg openrails/billing, type CheckoutSession struct, CancelURL *string `json:"can
 pkg openrails/billing, type CheckoutSession struct, CompletedAt *time.Time `json:"completed_at"`
 pkg openrails/billing, type CheckoutSession struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type CheckoutSession struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type CheckoutSession struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
 pkg openrails/billing, type CheckoutSession struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type CheckoutSession struct, Embedded bool `json:"embedded"`
 pkg openrails/billing, type CheckoutSession struct, ExpiredAt *time.Time `json:"expired_at"`
@@ -1747,6 +1750,11 @@ pkg openrails/billing, type CheckoutSessionLine struct, PriceID PriceID `json:"p
 pkg openrails/billing, type CheckoutSessionLine struct, ProductID ProductID `json:"product_id"`
 pkg openrails/billing, type CheckoutSessionLine struct, Quantity *int `json:"quantity"`
 pkg openrails/billing, type CheckoutSessionLine struct, UnitAmount int64 `json:"unit_amount,string"`
+pkg openrails/billing, type CheckoutSessionListParams struct
+pkg openrails/billing, type CheckoutSessionListParams struct, CustomerID CustomerID `form:"customer_id"`
+pkg openrails/billing, type CheckoutSessionListParams struct, Origin CheckoutSessionOrigin `form:"origin"`
+pkg openrails/billing, type CheckoutSessionListParams struct, Status CheckoutSessionStatus `form:"status"`
+pkg openrails/billing, type CheckoutSessionListParams struct, embedded PageRequest
 pkg openrails/billing, type CheckoutSessionOrigin string
 pkg openrails/billing, type CheckoutSessionStatus string
 pkg openrails/billing, type ClearDestructiveHoldParams struct
@@ -2591,6 +2599,7 @@ pkg openrails/billing, type Invoice struct
 pkg openrails/billing, type Invoice struct, CancelURL *string `json:"cancel_url"`
 pkg openrails/billing, type Invoice struct, CanceledAt *time.Time `json:"canceled_at"`
 pkg openrails/billing, type Invoice struct, Checkout *InvoiceCheckout `json:"checkout"`
+pkg openrails/billing, type Invoice struct, CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id,omitempty"`
 pkg openrails/billing, type Invoice struct, CollectionOwner InvoiceCollectionOwner `json:"collection_owner"`
 pkg openrails/billing, type Invoice struct, CollectionPSPID *PSPID `json:"collection_psp_id"`
 pkg openrails/billing, type Invoice struct, CompletedAt *time.Time `json:"completed_at"`
