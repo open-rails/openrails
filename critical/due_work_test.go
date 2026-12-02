@@ -50,7 +50,7 @@ func accessEndedNotices(t *testing.T, w *world, customer billing.CustomerID) int
 // notify.access_ended.missing findings, whatever their status.
 func missingNoticeFindings(t *testing.T, w *world) []string {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "operator_findings"}.Sanitize()+
+	rows, err := w.pool.Query(t.Context(), "SELECT "+findingStatusSQL+" FROM "+pgx.Identifier{w.schema, "operator_findings"}.Sanitize()+
 		" WHERE finding_type = 'notify.access_ended.missing' ORDER BY id")
 	require.NoError(t, err)
 	statuses, err := pgx.CollectRows(rows, pgx.RowTo[string])

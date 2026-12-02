@@ -1898,6 +1898,16 @@
       "name": "Each switch change (writes, rebills held, destructive armed) lands on the merchant's row, takes effect at its gate and is recorded in the history with its actor, source, reason and before and after"
     },
     {
+      "id": "OR-J06-S150",
+      "journey": "J06",
+      "name": "A finding stores the incident only: its open-record count, latest record and status are read from its records and its resolution; a record repaired as it was seen neither counts nor names it, the last record's clear closes it as fixed, and the status lists follow"
+    },
+    {
+      "id": "OR-J06-S151",
+      "journey": "J06",
+      "name": "A proposal is its own finding of one record: approving closes it as approved with its approval run and record, a second approval answers already resolved, and a dismissed one reads ignored and leaves the open list"
+    },
+    {
       "id": "OR-J06-S14",
       "journey": "J06",
       "name": "A threshold finding flapping within a day alerts once"
@@ -2321,6 +2331,11 @@
       "id": "OR-J34-S56",
       "journey": "J34",
       "name": "An approved system write that trips the breaker is the approver's: the person who approved it cannot reset the trip, the merchant's configuration manager can, and the held write then runs at its next attempt"
+    },
+    {
+      "id": "OR-J34-S57",
+      "journey": "J34",
+      "name": "A person's reset closes the trip's finding as theirs: fixed, admin_fixed, with their name and reason; a trip that lapses at its release closes as enforced"
     },
     {
       "id": "OR-J16-S30",

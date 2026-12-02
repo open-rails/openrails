@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -131,7 +132,7 @@ func (s *Service) episode(ctx context.Context, f FindingAlert) (gen.BillingOpera
 	if err != nil {
 		return row, false, err
 	}
-	current := row.Status == findings.StatusRequiresReview && row.Episode == f.Episode &&
+	current := findings.NeedsPerson(row) && row.Episode == f.Episode &&
 		!findings.Acknowledged(row) && !findings.Snoozed(row, s.now())
 	return row, current, nil
 }
@@ -154,10 +155,16 @@ func (s *Service) digest(ctx context.Context, row gen.BillingOperatorFinding) (f
 			return err
 		}
 		subjects, err := q.ListFindingSubjects(ctx, gen.ListFindingSubjectsParams{MerchantID: row.MerchantID, FindingID: row.ID, RowLimit: digestSize})
+		if err != nil {
+			return err
+		}
 		for _, subject := range subjects {
 			out.first = append(out.first, subject.SubjectKey)
 		}
-		out.total = int64(row.SubjectCount)
+		tally, err := q.TallyFindingRecords(ctx, gen.TallyFindingRecordsParams{MerchantID: row.MerchantID, FindingIds: []uuid.UUID{row.ID}})
+		if len(tally) == 1 {
+			out.total = tally[0].OpenRecords
+		}
 		return err
 	})
 	return out, err

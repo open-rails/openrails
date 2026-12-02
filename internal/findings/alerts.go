@@ -36,7 +36,7 @@ type AlertDecision struct {
 // episode at ("" when none did), and only a graver one alerts again.
 func DecideAlert(f gen.BillingOperatorFinding, groupSeverity string, now time.Time) AlertDecision {
 	spec, ok := Lookup(f.FindingType)
-	if !ok || spec.Class == ClassInfo || f.Status != StatusRequiresReview {
+	if !ok || spec.Class == ClassInfo || !NeedsPerson(f) {
 		return AlertDecision{}
 	}
 	if f.NotifiedEpisode != nil && *f.NotifiedEpisode == f.Episode &&

@@ -55,7 +55,7 @@ SELECT EXISTS (
 SELECT EXISTS (
     SELECT 1 FROM billing.operator_findings
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = sqlc.arg(psp_id)::uuid
-      AND status IN ('reconcile_required', 'requires_review') AND cause_key LIKE '%:' || sqlc.arg(month)::text
+      AND resolved_at IS NULL AND cause_key LIKE '%:' || sqlc.arg(month)::text
 )::boolean;
 
 -- name: GetAbsorbingPrevention :one
@@ -99,7 +99,7 @@ SELECT EXISTS (
 -- The PSP's open dispute threshold findings: a past month's is finalized.
 SELECT cause_key FROM billing.operator_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = sqlc.arg(psp_id)::uuid
-  AND status IN ('reconcile_required', 'requires_review')
+  AND resolved_at IS NULL
 ORDER BY cause_key;
 
 -- name: UpdateDispute :one

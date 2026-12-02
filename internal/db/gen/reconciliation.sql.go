@@ -14,8 +14,7 @@ import (
 
 const adminResolveReconciliationFinding = `-- name: AdminResolveReconciliationFinding :many
 UPDATE billing.operator_findings
-SET status = 'fixed',
-    resolution = 'admin_fixed',
+SET resolution = 'admin_fixed',
     operator_notes = $1,
     resolved_by = $2,
     evidence = CASE
@@ -26,7 +25,7 @@ SET status = 'fixed',
     updated_at = now()
 WHERE id = $4
   AND merchant_id = billing.current_merchant_id() -- defence in depth, see GetReconciliationFinding
-  AND status IN ('reconcile_required', 'requires_review')
+  AND resolved_at IS NULL
 RETURNING id
 `
 
@@ -75,7 +74,7 @@ SET operator_notes = CASE
     updated_at = now()
 WHERE id = $2
   AND merchant_id = billing.current_merchant_id() -- defence in depth, see GetReconciliationFinding
-  AND status IN ('reconcile_required', 'requires_review')
+  AND resolved_at IS NULL
 `
 
 type AppendReconciliationFindingNotesParams struct {
@@ -95,42 +94,38 @@ func (q *Queries) AppendReconciliationFindingNotes(ctx context.Context, arg Appe
 
 const autoResolveVanishedReconciliationFindings = `-- name: AutoResolveVanishedReconciliationFindings :many
 UPDATE billing.operator_findings
-SET status = 'fixed',
-    resolution = 'auto_vanished',
+SET resolution = 'auto_vanished',
     resolved_at = now(),
     updated_at = now()
 WHERE ctid IN (
     SELECT f.ctid FROM billing.operator_findings f
     WHERE f.merchant_id = $1::uuid
       AND f.psp_id = $2::uuid
-      AND f.status IN ('reconcile_required', 'requires_review', 'ignored')
+      AND (f.resolved_at IS NULL OR f.resolution IN ('dismissed', 'foreign'))
       AND f.last_seen_run IS DISTINCT FROM $3
       AND f.finding_type = ANY ($4::text[])
-      -- A proposal a pull raised vanishes only on a later pull.
-      AND ($5::boolean OR f.import_id IS NULL)
-    LIMIT $6::int
+    LIMIT $5::int
 )
 RETURNING id
 `
 
 type AutoResolveVanishedReconciliationFindingsParams struct {
-	MerchantID    uuid.UUID
-	PspID         uuid.UUID
-	RunID         *uuid.UUID
-	FindingTypes  []string
-	IncludePulled bool
-	RowLimit      int32
+	MerchantID   uuid.UUID
+	PspID        uuid.UUID
+	RunID        *uuid.UUID
+	FindingTypes []string
+	RowLimit     int32
 }
 
 // Findings of the given state-roster types absent from the just-completed run
-// covering their PSP vanished on their own. Batched by row_limit.
+// covering their PSP vanished on their own, a dismissed one too. Batched by
+// row_limit.
 func (q *Queries) AutoResolveVanishedReconciliationFindings(ctx context.Context, arg AutoResolveVanishedReconciliationFindingsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, autoResolveVanishedReconciliationFindings,
 		arg.MerchantID,
 		arg.PspID,
 		arg.RunID,
 		arg.FindingTypes,
-		arg.IncludePulled,
 		arg.RowLimit,
 	)
 	if err != nil {
@@ -238,76 +233,9 @@ func (q *Queries) CountUnknownOperations(ctx context.Context, arg CountUnknownOp
 	return i, err
 }
 
-const getPSPFindingByIdentity = `-- name: GetPSPFindingByIdentity :one
-SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.operator_findings
-WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND psp_id IS NOT DISTINCT FROM $3::uuid AND cause_key = $4::text
-`
-
-type GetPSPFindingByIdentityParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	PspID       *uuid.UUID
-	CauseKey    string
-}
-
-func (q *Queries) GetPSPFindingByIdentity(ctx context.Context, arg GetPSPFindingByIdentityParams) (BillingOperatorFinding, error) {
-	row := q.db.QueryRow(ctx, getPSPFindingByIdentity,
-		arg.MerchantID,
-		arg.FindingType,
-		arg.PspID,
-		arg.CauseKey,
-	)
-	var i BillingOperatorFinding
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.FindingType,
-		&i.Rail,
-		&i.PspID,
-		&i.CauseKey,
-		&i.Severity,
-		&i.Status,
-		&i.RecommendedAction,
-		&i.FirstSeenRun,
-		&i.LastSeenRun,
-		&i.LastSeenAt,
-		&i.ResolvedAt,
-		&i.Resolution,
-		&i.OperatorNotes,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Evidence,
-		&i.ResolvedBy,
-		&i.NotifiedAt,
-		&i.NotifiedSeverity,
-		&i.Change,
-		&i.Source,
-		&i.EvidenceDigest,
-		&i.ApprovalRunID,
-		&i.ImportID,
-		&i.DismissedAt,
-		&i.Episode,
-		&i.OpenedAt,
-		&i.PreviousResolvedAt,
-		&i.SubjectCount,
-		&i.AlertPendingAt,
-		&i.NotifiedEpisode,
-		&i.AcknowledgedEpisode,
-		&i.AcknowledgedAt,
-		&i.AcknowledgedBy,
-		&i.SnoozedUntil,
-		&i.SnoozedEpisode,
-		&i.SnoozedSeverity,
-		&i.SnoozedBy,
-		&i.LastSubjectKey,
-	)
-	return i, err
-}
-
 const getReconciliationFinding = `-- name: GetReconciliationFinding :one
 
-SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.operator_findings
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, requires_review, recommended_action, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, episode, opened_at, previous_resolved_at, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by FROM billing.operator_findings
 WHERE id = $1 AND merchant_id = billing.current_merchant_id()
 `
 
@@ -327,9 +255,8 @@ func (q *Queries) GetReconciliationFinding(ctx context.Context, id uuid.UUID) (B
 		&i.PspID,
 		&i.CauseKey,
 		&i.Severity,
-		&i.Status,
+		&i.RequiresReview,
 		&i.RecommendedAction,
-		&i.FirstSeenRun,
 		&i.LastSeenRun,
 		&i.LastSeenAt,
 		&i.ResolvedAt,
@@ -346,11 +273,9 @@ func (q *Queries) GetReconciliationFinding(ctx context.Context, id uuid.UUID) (B
 		&i.EvidenceDigest,
 		&i.ApprovalRunID,
 		&i.ImportID,
-		&i.DismissedAt,
 		&i.Episode,
 		&i.OpenedAt,
 		&i.PreviousResolvedAt,
-		&i.SubjectCount,
 		&i.AlertPendingAt,
 		&i.NotifiedEpisode,
 		&i.AcknowledgedEpisode,
@@ -360,7 +285,6 @@ func (q *Queries) GetReconciliationFinding(ctx context.Context, id uuid.UUID) (B
 		&i.SnoozedEpisode,
 		&i.SnoozedSeverity,
 		&i.SnoozedBy,
-		&i.LastSubjectKey,
 	)
 	return i, err
 }
@@ -446,9 +370,9 @@ func (q *Queries) ListAbandonedProviderIntents(ctx context.Context, arg ListAban
 }
 
 const listActionablePullFindingsForPSP = `-- name: ListActionablePullFindingsForPSP :many
-SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.operator_findings
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, requires_review, recommended_action, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, episode, opened_at, previous_resolved_at, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by FROM billing.operator_findings
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-  AND finding_type LIKE 'pull.%' AND status IN ('reconcile_required', 'requires_review', 'ignored')
+  AND finding_type LIKE 'pull.%' AND (resolved_at IS NULL OR resolution IN ('dismissed', 'foreign'))
 ORDER BY finding_type, cause_key
 `
 
@@ -474,9 +398,8 @@ func (q *Queries) ListActionablePullFindingsForPSP(ctx context.Context, arg List
 			&i.PspID,
 			&i.CauseKey,
 			&i.Severity,
-			&i.Status,
+			&i.RequiresReview,
 			&i.RecommendedAction,
-			&i.FirstSeenRun,
 			&i.LastSeenRun,
 			&i.LastSeenAt,
 			&i.ResolvedAt,
@@ -493,11 +416,9 @@ func (q *Queries) ListActionablePullFindingsForPSP(ctx context.Context, arg List
 			&i.EvidenceDigest,
 			&i.ApprovalRunID,
 			&i.ImportID,
-			&i.DismissedAt,
 			&i.Episode,
 			&i.OpenedAt,
 			&i.PreviousResolvedAt,
-			&i.SubjectCount,
 			&i.AlertPendingAt,
 			&i.NotifiedEpisode,
 			&i.AcknowledgedEpisode,
@@ -507,7 +428,6 @@ func (q *Queries) ListActionablePullFindingsForPSP(ctx context.Context, arg List
 			&i.SnoozedEpisode,
 			&i.SnoozedSeverity,
 			&i.SnoozedBy,
-			&i.LastSubjectKey,
 		); err != nil {
 			return nil, err
 		}
@@ -832,7 +752,7 @@ SELECT m.id FROM billing.merchants m
 WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > $1::uuid
   AND (EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = m.id AND a.attempted_at > $2::timestamptz)
     OR EXISTS (SELECT 1 FROM billing.operator_findings f WHERE f.merchant_id = m.id AND f.finding_type = ANY($3::text[])
-               AND f.status IN ('reconcile_required', 'requires_review'))
+               AND f.resolved_at IS NULL)
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.status = 'unverified' AND s.deleted_at IS NULL)
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.collection_policy = 'engine'
                AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL AND s.current_period_ends_at <= $4::timestamptz)
@@ -886,6 +806,77 @@ func (q *Queries) ListHealthMerchants(ctx context.Context, arg ListHealthMerchan
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenFindingsOfType = `-- name: ListOpenFindingsOfType :many
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, requires_review, recommended_action, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, episode, opened_at, previous_resolved_at, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by FROM billing.operator_findings
+WHERE merchant_id = $1::uuid AND finding_type = $2::text AND resolved_at IS NULL
+ORDER BY cause_key, id
+LIMIT $3::int
+`
+
+type ListOpenFindingsOfTypeParams struct {
+	MerchantID  uuid.UUID
+	FindingType string
+	RowLimit    int32
+}
+
+func (q *Queries) ListOpenFindingsOfType(ctx context.Context, arg ListOpenFindingsOfTypeParams) ([]BillingOperatorFinding, error) {
+	rows, err := q.db.Query(ctx, listOpenFindingsOfType, arg.MerchantID, arg.FindingType, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingOperatorFinding
+	for rows.Next() {
+		var i BillingOperatorFinding
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.FindingType,
+			&i.Rail,
+			&i.PspID,
+			&i.CauseKey,
+			&i.Severity,
+			&i.RequiresReview,
+			&i.RecommendedAction,
+			&i.LastSeenRun,
+			&i.LastSeenAt,
+			&i.ResolvedAt,
+			&i.Resolution,
+			&i.OperatorNotes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Evidence,
+			&i.ResolvedBy,
+			&i.NotifiedAt,
+			&i.NotifiedSeverity,
+			&i.Change,
+			&i.Source,
+			&i.EvidenceDigest,
+			&i.ApprovalRunID,
+			&i.ImportID,
+			&i.Episode,
+			&i.OpenedAt,
+			&i.PreviousResolvedAt,
+			&i.AlertPendingAt,
+			&i.NotifiedEpisode,
+			&i.AcknowledgedEpisode,
+			&i.AcknowledgedAt,
+			&i.AcknowledgedBy,
+			&i.SnoozedUntil,
+			&i.SnoozedEpisode,
+			&i.SnoozedSeverity,
+			&i.SnoozedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1015,13 +1006,18 @@ func (q *Queries) ListOverdueRenewals(ctx context.Context, arg ListOverdueRenewa
 }
 
 const listProposals = `-- name: ListProposals :many
-SELECT f.id, f.merchant_id, f.finding_type, f.rail, f.psp_id, f.cause_key, f.severity, f.status, f.recommended_action, f.first_seen_run, f.last_seen_run, f.last_seen_at, f.resolved_at, f.resolution, f.operator_notes, f.created_at, f.updated_at, f.evidence, f.resolved_by, f.notified_at, f.notified_severity, f.change, f.source, f.evidence_digest, f.approval_run_id, f.import_id, f.dismissed_at, f.episode, f.opened_at, f.previous_resolved_at, f.subject_count, f.alert_pending_at, f.notified_episode, f.acknowledged_episode, f.acknowledged_at, f.acknowledged_by, f.snoozed_until, f.snoozed_episode, f.snoozed_severity, f.snoozed_by, f.last_subject_key
+SELECT f.id, f.merchant_id, f.finding_type, f.rail, f.psp_id, f.cause_key, f.severity, f.requires_review, f.recommended_action, f.last_seen_run, f.last_seen_at, f.resolved_at, f.resolution, f.operator_notes, f.created_at, f.updated_at, f.evidence, f.resolved_by, f.notified_at, f.notified_severity, f.change, f.source, f.evidence_digest, f.approval_run_id, f.import_id, f.episode, f.opened_at, f.previous_resolved_at, f.alert_pending_at, f.notified_episode, f.acknowledged_episode, f.acknowledged_at, f.acknowledged_by, f.snoozed_until, f.snoozed_episode, f.snoozed_severity, f.snoozed_by
 FROM billing.operator_findings f
 WHERE f.merchant_id = $1::uuid
   AND f.finding_type LIKE 'pull.%'
-  AND (CASE
-         WHEN $2::text IS NULL THEN f.status IN ('reconcile_required', 'requires_review')
-         ELSE f.status = $2::text
+  AND (CASE COALESCE($2::text, 'open')
+         WHEN 'open' THEN f.resolved_at IS NULL
+         WHEN 'requires_review' THEN f.resolved_at IS NULL AND f.requires_review
+         WHEN 'reconcile_required' THEN f.resolved_at IS NULL AND NOT f.requires_review
+         WHEN 'auto_fixed' THEN f.resolution = 'enforced'
+         WHEN 'ignored' THEN f.resolution IN ('dismissed', 'foreign')
+         WHEN 'fixed' THEN f.resolution NOT IN ('enforced', 'dismissed', 'foreign')
+         ELSE false
        END)
   AND ($3::uuid IS NULL OR f.psp_id = $3::uuid)
   AND ($4::text IS NULL OR f.change->>'kind' = $4::text)
@@ -1047,7 +1043,7 @@ type ListProposalsParams struct {
 }
 
 // Open pull.* findings unless a status is named, most severe first, then
-// oldest; keyset-paged.
+// oldest; keyset-paged. The status reads as ListFindingQueue's.
 func (q *Queries) ListProposals(ctx context.Context, arg ListProposalsParams) ([]BillingOperatorFinding, error) {
 	rows, err := q.db.Query(ctx, listProposals,
 		arg.MerchantID,
@@ -1075,9 +1071,8 @@ func (q *Queries) ListProposals(ctx context.Context, arg ListProposalsParams) ([
 			&i.PspID,
 			&i.CauseKey,
 			&i.Severity,
-			&i.Status,
+			&i.RequiresReview,
 			&i.RecommendedAction,
-			&i.FirstSeenRun,
 			&i.LastSeenRun,
 			&i.LastSeenAt,
 			&i.ResolvedAt,
@@ -1094,11 +1089,9 @@ func (q *Queries) ListProposals(ctx context.Context, arg ListProposalsParams) ([
 			&i.EvidenceDigest,
 			&i.ApprovalRunID,
 			&i.ImportID,
-			&i.DismissedAt,
 			&i.Episode,
 			&i.OpenedAt,
 			&i.PreviousResolvedAt,
-			&i.SubjectCount,
 			&i.AlertPendingAt,
 			&i.NotifiedEpisode,
 			&i.AcknowledgedEpisode,
@@ -1108,7 +1101,6 @@ func (q *Queries) ListProposals(ctx context.Context, arg ListProposalsParams) ([
 			&i.SnoozedEpisode,
 			&i.SnoozedSeverity,
 			&i.SnoozedBy,
-			&i.LastSubjectKey,
 		); err != nil {
 			return nil, err
 		}
@@ -1212,98 +1204,8 @@ func (q *Queries) ListRecentlyClosedLastAccessWindows(ctx context.Context, arg L
 	return items, nil
 }
 
-const listReconciliationFindings = `-- name: ListReconciliationFindings :many
-SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.operator_findings
-WHERE operator_findings.merchant_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)
-  AND ($3::text IS NULL OR COALESCE(NULLIF(rail,''),evidence->>'provider') = $3::text)
-  AND ($4::text IS NULL OR finding_type = $4::text)
-  AND (NOT $5::boolean OR status = 'requires_review')
-ORDER BY last_seen_at DESC, id
-LIMIT $7 OFFSET $6
-`
-
-type ListReconciliationFindingsParams struct {
-	MerchantID      uuid.UUID
-	Status          *string
-	Provider        *string
-	FindingType     *string
-	OnlyReviewQueue bool
-	PageOffset      int64
-	PageLimit       int64
-}
-
-func (q *Queries) ListReconciliationFindings(ctx context.Context, arg ListReconciliationFindingsParams) ([]BillingOperatorFinding, error) {
-	rows, err := q.db.Query(ctx, listReconciliationFindings,
-		arg.MerchantID,
-		arg.Status,
-		arg.Provider,
-		arg.FindingType,
-		arg.OnlyReviewQueue,
-		arg.PageOffset,
-		arg.PageLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingOperatorFinding
-	for rows.Next() {
-		var i BillingOperatorFinding
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.FindingType,
-			&i.Rail,
-			&i.PspID,
-			&i.CauseKey,
-			&i.Severity,
-			&i.Status,
-			&i.RecommendedAction,
-			&i.FirstSeenRun,
-			&i.LastSeenRun,
-			&i.LastSeenAt,
-			&i.ResolvedAt,
-			&i.Resolution,
-			&i.OperatorNotes,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Evidence,
-			&i.ResolvedBy,
-			&i.NotifiedAt,
-			&i.NotifiedSeverity,
-			&i.Change,
-			&i.Source,
-			&i.EvidenceDigest,
-			&i.ApprovalRunID,
-			&i.ImportID,
-			&i.DismissedAt,
-			&i.Episode,
-			&i.OpenedAt,
-			&i.PreviousResolvedAt,
-			&i.SubjectCount,
-			&i.AlertPendingAt,
-			&i.NotifiedEpisode,
-			&i.AcknowledgedEpisode,
-			&i.AcknowledgedAt,
-			&i.AcknowledgedBy,
-			&i.SnoozedUntil,
-			&i.SnoozedEpisode,
-			&i.SnoozedSeverity,
-			&i.SnoozedBy,
-			&i.LastSubjectKey,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listReconciliationFindingsByIDs = `-- name: ListReconciliationFindingsByIDs :many
-SELECT f.id, f.merchant_id, f.finding_type, f.rail, f.psp_id, f.cause_key, f.severity, f.status, f.recommended_action, f.first_seen_run, f.last_seen_run, f.last_seen_at, f.resolved_at, f.resolution, f.operator_notes, f.created_at, f.updated_at, f.evidence, f.resolved_by, f.notified_at, f.notified_severity, f.change, f.source, f.evidence_digest, f.approval_run_id, f.import_id, f.dismissed_at, f.episode, f.opened_at, f.previous_resolved_at, f.subject_count, f.alert_pending_at, f.notified_episode, f.acknowledged_episode, f.acknowledged_at, f.acknowledged_by, f.snoozed_until, f.snoozed_episode, f.snoozed_severity, f.snoozed_by, f.last_subject_key
+SELECT f.id, f.merchant_id, f.finding_type, f.rail, f.psp_id, f.cause_key, f.severity, f.requires_review, f.recommended_action, f.last_seen_run, f.last_seen_at, f.resolved_at, f.resolution, f.operator_notes, f.created_at, f.updated_at, f.evidence, f.resolved_by, f.notified_at, f.notified_severity, f.change, f.source, f.evidence_digest, f.approval_run_id, f.import_id, f.episode, f.opened_at, f.previous_resolved_at, f.alert_pending_at, f.notified_episode, f.acknowledged_episode, f.acknowledged_at, f.acknowledged_by, f.snoozed_until, f.snoozed_episode, f.snoozed_severity, f.snoozed_by
 FROM billing.operator_findings f
 WHERE f.merchant_id = $1::uuid AND f.id = ANY($2::uuid[])
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
@@ -1333,9 +1235,8 @@ func (q *Queries) ListReconciliationFindingsByIDs(ctx context.Context, arg ListR
 			&i.PspID,
 			&i.CauseKey,
 			&i.Severity,
-			&i.Status,
+			&i.RequiresReview,
 			&i.RecommendedAction,
-			&i.FirstSeenRun,
 			&i.LastSeenRun,
 			&i.LastSeenAt,
 			&i.ResolvedAt,
@@ -1352,11 +1253,9 @@ func (q *Queries) ListReconciliationFindingsByIDs(ctx context.Context, arg ListR
 			&i.EvidenceDigest,
 			&i.ApprovalRunID,
 			&i.ImportID,
-			&i.DismissedAt,
 			&i.Episode,
 			&i.OpenedAt,
 			&i.PreviousResolvedAt,
-			&i.SubjectCount,
 			&i.AlertPendingAt,
 			&i.NotifiedEpisode,
 			&i.AcknowledgedEpisode,
@@ -1366,7 +1265,6 @@ func (q *Queries) ListReconciliationFindingsByIDs(ctx context.Context, arg ListR
 			&i.SnoozedEpisode,
 			&i.SnoozedSeverity,
 			&i.SnoozedBy,
-			&i.LastSubjectKey,
 		); err != nil {
 			return nil, err
 		}
@@ -1588,7 +1486,7 @@ const listUnresolvedReceiptFindings = `-- name: ListUnresolvedReceiptFindings :m
 SELECT id, substr(cause_key, 9)::text AS transaction_id, (evidence->>'subscription_id')::text AS subscription_id
 FROM billing.operator_findings
 WHERE merchant_id = $1::uuid AND finding_type = 'pull.bill.unresolved' AND psp_id = $2::uuid
-  AND status IN ('reconcile_required', 'requires_review')
+  AND resolved_at IS NULL
   AND evidence->>'subscription_id' = ANY($3::text[])
 ORDER BY cause_key
 LIMIT $4::int
@@ -1757,7 +1655,7 @@ func (q *Queries) ListUnverifiedSubscriptions(ctx context.Context, arg ListUnver
 
 const lockProposal = `-- name: LockProposal :one
 
-SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.operator_findings
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, requires_review, recommended_action, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, episode, opened_at, previous_resolved_at, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by FROM billing.operator_findings
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND finding_type LIKE 'pull.%'
 FOR UPDATE
 `
@@ -1780,9 +1678,8 @@ func (q *Queries) LockProposal(ctx context.Context, arg LockProposalParams) (Bil
 		&i.PspID,
 		&i.CauseKey,
 		&i.Severity,
-		&i.Status,
+		&i.RequiresReview,
 		&i.RecommendedAction,
-		&i.FirstSeenRun,
 		&i.LastSeenRun,
 		&i.LastSeenAt,
 		&i.ResolvedAt,
@@ -1799,11 +1696,9 @@ func (q *Queries) LockProposal(ctx context.Context, arg LockProposalParams) (Bil
 		&i.EvidenceDigest,
 		&i.ApprovalRunID,
 		&i.ImportID,
-		&i.DismissedAt,
 		&i.Episode,
 		&i.OpenedAt,
 		&i.PreviousResolvedAt,
-		&i.SubjectCount,
 		&i.AlertPendingAt,
 		&i.NotifiedEpisode,
 		&i.AcknowledgedEpisode,
@@ -1813,19 +1708,17 @@ func (q *Queries) LockProposal(ctx context.Context, arg LockProposalParams) (Bil
 		&i.SnoozedEpisode,
 		&i.SnoozedSeverity,
 		&i.SnoozedBy,
-		&i.LastSubjectKey,
 	)
 	return i, err
 }
 
 const markReconciliationFindingAutoFixed = `-- name: MarkReconciliationFindingAutoFixed :many
 UPDATE billing.operator_findings
-SET status = 'auto_fixed',
-    resolution = 'enforced',
+SET resolution = 'enforced',
     evidence = jsonb_set(COALESCE(evidence, '{}'::jsonb), '{resolution}', $1::jsonb, true),
     resolved_at = now(),
     updated_at = now()
-WHERE operator_findings.merchant_id = $2::uuid AND id = $3 AND status IN ('reconcile_required', 'requires_review')
+WHERE operator_findings.merchant_id = $2::uuid AND id = $3 AND resolved_at IS NULL
 RETURNING id
 `
 
@@ -1857,11 +1750,11 @@ func (q *Queries) MarkReconciliationFindingAutoFixed(ctx context.Context, arg Ma
 
 const markReconciliationFindingVanished = `-- name: MarkReconciliationFindingVanished :many
 UPDATE billing.operator_findings
-SET status = 'fixed',
-    resolution = 'auto_vanished',
+SET resolution = 'auto_vanished',
     resolved_at = now(),
     updated_at = now()
-WHERE operator_findings.merchant_id = $1::uuid AND id = $2 AND status IN ('reconcile_required', 'requires_review', 'ignored')
+WHERE operator_findings.merchant_id = $1::uuid AND id = $2
+  AND (resolved_at IS NULL OR resolution IN ('dismissed', 'foreign'))
 RETURNING id
 `
 
@@ -2109,7 +2002,7 @@ SELECT f.id FROM billing.operator_findings f
 JOIN billing.payments p ON p.merchant_id = f.merchant_id AND p.psp_id = f.psp_id AND p.transaction_id = f.cause_key
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.id = p.subscription_id
 WHERE f.merchant_id = $1::uuid AND f.psp_id = $2::uuid
-  AND f.finding_type = 'pull.charge.unconfirmed' AND f.status IN ('reconcile_required', 'requires_review')
+  AND f.finding_type = 'pull.charge.unconfirmed' AND f.resolved_at IS NULL
   AND EXISTS (SELECT 1 FROM billing.provider_listed_rebills l
               WHERE l.merchant_id = f.merchant_id AND l.psp_id = f.psp_id AND l.transaction_key = ltrim(f.cause_key, '0')
                 AND l.subscription_key = s.rail_subscription_key)
@@ -2756,49 +2649,46 @@ func (q *Queries) RecordProviderListedRebills(ctx context.Context, arg RecordPro
 
 const resolveProposal = `-- name: ResolveProposal :many
 UPDATE billing.operator_findings
-SET status = CASE WHEN $1::text IN ('dismissed', 'foreign') THEN 'ignored' ELSE 'fixed' END,
-    resolution = $1::text,
-    dismissed_at = CASE WHEN $1::text = 'dismissed' THEN $2::timestamptz ELSE dismissed_at END,
-    operator_notes = $3,
-    resolved_by = $4,
-    approval_run_id = $5::uuid,
+SET resolution = $1::text,
+    operator_notes = $2,
+    resolved_by = $3,
+    approval_run_id = $4::uuid,
     evidence = CASE
-        WHEN $6::jsonb IS NULL THEN evidence
-        ELSE jsonb_set(COALESCE(evidence, '{}'::jsonb), '{resolution}', $6::jsonb, true)
+        WHEN $5::jsonb IS NULL THEN evidence
+        ELSE jsonb_set(COALESCE(evidence, '{}'::jsonb), '{resolution}', $5::jsonb, true)
     END,
-    resolved_at = $2::timestamptz,
-    updated_at = $2::timestamptz
+    resolved_at = $6::timestamptz,
+    updated_at = $6::timestamptz
 WHERE merchant_id = $7::uuid AND id = $8::uuid
   AND finding_type LIKE 'pull.%'
-  AND (status IN ('reconcile_required', 'requires_review')
-       OR ($9::boolean AND status = 'ignored' AND resolution = 'dismissed'))
+  AND (resolved_at IS NULL OR ($9::boolean AND resolution = 'dismissed'))
 RETURNING id
 `
 
 type ResolveProposalParams struct {
 	Resolution         string
-	Now                time.Time
 	OperatorNotes      *string
 	ResolvedBy         *string
 	ApprovalRunID      *uuid.UUID
 	ResolutionEvidence []byte
+	Now                time.Time
 	MerchantID         uuid.UUID
 	ID                 uuid.UUID
 	FromDismissed      bool
 }
 
-// approved and superseded close as fixed, dismissed and foreign as ignored (a
-// dismissed proposal is raised again only on other evidence). The execution or
-// the reason is recorded under evidence.resolution. from_dismissed also admits
-// a dismissed finding (only foreign resolves one).
+// Closes a proposal: approved, superseded, dismissed or foreign (a dismissed
+// proposal is raised again only on other evidence, a foreign one never). The
+// execution or the reason is recorded under evidence.resolution.
+// from_dismissed also admits a dismissed finding (only foreign resolves one).
 func (q *Queries) ResolveProposal(ctx context.Context, arg ResolveProposalParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, resolveProposal,
 		arg.Resolution,
-		arg.Now,
 		arg.OperatorNotes,
 		arg.ResolvedBy,
 		arg.ApprovalRunID,
 		arg.ResolutionEvidence,
+		arg.Now,
 		arg.MerchantID,
 		arg.ID,
 		arg.FromDismissed,

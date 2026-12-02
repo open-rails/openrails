@@ -10,7 +10,7 @@ SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
                   AND s.collection_policy <> 'engine' AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified'))::boolean AS live_subscriptions,
        EXISTS (SELECT 1 FROM billing.operator_findings r
                 WHERE r.merchant_id = p.merchant_id AND r.finding_type = 'life.webhooks.silent' AND r.psp_id = p.id
-                  AND r.status IN ('requires_review', 'reconcile_required'))::boolean AS webhooks_silent,
+                  AND r.resolved_at IS NULL)::boolean AS webhooks_silent,
        (EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL)
         OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL))::boolean AS has_data
 FROM billing.psps p

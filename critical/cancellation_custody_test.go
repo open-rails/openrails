@@ -139,47 +139,14 @@ func TestCancellationCustody(t *testing.T) {
 		})
 	})
 	t.Run("OR-J06-S127/an-unrecorded-charge-after-cancellation-alerts-through-its-record-charge-proposal", func(t *testing.T) {
-		canceledMember := func(t *testing.T) (*authorityWorld, *httptest.Server, billing.DeclaredSubscription, time.Time) {
-			var feed *httptest.Server
-			var rebill time.Time
-			a := ccbillWebhookWorld(t, func(w *world) {
-				rebill = w.clock.Now().Truncate(time.Second).Add(-time.Hour)
-				feed = dataLinkFeedFor(t, ccbillProvider, "0912233445566778801", rebill)
-				declareCCBill(w, feed.URL)
-				alertEmail(w)
-			})
-			price := ccbillMemberPrice(t, a.alpha)
-			due := rebill.Add(-time.Hour)
-			member, sale := legacyCCBillMember(customerOf(a.alice), price, ccbillStored, "0812233445566778801", due)
-			member.End = &billing.DeclaredEnd{At: due, CanceledAt: &due, CancelType: billing.CancelTypeUser}
-			importLegacyCCBill(t, a, a.clock.Now())(member, sale)
-			return a, feed, member, due
-		}
-		refundProposal := func(t *testing.T, a *authorityWorld, member billing.DeclaredSubscription) {
-			t.Helper()
-			payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: member.Customer})
-			require.NoError(t, err)
-			require.Len(t, payments.Items, 1)
-			after, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.after_cancel"})
-			require.NoError(t, err)
-			require.Len(t, after.Items, 1)
-			require.Equal(t, "payment:"+payments.Items[0].ID.UUID().String(), after.Items[0].CauseKey)
-			require.Equal(t, "critical", after.Items[0].Severity)
-			require.NotNil(t, after.Items[0].Change)
-			require.Equal(t, billing.ChangeRefundChargeAfterCancel, after.Items[0].Change.Kind)
-			engine, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.charge_after_cancel"})
-			require.NoError(t, err)
-			require.Empty(t, engine.Items, "a provider's charge is never the engine's issue")
-		}
-
 		// Enforced, the pull records the charge and raises its refund proposal.
-		a, feed, member, due := canceledMember(t)
+		a, feed, member, due := canceledCCBillMember(t)
 		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeEnforce, nil)
-		refundProposal(t, a, member)
+		chargeAfterCancelProposal(t, a, member)
 
 		// Advisory, the charge waits unrecorded: its record-charge proposal is
 		// a person's and alerts; approving it records the charge.
-		a, feed, member, due = canceledMember(t)
+		a, feed, member, due = canceledCCBillMember(t)
 		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeAdvisory, nil)
 		missing, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.missing"})
 		require.NoError(t, err)
@@ -198,7 +165,64 @@ func TestCancellationCustody(t *testing.T) {
 		require.Len(t, approved.Data, 1)
 		require.Equal(t, billing.ProposalApproved, approved.Data[0].Outcome, "%+v", approved.Data[0])
 		require.NotNil(t, approved.RunID)
-		refundProposal(t, a, member)
+		chargeAfterCancelProposal(t, a, member)
+	})
+
+	t.Run("OR-J06-S151/a-proposal-closes-as-its-own-finding-approved-with-its-run-or-dismissed-as-ignored", func(t *testing.T) {
+		a, feed, member, due := canceledCCBillMember(t)
+		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeAdvisory, nil)
+		record := onlyFinding(t, a.world, "pull.charge.missing")
+		require.Nil(t, record.ResolvedAt)
+		require.EqualValues(t, 1, record.SubjectCount, "a proposal is its own finding of one record")
+		require.Equal(t, record.CauseKey, record.SubjectKey)
+		require.Equal(t, []string{record.CauseKey}, findingRecords(t, a.alpha, record.ID))
+
+		approved, err := a.alpha.ApproveProposals(t.Context(), "approve-once", billing.ApproveProposalsParams{IDs: []billing.FindingID{record.ID}, Notes: "Record the confirmed provider charge"})
+		require.NoError(t, err)
+		require.Len(t, approved.Data, 1)
+		require.Equal(t, billing.ProposalApproved, approved.Data[0].Outcome, "%+v", approved.Data[0])
+		require.NotNil(t, approved.RunID)
+		closed, err := a.alpha.GetFinding(t.Context(), record.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.FindingStatus("fixed"), closed.Status)
+		require.Equal(t, "approved", *closed.Resolution)
+		require.Equal(t, *approved.RunID, *closed.ApprovalRunID, "the approval run that applied it")
+		require.NotNil(t, closed.ResolvedBy)
+		require.Zero(t, closed.SubjectCount, "its record closed with it")
+		require.Equal(t, record.CauseKey, closed.SubjectKey)
+		again, err := a.alpha.ApproveProposals(t.Context(), "approve-again", billing.ApproveProposalsParams{IDs: []billing.FindingID{record.ID}, Notes: "Record it again"})
+		require.NoError(t, err)
+		require.Equal(t, billing.ProposalAlreadyResolved, again.Data[0].Outcome)
+
+		chargeAfterCancelProposal(t, a, member)
+		refund := onlyFinding(t, a.world, "pull.charge.after_cancel")
+		dismissed, err := a.alpha.DismissProposals(t.Context(), billing.DismissProposalsParams{IDs: []billing.FindingID{refund.ID}, Notes: "refunded at CCBill"})
+		require.NoError(t, err)
+		require.Equal(t, billing.ProposalDismissed, dismissed.Data[0].Outcome)
+		ignored, err := a.alpha.GetFinding(t.Context(), refund.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.FindingStatus("ignored"), ignored.Status)
+		require.Equal(t, "dismissed", *ignored.Resolution)
+		require.Nil(t, ignored.ApprovalRunID)
+		require.Zero(t, ignored.SubjectCount)
+		listed := func(status billing.FindingStatus) []billing.FindingID {
+			page, err := a.alpha.ListProposals(t.Context(), billing.ProposalListParams{Status: status})
+			require.NoError(t, err)
+			var ids []billing.FindingID
+			for _, f := range page.Items {
+				ids = append(ids, f.ID)
+			}
+			return ids
+		}
+		require.NotContains(t, listed(""), record.ID, "the open list holds neither")
+		require.NotContains(t, listed(""), refund.ID)
+		require.Contains(t, listed("ignored"), refund.ID)
+		require.NotContains(t, listed("ignored"), record.ID)
+		require.Contains(t, listed("fixed"), record.ID)
+		require.NotContains(t, listed("fixed"), refund.ID)
+		redismissed, err := a.alpha.DismissProposals(t.Context(), billing.DismissProposalsParams{IDs: []billing.FindingID{refund.ID}, Notes: "again"})
+		require.NoError(t, err)
+		require.Equal(t, billing.ProposalAlreadyResolved, redismissed.Data[0].Outcome)
 	})
 
 	t.Run("OR-J17-S02/cancel-cannot-discard-an-accepted-renewal", func(t *testing.T) {
@@ -668,4 +692,43 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			})
 		}
 	})
+}
+
+// canceledCCBillMember is a CCBill member whose book ended before the
+// provider charged again: a charge after cancellation in its DataLink feed.
+func canceledCCBillMember(t *testing.T) (*authorityWorld, *httptest.Server, billing.DeclaredSubscription, time.Time) {
+	t.Helper()
+	var feed *httptest.Server
+	var rebill time.Time
+	a := ccbillWebhookWorld(t, func(w *world) {
+		rebill = w.clock.Now().Truncate(time.Second).Add(-time.Hour)
+		feed = dataLinkFeedFor(t, ccbillProvider, "0912233445566778801", rebill)
+		declareCCBill(w, feed.URL)
+		alertEmail(w)
+	})
+	price := ccbillMemberPrice(t, a.alpha)
+	due := rebill.Add(-time.Hour)
+	member, sale := legacyCCBillMember(customerOf(a.alice), price, ccbillStored, "0812233445566778801", due)
+	member.End = &billing.DeclaredEnd{At: due, CanceledAt: &due, CancelType: billing.CancelTypeUser}
+	importLegacyCCBill(t, a, a.clock.Now())(member, sale)
+	return a, feed, member, due
+}
+
+// chargeAfterCancelProposal checks member's one charge has its refund
+// proposal and no engine issue.
+func chargeAfterCancelProposal(t *testing.T, a *authorityWorld, member billing.DeclaredSubscription) {
+	t.Helper()
+	payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: member.Customer})
+	require.NoError(t, err)
+	require.Len(t, payments.Items, 1)
+	after, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.after_cancel"})
+	require.NoError(t, err)
+	require.Len(t, after.Items, 1)
+	require.Equal(t, "payment:"+payments.Items[0].ID.UUID().String(), after.Items[0].CauseKey)
+	require.Equal(t, "critical", after.Items[0].Severity)
+	require.NotNil(t, after.Items[0].Change)
+	require.Equal(t, billing.ChangeRefundChargeAfterCancel, after.Items[0].Change.Kind)
+	engine, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.charge_after_cancel"})
+	require.NoError(t, err)
+	require.Empty(t, engine.Items, "a provider's charge is never the engine's issue")
 }

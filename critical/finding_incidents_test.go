@@ -200,6 +200,75 @@ func TestFindingIncidents(t *testing.T) {
 		require.Zero(t, fleetFindingAlerts(t, fleet, id), "its alert waits for the snooze's end")
 	})
 
+	t.Run("OR-J06-S150/a-findings-count-latest-record-and-status-follow-its-records", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		hostFleet(t, a.world)
+		database := incidentDB(t, a.world)
+		const kind = "life.due_pass.refused"
+		get := func() billing.Finding {
+			t.Helper()
+			f, err := a.alpha.GetFinding(t.Context(), onlyFindingOf(t, a.world, kind).ID)
+			require.NoError(t, err)
+			return *f
+		}
+		listed := func(status billing.FindingStatus) int {
+			t.Helper()
+			page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: kind, Status: status})
+			require.NoError(t, err)
+			return len(page.Items)
+		}
+
+		raise(t, a.world, database, findings.Observation{FindingType: kind, SubjectKey: "sub-A", Status: findings.StatusReconcileRequired})
+		f := get()
+		require.Equal(t, billing.FindingStatus("reconcile_required"), f.Status, "OpenRails is repairing it")
+		require.EqualValues(t, 1, f.SubjectCount)
+		require.Equal(t, "sub-A", f.SubjectKey)
+		require.Equal(t, 1, listed("reconcile_required"))
+		require.Zero(t, listed("requires_review"))
+
+		raise(t, a.world, database, findings.Observation{FindingType: kind, SubjectKey: "sub-B"})
+		f = get()
+		require.Equal(t, billing.FindingStatus("requires_review"), f.Status, "a record that needs a person makes the episode need one")
+		require.EqualValues(t, 2, f.SubjectCount)
+		require.Equal(t, "sub-B", f.SubjectKey)
+		require.Equal(t, 1, listed("requires_review"))
+		require.Equal(t, 1, listed(""), "the open list holds it")
+
+		// A record repaired as it was seen is cleared at once: it neither
+		// counts nor names the finding.
+		raise(t, a.world, database, findings.Observation{FindingType: kind, SubjectKey: "sub-C", Status: findings.StatusAutoFixed})
+		f = get()
+		require.Equal(t, billing.FindingStatus("requires_review"), f.Status)
+		require.EqualValues(t, 2, f.SubjectCount)
+		require.Equal(t, "sub-B", f.SubjectKey, "a finding names an open record of its own")
+
+		clearRecord(t, a.world, database, kind, "sub-B")
+		f = get()
+		require.EqualValues(t, 1, f.SubjectCount)
+		require.Equal(t, "sub-A", f.SubjectKey)
+		require.Nil(t, f.ResolvedAt)
+
+		clearRecord(t, a.world, database, kind, "sub-A")
+		f = get()
+		require.NotNil(t, f.ResolvedAt, "its last record cleared: it closed")
+		require.Equal(t, billing.FindingStatus("fixed"), f.Status)
+		require.Equal(t, "auto_vanished", *f.Resolution)
+		require.Zero(t, f.SubjectCount)
+		require.Equal(t, "sub-C", f.SubjectKey, "closed, it names the record it saw last")
+		require.Zero(t, listed(""))
+		require.Equal(t, 1, listed("fixed"))
+		require.Zero(t, listed("auto_fixed"))
+
+		raise(t, a.world, database, findings.Observation{FindingType: kind, SubjectKey: "sub-A"})
+		f = get()
+		require.Nil(t, f.ResolvedAt)
+		require.EqualValues(t, 2, f.Episode, "seen again, a new episode")
+		require.Equal(t, billing.FindingStatus("requires_review"), f.Status)
+		require.EqualValues(t, 1, f.SubjectCount)
+		require.Equal(t, "sub-A", f.SubjectKey)
+		require.Zero(t, listed("fixed"))
+	})
+
 	t.Run("OR-J06-S124/a-dismissed-record-stays-dismissed-and-a-dismissed-proposal-returns-only-on-other-evidence", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		fleet := hostFleet(t, a.world)
@@ -378,6 +447,11 @@ func TestFindingIncidents(t *testing.T) {
 	})
 }
 
+// findingStatusSQL is a finding's status as findings.Status reads it, in a
+// query of operator_findings.
+const findingStatusSQL = `CASE WHEN resolved_at IS NULL THEN CASE WHEN requires_review THEN 'requires_review' ELSE 'reconcile_required' END
+	WHEN resolution = 'enforced' THEN 'auto_fixed' WHEN resolution IN ('dismissed', 'foreign') THEN 'ignored' ELSE 'fixed' END`
+
 // incidentDB is a handle on w's database that queues jobs, as the sweep does.
 func incidentDB(t *testing.T, w *world) *db.DB {
 	t.Helper()
@@ -403,6 +477,19 @@ func clearRecord(t *testing.T, w *world, database *db.DB, findingType, subject s
 		_, err := findings.Clear(ctx, database.Gen(ctx), w.alpha.MerchantID().UUID(), findingType, subject)
 		return err
 	}))
+}
+
+// onlyFindingOf is alpha's one finding of findingType, open or closed.
+func onlyFindingOf(t *testing.T, w *world, findingType string) billing.Finding {
+	t.Helper()
+	var out []billing.Finding
+	for _, status := range []billing.FindingStatus{"", "auto_fixed", "fixed", "ignored"} {
+		page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: findingType, Status: status})
+		require.NoError(t, err)
+		out = append(out, page.Items...)
+	}
+	require.Len(t, out, 1)
+	return out[0]
 }
 
 func onlyFinding(t *testing.T, w *world, findingType string) billing.Finding {

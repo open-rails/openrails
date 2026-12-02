@@ -877,7 +877,7 @@ type BillingOperationLog struct {
 	SubscriptionID *uuid.UUID
 }
 
-// Problems needing attention or a decision (a mismatch with a PSP, a stuck operation, a proposed fix...), one per cause, with its alerts and resolution. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
+// Problems needing attention or a decision (a mismatch with a PSP, a stuck operation, a proposed fix...), one incident per cause, with its alerts and resolution; its records are in operator_finding_records. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
 type BillingOperatorFinding struct {
 	ID          uuid.UUID
 	MerchantID  uuid.UUID
@@ -886,12 +886,11 @@ type BillingOperatorFinding struct {
 	// Part of the identity; a pull.* finding's absence is proven only by a complete read of this PSP.
 	PspID *uuid.UUID
 	// What the finding stands for within its type and PSP: empty for one per type and PSP, else a cause or a record.
-	CauseKey          string
-	Severity          string
-	Status            string
+	CauseKey string
+	Severity string
+	// Whether the episode needs a person; false while OpenRails repairs it. Open while resolved_at is NULL.
+	RequiresReview    bool
 	RecommendedAction *string
-	// The pass that first saw it (names no row); NULL when raised outside a pass.
-	FirstSeenRun *uuid.UUID
 	// A pass resolves the findings it did not see again.
 	LastSeenRun *uuid.UUID
 	LastSeenAt  time.Time
@@ -908,7 +907,7 @@ type BillingOperatorFinding struct {
 	NotifiedAt *time.Time
 	// The severity notified_episode alerted at; a graver one alerts again.
 	NotifiedSeverity *string
-	// A pull.* proposal's change and what approving it executes; NULL on findings only dismissing resolves.
+	// A pull.* proposal's change and what approving it executes; NULL on findings only dismissing resolves. A proposal is its own finding of one record.
 	Change []byte
 	// What raised a pull.* finding: a PSP read (pull) or a by-id read of an uncertain record (verification).
 	Source *string
@@ -918,16 +917,12 @@ type BillingOperatorFinding struct {
 	ApprovalRunID *uuid.UUID
 	// The import an import.* finding names; NULL once it is deleted.
 	ImportID *uuid.UUID
-	// The last dismissal, kept on reopening: an import's Apply never approves a dismissed proposal.
-	DismissedAt *time.Time
 	// 1 when first opened, one more each time it reopens.
 	Episode int32
 	// When the current episode opened.
 	OpenedAt time.Time
 	// When the previous episode closed; reopening soon after one that alerted is a flap.
 	PreviousResolvedAt *time.Time
-	// Open records in operator_finding_records; the finding closes when the last clears.
-	SubjectCount int32
 	// When this episode's alert became pending; it is sent after the digest window.
 	AlertPendingAt *time.Time
 	// The episode last alerted, or claimed silently.
@@ -941,11 +936,9 @@ type BillingOperatorFinding struct {
 	SnoozedEpisode  *int32
 	SnoozedSeverity *string
 	SnoozedBy       *string
-	// The record the finding last saw.
-	LastSubjectKey *string
 }
 
-// The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears. Retention: deleted with their finding.
+// The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears, and counts and names its records from here. Retention: deleted with their finding.
 type BillingOperatorFindingRecord struct {
 	MerchantID uuid.UUID
 	FindingID  uuid.UUID
