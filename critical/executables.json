@@ -3721,6 +3721,9 @@
     "OR-J60-S42": [
       "TestRecordedRenewals/OR-J60-S42/a-renewal-charge-a-read-records-renews-its-subscription-and-an-earlier-charge-renews-nothing"
     ],
+    "OR-J60-S43": [
+      "TestOneReadsRun/OR-J60-S43/a-reads-run-that-begins-while-another-reads-the-psp-waits-for-it"
+    ],
     "OR-J59-S12": [
       "TestReturningCustomer/OR-J59-S12/a-return-after-a-paid-subscription-is-a-reactivation"
     ],

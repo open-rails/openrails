@@ -346,7 +346,7 @@ Critical scenarios:
 - J10: OR-J10-S01, S03, S04 (`TestPaymentReplay`), S02 (`TestCheckoutBoundaries`), S05 (`TestInvoicePaymentReceipts`).
 - J11: OR-J11-S01, S02 (`TestProviderRecovery`), S04 (`TestUnresolvedRouting`).
 - J15: OR-J15-S99 (`TestPSPHolds`): a recovery read of a PSP without credentials parks, logs once and runs when the key is added; OR-J15-S01 to S04, S76 (`TestNMIRecovery`), S06, S07 (`TestVerificationBinding`), S08 to S21 (`TestProviderTrailing`), S30 (`TestBackgroundJobs`), S70, S72 (`TestDueWork`), S71 (`TestNMIRoster`), S81, S82 (`TestNMIPacing`), S122 (`TestRecordedRenewals`).
-- J60: OR-J60-S42 (`TestRecordedRenewals`): a read's recorded renewal charge renews its subscription.
+- J60: OR-J60-S42 (`TestRecordedRenewals`): a read's recorded renewal charge renews its subscription; S43 (`TestOneReadsRun`): a reads run that begins while another reads the PSP waits for it.
 - J28: OR-J28-S01 to S05, S08 (`TestCallbackContracts`), S06, S07 (`TestWebhookAccountClasses`), S17 to S23 (`TestCCBillWebhookToken`).
 - J29: OR-J29-S01, S04 (`TestProcessRecovery`), S02, S05, S06 (`TestUnresolvedMoneyContracts`), S07, S08, S40, S41 (`TestBackgroundJobs`), S37, S70 to S73 (`TestDueWork`).
 - J38: OR-J38-S86 to S94 (`TestCCBillCallbackEvidence`): unconfirmed CCBill callback rebills and doubtful lapses.
