@@ -11,8 +11,8 @@
 //   - rows: deleted by the hourly cleanup;
 //   - state: one row per thing that exists.
 //
-// Row periods: subscription_changes, payment_attempts and
-// rebill_cycles 25 months; instruction-only
+// Row periods: subscription_changes and payment_attempts 25 months;
+// instruction-only
 // provider_intents 25 months after they last changed (the rest are
 // permanent); resolved operator_findings 12 months; collection_attempts that
 // never reached a provider 90 days, and expired checkout sessions with none
@@ -25,8 +25,7 @@
 // window ended counts toward none); consumptions a day after window_ends_at;
 // leases with their usage holds 61 days
 // after the last sync; usage_totals a day after their period's late usage window closes;
-// webhook_health_daily 13 months; provider_listed_rebills 90 days;
-// run_leases 30 days after they expire.
+// webhook_health_daily 13 months; run_leases 30 days after they expire.
 //
 // The event store's ClickHouse tables expire by their TTLs (EventStoreTTLs):
 // usage_events 90 days after occurred_at (the owner's choice), limit_usage a

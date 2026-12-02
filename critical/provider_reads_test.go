@@ -69,18 +69,20 @@ func TestProviderReads(t *testing.T) {
 			"failureReason": "Insufficient funds", "failureCode": "BE-140", "renewalDate": paid.Format(time.DateOnly), "nextRetryDate": paid.Add(72 * time.Hour).Format(time.DateOnly)})
 		require.Equal(t, http.StatusOK, status, body)
 		require.Equal(t, billing.SubscriptionPastDue, onlySubscription(t, a.alpha, alice).Status)
-		var currency, cycleCurrency *string
+		var currency *string
 		var amount int64
-		var cycleAmount *int64
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT a.currency, a.amount, c.currency, c.amount FROM "+pgx.Identifier{a.schema, "payment_attempts"}.Sanitize()+" a JOIN "+
-			pgx.Identifier{a.schema, "rebill_cycles"}.Sanitize()+" c ON c.merchant_id = a.merchant_id AND c.id = a.cycle_id WHERE a.merchant_id = $1 AND a.transaction_id = $2",
-			a.alpha.MerchantID().UUID(), declined).Scan(&currency, &amount, &cycleCurrency, &cycleAmount))
+		var due *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT currency, amount, renewal_due_at FROM "+pgx.Identifier{a.schema, "payment_attempts"}.Sanitize()+
+			" WHERE merchant_id = $1 AND transaction_id = $2", a.alpha.MerchantID().UUID(), declined).Scan(&currency, &amount, &due))
 		require.Nil(t, currency, "CCBill states no currency for the decline, so the attempt records none")
 		require.Zero(t, amount, "nor the price's amount")
-		require.NotNil(t, cycleCurrency)
-		require.Equal(t, "USD", *cycleCurrency)
-		require.NotNil(t, cycleAmount)
-		require.EqualValues(t, 10_000_000, *cycleAmount, "the cycle it tried to collect bills the price")
+		require.NotNil(t, due, "the decline attempted a renewal")
+		renewals, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID})
+		require.NoError(t, err)
+		require.Len(t, renewals.Items, 1)
+		require.True(t, renewals.Items[0].DueAt.Equal(*due))
+		require.EqualValues(t, "USD", renewals.Items[0].Currency)
+		require.EqualValues(t, 10_000_000, renewals.Items[0].Amount, "the renewal it tried to collect bills the price")
 	})
 }
 

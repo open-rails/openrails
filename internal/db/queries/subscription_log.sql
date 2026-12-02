@@ -28,6 +28,16 @@ VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(k
         sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid,
         sqlc.narg(from_price_id)::uuid, sqlc.narg(to_price_id)::uuid, sqlc.narg(price_migration_id)::uuid);
 
+-- name: InsertRenewalMissed :execrows
+-- An NMI renewal decided missed, once per due: a later read never decides it
+-- again (no row).
+INSERT INTO billing.subscription_changes
+    (merchant_id, subscription_id, kind, occurred_at, decision, from_current_period_ends_at, origin, actor, executor, operation_id)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, 'renewal_missed', sqlc.arg(occurred_at)::timestamptz,
+        sqlc.arg(reason)::text, sqlc.arg(due_at)::timestamptz,
+        sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid)
+ON CONFLICT (merchant_id, subscription_id, from_current_period_ends_at) WHERE kind = 'renewal_missed' DO NOTHING;
+
 -- name: ListPendingImportEnds :many
 -- The end a book left pending on a subscription its provider is now ending.
 -- The end's write applies it; ApplyPendingImportEnd spends it after.

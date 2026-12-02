@@ -196,7 +196,7 @@ func TestRevenueRecognition(t *testing.T) {
 				PeriodStart: start, PeriodEnd: end, DueAt: start, Lines: r.lines,
 				Payment: &models.Payment{CustomerID: customer, SubscriptionID: &sub, Rail: models.Rail(r.rail), TransactionID: transaction,
 					Amount: r.cash, Currency: r.currency, OccurredAt: now},
-				Settled: true, SettlementSource: settlement, NonCashAmount: r.nonCash,
+				Settled: true, SettlementSource: settlement,
 			}, now)
 			require.True(t, result.Completed, r.rail)
 			require.Equal(t, []lineService{{Starts: start, Ends: end}}, invoiceServices(t, w, result.Invoice.ID), "%s: the plan sells the period; the adjustments sell none", r.rail)

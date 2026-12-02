@@ -249,14 +249,11 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
                 : "The payment provider collects this bill. Payment activity appears in the history below."}
             </p>
           )}
-          {invoice.provider_bills.map((bill, index) => (
-            <p key={`${bill.psp_id}:${bill.kind}:${bill.reference}:${index}`}>
-              {bill.reference || bill.kind}
-              {bill.settled_at
-                ? ` · Settled via ${bill.settlement_source} · ${formatDate(bill.settled_at)}`
-                : " · Settlement not yet verified"}
+          {invoice.source && (
+            <p>
+              {invoice.source.kind} · {invoice.source.key}
             </p>
-          ))}
+          )}
           {failure && (
             <p>
               <AdminMessage id={"Last failure: "} />

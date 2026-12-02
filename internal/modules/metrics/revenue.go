@@ -125,13 +125,14 @@ JOIN billing.balance_transactions x ON x.merchant_id = b.merchant_id AND x.invoi
 JOIN billing.credit_lots lot ON lot.merchant_id = x.merchant_id AND lot.id = x.lot_id
 ORDER BY x.created_at, x.id`
 
-	// revenueNonCashSQL: what each bill's first settled provider bill says
-	// was settled without gateway money.
-	revenueNonCashSQL = revenueScope + `SELECT DISTINCT ON (pb.invoice_id) pb.invoice_id, pb.non_cash_amount
+	// revenueNonCashSQL: what each provider bill settled without gateway
+	// money: its total less the cash it captured.
+	revenueNonCashSQL = revenueScope + `SELECT b.id, b.total - COALESCE(c.captured, 0)
 FROM bills b
-JOIN billing.provider_bills pb ON pb.merchant_id = b.merchant_id AND pb.invoice_id = b.id
-WHERE pb.settled_at IS NOT NULL
-ORDER BY pb.invoice_id, pb.settled_at, pb.created_at`
+LEFT JOIN LATERAL (SELECT sum(p.amount)::bigint AS captured FROM billing.payments p
+    WHERE p.merchant_id = b.merchant_id AND p.invoice_id = b.id AND p.reversal_kind IS NULL AND p.channel = 'rail' AND p.amount > 0
+      AND p.deleted_at IS NULL) c ON true
+WHERE (b.source_kind IS NOT NULL OR b.collection_owner <> 'engine') AND b.total > COALESCE(c.captured, 0)`
 
 	// revenueMovesSQL: the balance movements that happened in [$2, $3), with the lot
 	// each names and, for a reversal's withdrawal, whether the lot is the

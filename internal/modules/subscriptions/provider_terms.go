@@ -13,7 +13,7 @@ import (
 )
 
 // LoadProviderTerms sets each subscription's ProviderTerms at now: the
-// version of its provider schedule in force then, while it bills the
+// version of its provider terms in force then, while it bills the
 // subscription's price.
 func LoadProviderTerms(ctx context.Context, d *db.DB, subs []*models.Subscription, now time.Time) error {
 	ids := make([]uuid.UUID, 0, len(subs))

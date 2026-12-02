@@ -20,16 +20,15 @@ SELECT p.id AS payment_id, p.merchant_id, p.customer_id,
        CASE WHEN l.billing_interval_months IS NOT NULL AND l.access_duration_hours IS NULL THEN
          coalesce(o.period_ends_at, ((s.started_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC')
        WHEN l.provider_access_default THEN
-         coalesce(o.period_ends_at, ps.first_due_at, s.started_at + l.billing_interval_hours * interval '1 hour')
+         coalesce(o.period_ends_at, pt.from_due_at, s.started_at + l.billing_interval_hours * interval '1 hour')
        ELSE coalesce(o.period_starts_at, s.started_at) + l.access_duration_hours * interval '1 hour' END AS ends_at
 FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id=p.merchant_id AND o.id=p.invoice_id AND o.customer_id=p.customer_id
 JOIN billing.invoice_lines l ON l.merchant_id=o.merchant_id AND l.invoice_id=o.id
 JOIN billing.subscriptions s ON s.merchant_id=p.merchant_id AND s.customer_id=p.customer_id
   AND s.deleted_at IS NULL AND s.id=coalesce(o.subscription_id,l.subscription_id)
-LEFT JOIN billing.provider_schedules ps ON ps.merchant_id=p.merchant_id
-  AND ps.subscription_id=s.id AND ps.initial_invoice_id=o.id
-  AND ps.source_reference='order:' || o.id::text
+LEFT JOIN billing.provider_terms pt ON pt.merchant_id=p.merchant_id
+  AND pt.subscription_id=s.id AND pt.source='order:' || o.id::text
 WHERE p.deleted_at IS NULL AND p.merchant_id=$1::uuid AND p.id=$2::uuid
 )
 SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.source_type, g.source_id, g.payment_id, g.starts_at, g.ends_at, g.granted_ends_at, g.revoked_at, g.revoke_reason, g.deleted_at, g.created_at, g.updated_at, g.quantity, g.actor, g.grant_reason, g.note, g.provisional FROM billing.product_access g
@@ -155,16 +154,15 @@ SELECT p.id AS payment_id, p.merchant_id, p.customer_id,
        CASE WHEN l.billing_interval_months IS NOT NULL AND l.access_duration_hours IS NULL THEN
          coalesce(o.period_ends_at, ((s.started_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC')
        WHEN l.provider_access_default THEN
-         coalesce(o.period_ends_at, ps.first_due_at, s.started_at + l.billing_interval_hours * interval '1 hour')
+         coalesce(o.period_ends_at, pt.from_due_at, s.started_at + l.billing_interval_hours * interval '1 hour')
        ELSE coalesce(o.period_starts_at, s.started_at) + l.access_duration_hours * interval '1 hour' END AS ends_at
 FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id=p.merchant_id AND o.id=p.invoice_id AND o.customer_id=p.customer_id
 JOIN billing.invoice_lines l ON l.merchant_id=o.merchant_id AND l.invoice_id=o.id
 JOIN billing.subscriptions s ON s.merchant_id=p.merchant_id AND s.customer_id=p.customer_id
   AND s.deleted_at IS NULL AND s.id=coalesce(o.subscription_id,l.subscription_id)
-LEFT JOIN billing.provider_schedules ps ON ps.merchant_id=p.merchant_id
-  AND ps.subscription_id=s.id AND ps.initial_invoice_id=o.id
-  AND ps.source_reference='order:' || o.id::text
+LEFT JOIN billing.provider_terms pt ON pt.merchant_id=p.merchant_id
+  AND pt.subscription_id=s.id AND pt.source='order:' || o.id::text
 WHERE p.deleted_at IS NULL AND p.merchant_id=$1::uuid AND p.id=$2::uuid
 )
 SELECT EXISTS (SELECT 1 WHERE NOT EXISTS (
@@ -206,16 +204,15 @@ SELECT p.id AS payment_id, p.merchant_id, p.customer_id,
        CASE WHEN l.billing_interval_months IS NOT NULL AND l.access_duration_hours IS NULL THEN
          coalesce(o.period_ends_at, ((s.started_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC')
        WHEN l.provider_access_default THEN
-         coalesce(o.period_ends_at, ps.first_due_at, s.started_at + l.billing_interval_hours * interval '1 hour')
+         coalesce(o.period_ends_at, pt.from_due_at, s.started_at + l.billing_interval_hours * interval '1 hour')
        ELSE coalesce(o.period_starts_at, s.started_at) + l.access_duration_hours * interval '1 hour' END AS ends_at
 FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id=p.merchant_id AND o.id=p.invoice_id AND o.customer_id=p.customer_id
 JOIN billing.invoice_lines l ON l.merchant_id=o.merchant_id AND l.invoice_id=o.id
 JOIN billing.subscriptions s ON s.merchant_id=p.merchant_id AND s.customer_id=p.customer_id
   AND s.id=coalesce(o.subscription_id,l.subscription_id)
-LEFT JOIN billing.provider_schedules ps ON ps.merchant_id=p.merchant_id
-  AND ps.subscription_id=s.id AND ps.initial_invoice_id=o.id
-  AND ps.source_reference='order:' || o.id::text
+LEFT JOIN billing.provider_terms pt ON pt.merchant_id=p.merchant_id
+  AND pt.subscription_id=s.id AND pt.source='order:' || o.id::text
 WHERE p.merchant_id=$1::uuid AND p.customer_id=$2::uuid
   AND p.metadata->>'refund_access_revoked'='true'
 )

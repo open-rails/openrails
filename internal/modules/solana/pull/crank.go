@@ -352,7 +352,7 @@ func (h *Handler) recordPullAttempt(ctx context.Context, row *models.SolanaSubsc
 		MerchantID: row.MerchantID, CustomerID: plan.customerID, PSPID: plan.pspID, Rail: string(models.RailSolana),
 		Kind: attempts.RebillKind(false, plan.retryAttempts), Owner: attempts.OwnerOf(plan.policy),
 		Answer: decline.Evidence{Code: code, Text: text}, Amount: plan.fiatAmount, Currency: plan.currency, At: h.now(),
-		SubscriptionID: &row.SubscriptionID, Cycle: &attempts.Cycle{SubscriptionID: row.SubscriptionID, DueAt: *plan.periodEnd},
+		SubscriptionID: &row.SubscriptionID, Renewal: &attempts.Renewal{SubscriptionID: row.SubscriptionID, DueAt: *plan.periodEnd},
 		ProviderIntentID: intent, Step: "pull",
 	}); err != nil {
 		return err

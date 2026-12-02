@@ -1496,7 +1496,6 @@ export const billingAdminMessages = {
   "Refused": "Refused",
   "Error": "Error",
   "Missed": "Missed",
-  "Collected by its provider": "Collected by its provider",
   "A retry": "A retry",
   "The member's retry": "The member's retry",
   "A new card": "A new card",

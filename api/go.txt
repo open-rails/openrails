@@ -1191,6 +1191,7 @@ pkg openrails/billing, func LookupErrorCode(ErrorCode) (ErrorCodeInfo, bool)
 pkg openrails/billing, func MRRRiskReasons() []MRRRiskReason
 pkg openrails/billing, func NewCard(string, int, int, string) (*Card, error)
 pkg openrails/billing, func NewPriceID(string, string, int64) (PriceID, error)
+pkg openrails/billing, func NewRenewalID(SubscriptionID, time.Time) RenewalID
 pkg openrails/billing, func NormalizeMerchantSlug(string) string
 pkg openrails/billing, func ParseAlertWebhookID(string) (AlertWebhookID, error)
 pkg openrails/billing, func ParseBalanceTransactionID(string) (BalanceTransactionID, error)
@@ -1444,7 +1445,6 @@ pkg openrails/billing, method (RefundReason) Valid() bool
 pkg openrails/billing, method (RenewalID) IsZero() bool
 pkg openrails/billing, method (RenewalID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (RenewalID) String() string
-pkg openrails/billing, method (RenewalID) UUID() uuid.UUID
 pkg openrails/billing, method (RunID) IsZero() bool
 pkg openrails/billing, method (RunID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (RunID) String() string
@@ -2660,9 +2660,9 @@ pkg openrails/billing, type Invoice struct, PayURL *string `json:"pay_url"`
 pkg openrails/billing, type Invoice struct, PayURLExpiresAt *time.Time `json:"pay_url_expires_at"`
 pkg openrails/billing, type Invoice struct, Payment PaymentState `json:"payment"`
 pkg openrails/billing, type Invoice struct, PaymentOptions []PaymentOption `json:"payment_options"`
-pkg openrails/billing, type Invoice struct, ProviderBills []InvoiceProviderBill `json:"provider_bills"`
 pkg openrails/billing, type Invoice struct, Renewal *InvoiceRenewal `json:"renewal"`
 pkg openrails/billing, type Invoice struct, SavedPaymentMethods bool `json:"saved_payment_methods"`
+pkg openrails/billing, type Invoice struct, Source *InvoiceSource `json:"source"`
 pkg openrails/billing, type Invoice struct, Status InvoiceStatus `json:"status"`
 pkg openrails/billing, type Invoice struct, SuccessURL *string `json:"success_url"`
 pkg openrails/billing, type Invoice struct, Total int64 `json:"total,string"`
@@ -2725,18 +2725,14 @@ pkg openrails/billing, type InvoiceProfile struct, Memo string `json:"memo"`
 pkg openrails/billing, type InvoiceProfile struct, NetTermsDays int `json:"net_terms_days"`
 pkg openrails/billing, type InvoiceProfile struct, PONumber string `json:"po_number"`
 pkg openrails/billing, type InvoiceProfile struct, Tax map[string]any `json:"tax"`
-pkg openrails/billing, type InvoiceProviderBill struct
-pkg openrails/billing, type InvoiceProviderBill struct, Kind string `json:"kind"`
-pkg openrails/billing, type InvoiceProviderBill struct, NonCashAmount int64 `json:"non_cash_amount,string"`
-pkg openrails/billing, type InvoiceProviderBill struct, PSPID PSPID `json:"psp_id"`
-pkg openrails/billing, type InvoiceProviderBill struct, Reference string `json:"reference"`
-pkg openrails/billing, type InvoiceProviderBill struct, SettledAt *time.Time `json:"settled_at"`
-pkg openrails/billing, type InvoiceProviderBill struct, SettlementSource *string `json:"settlement_source"`
 pkg openrails/billing, type InvoiceRenewal struct
 pkg openrails/billing, type InvoiceRenewal struct, DueAt time.Time `json:"due_at"`
 pkg openrails/billing, type InvoiceRenewal struct, PeriodEndsAt time.Time `json:"period_ends_at"`
 pkg openrails/billing, type InvoiceRenewal struct, PeriodStartsAt time.Time `json:"period_starts_at"`
 pkg openrails/billing, type InvoiceRenewal struct, SubscriptionID SubscriptionID `json:"subscription_id"`
+pkg openrails/billing, type InvoiceSource struct
+pkg openrails/billing, type InvoiceSource struct, Key string `json:"key"`
+pkg openrails/billing, type InvoiceSource struct, Kind string `json:"kind"`
 pkg openrails/billing, type InvoiceStatus string
 pkg openrails/billing, type InvoiceUsage struct
 pkg openrails/billing, type InvoiceUsage struct, AmountDue int64 `json:"amount_due,string"`
@@ -3531,7 +3527,6 @@ pkg openrails/billing, type PaymentAttempt struct, CardEntry string `json:"card_
 pkg openrails/billing, type PaymentAttempt struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type PaymentAttempt struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
 pkg openrails/billing, type PaymentAttempt struct, CustomerID CustomerID `json:"customer_id"`
-pkg openrails/billing, type PaymentAttempt struct, CycleID *RenewalID `json:"cycle_id"`
 pkg openrails/billing, type PaymentAttempt struct, DeclineCause DeclineCause `json:"decline_cause"`
 pkg openrails/billing, type PaymentAttempt struct, ID PaymentAttemptID `json:"id"`
 pkg openrails/billing, type PaymentAttempt struct, InvoiceID *InvoiceID `json:"invoice_id"`
@@ -3548,6 +3543,7 @@ pkg openrails/billing, type PaymentAttempt struct, PaymentID *PaymentID `json:"p
 pkg openrails/billing, type PaymentAttempt struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
 pkg openrails/billing, type PaymentAttempt struct, Rail Rail `json:"rail"`
 pkg openrails/billing, type PaymentAttempt struct, Reason DeclineReason `json:"reason"`
+pkg openrails/billing, type PaymentAttempt struct, RenewalDueAt *time.Time `json:"renewal_due_at"`
 pkg openrails/billing, type PaymentAttempt struct, ResponseCode string `json:"response_code"`
 pkg openrails/billing, type PaymentAttempt struct, ResponseText string `json:"response_text"`
 pkg openrails/billing, type PaymentAttempt struct, SentInitialTransactionID string `json:"sent_initial_transaction_id"`
@@ -3561,7 +3557,6 @@ pkg openrails/billing, type PaymentAttemptListParams struct, AVSResult []string 
 pkg openrails/billing, type PaymentAttemptListParams struct, CVVResult []string `form:"cvv_result,comma"`
 pkg openrails/billing, type PaymentAttemptListParams struct, CardEntry []string `form:"card_entry,comma"`
 pkg openrails/billing, type PaymentAttemptListParams struct, CustomerID CustomerID `form:"customer_id"`
-pkg openrails/billing, type PaymentAttemptListParams struct, CycleID RenewalID `form:"cycle_id"`
 pkg openrails/billing, type PaymentAttemptListParams struct, DeclineCause []DeclineCause `form:"decline_cause,comma"`
 pkg openrails/billing, type PaymentAttemptListParams struct, IDs []PaymentAttemptID `form:"ids,comma"`
 pkg openrails/billing, type PaymentAttemptListParams struct, InvoiceID InvoiceID `form:"invoice_id"`
@@ -3572,6 +3567,7 @@ pkg openrails/billing, type PaymentAttemptListParams struct, Owner []string `for
 pkg openrails/billing, type PaymentAttemptListParams struct, PSPID PSPID `form:"psp_id"`
 pkg openrails/billing, type PaymentAttemptListParams struct, PaymentID PaymentID `form:"payment_id"`
 pkg openrails/billing, type PaymentAttemptListParams struct, Reason []string `form:"reason,comma"`
+pkg openrails/billing, type PaymentAttemptListParams struct, RenewalDueAt time.Time `form:"renewal_due_at"`
 pkg openrails/billing, type PaymentAttemptListParams struct, ResponseCode []string `form:"response_code,comma"`
 pkg openrails/billing, type PaymentAttemptListParams struct, Since time.Time `form:"since"`
 pkg openrails/billing, type PaymentAttemptListParams struct, Source []string `form:"source,comma"`
@@ -4085,7 +4081,9 @@ pkg openrails/billing, type Renewal struct, PSPID PSPID `json:"psp_id"`
 pkg openrails/billing, type Renewal struct, Rail Rail `json:"rail"`
 pkg openrails/billing, type Renewal struct, RecoveredBy string `json:"recovered_by"`
 pkg openrails/billing, type Renewal struct, SubscriptionID SubscriptionID `json:"subscription_id"`
-pkg openrails/billing, type RenewalID [16]byte
+pkg openrails/billing, type RenewalID struct
+pkg openrails/billing, type RenewalID struct, DueAt time.Time
+pkg openrails/billing, type RenewalID struct, Subscription SubscriptionID
 pkg openrails/billing, type RenewalListParams struct
 pkg openrails/billing, type RenewalListParams struct, DueSince time.Time `form:"due_since"`
 pkg openrails/billing, type RenewalListParams struct, DueUntil time.Time `form:"due_until"`

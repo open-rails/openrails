@@ -292,20 +292,9 @@ func (s *Service) attachLines(ctx context.Context, q *gen.Queries, merchantID uu
 	for _, l := range lines {
 		byInvoice[l.InvoiceID] = append(byInvoice[l.InvoiceID], l)
 	}
-	bills, err := q.ListProviderBillsForInvoices(ctx, gen.ListProviderBillsForInvoicesParams{MerchantID: merchantID, InvoiceIds: ids})
-	if err != nil {
-		return nil, err
-	}
-	billsByInvoice := map[uuid.UUID][]billing.InvoiceProviderBill{}
-	for _, bill := range bills {
-		billsByInvoice[bill.InvoiceID] = append(billsByInvoice[bill.InvoiceID], billing.InvoiceProviderBill{
-			PSPID: billing.PSPID(bill.PspID), Kind: bill.SourceKind, Reference: bill.ProviderReference,
-			SettlementSource: bill.SettlementSource, NonCashAmount: bill.NonCashAmount, SettledAt: bill.SettledAt,
-		})
-	}
 	out := make([]*Invoice, len(rows))
 	for i, r := range rows {
-		out[i] = &Invoice{BillingInvoice: r, Lines: byInvoice[r.ID], PriceReferences: refs, ProviderBills: billsByInvoice[r.ID]}
+		out[i] = &Invoice{BillingInvoice: r, Lines: byInvoice[r.ID], PriceReferences: refs}
 	}
 	return out, nil
 }

@@ -179,19 +179,12 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 		if invoice.AmountOffStripe > math.MaxInt64-credit || invoice.AmountOffStripe+credit < remaining {
 			return bill, nil, errors.New("Stripe invoice total is not covered by verified settlement")
 		}
-		// Preserve the explicitly applied credit/out-of-band allocation.
-		// Later cash is another real movement, not evidence that this
-		// historical non-cash settlement shrank by the same amount.
+		// How Stripe settled what cash did not: its invoice's total less
+		// its captured cash is non-cash.
 		noncash := min(invoice.Total, invoice.AmountOffStripe+credit)
-		if bill.NonCashAmount, err = moneyutil.RailMinorToNative(invoice.Currency, moneyutil.Cents(noncash)); err != nil {
-			return bill, nil, err
-		}
 		switch {
 		case noncash == 0:
 			bill.SettlementSource = "cash"
-			if bill.Total == 0 {
-				bill.SettlementSource = "cash"
-			}
 		case cash > 0 || invoice.AmountOffStripe > 0 && credit > 0:
 			bill.SettlementSource = "mixed"
 		case invoice.AmountOffStripe > 0:
@@ -219,8 +212,8 @@ func RecordStripeBill(ctx context.Context, d *db.DB, sub *models.Subscription, i
 			bill.ExistingInvoiceID = &parsed
 		}
 	}
-	settled, source, noncash := bill.Settled, bill.SettlementSource, bill.NonCashAmount
-	bill.Settled, bill.SettlementSource, bill.NonCashAmount = false, "", 0
+	settled, source := bill.Settled, bill.SettlementSource
+	bill.Settled, bill.SettlementSource = false, ""
 	var result observed.Result
 	var created, paymentCreated, completed bool
 	for _, receipt := range receipts {
@@ -232,7 +225,7 @@ func RecordStripeBill(ctx context.Context, d *db.DB, sub *models.Subscription, i
 		paymentCreated = paymentCreated || result.PaymentCreated
 		completed = completed || result.Completed
 	}
-	bill.Settled, bill.SettlementSource, bill.NonCashAmount = settled, source, noncash
+	bill.Settled, bill.SettlementSource = settled, source
 	result, err = observed.Record(ctx, d, bill, now)
 	result.Created = result.Created || created
 	result.PaymentCreated = result.PaymentCreated || paymentCreated

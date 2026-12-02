@@ -3,6 +3,7 @@ package reconcile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -19,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/retention"
 )
 
 // backfillSubscriptionPayments imports a subscription's provider-observed
@@ -63,6 +65,11 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 		if t.StripeBill == nil && t.Type == TransactionTypeDecline && sub.Rail == models.RailStripe {
 			continue
 		}
+		// A decline is placed by its attempt, which names its invoice: one
+		// older than the attempts kept is placed nowhere.
+		if t.StripeBill == nil && !t.Success && t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
+			continue
+		}
 		var result observed.Result
 		done := false
 		err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -105,7 +112,11 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			var bill observed.Bill
 			if history.Bill != nil {
 				bill = *history.Bill
-			} else if bill, err = observed.ScheduleBill(ctx, d, current, receipt); err != nil {
+			} else if bill, err = observed.ScheduleBill(ctx, d, current, receipt); errors.Is(err, observed.ErrCyclePaid) {
+				// A decline of a paid cycle no attempt places bills nothing.
+				done = true
+				return nil
+			} else if err != nil {
 				return err
 			}
 			if t.Success {
@@ -132,6 +143,9 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			// Settled history renews nothing: only a cycle bill is renewal evidence.
 			if history.Bill == nil {
 				t.ObservedBill = &bill
+				if bill.SourceKind == observed.SourceCycle {
+					t.PlacedInvoice = &result.Invoice.ID
+				}
 			}
 			return nil
 		})

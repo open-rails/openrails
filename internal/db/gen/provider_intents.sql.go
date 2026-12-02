@@ -1348,12 +1348,11 @@ SELECT EXISTS (
     AND (COALESCE(i.result_evidence->>'needs_qualification', 'false') = 'true'
       OR NOT COALESCE(i.result_evidence->>'transaction_id' = i.result_evidence->>'reverted_transaction_id', false))
     AND NOT EXISTS (
-      SELECT 1 FROM billing.provider_bills b
-      JOIN billing.invoices o ON o.merchant_id=b.merchant_id AND o.id=b.invoice_id
+      SELECT 1 FROM billing.invoices o
       JOIN billing.payments p ON p.merchant_id=o.merchant_id AND p.invoice_id=o.id
-      WHERE b.merchant_id=i.merchant_id AND b.psp_id=i.psp_id
-        AND b.source_kind='solana_pull' AND b.source_key=i.id::text
-        AND b.settled_at IS NOT NULL AND o.collection_owner='engine'
+      WHERE o.merchant_id=i.merchant_id AND o.psp_id=i.psp_id
+        AND o.source_kind='solana_pull' AND o.source_key=i.id::text
+        AND o.collection_owner='engine'
         AND p.psp_id=i.psp_id AND p.subscription_id=i.subscription_id
         AND p.transaction_id=i.result_evidence->>'transaction_id'
         AND p.channel = 'rail' AND p.amount > 0 AND p.deleted_at IS NULL

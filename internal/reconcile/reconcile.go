@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -149,7 +151,10 @@ type RemoteSubscription struct {
 
 // RemoteTransaction is one charge-level event as the rail declares it.
 type RemoteTransaction struct {
-	ObservedBill                   *observed.Bill            `json:"-"`
+	ObservedBill *observed.Bill `json:"-"`
+	// PlacedInvoice is the cycle invoice a backfill placed the receipt on:
+	// its attempt names it, so a replay binds it there.
+	PlacedInvoice                  *uuid.UUID                `json:"-"`
 	StripeBill                     *subscriptions.StripeBill `json:"stripe_bill,omitempty"`
 	NextBillingAt                  *time.Time                `json:"next_billing_at,omitempty"`
 	BillPeriodStart, BillPeriodEnd *time.Time                `json:"-"`

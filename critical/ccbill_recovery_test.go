@@ -200,7 +200,7 @@ func TestCCBillRecovery(t *testing.T) {
 			"its MRR takes the price, and adds nothing while no source has recorded its start")
 		require.Zero(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'level'", id), "no level until DataLink's history states its start")
 		require.Zero(t, mrrCount(t, a.world, a.alpha.MerchantID().UUID(), "mrr_ln", "subscription_id = $2", id), "in no movement until then")
-		require.Equal(t, 1, recoveryCount(t, a.world, "provider_schedules", "subscription_id = $2 AND source_reference = 'ccbill_renewal:0912233445500000101' AND cadence_hours = 720", id),
+		require.Equal(t, 1, recoveryCount(t, a.world, "provider_terms", "subscription_id = $2 AND source = 'ccbill_renewal:0912233445500000101' AND cadence_hours = 720", id),
 			"the renewal states the schedule")
 
 		// CCBill's next renewal bills the schedule the first one stated.
@@ -236,7 +236,7 @@ func TestCCBillRecovery(t *testing.T) {
 			require.Equal(t, 1, recoveryCount(t, a.world, "operator_finding_records", "finding_type = 'import.subscription.unreadable' AND cleared_at IS NULL AND subject_key = $2",
 				"subscription:"+sub.ID.UUID().String()), "an operator is told to pick the price, once for the terms")
 		}
-		require.Zero(t, recoveryCount(t, a.world, "provider_schedules", "true"), "no schedule is inferred")
+		require.Zero(t, recoveryCount(t, a.world, "provider_terms", "true"), "no schedule is inferred")
 	})
 
 	t.Run("OR-J56-S04/ccbill-datalink-history-names-prices-and-reasons-read-back-to-the-earliest-start-waiting", func(t *testing.T) {

@@ -263,30 +263,6 @@ func (q *Queries) DeleteOrphanRunLeases(ctx context.Context, arg DeleteOrphanRun
 	return result.RowsAffected(), nil
 }
 
-const deleteProviderListedRebillsBefore = `-- name: DeleteProviderListedRebillsBefore :execrows
-DELETE FROM billing.provider_listed_rebills
-WHERE ctid IN (
-    SELECT e.ctid FROM billing.provider_listed_rebills e
-    WHERE e.merchant_id = $1::uuid AND e.listed_at < $2::timestamptz
-    ORDER BY e.listed_at
-    LIMIT $3::int
-)
-`
-
-type DeleteProviderListedRebillsBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-func (q *Queries) DeleteProviderListedRebillsBefore(ctx context.Context, arg DeleteProviderListedRebillsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteProviderListedRebillsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteReleasedParksBefore = `-- name: DeleteReleasedParksBefore :execrows
 DELETE FROM billing.parked_provider_subscriptions
 WHERE merchant_id = $1::uuid
@@ -408,12 +384,6 @@ FROM (
         AND pa.attempted_at < $4::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT rc.merchant_id AS mid
-       FROM billing.rebill_cycles rc
-      WHERE ($1::uuid IS NULL OR rc.merchant_id > $1::uuid)
-        AND rc.due_at < $4::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
     (SELECT DISTINCT sc.merchant_id AS mid
        FROM billing.subscription_changes sc
       WHERE ($1::uuid IS NULL OR sc.merchant_id > $1::uuid)
@@ -493,17 +463,11 @@ FROM (
         AND la.source_id IS NOT NULL AND la.window_starts_at < $13::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT lr.merchant_id AS mid
-       FROM billing.provider_listed_rebills lr
-      WHERE ($1::uuid IS NULL OR lr.merchant_id > $1::uuid)
-        AND lr.listed_at < $14::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE ($1::uuid IS NULL OR ut.merchant_id > $1::uuid)
         AND ut.lease_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND ut.period_ends_at < $15::timestamptz
+        AND ut.period_ends_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)
 ) q
 ORDER BY q.mid
@@ -524,7 +488,6 @@ type ListRetentionWorkMerchantsParams struct {
 	ParkCutoff               time.Time
 	LimitWindowCutoff        time.Time
 	ReplayCutoff             time.Time
-	ListedRebillCutoff       time.Time
 	UsageTotalsCutoff        time.Time
 }
 
@@ -547,7 +510,6 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.ParkCutoff,
 		arg.LimitWindowCutoff,
 		arg.ReplayCutoff,
-		arg.ListedRebillCutoff,
 		arg.UsageTotalsCutoff,
 	)
 	if err != nil {

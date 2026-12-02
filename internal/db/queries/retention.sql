@@ -18,12 +18,6 @@ FROM (
         AND pa.attempted_at < sqlc.arg(attempt_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT rc.merchant_id AS mid
-       FROM billing.rebill_cycles rc
-      WHERE (sqlc.narg(after)::uuid IS NULL OR rc.merchant_id > sqlc.narg(after)::uuid)
-        AND rc.due_at < sqlc.arg(attempt_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
     (SELECT DISTINCT sc.merchant_id AS mid
        FROM billing.subscription_changes sc
       WHERE (sqlc.narg(after)::uuid IS NULL OR sc.merchant_id > sqlc.narg(after)::uuid)
@@ -101,12 +95,6 @@ FROM (
        FROM billing.limit_windows la
       WHERE (sqlc.narg(after)::uuid IS NULL OR la.merchant_id > sqlc.narg(after)::uuid)
         AND la.source_id IS NOT NULL AND la.window_starts_at < sqlc.arg(replay_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT lr.merchant_id AS mid
-       FROM billing.provider_listed_rebills lr
-      WHERE (sqlc.narg(after)::uuid IS NULL OR lr.merchant_id > sqlc.narg(after)::uuid)
-        AND lr.listed_at < sqlc.arg(listed_rebill_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT ut.merchant_id AS mid
@@ -275,15 +263,6 @@ WHERE ctid IN (
     SELECT e.ctid FROM billing.webhook_health_daily e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.day_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY e.day_at
-    LIMIT sqlc.arg(row_limit)::int
-);
-
--- name: DeleteProviderListedRebillsBefore :execrows
-DELETE FROM billing.provider_listed_rebills
-WHERE ctid IN (
-    SELECT e.ctid FROM billing.provider_listed_rebills e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.listed_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY e.listed_at
     LIMIT sqlc.arg(row_limit)::int
 );
 

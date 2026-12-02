@@ -173,17 +173,6 @@ func (q *Queries) CountMerchantRowsRailCustomers(ctx context.Context, merchantID
 	return count, err
 }
 
-const countMerchantRowsRebillCycles = `-- name: CountMerchantRowsRebillCycles :one
-SELECT count(*) FROM billing.rebill_cycles WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsRebillCycles(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsRebillCycles, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countMerchantRowsSolanaPayReceipts = `-- name: CountMerchantRowsSolanaPayReceipts :one
 SELECT count(*) FROM billing.solana_pay_receipts WHERE merchant_id = $1
 `
@@ -336,15 +325,6 @@ DELETE FROM billing.psp_customers WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsRailCustomers(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsRailCustomers, merchantID)
-	return err
-}
-
-const purgeMerchantRowsRebillCycles = `-- name: PurgeMerchantRowsRebillCycles :exec
-DELETE FROM billing.rebill_cycles WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsRebillCycles(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsRebillCycles, merchantID)
 	return err
 }
 

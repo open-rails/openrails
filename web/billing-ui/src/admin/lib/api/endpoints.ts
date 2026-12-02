@@ -151,7 +151,7 @@ export const ATTEMPT_FILTERS = [
   "payment_id",
   "invoice_id",
   "subscription_id",
-  "cycle_id",
+  "renewal_due_at",
   "transaction_id",
   "since",
   "until",

@@ -493,6 +493,21 @@
       "name": "A verification queued while its PSP's reads job sleeps on a failed row's backoff, its notification missed (the listener down), is read by the job the same billing pass's retry scan wakes, not when the sleep ends"
     },
     {
+      "id": "OR-J15-S127",
+      "journey": "J15",
+      "name": "NMI declines a schedule's renewal (its cycle's invoice opens) and OpenRails' own retry collects it; a later read of NMI's transactions meets the decline again and binds it to that cycle's invoice by its attempt's renewal: no invoice for the next cycle, no unresolved bill, the period unchanged"
+    },
+    {
+      "id": "OR-J15-S128",
+      "journey": "J15",
+      "name": "An NMI cycle whose charge NMI voided is decided missed (provider_reversed) once; when NMI's index later hides the void, the verifier's next read of the moved schedule decides nothing again, charges nothing and raises no second finding; the miss changes no status: the member is unknown and her MRR unconfirmed"
+    },
+    {
+      "id": "OR-J15-S129",
+      "journey": "J15",
+      "name": "An NMI monthly schedule anchored on the 31st renews on January 31 and declines on February 28 in one read: the decline attempts the February 28 cycle and names its invoice; a later read with NMI's next approved charge replays the decline to that invoice, books the charge on it and pays the subscription through March 31; GetRenewal reads the renewal by its subscription and due, collected at its terms' amount"
+    },
+    {
       "id": "OR-J15-S07",
       "journey": "J15",
       "name": "A burst of automatic verification reads only flagged NMI subscriptions with their own PSP's credentials"
@@ -3800,12 +3815,12 @@
     {
       "id": "OR-J53-S17",
       "journey": "J53",
-      "name": "An NMI member's two renewals came due 20 and 50 days ago with no attempt or miss recorded: rebills reads both unobserved, never lost; rebill, first-try and dunning recovery rates have none to count; the renewals list says unobserved and its lost filter finds none"
+      "name": "An NMI member whose provider collected its renewals with no attempt or miss recorded has no renewal: rebills counts none, none lost; rebill, first-try and dunning recovery rates have none to count; the renewals list holds none, its lost filter finds none, and unobserved is no outcome"
     },
     {
       "id": "OR-J53-S18",
       "journey": "J53",
-      "name": "A member's only renewal history in the three months before the next 30 days is two unobserved renewals: expected_rebill_rate is null, expected_involuntary_rate and expected_cancel_rate are known and zero, so expected_renewal_revenue is the renewal due in full, known, and the overview's forecast reads the same"
+      "name": "A member with no renewal history in the three months before the next 30 days: expected_rebill_rate is null, expected_involuntary_rate and expected_cancel_rate are known and zero, so expected_renewal_revenue is the renewal due in full, known, and the overview's forecast reads the same"
     },
     {
       "id": "OR-J53-S19",
@@ -4321,6 +4336,11 @@
       "id": "OR-J41-S36",
       "journey": "J41",
       "name": "A provider's discount on a bill with a credit line reduces the other lines alone: the lot keeps its own price"
+    },
+    {
+      "id": "OR-J41-S38",
+      "journey": "J41",
+      "name": "A checkout buying two subscriptions is one paid invoice OpenRails issued (no provider source) whose two lines each bill their own subscription; sent again with its key it records no second invoice, payment or subscription"
     },
     {
       "id": "OR-J40-S10",
@@ -5030,7 +5050,7 @@
     {
       "id": "OR-J38-S94",
       "journey": "J38",
-      "name": "A CCBill rebill callback reusing a transaction id DataLink lists under another subscription is raised, with that listing as evidence"
+      "name": "A CCBill rebill callback reusing a transaction id DataLink lists under another subscription is raised: a listing under another subscription confirms nothing"
     },
     {
       "id": "OR-J38-S97",
@@ -5918,6 +5938,21 @@
       "name": "One run reads a PSP at a time: while a psp_reads run holds the PSP's NMI read of a schedule's record, another run of the PSP's job that begins, even one whose job was queued before it, snoozes rather than reading beside it, and NMI is asked for the record once; once NMI answers, the first run reads the schedule"
     },
     {
+      "id": "OR-J60-S44",
+      "journey": "J60",
+      "name": "An NMI member's product is renamed, then NMI's record bills $12.00 a week from its next charge and a read accepts it as a new version; the renewal NMI charges is billed on those terms and its line keeps the name the member accepted, never the rename"
+    },
+    {
+      "id": "OR-J60-S45",
+      "journey": "J60",
+      "name": "CCBill's RenewalFailure delivered after the retry that paid its cycle bills nothing and is still that renewal's attempt: the membership stays active and its one renewal holds both attempts, first declined, collected"
+    },
+    {
+      "id": "OR-J60-S46",
+      "journey": "J60",
+      "name": "CCBill's declined rebill and the retry that pays it are dated from their cycle's start, not the paid-through: the membership's one renewal holds both attempts, first declined, collected"
+    },
+    {
       "id": "OR-J61-S01",
       "journey": "J61",
       "name": "A book lands customers, card references, provider subscriptions unverified awaiting their provider's read with no start or period, ended ones canceled with no defaulted reason, comps and their access, records each source id, queues a read of what it created, and books no money and no provider write"
@@ -6201,6 +6236,11 @@
       "id": "OR-J38-S126",
       "journey": "J38",
       "name": "The console's subscriptions Started from and Started to are days in the viewer's time zone, the one the list shows its dates in, and both are inclusive: a subscription is found from and to the day the list shows it started, and not the day before or after"
+    },
+    {
+      "id": "OR-J38-S127",
+      "journey": "J38",
+      "name": "A CCBill rebill a DataLink read lists before its callback arrives is recorded by the read; the callback that follows adds nothing to confirm and, 37 hours on, raises no pull.charge.unconfirmed"
     },
     {
       "id": "OR-J38-S122",
