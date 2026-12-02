@@ -559,8 +559,11 @@ func (r *run) method(ctx context.Context, d *db.DB, id uuid.UUID) *billing.Forec
 // holds ends; held rebills select no charge; disarmed actions hold ends.
 func (r *run) passBlockers(category billing.ForecastCategory) []billing.PendingActionBlocker {
 	var causes []blocks.Cause
-	if p := r.current.Posture(); p.ReadOnly() || p.Limited() && category != billing.ForecastChange {
-		causes = append(causes, blocks.MerchantWrites)
+	switch p := r.current.Posture(); {
+	case p.ReadOnly():
+		causes = append(causes, blocks.MerchantReadonly)
+	case p.Limited() && category != billing.ForecastChange:
+		causes = append(causes, blocks.MerchantLimited)
 	}
 	if category == billing.ForecastCharge && r.current.RebillsHeld {
 		causes = append(causes, blocks.MerchantRebills)
@@ -568,7 +571,7 @@ func (r *run) passBlockers(category billing.ForecastCategory) []billing.PendingA
 	if category == billing.ForecastEnd && !r.current.DestructiveArmed {
 		causes = append(causes, blocks.MerchantDestructive)
 	}
-	return blockersOf(causes, r.current)
+	return blockersOf(causes)
 }
 
 // systemWriteBlockers are the controls that hold a system operation of

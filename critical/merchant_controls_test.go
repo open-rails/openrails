@@ -93,7 +93,7 @@ func heldByWrites(t *testing.T, w *world, n int, reason string) bool {
 		return false
 	}
 	for _, d := range held {
-		if d.Status != "pending" || d.BlockedBy == nil || *d.BlockedBy != "merchant.writes" || d.Reason == nil || !strings.HasPrefix(*d.Reason, "write posture readonly") || !strings.Contains(*d.Reason, reason) {
+		if d.Status != "pending" || d.BlockedBy == nil || *d.BlockedBy != "merchant.readonly" || d.Reason == nil || !strings.HasPrefix(*d.Reason, "write posture readonly") || !strings.Contains(*d.Reason, reason) {
 			return false
 		}
 	}
@@ -406,7 +406,7 @@ func TestMerchantControls(t *testing.T) {
 				waits := logged(t, logs, waiting)
 				require.Len(t, waits, 1, "the merchant's held operations log once: %s", logs.text())
 				require.Equal(t, a.alpha.MerchantID().String(), waits[0]["merchant_id"])
-				require.Equal(t, "merchant.writes", waits[0]["cause"])
+				require.Equal(t, "merchant.readonly", waits[0]["cause"])
 				for _, record := range logged(t, logs, "intent parked (stays pending)") {
 					require.NotEqual(t, "nmi_delete_subscription", record["intent_type"], "a held delete logs no park of its own")
 				}

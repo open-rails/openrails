@@ -260,7 +260,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 				return fmt.Errorf("resolve held terminal outcome for %s: %w", s.ID, err)
 			}
 			// Ended by any route, it no longer waits on a control.
-			for _, cause := range []blocks.Cause{blocks.MerchantDestructive, blocks.MerchantWrites} {
+			for _, cause := range []blocks.Cause{blocks.MerchantDestructive, blocks.MerchantLimited} {
 				if _, err := findings.Clear(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), cause.FindingType(), heldSubject(s.ID)); err != nil {
 					return fmt.Errorf("resolve held outcome of %s: %w", s.ID, err)
 				}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -160,8 +161,10 @@ func Impact(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cau
 // Remedy is what fixes cause, in plain words.
 func Remedy(cause Cause) string {
 	switch cause.Kind() {
-	case KindWrites:
-		return "Provider operations wait for the merchant's writes: raise them (`openrails merchant writes full`, or `limited` for what a person asked for) once it is safe; they then run at once."
+	case KindReadonly:
+		return "Provider operations wait for the merchant's readonly writes: raise them (`openrails merchant writes limited` for what a person asked for, `full` for all) once it is safe; they then run at once."
+	case KindLimited:
+		return "Operations OpenRails initiates wait for the merchant's limited writes: set them full (`openrails merchant writes full`), or approve each pending action, once it is safe; they then run at once."
 	case KindRebills:
 		return "Charges OpenRails initiates wait while the merchant's rebills are held: release them (`openrails merchant rebills release`) once it is safe; they then run at once."
 	case KindDestructive:
@@ -177,26 +180,43 @@ func Remedy(cause Cause) string {
 // QueueDue runs the merchant's due work now, in the transaction q runs in:
 // a change of its controls released the renewals and endings they held,
 // which do not wait for the hour.
+//
+// A burst of changes queues one run; a run already going, which may have
+// read before this change, gets one after it.
 func QueueDue(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) error {
-	if _, err := db.InsertRiverJobWith(ctx, q, DueArgs{MerchantID: merchantID}, nil); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
-		return fmt.Errorf("queue the merchant's due work: %w", err)
+	args := DueArgs{MerchantID: merchantID}
+	opts := args.InsertOpts()
+	for range 4 {
+		res, err := db.InsertRiverJobWith(ctx, q, args, &opts)
+		if errors.Is(err, db.ErrNoRiverProducer) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("queue the merchant's due work: %w", err)
+		}
+		if res == nil || !res.UniqueSkippedAsDuplicate || res.Job == nil || res.Job.State != rivertype.JobStateRunning {
+			return nil
+		}
+		args.After = res.Job.ID
 	}
-	return nil
+	return fmt.Errorf("queue the merchant's due work: runs already going for merchant %s", merchantID)
 }
 
 // DueKind runs one merchant's due work now: queued by a change of its
 // controls, so what waited on the switch does not wait for the hour.
 const DueKind = "openrails.merchant_due"
 
-// DueArgs names the merchant.
+// DueArgs names the merchant. After is the run already going when it was
+// queued: it may have read before the change that queued this one.
 type DueArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
+	After      int64     `json:"after,omitempty" river:"unique"`
 }
 
 func (DueArgs) Kind() string { return DueKind }
 
-// InsertOpts: each release runs its own, as one already running may have
-// read the controls before it.
+// InsertOpts keep one run per merchant waiting.
 func (DueArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", MaxAttempts: 3}
+	return river.InsertOpts{Queue: "billing", MaxAttempts: 3, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
+		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
 }

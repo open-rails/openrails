@@ -119,7 +119,7 @@ func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.Billin
 		return parkedBeforeEffect(fmt.Sprintf("nmi rail is not armed for provider %q", intent.Rail))
 	}
 	if client.ReadOnly {
-		return beforeEffect(ReadOnlyClient("nmi client is read-only (readonly write posture)"))
+		return parkedBeforeEffect("nmi client is read-only (readonly write posture)")
 	}
 	if outcome, settled, err := h.settled(ctx, client, p); err != nil {
 		return Retryable("nmi read before the update failed: " + err.Error())

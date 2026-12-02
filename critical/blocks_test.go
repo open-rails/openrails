@@ -282,7 +282,7 @@ func TestBlocks(t *testing.T) {
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		require.Equal(t, billing.PaymentMethodRemovalPending, readCardRemoval(t, raw).Status)
-		require.True(t, allBlocked(t, a.world, "nmi_vault_delete", 1, "merchant.writes"), "the removal waits on the writes")
+		require.True(t, allBlocked(t, a.world, "nmi_vault_delete", 1, "merchant.readonly"), "the removal waits on the readonly writes")
 		require.Len(t, journal.core.Vaults(), 1, "nothing reaches NMI")
 		f := causeFinding(t, a.alpha, "life.block.writes")
 		require.Equal(t, map[string]any{"nmi_vault_delete": float64(1)}, f.Evidence["by_type"])
@@ -295,5 +295,74 @@ func TestBlocks(t *testing.T) {
 			return len(ops) == 1 && ops[0].Status == "succeeded"
 		}, 20*time.Second, 50*time.Millisecond, "the removal is recorded done")
 		require.True(t, findingClosed(t, a.alpha, f.ID))
+	})
+
+	t.Run("OR-J62-S06/a-customer-cancel-held-by-readonly-writes-runs-once-they-are-limited", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		deleteAt, schedules := canceledNMIMemberships(t, a, p)
+		operator(t, a.world, "writes", "readonly", "alpha", "processor review")
+		fleet := quietFleet(t, a.world)
+		advanceTo(a.world, deleteAt.Add(time.Minute))
+		require.Eventually(t, func() bool {
+			wakeOperations(t, fleet)
+			return allBlocked(t, a.world, "nmi_delete_subscription", 2, "merchant.readonly")
+		}, 20*time.Second, 50*time.Millisecond, "readonly writes hold the customers' deletes")
+		settleOperations(t, fleet)
+		schedulesLive(t, p, schedules)
+
+		// The writes go limited outside OpenRails, so no change releases the
+		// deletes: limited holds no customer's own write, and the recheck of
+		// the open causes runs them.
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" SET writes = 'limited' WHERE id = $1", a.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		runRegistered(t, fleet, "openrails.block_recheck", 1)
+		require.Eventually(t, func() bool { return schedulesDeleted(p, schedules) }, 20*time.Second, 50*time.Millisecond, "limited writes run the customers' deletes")
+		for _, schedule := range schedules {
+			require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
+		}
+	})
+
+	t.Run("OR-J62-S07/a-trip-nothing-waits-on-ends-at-its-lapse-and-closes-its-finding", func(t *testing.T) {
+		a := newAuthorityWorld(t, merchantHourly(2))
+		grants := destructiveAccesses(t, a, 3, "idle-trip-access")
+		for _, g := range grants[:2] {
+			require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, g))
+		}
+		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
+		hold := onlyTrip(t, a.alpha)
+		finding := tripFinding(t, a.alpha, hold)
+		fleet := quietFleet(t, a.world)
+
+		// A day on, with no destructive action and nothing queued, the
+		// recheck ends the trip at its release and closes its finding.
+		advanceTo(a.world, hold.OpenedAt.Add(24*time.Hour+time.Minute))
+		runRegistered(t, fleet, "openrails.block_recheck", 1)
+		ended := listHold(t, a.alpha, hold.ID)
+		require.NotNil(t, ended.ClearedAt, "the trip ends at its lapse")
+		require.True(t, hold.OpenedAt.Add(24*time.Hour).Equal(*ended.ClearedAt), "at its release: %s", ended.ClearedAt)
+		require.True(t, findingClosed(t, a.alpha, finding.ID), "its finding closes with it")
+	})
+
+	t.Run("OR-J62-S08/a-causes-finding-closes-once-nothing-waits-on-it", func(t *testing.T) {
+		a, _, sub := nmiMembership(t)
+		_, err := a.alphaRemote.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
+		require.NoError(t, err)
+		fleet := quietFleet(t, a.world)
+		require.Eventually(t, func() bool {
+			wakeOperations(t, fleet)
+			return allBlocked(t, a.world, "nmi_delete_subscription", 1, "merchant.destructive")
+		}, 20*time.Second, 50*time.Millisecond, "the disarmed merchant holds the delete")
+		settleOperations(t, fleet)
+		f := causeFinding(t, a.alpha, "life.block.destructive")
+
+		// An operator cancels the waiting delete, the merchant still disarmed:
+		// nothing waits on the cause, and the recheck closes its finding.
+		op := opsOf(t, a.world, "nmi_delete_subscription")[0]
+		canceled, err := a.alphaRemote.CancelProviderIntents(t.Context(), billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(op.ID)}, Reason: "the schedule is stopped by hand"})
+		require.NoError(t, err)
+		require.Len(t, canceled.Canceled, 1)
+		runRegistered(t, fleet, "openrails.block_recheck", 1)
+		require.True(t, findingClosed(t, a.alpha, f.ID), "with nothing waiting on its cause, the finding closes")
+		require.False(t, destructiveArmed(t, a.world, a.alpha.MerchantID()), "the cause itself still holds")
 	})
 }

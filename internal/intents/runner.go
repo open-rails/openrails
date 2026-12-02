@@ -136,8 +136,8 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 	case !hold.Until.IsZero():
 		r.park(ctx, logEntry, stats, intent, now, Deferred(hold.Reason, hold.Until))
 		return
-	case hold.Cause == blocks.MerchantWrites:
-		r.holdForWritePosture(ctx, logEntry, stats, intent, now, hold.Reason)
+	case hold.Cause == blocks.MerchantReadonly || hold.Cause == blocks.MerchantLimited:
+		r.holdForWritePosture(ctx, logEntry, stats, intent, now, hold)
 		return
 	case hold.Cause != "":
 		r.park(ctx, logEntry, stats, intent, now, Blocked(hold.Cause, hold.Reason))
@@ -232,15 +232,19 @@ func (r *Runner) gates(ctx context.Context, intent gen.BillingProviderIntent, c 
 }
 
 // MerchantHolds are the merchant's controls c that hold in, each a cause:
-// its writes (readonly holds every provider write, limited a system one no
-// person approved), its rebills (held, a charge OpenRails initiates) and its
-// destructive arming (disarmed, a destructive write convergence or an
-// operator queued; a customer's own cancel or card removal, or the stop a
-// chargeback requires, never waits on it).
+// its writes (readonly holds every provider write, merchant.readonly; below
+// full a system one no person approved, merchant.limited), its rebills (held,
+// a charge OpenRails initiates) and its destructive arming (disarmed, a
+// destructive write convergence or an operator queued; a customer's own
+// cancel or card removal, or the stop a chargeback requires, never waits on
+// it).
 func MerchantHolds(ctx context.Context, in gen.BillingProviderIntent, c controls.Controls) []Hold {
 	var out []Hold
-	if p := c.Posture(); postureHolds(p, ActingOrigin(in)) {
-		out = append(out, Hold{Cause: blocks.MerchantWrites, Reason: postureHoldPrefix + p.Mode.String() + ": " + p.Reason})
+	switch p := c.Posture(); {
+	case p.ReadOnly():
+		out = append(out, Hold{Cause: blocks.MerchantReadonly, Reason: postureHoldPrefix + p.Mode.String() + ": " + p.Reason})
+	case postureHolds(p, ActingOrigin(in)):
+		out = append(out, Hold{Cause: blocks.MerchantLimited, Reason: postureHoldPrefix + p.Mode.String() + ": " + p.Reason})
 	}
 	if c.RebillsHeld && ActingOrigin(in) == OriginSystem && slices.Contains(RebillTypes(), in.IntentType) {
 		out = append(out, Hold{Cause: blocks.MerchantRebills, Reason: controls.RebillsHeldReason(c)})
@@ -827,18 +831,18 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 // state. Redispatch it through Verify, which can record positive receipts while
 // the write gate remains closed, without issuing another provider mutation; a
 // readback that proves it unsent then blocks it. Any other waits on the
-// merchant's writes.
-func (r *Runner) holdForWritePosture(ctx context.Context, logger *slog.Logger, stats *Stats, in gen.BillingProviderIntent, now time.Time, reason string) {
+// merchant's writes that hold it.
+func (r *Runner) holdForWritePosture(ctx context.Context, logger *slog.Logger, stats *Stats, in gen.BillingProviderIntent, now time.Time, hold Hold) {
 	submitted, malformed := hasSubmissionEvidence(in)
 	if in.IntentType == "subscription_collection" || in.IntentType == TypeInvoiceCollection || submitted || malformed != nil {
-		writeCtx, cancel := LedgerWriteContext(withHistoryHold(ctx, string(blocks.MerchantWrites)))
+		writeCtx, cancel := LedgerWriteContext(withHistoryHold(ctx, string(hold.Cause)))
 		defer cancel()
-		if err := r.Store.MarkUnknown(r.transitionContext(writeCtx), in.ID, now, reason, nil); err != nil {
+		if err := r.Store.MarkUnknown(r.transitionContext(writeCtx), in.ID, now, hold.Reason, nil); err != nil {
 			logger.ErrorContext(ctx, "cannot schedule held operation readback", logx.Err(err))
 			return
 		}
 		stats.Parked++
 		return
 	}
-	r.park(ctx, logger, stats, in, now, Blocked(blocks.MerchantWrites, reason))
+	r.park(ctx, logger, stats, in, now, Blocked(hold.Cause, hold.Reason))
 }

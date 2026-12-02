@@ -875,6 +875,10 @@ func (*conPass) Standing() []string {
 	return []string{"consistency.reference.source_reference", findingDuplicateCharge, "consistency.duplicate.ownership", FindingDuplicateSubscription}
 }
 
+// heldRenewals is held renewals' record under the finding of the control
+// that holds them.
+const heldRenewals = "renewals"
+
 // heldRenewalsFinding reports engine renewals with no outcome past their
 // allowance: collection is stopped. Members keep access by default, so the
 // backlog is the operator's signal. Renewals the merchant's held rebills or
@@ -887,15 +891,32 @@ func (p *healthPass) heldRenewalsFinding(ctx context.Context, scope Scope, now t
 	if err != nil {
 		return nil, fmt.Errorf("life: summarize held renewals: %w", err)
 	}
+	mid := scope.Merchant.UUID()
+	var cause blocks.Cause
+	if c, err := controls.Load(ctx, q, mid); err == nil && h.Held > 0 {
+		switch p := c.Posture(); {
+		case p.ReadOnly():
+			cause = blocks.MerchantReadonly
+		case c.RebillsHeld:
+			cause = blocks.MerchantRebills
+		case p.Limited():
+			cause = blocks.MerchantLimited
+		}
+	}
+	// Renewals a control no longer holds leave its finding.
+	for _, t := range []string{blocks.MerchantReadonly.FindingType(), blocks.MerchantRebills.FindingType()} {
+		if cause != "" && cause.FindingType() == t {
+			continue
+		}
+		if _, err := findings.Clear(ctx, q, mid, t, heldRenewals); err != nil {
+			return nil, fmt.Errorf("life: clear held renewals: %w", err)
+		}
+	}
 	if h.Held == 0 {
 		return nil, nil
 	}
-	if c, err := controls.Load(ctx, q, scope.Merchant.UUID()); err == nil && (c.RebillsHeld || c.Posture().Mode < controls.Full) {
-		cause := blocks.MerchantRebills
-		if !c.RebillsHeld {
-			cause = blocks.MerchantWrites
-		}
-		return nil, blocks.Raise(ctx, q, scope.Merchant.UUID(), cause, "renewals",
+	if cause != "" {
+		return nil, blocks.Raise(ctx, q, mid, cause, heldRenewals,
 			map[string]any{"renewals": h.Held, "oldest_paid_through": h.OldestDueAt.UTC()})
 	}
 	age := max(now.Sub(h.OldestDueAt), 0)

@@ -91,8 +91,8 @@ destructive-action breaker with its operation, which counts it; a staff or host 
 (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`)
 verifies, then executes. Only on the provider's confirmation is the row
 `removed`; its versions stay, and an erased handle cannot be saved again. A
-removal the merchant's write posture holds waits on `merchant.writes`; raising
-the writes runs it once, as the request it was, with no new request.
+removal the merchant's readonly writes hold waits on `merchant.readonly`;
+raising the writes runs it once, as the request it was, with no new request.
 
 An NMI removal that NMI cannot confirm under the key that saw the card answers `needs_support`, and no retry finishes it. Its stuck finding names the command that does: `openrails intents resolve --merchant id:<merchant> --intent <pin_ reference> --receipt <vault id> --reason <evidence>`.
 

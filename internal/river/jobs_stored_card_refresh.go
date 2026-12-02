@@ -16,7 +16,6 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -276,7 +275,7 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	update, err := updater.Update(ctx, in.ID.String())
 	switch {
 	case errors.Is(err, basistheory.ErrProviderReadOnly):
-		return intents.Blocked(blocks.MerchantWrites, "vault writes are blocked (readonly write posture)")
+		return intents.Parked("vault writes are blocked (readonly write posture)")
 	case errors.Is(err, paymentmethods.ErrAccountUpdaterUnauthorized):
 		return h.holdVault(ctx, m, err)
 	case errors.Is(err, paymentmethods.ErrAccountUpdateRefused):

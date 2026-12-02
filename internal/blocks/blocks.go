@@ -10,6 +10,7 @@ package blocks
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -24,8 +25,12 @@ type Cause string
 type Kind string
 
 const (
-	// KindWrites: the merchant's writes are below what the operation needs.
-	KindWrites Kind = "merchant.writes"
+	// KindReadonly: the merchant's writes are readonly (or this database is
+	// a copy of the book): every provider write waits.
+	KindReadonly Kind = "merchant.readonly"
+	// KindLimited: the merchant's writes are below full: the system's
+	// operations no person approved wait.
+	KindLimited Kind = "merchant.limited"
 	// KindRebills: the merchant's rebills are held.
 	KindRebills Kind = "merchant.rebills"
 	// KindDestructive: the merchant's destructive actions are not armed.
@@ -45,7 +50,8 @@ const (
 
 // The merchant's own controls.
 const (
-	MerchantWrites      = Cause(KindWrites)
+	MerchantReadonly    = Cause(KindReadonly)
+	MerchantLimited     = Cause(KindLimited)
 	MerchantRebills     = Cause(KindRebills)
 	MerchantDestructive = Cause(KindDestructive)
 )
@@ -136,7 +142,8 @@ type spec struct {
 }
 
 var specs = map[Kind]spec{
-	KindWrites:      {owner: OwnerOperator, finding: "life.block.writes", label: "the merchant's writes", merchant: true},
+	KindReadonly:    {owner: OwnerOperator, finding: "life.block.writes", label: "the merchant's readonly writes", merchant: true},
+	KindLimited:     {owner: OwnerOperator, finding: "life.block.writes", label: "the merchant's limited writes", merchant: true},
 	KindRebills:     {owner: OwnerOperator, finding: "life.block.rebills", label: "the merchant's rebills", merchant: true},
 	KindDestructive: {owner: OwnerOperator, finding: "life.block.destructive", label: "the merchant's destructive arming", merchant: true},
 	// A trip ends by itself a day after it opened, or when a person resets
@@ -157,7 +164,7 @@ func Parse(s string) (Cause, error) {
 		return "", fmt.Errorf("unknown cause %q", s)
 	}
 	switch c.Kind() {
-	case KindWrites, KindRebills, KindDestructive:
+	case KindReadonly, KindLimited, KindRebills, KindDestructive:
 		if strings.Contains(s, ":") {
 			return "", fmt.Errorf("cause %q takes no argument", s)
 		}
@@ -189,13 +196,14 @@ func (c Cause) Label() string { return specs[c.Kind()].label }
 // MerchantControl reports one of the merchant's own controls.
 func (c Cause) MerchantControl() bool { return specs[c.Kind()].merchant }
 
-// FindingTypes are the findings causes raise.
+// FindingTypes are the findings causes raise, sorted.
 func FindingTypes() []string {
 	var out []string
 	for _, s := range specs {
-		if s.finding != "" {
+		if s.finding != "" && !slices.Contains(out, s.finding) {
 			out = append(out, s.finding)
 		}
 	}
+	slices.Sort(out)
 	return out
 }

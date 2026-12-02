@@ -235,7 +235,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	// lapses are critical: a day overdue fails job progress.
 	dunning := r.DunningWorker(clock)
 	// What a released control held runs now, not at the hour.
-	if err := addWorker(workers, &riverjobs.MerchantDueWorker{Dunning: dunning, Leases: r.leaseDB}); err != nil {
+	if err := addWorker(workers, &riverjobs.MerchantDueWorker{Dunning: dunning}); err != nil {
 		return fmt.Errorf("add merchant due worker: %w", err)
 	}
 	// The causes work waits on, rechecked where their truth lives.
@@ -411,7 +411,7 @@ func (r *Runtime) Posture() controls.View {
 
 // DunningWorker is the billing pass's due scan, as the fleet runs it.
 func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker {
-	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
+	w := &riverjobs.DunningWorker{DB: r.DB, Leases: r.leaseDB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
 		DeferDelete: r.DeferredDeletes, Log: r.Log}
 	if r.Verifier != nil {
 		w.Readers = &r.Verifier.Builder

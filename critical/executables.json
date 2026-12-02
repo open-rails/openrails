@@ -3775,6 +3775,15 @@
     ],
     "OR-J62-S05": [
       "TestBlocks/OR-J62-S05/a-card-removal-the-writes-hold-runs-when-they-are-raised"
+    ],
+    "OR-J62-S06": [
+      "TestBlocks/OR-J62-S06/a-customer-cancel-held-by-readonly-writes-runs-once-they-are-limited"
+    ],
+    "OR-J62-S07": [
+      "TestBlocks/OR-J62-S07/a-trip-nothing-waits-on-ends-at-its-lapse-and-closes-its-finding"
+    ],
+    "OR-J62-S08": [
+      "TestBlocks/OR-J62-S08/a-causes-finding-closes-once-nothing-waits-on-it"
     ]
   }
 }

@@ -131,7 +131,7 @@ func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.
 		return beforeEffect(ParkedOn(fmt.Sprintf("nmi client not configured for provider %q: %v", intent.Rail, err), err))
 	}
 	if client.ReadOnly {
-		return beforeEffect(ReadOnlyClient("nmi client is read-only (readonly write posture)"))
+		return parkedBeforeEffect("nmi client is read-only (readonly write posture)")
 	}
 
 	vaultID := strings.TrimSpace(pm.RailCustomerRef)
@@ -183,7 +183,7 @@ func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.
 	if err != nil {
 		switch {
 		case errors.Is(err, nmi.ErrProviderReadOnly):
-			return beforeEffect(ReadOnlyClient("nmi provider writes blocked (readonly write posture)"))
+			return parkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
 		case errors.Is(err, nmi.ErrCredentialsRejected):
 			return Retryable(nmiDeleteCredentialRejected)
 		case errors.Is(err, nmi.ErrV5NotFound), nmi.IsTransportAmbiguous(err):

@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -29,22 +30,38 @@ type Truth struct {
 	EndLapsedTrips func(ctx context.Context, merchantID uuid.UUID, scopeKey string) error
 }
 
-// Recheck reads each open cause (the distinct blocked_by of the blocked
-// operations, one index probe each) where its truth lives: one that cleared
-// is released; an operator's still in force has its finding's impact
-// refreshed. Its cost is the open causes, never the operations they hold. A
-// cause whose truth cannot be read stays: no evidence, no release.
+// Recheck reads each open cause where its truth lives. It ends the open
+// trips past their hold, which releases what they held and closes their
+// findings. It reads each cause work waits on (the distinct blocked_by of the
+// blocked operations, one index probe each): one that cleared is released;
+// an operator's still in force has its finding's impact refreshed. And it
+// closes each open cause finding nothing waits on any longer (its operations
+// canceled, superseded or expired). Its cost is the open causes, never the
+// operations they hold. A cause whose truth cannot be read stays: no
+// evidence, no release.
 func (t Truth) Recheck(ctx context.Context, d *db.DB, now time.Time) (released int, err error) {
+	var errs []error
+	if t.EndLapsedTrips != nil {
+		trips, err := d.GenDirectory().ListOpenTripScopes(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("open trips: %w", err))
+		}
+		for _, trip := range trips {
+			if err := t.EndLapsedTrips(merchant.WithID(ctx, billing.MerchantID(trip.MerchantID)), trip.MerchantID, trip.ScopeKey); err != nil {
+				errs = append(errs, fmt.Errorf("merchant %s trip %s: %w", trip.MerchantID, trip.ScopeKey, err))
+			}
+		}
+	}
 	var afterMerchant uuid.UUID
 	afterCause := ""
-	var errs []error
 	for {
 		next, err := d.GenDirectory().NextBlockCause(ctx, gen.NextBlockCauseParams{AfterMerchantID: afterMerchant, AfterCause: afterCause})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return released, errors.Join(errs...)
+			break
 		}
 		if err != nil {
-			return released, errors.Join(append(errs, fmt.Errorf("next open cause: %w", err))...)
+			errs = append(errs, fmt.Errorf("next open cause: %w", err))
+			break
 		}
 		afterMerchant, afterCause = next.MerchantID, next.Cause
 		cause, err := Parse(next.Cause)
@@ -57,6 +74,53 @@ func (t Truth) Recheck(ctx context.Context, d *db.DB, now time.Time) (released i
 		if err != nil {
 			errs = append(errs, fmt.Errorf("merchant %s cause %s: %w", next.MerchantID, cause, err))
 		}
+	}
+	return released, errors.Join(append(errs, settleFindings(ctx, d))...)
+}
+
+// findingsPage is one page of the open cause findings.
+const findingsPage = 200
+
+// settleFindings closes each open cause finding nothing waits on: no
+// operation blocked on its cause and no other open record. A trip's closes
+// with its hold.
+func settleFindings(ctx context.Context, d *db.DB) error {
+	var types []string
+	for _, t := range FindingTypes() {
+		if t != Breaker("").FindingType() {
+			types = append(types, t)
+		}
+	}
+	var errs []error
+	after := uuid.Nil
+	for {
+		page, err := d.GenDirectory().ListOpenCauseFindings(ctx, gen.ListOpenCauseFindingsParams{FindingTypes: types, AfterID: after, RowLimit: findingsPage})
+		if err != nil {
+			return errors.Join(append(errs, fmt.Errorf("open cause findings: %w", err))...)
+		}
+		for _, f := range page {
+			cause, err := Parse(f.CauseKey)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			err = d.MerchantTx(merchant.WithID(ctx, billing.MerchantID(f.MerchantID)), func(ctx context.Context, tx pgx.Tx) error {
+				q := d.NewWithPgxTx(tx).Gen(ctx)
+				waiting, err := q.CauseHasWork(ctx, gen.CauseHasWorkParams{MerchantID: f.MerchantID, Cause: string(cause), FindingID: f.ID})
+				if err != nil || waiting {
+					return err
+				}
+				_, err = findings.Resolve(ctx, q, f.MerchantID, f.FindingType, pspOf(cause), string(cause))
+				return err
+			})
+			if err != nil {
+				errs = append(errs, fmt.Errorf("merchant %s finding of %s: %w", f.MerchantID, cause, err))
+			}
+		}
+		if len(page) < findingsPage {
+			return errors.Join(errs...)
+		}
+		after = page[len(page)-1].ID
 	}
 }
 
@@ -105,14 +169,16 @@ func (t Truth) recheck(ctx context.Context, d *db.DB, mid uuid.UUID, cause Cause
 func InForce(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause, now time.Time, pspHeld bool) (bool, error) {
 	psp, _ := cause.PSP()
 	switch cause.Kind() {
-	case KindWrites, KindRebills, KindDestructive:
+	case KindReadonly, KindLimited, KindRebills, KindDestructive:
 		c, err := q.GetMerchantControls(ctx, &mid)
 		if err != nil {
 			return true, fmt.Errorf("read merchant controls: %w", err)
 		}
 		switch cause.Kind() {
-		case KindWrites:
+		case KindReadonly:
 			// A copy of the book writes nothing.
+			return !c.BookArmed || c.Writes == "readonly", nil
+		case KindLimited:
 			return !c.BookArmed || c.Writes != "full", nil
 		case KindRebills:
 			return c.RebillsHeld, nil

@@ -119,10 +119,6 @@ func Blocked(cause blocks.Cause, reason string) Outcome {
 	return Outcome{Class: OutcomeParked, Reason: reason, Cause: cause}
 }
 
-// ReadOnlyClient is the park of an attempt whose provider client the
-// merchant's readonly writes armed readonly: it waits on its writes.
-func ReadOnlyClient(reason string) Outcome { return Blocked(blocks.MerchantWrites, reason) }
-
 // ParkedOn is the park of an attempt err stopped before any effect: a PSP
 // held for its credentials (psphold) blocks on them; anything else is tried
 // again soon.

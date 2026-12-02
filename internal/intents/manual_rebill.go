@@ -94,7 +94,7 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingProvide
 		return ParkedOn(err.Error(), err)
 	}
 	if client.ReadOnly {
-		return ReadOnlyClient("nmi client is read-only")
+		return Parked("nmi client is read-only")
 	}
 	if outcome, done := h.obligationPaid(ctx, in, p); done {
 		return outcome

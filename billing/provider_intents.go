@@ -67,8 +67,8 @@ type ProviderIntent struct {
 	Origin            ProviderIntentOrigin `json:"origin"`
 	OriginReason      *string              `json:"origin_reason"`
 	LastFailureReason *string              `json:"last_failure_reason"`
-	// BlockedBy is the cause a pending operation waits on (merchant.writes,
-	// merchant.rebills, merchant.destructive, breaker:<scope>,
+	// BlockedBy is the cause a pending operation waits on (merchant.readonly,
+	// merchant.limited, merchant.rebills, merchant.destructive, breaker:<scope>,
 	// psp.credentials:<psp>, psp.unavailable:<psp>): it runs once the cause
 	// is fixed, and is null while nothing holds it.
 	BlockedBy *string   `json:"blocked_by"`

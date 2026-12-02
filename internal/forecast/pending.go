@@ -37,21 +37,18 @@ func Blockers(ctx context.Context, in gen.BillingProviderIntent, c controls.Cont
 	for _, h := range intents.MerchantHolds(ctx, in, c) {
 		causes = append(causes, h.Cause)
 	}
-	return blockersOf(causes, c)
+	return blockersOf(causes)
 }
 
-// blockersOf are the merchant's causes on the wire, its writes readonly or
-// limited as c has them.
-func blockersOf(causes []blocks.Cause, c controls.Controls) []billing.PendingActionBlocker {
+// blockersOf are the merchant's causes on the wire.
+func blockersOf(causes []blocks.Cause) []billing.PendingActionBlocker {
 	out := []billing.PendingActionBlocker{}
 	for _, cause := range causes {
 		switch cause {
-		case blocks.MerchantWrites:
-			if c.Posture().ReadOnly() {
-				out = append(out, billing.BlockerReadonly)
-			} else {
-				out = append(out, billing.BlockerLimited)
-			}
+		case blocks.MerchantReadonly:
+			out = append(out, billing.BlockerReadonly)
+		case blocks.MerchantLimited:
+			out = append(out, billing.BlockerLimited)
 		case blocks.MerchantRebills:
 			out = append(out, billing.BlockerRebillsHeld)
 		case blocks.MerchantDestructive:

@@ -266,7 +266,8 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 		cause  blocks.Cause
 		lifted bool
 	}{
-		{blocks.MerchantWrites, after.Writes > before.Writes},
+		{blocks.MerchantReadonly, before.Writes == ReadOnly && after.Writes > ReadOnly},
+		{blocks.MerchantLimited, before.Writes < Full && after.Writes == Full},
 		{blocks.MerchantDestructive, after.DestructiveArmed && !before.DestructiveArmed},
 		{blocks.MerchantRebills, before.RebillsHeld && !after.RebillsHeld},
 	} {
@@ -332,6 +333,10 @@ func ArmBook(ctx context.Context, q *gen.Queries, by string, at time.Time) error
 		return err
 	}
 	// A copy of the book held every merchant's writes.
-	_, err := blocks.ReleaseEverywhere(ctx, q, blocks.MerchantWrites, armedAt)
-	return err
+	for _, cause := range []blocks.Cause{blocks.MerchantReadonly, blocks.MerchantLimited} {
+		if _, err := blocks.ReleaseEverywhere(ctx, q, cause, armedAt); err != nil {
+			return err
+		}
+	}
+	return nil
 }

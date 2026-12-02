@@ -5871,6 +5871,21 @@
       "id": "OR-J62-S05",
       "journey": "J62",
       "name": "A customer's card removal held by readonly writes waits on them and runs, with no new request, when they are raised"
+    },
+    {
+      "id": "OR-J62-S06",
+      "journey": "J62",
+      "name": "Customer cancels held by readonly writes wait on merchant.readonly and run once the writes are limited, even when nothing but the recheck of the open causes sees the change"
+    },
+    {
+      "id": "OR-J62-S07",
+      "journey": "J62",
+      "name": "A breaker trip nothing waits on is ended at its lapse by the recheck with no destructive action, and its finding closes"
+    },
+    {
+      "id": "OR-J62-S08",
+      "journey": "J62",
+      "name": "A cause's finding closes once nothing waits on it (its operation canceled), though the cause still holds"
     }
   ]
 }

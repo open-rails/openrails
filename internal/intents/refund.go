@@ -337,7 +337,7 @@ func (h *NMIRefundHandler) Execute(ctx context.Context, intent gen.BillingProvid
 		return parkedBeforeEffect(fmt.Sprintf("nmi rail is not armed for provider %q", intent.Rail))
 	}
 	if client.ReadOnly {
-		return beforeEffect(ReadOnlyClient("nmi client is read-only (readonly write posture)"))
+		return parkedBeforeEffect("nmi client is read-only (readonly write posture)")
 	}
 
 	if intent.Attempts > 1 {

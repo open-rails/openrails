@@ -2,6 +2,7 @@ package riverjobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -51,13 +52,13 @@ func (w BlockRecheckWorker) Work(ctx context.Context, _ *river.Job[BlockRecheckA
 }
 
 // MerchantDueWorker runs one merchant's due work at once (blocks.DueArgs),
-// queued by a change of its controls. It holds the billing pass's lease, so
-// it never runs beside a pass: while one runs, it looks again in a minute.
+// queued by a change of its controls. It holds the merchant's due lease, as
+// the hourly pass does for each merchant, so the two never run one
+// merchant's due work together: while the pass holds it, this looks again in
+// a minute, as the pass may have read before the change.
 type MerchantDueWorker struct {
 	WorkerDefaults[blocks.DueArgs]
 	Dunning *DunningWorker
-	// Leases holds the pass's lease; nil is the dunning's database.
-	Leases *db.DB
 }
 
 func (MerchantDueWorker) Kind() string { return blocks.DueKind }
@@ -66,17 +67,9 @@ func (w MerchantDueWorker) Work(ctx context.Context, job *river.Job[blocks.DueAr
 	if w.Dunning == nil {
 		return nil
 	}
-	leases := w.Leases
-	if leases == nil {
-		leases = w.Dunning.DB
-	}
-	lease, err := leases.TryPassLease(ctx, KindBillingPass, db.RunLeaseTTL)
-	if err != nil {
-		return fmt.Errorf("merchant due work: lease: %w", err)
-	}
-	if lease == nil {
+	err := w.Dunning.DueMerchant(ctx, job.Args.MerchantID)
+	if errors.Is(err, errDueBusy) {
 		return river.JobSnooze(time.Minute)
 	}
-	defer lease.Release()
-	return w.Dunning.DueMerchant(lease.Context(), job.Args.MerchantID)
+	return err
 }

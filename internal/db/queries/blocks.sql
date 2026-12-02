@@ -59,3 +59,31 @@ SELECT EXISTS (
       AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND cause_key = sqlc.arg(cause_key)::text
       AND resolved_at IS NULL
 );
+
+-- name: ListOpenTripScopes :many
+-- CROSS-MERCHANT: the scopes of the open breaker trips, each with the
+-- merchant it opened at (an erasure hold waits for a person). Few.
+SELECT DISTINCT merchant_id, scope_key FROM billing.destructive_holds
+WHERE cleared_at IS NULL AND scope <> 'erasure'
+ORDER BY merchant_id, scope_key;
+
+-- name: ListOpenCauseFindings :many
+-- CROSS-MERCHANT: the open findings of causes, one per cause, a page after
+-- the cursor.
+SELECT id, merchant_id, finding_type, cause_key FROM billing.operator_findings
+WHERE finding_type = ANY(sqlc.arg(finding_types)::text[]) AND resolved_at IS NULL
+  AND id > sqlc.arg(after_id)::uuid
+ORDER BY id
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: CauseHasWork :one
+-- Whether anything still waits on the merchant's cause: an operation blocked
+-- on it, or another open record of its finding (a held renewal or ending).
+SELECT (EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND blocked_by = sqlc.arg(cause)::text
+) OR EXISTS (
+    SELECT 1 FROM billing.operator_finding_records
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_id = sqlc.arg(finding_id)::uuid
+      AND cleared_at IS NULL AND subject_key <> sqlc.arg(cause)::text
+))::boolean AS waiting;

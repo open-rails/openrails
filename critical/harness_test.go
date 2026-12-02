@@ -188,14 +188,16 @@ func setControl(t *testing.T, w *world, column string, value any, merchants ...b
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
 	}
-	var lifted blocks.Cause
+	var lifted []blocks.Cause
 	switch {
-	case column == "writes" && value != "readonly":
-		lifted = blocks.MerchantWrites
+	case column == "writes" && value == "limited":
+		lifted = []blocks.Cause{blocks.MerchantReadonly}
+	case column == "writes" && value == "full":
+		lifted = []blocks.Cause{blocks.MerchantReadonly, blocks.MerchantLimited}
 	case column == "rebills_held" && value == false:
-		lifted = blocks.MerchantRebills
+		lifted = []blocks.Cause{blocks.MerchantRebills}
 	case column == "destructive_armed" && value == true:
-		lifted = blocks.MerchantDestructive
+		lifted = []blocks.Cause{blocks.MerchantDestructive}
 	default:
 		return
 	}
@@ -203,8 +205,12 @@ func setControl(t *testing.T, w *world, column string, value any, merchants ...b
 	require.NoError(t, err)
 	for _, id := range merchants {
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), id), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := blocks.Release(ctx, database.NewWithPgxTx(tx).Gen(ctx), id.UUID(), lifted, w.clock.Now())
-			return err
+			for _, cause := range lifted {
+				if _, err := blocks.Release(ctx, database.NewWithPgxTx(tx).Gen(ctx), id.UUID(), cause, w.clock.Now()); err != nil {
+					return err
+				}
+			}
+			return nil
 		}))
 	}
 }

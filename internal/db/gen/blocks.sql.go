@@ -41,6 +41,32 @@ func (q *Queries) CauseFindingOpen(ctx context.Context, arg CauseFindingOpenPara
 	return exists, err
 }
 
+const causeHasWork = `-- name: CauseHasWork :one
+SELECT (EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = $1::uuid AND blocked_by = $2::text
+) OR EXISTS (
+    SELECT 1 FROM billing.operator_finding_records
+    WHERE merchant_id = $1::uuid AND finding_id = $3::uuid
+      AND cleared_at IS NULL AND subject_key <> $2::text
+))::boolean AS waiting
+`
+
+type CauseHasWorkParams struct {
+	MerchantID uuid.UUID
+	Cause      string
+	FindingID  uuid.UUID
+}
+
+// Whether anything still waits on the merchant's cause: an operation blocked
+// on it, or another open record of its finding (a held renewal or ending).
+func (q *Queries) CauseHasWork(ctx context.Context, arg CauseHasWorkParams) (bool, error) {
+	row := q.db.QueryRow(ctx, causeHasWork, arg.MerchantID, arg.Cause, arg.FindingID)
+	var waiting bool
+	err := row.Scan(&waiting)
+	return waiting, err
+}
+
 const countBlockedOperations = `-- name: CountBlockedOperations :many
 SELECT intent_type, count(*)::bigint AS operations FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND blocked_by = $2::text
@@ -69,6 +95,87 @@ func (q *Queries) CountBlockedOperations(ctx context.Context, arg CountBlockedOp
 	for rows.Next() {
 		var i CountBlockedOperationsRow
 		if err := rows.Scan(&i.IntentType, &i.Operations); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenCauseFindings = `-- name: ListOpenCauseFindings :many
+SELECT id, merchant_id, finding_type, cause_key FROM billing.operator_findings
+WHERE finding_type = ANY($1::text[]) AND resolved_at IS NULL
+  AND id > $2::uuid
+ORDER BY id
+LIMIT $3::int
+`
+
+type ListOpenCauseFindingsParams struct {
+	FindingTypes []string
+	AfterID      uuid.UUID
+	RowLimit     int32
+}
+
+type ListOpenCauseFindingsRow struct {
+	ID          uuid.UUID
+	MerchantID  uuid.UUID
+	FindingType string
+	CauseKey    string
+}
+
+// CROSS-MERCHANT: the open findings of causes, one per cause, a page after
+// the cursor.
+func (q *Queries) ListOpenCauseFindings(ctx context.Context, arg ListOpenCauseFindingsParams) ([]ListOpenCauseFindingsRow, error) {
+	rows, err := q.db.Query(ctx, listOpenCauseFindings, arg.FindingTypes, arg.AfterID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenCauseFindingsRow
+	for rows.Next() {
+		var i ListOpenCauseFindingsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.FindingType,
+			&i.CauseKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenTripScopes = `-- name: ListOpenTripScopes :many
+SELECT DISTINCT merchant_id, scope_key FROM billing.destructive_holds
+WHERE cleared_at IS NULL AND scope <> 'erasure'
+ORDER BY merchant_id, scope_key
+`
+
+type ListOpenTripScopesRow struct {
+	MerchantID uuid.UUID
+	ScopeKey   string
+}
+
+// CROSS-MERCHANT: the scopes of the open breaker trips, each with the
+// merchant it opened at (an erasure hold waits for a person). Few.
+func (q *Queries) ListOpenTripScopes(ctx context.Context) ([]ListOpenTripScopesRow, error) {
+	rows, err := q.db.Query(ctx, listOpenTripScopes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenTripScopesRow
+	for rows.Next() {
+		var i ListOpenTripScopesRow
+		if err := rows.Scan(&i.MerchantID, &i.ScopeKey); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
