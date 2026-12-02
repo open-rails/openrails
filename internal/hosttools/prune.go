@@ -208,7 +208,7 @@ func openPruneLog(logDir string, started time.Time) (*os.File, error) {
 	path := filepath.Join(logDir, fmt.Sprintf("prune-%s-%s.log", started.Format("20060102T150405Z"), uuid.NewString()[:8]))
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- logDir is an operator CLI flag, not request input
 	if err != nil {
-		return nil, fmt.Errorf("open prune log directory %q (pass --log-dir to choose a writable directory): %w", logDir, err)
+		return nil, fmt.Errorf("open prune log in %q (pass --log-dir to choose a writable directory): %w", logDir, err)
 	}
 	return f, nil
 }
