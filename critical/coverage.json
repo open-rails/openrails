@@ -5615,7 +5615,7 @@
     {
       "id": "OR-J04-S99",
       "journey": "J04",
-      "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"
+      "name": "A BuyButton shows the checkout its click created without another checkout or merchant-config read, and creating checkout issues no invoice"
     },
     {
       "id": "OR-J53-S42",
