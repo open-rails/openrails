@@ -198,6 +198,10 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Invoice
 		ExpiresAt: o.ExpiresAt, CompletedAt: o.CompletedAt, CanceledAt: o.CanceledAt, ExpiredAt: o.ExpiredAt, VoidedAt: o.VoidedAt,
 		UncollectibleAt: o.UncollectibleAt, CreatedAt: o.CreatedAt,
 	}
+	if o.CheckoutSessionID != nil {
+		id := billing.CheckoutSessionID(*o.CheckoutSessionID)
+		out.CheckoutSessionID = &id
+	}
 	if o.PspID != nil {
 		psp := billing.PSPID(*o.PspID)
 		out.CollectionPSPID = &psp

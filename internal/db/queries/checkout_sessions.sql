@@ -202,3 +202,32 @@ FROM billing.checkout_sessions checkout
 JOIN billing.merchants m ON m.id = checkout.merchant_id
 WHERE checkout.id = sqlc.arg(id)::uuid AND m.deleted_at IS NULL AND m.status = 'active'
 LIMIT 2;
+
+-- name: ListCheckoutSessions :many
+SELECT s.*
+FROM billing.checkout_sessions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
+  AND (sqlc.narg(status)::text IS NULL OR sqlc.narg(status)::text = CASE
+       WHEN s.status = 'open' AND s.payment_status <> 'processing' AND s.expires_at <= sqlc.arg(now)::timestamptz THEN 'expired'
+       ELSE s.status END)
+  AND (sqlc.narg(origin)::text IS NULL OR s.origin = sqlc.narg(origin)::text)
+  AND (sqlc.narg(after_created_at)::timestamptz IS NULL
+       OR (s.created_at, s.id) < (sqlc.narg(after_created_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY s.created_at DESC, s.id DESC
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: ListCheckoutSessionLinesByIDs :many
+SELECT *
+FROM billing.checkout_session_lines
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = ANY(sqlc.arg(ids)::uuid[])
+ORDER BY checkout_session_id, "position";
+
+-- name: MarkCheckoutSessionOpened :exec
+UPDATE billing.checkout_sessions
+SET opened_at = sqlc.arg(now)::timestamptz,
+    ip_country = coalesce(ip_country, sqlc.narg(ip_country)::text),
+    language = coalesce(language, sqlc.narg(language)::text)
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'open'
+  AND payment_status <> 'processing' AND expires_at > sqlc.arg(now)::timestamptz AND opened_at IS NULL;

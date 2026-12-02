@@ -105,9 +105,16 @@ func (s *CollectionAttemptService) payHosted(ctx context.Context, in InvoicePayI
 		if flow := railStateText(prior.RailState, "flow"); flow != hostedFlow && flow != ccbillFlow || !target.owns(prior) {
 			return InvoiceCharge{}, fmt.Errorf("%w: %w", ErrCollectionAttemptConflict, billing.ErrIdempotencyKeyReused)
 		}
+		if target.session != nil && (strings.TrimSpace(in.Hosted.ReturnURL) != railStateText(prior.RailState, "return_url") ||
+			(in.Hosted.PSPID != uuid.Nil && in.Hosted.PSPID != prior.PspID)) {
+			return InvoiceCharge{}, billing.ErrIdempotencyKeyReused
+		}
 		return InvoiceCharge{}, nil
 	case !db.IsNotFound(err):
 		return InvoiceCharge{}, err
+	}
+	if target.session != nil && target.session.Status != string(billing.CheckoutSessionOpen) {
+		return InvoiceCharge{}, checkout.ErrNotPayable
 	}
 	if err := s.requireProviderWrites(ctx); err != nil {
 		return InvoiceCharge{}, err

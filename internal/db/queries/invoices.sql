@@ -26,7 +26,7 @@ INSERT INTO billing.invoices (
 SELECT
     (SELECT count(*) FROM billing.invoices
      WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-       AND status = 'paid' AND (origin IN ('customer', 'merchant') OR subscription_bill_kind = 'initial')
+       AND status = 'paid' AND (origin IN ('customer', 'checkout', 'merchant') OR subscription_bill_kind = 'initial')
        AND currency = ANY(sqlc.arg(money)::text[]))::int AS purchases,
     EXISTS (SELECT 1 FROM billing.mrr_movements
             WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid

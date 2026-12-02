@@ -54,6 +54,7 @@ const (
 type CheckoutSession struct {
 	ID                  CheckoutSessionID      `json:"id"`
 	CustomerID          CustomerID             `json:"customer_id"`
+	CustomerContact     *CustomerContact       `json:"customer_contact,omitempty"`
 	Origin              CheckoutSessionOrigin  `json:"origin"`
 	Status              CheckoutSessionStatus  `json:"status"`
 	Currency            catalog.Currency       `json:"currency"`
@@ -112,4 +113,13 @@ type CreateMyCheckoutSessionParams struct {
 	ExpectedTotal *int64                 `json:"expected_total,string,omitempty"`
 	PayURL        *MyInvoicePayURLParams `json:"pay_url,omitempty"`
 	Attribution   *InvoiceAttribution    `json:"attribution,omitempty"`
+}
+
+// CheckoutSessionListParams selects purchases newest first. A customer's own
+// list always uses the identity from their credential.
+type CheckoutSessionListParams struct {
+	CustomerID CustomerID            `form:"customer_id"`
+	Status     CheckoutSessionStatus `form:"status"`
+	Origin     CheckoutSessionOrigin `form:"origin"`
+	PageRequest
 }
