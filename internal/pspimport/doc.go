@@ -45,8 +45,10 @@
 // plans as last observed, never written. An object is deleted only on the
 // provider's missing answer or a complete list lacking it; the latest
 // observation wins. A retired object's provider price is not for sale but
-// still resolves for its subscribers. While a PSP's latest import is pulling
-// or stages a subscription, the import owns it (parks are import_owned).
+// still resolves for its subscribers. Until a PSP's latest import is applied,
+// fails or is deleted, the subscriptions it staged and did not land are its
+// review queue's; then they are orphans of their causes (blocks.Keep), and
+// mapping a plan returns the records blocked on it to the queue.
 // CCBill has no catalog: a member lands on a hand-picked price or the one
 // recurring provider price matching its latest rebill's amount and cadence
 // (within a tenth, at least two days); otherwise it stays blocked.

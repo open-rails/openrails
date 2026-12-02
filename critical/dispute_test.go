@@ -48,7 +48,7 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S13/a-restored-book-has-the-sources-program-standings", disputeStandingsRestore)
 	t.Run("OR-J46-S14/refunds-carry-their-reason-and-count-in-no-ratio", disputeRefundReasons)
 	t.Run("OR-J46-S15/a-chargeback-blocks-the-charged-card-only", disputeChargedCardOnly)
-	t.Run("OR-J46-S16/a-report-on-an-unknown-charge-is-answered", disputeUnknownCharge)
+	t.Run("OR-J46-S16/a-report-on-an-unknown-charge-is-answered-and-kept-for-it", disputeUnknownCharge)
 	t.Run("OR-J46-S17/an-unmatched-nmi-chargeback-is-attached-by-the-operator", disputeNMIAttach)
 	t.Run("OR-J46-S18/an-nmi-chargeback-of-a-refunded-charge-books-nothing-and-raises-no-unbooked-finding", disputeNMIRefunded)
 	t.Run("OR-J46-S19/a-chargebacks-cancel-of-another-nmi-schedule-on-the-card-is-final", disputeOtherScheduleFinal)
@@ -1478,7 +1478,8 @@ func disputeChargedCardOnly(t *testing.T) {
 }
 
 // A dispute update or an early fraud warning on a charge OpenRails does not
-// know is answered, and a finding names it; it is never retried.
+// know is answered, and kept as a record of the charge's finding until the
+// charge is recorded; within its race it asks no person.
 func disputeUnknownCharge(t *testing.T) {
 	m := newDisputedMembership(t)
 	d := m.dispute("dp_unknown_charge", "needs_response", "chargeback", "fraudulent")
@@ -1486,10 +1487,12 @@ func disputeUnknownCharge(t *testing.T) {
 	m.notice(t, "evt_unknown_update", "charge.dispute.updated", d)
 	m.notice(t, "evt_unknown_efw", "radar.early_fraud_warning.created", stripemock.Object{"id": "issfr_unknown", "object": "radar.early_fraud_warning",
 		"charge": "ch_unknown", "payment_intent": "pi_unknown", "fraud_type": "misc", "actionable": true, "created": m.a.clock.Now().Unix()})
-	page, err := m.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.disputes.unknown_charge"})
+	page, err := m.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.charge.unknown"})
 	require.NoError(t, err)
-	require.Len(t, page.Items, 1, "one finding for the PSP's unknown charges")
-	require.ElementsMatch(t, []string{"dp_unknown_charge", "issfr_unknown"}, findingRecords(t, m.a.alpha, page.Items[0].ID), "each unbooked report is a record of it")
+	require.Len(t, page.Items, 1, "one finding for the one unknown charge")
+	require.Equal(t, "ch_unknown", causeRef(page.Items[0].CauseKey))
+	require.Equal(t, billing.FindingStatus("reconcile_required"), page.Items[0].Status, "it may yet appear: no person is asked within its race")
+	require.ElementsMatch(t, []string{"event:dp_unknown_charge", "event:issfr_unknown"}, findingRecords(t, m.a.alpha, page.Items[0].ID), "each kept report is a record of it")
 }
 
 // An NMI batch records every entry with its code. A matched entry is its

@@ -935,7 +935,7 @@ type BillingOperatorFinding struct {
 	SnoozedBy       *string
 }
 
-// The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears, and counts and names its records from here. Retention: deleted with their finding.
+// The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears, and counts and names its records from here. An orphan's record keeps a provider fact for its cause (blocks.Keep), an event's or charge's body as its provider ids, amounts and codes, never a person's details. Retention: deleted with their finding; a kept body is dropped when its record is placed, and 540 days after it was last seen, its open record then clearing.
 type BillingOperatorFindingRecord struct {
 	MerchantID uuid.UUID
 	FindingID  uuid.UUID
@@ -952,27 +952,6 @@ type BillingOperatorFindingRecord struct {
 	// When a person dismissed the record: it stays cleared, and its subject seen again raises nothing.
 	DismissedAt *time.Time
 	DismissedBy *string
-}
-
-// Live subscriptions at a PSP that OpenRails cannot take in yet (unmapped price or unlinked customer), kept with why until they land or disappear. Retention: released parks are deleted 90 days after released_at.
-type BillingParkedProviderSubscription struct {
-	MerchantID      uuid.UUID
-	ID              uuid.UUID
-	PspID           uuid.UUID
-	Rail            string
-	SubscriptionRef string
-	Reason          string
-	// The provider price or plan the subscription bills.
-	PriceRef *string
-	// The provider customer the subscription bills (a Stripe customer, an NMI vault).
-	CustomerRef *string
-	// The PSP's import owns it: the park raises no finding and Apply lands it.
-	ImportOwned bool
-	Evidence    []byte
-	ParkedAt    time.Time
-	LastSeenAt  time.Time
-	ReleasedAt  *time.Time
-	ReleasedBy  *string
 }
 
 // Money that moved: one row per charge, refund, chargeback or won dispute at a PSP, or a payment the merchant recorded by hand, each tied to its invoice or checkout session. A charge is written when it settled, never before its provider call: the collection attempt or payment attempt is the record of trying, and of a decline. What a payment bought is its invoice's lines. Retention: permanent, never pruned.
@@ -1429,8 +1408,10 @@ type BillingPspRead struct {
 	Attempts   int32
 	LastReadAt *time.Time
 	LastError  *string
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// The cause the read waits on (blocks.Cause: psp.credentials:<psp>): it is not read, and nothing polls it, until the cause's release.
+	BlockedBy *string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // How far OpenRails has read each PSP's records, one cursor per kind of read (events, history, daily transactions...); a failed or partial read never moves one.

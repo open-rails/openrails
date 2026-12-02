@@ -1198,7 +1198,7 @@
       "TestMerchantConsole/OR-J38-S30/console-pull-link-map-apply-lands-once"
     ],
     "OR-J38-S33": [
-      "TestMerchantConsole/OR-J38-S33/console-parked-signup-lands-after-mapping"
+      "TestMerchantConsole/OR-J38-S33/console-orphaned-signup-lands-after-mapping"
     ],
     "OR-J38-S34": [
       "TestMerchantConsole/OR-J38-S34/console-failed-pull-and-read-only-access"
@@ -1207,34 +1207,28 @@
       "TestProviderTrailing/OR-J15-S08/stripe-price-event-raises-one-finding"
     ],
     "OR-J15-S09": [
-      "TestProviderTrailing/OR-J15-S09/stripe-unmapped-signup-parks-then-lands-once"
+      "TestProviderTrailing/OR-J15-S09/stripe-unmapped-signup-waits-then-lands-once"
     ],
     "OR-J15-S10": [
-      "TestProviderTrailing/OR-J15-S10/stripe-unattributed-customer-parks-and-lands-on-link"
+      "TestProviderTrailing/OR-J15-S10/stripe-unlinked-customer-waits-and-lands-on-link"
     ],
     "OR-J15-S11": [
       "TestProviderTrailing/OR-J15-S11/stripe-move-to-unmapped-price-keeps-tier"
     ],
     "OR-J15-S12": [
-      "TestProviderTrailing/OR-J15-S12/mapping-during-converge-strands-no-park"
+      "TestProviderTrailing/OR-J15-S12/mapping-during-converge-strands-no-orphan"
     ],
     "OR-J15-S13": [
-      "TestProviderTrailing/OR-J15-S13/nmi-unheld-subscription-adopts-or-parks"
+      "TestProviderTrailing/OR-J15-S13/nmi-unheld-subscription-adopts-or-waits"
     ],
     "OR-J15-S14": [
-      "TestProviderTrailing/OR-J15-S14/park-closes-when-import-lands-it"
+      "TestProviderTrailing/OR-J15-S14/an-orphan-an-import-lands-clears"
     ],
     "OR-J15-S15": [
       "TestProviderTrailing/OR-J15-S15/shared-merchant-two-hosts-land-once"
     ],
-    "OR-J15-S16": [
-      "TestProviderTrailing/OR-J15-S16/list-parked-subscriptions"
-    ],
-    "OR-J15-S120": [
-      "TestProviderTrailing/OR-J15-S120/an-unmapped-plans-parked-subscriptions-list-by-its-psp-and-plan"
-    ],
     "OR-J15-S17": [
-      "TestProviderTrailing/OR-J15-S17/stripe-unlinked-before-any-import-parks-with-its-finding"
+      "TestProviderTrailing/OR-J15-S17/stripe-unlinked-before-any-import-waits-with-its-finding"
     ],
     "OR-J15-S18": [
       "TestProviderTrailing/OR-J15-S18/held-stripe-subscription-ends-only-on-resource-missing"
@@ -1243,10 +1237,10 @@
       "TestProviderTrailing/OR-J15-S19/held-nmi-subscription-ends-only-on-its-tombstone"
     ],
     "OR-J15-S20": [
-      "TestProviderTrailing/OR-J15-S20/nmi-schedule-with-no-plan-raises-a-finding-and-parks-nothing"
+      "TestProviderTrailing/OR-J15-S20/nmi-schedule-with-no-plan-raises-a-finding-and-keeps-no-orphan"
     ],
     "OR-J15-S21": [
-      "TestProviderTrailing/OR-J15-S21/only-a-pulling-or-staging-import-owns-a-subscription"
+      "TestProviderTrailing/OR-J15-S21/an-import-holds-what-it-stages-until-it-is-applied-fails-or-is-deleted"
     ],
     "OR-J38-S26": [
       "TestPSPReconcile/OR-J38-S26/reconcile-refuses-an-implausible-roster"
@@ -2242,7 +2236,7 @@
       "TestDisputes/OR-J46-S15/a-chargeback-blocks-the-charged-card-only"
     ],
     "OR-J46-S16": [
-      "TestDisputes/OR-J46-S16/a-report-on-an-unknown-charge-is-answered"
+      "TestDisputes/OR-J46-S16/a-report-on-an-unknown-charge-is-answered-and-kept-for-it"
     ],
     "OR-J46-S17": [
       "TestDisputes/OR-J46-S17/an-unmatched-nmi-chargeback-is-attached-by-the-operator"
@@ -3909,7 +3903,7 @@
       "TestDuplicateSubscriptionMatches/OR-J15-S27/two-customer-records-sharing-an-email-are-a-likely-duplicate"
     ],
     "OR-J15-S28": [
-      "TestRosterGaps/OR-J15-S28/a-live-schedule-the-book-lacks-lands-on-its-vaults-customer-and-one-on-an-unknown-vault-is-unattributed"
+      "TestRosterGaps/OR-J15-S28/a-live-schedule-the-book-lacks-lands-on-its-vaults-customer-and-one-on-an-unknown-vault-waits-on-it"
     ],
     "OR-J15-S29": [
       "TestDuplicateCharges/OR-J15-S29/a-period-charged-twice-raises-a-record-per-extra-charge-and-its-approval-refunds-only-that-charge"
@@ -4170,6 +4164,36 @@
     ],
     "OR-J12-S94": [
       "TestCardCustody/OR-J12-S94/a-removal-set-aside-keeps-a-platform-card-from-export-until-a-retry-erases-it"
+    ],
+    "OR-J62-S09": [
+      "TestOrphans/OR-J62-S09/mapping-a-price-lands-its-orphaned-subscriptions-and-clears-its-import-records"
+    ],
+    "OR-J62-S10": [
+      "TestOrphans/OR-J62-S10/a-stripe-dispute-on-an-unknown-charge-attaches-when-the-charge-appears"
+    ],
+    "OR-J62-S11": [
+      "TestOrphans/OR-J62-S11/an-unknown-object-webhook-past-its-race-is-kept-and-placed-later"
+    ],
+    "OR-J62-S12": [
+      "TestOrphans/OR-J62-S12/a-blocked-psp-read-makes-no-provider-call-until-its-cause-is-released"
+    ],
+    "OR-J62-S13": [
+      "TestOrphansKept/OR-J62-S13/a-book-of-twenty-thousand-members-lands-in-one-import-with-no-lock-per-row"
+    ],
+    "OR-J62-S14": [
+      "TestOrphansKept/OR-J62-S14/a-kept-fact-is-discarded-only-by-a-person-saying-why-and-a-discarded-one-still-stores-what-comes"
+    ],
+    "OR-J62-S15": [
+      "TestOrphansKept/OR-J62-S15/a-merchant-with-kept-facts-is-refused-an-archive-until-they-are-placed"
+    ],
+    "OR-J62-S16": [
+      "TestOrphansKept/OR-J62-S16/a-kept-fact-that-will-not-place-asks-a-person-and-is-not-tried-again"
+    ],
+    "OR-J62-S17": [
+      "TestOrphanHandOffs/OR-J62-S17/a-schedule-between-no-plan-and-an-unmapped-plan-is-held-by-one-finding-at-a-time"
+    ],
+    "OR-J62-S18": [
+      "TestOrphanHandOffs/OR-J62-S18/a-converge-asking-whether-an-import-holds-a-subscription-waits-for-the-import-handing-it-over"
     ]
   }
 }

@@ -24,6 +24,17 @@ func (q *Queries) ClearAbandonedCheckoutPaymentMethods(ctx context.Context, merc
 	return err
 }
 
+const countMerchantKeptProviderFacts = `-- name: CountMerchantKeptProviderFacts :one
+SELECT count(*) FROM billing.operator_finding_records WHERE merchant_id = $1 AND (evidence ? 'event' OR evidence ? 'transaction')
+`
+
+func (q *Queries) CountMerchantKeptProviderFacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantKeptProviderFacts, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsCollectionAttempts = `-- name: CountMerchantRowsCollectionAttempts :one
 SELECT count(*) FROM billing.collection_attempts WHERE merchant_id = $1
 `
@@ -204,6 +215,18 @@ func (q *Queries) CountMerchantRowsSubscriptions(ctx context.Context, merchantID
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const purgeMerchantKeptProviderFacts = `-- name: PurgeMerchantKeptProviderFacts :exec
+UPDATE billing.operator_finding_records SET evidence = evidence - 'event' - 'transaction', updated_at = now()
+WHERE merchant_id = $1 AND (evidence ? 'event' OR evidence ? 'transaction')
+`
+
+// A purge drops the provider facts orphan records keep; their findings stay
+// with the tombstoned merchant.
+func (q *Queries) PurgeMerchantKeptProviderFacts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantKeptProviderFacts, merchantID)
+	return err
 }
 
 const purgeMerchantRowsCollectionAttempts = `-- name: PurgeMerchantRowsCollectionAttempts :exec

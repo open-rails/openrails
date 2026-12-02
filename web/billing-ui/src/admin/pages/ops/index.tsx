@@ -329,9 +329,6 @@ function FindingsTab() {
                       <TableCell colSpan={canUpdate ? 8 : 7}>
                         {f.finding_type === DUPLICATE_SUBSCRIPTION ? (
                           <DuplicateRecords finding={f} canUpdate={canUpdate} />
-                        ) : f.finding_type === "catalog.price.unmapped" &&
-                          f.psp_id ? (
-                          <ParkedOnPlan finding={f} psp={f.psp_id} />
                         ) : (
                           <AffectedRecords finding={f} />
                         )}
@@ -360,64 +357,6 @@ function FindingsTab() {
   )
 }
 
-// ParkedOnPlan pages the subscriptions an unmapped provider plan parks: they
-// land once it is mapped to a product.
-function ParkedOnPlan({ finding, psp }: { finding: Finding; psp: string }) {
-  const { importQueries } = useAdminServices()
-  const pages = useCursorPages(finding.id, 25)
-  const { data, isPending, isFetching } = useQuery(
-    importQueries.parked(
-      { psp, price_ref: finding.cause_key },
-      pages.size,
-      pages.cursor || undefined
-    )
-  )
-  const rows = data?.data ?? []
-  if (isPending)
-    return (
-      <p className="text-sm text-muted-foreground">
-        <AdminMessage id={"Loading…"} />
-      </p>
-    )
-  return (
-    <div className="flex flex-col gap-2" data-testid="parked-on-plan">
-      <p className="text-xs font-medium text-muted-foreground uppercase">
-        <AdminMessage id={"Subscriptions waiting for this plan"} />
-      </p>
-      {!rows.length ? (
-        <p className="text-sm text-muted-foreground">
-          <AdminMessage id={"None waiting."} />
-        </p>
-      ) : (
-        <ul className="grid gap-1 text-xs">
-          {rows.map((park) => (
-            <li
-              key={park.id}
-              data-ref={park.subscription_ref}
-              className="flex flex-wrap justify-between gap-2"
-            >
-              <span className="[overflow-wrap:anywhere]">
-                {park.subscription_ref}
-                {park.customer_ref ? ` · ${park.customer_ref}` : ""}
-              </span>
-              <span className="text-muted-foreground">
-                <AdminMessage id={"Waiting since "} />
-                {formatDate(park.parked_at)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <CursorPager
-        pages={pages}
-        rows={rows.length}
-        nextCursor={data?.next_cursor}
-        busy={isFetching}
-      />
-    </div>
-  )
-}
-
 // AffectedRecords pages the records one finding's cause affects.
 function AffectedRecords({ finding }: { finding: Finding }) {
   const { adminQueries } = useAdminServices()
@@ -436,7 +375,7 @@ function AffectedRecords({ finding }: { finding: Finding }) {
       </p>
     )
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-2" data-testid="affected-records">
       <p className="text-xs font-medium text-muted-foreground uppercase">
         <AdminMessage id={"Affected records"} />
       </p>
@@ -449,6 +388,7 @@ function AffectedRecords({ finding }: { finding: Finding }) {
           {rows.map((record) => (
             <li
               key={record.subject_key}
+              data-subject={record.subject_key}
               className="flex flex-wrap justify-between gap-2"
             >
               <span className="[overflow-wrap:anywhere]">
@@ -475,7 +415,9 @@ function AffectedRecords({ finding }: { finding: Finding }) {
 // proposal is approved or dismissed in the inbox, never resolved here; an
 // unmapped provider price is mapped to a product in the catalog, or
 // dismissed here as not the merchant's; a duplicate subscription is decided
-// record by record.
+// record by record; kept provider facts (an unknown charge or subscription,
+// an unlinked customer) are reviewed, never resolved: their cause's fix
+// places them.
 function FindingAction({
   finding: f,
   canUpdate,
@@ -489,7 +431,10 @@ function FindingAction({
 }) {
   const catalogWrites = useCatalogWrites()
   if (f.resolved_at) return null
-  if (f.finding_type === DUPLICATE_SUBSCRIPTION)
+  if (
+    f.finding_type === DUPLICATE_SUBSCRIPTION ||
+    KEPT_FACTS.includes(f.finding_type)
+  )
     return (
       <Button variant="outline" size="sm" onClick={onReview}>
         <AdminMessage id={"Review"} />
@@ -511,7 +456,7 @@ function FindingAction({
           <Link
             className="text-sm underline"
             to={`/catalog?${new URLSearchParams({
-              map: f.cause_key,
+              map: causeRef(f.cause_key),
               ...(f.psp_id ? { psp: f.psp_id } : {}),
             })}`}
           >
@@ -529,8 +474,22 @@ function FindingAction({
   )
 }
 
+// KEPT_FACTS are the findings whose records are provider facts no read
+// restores: no person resolves them whole.
+const KEPT_FACTS = [
+  "life.charge.unknown",
+  "life.customer.unlinked",
+  "life.subscription.unknown",
+]
+
+// causeRef is the provider reference a cause key names last
+// (price.unmapped:<psp>:<ref>).
+function causeRef(causeKey: string): string {
+  return causeKey.split(":").slice(2).join(":")
+}
+
 // DismissPriceButton ignores an unmapped price's finding: the price is not
-// the merchant's to sell. Its parked subscriptions stay parked.
+// the merchant's to sell. What bills it keeps waiting.
 function DismissPriceButton({ finding }: { finding: Finding }) {
   const { text, id: adminId } = useAdminUI()
   const { importMutations, toast, toastApiError } = useAdminServices()
@@ -552,7 +511,7 @@ function DismissPriceButton({ finding }: { finding: Finding }) {
               </DialogTitle>
               <DialogDescription>
                 {finding.subject_key} ·{" "}
-                <AdminMessage id="its finding is ignored; subscriptions on it stay parked." />
+                <AdminMessage id="its finding is ignored; subscriptions on it keep waiting." />
               </DialogDescription>
             </DialogHeader>
             <div className="grid gap-1.5">

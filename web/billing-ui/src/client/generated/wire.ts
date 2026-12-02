@@ -1964,23 +1964,6 @@ export type PackagePrice = {
   free_units?: number
 }
 
-export type ParkedSubscription = {
-  id: string
-  psp: string
-  rail: "ccbill" | "nmi" | "solana" | "stripe"
-  subscription_ref: string
-  reason: "customer_unlinked" | "price_unmapped"
-  price_ref: string | null
-  customer_ref: string | null
-  import_owned: boolean
-  evidence: unknown | null
-  parked_at: string
-  last_seen_at: string
-  released_at: string | null
-  released_by: "converged" | "gone" | "landed" | null
-  subscription_id: string | null
-}
-
 export type PayParams = {
   payment?: PaymentParams
   expected_total?: string
@@ -2403,7 +2386,7 @@ export type ProviderCatalogObject = {
   observed_via: string
   price: string | null
   subscriptions: number | null
-  parked: number | null
+  waiting: number | null
   finding: string | null
 }
 

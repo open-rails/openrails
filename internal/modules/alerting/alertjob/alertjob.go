@@ -133,7 +133,7 @@ func SettleDue(ctx context.Context, database *db.DB, merchantID, findingID uuid.
 			return err
 		}
 		group := ""
-		if spec, ok := findings.Lookup(f.FindingType); ok && spec.Cause == findings.CauseSubject {
+		if spec, ok := findings.Lookup(f.FindingType); ok && spec.Grouped() {
 			if group, err = q.GetFindingGroupAlertSeverity(ctx, gen.GetFindingGroupAlertSeverityParams{MerchantID: merchantID, FindingType: f.FindingType, PspID: f.PspID, ID: f.ID}); err != nil {
 				return err
 			}

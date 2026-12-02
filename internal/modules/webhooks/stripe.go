@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payment"
@@ -931,7 +932,8 @@ func (s *StripeWebhookService) disputes() *disputes.Service {
 // for; an inquiry, an unknown status or a CE 3.0 block moves no money; an RDR
 // resolution is a refund. A won dispute returns the money, and stays won
 // against any later notice. A dispute on a charge OpenRails has no record of
-// is recorded and raised for staff, never retried.
+// is recorded and its event kept until the charge is (keepEvent): then it
+// applies as it would have.
 func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType string, obj json.RawMessage) error {
 	var dispute disputes.StripeDispute
 	if err := json.Unmarshal(obj, &dispute); err != nil {
@@ -958,7 +960,9 @@ func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType stri
 		return err
 	}
 	if original == nil {
-		return s.disputes().RaiseUnknownCharge(ctx, s.DB, psp, disputeID, strings.TrimSpace(dispute.Charge+" "+dispute.PaymentIntent))
+		// Kept as the case's fields it reads, never its evidence (the
+		// customer's name, email, address and network address).
+		return s.keepForCharge(ctx, psp, dispute.Charge, dispute.PaymentIntent, eventType, disputeID, dispute)
 	}
 	if rec.Status == string(billing.DisputeWon) {
 		return s.handleStripeDisputeWon(ctx, dispute, rec)
@@ -1107,7 +1111,7 @@ type stripeEarlyFraudWarning struct {
 // it. An actionable one queues its response: the charge refunded in full and
 // what it paid for ended, as a chargeback would, unless the merchant records
 // warnings only or a dispute decides the charge. A warning on a charge
-// OpenRails has no record of is raised for staff, never retried.
+// OpenRails has no record of is kept until the charge is (keepEvent).
 func (s *StripeWebhookService) handleEarlyFraudWarning(ctx context.Context, obj json.RawMessage) error {
 	var warning stripeEarlyFraudWarning
 	if err := json.Unmarshal(obj, &warning); err != nil {
@@ -1126,7 +1130,7 @@ func (s *StripeWebhookService) handleEarlyFraudWarning(ctx context.Context, obj 
 		return err
 	}
 	if original == nil {
-		return s.disputes().RaiseUnknownCharge(ctx, s.DB, psp, ref, strings.TrimSpace(warning.Charge+" "+warning.PaymentIntent))
+		return s.keepForCharge(ctx, psp, warning.Charge, warning.PaymentIntent, "radar.early_fraud_warning.created", ref, warning)
 	}
 	report := disputes.FraudWarning{PSPID: psp, Rail: models.RailStripe, ProviderRef: ref, Payment: original, FraudType: warning.FraudType, Actionable: warning.Actionable}
 	if warning.Created > 0 {
@@ -1134,6 +1138,16 @@ func (s *StripeWebhookService) handleEarlyFraudWarning(ctx context.Context, obj 
 	}
 	_, _, err = s.disputes().RecordFraudWarning(ctx, s.DB, report)
 	return err
+}
+
+// keepForCharge keeps an event naming a charge OpenRails has no record of,
+// by its charge (else its PaymentIntent), until the charge is recorded.
+func (s *StripeWebhookService) keepForCharge(ctx context.Context, psp uuid.UUID, charge, intent, eventType, key string, obj any) error {
+	ref := normalize.FirstNonEmpty(strings.TrimSpace(charge), strings.TrimSpace(intent))
+	if ref == "" {
+		return MarkWebhookErrorNonRetryable(fmt.Errorf("stripe %s %s names no charge", eventType, key))
+	}
+	return keepEvent(ctx, s.DB, blocks.ChargeUnknown(psp, ref), string(models.RailStripe), eventType, key, obj, s.now())
 }
 
 // endDisputedCharge ends what a charged-back charge paid for: its

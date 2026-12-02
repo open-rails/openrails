@@ -19,16 +19,48 @@ import (
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/notice"
+	"github.com/open-rails/openrails/internal/pspreads"
 )
 
 // Release is the fix of cause, in the transaction q runs in: every
 // operation blocked on it is due now and woken, in the order it was
-// created, and the cause's finding closes once the cause no longer holds. A
+// created, every read blocked on it is due now and its PSP's reads job
+// woken, and the cause's finding closes once the cause no longer holds. A
 // cause held everywhere (the deployment's breaker) releases every merchant's
-// operations. It reports how many operations it released. A change of the
+// work. It reports how many operations it released. A change of the
 // merchant's controls also runs its due work (QueueDue).
 func Release(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, now time.Time) (int, error) {
 	return release(ctx, q, merchantID, cause, now, cause.Everywhere())
+}
+
+// ReleaseOrphans is the fix of an orphan cause (a price mapped, a customer
+// linked), in the transaction q runs in: when its finding holds orphans to
+// place they are placed again (openrails.orphans_place), and the finding
+// closes with the last one placed. It takes no lock: a fix and a keep racing past each other
+// are caught by the recheck of the open orphan causes. A price mapped also
+// returns the import records blocked on it to their import's review.
+func ReleaseOrphans(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause) error {
+	if !cause.Orphans() {
+		return fmt.Errorf("release %s: no orphan cause", cause)
+	}
+	psp, _ := cause.PSP()
+	if cause.Kind() == KindPriceUnmapped {
+		if _, err := q.UnblockImportRecordsOfPlan(ctx, gen.UnblockImportRecordsOfPlanParams{MerchantID: merchantID, PspID: psp, Plan: cause.ref(),
+			Reason: UnmappedPlanReason(cause.ref())}); err != nil {
+			return fmt.Errorf("release %s: import records: %w", cause, err)
+		}
+	}
+	placeable, err := q.CausePlaceable(ctx, gen.CausePlaceableParams{MerchantID: merchantID, FindingType: cause.FindingType(), PspID: psp, CauseKey: string(cause)})
+	if err != nil || !placeable {
+		return err
+	}
+	return queuePlace(ctx, q, merchantID, cause, 0)
+}
+
+// UnmappedPlanReason is why an import could not land a subscription whose
+// plan no price maps; mapping the plan clears exactly this.
+func UnmappedPlanReason(plan string) string {
+	return fmt.Sprintf("plan %q is unmapped: map it, then link and apply again", plan)
 }
 
 // ReleaseEverywhere is Release for every merchant whose work waits on cause
@@ -38,6 +70,9 @@ func ReleaseEverywhere(ctx context.Context, q *gen.Queries, cause Cause, now tim
 }
 
 func release(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, now time.Time, everywhere bool) (int, error) {
+	if cause.Orphans() {
+		return 0, ReleaseOrphans(ctx, q, merchantID, cause)
+	}
 	rows, err := q.ReleaseBlockedOperations(ctx, gen.ReleaseBlockedOperationsParams{Now: now.UTC(), Everywhere: everywhere, MerchantID: merchantID, Cause: string(cause)})
 	if err != nil {
 		return 0, fmt.Errorf("release %s: %w", cause, err)
@@ -60,6 +95,18 @@ func release(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Ca
 		}
 		if !slices.Contains(merchants, row.MerchantID) {
 			merchants = append(merchants, row.MerchantID)
+		}
+	}
+	reads, err := q.ReleaseBlockedReads(ctx, gen.ReleaseBlockedReadsParams{Now: now.UTC(), Everywhere: everywhere, MerchantID: merchantID, Cause: string(cause)})
+	if err != nil {
+		return 0, fmt.Errorf("release %s: reads: %w", cause, err)
+	}
+	for _, r := range reads {
+		if err := pspreads.Wake(ctx, q, r.MerchantID, r.PspID); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+			return 0, fmt.Errorf("release %s: wake the reads of %s: %w", cause, r.PspID, err)
+		}
+		if !slices.Contains(merchants, r.MerchantID) {
+			merchants = append(merchants, r.MerchantID)
 		}
 	}
 	if cause == MerchantReadonly {
@@ -151,10 +198,10 @@ func Raise(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Caus
 
 // RaiseOnce raises cause's finding unless it is open: the first work a cause
 // blocks opens it, and a read counts what waits on it then (Current). A
-// trip's finding is its hold's own.
+// trip's finding is its hold's own, an orphan cause's its records'.
 func RaiseOnce(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause) error {
 	t := cause.FindingType()
-	if t == "" || cause.Kind() == KindBreaker {
+	if t == "" || cause.Kind() == KindBreaker || cause.Orphans() {
 		return nil
 	}
 	open, err := q.CauseFindingOpen(ctx, gen.CauseFindingOpenParams{MerchantID: merchantID, FindingType: t, PspID: pspOf(cause), CauseKey: string(cause)})
@@ -164,13 +211,15 @@ func RaiseOnce(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause 
 	return Raise(ctx, q, merchantID, cause, "", nil)
 }
 
-// Waiting is what waits on a cause.
+// Waiting is what waits on a cause: operations by type, and PSP reads.
 type Waiting struct {
 	Operations int64            `json:"operations"`
 	ByType     map[string]int64 `json:"by_type"`
+	Reads      int64            `json:"reads"`
 }
 
-// Impact is the merchant's operations blocked on cause, by type.
+// Impact is the merchant's operations blocked on cause, by type, and its
+// reads blocked on it.
 func Impact(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause) (Waiting, error) {
 	rows, err := q.CountBlockedOperations(ctx, gen.CountBlockedOperationsParams{MerchantID: merchantID, Cause: string(cause)})
 	if err != nil {
@@ -181,12 +230,15 @@ func Impact(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cau
 		out.Operations += r.Operations
 		out.ByType[r.IntentType] = r.Operations
 	}
+	if out.Reads, err = q.CountBlockedReads(ctx, gen.CountBlockedReadsParams{MerchantID: merchantID, Cause: string(cause)}); err != nil {
+		return Waiting{}, fmt.Errorf("count the reads waiting on %s: %w", cause, err)
+	}
 	return out, nil
 }
 
 // into sets w as evidence's impact.
 func (w Waiting) into(evidence map[string]any) map[string]any {
-	evidence["operations"], evidence["by_type"] = w.Operations, w.ByType
+	evidence["operations"], evidence["by_type"], evidence["reads"] = w.Operations, w.ByType, w.Reads
 	return evidence
 }
 
@@ -196,7 +248,7 @@ func (w Waiting) into(evidence map[string]any) map[string]any {
 // it is; a trip's is its hold's own.
 func Current(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType, causeKey string, evidence map[string]any) (map[string]any, error) {
 	cause, err := Parse(causeKey)
-	if err != nil || cause.FindingType() != findingType || cause.Kind() == KindBreaker {
+	if err != nil || cause.FindingType() != findingType || cause.Kind() == KindBreaker || cause.Orphans() {
 		return evidence, nil
 	}
 	impact, err := Impact(ctx, q, merchantID, cause)
@@ -224,7 +276,15 @@ func Remedy(cause Cause) string {
 	case KindBreaker:
 		return "Destructive actions tripped their breaker: new ones are refused and irreversible provider writes held, a day from the trip unless an authorized operator resets it sooner; held writes then run at once."
 	case KindPSPCredentials:
-		return "Operations on this PSP wait for credentials it can use: add or correct its credentials; they then run at once."
+		return "Operations and reads of this PSP wait for credentials it can use: add or correct its credentials; they then run at once."
+	case KindPriceUnmapped:
+		return fmt.Sprintf("Provider price %s maps to no price, so what bills it cannot land: map it with a provider price and they land, or ignore this finding if it is not ours.", cause.ref())
+	case KindCustomerUnlinked:
+		return fmt.Sprintf("Provider customer %s is linked to no customer, so what bills it cannot land: link it (a PSP import's link, or the customer's checkout) and they land.", cause.ref())
+	case KindChargeUnknown:
+		return fmt.Sprintf("The provider reported events on charge %s, which OpenRails has no record of: they apply once it is recorded. Find where it was taken; nothing was refunded, ended or blocked.", cause.ref())
+	case KindSubscriptionUnknown:
+		return fmt.Sprintf("The provider reported events on subscription %s, which OpenRails has no record of: they apply once it lands. Find where it was taken; nothing was refunded, ended or blocked.", cause.ref())
 	}
 	return "Fix the cause; what waits on it then runs at once."
 }

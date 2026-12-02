@@ -12,6 +12,27 @@ import (
 	"github.com/google/uuid"
 )
 
+const blockPSPReads = `-- name: BlockPSPReads :execrows
+UPDATE billing.psp_reads SET blocked_by = $1::text, updated_at = now()
+WHERE merchant_id = $2::uuid AND psp_id = $3::uuid AND blocked_by IS NULL
+`
+
+type BlockPSPReadsParams struct {
+	Cause      string
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// The PSP's queued reads wait on cause: none is read, and nothing polls them,
+// until its release (ReleaseBlockedReads).
+func (q *Queries) BlockPSPReads(ctx context.Context, arg BlockPSPReadsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, blockPSPReads, arg.Cause, arg.MerchantID, arg.PspID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const completeOtherPSPReads = `-- name: CompleteOtherPSPReads :exec
 DELETE FROM billing.psp_reads
 WHERE merchant_id = $1::uuid AND subscription_id = ANY($2::uuid[]) AND CASE
@@ -83,7 +104,7 @@ func (q *Queries) DeletePSPReads(ctx context.Context, arg DeletePSPReadsParams) 
 
 const expeditePSPReads = `-- name: ExpeditePSPReads :many
 WITH expedited AS (
-    UPDATE billing.psp_reads SET due_at = LEAST(due_at, $1::timestamptz), updated_at = now()
+    UPDATE billing.psp_reads SET due_at = LEAST(due_at, $1::timestamptz), blocked_by = NULL, updated_at = now()
     WHERE merchant_id = $2::uuid
     RETURNING psp_id
 )
@@ -96,7 +117,8 @@ type ExpeditePSPReadsParams struct {
 }
 
 // An operator refresh makes the merchant's queued reads due now, a failed
-// one's backoff included, and answers their PSPs, each once.
+// one's backoff and a blocked one included (its job blocks it again while its
+// cause holds), and answers their PSPs, each once.
 func (q *Queries) ExpeditePSPReads(ctx context.Context, arg ExpeditePSPReadsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, expeditePSPReads, arg.Now, arg.MerchantID)
 	if err != nil {
@@ -139,7 +161,7 @@ const listDuePSPReadAccounts = `-- name: ListDuePSPReadAccounts :many
 SELECT r.merchant_id, r.psp_id
 FROM billing.psp_reads r
 JOIN billing.merchants m ON m.id = r.merchant_id
-WHERE r.reason = 'unverified' AND r.due_at <= $1::timestamptz
+WHERE r.reason = 'unverified' AND r.due_at <= $1::timestamptz AND r.blocked_by IS NULL
   AND m.status = 'active' AND m.deleted_at IS NULL
 GROUP BY r.merchant_id, r.psp_id
 ORDER BY min(r.due_at), r.merchant_id, r.psp_id
@@ -180,6 +202,7 @@ SELECT s.id AS subscription_id, max(r.attempts)::int AS attempts,
 FROM billing.psp_reads r
 JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
 WHERE r.merchant_id = $1::uuid AND r.psp_id = $2::uuid AND r.due_at <= $3::timestamptz
+  AND r.blocked_by IS NULL
 GROUP BY s.merchant_id, s.id
 ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL),
     (bool_or(r.reason = 'unverified' AND r.attempts = 0) AND NOT bool_or(r.reason IN ('import', 'resolve_schedule', 'roster'))) DESC, min(r.due_at), s.id
@@ -201,8 +224,9 @@ type ListDuePSPReadsRow struct {
 	Preparatory    bool
 }
 
-// The PSP's subscriptions due by now, whatever their reasons: one read
-// answers every reason, and imported says an import queued one. A
+// The PSP's subscriptions due by now and blocked by nothing, whatever their
+// reasons: one read answers every reason, and imported says an import queued
+// one. A
 // subscription not ended reads before an ended one, then oldest due first,
 // so what is live is known first.
 func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams) ([]ListDuePSPReadsRow, error) {
@@ -244,22 +268,30 @@ WHERE NOT EXISTS (
     WHERE s.merchant_id = $2::uuid AND s.psp_id = $3::uuid
       AND s.rail_subscription_id = r.ref AND s.deleted_at IS NULL)
   AND NOT EXISTS (
-    SELECT 1 FROM billing.parked_provider_subscriptions p
-    WHERE p.merchant_id = $2::uuid AND p.psp_id = $3::uuid
-      AND p.subscription_ref = r.ref AND p.released_at IS NULL)
+    SELECT 1 FROM billing.operator_finding_records o
+    JOIN billing.operator_findings f ON f.merchant_id = o.merchant_id AND f.id = o.finding_id
+    WHERE o.merchant_id = $2::uuid AND o.finding_type = ANY($4::text[])
+      AND o.subject_key = 'subscription:' || r.ref AND o.cleared_at IS NULL AND f.psp_id = $3::uuid)
 ORDER BY r.ref
 `
 
 type ListRosterGapsParams struct {
-	Refs       []string
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
+	Refs         []string
+	MerchantID   uuid.UUID
+	PspID        uuid.UUID
+	FindingTypes []string
 }
 
 // Which of the PSP's live provider subscriptions the book neither holds nor
-// parks: the roster walk converges each.
+// keeps unplaced (an open record of findings_types names it): the roster
+// walk converges each.
 func (q *Queries) ListRosterGaps(ctx context.Context, arg ListRosterGapsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listRosterGaps, arg.Refs, arg.MerchantID, arg.PspID)
+	rows, err := q.db.Query(ctx, listRosterGaps,
+		arg.Refs,
+		arg.MerchantID,
+		arg.PspID,
+		arg.FindingTypes,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +352,7 @@ func (q *Queries) ListSubscriptionRails(ctx context.Context, arg ListSubscriptio
 const nextPSPReadDue = `-- name: NextPSPReadDue :one
 SELECT due_at
 FROM billing.psp_reads
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND blocked_by IS NULL
 ORDER BY due_at
 LIMIT 1
 `
@@ -330,7 +362,7 @@ type NextPSPReadDueParams struct {
 	PspID      uuid.UUID
 }
 
-// When the PSP's next row is due; no row when none waits.
+// When the PSP's next row is due; no row when none waits but on a cause.
 func (q *Queries) NextPSPReadDue(ctx context.Context, arg NextPSPReadDueParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, nextPSPReadDue, arg.MerchantID, arg.PspID)
 	var due_at time.Time
@@ -364,7 +396,7 @@ SELECT s.merchant_id, s.id, s.psp_id, $1::text, $2::timestamptz
 FROM billing.subscriptions s
 WHERE s.merchant_id = $3::uuid AND s.id = ANY($4::uuid[]) AND s.deleted_at IS NULL
 ON CONFLICT (merchant_id, subscription_id, reason) DO UPDATE
-SET due_at = LEAST(billing.psp_reads.due_at, EXCLUDED.due_at), updated_at = now()
+SET due_at = LEAST(billing.psp_reads.due_at, EXCLUDED.due_at), blocked_by = NULL, updated_at = now()
 RETURNING psp_id
 `
 
@@ -376,8 +408,9 @@ type QueuePSPReadsParams struct {
 }
 
 // Queues a read of each named subscription for reason, due at due_at; one
-// already waiting is brought forward to it. Answers the PSPs of the rows,
-// already queued ones too: their job runs now whatever it was doing.
+// already waiting is brought forward to it, and one blocked is read again
+// (its job blocks it again while its cause holds). Answers the PSPs of the
+// rows, already queued ones too: their job runs now whatever it was doing.
 func (q *Queries) QueuePSPReads(ctx context.Context, arg QueuePSPReadsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, queuePSPReads,
 		arg.Reason,

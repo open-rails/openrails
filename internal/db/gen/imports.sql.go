@@ -664,6 +664,73 @@ func (q *Queries) ListPSPImportRecordsPage(ctx context.Context, arg ListPSPImpor
 	return items, nil
 }
 
+const listPSPImportUnlandedSubscriptions = `-- name: ListPSPImportUnlandedSubscriptions :many
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at FROM billing.import_records
+WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND kind = 'subscription'
+  AND state IN ('unmatched', 'linked', 'conflict', 'blocked') AND id > $3::uuid
+ORDER BY id
+LIMIT $4::int
+`
+
+type ListPSPImportUnlandedSubscriptionsParams struct {
+	MerchantID uuid.UUID
+	ImportID   uuid.UUID
+	AfterID    uuid.UUID
+	RowLimit   int32
+}
+
+// The import's staged subscriptions it did not land, a page after the
+// cursor: what its review queue hands to orphans once it is applied, failed
+// or deleted.
+func (q *Queries) ListPSPImportUnlandedSubscriptions(ctx context.Context, arg ListPSPImportUnlandedSubscriptionsParams) ([]BillingImportRecord, error) {
+	rows, err := q.db.Query(ctx, listPSPImportUnlandedSubscriptions,
+		arg.MerchantID,
+		arg.ImportID,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingImportRecord
+	for rows.Next() {
+		var i BillingImportRecord
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.ImportID,
+			&i.Kind,
+			&i.SourceID,
+			&i.PspID,
+			&i.ProviderRef,
+			&i.CustomerID,
+			&i.ObjectID,
+			&i.State,
+			&i.Reason,
+			&i.CustomerRef,
+			&i.SubscriptionRef,
+			&i.OccurredAt,
+			&i.Facts,
+			&i.Data,
+			&i.LinkedVia,
+			&i.ManualCustomerID,
+			&i.ManualPriceID,
+			&i.PendingEnd,
+			&i.AppliedAsOf,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPSPImportsByIDs = `-- name: ListPSPImportsByIDs :many
 SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND kind = 'roster' AND id = ANY($2::uuid[])
 ORDER BY created_at DESC, id DESC

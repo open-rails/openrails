@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -25,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
 	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/parking"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -106,7 +106,7 @@ type SubscriptionConvergeWorker struct {
 	MoneyService                 *money.MoneyService
 	RailCustomerService          *payments.RailCustomerService
 	CollectionAttemptService     *payment.CollectionAttemptService
-	// Objects records the provider prices parked subscriptions bill.
+	// Objects records the provider prices orphaned subscriptions bill.
 	Objects func() *providerobjects.Observer
 	// Importer adopts live NMI subscriptions OpenRails does not hold.
 	Importer func() *pspimport.Importer
@@ -133,7 +133,7 @@ func (w *SubscriptionConvergeWorker) Work(ctx context.Context, job *river.Job[Su
 	mctx := db.WithPSPID(merchant.WithID(ctx, billing.MerchantID(args.MerchantID)), args.PSPID)
 	err := w.DB.RunInMerchantConn(mctx, func(cctx context.Context) error {
 		_, cerr := w.convergeOne(cctx, args)
-		if errors.Is(cerr, parking.ErrCauseFixed) {
+		if errors.Is(cerr, blocks.ErrCauseFixed) {
 			// The cause was fixed while this read was in flight: read again.
 			_, cerr = w.convergeOne(cctx, args)
 		}

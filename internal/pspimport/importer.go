@@ -26,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
-	"github.com/open-rails/openrails/internal/modules/parking"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -332,13 +331,18 @@ func (im *Importer) Delete(ctx context.Context, id billing.PSPImportID) error {
 	if busy(row.Status) {
 		return apperr.Conflictf("the import is %s; delete it when its job finishes", row.Status)
 	}
-	// What it staged is no import's once it is gone: its parks wake.
+	// What it staged is no import's once it is gone: its orphans'. The row
+	// is locked first, so a converge asking whether it holds a subscription
+	// waits for the hand-off.
 	return im.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := im.DB.NewWithPgxTx(tx)
-		if _, err := d.Gen(ctx).DeletePSPImport(ctx, gen.DeletePSPImportParams{MerchantID: row.MerchantID, ID: row.ID}); err != nil {
+		if _, err := d.Gen(ctx).LockPSPImport(ctx, gen.LockPSPImportParams{MerchantID: row.MerchantID, ID: row.ID}); err != nil {
 			return err
 		}
-		_, err := parking.WakeImportOwned(ctx, d, pspOf(row))
+		if err := im.handOff(ctx, d, row); err != nil {
+			return err
+		}
+		_, err := d.Gen(ctx).DeletePSPImport(ctx, gen.DeletePSPImportParams{MerchantID: row.MerchantID, ID: row.ID})
 		return err
 	})
 }
@@ -437,7 +441,7 @@ func (im *Importer) RequestApply(ctx context.Context, id billing.PSPImportID, re
 
 // Fail records why an import's job gave up, with the PermanentError's code
 // when cause has one. The person who created the import reads it there. A
-// failed import owns nothing, so the parks it held back wake.
+// failed import holds nothing: what it staged becomes orphans.
 func (im *Importer) Fail(ctx context.Context, id billing.PSPImportID, cause error) error {
 	row, err := im.row(ctx, id)
 	if err != nil {
@@ -454,11 +458,11 @@ func (im *Importer) Fail(ctx context.Context, id billing.PSPImportID, cause erro
 	}
 	return im.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := im.DB.NewWithPgxTx(tx)
-		if _, err := d.Gen(ctx).SetPSPImportStatus(ctx, params); err != nil {
+		failed, err := d.Gen(ctx).SetPSPImportStatus(ctx, params)
+		if err != nil {
 			return err
 		}
-		_, err := parking.WakeImportOwned(ctx, d, pspOf(row))
-		return err
+		return im.handOff(ctx, d, failed)
 	})
 }
 

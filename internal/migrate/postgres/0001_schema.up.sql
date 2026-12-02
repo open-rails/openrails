@@ -1529,6 +1529,7 @@ CREATE TABLE billing.psp_reads (
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     last_read_at timestamptz,
     last_error text CHECK (last_error <> ''),
+    blocked_by text CHECK (blocked_by <> ''),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, subscription_id, reason),
@@ -1538,8 +1539,10 @@ CREATE TABLE billing.psp_reads (
 COMMENT ON TABLE billing.psp_reads IS 'Subscriptions queued for a read of their PSP (after an import or roster pull, to resolve a schedule, on request, or while unverified); one job per PSP reads them and removes resolved work.';
 COMMENT ON COLUMN billing.psp_reads.due_at IS 'When the row is next read: at once, or after a failed read''s backoff.';
 COMMENT ON COLUMN billing.psp_reads.attempts IS 'Reads made while the row was queued. A failed read backs off.';
-CREATE INDEX psp_reads_verification_due_idx ON billing.psp_reads (due_at, merchant_id, psp_id) WHERE reason = 'unverified';
+COMMENT ON COLUMN billing.psp_reads.blocked_by IS 'The cause the read waits on (blocks.Cause: psp.credentials:<psp>): it is not read, and nothing polls it, until the cause''s release.';
+CREATE INDEX psp_reads_verification_due_idx ON billing.psp_reads (due_at, merchant_id, psp_id) WHERE reason = 'unverified' AND blocked_by IS NULL;
 CREATE INDEX psp_reads_due_idx ON billing.psp_reads (merchant_id, psp_id, due_at, subscription_id);
+CREATE INDEX psp_reads_blocked_by_idx ON billing.psp_reads (merchant_id, blocked_by) WHERE blocked_by IS NOT NULL;
 
 CREATE TABLE billing.scheduled_changes (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -3029,42 +3032,9 @@ CREATE INDEX import_records_psp_read_idx ON billing.import_records (merchant_id,
     WHERE kind = 'subscription' AND state IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved');
 CREATE INDEX import_records_import_state_idx ON billing.import_records (merchant_id, import_id, state, kind, id);
 CREATE INDEX import_records_object_id_idx ON billing.import_records (merchant_id, object_id) WHERE object_id IS NOT NULL;
-
-CREATE TABLE billing.parked_provider_subscriptions (
-    merchant_id uuid NOT NULL,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    psp_id uuid NOT NULL,
-    rail text NOT NULL,
-    subscription_ref text NOT NULL,
-    reason text NOT NULL CHECK (reason IN ('price_unmapped', 'customer_unlinked')),
-    price_ref text,
-    customer_ref text,
-    import_owned boolean NOT NULL,
-    evidence jsonb NOT NULL CHECK (jsonb_typeof(evidence) = 'object'),
-    parked_at timestamptz NOT NULL,
-    last_seen_at timestamptz NOT NULL,
-    released_at timestamptz,
-    released_by text,
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT parked_provider_subscriptions_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
-    CONSTRAINT parked_provider_subscriptions_ref_check CHECK (subscription_ref <> '' AND octet_length(subscription_ref) <= 256),
-    CONSTRAINT parked_provider_subscriptions_cause_check CHECK (price_ref <> '' AND customer_ref <> '' AND (reason <> 'price_unmapped' OR price_ref IS NOT NULL)),
-    CONSTRAINT parked_provider_subscriptions_released_check CHECK ((released_at IS NULL) = (released_by IS NULL) AND released_by IN ('landed', 'converged', 'gone'))
-);
-COMMENT ON TABLE billing.parked_provider_subscriptions IS 'Live subscriptions at a PSP that OpenRails cannot take in yet (unmapped price or unlinked customer), kept with why until they land or disappear. Retention: released parks are deleted 90 days after released_at.';
-COMMENT ON COLUMN billing.parked_provider_subscriptions.price_ref IS 'The provider price or plan the subscription bills.';
-COMMENT ON COLUMN billing.parked_provider_subscriptions.customer_ref IS 'The provider customer the subscription bills (a Stripe customer, an NMI vault).';
-COMMENT ON COLUMN billing.parked_provider_subscriptions.import_owned IS 'The PSP''s import owns it: the park raises no finding and Apply lands it.';
-
-CREATE INDEX parked_provider_subscriptions_customer_ref_idx ON billing.parked_provider_subscriptions (merchant_id, psp_id, reason, customer_ref)
-    WHERE released_at IS NULL;
-CREATE UNIQUE INDEX parked_provider_subscriptions_open_key ON billing.parked_provider_subscriptions (merchant_id, psp_id, subscription_ref)
-    WHERE released_at IS NULL;
-CREATE INDEX parked_provider_subscriptions_parked_at_id_idx ON billing.parked_provider_subscriptions (merchant_id, parked_at DESC, id DESC);
-CREATE INDEX parked_provider_subscriptions_price_ref_idx ON billing.parked_provider_subscriptions (merchant_id, psp_id, reason, price_ref)
-    WHERE released_at IS NULL;
-CREATE INDEX parked_provider_subscriptions_released_at_idx ON billing.parked_provider_subscriptions (merchant_id, released_at)
-    WHERE released_at IS NOT NULL;
+-- Mapping a plan clears what waited on it.
+CREATE INDEX import_records_blocked_plan_idx ON billing.import_records (merchant_id, psp_id, (data->>'plan'))
+    WHERE kind = 'subscription' AND state = 'blocked';
 
 -- ---------------------------------------------------------------------------
 -- Usage, balances and admission
@@ -3496,7 +3466,7 @@ CREATE TABLE billing.operator_finding_records (
         REFERENCES billing.operator_findings (merchant_id, id, finding_type) ON DELETE CASCADE,
     CONSTRAINT operator_finding_records_subject_key_check CHECK (subject_key <> '')
 );
-COMMENT ON TABLE billing.operator_finding_records IS 'The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears, and counts and names its records from here. Retention: deleted with their finding.';
+COMMENT ON TABLE billing.operator_finding_records IS 'The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears, and counts and names its records from here. An orphan''s record keeps a provider fact for its cause (blocks.Keep), an event''s or charge''s body as its provider ids, amounts and codes, never a person''s details. Retention: deleted with their finding; a kept body is dropped when its record is placed, and 540 days after it was last seen, its open record then clearing.';
 COMMENT ON COLUMN billing.operator_finding_records.finding_type IS 'The finding''s type, for lookups of a record by type.';
 COMMENT ON COLUMN billing.operator_finding_records.subject_key IS 'The affected record: a subscription, payment, intent or provider object, in the raiser''s words.';
 COMMENT ON COLUMN billing.operator_finding_records.evidence IS 'The record''s own evidence as last seen.';
@@ -3507,6 +3477,9 @@ CREATE INDEX operator_finding_records_open_finding_idx ON billing.operator_findi
     WHERE cleared_at IS NULL;
 CREATE INDEX operator_finding_records_dismissed_idx ON billing.operator_finding_records (merchant_id, finding_type, subject_key)
     WHERE dismissed_at IS NOT NULL;
+-- The kept bodies of orphan records, by age, for their retention.
+CREATE INDEX operator_finding_records_kept_idx ON billing.operator_finding_records (merchant_id, last_seen_at)
+    WHERE evidence ? 'event' OR evidence ? 'transaction';
 
 -- ---------------------------------------------------------------------------
 -- MRR

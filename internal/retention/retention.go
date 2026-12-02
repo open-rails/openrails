@@ -65,8 +65,10 @@ const (
 	// ResolvedFindings keeps a resolved reconciliation finding 12 months past
 	// its resolution and its last sighting.
 	ResolvedFindings = 366 * Day
-	// ReleasedParks keeps a released park 90 days past its release.
-	ReleasedParks = 90 * Day
+	// KeptFacts keeps a provider event's or charge's body an orphan record
+	// holds for its cause 540 days past its last sighting, the longest card
+	// network dispute window; placing it drops it at once.
+	KeptFacts = 540 * Day
 	// CustomerMessages keeps delivery records for two years for processor case review.
 	CustomerMessages = 731 * Day
 )

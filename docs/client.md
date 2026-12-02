@@ -1079,7 +1079,6 @@ return nil
 | `LinkPSPImport` | link records to customers (and set a CCBill subscription's price) |
 | `UpdatePSPImport`, `ApplyPSPImport`, `DeletePSPImport` | change its rules, land the linked records (a person or the in-process host), or discard it |
 | `ListProviderCatalog` | the provider prices OpenRails observed |
-| `ListParkedSubscriptions` | provider subscriptions that could not land: map the price or link the customer |
 | `ListProviderReads`, `CreateProviderRead` | how far each PSP is read at its provider; read named subscriptions, customers or a window of transactions now |
 | `ImportBilling` | post a legacy book as facts at one `AsOf`; a re-post reports `skipped` |
 | `PreviewBillingImport` | report what `ImportBilling` would do with a book, writing nothing |
@@ -1266,7 +1265,7 @@ A route that can move money or grant something takes a key, and its method takes
 
 ## Pagination
 
-Every `List*` method returns a `*billing.ListPage[T]`: `Items` and `Next`, empty on the last page. Pass `Next` back as `PageRequest.Cursor`; `Limit` is 1–500 (default 50). There is no offset or total. Merchant lists of records take `IDs` (1–100) in place of a page. A `PSP` filter (`ListPSPImports`, `ListProviderCatalog`, `ListParkedSubscriptions`) takes a PSP's id (`psp_…`) or key; a `PSPID` filter takes the id. `ListEvents` is the exception: its own cursor and `HasMore`.
+Every `List*` method returns a `*billing.ListPage[T]`: `Items` and `Next`, empty on the last page. Pass `Next` back as `PageRequest.Cursor`; `Limit` is 1–500 (default 50). There is no offset or total. Merchant lists of records take `IDs` (1–100) in place of a page. A `PSP` filter (`ListPSPImports`, `ListProviderCatalog`) takes a PSP's id (`psp_…`) or key; a `PSPID` filter takes the id. `ListEvents` is the exception: its own cursor and `HasMore`.
 
 ## Caching
 

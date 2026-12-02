@@ -26,7 +26,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 | History | Configuration history (`merchant_config_changes`), append-only, and a subscription's history | [history.md](history.md) |
 | Events | The event log and host events | [events.md](events.md) |
 | Customer messages | Email to customers, the account inbox, templates, per-event settings, the delivery log | [customer-messages.md](customer-messages.md) |
-| Findings and alerts | The staff review queue (findings, proposals, parking) and alert delivery | [findings.md](findings.md) |
+| Findings and alerts | The staff review queue (findings, proposals, orphans) and alert delivery | [findings.md](findings.md) |
 | Reporting | The metrics engine and its measures, the dashboard and its health overview | [reporting.md](reporting.md) |
 | UI library | `@openrails/billing-ui`: admin pages and customer self-service | [billing-ui.md](billing-ui.md) |
 | Standalone server | The `openrails` binary, CLI, configuration, the AuthKit control plane, the console | [standalone-server.md](standalone-server.md) |

@@ -134,10 +134,13 @@ SELECT o.kind, o.ref, o.product_ref, o.name, o.active, o.deleted_at, o.amount, o
     o.observed_at, o.observed_via,
     (NOT o.active OR o.deleted_at IS NOT NULL OR COALESCE(NOT product.active OR product.deleted_at IS NOT NULL, false))::boolean AS retired,
     COALESCE(mapped.public_id, '')::text AS price, COALESCE(named.subscriptions, 0)::int AS subscriptions,
-    (SELECT count(*) FROM billing.parked_provider_subscriptions pk WHERE pk.merchant_id = o.merchant_id AND pk.psp_id = o.psp_id
-        AND pk.reason = 'price_unmapped' AND pk.price_ref = o.ref AND pk.released_at IS NULL AND NOT pk.import_owned)::int AS parked,
+    COALESCE((SELECT count(*) FROM billing.operator_findings f JOIN billing.operator_finding_records r ON r.merchant_id = f.merchant_id AND r.finding_id = f.id
+        WHERE f.merchant_id = o.merchant_id AND f.finding_type = 'catalog.price.unmapped' AND f.psp_id = o.psp_id
+          AND f.cause_key = 'price.unmapped:' || o.psp_id::text || ':' || o.ref AND f.resolved_at IS NULL
+          AND r.cleared_at IS NULL AND r.subject_key LIKE 'subscription:%'), 0)::int AS waiting,
     COALESCE((SELECT f.id FROM billing.operator_findings f WHERE f.merchant_id = o.merchant_id AND f.finding_type = 'catalog.price.unmapped'
-        AND f.psp_id = o.psp_id AND f.cause_key = o.ref AND f.resolved_at IS NULL), '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS finding
+        AND f.psp_id = o.psp_id AND f.cause_key = 'price.unmapped:' || o.psp_id::text || ':' || o.ref AND f.resolved_at IS NULL),
+        '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS finding
 FROM billing.provider_catalog_objects o
 LEFT JOIN billing.provider_catalog_objects product ON product.merchant_id = o.merchant_id AND product.psp_id = o.psp_id
     AND product.kind = 'product' AND product.ref = o.product_ref
@@ -188,14 +191,15 @@ type ListProviderCatalogRow struct {
 	Retired               bool
 	Price                 string
 	Subscriptions         int32
-	Parked                int32
+	Waiting               int32
 	Finding               uuid.UUID
 }
 
 // One PSP's observed catalog in (kind, ref) order, with the live provider
-// price mapping each price (empty for none), the subscriptions parked on it
-// and its open unmapped finding. With import_id, only the prices that
-// import's staged subscriptions name, with how many name each.
+// price mapping each price (empty for none), its open unmapped finding and
+// the subscriptions waiting on it there (its orphan records). With
+// import_id, only the prices that import's staged subscriptions name, with
+// how many name each.
 func (q *Queries) ListProviderCatalog(ctx context.Context, arg ListProviderCatalogParams) ([]ListProviderCatalogRow, error) {
 	rows, err := q.db.Query(ctx, listProviderCatalog,
 		arg.MerchantID,
@@ -231,7 +235,7 @@ func (q *Queries) ListProviderCatalog(ctx context.Context, arg ListProviderCatal
 			&i.Retired,
 			&i.Price,
 			&i.Subscriptions,
-			&i.Parked,
+			&i.Waiting,
 			&i.Finding,
 		); err != nil {
 			return nil, err

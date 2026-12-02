@@ -248,6 +248,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.BlockRecheckWorker{DB: r.DB, Truth: truth, Clock: clock, Log: r.Log}); err != nil {
 		return fmt.Errorf("add block recheck worker: %w", err)
 	}
+	// The provider facts a fixed cause held, placed again.
+	if err := addWorker(workers, &riverjobs.OrphanPlaceWorker{DB: r.DB, Replay: r.WebhookDispatcher.Replay, PlaceTransactions: r.Verifier.PlaceTransactions, Clock: clock, Log: r.Log}); err != nil {
+		return fmt.Errorf("add orphan place worker: %w", err)
+	}
 	creditExpiry := &riverjobs.CreditExpiryWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
 	expiry := &riverjobs.CheckoutExpiryWorker{DB: r.DB, Checkouts: r.Checkouts, Clock: clock}

@@ -365,7 +365,7 @@ products:
 		require.Equal(t, billing.SyncStatusInSync, verified.Provider.SyncStatus)
 	})
 
-	t.Run("OR-J38-S33/console-parked-signup-lands-after-mapping", func(t *testing.T) {
+	t.Run("OR-J38-S33/console-orphaned-signup-lands-after-mapping", func(t *testing.T) {
 		tw := newTrailWorld(t, "stripe")
 		tw.stripe.AddProduct("prod_gold", "Gold")
 		tw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
@@ -375,15 +375,15 @@ products:
 		tw.stripe.TagSubscription(sub, "user_id", tw.alice.ID, start)
 		tw.invoicePaid(t, sub)
 		completedOnce(t, tw.fleet, kindConverge)
-		require.Equal(t, billing.ParkPriceUnmapped, openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), sub).Reason)
+		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, sub).Type)
 		finding := tw.findings(t, "catalog.price.unmapped")["price_gold"]
 		require.Nil(t, finding.ResolvedAt)
 		product := tw.stripeProduct(t, "gold", "member:gold")
 
 		consoleBrowser(t, tw.authorityWorld,
 			map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, tw.authorityWorld), "owner": tw.aliceToken}, "subscription": sub, "finding": finding.ID.String()},
-			map[string]consoleAction{"settle": func(ctx context.Context) (any, error) { return nil, settleJobs(ctx, tw.fleet, kindConverge) }},
-			"console-parked-signup-lands-after-mapping")
+			map[string]consoleAction{"settle": func(ctx context.Context) (any, error) { return nil, settleJobs(ctx, tw.fleet, kindPlace, kindConverge) }},
+			"console-orphaned-signup-lands-after-mapping")
 
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1)
@@ -393,11 +393,7 @@ products:
 		require.Equal(t, product, price.ProductID)
 		require.True(t, price.Archived)
 		require.True(t, tw.entitled(t, customerOf(tw.alice), "member:gold"))
-		closed := openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}), sub)
-		require.NotNil(t, closed.ReleasedAt)
-		require.Equal(t, billing.ParkLanded, *closed.ReleasedBy)
-		require.Equal(t, subs[0].ID, *closed.Subscription)
-		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}))
+		require.Empty(t, tw.orphans(t), "it landed: its record cleared")
 		require.NotNil(t, tw.findings(t, "catalog.price.unmapped")["price_gold"].ResolvedAt)
 	})
 

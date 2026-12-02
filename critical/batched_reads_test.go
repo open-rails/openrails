@@ -19,7 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
-	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/pspreads"
 )
 
 // What OpenRails reads of an import's NMI schedules is queued and read in
@@ -654,7 +654,7 @@ func TestOneReadsRun(t *testing.T) {
 		catchUpsSettled(t, fleet)
 		// A run queued again, with no other waiting, sleeps as the PSP's job
 		// until a later row is due.
-		asleep, err := fleet.Insert(t.Context(), reconcile.PSPReadsArgs{MerchantID: c.a.alpha.MerchantID().UUID(), PSPID: pspIDOf(t, c.a.alpha, "nmi").UUID(), Again: true},
+		asleep, err := fleet.Insert(t.Context(), pspreads.Args{MerchantID: c.a.alpha.MerchantID().UUID(), PSPID: pspIDOf(t, c.a.alpha, "nmi").UUID(), Again: true},
 			&river.InsertOpts{ScheduledAt: time.Now().Add(time.Hour)})
 		require.NoError(t, err)
 

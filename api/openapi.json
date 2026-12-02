@@ -13654,126 +13654,6 @@
         ]
       }
     },
-    "/v1/merchant/parked-subscriptions": {
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ListParkedSubscriptions",
-        "description": "ListParkedSubscriptions lists the live provider subscriptions OpenRails could not land, newest first: open parks, or closed ones with Released. Mapping a park's price or linking its customer lands it.",
-        "parameters": [
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "price_ref",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "psp",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "reason",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "customer_unlinked",
-                "price_unmapped"
-              ]
-            }
-          },
-          {
-            "name": "released",
-            "in": "query",
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/ParkedSubscription"
-                      }
-                    },
-                    "next_cursor": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "data",
-                    "next_cursor"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:read",
-          "root": "root:config:read"
-        },
-        "x-openrails-errors": [
-          "invalid_cursor",
-          "invalid_param",
-          "invalid_query",
-          "psp_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
     "/v1/admin/customers/{customer_id}/messages": {
       "get": {
         "tags": [
@@ -15364,7 +15244,7 @@
           "merchant_config"
         ],
         "operationId": "ResolveFinding",
-        "description": "ResolveFinding approves the recommendation of one open finding, or of one of its records (params.SubjectKey), or resolves the finding's episode: a person handled its cause. Approving a refund, cancellation or product-access recommendation also needs what that action's own route needs: merchant:customer:manage.",
+        "description": "ResolveFinding approves the recommendation of one open finding, or of one of its records (params.SubjectKey), or resolves the finding's episode: a person handled its cause. Approving a refund, cancellation or product-access recommendation also needs what that action's own route needs: merchant:customer:manage. A finding of kept provider facts (an orphan cause) is never resolved whole: fixing its cause places them, and one is discarded only by dismissing its record with notes saying why.",
         "parameters": [
           {
             "name": "id",
@@ -26503,127 +26383,6 @@
           }
         }
       },
-      "ParkedSubscription": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "psp": {
-            "type": "string"
-          },
-          "rail": {
-            "type": "string",
-            "enum": [
-              "ccbill",
-              "nmi",
-              "solana",
-              "stripe"
-            ]
-          },
-          "subscription_ref": {
-            "type": "string"
-          },
-          "reason": {
-            "type": "string",
-            "enum": [
-              "customer_unlinked",
-              "price_unmapped"
-            ]
-          },
-          "price_ref": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "customer_ref": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "import_owned": {
-            "type": "boolean"
-          },
-          "evidence": {
-            "oneOf": [
-              {},
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "parked_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "last_seen_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "released_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "released_by": {
-            "oneOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "converged",
-                  "gone",
-                  "landed"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "subscription_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "id",
-          "psp",
-          "rail",
-          "subscription_ref",
-          "reason",
-          "price_ref",
-          "customer_ref",
-          "import_owned",
-          "evidence",
-          "parked_at",
-          "last_seen_at",
-          "released_at",
-          "released_by",
-          "subscription_id"
-        ]
-      },
       "PayParams": {
         "type": "object",
         "properties": {
@@ -29298,7 +29057,7 @@
               }
             ]
           },
-          "parked": {
+          "waiting": {
             "oneOf": [
               {
                 "type": "integer"
@@ -29332,7 +29091,7 @@
           "observed_via",
           "price",
           "subscriptions",
-          "parked",
+          "waiting",
           "finding"
         ]
       },

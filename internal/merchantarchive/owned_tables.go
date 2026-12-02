@@ -39,7 +39,6 @@ var ownedTables = []string{
 	"mrr_log",
 	"invoice_lines",
 	"invoices",
-	"parked_provider_subscriptions",
 	"payment_attempts",
 	"payment_methods",
 	"payments",

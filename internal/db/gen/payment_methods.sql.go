@@ -1190,6 +1190,42 @@ func (q *Queries) ListStaleSetupMerchants(ctx context.Context, arg ListStaleSetu
 	return items, nil
 }
 
+const listVaultOwners = `-- name: ListVaultOwners :many
+SELECT DISTINCT customer_id FROM billing.payment_methods
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+  AND rail_customer_ref = $3::text AND status <> 'removed'
+ORDER BY customer_id
+LIMIT 2
+`
+
+type ListVaultOwnersParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Vault      string
+}
+
+// The customers holding live cards in one vault of the PSP; adoption needs
+// exactly one.
+func (q *Queries) ListVaultOwners(ctx context.Context, arg ListVaultOwnersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listVaultOwners, arg.MerchantID, arg.PspID, arg.Vault)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var customer_id uuid.UUID
+		if err := rows.Scan(&customer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, customer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVaultPaymentMethods = `-- name: ListVaultPaymentMethods :many
 SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods pm
 WHERE pm.merchant_id = $1::uuid AND pm.psp_id = $2::uuid AND pm.rail = 'nmi'

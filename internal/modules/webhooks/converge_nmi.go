@@ -12,7 +12,7 @@ import (
 
 	"database/sql"
 
-	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
 	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/parking"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pspimport"
@@ -116,17 +115,17 @@ func (s *NMIConvergeService) convergeHeld(ctx context.Context, rail string, sub 
 	}
 	s.Log.InfoContext(ctx, "nmi converge: decided from fetched truth", "rail", rail, "rail_subscription_id", sub.RailSubscriptionID, "transition", res.Decision.Kind.String(), "reason", res.Decision.Reason, "applied", res.Applied, "backfilled", res.Backfilled, "period_end", periodEnd, "fetched_transactions", fetched)
 
-	// Held now: a park left from before it landed is done.
-	return sub.CustomerID, closePark(ctx, s.DB, sub.RailSubscriptionID, billing.ParkConverged, now)
+	// Held now: an orphan record left from before it landed is done.
+	return sub.CustomerID, forget(ctx, s.DB, rail, sub.RailSubscriptionID)
 }
 
 // convergeUnheld converges a reference that resolves to nothing local: a
 // one-time sale or order id (the v5 GET answers E_NOT_FOUND or a tombstone)
 // is dropped; a live subscription OpenRails does not hold is adopted when its
 // plan is mapped and its vault has exactly one owner, beside any subscription
-// of its product the owner holds, and parked otherwise.
-// One naming no plan raises a finding instead. Price is checked before
-// customer, and nothing is guessed.
+// of its product the owner holds, and kept as an orphan of its plan or vault
+// otherwise. One naming no plan or no vault raises a finding instead. Price
+// is checked before customer, and nothing is guessed.
 func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference string, now time.Time) (uuid.UUID, error) {
 	remote, found, err := s.NMIClient.GetSubscription(ctx, reference)
 	if err != nil {
@@ -136,7 +135,7 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 		// One-time sale, order id, or a subscription NMI deleted: the purchase
 		// path and the import own those.
 		s.Log.InfoContext(ctx, "nmi converge: reference resolves to no local or live provider subscription; nothing to converge", "rail", rail, "subscription_reference", reference)
-		return uuid.Nil, closePark(ctx, s.DB, reference, billing.ParkGone, now)
+		return uuid.Nil, forget(ctx, s.DB, rail, reference)
 	}
 	if book := remote.BookID(); book != "" {
 		// An OpenRails book made it: this one (its purchase stamps it) or
@@ -156,18 +155,17 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 		}
 	}
 	vault := strings.TrimSpace(remote.CustomerVaultID)
-	subject := parking.Subject{PSPID: pspID, Rail: rail, SubscriptionRef: reference, PriceRef: plan, CustomerRef: vault, Unheld: true,
-		Evidence: map[string]any{"plan": plan, "vault": vault, "amount": remote.Amount, "next_billing_date": remote.NextBillingDate}}
+	u := unplaced{psp: pspID, rail: rail, ref: reference, price: plan, customer: vault, unheld: true,
+		facts: map[string]any{"amount": remote.Amount, "next_billing_date": remote.NextBillingDate}}
 	if plan == "" {
-		return uuid.Nil, raisePlanless(ctx, s.DB, subject)
+		return uuid.Nil, u.unattributed(ctx, s.DB, "plan_missing")
 	}
 	if err := observePrice(ctx, s.Objects, plan, stated); err != nil {
 		return uuid.Nil, fmt.Errorf("nmi converge: observe plan %s: %w", plan, err)
 	}
 	price, err := s.PriceService.GetByNMIPlan(ctx, rail, plan)
 	if db.IsNotFound(err) {
-		subject.Reason = billing.ParkPriceUnmapped
-		return uuid.Nil, parkSubscription(ctx, s.DB, subject, now)
+		return uuid.Nil, u.keep(ctx, s.DB, blocks.PriceUnmapped(pspID, plan))
 	} else if err != nil {
 		return uuid.Nil, fmt.Errorf("nmi converge: plan %s lookup: %w", plan, err)
 	}
@@ -175,27 +173,28 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 	if err != nil {
 		return uuid.Nil, err
 	}
-	var owners []uuid.UUID
-	if vault != "" {
-		if owners, err = s.DB.Gen(ctx).ListVaultOwners(ctx, gen.ListVaultOwnersParams{MerchantID: mid.UUID(), PspID: pspID, Vault: vault}); err != nil {
-			return uuid.Nil, err
-		}
+	if vault == "" {
+		return uuid.Nil, u.unattributed(ctx, s.DB, "customer_missing")
+	}
+	owners, err := s.DB.Gen(ctx).ListVaultOwners(ctx, gen.ListVaultOwnersParams{MerchantID: mid.UUID(), PspID: pspID, Vault: vault})
+	if err != nil {
+		return uuid.Nil, err
 	}
 	if len(owners) != 1 {
-		subject.Reason, subject.Evidence["vault_owners"] = billing.ParkCustomerUnlinked, len(owners)
-		return uuid.Nil, parkSubscription(ctx, s.DB, subject, now)
+		u.facts["vault_owners"] = len(owners)
+		return uuid.Nil, u.keep(ctx, s.DB, blocks.CustomerUnlinked(pspID, vault))
 	}
-	if owned, err := parking.ImportOwns(ctx, s.DB.Gen(ctx), pspID, reference); err != nil {
+	if held, err := heldByImport(ctx, s.DB, pspID, rail, reference); err != nil {
 		return uuid.Nil, err
-	} else if owned {
-		s.Log.InfoContext(ctx, "nmi converge: unheld subscription is its PSP import's while it pulls or stages it", "rail", rail, "subscription_reference", reference)
+	} else if held {
+		s.Log.InfoContext(ctx, "nmi converge: unheld subscription is its PSP import's while its review holds it", "rail", rail, "subscription_reference", reference)
 		return uuid.Nil, nil
 	}
 	if s.Adopter == nil {
 		return uuid.Nil, fmt.Errorf("nmi converge: adoption is not wired")
 	}
 	// It lands on the price converge resolved its plan to: one meaning of
-	// mapped for parking and adoption. It lands beside any subscription of the
+	// mapped for orphans and adoption. It lands beside any subscription of the
 	// product the customer holds: NMI bills it either way.
 	if err := s.Adopter.AdoptNMISubscription(ctx, pspID, remote, owners[0], price); err != nil {
 		return uuid.Nil, fmt.Errorf("nmi converge: adopt %s: %w", reference, err)

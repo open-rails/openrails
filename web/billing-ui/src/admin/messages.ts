@@ -21,7 +21,6 @@ export const billingAdminMessages = {
   "Turn on Takes new payments for one in Settings › PSPs.":
     "Turn on Takes new payments for one in Settings › PSPs.",
   "Open PSPs": "Open PSPs",
-  "Subscriptions waiting for this plan": "Subscriptions waiting for this plan",
   "Usage billing": "Usage billing",
   "Default credit limit": "Default credit limit",
   "Trust tiers": "Trust tiers",
@@ -34,8 +33,6 @@ export const billingAdminMessages = {
   "Catch-up": "Catch-up",
   "Daily read": "Daily read",
   "Import runs": "Import runs",
-  "None waiting.": "None waiting.",
-  "Waiting since ": "Waiting since ",
   "Card storage": "Card storage",
   "Card storage: ": "Card storage: ",
   "Changing this moves no saved card; existing cards and subscriptions keep where they are.":
@@ -933,8 +930,8 @@ export const billingAdminMessages = {
   "https://example.com/subscribe": "https://example.com/subscribe",
   "https://example.com/support": "https://example.com/support",
   inactive: "inactive",
-  "its finding is ignored; subscriptions on it stay parked.":
-    "its finding is ignored; subscriptions on it stay parked.",
+  "its finding is ignored; subscriptions on it keep waiting.":
+    "its finding is ignored; subscriptions on it keep waiting.",
   landed: "landed",
   linked: "linked",
   "metadata.model": "metadata.model",

@@ -350,24 +350,29 @@ func (q *Queries) CountFindingsNeedingAttention(ctx context.Context, arg CountFi
 
 const dismissFindingSubject = `-- name: DismissFindingSubject :many
 UPDATE billing.operator_finding_records
-SET cleared_at = now(), dismissed_at = now(), dismissed_by = $1::text, updated_at = now()
-WHERE merchant_id = $2::uuid AND finding_id = $3::uuid
-  AND subject_key = $4::text AND cleared_at IS NULL
+SET cleared_at = now(), dismissed_at = now(), dismissed_by = $1::text, updated_at = now(),
+    evidence = CASE WHEN $2::text = '' THEN evidence
+        ELSE COALESCE(evidence, '{}'::jsonb) || jsonb_build_object('dismissed_notes', $2::text) END
+WHERE merchant_id = $3::uuid AND finding_id = $4::uuid
+  AND subject_key = $5::text AND cleared_at IS NULL
 RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
 `
 
 type DismissFindingSubjectParams struct {
 	DismissedBy string
+	Notes       string
 	MerchantID  uuid.UUID
 	FindingID   uuid.UUID
 	SubjectKey  string
 }
 
-// A person dismisses one open record of a finding: it clears as theirs, and
-// its subject seen again raises nothing (SeeDismissedFindingSubject).
+// A person dismisses one open record of a finding: it clears as theirs, with
+// why in its evidence when they said, and its subject seen again raises
+// nothing (SeeDismissedFindingSubject).
 func (q *Queries) DismissFindingSubject(ctx context.Context, arg DismissFindingSubjectParams) ([]BillingOperatorFindingRecord, error) {
 	rows, err := q.db.Query(ctx, dismissFindingSubject,
 		arg.DismissedBy,
+		arg.Notes,
 		arg.MerchantID,
 		arg.FindingID,
 		arg.SubjectKey,
@@ -1145,12 +1150,14 @@ func (q *Queries) ResolveFindingCause(ctx context.Context, arg ResolveFindingCau
 
 const seeDismissedFindingSubject = `-- name: SeeDismissedFindingSubject :many
 WITH seen AS (
-    UPDATE billing.operator_finding_records s SET last_seen_at = now()
+    UPDATE billing.operator_finding_records s SET last_seen_at = now(),
+        evidence = CASE WHEN $2::jsonb IS NULL THEN s.evidence
+            ELSE $2::jsonb || jsonb_strip_nulls(jsonb_build_object('dismissed_notes', s.evidence->'dismissed_notes')) END
     FROM billing.operator_findings f
-    WHERE f.merchant_id = $1::uuid AND f.finding_type = $2::text
-      AND f.psp_id IS NOT DISTINCT FROM $3::uuid AND f.cause_key = $4::text
+    WHERE f.merchant_id = $1::uuid AND f.finding_type = $3::text
+      AND f.psp_id IS NOT DISTINCT FROM $4::uuid AND f.cause_key = $5::text
       AND s.merchant_id = f.merchant_id AND s.finding_id = f.id
-      AND s.subject_key = $5::text AND s.dismissed_at IS NOT NULL
+      AND s.subject_key = $6::text AND s.dismissed_at IS NOT NULL
     RETURNING s.finding_id
 )
 UPDATE billing.operator_findings f SET last_seen_at = GREATEST(f.last_seen_at, now())
@@ -1161,6 +1168,7 @@ RETURNING f.id, f.merchant_id, f.finding_type, f.rail, f.psp_id, f.cause_key, f.
 
 type SeeDismissedFindingSubjectParams struct {
 	MerchantID  uuid.UUID
+	Evidence    []byte
 	FindingType string
 	PspID       *uuid.UUID
 	CauseKey    string
@@ -1169,10 +1177,12 @@ type SeeDismissedFindingSubjectParams struct {
 
 // A record a person dismissed, of the cause's finding, seen again: it and its
 // finding are seen now, so the dismissal outlives the finding's retention
-// while its subject persists. No row: the subject is not dismissed.
+// while its subject persists; evidence, given, is stored on it (a kept
+// provider fact). No row: the subject is not dismissed.
 func (q *Queries) SeeDismissedFindingSubject(ctx context.Context, arg SeeDismissedFindingSubjectParams) ([]BillingOperatorFinding, error) {
 	rows, err := q.db.Query(ctx, seeDismissedFindingSubject,
 		arg.MerchantID,
+		arg.Evidence,
 		arg.FindingType,
 		arg.PspID,
 		arg.CauseKey,

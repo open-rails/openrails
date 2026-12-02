@@ -1284,17 +1284,6 @@ func (c *Client) ListProviderCatalog(ctx context.Context, params billing.Provide
 	return &out, nil
 }
 
-// ListParkedSubscriptions lists the live provider subscriptions OpenRails
-// could not land, newest first: open parks, or closed ones with Released.
-// Mapping a park's price or linking its customer lands it.
-func (c *Client) ListParkedSubscriptions(ctx context.Context, params billing.ParkedSubscriptionListParams) (*billing.ListPage[billing.ParkedSubscription], error) {
-	var out billing.ListPage[billing.ParkedSubscription]
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/parked-subscriptions", query: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // ListCustomerMessages lists the messages OpenRails sent a customer about
 // its billing facts, newest first, and those it did not send and why: each
 // one's event, status, attempts and recipient. It keeps no body.
@@ -1536,7 +1525,9 @@ func (c *Client) CancelProviderIntents(ctx context.Context, params billing.Cance
 // of its records (params.SubjectKey), or resolves the finding's episode: a
 // person handled its cause. Approving a refund, cancellation or
 // product-access recommendation also needs what that action's own route
-// needs: merchant:customer:manage.
+// needs: merchant:customer:manage. A finding of kept provider facts (an
+// orphan cause) is never resolved whole: fixing its cause places them, and
+// one is discarded only by dismissing its record with notes saying why.
 func (c *Client) ResolveFinding(ctx context.Context, id billing.FindingID, params billing.ResolveFindingParams) (*billing.FindingResolution, error) {
 	var out billing.FindingResolution
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/findings/{id}/resolve", args: []string{id.String()}, body: params}, &out); err != nil {

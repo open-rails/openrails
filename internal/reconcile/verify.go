@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -100,10 +101,10 @@ func (v *Verifier) RetryDue(ctx context.Context) error {
 	return errs
 }
 
-// wakeRead runs the PSP's reads job now (WakePSPReads).
+// wakeRead runs the PSP's reads job now (pspreads.Wake).
 func (v *Verifier) wakeRead(ctx context.Context, mid, psp uuid.UUID) error {
 	return v.DB.MerchantTx(merchant.WithID(ctx, billing.MerchantID(mid)), func(ctx context.Context, tx pgx.Tx) error {
-		return WakePSPReads(ctx, v.DB.NewWithPgxTx(tx), mid, psp)
+		return pspreads.Wake(ctx, v.DB.NewWithPgxTx(tx).Gen(ctx), mid, psp)
 	})
 }
 
@@ -129,7 +130,7 @@ func (v *Verifier) Pass(ctx context.Context, mid billing.MerchantID) error {
 			return err
 		}
 		for _, psp := range psps {
-			if err := WakePSPReads(ctx, d, mid.UUID(), psp); err != nil {
+			if err := pspreads.Wake(ctx, d.Gen(ctx), mid.UUID(), psp); err != nil {
 				return err
 			}
 		}

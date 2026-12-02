@@ -106,7 +106,6 @@
       "func (c *Client) ListPSPImportRecords(ctx context.Context, id billing.PSPImportID, params billing.PSPImportRecordListParams) (*billing.ListPage[billing.PSPImportRecord], error)",
       "func (c *Client) ListPSPImports(ctx context.Context, params billing.PSPImportListParams) (*billing.ListPage[billing.PSPImport], error)",
       "func (c *Client) ListPSPs(ctx context.Context, params billing.PSPListParams) (*billing.ListPage[billing.PSP], error)",
-      "func (c *Client) ListParkedSubscriptions(ctx context.Context, params billing.ParkedSubscriptionListParams) (*billing.ListPage[billing.ParkedSubscription], error)",
       "func (c *Client) ListPaymentAttempts(ctx context.Context, params billing.PaymentAttemptListParams) (*billing.ListPage[billing.PaymentAttempt], error)",
       "func (c *Client) ListPaymentMethods(ctx context.Context, customerID billing.CustomerID, params billing.PaymentMethodListParams) (*billing.ListPage[billing.PaymentMethod], error)",
       "func (c *Client) ListPayments(ctx context.Context, params billing.PaymentListParams) (*billing.ListPage[billing.Payment], error)",
@@ -368,8 +367,6 @@
       "const (\n\tPSPNotConfigured PSPStaleCause = \"not_configured\"\n\n\tPSPCredentialsRefused PSPStaleCause = \"credentials_refused\"\n\n\tPSPUnreachable PSPStaleCause = \"unreachable\"\n\n\tPSPCatchingUp PSPStaleCause = \"catching_up\"\n\n\tPSPWebhooksSilent PSPStaleCause = \"webhooks_silent\"\n)",
       "const (\n\tPSPSeverityInfo     PSPStaleSeverity = \"info\"\n\tPSPSeverityWarning  PSPStaleSeverity = \"warning\"\n\tPSPSeverityCritical PSPStaleSeverity = \"critical\"\n)",
       "const (\n\tPSPStatusActive PSPStatus = \"active\"\n\n\tPSPStatusNotConfigured PSPStatus = \"not_configured\"\n\n\tPSPStatusCredentialsRejected PSPStatus = \"credentials_rejected\"\n\n\tPSPStatusDraining PSPStatus = \"draining\"\n\n\tPSPStatusArchived PSPStatus = \"archived\"\n)",
-      "const (\n\tParkLanded ParkRelease = \"landed\"\n\n\tParkConverged ParkRelease = \"converged\"\n\n\tParkGone ParkRelease = \"gone\"\n)",
-      "const (\n\tParkPriceUnmapped ParkReason = \"price_unmapped\"\n\n\tParkCustomerUnlinked ParkReason = \"customer_unlinked\"\n)",
       "const (\n\tPaymentCharge          PaymentKind = \"charge\"\n\tPaymentRefund          PaymentKind = \"refund\"\n\tPaymentChargeback      PaymentKind = \"chargeback\"\n\tPaymentDisputeReversal PaymentKind = \"dispute_reversal\"\n)",
       "const (\n\tPaymentIntentRequiresPaymentMethod PaymentIntentStatus = \"requires_payment_method\"\n\n\tPaymentIntentRequiresAction PaymentIntentStatus = \"requires_action\"\n\tPaymentIntentProcessing     PaymentIntentStatus = \"processing\"\n\tPaymentIntentSucceeded      PaymentIntentStatus = \"succeeded\"\n)",
       "const (\n\tPaymentMethodRemovalPending PaymentMethodRemovalStatus = \"pending\"\n\n\tPaymentMethodRemovalNeedsSupport PaymentMethodRemovalStatus = \"needs_support\"\n)",
@@ -475,7 +472,6 @@
       "func (id *PSPID) UnmarshalText(text []byte) error",
       "func (id *PSPImportID) UnmarshalText(text []byte) error",
       "func (id *PSPImportRecordID) UnmarshalText(text []byte) error",
-      "func (id *ParkedSubscriptionID) UnmarshalText(text []byte) error",
       "func (id *PaymentAttemptID) UnmarshalText(text []byte) error",
       "func (id *PaymentID) UnmarshalText(text []byte) error",
       "func (id *PaymentMethodID) UnmarshalText(text []byte) error",
@@ -577,10 +573,6 @@
       "func (id PSPImportRecordID) MarshalText() ([]byte, error)",
       "func (id PSPImportRecordID) String() string",
       "func (id PSPImportRecordID) UUID() uuid.UUID",
-      "func (id ParkedSubscriptionID) IsZero() bool",
-      "func (id ParkedSubscriptionID) MarshalText() ([]byte, error)",
-      "func (id ParkedSubscriptionID) String() string",
-      "func (id ParkedSubscriptionID) UUID() uuid.UUID",
       "func (id PaymentAttemptID) IsZero() bool",
       "func (id PaymentAttemptID) MarshalText() ([]byte, error)",
       "func (id PaymentAttemptID) String() string",
@@ -692,7 +684,6 @@
       "func ParsePSPImportID(s string) (PSPImportID, error)",
       "func ParsePSPImportRecordID(s string) (PSPImportRecordID, error)",
       "func ParsePSPRef(s string) (PSPRef, error)",
-      "func ParseParkedSubscriptionID(s string) (ParkedSubscriptionID, error)",
       "func ParsePaymentAttemptID(s string) (PaymentAttemptID, error)",
       "func ParsePaymentID(s string) (PaymentID, error)",
       "func ParsePaymentMethodID(s string) (PaymentMethodID, error)",
@@ -1063,7 +1054,7 @@
       "type NotificationID uuid.UUID",
       "type NotificationRecoveryAction string",
       "type NotificationRetryStatus string",
-      "type NotificationsConfig struct {\n\tURL string `yaml:\"url\" json:\"url\"`\n\n\tProducer string               `yaml:\"producer\" json:\"producer\"`\n\tSecrets  NotificationsSecrets `yaml:\"secrets\" json:\"secrets\"`\n}",
+      "type NotificationsConfig struct {\n\tURL string `yaml:\"url\" json:\"url\"`\n\n\tProducer string `yaml:\"producer\" json:\"producer\"`\n\n\tSecrets NotificationsSecrets `yaml:\"secrets\" json:\"secrets\"`\n}",
       "type NotificationsSecrets struct {\n\tSigningSecret string `yaml:\"signing_secret\" json:\"signing_secret\"`\n}",
       "type OutboxItem struct {\n\tLeaseID LeaseID    `json:\"lease_id\"`\n\tUsage   LeaseUsage `json:\"usage\"`\n}",
       "type PSP struct {\n\tID PSPID `json:\"id\"`\n\n\tKey  string `json:\"key\"`\n\tRail Rail   `json:\"rail\"`\n\n\tEnvironment Environment `json:\"environment\"`\n\n\tArchived bool `json:\"archived\"`\n\n\tTakesNewPayments bool `json:\"takes_new_payments\"`\n\n\tOpenObligations int64 `json:\"open_obligations\"`\n\n\tArmed bool `json:\"armed\"`\n\n\tStatus       PSPStatus `json:\"status\"`\n\tStatusReason *string   `json:\"status_reason\"`\n\n\tFreshness PSPFreshness `json:\"freshness\"`\n\tPSPFields\n\n\tCardStorageOptions []string                 `json:\"card_storage_options\"`\n\tCredentials        map[string]PSPCredential `json:\"credentials\"`\n\n\tRevision  int64     `json:\"revision\"`\n\tCreatedAt time.Time `json:\"created_at\"`\n\tUpdatedAt time.Time `json:\"updated_at\"`\n}",
@@ -1107,11 +1098,6 @@
       "type PSPStatus string",
       "type PSPs map[string]PSPConfig",
       "type PageRequest struct {\n\tLimit  int    `form:\"limit\"`\n\tCursor string `form:\"cursor\"`\n}",
-      "type ParkReason string",
-      "type ParkRelease string",
-      "type ParkedSubscription struct {\n\tID              ParkedSubscriptionID `json:\"id\"`\n\tPSP             PSPID                `json:\"psp\"`\n\tRail            Rail                 `json:\"rail\"`\n\tSubscriptionRef string               `json:\"subscription_ref\"`\n\tReason          ParkReason           `json:\"reason\"`\n\tPriceRef        *string              `json:\"price_ref\"`\n\tCustomerRef     *string              `json:\"customer_ref\"`\n\tImportOwned     bool                 `json:\"import_owned\"`\n\tEvidence        json.RawMessage      `json:\"evidence\"`\n\tParkedAt        time.Time            `json:\"parked_at\"`\n\tLastSeenAt      time.Time            `json:\"last_seen_at\"`\n\tReleasedAt      *time.Time           `json:\"released_at\"`\n\tReleasedBy      *ParkRelease         `json:\"released_by\"`\n\tSubscription    *SubscriptionID      `json:\"subscription_id\"`\n}",
-      "type ParkedSubscriptionID uuid.UUID",
-      "type ParkedSubscriptionListParams struct {\n\tPageRequest\n\tPSP      string     `form:\"psp\"`\n\tReason   ParkReason `form:\"reason\"`\n\tPriceRef string     `form:\"price_ref\"`\n\tReleased bool       `form:\"released\"`\n}",
       "type PayParams struct {\n\tPayment       PaymentParams `json:\"payment\"`\n\tExpectedTotal int64         `json:\"expected_total,string\"`\n\tReusable      *bool         `json:\"reusable,omitempty\"`\n}",
       "type Payment struct {\n\tID             PaymentID        `json:\"id\"`\n\tKind           PaymentKind      `json:\"kind\"`\n\tStatus         PaymentStatus    `json:\"status\"`\n\tAmount         int64            `json:\"amount,string\"`\n\tAmountRefunded int64            `json:\"amount_refunded,string\"`\n\tCurrency       catalog.Currency `json:\"currency\"`\n\tCustomerID     CustomerID       `json:\"customer_id\"`\n\n\tCustomerContact *CustomerContact `json:\"customer_contact,omitempty\"`\n\tSubscriptionID  *SubscriptionID  `json:\"subscription_id\"`\n\n\tInvoiceID         *InvoiceID         `json:\"invoice_id\"`\n\tCheckoutSessionID *CheckoutSessionID `json:\"checkout_session_id\"`\n\tChannel           PaymentChannel     `json:\"channel\"`\n\tRail              *Rail              `json:\"rail\"`\n\tPSPID             *PSPID             `json:\"psp_id\"`\n\tTransactionID     string             `json:\"transaction_id\"`\n\tCard              *CardDetails       `json:\"card\"`\n\tRefundedPaymentID *PaymentID         `json:\"refunded_payment_id\"`\n\n\tReason *string `json:\"reason\"`\n\n\tRefundReason *RefundReason `json:\"refund_reason\"`\n\n\tRefunds []Payment `json:\"refunds\"`\n\n\tCreatedAt time.Time `json:\"created_at\"`\n}",
       "type PaymentAttempt struct {\n\tID PaymentAttemptID `json:\"id\"`\n\n\tKind string `json:\"kind\"`\n\n\tOwner string `json:\"owner\"`\n\n\tCardEntry string `json:\"card_entry\"`\n\n\tSource       string         `json:\"source\"`\n\tObservedVia  string         `json:\"observed_via\"`\n\tOutcome      AttemptOutcome `json:\"outcome\"`\n\tDeclineCause DeclineCause   `json:\"decline_cause\"`\n\tReason       DeclineReason  `json:\"reason\"`\n\tAction       string         `json:\"action\"`\n\tResponseCode string         `json:\"response_code\"`\n\tResponseText string         `json:\"response_text\"`\n\n\tIssuerCode string `json:\"issuer_code\"`\n\tIssuerText string `json:\"issuer_text\"`\n\n\tAdviceCode        string `json:\"advice_code\"`\n\tNetworkAdviceCode string `json:\"network_advice_code\"`\n\tAVSResult         string `json:\"avs_result\"`\n\tCVVResult         string `json:\"cvv_result\"`\n\n\tCard          *CardDetails `json:\"card\"`\n\tCardBIN       string       `json:\"card_bin\"`\n\tTokenType     string       `json:\"token_type\"`\n\tTransactionID string       `json:\"transaction_id\"`\n\tRail          Rail         `json:\"rail\"`\n\tPSPID         PSPID        `json:\"psp_id\"`\n\tCustomerID    CustomerID   `json:\"customer_id\"`\n\n\tCustomerContact *CustomerContact `json:\"customer_contact,omitempty\"`\n\tAmount          int64            `json:\"amount,string\"`\n\tCurrency        catalog.Currency `json:\"currency\"`\n\tAttemptedAt     time.Time        `json:\"attempted_at\"`\n\n\tInvoiceID *InvoiceID `json:\"invoice_id\"`\n\n\tRenewalDueAt    *time.Time       `json:\"renewal_due_at\"`\n\tSubscriptionID  *SubscriptionID  `json:\"subscription_id\"`\n\tPaymentMethodID *PaymentMethodID `json:\"payment_method_id\"`\n\tPaymentID       *PaymentID       `json:\"payment_id\"`\n\n\tMandateID                *MandateID `json:\"mandate_id\"`\n\tSentInitialTransactionID string     `json:\"sent_initial_transaction_id\"`\n}",
@@ -1180,7 +1166,7 @@
       "type ProposalSource string",
       "type ProviderCatalogKind string",
       "type ProviderCatalogListParams struct {\n\tPageRequest\n\n\tPSP     string              `form:\"psp\"`\n\tKind    ProviderCatalogKind `form:\"kind\"`\n\tMapped  *bool               `form:\"mapped\"`\n\tRetired *bool               `form:\"retired\"`\n\tImport  *PSPImportID        `form:\"import\"`\n}",
-      "type ProviderCatalogObject struct {\n\tKind          ProviderCatalogKind   `json:\"kind\"`\n\tRef           string                `json:\"ref\"`\n\tProductRef    *string               `json:\"product_ref\"`\n\tName          *string               `json:\"name\"`\n\tActive        bool                  `json:\"active\"`\n\tDeletedAt     *time.Time            `json:\"deleted_at\"`\n\tRetired       bool                  `json:\"retired\"`\n\tTerms         *ProviderCatalogTerms `json:\"terms\"`\n\tObservedAt    time.Time             `json:\"observed_at\"`\n\tObservedVia   string                `json:\"observed_via\"`\n\tPrice         *PriceID              `json:\"price\"`\n\tSubscriptions *int                  `json:\"subscriptions\"`\n\tParked        *int                  `json:\"parked\"`\n\tFinding       *FindingID            `json:\"finding\"`\n}",
+      "type ProviderCatalogObject struct {\n\tKind          ProviderCatalogKind   `json:\"kind\"`\n\tRef           string                `json:\"ref\"`\n\tProductRef    *string               `json:\"product_ref\"`\n\tName          *string               `json:\"name\"`\n\tActive        bool                  `json:\"active\"`\n\tDeletedAt     *time.Time            `json:\"deleted_at\"`\n\tRetired       bool                  `json:\"retired\"`\n\tTerms         *ProviderCatalogTerms `json:\"terms\"`\n\tObservedAt    time.Time             `json:\"observed_at\"`\n\tObservedVia   string                `json:\"observed_via\"`\n\tPrice         *PriceID              `json:\"price\"`\n\tSubscriptions *int                  `json:\"subscriptions\"`\n\tWaiting       *int                  `json:\"waiting\"`\n\tFinding       *FindingID            `json:\"finding\"`\n}",
       "type ProviderCatalogTerms struct {\n\tStatedAmount          *string           `json:\"stated_amount\"`\n\tCurrency              *catalog.Currency `json:\"currency\"`\n\tBillingIntervalHours  *int              `json:\"billing_interval_hours\"`\n\tBillingIntervalMonths *int              `json:\"billing_interval_months\"`\n}",
       "type ProviderCatchUp struct {\n\tRead  int64 `json:\"read\"`\n\tTotal int64 `json:\"total\"`\n\n\tQueued int64      `json:\"queued\"`\n\tNextAt *time.Time `json:\"next_at\"`\n\n\tFinishesAt *time.Time `json:\"finishes_at\"`\n}",
       "type ProviderDailyRead struct {\n\tThrough *time.Time `json:\"through\"`\n\n\tTransactions *int64 `json:\"transactions\"`\n\n\tNextAt *time.Time `json:\"next_at\"`\n}",
@@ -1616,7 +1602,6 @@
       "func (id *PSPID) UnmarshalText(text []byte) error {\n\tparsed, err := ParsePSPID(string(text))\n\t*id = parsed\n\treturn err\n}",
       "func (id *PSPImportID) UnmarshalText(text []byte) error {\n\tparsed, err := ParsePSPImportID(string(text))\n\t*id = parsed\n\treturn err\n}",
       "func (id *PSPImportRecordID) UnmarshalText(text []byte) error {\n\tparsed, err := ParsePSPImportRecordID(string(text))\n\t*id = parsed\n\treturn err\n}",
-      "func (id *ParkedSubscriptionID) UnmarshalText(text []byte) error {\n\tparsed, err := ParseParkedSubscriptionID(string(text))\n\t*id = parsed\n\treturn err\n}",
       "func (id *PaymentAttemptID) UnmarshalText(text []byte) error {\n\tparsed, err := ParsePaymentAttemptID(string(text))\n\t*id = parsed\n\treturn err\n}",
       "func (id *PaymentID) UnmarshalText(text []byte) error {\n\tparsed, err := ParsePaymentID(string(text))\n\t*id = parsed\n\treturn err\n}",
       "func (id *PaymentMethodID) UnmarshalText(text []byte) error {\n\tparsed, err := ParsePaymentMethodID(string(text))\n\t*id = parsed\n\treturn err\n}",
@@ -1652,7 +1637,6 @@
       "func (id PSPID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id PSPImportID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id PSPImportRecordID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
-      "func (id ParkedSubscriptionID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id PaymentAttemptID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id PaymentID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
       "func (id PaymentMethodID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }",
@@ -1702,7 +1686,9 @@
     ],
     "internal/blocks": [
       "type DueArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tAfter      int64     `json:\"after,omitempty\" river:\"unique\"`\n}",
-      "type Waiting struct {\n\tOperations int64            `json:\"operations\"`\n\tByType     map[string]int64 `json:\"by_type\"`\n}"
+      "type OrphanFacts struct {\n\tKind   OrphanKind `json:\"orphan\"`\n\tRef    string     `json:\"ref\"`\n\tRail   string     `json:\"rail\"`\n\tStatus string     `json:\"status\"`\n\n\tSubscription string `json:\"subscription\"`\n\n\tEventType string          `json:\"event_type\"`\n\tEvent     json.RawMessage `json:\"event\"`\n\n\tTransaction json.RawMessage `json:\"transaction\"`\n\n\tRaceEnds time.Time `json:\"race_ends_at\"`\n}",
+      "type PlaceArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tCause      string    `json:\"cause\" river:\"unique\"`\n\tAfter      int64     `json:\"after,omitzero\" river:\"unique\"`\n}",
+      "type Waiting struct {\n\tOperations int64            `json:\"operations\"`\n\tByType     map[string]int64 `json:\"by_type\"`\n\tReads      int64            `json:\"reads\"`\n}"
     ],
     "internal/cardguard": [
       "func (Card) MarshalJSON() ([]byte, error) { return []byte(`\"` + Redacted + `\"`), nil }",
@@ -2098,6 +2084,9 @@
       "type subscriptionData struct {\n\tPlan     string `json:\"plan,omitempty\"`\n\tAmount   int64  `json:\"amount,string\"`\n\tCurrency string `json:\"currency\"`\n\n\tDecimal        string     `json:\"decimal,omitempty\"`\n\tIntervalHours  int        `json:\"interval_hours,omitempty\"`\n\tIntervalMonths int        `json:\"interval_months,omitempty\"`\n\tStartedAt      time.Time  `json:\"started_at\"`\n\tNextBillingAt  *time.Time `json:\"next_billing_at,omitempty\"`\n\n\tEnded      bool       `json:\"ended,omitempty\"`\n\tEndedAt    *time.Time `json:\"ended_at,omitempty\"`\n\tCanceledAt *time.Time `json:\"canceled_at,omitempty\"`\n\tEndKind    string     `json:\"end_kind,omitempty\"`\n\n\tStated *statedTerms `json:\"stated,omitempty\"`\n\n\tInferred   bool       `json:\"inferred,omitempty\"`\n\tLastPaidAt *time.Time `json:\"last_paid_at,omitempty\"`\n\n\tMethodRef string          `json:\"method_ref,omitempty\"`\n\tEvidence  json.RawMessage `json:\"evidence,omitempty\"`\n\n\tRemote *reconcile.RemoteSubscription `json:\"remote,omitempty\"`\n}",
       "type transactionData struct {\n\tTransactionID         string    `json:\"transaction_id\"`\n\tOriginalTransactionID string    `json:\"original_transaction_id,omitempty\"`\n\tType                  string    `json:\"type\"`\n\tSuccess               bool      `json:\"success\"`\n\tAmount                int64     `json:\"amount,string\"`\n\tCurrency              string    `json:\"currency\"`\n\tOccurredAt            time.Time `json:\"occurred_at\"`\n\n\tDecimal string `json:\"decimal,omitempty\"`\n\n\tRecurring bool `json:\"recurring,omitempty\"`\n\n\tRemote *reconcile.RemoteTransaction `json:\"remote,omitempty\"`\n}"
     ],
+    "internal/pspreads": [
+      "type Args struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n\n\tAgain bool `json:\"again,omitzero\" river:\"unique\"`\n}"
+    ],
     "internal/reconcile": [
       "func (k *TransitionKind) UnmarshalText(b []byte) error {\n\tfor _, v := range []TransitionKind{TransitionNone, TransitionRenew, TransitionAdoptPeriodEnd, TransitionPastDue, TransitionParkUnknown, TransitionCancel, TransitionAwaitMethod, TransitionResume, TransitionFirstPeriod} {\n\t\tif v.String() == string(b) {\n\t\t\t*k = v\n\t\t\treturn nil\n\t\t}\n\t}\n\treturn fmt.Errorf(\"unknown transition %q\", b)\n}",
       "func (k TransitionKind) MarshalText() ([]byte, error) { return []byte(k.String()), nil }",
@@ -2113,7 +2102,6 @@
       "type MutationRecord struct {\n\tPhase        string         `json:\"phase\"`\n\tProvider     Provider       `json:\"provider\"`\n\tFindingID    uuid.UUID      `json:\"finding_id,omitempty\"`\n\tFindingType  FindingType    `json:\"finding_type,omitempty\"`\n\tSubjectKey   string         `json:\"subject_key,omitempty\"`\n\tTable        string         `json:\"table\"`\n\tOperation    string         `json:\"operation\"`\n\tRowID        string         `json:\"row_id,omitempty\"`\n\tExternalID   string         `json:\"external_id,omitempty\"`\n\tRowsAffected int            `json:\"rows_affected,omitempty\"`\n\tEvidence     map[string]any `json:\"evidence,omitempty\"`\n}",
       "type PSPBinding struct {\n\tID        uuid.UUID `json:\"id\"`\n\tRail      string    `json:\"rail\"`\n\tAccountID string    `json:\"account_id\"`\n}",
       "type PSPHistoryArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
-      "type PSPReadsArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n\n\tAgain bool `json:\"again,omitzero\" river:\"unique\"`\n}",
       "type PSPTransactionsArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id,omitzero\"`\n\tPSPID      uuid.UUID `json:\"psp_id,omitzero\"`\n\tFrom       time.Time `json:\"from,omitzero\"`\n\tTo         time.Time `json:\"to,omitzero\"`\n}",
       "type ProviderReport struct {\n\tProvider Provider `json:\"provider\"`\n\tPspID    string   `json:\"psp_id,omitempty\"`\n\n\tDestructiveRunID     string           `json:\"destructive_run_id,omitempty\"`\n\tAborted              bool             `json:\"aborted,omitempty\"`\n\tError                string           `json:\"error,omitempty\"`\n\tCoverage             SnapshotCoverage `json:\"coverage\"`\n\tRemoteSubscriptions  int              `json:\"remote_subscriptions\"`\n\tRemoteTransactions   int              `json:\"remote_transactions\"`\n\tRemotePaymentMethods int              `json:\"remote_vault_entries\"`\n\tLocalSubscriptions   int              `json:\"local_subscriptions\"`\n\tFindingsByType       map[string]int   `json:\"findings_by_type,omitempty\"`\n\tFindingsBySeverity   map[string]int   `json:\"findings_by_severity,omitempty\"`\n\tNewFindings          int              `json:\"new_findings\"`\n\tUpdatedFindings      int              `json:\"updated_findings\"`\n\tRequiresReview       int              `json:\"requires_review\"`\n\tAdminRequired        int              `json:\"-\"`\n\tAutoResolved         int64            `json:\"auto_resolved\"`\n\tAutoFixed            int              `json:\"auto_fixed\"`\n\tApplySkipped         int              `json:\"apply_skipped,omitempty\"`\n\tWithheldChanges      int              `json:\"withheld_changes,omitempty\"`\n\tApplyErrors          []string         `json:\"apply_errors,omitempty\"`\n}",
       "type RemotePaymentMethod struct {\n\tRailCustomerRef string `json:\"customer_vault_id\"`\n\n\tRailMethodRef string `json:\"billing_id,omitempty\"`\n\n\tCardLast4  string          `json:\"card_last4,omitempty\"`\n\tCardExpiry string          `json:\"card_expiry,omitempty\"`\n\tEmail      string          `json:\"email,omitempty\"`\n\tRaw        json.RawMessage `json:\"raw,omitempty\"`\n}",
@@ -2449,11 +2437,6 @@
       "json": "encoding/json",
       "time": "time"
     },
-    "billing/parked_subscriptions.go": {
-      "json": "encoding/json",
-      "time": "time",
-      "uuid": "github.com/google/uuid"
-    },
     "billing/payables.go": {
       "catalog": "github.com/open-rails/openrails/catalog"
     },
@@ -2778,6 +2761,21 @@
       "uuid": "github.com/google/uuid",
       "uuidutil": "github.com/open-rails/openrails/internal/shared/uuidutil"
     },
+    "internal/blocks/orphans.go": {
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "findings": "github.com/open-rails/openrails/internal/findings",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "maps": "maps",
+      "river": "github.com/riverqueue/river",
+      "rivertype": "github.com/riverqueue/river/rivertype",
+      "time": "time",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
+    },
     "internal/blocks/release.go": {
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
@@ -2787,6 +2785,8 @@
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "json": "encoding/json",
       "maps": "maps",
+      "notice": "github.com/open-rails/openrails/internal/notice",
+      "pspreads": "github.com/open-rails/openrails/internal/pspreads",
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
       "slices": "slices",
@@ -4731,6 +4731,7 @@
       "alerting": "github.com/open-rails/openrails/internal/modules/alerting",
       "attempts": "github.com/open-rails/openrails/internal/modules/attempts",
       "billing": "github.com/open-rails/openrails/billing",
+      "blocks": "github.com/open-rails/openrails/internal/blocks",
       "catalog": "github.com/open-rails/openrails/internal/modules/catalog",
       "ccbill": "github.com/open-rails/openrails/internal/integrations/ccbill",
       "clockwork": "github.com/jonboulle/clockwork",
@@ -4755,6 +4756,7 @@
       "observed": "github.com/open-rails/openrails/internal/modules/invoices/observed",
       "payment": "github.com/open-rails/openrails/internal/modules/payment",
       "payments": "github.com/open-rails/openrails/internal/modules/payments",
+      "rails": "github.com/open-rails/openrails/internal/modules/payments/rails",
       "reconcile": "github.com/open-rails/openrails/internal/reconcile",
       "sha256": "crypto/sha256",
       "slog": "log/slog",
@@ -4769,6 +4771,7 @@
     "internal/modules/webhooks/nmi.go": {
       "alerting": "github.com/open-rails/openrails/internal/modules/alerting",
       "billing": "github.com/open-rails/openrails/billing",
+      "blocks": "github.com/open-rails/openrails/internal/blocks",
       "catalog": "github.com/open-rails/openrails/internal/modules/catalog",
       "clockwork": "github.com/jonboulle/clockwork",
       "context": "context",
@@ -4822,6 +4825,7 @@
     "internal/modules/webhooks/stripe.go": {
       "alerting": "github.com/open-rails/openrails/internal/modules/alerting",
       "billing": "github.com/open-rails/openrails/billing",
+      "blocks": "github.com/open-rails/openrails/internal/blocks",
       "booktag": "github.com/open-rails/openrails/internal/booktag",
       "bytes": "bytes",
       "catalog": "github.com/open-rails/openrails/internal/modules/catalog",
@@ -4960,7 +4964,6 @@
       "merchantdocs": "github.com/open-rails/openrails/internal/merchantdocs",
       "merchants": "github.com/open-rails/openrails/internal/merchants",
       "pagination": "github.com/open-rails/openrails/internal/pagination",
-      "parking": "github.com/open-rails/openrails/internal/modules/parking",
       "pgconn": "github.com/jackc/pgx/v5/pgconn",
       "providerobjects": "github.com/open-rails/openrails/internal/modules/catalog/providerobjects",
       "railresolve": "github.com/open-rails/openrails/internal/railresolve",
@@ -4996,6 +4999,14 @@
       "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",
       "time": "time",
       "url": "net/url"
+    },
+    "internal/pspreads/pspreads.go": {
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "river": "github.com/riverqueue/river",
+      "rivertype": "github.com/riverqueue/river/rivertype",
+      "uuid": "github.com/google/uuid"
     },
     "internal/reconcile/ccbill_history.go": {
       "billing": "github.com/open-rails/openrails/billing",
@@ -5193,34 +5204,6 @@
       "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5"
     },
-    "internal/reconcile/psp_reads.go": {
-      "attempts": "github.com/open-rails/openrails/internal/modules/attempts",
-      "billing": "github.com/open-rails/openrails/billing",
-      "context": "context",
-      "convergejob": "github.com/open-rails/openrails/internal/convergejob",
-      "db": "github.com/open-rails/openrails/internal/db",
-      "errors": "errors",
-      "failures": "github.com/open-rails/openrails/internal/failures",
-      "fmt": "fmt",
-      "gen": "github.com/open-rails/openrails/internal/db/gen",
-      "logx": "github.com/open-rails/openrails/internal/logx",
-      "maps": "maps",
-      "merchant": "github.com/open-rails/openrails/internal/merchant",
-      "models": "github.com/open-rails/openrails/internal/db/models",
-      "mrrhistory": "github.com/open-rails/openrails/internal/modules/mrrhistory",
-      "nmi": "github.com/open-rails/openrails/internal/integrations/nmi",
-      "paymentmethods": "github.com/open-rails/openrails/internal/modules/paymentmethods",
-      "river": "github.com/riverqueue/river",
-      "rivertype": "github.com/riverqueue/river/rivertype",
-      "slices": "slices",
-      "subscriptionlog": "github.com/open-rails/openrails/internal/subscriptionlog",
-      "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",
-      "time": "time",
-      "uuid": "github.com/google/uuid",
-      "uuidutil": "github.com/open-rails/openrails/internal/shared/uuidutil",
-      "v5": "github.com/jackc/pgx/v5",
-      "wakejobs": "github.com/open-rails/openrails/internal/wakejobs"
-    },
     "internal/reconcile/psp_transactions.go": {
       "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
@@ -5329,6 +5312,7 @@
     },
     "internal/river/jobs_cleanup.go": {
       "billing": "github.com/open-rails/openrails/billing",
+      "blocks": "github.com/open-rails/openrails/internal/blocks",
       "bytes": "bytes",
       "clockwork": "github.com/jonboulle/clockwork",
       "context": "context",
