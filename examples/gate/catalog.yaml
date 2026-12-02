@@ -4,20 +4,18 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   hourly:
-    product: starter
     capacity: '1000'
     meter: work
     unit: units
     reset: {kind: rolling, window_seconds: 3600}
     overrun: admit_while_positive
   monthly:
-    product: starter
     capacity: '100000'
     meter: work
     unit: units
     reset: {kind: billing_period}
 products:
-  starter: {display_name: Starter}
+  starter: {display_name: Starter, entitlements: [hourly, monthly]} # its holders hold the limits
   usage:
     display_name: Usage
     prices:

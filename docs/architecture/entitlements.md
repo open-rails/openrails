@@ -1,17 +1,11 @@
 # Entitlements and limits
 
-Entitlements and limits answer what a customer may use and how much. A customer
-holds a key while a live access window of theirs covers a product that grants the
-key; keys are derived when read. Declared limits, the prepaid balance and spend
-caps bound consumption over a period: the Go SDK's gate decides each request on
-views of where the customer stands, nothing held on the server, overshooting by
-at most a few seconds of other gates' traffic. A merchant's backend checks keys and limits;
-staff grant and revoke products; the remote Go SDK caches allowed answers. What
-usage costs is [usage billing](usage-billing.md).
+Entitlements and limits answer what a customer may use and how much. A customer holds a key the merchant grants every customer, its trust tier, or a product a live access window of theirs covers; keys are derived when read. A key that names a declared limit is metered: the customer holds that limit. Declared limits, the prepaid balance and spend caps bound consumption over a period: the Go SDK's gate decides each request on views of where the customer stands, nothing held on the server, overshooting by at most a few seconds of other gates' traffic; `Consume` decides a rare action exactly under the customer's lock. A merchant's backend checks keys and limits; staff grant and revoke products; the remote Go SDK caches allowed answers. What usage costs is [usage billing](usage-billing.md).
 
 ## Concepts
 
-- **Entitlement key**: a plain string of at most 256 bytes (`syntax.MaxEntitlementKeyBytes`, in `internal/catalogrules/syntax`), granted by products, at most 10,000 per product (`syntax.MaxProductEntitlements`).
+- **Entitlement key**: a plain string of at most 256 bytes (`syntax.MaxEntitlementKeyBytes`, in `internal/catalogrules/syntax`), granted by products and by the catalog's grants, at most 10,000 per product or grant (`syntax.MaxProductEntitlements`).
+- **Catalog grants**: keys the merchant grants without a product (`catalog_grants`, a catalog document's `default_entitlements` and `tier_entitlements`): the row of tier `''` to every customer, one with no `customers` row included; a tier's row to the customers whose effective trust tier, in any currency, is that tier (the default tier always). Like product keys they keep no history.
 - **Product keys**: a product's current keys, `products.entitlements`, in byte order. They keep no history: a key added to a product counts for each holder from the start of its window, and a removed key is gone from past and present reads alike. Who changed them and when is the catalog's history (`merchant_config_changes`).
 - **Access window**: a customer's `[starts_at, ends_at)` of one product
   (`product_access`) from a `purchase`, `subscription`, `grace` or free `grant`;
@@ -20,19 +14,21 @@ usage costs is [usage billing](usage-billing.md).
   union. A window no source dates starts when it is recorded. `granted_ends_at`
   keeps the end the grant gave; a cancellation, reversal or correction narrows
   `ends_at`, and replay matches the granted end. A **held key** is one some live
-  window's product grants now.
+  window's product grants now, or a catalog grant gives the customer.
 - **Seats**: a per-seat window's `quantity`; a check answers the most seats held.
 - **`valid_until`**: the next scheduled change that could alter a requested
   answer, null when none.
-- **Limit**: one product or trust tier's metered allowance in `catalog_limits`. A limit declares its meter, unit, ceiling, and window. The `rated-spend` meter counts the rated amount converted into the limit's currency. UTC calendar weeks start on Monday and months start on day one.
+- **Limit**: a metered limit in `catalog_limits`: its meter, unit, capacity and window, and nothing of who holds it. A customer holds it while it holds the limit's key. The `rated-spend` meter counts the rated amount converted into the limit's currency. UTC calendar weeks start on Monday and months start on day one.
+- **Line**: a limit that binds the customer. On each named meter and reset the line is the limit with the largest capacity the customer holds (ties: the lowest key); limits on one meter with different windows each have a line. Rated-spend limits are restrictions: every one held is a line. The limits on one named meter and reset are a group, and its members count usage alike, in one window: a customer moving to a larger or smaller grant reads the used amount it already has.
+- **Consumption**: units `Consume` took of a customer's limits exactly, one `consumptions` row per limit counting its meter, sharing the consumption's id (`csm_`). A released one counts nothing.
 - **Calendar reset**: a staff command stores a new window start inside the same calendar window in `limit_windows`, with its `source_id`. The customer lock orders capture and reset. The event's admitted instant selects its prior or new boundary, while the in-flight report stays attached to the limit key. Who reset it and why is the staff action audit's (`admin_limit_reset`), not a limits table's.
 - **Reset kinds**: `fixed` (tiles of `window_seconds` from the subscription start
   or the first use), `billing_period`, `session` (opens at the first use),
   `rolling` (60 buckets), `rate` (refills continuously), `lifetime`.
 - **`balance`**: the built-in limit per currency, prepaid balance plus credit line (`catalog.BalanceLimit`), never declared: the balance less pending usage and running-charge accrual, never held for in-flight work. The credit line is the customer's credit limit (its own, else its billing policy's `outstanding_cap_amount`, else the merchant's usage terms') less what it owes (`MoneyService.usageAdmissionCapacity`).
 - **Trust tier**: a customer's effective tier in a currency. An explicit account tier takes precedence. Payment writes maintain the earned tier, and the billing pass advances time-dependent tiers. Publishing changed rules starts a generation (`merchants.tier_rules_generation`) and queues `openrails.tier_refresh`, which recomputes the tiers of earlier generations a page per transaction; a write a replica cannot evaluate keeps the last earned tier and queues it too. Admission reads the stored tier. Each rated-spend limit selects the tier in the limit's own currency.
-- **Limit window**: where one customer's usage of one limit counts, placed by the server clock and the customer's subscription. Usage per window is the event store's (`limit_usage`). `limit_windows` stores only a start they cannot place: a session or first-use window's (each next tile's included) and a staff reset's.
-- **Lapsed grant**: usage while the customer does not hold a limit counts in a calendar window always (an upgrade sees it), in a first-use window the grant opened, and in another window its product's access reached (a rolling or rate limit's span read back from now); never in a window no grant reached.
+- **Limit window**: where one customer's usage of one limit counts, placed by the server clock and the customer's subscription. Usage per window is its consumptions' and the event store's (`limit_usage`). `limit_windows` stores only a start they cannot place: a session or first-use window's (each next tile's included) and a staff reset's.
+- **Lapsed grant**: usage while the customer holds no member of a limit's group counts in a calendar window always (an upgrade sees it), in a first-use window a grant opened, and in another window a product granting it reached (a rolling or rate limit's span read back from now); never in a window no grant reached.
 - **Lease**: a gate's (or a batch job's) usage stream and in-flight report of
   its metered limits (`leases`, `lease_in_flight`; never the
   balance), one per process. It is live for 10 seconds
@@ -72,6 +68,8 @@ and is recorded in the catalog's history. Each edit reports the keys added and
 removed and how many customers held the product, and queues
 `product.entitlements_changed`.
 
+**Catalog grants.** A catalog document's `default_entitlements` and `tier_entitlements` replace the stored list of every customer or of a tier (`catalog_grants`, a `grant` catalog object keyed by the tier, `''` for every customer). A list not yet stored is created; changing a stored one takes the document's `expected_catalog_revision`, else it is a conflict in the receipt. The catalog document carries the lists that are not empty.
+
 **Reading.** Each `EntitlementService.List` call, and the `include_validity`
 check, reads one snapshot (`ReadSnapshot`); a `Check` with prefixes makes one
 `List` call per page. Exact keys use `CheckDerivedEntitlements`, prefixes
@@ -80,14 +78,17 @@ each requires a window live at the instant whose product grants the key now, so 
 past `at` reads the windows held then with today's keys. A current exact-key
 check with `include_validity` runs `CheckDerivedEntitlementsWithBoundary`, which
 adds `evaluated_at` and `valid_until`, the earliest start or end among the
-windows of the products granting a requested key. `GetAccessTenure` unions the
-same windows up to `at`.
+windows of the products granting a requested key. Every read but the reverse lookup also adds the keys the catalog's grants give the customer (`ListGrantedEntitlements`), with no seats and no scheduled end: a past `at` reads today's grants. The reverse lookup lists the holders through products only. `GetAccessTenure` unions the same windows up to `at`.
 
 **SDK cache.** A remote handle with a static `APIKey` caches `CheckEntitlements` by default (`entitlementCheckCache`): a bounded 8 MiB in-process LRU, or Redis when `EntitlementCheckCacheOptions.Redis` is set. Only current exact-key checks use it. It stores each allowed key's answer, never a denial, and answers from the cache only when every requested key is allowed there; otherwise it asks OpenRails for the whole set, with `include_validity`. An entry lives `min(MaxAge, valid_until − evaluated_at)`, timed from before the request was sent; a response naming no merchant (`OpenRails-Bound-Merchant`) is refused, never stored. A check through an `Uncached` handle always asks; its answer replaces allowed entries, drops denied ones and, when it denies a key, advances the scope's generation, so a fill begun before it cannot restore a dropped entry.
 
 **Lease sync.** A gate settles usage and asks for views on a lease sync (`POST /v1/app/leases/sync`, `leases.Syncer.Sync`): one transaction, bounded by `limits.SyncTimeout` (5 s) and a 2 s lock budget, that locks affected customers in ID order before settling new usage. One that cannot take a lock in time, or is chosen to break a deadlock, commits nothing and answers 503. It locks the lease (creating it on the first sync), settles new usage in chunks while within its usage budget ([usage billing](usage-billing.md)), replaces its in-flight report (changed rows of its own), and stores `settled_through_n` and receipts. The transaction records balance alerts, queues ClickHouse delivery, and advances the lease receipts together. After commit the sync tries delivery and answers views, limit sets and pricing (`views.go`) in one read-only snapshot. A quota read first checks PostgreSQL for the requested customers' pending events, then reads acknowledged ClickHouse contributions. A customer's limit set stays unanswered for retry while its committed events are pending. A view can briefly count another gate's in-flight report and the corresponding events if a write lands after the PostgreSQL snapshot. Views read usage only through `leases.UsageReader`.
 
-**Limits.** A request holds from the balance and its applicable product and tier limits. Metered limits read live in-flight reports, and the balance includes pending usage and accrual. Usage counts in the window active at `admitted_at`. Named meters count their units directly. Rated spend converts the charge into the limit's currency. An unavailable FX quote leaves capture retryable. Reads use the event store's `limit_usage` and saturate sums at the int64 bound. A usage item above `limits.MaxUnits` (2^53) is refused, and an in-flight report above it holds up to that amount. Window openers take the customer's spend lock (`LockCustomerForSpend`). A sync can refuse an individual view through `refused_views`.
+**Limits.** A customer holds the limits whose keys it holds: `ListCustomerHeldLimits` reads the grants of every customer and its tiers and the keys of the products its live windows cover, and `limits.Customer` chooses its lines in Go. A tier grant of a rated-spend limit binds the customer's tier in the limit's currency, and of another limit the tier in the request's currency (any of its tiers without one). A request holds from the balance and its lines that measure it; a request of an event type some named-meter limit counts, from a customer holding no line on that meter, is refused `allowance_not_granted`. Metered limits read live in-flight reports, and the balance includes pending usage and accrual. Usage counts in the window active at `admitted_at`, in every member of each group it counts in. Named meters count their units directly. Rated spend converts the charge into the limit's currency. An unavailable FX quote leaves capture retryable. Reads add a window's unreleased consumptions to the event store's `limit_usage` (without a store, the consumptions alone) and saturate sums at the int64 bound. A usage item above `limits.MaxUnits` (2^53) is refused, and an in-flight report above it holds up to that amount. Window openers take the customer's spend lock (`LockCustomerForSpend`). A sync can refuse an individual view through `refused_views`.
+
+**Exact consumption.** `Consume` (`POST /v1/app/consumptions`) takes units of a named meter for an action rare enough to decide one at a time, such as a vote. In one transaction it makes and locks the customer's row (`LockCustomerForSpend`, the lock captures, resets and other consumptions take), answers a retry of the customer's `Idempotency-Key`, and reads each of the customer's lines on the meter exactly: its unreleased consumptions, the event store's usage when one is attached, the usage the customer's delivery envelopes still hold (`LockCustomerUsageDeliveries`, read in place of waiting for delivery) and live gates' in-flight reports. A line the units do not fit refuses `limit_reached` with its reset, and a customer holding no line on the meter `allowance_not_granted`: a verdict in the answer's `refusal`, taking nothing. Otherwise every limit counting the meter records a row and a first-use window opens. A meter a metered price prices is `meter_priced`: its usage is the gate's. `ReleaseConsumption` marks the rows released. Meters, limits, grants and consumptions need no event store: without one, `Consume`, `ListCustomerLimits`, `/v1/me/limits`, `ResetCustomerLimit`, `SetLimit` and `SetMeter` work on PostgreSQL alone; usage reporting, the gate and metered prices need the store.
+
+**Unpriced usage.** A meter needs no price. A view's pricing names an event type no metered price prices in any currency (`ViewPricing.Unpriced`): the gate admits such a request at zero without its balance and rated-spend lines, and intake bills nothing for it. One priced only in another currency is still `usage_not_priced`.
 
 **The gate.** `openrails.NewGate` keeps one lease for its life and a view of each customer it serves (`gate_view.go`). A warm decision prices the request (named units by the view's counts, money at its `PriceBound`s) and takes it from every limit of its set or none, against the view less what the gate has in flight, with no I/O. Nothing is decided or held on the server: near a limit, what other gates admit before the next views may take it past its line, by at most what they admit in about four sync intervals plus one request per gate; for the balance, the views see other gates' usage once it settles, and spending past zero posts as owed. Tickets open across a sync, and usage it does not carry, are reported in flight for declared limits and rated-spend limits; what a sync carried but had no time to settle, the next carries at once. A sync answering requests that wait for their first view carries no usage unless a full batch is queued, leaving it to the next, so a first decision does not wait on the event store's insert. A view older than two syncs decides one request until a sync answers; with OpenRails unreachable a view answered when the outage began keeps deciding within the gate's share (remaining under the request's policy, less running charges since, ÷ live leases). A view with anything in flight is never dropped. An idle gate stops syncing. Captured usage goes on the next sync, stored first by `GateDeps.Outbox`.
 
@@ -95,7 +96,7 @@ same windows up to `at`.
 
 - **Check**: `Client.CheckEntitlements`, past the cache through `Client.Uncached` (`POST /v1/app/entitlements/check`, `merchant:entitlements:read`): up to 100 keys (`billing.MaxEntitlementChecks`) and 10 prefixes at one instant. Cache: `EntitlementCheckCacheOptions{MaxAge, Disabled, Redis}` on `RemoteOptions`, `DefaultEntitlementCheckMaxAge` (2 minutes); see [backend](../client.md#caching).
 - **Gate**: `openrails.NewGate(client, GateDeps{Outbox})`; `Gate.Admit`, `Consume`, `Record`, `ListCustomerLimits`, `Flush`, `Close`; `Ticket.Capture`, `Release`, `Refusal`; `UsageOutbox`; `ErrUnavailable` ([the gate](../client.md#limits-and-the-gate)).
-- **Limits** (`merchant:usage:manage`, reads `merchant:usage:read`): `SyncLeases` (`POST /v1/app/leases/sync`); `ListCustomerLimits` (`GET /v1/app/limits`).
+- **Limits** (`merchant:usage:manage`, reads `merchant:usage:read`): `SyncLeases` (`POST /v1/app/leases/sync`); `Consume` (`POST /v1/app/consumptions`, `Idempotency-Key`), `ReleaseConsumption` (`POST /v1/app/consumptions/{id}/release`); `ListCustomerLimits` (`GET /v1/app/limits`, with each line's `meter`). None but `SyncLeases` needs the event store.
 - **Staff** (`merchant:customer:read`, `merchant:customer:manage`):
   `ListEntitlements` (`GET /v1/admin/entitlements`), `ListProductAccess`,
   `CreateProductAccess` (`GET`/`POST /v1/admin/product-access`),
@@ -105,7 +106,7 @@ same windows up to `at`.
   `ResetCustomerLimit` (`POST /v1/admin/customers/{customer_id}/limit-resets`).
 - **Customer**: `GET /v1/me/entitlements`, `/v1/me/access-tenure`, `/v1/me/limits`.
 - **Catalog, metrics and events**: a product's `entitlements`, an application's
-  `entitlement_replacements`; `ListLimits`, `GetLimit`, `SetLimit`
+  `entitlement_replacements`, `default_entitlements` and `tier_entitlements`; `ListLimits`, `GetLimit`, `SetLimit`
   (`PUT /v1/catalog/limits/{key}`);
   `product.entitlements_changed` (`billing.ProductEntitlementsChangedEvent`),
   `balance.low`, `balance.depleted`. Guide:
@@ -157,7 +158,7 @@ Checks:
 - `syncRun.checkItem`, `checkView` and `report` apply `Syncer.Allows`.
 - `entitlementCacheScopeOf` (`entitlement_check_cache.go`) and `newRemoteHandle`
   (`remote.go`), which enables the cache only for an `APIKey`.
-- Every query in `internal/db/queries/entitlement_checks.sql`, `product_access.sql`, `limits.sql` and `leases.sql`, advisory locks aside, filters on `merchant_id`.
+- Every query in `internal/db/queries/entitlement_checks.sql`, `product_access.sql`, `limits.sql`, `consumptions.sql` and `leases.sql`, advisory locks aside, filters on `merchant_id`.
 - OR-J27-S13: a key without `merchant:entitlements:read` is refused, and another
   merchant's key never sees a cached answer. OR-J23-S11 and OR-J24-S03 keep limit
   reads, resets and refusals in their merchant.
@@ -173,19 +174,21 @@ Checks:
 - OR-J23-S19: remote and embedded gates decide alike, warm without I/O.
 - `pricing` (`gate_cost.go`) builds on `limits.Meter` and `limits.Definition`.
 - `LocalClient` has no admission method in `api/go.txt`.
+- `TestGateAdmitsUnpricedEventsAtZero` (`gate_test.go`): an unpriced request is admitted past a spent balance, and one priced only in another currency is `usage_not_priced`.
 
 ### 6. Data lifecycle
-A product's keys live on its permanent row; `product_access` is state and keeps revoked and removed windows. A first-use window's start is kept a day past its end (usage settled after a window ended counts toward none, OR-J24-S83), a staff reset's 61 days, `leases` 61 days; the limit catalog is state. An archive carries open first-use windows and resets, and refuses live leases.
+A product's keys live on its permanent row; `product_access` is state and keeps revoked and removed windows. A first-use window's start is kept a day past its end (usage settled after a window ended counts toward none, OR-J24-S83), a staff reset's 61 days, `leases` 61 days; a consumption's rows a day after `window_ends_at`, when they stop counting (a rolling or rate bucket's once no read reaches it), and a lifetime limit's go with the customer; the limit catalog and `catalog_grants` are state. An archive carries open first-use windows, resets and the consumptions that still count, and refuses live leases; a merchant purge deletes the consumptions.
 Checks:
 - The table comments and `internal/retention/tables.go` agree on each class.
 - Outside the gated merchant purge (`PurgeMerchantRowsProductAccess`), no query
   deletes `product_access` rows: revocation sets `revoked_at` or `deleted_at`.
 - No table is partitioned (`TestTablesMatchSchema`).
+- `DeleteConsumptionsBefore` (`internal/db/queries/retention.sql`) is the cleanup job's only delete of `consumptions` besides `PurgeMerchantRowsConsumptions`.
 - OR-J31-S14 moves windows and resets in archives; OR-J29-S08 ages out leases.
 - OR-J24-S91: only first-use and reset starts are stored.
 
 ### 7. Work scales with activity
-No job projects or expires keys or reports, and no table caches keys: they are derived on every read from indexes (`products_entitlements_idx`, a GIN index on `products.entitlements`; `product_access_customer_idx`, `product_access_product_idx`), a window ends by its own `ends_at`, and in-flight reports expire by time (`LeaseLiveSince`). An exact check probes the products granting each key, then the customer's windows of each; a prefix read walks the customer's live windows once, seats included (`product_access_customer_idx`), then each held product's row (`products_pkey`) and its keys. Derived reads use custom plans (`plan_cache_mode`), so a customer with three products and one with thousands are each planned for their size. A staff grant or revocation queues one customer's convergence; a view carries each window's next, so a window that closes for every customer sends no request to the server.
+No job projects or expires keys or reports, and no table caches keys: they are derived on every read from indexes (`products_entitlements_idx`, a GIN index on `products.entitlements`; `catalog_grants_entitlements_idx` on `catalog_grants.entitlements`; `product_access_customer_idx`, `product_access_product_idx`), a window ends by its own `ends_at`, and in-flight reports expire by time (`LeaseLiveSince`). An exact check probes the products granting each key, then the customer's windows of each; a prefix read walks the customer's live windows once, seats included (`product_access_customer_idx`), then each held product's row (`products_pkey`) and its keys. Derived reads use custom plans (`plan_cache_mode`), so a customer with three products and one with thousands are each planned for their size. A customer's held limits are read from its live windows (`product_access_customer_idx`) and the grants of every customer and its tiers; a consumption reads its customer's rows of one limit (`consumptions_customer_window_idx`). A staff grant or revocation queues one customer's convergence; a view carries each window's next, so a window that closes for every customer sends no request to the server.
 Checks:
 - `internal/river` has no job that reads `product_access` or
   `products.entitlements` for expiry, and none but retention scans `limit_windows`
@@ -194,7 +197,7 @@ Checks:
 - OR-J24-S34, OR-J24-S70: a sync settles what its time allows, at least a chunk, so a backlog of a thousand customers' usage settles across syncs, every item once.
 
 ### 8. Abuse protection
-Limits are themselves the consumption limit: views bound spend and units before work starts; a delegated invoker cannot spend (`delegated_spend_not_allowed`) and is cut off past its wasted-spend limit (`failure_rate_limited`). The check and sync routes take application credentials and bound each request (100 keys, 10 prefixes and `prefix_limit` up to 10,000; `billing.MaxSyncUsageItems`, `MaxSyncViews`). `middleware.AdminOperationGrant` meters each invoker by item: one full batch (`billing.MaxBatchItems`, 100 grants) a minute, shared by `UpdateCustomer`, `ResetCustomerLimit`, `CreateCreditGrants` and `CreateProductAccess`; going over locks the invoker out for an hour. An application acting as itself is not metered. `/v1/me/entitlements` and `/v1/me/limits` take no OpenRails rate limit; the proxy owns a generic ceiling ([limits](../standalone.md#abuse-limits)). SDK Redis calls wait at most 25 ms (lookups and fills) or 250 ms (a live denial's eviction), at most 64 outstanding each, so a slow Redis falls back to OpenRails.
+Limits are themselves the consumption limit: views bound spend and units before work starts, and `Consume` takes nothing past a line; a delegated invoker cannot spend (`delegated_spend_not_allowed`) and is cut off past its wasted-spend limit (`failure_rate_limited`). The check and sync routes take application credentials and bound each request (100 keys, 10 prefixes and `prefix_limit` up to 10,000; `billing.MaxSyncUsageItems`, `MaxSyncViews`). `middleware.AdminOperationGrant` meters each invoker by item: one full batch (`billing.MaxBatchItems`, 100 grants) a minute, shared by `UpdateCustomer`, `ResetCustomerLimit`, `CreateCreditGrants` and `CreateProductAccess`; going over locks the invoker out for an hour. An application acting as itself is not metered. `/v1/me/entitlements` and `/v1/me/limits` take no OpenRails rate limit; the proxy owns a generic ceiling ([limits](../standalone.md#abuse-limits)). SDK Redis calls wait at most 25 ms (lookups and fills) or 250 ms (a live denial's eviction), at most 64 outstanding each, so a slow Redis falls back to OpenRails.
 Checks:
 - `ValidateCheck` (`internal/modules/entitlements/resource_checks.go`) refuses an oversize or malformed check before any read; `validate` (`internal/modules/leases/sync.go`) an oversize sync before any I/O.
 - The `CreateProductAccess` and `ResetCustomerLimit` routes set
@@ -210,7 +213,7 @@ records its actor and reason (`product_access_grant_attribution_check`). Changin
 replacing a product's keys, or changing an existing limit (`limitEditPlan` for
 `SetLimit`, `applicationAdmissionPlan` for a document), is a `catalog_change`
 command, recorded in the catalog's history, and a new limit is additive.
-`ResetCustomerLimit` restarts the calendar week or month now, and names its reason. The customer keeps its product allowance and live holds. The reset's stored start makes a repeated `source_id` replay the same operation.
+`ResetCustomerLimit` restarts the calendar week or month now, and names its reason; a reset of one member restarts its group. The customer keeps its grants and live holds. `ReleaseConsumption` only gives units back. The reset's stored start makes a repeated `source_id` replay the same operation.
 Checks:
 - `RevokeProductAccessAsOf` builds its command with `destructive.RevokeAccess`.
 - `substantiveCatalogField` (`internal/service/catalog_admission.go`) treats every
@@ -224,6 +227,8 @@ Checks:
 Critical journeys, over real PostgreSQL, Redis and Vault:
 - **J27**, entitlements: OR-J27-S01 to S04 (window union, revocation, boundaries, archive and refund), S05, S06 and S08 (subscription closure and repair), S10 to S12 (imported grants), S13 and S14 (the SDK cache: scoped allowed keys, cutoff, Redis sharing, live denial, a purchase seen at once), S16 (read plans at 10,000 held products), S22 (a product's keys follow it through every window: a key added later, a removed key, a replaced key), S19 and S21 (a paid pass starts at once and moves the comp time it overlaps after it).
 - **J60**, imported access: OR-J60-S25 (a window no source dates starts when it is recorded, and its grant states that start).
+- **J27**, grants: OR-J27-S23 (checks answer keys granted to every customer and to a trust tier).
+- **J23**, allowances: OR-J23-S60 (a default allowance for every customer, one with no customers row included), S61 (a product's larger grant replaces it, and both read one used count), S62 (a weekly reset at Monday 00:00 UTC), S63 (exactly 10 of 40 concurrent consumptions), S64 (release and replay, `idempotency_key_reused`, `consumption_not_found`), S65 (unpriced usage admitted at zero and not billed; `meter_priced` for a priced meter), S66 (restrictions stack, and a meter's windows both bind), S67 (allowances without an event store).
 - **J23**, limits and the gate: OR-J23-S04, S05 (a host transaction), S07 to S18 (declarations, capacity, windows, overruns, spend caps), S51 (calendar resets), S19 to S22, S24, S27, S37, S38, S40, S41 (the gate: lost replies, outbox, closing, in-flight reports, the bound, offline shares and resends, idle stop, window resets), S33 (a window in the policy's `policy_currency`), S35 (a limit counting two meters by weight), S36 (a field a limit does not take refused), S42 (one policy's cap on what is owed and its spend window, and a customer's own credit limit over the cap).
 - **J24**, leases and views: OR-J24-S03, S14, S16, S18 to S20, S23 to S27, S29, S31 to S34, S37, S38, S42, S43, S45 (lease lifetime, views, limit sets, admission windows, bounded syncs, view refusals, lock order), S51 and S91 (every reset kind's window, and what is stored), S33 and S92 (lapsed grants).
 - Also OR-J22-S06 and OR-J22-S50 (lapsed credit), OR-J29-S08, OR-J31-S14.

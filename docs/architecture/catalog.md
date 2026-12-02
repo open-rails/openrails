@@ -5,7 +5,8 @@ What a merchant sells: products, fixed and metered prices, meters and usage limi
 ## Concepts
 
 - **Product**: a merchant-set `key` (unique in the merchant), display fields, entitlements, tier group and rank, ownership rule, credit grant. Products are edited in place. The product revision advances on changes to the product and its entitlement keys. Prices and limits have their own revisions.
-- **Limit**: a meter, a ceiling and a window under a merchant-wide key. A definition names a product or a customer tier as its audience. Currency limits use the built-in `rated-spend` meter.
+- **Limit**: a meter, a ceiling and a window under a merchant-wide key, and nothing of who holds it: a customer holds a limit while it holds the key ([entitlements and limits](entitlements.md)). Currency limits use the built-in `rated-spend` meter.
+- **Grants**: keys granted without a product, to every customer (`default_entitlements`) or a trust tier's customers (`tier_entitlements`), in `catalog_grants`: a `grant` catalog object keyed by the tier (`''` for every customer).
 - **Merchant units**: a credit grant may count one of the merchant's own units and a metered price may charge usage in one. A fixed price in one is a one-off the customer's balance pays, never recurring, a trial, `customer_amount`, per seat, sold via a method, or the price of a credit product. A document names a fixed price in a unit by `currency` and `fixed.unit_amount` (the `amount` shorthand cannot read its scale); one the merchant does not declare is `currency_unsupported` (`checkCatalogUnits`).
 - **Price**: an immutable financial version of a price key, id `product:key:vN` (`billing.PriceID`). The key is merchant-set and unique within its product; changing a price's terms writes the next version (`v2`, `v3`, …) and archives the current one, whose subscribers stay on it until a price migration moves them. `Price.Revision` is the key's concurrency counter: it advances on any change to the key's versions or their PSP links.
 - A **fixed Price** holds the amount and terms of a checkout or renewal. A **metered Price** names a meter and holds the rules for charging its usage. OpenRails writes the accepted metered price ID, currency and terms into an immutable usage print. Archiving a metered version ends its use for new events. Previously accepted usage posts from its print.
@@ -37,7 +38,7 @@ Every writer of the catalog tables calls `catalogrev` in its transaction: `catal
 
 **Applying a document.** Validate and hash the canonical input, including its preconditions. Under the catalog lock, return a completed receipt if its hash already applied. Otherwise compare each declaration's `expected_revision` against its current product, price key, meter or limit. Stale changes are listed in `Conflicts`. Equal declarations requiring no work preserve the current state. Prepare provider references only for admitted declarations outside the database transaction. Commit if the merchant catalog revision still matches the prepared snapshot, or prepare again. A document with a conflict or warning is retryable. The finding `life.catalog.conflicts` tracks conflicts until a complete apply resolves it.
 
-Entitlement replacements compare one `expected_catalog_revision` for the entire set of affected products. Replacement runs before product declarations. An explicit entitlement declaration with the product's current revision controls the final entitlement list. The rest of the document preserves omitted objects.
+Entitlement replacements compare one `expected_catalog_revision` for the entire set of affected products. Replacement runs before product declarations. An explicit entitlement declaration with the product's current revision controls the final entitlement list. The rest of the document preserves omitted objects. A grant list not yet stored is created; changing a stored one also compares `expected_catalog_revision`.
 
 **Provider prices.** NMI and Stripe terms come from `provider_catalog_objects`
 via `providerobjects.Observer`, read by id when absent (`readProviderPriceTerms`,
@@ -57,7 +58,7 @@ treasury (`solanaPlanID`); `verifySolanaCatalogReference` reads it back. Under a
 
 `internal/catalogrules` validates charge models and rates usage in integer micros ([usage billing](usage-billing.md)); `StripeCatalogService` (webhook endpoints) is [payment providers](payment-providers.md).
 
-Tables: `products` (its entitlement keys in `products.entitlements`), `prices`, `price_keys`, `price_psp_bindings`, `catalog_meters`, `catalog_limits`, `catalog_applications`; read-only here, `provider_catalog_objects`.
+Tables: `products` (its entitlement keys in `products.entitlements`), `prices`, `price_keys`, `price_psp_bindings`, `catalog_meters`, `catalog_limits`, `catalog_grants`, `catalog_applications`; read-only here, `provider_catalog_objects`.
 
 ### Moving subscribers to other prices and products
 
