@@ -635,7 +635,7 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 		payload := payments.NMISalePayload{
 			InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx),
 			CollectionAttemptID:    attemptID, RequestFingerprint: fingerprint, Provider: target.Rail, PSP: target.PSP,
-			Amount: attempt.Amount, ListAmount: attempt.Amount, Currency: attempt.Currency, Description: description,
+			Amount: attempt.Amount, Currency: attempt.Currency, Description: description,
 			UserID: document.customer.String(), PaymentID: uuidutil.NewV7(), AcceptedAt: now, InvoiceID: invoiceID, CheckoutSessionID: sessionID, Recurring: document.recurring,
 			ClientNetwork: network,
 		}

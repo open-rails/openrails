@@ -119,14 +119,11 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 	case !db.IsNotFound(err):
 		return "", err
 	}
-	kind := payments.AttemptInitial
 	p := &models.Payment{
 		ID: charge.PaymentID, CustomerID: row.CustomerID, CheckoutSessionID: &row.ID,
 		Channel: models.ChannelRail, Rail: models.Rail(charge.Rail), PspID: &charge.PSPID,
-		TransactionID: charge.TransactionID, Amount: charge.Amount, ListAmount: row.Total,
-		Currency: row.Currency, Status: payments.PaymentStatusSucceededValue,
-		MoneyMovement: models.MoneyMovementRail, AttemptKind: &kind,
-		Metadata: charge.Metadata, PurchasedAt: charge.PurchasedAt, CreatedAt: now,
+		TransactionID: charge.TransactionID, Amount: charge.Amount, Currency: row.Currency,
+		Metadata: charge.Metadata, OccurredAt: charge.PurchasedAt, CreatedAt: now,
 	}
 	if charge.PaymentMethodID == uuid.Nil {
 		payments.SetCard(p, charge.Card)

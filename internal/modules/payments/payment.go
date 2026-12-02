@@ -30,11 +30,11 @@ type PaymentService struct {
 	clock clockwork.Clock
 }
 
+// A reversal's statuses; a charge has none.
 const (
 	PaymentStatusPendingValue   = "pending"
 	PaymentStatusSucceededValue = "succeeded"
 	PaymentStatusFailedValue    = "failed"
-	PaymentStatusRefundedValue  = "refunded"
 )
 
 // SetCard stamps p with the brand, in lower case, and last four of the card
@@ -186,7 +186,10 @@ func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uui
 		if err != nil {
 			return err
 		}
-		if created && receipt {
+		if !created {
+			return nil
+		}
+		if receipt {
 			if err := scoped.queueRefundReceipt(ctx, refund, true); err != nil {
 				return err
 			}
@@ -283,17 +286,13 @@ func (s *PaymentService) refundLocked(ctx context.Context, originalPaymentID uui
 		PspID:         orig.PspID,
 		TransactionID: refundTransactionID,
 		Amount:        -amount,
-		ListAmount:    orig.ListAmount,
 		Currency:      orig.Currency,
 		CardBrand:     orig.CardBrand,
 		CardLast4:     orig.CardLast4,
 		Status:        PaymentStatusSucceededValue,
 		ReversalKind:  &reversalKind,
 		RefundReason:  refundReasonOf(reversalKind, reason),
-		// The reversal settled at the rail; the feed excludes it on
-		// amount/refunded_payment_id, not on this marker.
-		MoneyMovement: models.MoneyMovementRail,
-		PurchasedAt:   occurredAt,
+		OccurredAt:    occurredAt,
 		CreatedAt:     now,
 		Metadata:      metadata,
 	}
@@ -360,7 +359,6 @@ func (s *PaymentService) reserveRefundLocked(ctx context.Context, originalPaymen
 		PspID:         orig.PspID,
 		TransactionID: reservationTransactionID,
 		Amount:        -amount,
-		ListAmount:    orig.ListAmount,
 		Currency:      orig.Currency,
 		CardBrand:     orig.CardBrand,
 		CardLast4:     orig.CardLast4,
@@ -368,7 +366,7 @@ func (s *PaymentService) reserveRefundLocked(ctx context.Context, originalPaymen
 		ReversalKind:  &kind,
 		RefundReason:  refundReasonOf(kind, reason),
 		Metadata:      metadata,
-		PurchasedAt:   now,
+		OccurredAt:    now,
 		CreatedAt:     now,
 	}
 	if err := s.Create(ctx, refund); err != nil {
@@ -412,9 +410,10 @@ func (s *PaymentService) CompleteRefundReservation(ctx context.Context, reservat
 	return result, err
 }
 
-// syncReversals records what a payment's settled reversals do beyond the
-// cash: to the credit balance it bought, and to the owed a usage invoice's
-// payment paid (owed.SyncUsageReversals). Revenue reads the reversal itself.
+// syncReversals records what a payment's reversal does beyond the cash, in
+// the transaction that settled or linked it, once: to the credit balance it
+// bought, and to the owed a usage invoice's payment paid
+// (owed.SyncUsageReversals). Revenue reads the reversal itself.
 func (s *PaymentService) syncReversals(ctx context.Context, paymentID, current uuid.UUID) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -426,23 +425,6 @@ func (s *PaymentService) syncReversals(ctx context.Context, paymentID, current u
 	return owed.SyncUsageReversals(ctx, s.db, mid.UUID(), paymentID, s.now())
 }
 
-func (s *PaymentService) CompleteProviderAttempt(ctx context.Context, attemptID uuid.UUID, providerTransactionID string, metadata map[string]any) (*models.Payment, error) {
-	if strings.TrimSpace(providerTransactionID) == "" {
-		return nil, errors.New("provider transaction id is required")
-	}
-	if err := s.completeProviderAttempt(ctx, attemptID, providerTransactionID, metadata); err != nil {
-		return nil, err
-	}
-	return s.GetByID(ctx, attemptID)
-}
-
-func (s *PaymentService) CompleteProviderAttemptInPlace(ctx context.Context, attemptID uuid.UUID, metadata map[string]any) (*models.Payment, error) {
-	if err := s.completeProviderAttemptInPlace(ctx, attemptID, metadata); err != nil {
-		return nil, err
-	}
-	return s.GetByID(ctx, attemptID)
-}
-
 func (s *PaymentService) ValidateRefund(ctx context.Context, orig *models.Payment, amount int64) error {
 	if orig == nil {
 		return errors.New("original payment is required")
@@ -450,17 +432,13 @@ func (s *PaymentService) ValidateRefund(ctx context.Context, orig *models.Paymen
 	if amount <= 0 {
 		return errors.New("refund amount must be > 0")
 	}
-	if !PaymentStatusSucceeded(orig.Status) {
-		return errors.New("only succeeded charge payments can be refunded")
+	if !orig.IsCharge() || orig.Amount <= 0 {
+		return errors.New("only a charge can be refunded")
 	}
-	if orig.Amount <= 0 || orig.RefundedPaymentID != nil {
-		return errors.New("only successful charge payments can be refunded")
-	}
-	// Only money that arrived can be sent back. Bookkeeping rows (attempt
-	// anchors, declines, placeholders) carry a locally minted transaction
-	// reference the rail would not recognise.
-	if orig.MoneyMovement != models.MoneyMovementRail {
-		return errors.New("payment records no money movement at the rail and is not refundable")
+	// The rail sends back what it took; money the merchant received by hand
+	// is returned by hand.
+	if orig.Channel == models.ChannelManual {
+		return errors.New("a manual payment moved no money at a rail and is not refundable")
 	}
 	refundedTotal, err := s.GetRefundTotalByPaymentID(ctx, orig.ID)
 	if err != nil {
@@ -481,6 +459,8 @@ func (s *PaymentService) ValidateRefund(ctx context.Context, orig *models.Paymen
 // charge took.
 var ErrRefundExceedsPayment = errors.New("refund exceeds the payment")
 
+// PaymentStatusSucceeded reports a settled payment: a charge (no status) or
+// a reversal that succeeded.
 func PaymentStatusSucceeded(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "", PaymentStatusSucceededValue:
@@ -512,13 +492,12 @@ func (s *PaymentService) LinkRefundedPayment(ctx context.Context, paymentID, ori
 	})
 }
 
-func (s *PaymentService) MarkFailed(ctx context.Context, id uuid.UUID) error {
+// MarkRefundFailed releases a pending refund the PSP refused or OpenRails
+// never sent.
+func (s *PaymentService) MarkRefundFailed(ctx context.Context, id uuid.UUID) error {
 	payment, err := s.GetByID(ctx, id)
 	if err != nil {
 		return err
-	}
-	if payment.Amount >= 0 || payment.RefundedPaymentID == nil {
-		return s.markFailed(ctx, id)
 	}
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.db.NewWithPgxTx(tx)
@@ -537,7 +516,7 @@ func (s *PaymentService) MarkFailed(ctx context.Context, id uuid.UUID) error {
 		if current.Status != PaymentStatusPendingValue && current.Status != PaymentStatusFailedValue {
 			return errors.New("a succeeded refund cannot be released")
 		}
-		return scoped.markFailed(ctx, id)
+		return scoped.markRefundFailed(ctx, id)
 	})
 }
 

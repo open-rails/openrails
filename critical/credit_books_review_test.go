@@ -92,9 +92,9 @@ func (s *creditShop) recover(t *testing.T, payment billing.PaymentID, chargeback
 	kind := payments.ReversalDisputeReversal
 	require.NoError(t, service.Create(ctx, &models.Payment{
 		ID: uuid.New(), CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Channel: original.Channel, Rail: original.Rail,
-		PspID: original.PspID, TransactionID: key, Metadata: map[string]any{"reverses_payment_id": chargeback.String()}, Amount: amount, ListAmount: original.ListAmount,
-		Currency: original.Currency, ReversalKind: &kind, Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail,
-		PurchasedAt: w.clock.Now(), CreatedAt: w.clock.Now(),
+		PspID: original.PspID, TransactionID: key, Metadata: map[string]any{"reverses_payment_id": chargeback.String()}, Amount: amount,
+		Currency: original.Currency, ReversalKind: &kind, Status: payments.PaymentStatusSucceededValue,
+		OccurredAt: w.clock.Now(), CreatedAt: w.clock.Now(),
 	}))
 }
 
@@ -237,7 +237,7 @@ func piecedAndUnitRefunds(t *testing.T) {
 			setCfgMerchant(&w.cfg, "alpha", alpha)
 		})
 		w := s.a.world
-		payment := s.cardPayment(t, 20_000_000, models.MoneyMovementRail, "gold-pack")
+		payment := s.cardPayment(t, 20_000_000, "gold-pack")
 		lot := s.issue(t, "GOLD", 400, 20_000_000, payment)
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
 			_, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, s.customer.UUID(), "GOLD", 100, s.customer.String(), "critical",
@@ -259,7 +259,7 @@ func piecedAndUnitRefunds(t *testing.T) {
 // cardPayment stores a succeeded card payment for an invoice of one credit
 // line, as a checkout's credit line leaves its cash: for the lot it bought
 // alone. Every payment has its invoice.
-func (s *creditShop) cardPayment(t *testing.T, amount int64, movement models.MoneyMovement, key string) uuid.UUID {
+func (s *creditShop) cardPayment(t *testing.T, amount int64, key string) uuid.UUID {
 	t.Helper()
 	w := s.a.world
 	mid := w.alpha.MerchantID().UUID()
@@ -281,8 +281,7 @@ func (s *creditShop) cardPayment(t *testing.T, amount int64, movement models.Mon
 	id := uuid.New()
 	require.NoError(t, payments.NewPaymentService(database, w.clock).Create(ctx, &models.Payment{
 		ID: id, CustomerID: s.customer.UUID(), InvoiceID: &invoice, Channel: models.ChannelRail, Rail: models.RailStripe, PspID: &psp, TransactionID: key,
-		Amount: amount, ListAmount: amount, Currency: "USD", Status: payments.PaymentStatusSucceededValue, MoneyMovement: movement,
-		PurchasedAt: w.clock.Now(), CreatedAt: w.clock.Now(),
+		Amount: amount, Currency: "USD", OccurredAt: w.clock.Now(), CreatedAt: w.clock.Now(),
 	}))
 	return id
 }

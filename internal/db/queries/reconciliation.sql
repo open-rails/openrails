@@ -277,7 +277,7 @@ WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND subscriptions.
 
 -- name: ReconcileListPaymentsByTransactionIDs :many
 SELECT id, customer_id, rail, transaction_id, amount, currency, status,
-       subscription_id, refunded_payment_id, purchased_at, invoice_id, reversal_kind,
+       subscription_id, refunded_payment_id, occurred_at, invoice_id, reversal_kind,
        EXISTS (SELECT 1 FROM billing.balance_transactions x
            WHERE x.merchant_id = payments.merchant_id AND x.payment_id = payments.id AND x.type = 'owed_payment')::boolean AS settled_owed
 FROM billing.payments
@@ -297,7 +297,7 @@ ON CONFLICT (merchant_id, psp_id, transaction_key) DO NOTHING;
 -- The PSP's CCBill rebills recorded from its callbacks, received (created_at,
 -- the server's clock) in [received_from, received_before), that no read has
 -- listed under their subscription: positive rail charges, no reversals.
-SELECT p.id, p.customer_id, p.subscription_id, p.transaction_id, p.amount, p.currency, p.purchased_at, p.created_at,
+SELECT p.id, p.customer_id, p.subscription_id, p.transaction_id, p.amount, p.currency, p.occurred_at, p.created_at,
        s.rail_subscription_id, other.subscription_key AS listed_subscription_key, other.amount AS listed_amount
 FROM billing.payments p
 LEFT JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.id = p.subscription_id
@@ -306,8 +306,8 @@ LEFT JOIN billing.provider_listed_rebills other ON other.merchant_id = p.merchan
   AND other.transaction_key = ltrim(p.transaction_id, '0')
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid AND p.rail = 'ccbill'
   AND p.created_at >= sqlc.arg(received_from)::timestamptz AND p.created_at < sqlc.arg(received_before)::timestamptz
-  AND p.deleted_at IS NULL AND p.amount > 0 AND p.money_movement = 'rail'
-  AND p.status IN ('succeeded', 'refunded') AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL
+  AND p.deleted_at IS NULL AND p.amount > 0 AND p.channel = 'rail'
+  AND p.reversal_kind IS NULL
   AND EXISTS (SELECT 1 FROM billing.payment_attempts a
               WHERE a.merchant_id = p.merchant_id AND a.psp_id = p.psp_id AND a.transaction_id = p.transaction_id
                 AND a.observed_via = 'webhook' AND a.kind IN ('rebill', 'dunning_retry', 'customer_retry'))
@@ -781,11 +781,11 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::
 -- Recorded charges (payments) and declines (attempts) a bulk pass decides from.
 -- name: ListRecordedSubscriptionCharges :many
 SELECT subscription_id, transaction_id::text AS transaction_id, 'succeeded'::text AS status,
-       purchased_at::timestamptz AS occurred_at, amount::bigint AS amount, currency::text AS currency,
+       occurred_at::timestamptz AS occurred_at, amount::bigint AS amount, currency::text AS currency,
        ''::text AS response_code
 FROM billing.payments
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
-  AND purchased_at >= sqlc.arg(since)::timestamptz AND status = 'succeeded' AND deleted_at IS NULL
+  AND occurred_at >= sqlc.arg(since)::timestamptz AND reversal_kind IS NULL AND deleted_at IS NULL
 UNION ALL
 SELECT subscription_id, transaction_id::text, 'failed'::text, attempted_at::timestamptz, amount::bigint,
        COALESCE(currency, '')::text, COALESCE(response_code, '')::text

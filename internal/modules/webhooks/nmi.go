@@ -446,7 +446,7 @@ type nmiChargebackMatch struct {
 func (s *NMIWebhookService) nmiChargebackMatchFromPayment(ctx context.Context, payment *models.Payment) (*nmiChargebackMatch, error) {
 	match := &nmiChargebackMatch{
 		PaymentID: payment.ID, PaymentTransactionID: payment.TransactionID,
-		UserID: payment.CustomerID.String(), Amount: payment.Amount, Currency: payment.Currency, PurchasedAt: payment.PurchasedAt,
+		UserID: payment.CustomerID.String(), Amount: payment.Amount, Currency: payment.Currency, PurchasedAt: payment.OccurredAt,
 	}
 	if payment.CardLast4 != nil {
 		match.CardLast4 = *payment.CardLast4
@@ -626,7 +626,7 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 		UserID:               r.UserID,
 		Amount:               r.Amount,
 		Currency:             r.Currency,
-		PurchasedAt:          r.PurchasedAt,
+		PurchasedAt:          r.OccurredAt,
 		CardLast4:            r.CardLast4,
 	}
 	if r.SubscriptionID != nil {
@@ -855,7 +855,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 						return fmt.Errorf("read refunds of NMI charged-back payment: %w", err)
 					}
 					for _, row := range rows {
-						if row.Status == "succeeded" && row.ReversalKind != nil && *row.ReversalKind == "refund" {
+						if row.Status != nil && *row.Status == "succeeded" && row.ReversalKind != nil && *row.ReversalKind == "refund" {
 							refunded -= row.Amount
 						}
 					}
@@ -1229,9 +1229,6 @@ func (s *NMIWebhookService) handleVoidSuccess(ctx context.Context) error {
 				return fmt.Errorf("lookup existing void reversal: %w", lookupErr)
 			} else {
 				amount := originalPayment.Amount
-				if amount <= 0 {
-					amount = originalPayment.ListAmount
-				}
 				if amount <= 0 {
 					return MarkWebhookErrorNonRetryable(fmt.Errorf("cannot void payment with non-positive amount"))
 				}

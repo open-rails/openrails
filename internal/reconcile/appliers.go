@@ -120,7 +120,7 @@ func (w *PGLocalWriter) RecordRefund(ctx context.Context, a RecordRefundAction) 
 			}
 			// Include observations inserted after our snapshot. A date conflict
 			// rolls back any accounting work and preserves the accepted receipt.
-			if !receipt.PurchasedAt.Equal(a.PurchasedAt.UTC().Truncate(time.Microsecond)) {
+			if !receipt.OccurredAt.Equal(a.PurchasedAt.UTC().Truncate(time.Microsecond)) {
 				return observed.ErrConflict
 			}
 			return nil

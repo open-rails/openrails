@@ -118,8 +118,8 @@ SELECT count(*)::bigint AS active FROM (
  UNION
  (SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
  JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
+ WHERE p.occurred_at>=sqlc.arg(since)::timestamptz AND p.reversal_kind IS NULL
+ AND p.amount>0 AND p.deleted_at IS NULL
  AND m.deleted_at IS NULL AND m.status='active' AND p.merchant_id=sqlc.arg(merchant_id)::uuid
  ORDER BY p.merchant_id,p.customer_id LIMIT sqlc.arg(required)::bigint)
  LIMIT sqlc.arg(required)::bigint
@@ -138,8 +138,8 @@ SELECT count(*)::bigint AS active FROM (
  UNION
  (SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
  JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.purchased_at>=sqlc.arg(since)::timestamptz AND p.status='succeeded'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
+ WHERE p.occurred_at>=sqlc.arg(since)::timestamptz AND p.reversal_kind IS NULL
+ AND p.amount>0 AND p.deleted_at IS NULL
  AND m.deleted_at IS NULL AND m.status='active'
  ORDER BY p.merchant_id,p.customer_id LIMIT sqlc.arg(required)::bigint)
  LIMIT sqlc.arg(required)::bigint

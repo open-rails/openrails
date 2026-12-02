@@ -1221,8 +1221,8 @@ SELECT EXISTS (
         AND b.settled_at IS NOT NULL AND o.collection_owner='engine'
         AND p.psp_id=i.psp_id AND p.subscription_id=i.subscription_id
         AND p.transaction_id=i.result_evidence->>'transaction_id'
-        AND p.money_movement='rail' AND p.amount > 0 AND p.deleted_at IS NULL
-        AND p.status IN ('succeeded', 'refunded')
+        AND p.channel = 'rail' AND p.amount > 0 AND p.deleted_at IS NULL
+        AND p.reversal_kind IS NULL
     )
 )
 `
@@ -1247,8 +1247,8 @@ SELECT EXISTS (
  WHERE p.merchant_id=$1::uuid
    AND p.subscription_id=$2::uuid
    AND p.psp_id=$3::uuid
-   AND p.status='succeeded' AND p.deleted_at IS NULL
-   AND p.purchased_at>=$4::timestamptz
+   AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
+   AND p.occurred_at>=$4::timestamptz
    AND NOT EXISTS (
      SELECT 1 FROM billing.provider_intents i
      WHERE i.merchant_id=p.merchant_id AND i.psp_id=p.psp_id
@@ -1294,7 +1294,7 @@ JOIN billing.provider_intents i ON i.merchant_id=p.merchant_id AND i.psp_id=p.ps
 WHERE p.merchant_id=$1::uuid
   AND p.subscription_id=$2::uuid
   AND p.psp_id=$3::uuid
-  AND p.status='succeeded' AND p.deleted_at IS NULL
+  AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
 `
 
 type ListCompletedManualRebillPaymentCoverageParams struct {

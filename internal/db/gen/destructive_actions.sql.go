@@ -274,8 +274,8 @@ SELECT count(*)::bigint AS active FROM (
  UNION
  (SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
  JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.purchased_at>=$2::timestamptz AND p.status='succeeded'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
+ WHERE p.occurred_at>=$2::timestamptz AND p.reversal_kind IS NULL
+ AND p.amount>0 AND p.deleted_at IS NULL
  AND m.deleted_at IS NULL AND m.status='active'
  ORDER BY p.merchant_id,p.customer_id LIMIT $1::bigint)
  LIMIT $1::bigint
@@ -307,8 +307,8 @@ SELECT count(*)::bigint AS active FROM (
  UNION
  (SELECT DISTINCT p.merchant_id,p.customer_id FROM billing.payments p
  JOIN billing.merchants m ON m.id=p.merchant_id
- WHERE p.purchased_at>=$3::timestamptz AND p.status='succeeded'
- AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
+ WHERE p.occurred_at>=$3::timestamptz AND p.reversal_kind IS NULL
+ AND p.amount>0 AND p.deleted_at IS NULL
  AND m.deleted_at IS NULL AND m.status='active' AND p.merchant_id=$2::uuid
  ORDER BY p.merchant_id,p.customer_id LIMIT $1::bigint)
  LIMIT $1::bigint

@@ -321,13 +321,12 @@ func (s *Service) frozenClaimRefusal(ctx context.Context, q *gen.Queries, mercha
 func (s *Service) recordPayment(ctx context.Context, d *db.DB, invoice *Invoice, charge *Charge) (*models.Payment, error) {
 	payment := &models.Payment{
 		ID: charge.PaymentID, CustomerID: invoice.CustomerID, InvoiceID: &invoice.ID, TransactionID: charge.TransactionID,
-		Amount: charge.Amount, ListAmount: invoice.Total, Currency: invoice.Currency, Status: payments.PaymentStatusSucceededValue,
-		PurchasedAt: charge.PurchasedAt, CreatedAt: s.now(), Metadata: charge.Metadata,
-		Channel: models.ChannelManual, MoneyMovement: models.MoneyMovementNone,
+		Amount: charge.Amount, Currency: invoice.Currency, OccurredAt: charge.PurchasedAt, CreatedAt: s.now(), Metadata: charge.Metadata,
+		Channel: models.ChannelManual,
 	}
 	if !charge.Manual {
-		psp, kind := charge.PSPID, payments.AttemptInitial
-		payment.Channel, payment.Rail, payment.PspID, payment.AttemptKind, payment.MoneyMovement = models.ChannelRail, models.Rail(charge.Rail), &psp, &kind, models.MoneyMovementRail
+		psp := charge.PSPID
+		payment.Channel, payment.Rail, payment.PspID = models.ChannelRail, models.Rail(charge.Rail), &psp
 	}
 	if charge.TokenType != "" {
 		payment.TokenType = &charge.TokenType
@@ -624,7 +623,7 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 		prior, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: mid.UUID(), Channel: string(models.ChannelManual), TransactionID: in.TransactionID})
 		switch {
 		case err == nil:
-			if prior.InvoiceID == nil || *prior.InvoiceID != in.InvoiceID || prior.Amount != in.Amount || in.PaidAt != nil && !prior.PurchasedAt.Equal(in.PaidAt.UTC().Truncate(time.Microsecond)) {
+			if prior.InvoiceID == nil || *prior.InvoiceID != in.InvoiceID || prior.Amount != in.Amount || in.PaidAt != nil && !prior.OccurredAt.Equal(in.PaidAt.UTC().Truncate(time.Microsecond)) {
 				return billing.ErrIdempotencyKeyReused
 			}
 			payment, err = models.PaymentFromGen(prior)

@@ -51,8 +51,7 @@ VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::u
 -- name: ObservedInvoiceCaptured :one
 SELECT COALESCE(sum(amount), 0)::bigint FROM billing.payments
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid
-  AND refunded_payment_id IS NULL AND money_movement = 'rail' AND amount > 0
-  AND status IN ('succeeded', 'refunded') AND deleted_at IS NULL;
+  AND reversal_kind IS NULL AND channel = 'rail' AND amount > 0 AND deleted_at IS NULL;
 
 -- name: LinkAcceptedRenewalPaymentInvoice :execrows
 UPDATE billing.payments p SET invoice_id = sqlc.arg(invoice_id)::uuid

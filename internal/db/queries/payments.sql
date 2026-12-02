@@ -1,59 +1,41 @@
--- billing.payments — immutable payment event log.
---
--- Inserts name the status; a zero purchased_at or created_at means now.
+-- billing.payments: money that moved. A charge is written once it settled
+-- (status NULL); a reversal names its status. A zero occurred_at or created_at
+-- means now.
 
 -- name: CreatePayment :execrows
 INSERT INTO billing.payments (
-    id, merchant_id, channel, rail, transaction_id, amount, list_amount, currency,
-    status, subscription_id, refunded_payment_id, discount_code,
-    discount_reason, discount_metadata,
-    metadata, purchased_at, created_at, card_brand,
-    card_last4, customer_id, psp_id,
-    attempt_kind, failure_code, failure_reason, reversal_kind, token_type,
-    money_movement, invoice_id, checkout_session_id, quantity, refund_reason, payment_method_id
+    id, merchant_id, channel, rail, transaction_id, amount, currency,
+    status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at,
+    card_brand, card_last4, customer_id, psp_id, reversal_kind, token_type,
+    invoice_id, checkout_session_id, refund_reason, payment_method_id
 ) VALUES (
     sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(channel)::text, sqlc.narg(rail)::text,
-    sqlc.arg(transaction_id)::text, sqlc.arg(amount)::bigint, sqlc.arg(list_amount)::bigint,
-    sqlc.arg(currency),
-    sqlc.arg(status)::text,
-    sqlc.narg(subscription_id), sqlc.narg(refunded_payment_id),
-    sqlc.narg(discount_code), sqlc.narg(discount_reason),
-    sqlc.narg(discount_metadata),
+    sqlc.arg(transaction_id)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency),
+    sqlc.narg(status)::text, sqlc.narg(subscription_id), sqlc.narg(refunded_payment_id),
     sqlc.narg(metadata),
-    COALESCE(NULLIF(sqlc.arg(purchased_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    COALESCE(NULLIF(sqlc.arg(occurred_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     sqlc.narg(card_brand), sqlc.narg(card_last4), sqlc.arg(customer_id),
-    sqlc.narg(psp_id)::uuid,
-    sqlc.narg(attempt_kind), sqlc.narg(failure_code), sqlc.narg(failure_reason), sqlc.narg(reversal_kind),
-    sqlc.narg(token_type),
-    sqlc.arg(money_movement)::text, sqlc.narg(invoice_id)::uuid, sqlc.narg(checkout_session_id)::uuid, sqlc.narg(quantity)::int, sqlc.narg(refund_reason)::text, sqlc.narg(payment_method_id)::uuid
+    sqlc.narg(psp_id)::uuid, sqlc.narg(reversal_kind), sqlc.narg(token_type),
+    sqlc.narg(invoice_id)::uuid, sqlc.narg(checkout_session_id)::uuid, sqlc.narg(refund_reason)::text, sqlc.narg(payment_method_id)::uuid
 );
 
 -- name: CreatePaymentIfNotExists :execrows
 INSERT INTO billing.payments (
-    id, merchant_id, channel, rail, transaction_id, amount, list_amount, currency,
-    status, subscription_id, refunded_payment_id, discount_code,
-    discount_reason, discount_metadata,
-    metadata, purchased_at, created_at, card_brand,
-    card_last4, customer_id, psp_id,
-    attempt_kind, failure_code, failure_reason, reversal_kind, token_type,
-    money_movement, invoice_id, checkout_session_id, quantity, refund_reason, payment_method_id
+    id, merchant_id, channel, rail, transaction_id, amount, currency,
+    status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at,
+    card_brand, card_last4, customer_id, psp_id, reversal_kind, token_type,
+    invoice_id, checkout_session_id, refund_reason, payment_method_id
 ) VALUES (
     sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(channel)::text, sqlc.narg(rail)::text,
-    sqlc.arg(transaction_id)::text, sqlc.arg(amount)::bigint, sqlc.arg(list_amount)::bigint,
-    sqlc.arg(currency),
-    sqlc.arg(status)::text,
-    sqlc.narg(subscription_id), sqlc.narg(refunded_payment_id),
-    sqlc.narg(discount_code), sqlc.narg(discount_reason),
-    sqlc.narg(discount_metadata),
+    sqlc.arg(transaction_id)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency),
+    sqlc.narg(status)::text, sqlc.narg(subscription_id), sqlc.narg(refunded_payment_id),
     sqlc.narg(metadata),
-    COALESCE(NULLIF(sqlc.arg(purchased_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    COALESCE(NULLIF(sqlc.arg(occurred_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     sqlc.narg(card_brand), sqlc.narg(card_last4), sqlc.arg(customer_id),
-    sqlc.narg(psp_id)::uuid,
-    sqlc.narg(attempt_kind), sqlc.narg(failure_code), sqlc.narg(failure_reason), sqlc.narg(reversal_kind),
-    sqlc.narg(token_type),
-    sqlc.arg(money_movement)::text, sqlc.narg(invoice_id)::uuid, sqlc.narg(checkout_session_id)::uuid, sqlc.narg(quantity)::int, sqlc.narg(refund_reason)::text, sqlc.narg(payment_method_id)::uuid
+    sqlc.narg(psp_id)::uuid, sqlc.narg(reversal_kind), sqlc.narg(token_type),
+    sqlc.narg(invoice_id)::uuid, sqlc.narg(checkout_session_id)::uuid, sqlc.narg(refund_reason)::text, sqlc.narg(payment_method_id)::uuid
 )
 ON CONFLICT DO NOTHING;
 
@@ -67,13 +49,6 @@ WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND refunded_payment_id
   AND deleted_at IS NULL
 ORDER BY created_at DESC;
 
--- name: ListPaymentsByCustomer :many
-SELECT * FROM billing.payments purch
-WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND purch.customer_id = sqlc.arg(customer_id)::uuid
-  AND COALESCE(purch.metadata ->> 'nmi_subscription_order_id', '') = ''
-  AND purch.deleted_at IS NULL
-ORDER BY purch.purchased_at DESC;
 
 -- name: GetPaymentByPSPTransactionID :one
 SELECT * FROM billing.payments purch
@@ -132,57 +107,19 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- The rail confirmed and named the reversal: the row records real (negative)
 -- money movement, settled when the rail confirmed it.
 UPDATE billing.payments
-SET transaction_id = $2, status = 'succeeded', metadata = $3, money_movement = 'rail', purchased_at = sqlc.arg(settled_at)::timestamptz
+SET transaction_id = $2, status = 'succeeded', metadata = $3, occurred_at = sqlc.arg(settled_at)::timestamptz
 WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
   AND refunded_payment_id IS NOT NULL
   AND amount < 0
   AND status = 'pending'
   AND deleted_at IS NULL;
 
--- name: GetPaymentByNMISubscriptionOrder :one
-SELECT * FROM billing.payments purch
-WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid AND purch.psp_id = sqlc.arg(psp_id)::uuid
-  AND purch.metadata ->> 'nmi_subscription_order_id' = sqlc.arg(order_id)::text
-  AND purch.deleted_at IS NULL
-LIMIT 1;
-
--- name: GetPaymentByStripeInvoice :one
-SELECT * FROM billing.payments purch
-WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid AND purch.psp_id = sqlc.arg(psp_id)::uuid
-  AND purch.metadata ->> 'stripe_invoice_id' = sqlc.arg(invoice_id)::text
-  AND purch.deleted_at IS NULL
-LIMIT 1;
-
--- The attempt row becomes the real charge: it takes the rail's transaction id
--- and so declares money movement. The settlement trigger fires on this update.
--- name: CompleteProviderAttempt :execrows
-UPDATE billing.payments
-SET transaction_id = $2, status = 'succeeded', metadata = $3, money_movement = 'rail'
-WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
-  AND amount > 0
-  AND status = 'pending'
-  AND deleted_at IS NULL;
-
--- Resolves a provider attempt row whose real payment is recorded separately
--- (NMI subscription purchase), so it never reads as stuck pending. It keeps its
--- synthetic transaction_id, is hidden from listings by the
--- nmi_subscription_order_id metadata key, and keeps money_movement = 'none':
--- the money moved on the real charge row, so no second settlement publishes.
--- name: CompleteProviderAttemptInPlace :execrows
-UPDATE billing.payments
-SET metadata = $2, status = 'succeeded', money_movement = 'none'
-WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
-  AND amount > 0
-  AND status = 'pending'
-  AND deleted_at IS NULL;
-
 -- name: GetLatestChargeBySubscriptionID :one
 SELECT * FROM billing.payments purch
 WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid AND purch.subscription_id = $1
-  AND purch.amount > 0
-  AND COALESCE(purch.status::text, 'succeeded') = 'succeeded'
+  AND purch.reversal_kind IS NULL AND purch.amount > 0
   AND purch.deleted_at IS NULL
-ORDER BY purch.purchased_at DESC
+ORDER BY purch.occurred_at DESC
 LIMIT 1;
 
 -- name: GetSolanaPeriodPaidAmount :one
@@ -193,9 +130,8 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   AND p.subscription_id = sqlc.arg(subscription_id)::uuid
   AND p.currency = sqlc.arg(currency)::text
   AND p.metadata ->> 'period_start' = sqlc.arg(period_start)::text
-  AND p.channel = 'rail' AND p.rail = 'solana' AND p.money_movement = 'rail'
-  AND p.status = 'succeeded' AND p.amount > 0
-  AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL
+  AND p.channel = 'rail' AND p.rail = 'solana'
+  AND p.reversal_kind IS NULL AND p.amount > 0
   AND p.deleted_at IS NULL;
 
 -- name: GetPeriodChargedAndKept :one
@@ -208,8 +144,7 @@ WITH charges AS (
       AND p.subscription_id = sqlc.arg(subscription_id)::uuid
       AND p.currency = sqlc.arg(currency)::text
       AND p.metadata ->> 'period_start' = sqlc.arg(period_start)::text
-      AND p.status IN ('succeeded', 'refunded') AND p.amount > 0
-      AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL
+      AND p.reversal_kind IS NULL AND p.amount > 0
       AND p.deleted_at IS NULL
 )
 SELECT COALESCE((SELECT sum(c.amount) FROM charges c), 0)::bigint AS charged,
@@ -218,8 +153,11 @@ SELECT COALESCE((SELECT sum(c.amount) FROM charges c), 0)::bigint AS charged,
                      WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
                        AND r.status IN ('succeeded', 'pending') AND r.deleted_at IS NULL), 0), 0)::bigint AS kept;
 
--- name: MarkPaymentFailed :exec
-UPDATE billing.payments SET status = 'failed' WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
+-- name: MarkRefundFailed :execrows
+-- A refund the PSP refused, or one OpenRails released unsent.
+UPDATE billing.payments SET status = 'failed'
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND reversal_kind = 'refund' AND status IN ('pending', 'failed')
   AND deleted_at IS NULL;
 
 -- name: ListPaymentsPage :many
@@ -227,21 +165,18 @@ UPDATE billing.payments SET status = 'failed' WHERE payments.merchant_id = sqlc.
 -- filter is optional. kind is charge, refund, chargeback or dispute_reversal.
 SELECT * FROM billing.payments p
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND COALESCE(p.metadata ->> 'nmi_subscription_order_id', '') = ''
   AND p.deleted_at IS NULL
   AND (sqlc.narg(customer_id)::uuid IS NULL OR p.customer_id = sqlc.narg(customer_id)::uuid)
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR p.subscription_id = sqlc.narg(subscription_id)::uuid)
   AND (sqlc.narg(invoice_id)::uuid IS NULL OR p.invoice_id = sqlc.narg(invoice_id)::uuid)
   AND (sqlc.narg(rail)::text IS NULL OR p.rail = sqlc.narg(rail)::text)
   AND (sqlc.narg(transaction_id)::text IS NULL OR p.transaction_id = sqlc.narg(transaction_id)::text)
-  AND (sqlc.narg(kind)::text IS NULL OR COALESCE(p.reversal_kind,
-        CASE WHEN p.refunded_payment_id IS NOT NULL OR p.amount < 0 THEN 'refund' ELSE 'charge' END) = sqlc.narg(kind)::text)
-  -- status is the wire's: a charge's succeeded reversals, net (a won
-  -- dispute gives back its chargeback), make it partially_refunded or
-  -- refunded.
+  AND (sqlc.narg(kind)::text IS NULL OR COALESCE(p.reversal_kind, 'charge') = sqlc.narg(kind)::text)
+  -- status is the wire's: a reversal's own; a charge's succeeded reversals,
+  -- net (a won dispute gives back its chargeback), make it
+  -- partially_refunded or refunded.
   AND (sqlc.narg(status)::text IS NULL OR sqlc.narg(status)::text = CASE
-        WHEN p.status <> 'succeeded' THEN p.status
-        WHEN p.reversal_kind IS NOT NULL OR p.refunded_payment_id IS NOT NULL OR p.amount <= 0 THEN 'succeeded'
+        WHEN p.reversal_kind IS NOT NULL THEN p.status
         ELSE (SELECT CASE WHEN GREATEST(-COALESCE(sum(r.amount::numeric), 0), 0) = 0 THEN 'succeeded'
                           WHEN -sum(r.amount::numeric) >= p.amount THEN 'refunded' ELSE 'partially_refunded' END
               FROM billing.payments r
@@ -265,7 +200,7 @@ ORDER BY created_at DESC, id DESC;
 -- The batch names no currency: (currencies, amounts) is every registered
 -- reading of its amount, and a charge matches in its own currency.
 SELECT payment_id, payment_transaction_id, subscription_id, rail_subscription_id,
-       user_id, amount, currency, purchased_at, card_last4,
+       user_id, amount, currency, occurred_at, card_last4,
        day_distance, unreversed, candidates, customer_candidates
 FROM (
   SELECT p.id AS payment_id,
@@ -275,12 +210,12 @@ FROM (
          p.customer_id::text AS user_id,
          p.amount AS amount,
          p.currency AS currency,
-         p.purchased_at AS purchased_at,
+         p.occurred_at AS occurred_at,
          COALESCE(charged_card.last4, pm.card_last4, '')::text AS card_last4,
-         CASE WHEN p.purchased_at < sqlc.arg(day_start)::timestamptz
-                THEN EXTRACT(EPOCH FROM (sqlc.arg(day_start)::timestamptz - p.purchased_at))
-              WHEN p.purchased_at >= sqlc.arg(day_end)::timestamptz
-                THEN EXTRACT(EPOCH FROM (p.purchased_at - sqlc.arg(day_end)::timestamptz))
+         CASE WHEN p.occurred_at < sqlc.arg(day_start)::timestamptz
+                THEN EXTRACT(EPOCH FROM (sqlc.arg(day_start)::timestamptz - p.occurred_at))
+              WHEN p.occurred_at >= sqlc.arg(day_end)::timestamptz
+                THEN EXTRACT(EPOCH FROM (p.occurred_at - sqlc.arg(day_end)::timestamptz))
               ELSE 0 END::float8 AS day_distance,
          (p.amount - (SELECT GREATEST(-COALESCE(sum(r.amount::numeric), 0), 0)
                       FROM billing.payments r
@@ -308,7 +243,7 @@ FROM (
     LIMIT 1) customer_card ON true
   WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid
     AND (p.subscription_id IS NULL OR sub.id IS NOT NULL)
-    AND p.refunded_payment_id IS NULL
+    AND p.reversal_kind IS NULL
     AND p.deleted_at IS NULL
     AND p.rail = sqlc.arg(rail)::text
     AND p.amount > 0
@@ -317,10 +252,10 @@ FROM (
       FROM unnest(sqlc.arg(currencies)::text[], sqlc.arg(amounts)::bigint[]) AS reading(currency, amount))
     AND (charged_card.last4 = sqlc.arg(last4)::text
       OR (charged_card.last4 IS NULL AND (pm.card_last4 = sqlc.arg(last4)::text OR customer_card.id IS NOT NULL)))
-    AND p.purchased_at >= sqlc.arg(from_at)::timestamptz
-    AND p.purchased_at <= sqlc.arg(to_at)::timestamptz
+    AND p.occurred_at >= sqlc.arg(from_at)::timestamptz
+    AND p.occurred_at <= sqlc.arg(to_at)::timestamptz
 ) candidates
-ORDER BY unreversed DESC, day_distance ASC, purchased_at DESC
+ORDER BY unreversed DESC, day_distance ASC, occurred_at DESC
 LIMIT 2;
 
 -- name: SnapshotPaymentCards :many
@@ -365,13 +300,23 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(payment_id)::uuid
   AND deleted_at IS NULL
 FOR UPDATE;
 
--- The newest positive completed sale on a subscription.
+-- The newest positive charge on a subscription.
 -- name: GetLatestPaidPaymentIDForSubscription :one
 SELECT id FROM billing.payments
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
-  AND status = 'succeeded' AND deleted_at IS NULL AND reversal_kind IS NULL AND amount > 0
-ORDER BY purchased_at DESC, id DESC
+  AND deleted_at IS NULL AND reversal_kind IS NULL AND amount > 0
+ORDER BY occurred_at DESC, id DESC
 LIMIT 1;
 
 -- name: LockAdminRefund :exec
 SELECT pg_advisory_xact_lock(sqlc.arg(lock_key)::bigint);
+
+-- name: GetPaymentBillKind :one
+-- What a charge's bill was: initial (a sale, or a subscription's first bill
+-- or seat increase), renewal, or unknown (a provider's bill no read dated).
+SELECT CASE WHEN o.origin IN ('checkout', 'merchant') OR o.subscription_bill_kind IN ('initial', 'adjustment') THEN 'initial'
+            WHEN o.subscription_bill_kind = 'renewal' THEN 'renewal'
+            ELSE 'unknown' END::text AS kind
+FROM billing.payments p
+JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(id)::uuid;

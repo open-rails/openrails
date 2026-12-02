@@ -65,13 +65,12 @@ const paymentAccount = `CASE WHEN p.fee THEN ''
 // paymentsFrom is the payments family's rows: each payment and reversal, and
 // each processor fee a PSP reported, signed as it left the cash (a fee given
 // back adds).
-const paymentsFrom = `(SELECT pm.merchant_id, pm.purchased_at, pm.amount, pm.currency, pm.status, pm.rail, pm.psp_id, pm.subscription_id,
-		pm.invoice_id, pm.checkout_session_id, pm.refunded_payment_id, pm.reversal_kind, pm.refund_reason, pm.card_brand, pm.token_type, pm.attempt_kind,
-		pm.discount_code, false AS fee
+const paymentsFrom = `(SELECT pm.merchant_id, pm.occurred_at, pm.amount, pm.currency, pm.status, pm.rail, pm.psp_id, pm.subscription_id,
+		pm.invoice_id, pm.checkout_session_id, pm.refunded_payment_id, pm.reversal_kind, pm.refund_reason, pm.card_brand, pm.token_type, false AS fee
 	FROM billing.payments pm
 	UNION ALL
 	SELECT pf.merchant_id, pf.occurred_at, -pf.amount, pf.currency, NULL, fp.rail, pf.psp_id, NULL, NULL, NULL, NULL, NULL,
-		NULL, NULL, NULL, NULL, NULL, true
+		NULL, NULL, NULL, true
 	FROM billing.processor_fees pf
 	LEFT JOIN billing.psps fp ON fp.merchant_id = pf.merchant_id AND fp.id = pf.psp_id) p`
 
@@ -83,7 +82,7 @@ const revenueScope = `WITH scope AS (
     WHERE l.merchant_id = $1 AND l.service_starts_at IS NOT NULL AND l.service_ends_at >= $2
     UNION
     SELECT p.invoice_id FROM billing.payments p
-    WHERE p.merchant_id = $1 AND p.purchased_at >= $3 AND p.purchased_at < $4
+    WHERE p.merchant_id = $1 AND p.occurred_at >= $3 AND p.occurred_at < $4
 ), bills AS (
     SELECT i.* FROM scope s JOIN billing.invoices i ON i.merchant_id = $1 AND i.id = s.invoice_id
     WHERE i.status = 'paid' AND i.completed_at IS NOT NULL AND i.origin <> 'usage' AND i.total > 0
@@ -106,15 +105,14 @@ ORDER BY b.id, l.position`
 
 	// revenuePaymentsSQL: the payments that brought each bill money (its own
 	// first, then by when taken) and their settled reversals.
-	revenuePaymentsSQL = revenueScope + `SELECT p.invoice_id, p.id, p.amount, p.purchased_at, p.created_at, COALESCE(p.reversal_kind, ''), p.refunded_payment_id,
+	revenuePaymentsSQL = revenueScope + `SELECT p.invoice_id, p.id, p.amount, p.occurred_at, p.created_at, COALESCE(p.reversal_kind, ''), p.refunded_payment_id,
        COALESCE(p.metadata ->> 'reverses_payment_id', ''), COALESCE(b.payment_id = p.id, false),
-       (p.amount > 0 AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL AND p.status IN ('succeeded', 'refunded')
-        AND (p.money_movement = 'rail' OR p.channel = 'manual')),
+       (p.amount > 0 AND p.reversal_kind IS NULL),
        (p.refunded_payment_id IS NOT NULL AND p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0)
 FROM bills b
 JOIN billing.payments p ON p.merchant_id = b.merchant_id AND p.invoice_id = b.id
 WHERE p.deleted_at IS NULL
-ORDER BY p.purchased_at, p.id`
+ORDER BY p.occurred_at, p.id`
 
 	// revenueCreditSQL: the credit lot each payment bought, and the money of
 	// the units each reversal's adjustment withdrew from it.
@@ -172,9 +170,9 @@ WHERE o.merchant_id = $1 AND o.accrued_at >= $2 AND o.accrued_at < $3 AND o.sour
 	revenueUsageReversalsSQL = `WITH hit AS (
     SELECT DISTINCT r.refunded_payment_id AS id FROM billing.payments r
     JOIN billing.invoices i ON i.merchant_id = r.merchant_id AND i.id = r.invoice_id AND i.origin = 'usage'
-    WHERE r.merchant_id = $1 AND r.refunded_payment_id IS NOT NULL AND r.purchased_at >= $2 AND r.purchased_at < $3
+    WHERE r.merchant_id = $1 AND r.refunded_payment_id IS NOT NULL AND r.occurred_at >= $2 AND r.occurred_at < $3
 )
-SELECT r.refunded_payment_id, r.currency, r.reversal_kind, r.amount, r.purchased_at,
+SELECT r.refunded_payment_id, r.currency, r.reversal_kind, r.amount, r.occurred_at,
        COALESCE((SELECT sum(abs(x.owed)) FROM billing.balance_transactions x
         WHERE x.merchant_id = r.merchant_id AND x.customer_id = r.customer_id AND x.currency = r.currency
           AND x.source = 'usage_payment:' || r.refunded_payment_id::text AND split_part(x.source_id, ':', 1) = r.id::text), 0)::bigint

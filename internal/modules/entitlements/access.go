@@ -311,12 +311,12 @@ func (a *Access) GrantSubscriptionWindow(ctx context.Context, customer, subscrip
 // [purchased_at, expiration_rfc3339), source purchase, payment-linked so the
 // refund check sees it.
 func (a *Access) DeriveWalletGrant(ctx context.Context, pay gen.ListUngrantedWalletPaymentsRow) error {
-	if pay.ProductID == nil || !pay.ExpiresAt.After(pay.PurchasedAt) {
+	if pay.ProductID == nil || !pay.ExpiresAt.After(pay.OccurredAt) {
 		return nil
 	}
 	pid := pay.ID
 	exp := pay.ExpiresAt.UTC()
-	_, err := a.deriveAccessWindow(ctx, customerWindow{Customer: pay.CustomerID, Product: *pay.ProductID, Source: models.AccessSourcePurchase, SourceID: pay.ID.String(), Payment: &pid, Start: pay.PurchasedAt.UTC(), End: &exp})
+	_, err := a.deriveAccessWindow(ctx, customerWindow{Customer: pay.CustomerID, Product: *pay.ProductID, Source: models.AccessSourcePurchase, SourceID: pay.ID.String(), Payment: &pid, Start: pay.OccurredAt.UTC(), End: &exp})
 	return err
 }
 

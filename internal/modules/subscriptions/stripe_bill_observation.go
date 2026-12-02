@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -144,9 +143,8 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 			return bill, nil, errors.New("Stripe invoice payment has no verified payment time")
 		}
 		paid := &models.Payment{ID: uuidutil.NewV7(), CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
-			PspID: &sub.PspID, Rail: models.RailStripe, TransactionID: receipt.ChargeID, Amount: amount, ListAmount: amount,
-			Currency: invoice.Currency, Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail,
-			PurchasedAt: at, CreatedAt: at, Metadata: map[string]any{"stripe_invoice_id": invoice.ID,
+			PspID: &sub.PspID, Rail: models.RailStripe, TransactionID: receipt.ChargeID, Amount: amount,
+			Currency: invoice.Currency, OccurredAt: at, CreatedAt: at, Metadata: map[string]any{"stripe_invoice_id": invoice.ID,
 				"stripe_invoice_payment_id": receipt.ID, "stripe_payment_intent_id": receipt.PaymentIntentID}}
 		// The card the Charge was taken from, when the customer saved it here.
 		if ref := receipt.PaymentMethodRef; ref != "" {

@@ -54,7 +54,7 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 	}
 	clock = timeutil.FirstClock(clock)
 	refund := ""
-	if clock.Now().Sub(payment.PurchasedAt) <= ChargeAfterCancelRefundWindow {
+	if clock.Now().Sub(payment.OccurredAt) <= ChargeAfterCancelRefundWindow {
 		key := RefundIdempotencyKey(payment.ID, chargeAfterCancelRefundKey)
 		if refund, err = queueChargeAfterCancelRefund(ctx, d, mid.UUID(), payment, key, clock); err != nil {
 			return err

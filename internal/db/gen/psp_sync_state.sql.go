@@ -553,8 +553,8 @@ const pSPCatchUpSummary = `-- name: PSPCatchUpSummary :one
 SELECT
     (SELECT count(*) FROM billing.payments p
       WHERE p.merchant_id = $1::uuid AND p.psp_id = $2::uuid AND p.subscription_id IS NOT NULL
-        AND p.deleted_at IS NULL AND p.status = 'succeeded'
-        AND p.purchased_at > $3::timestamptz AND p.purchased_at <= $4::timestamptz)::bigint AS renewed,
+        AND p.deleted_at IS NULL AND p.reversal_kind IS NULL
+        AND p.occurred_at > $3::timestamptz AND p.occurred_at <= $4::timestamptz)::bigint AS renewed,
     (SELECT count(*) FROM billing.payment_attempts a
       WHERE a.merchant_id = $1::uuid AND a.psp_id = $2::uuid AND a.subscription_id IS NOT NULL
         AND a.outcome = 'declined'

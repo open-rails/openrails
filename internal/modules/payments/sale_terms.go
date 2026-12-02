@@ -42,7 +42,6 @@ type NMISalePayload struct {
 	PaymentMethodID     uuid.UUID               `json:"payment_method_id"`
 	Instrument          charge.FrozenInstrument `json:"instrument"`
 	PaymentID           uuid.UUID               `json:"payment_id"`
-	ListAmount          int64                   `json:"list_amount,string"`
 	AcceptedAt          time.Time               `json:"accepted_at"`
 	// InvoiceID is the invoice the sale pays, through its collection attempt
 	// CollectionAttemptID.
@@ -129,7 +128,7 @@ func DecodeNMISalePayload(in gen.BillingProviderIntent) (NMISalePayload, error) 
 func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID, parseErr error) error {
 	if parseErr != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeNMISale || !saleRails[in.Rail] || in.PspID == nil || *in.PspID != p.Instrument.PSPID || invalidInvoiceCustodianAddress(in, p.Instrument) || in.PriceID != nil ||
 		(p.InvoiceID == uuid.Nil) == (p.CheckoutSessionID == uuid.Nil) || p.CollectionAttemptID == uuid.Nil ||
-		p.PaymentID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Amount <= 0 || p.ListAmount != p.Amount || p.Currency != strings.ToUpper(strings.TrimSpace(p.Currency)) || p.AcceptedAt.IsZero() || !p.AcceptedAt.Equal(p.AcceptedAt.Truncate(time.Microsecond)) {
+		p.PaymentID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Amount <= 0 || p.Currency != strings.ToUpper(strings.TrimSpace(p.Currency)) || p.AcceptedAt.IsZero() || !p.AcceptedAt.Equal(p.AcceptedAt.Truncate(time.Microsecond)) {
 		return errors.New("card sale contradicts its payable")
 	}
 	digest, err := hex.DecodeString(p.RequestFingerprint)

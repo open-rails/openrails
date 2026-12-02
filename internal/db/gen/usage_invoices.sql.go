@@ -283,7 +283,7 @@ func (q *Queries) EndUsageCollection(ctx context.Context, arg EndUsageCollection
 }
 
 const getInvoicePayment = `-- name: GetInvoicePayment :one
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, money_movement, invoice_id, checkout_session_id, quantity, refund_reason, payment_method_id FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND invoice_id = $3::uuid AND id = $4::uuid
 `
@@ -309,33 +309,23 @@ func (q *Queries) GetInvoicePayment(ctx context.Context, arg GetInvoicePaymentPa
 		&i.Rail,
 		&i.TransactionID,
 		&i.Amount,
-		&i.ListAmount,
 		&i.Currency,
 		&i.Status,
 		&i.SubscriptionID,
 		&i.RefundedPaymentID,
-		&i.CreditAdjustmentUnits,
-		&i.DiscountCode,
-		&i.DiscountReason,
-		&i.DiscountMetadata,
 		&i.Metadata,
-		&i.PurchasedAt,
+		&i.OccurredAt,
 		&i.CreatedAt,
 		&i.CardBrand,
 		&i.CardLast4,
 		&i.MerchantID,
 		&i.CustomerID,
 		&i.PspID,
-		&i.AttemptKind,
-		&i.FailureCode,
-		&i.FailureReason,
 		&i.ReversalKind,
 		&i.TokenType,
 		&i.DeletedAt,
-		&i.MoneyMovement,
 		&i.InvoiceID,
 		&i.CheckoutSessionID,
-		&i.Quantity,
 		&i.RefundReason,
 		&i.PaymentMethodID,
 	)
@@ -460,7 +450,7 @@ func (q *Queries) GetUsageInvoiceOfWindow(ctx context.Context, arg GetUsageInvoi
 }
 
 const getUsageRecoveryPayment = `-- name: GetUsageRecoveryPayment :many
-SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.list_amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.credit_adjustment_units, p.discount_code, p.discount_reason, p.discount_metadata, p.metadata, p.purchased_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.attempt_kind, p.failure_code, p.failure_reason, p.reversal_kind, p.token_type, p.deleted_at, p.money_movement, p.invoice_id, p.checkout_session_id, p.quantity, p.refund_reason, p.payment_method_id FROM billing.payments p
+SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.metadata, p.occurred_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.reversal_kind, p.token_type, p.deleted_at, p.invoice_id, p.checkout_session_id, p.refund_reason, p.payment_method_id FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id AND o.origin = 'usage'
 WHERE p.merchant_id = $1::uuid AND p.psp_id = $2::uuid
   AND p.transaction_id = $3::text
@@ -488,33 +478,23 @@ func (q *Queries) GetUsageRecoveryPayment(ctx context.Context, arg GetUsageRecov
 			&i.Rail,
 			&i.TransactionID,
 			&i.Amount,
-			&i.ListAmount,
 			&i.Currency,
 			&i.Status,
 			&i.SubscriptionID,
 			&i.RefundedPaymentID,
-			&i.CreditAdjustmentUnits,
-			&i.DiscountCode,
-			&i.DiscountReason,
-			&i.DiscountMetadata,
 			&i.Metadata,
-			&i.PurchasedAt,
+			&i.OccurredAt,
 			&i.CreatedAt,
 			&i.CardBrand,
 			&i.CardLast4,
 			&i.MerchantID,
 			&i.CustomerID,
 			&i.PspID,
-			&i.AttemptKind,
-			&i.FailureCode,
-			&i.FailureReason,
 			&i.ReversalKind,
 			&i.TokenType,
 			&i.DeletedAt,
-			&i.MoneyMovement,
 			&i.InvoiceID,
 			&i.CheckoutSessionID,
-			&i.Quantity,
 			&i.RefundReason,
 			&i.PaymentMethodID,
 		); err != nil {
@@ -553,12 +533,11 @@ func (q *Queries) HasPendingReopenedOwed(ctx context.Context, arg HasPendingReop
 const insertInvoicePayment = `-- name: InsertInvoicePayment :exec
 INSERT INTO billing.payments (
     id, merchant_id, customer_id, invoice_id, channel, rail, psp_id, transaction_id,
-    amount, list_amount, currency, status, purchased_at, created_at, money_movement, token_type
+    amount, currency, occurred_at, created_at, token_type
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, $4::uuid,
     $5::text, $6::text, $7::uuid, $8::text,
-    $9::bigint, $9::bigint, $10::text, 'succeeded', $11::timestamptz, $12::timestamptz,
-    CASE WHEN $5::text = 'rail' THEN 'rail' ELSE 'none' END, $13::text
+    $9::bigint, $10::text, $11::timestamptz, $12::timestamptz, $13::text
 )
 `
 
@@ -945,7 +924,7 @@ func (q *Queries) ListOwedInvoiceClaims(ctx context.Context, arg ListOwedInvoice
 }
 
 const listUsagePaymentReversals = `-- name: ListUsagePaymentReversals :many
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, money_movement, invoice_id, checkout_session_id, quantity, refund_reason, payment_method_id FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND refunded_payment_id = $2::uuid
   AND reversal_kind IN ('refund', 'chargeback', 'dispute_reversal') AND status = 'succeeded' AND deleted_at IS NULL
 ORDER BY created_at, id
@@ -973,33 +952,23 @@ func (q *Queries) ListUsagePaymentReversals(ctx context.Context, arg ListUsagePa
 			&i.Rail,
 			&i.TransactionID,
 			&i.Amount,
-			&i.ListAmount,
 			&i.Currency,
 			&i.Status,
 			&i.SubscriptionID,
 			&i.RefundedPaymentID,
-			&i.CreditAdjustmentUnits,
-			&i.DiscountCode,
-			&i.DiscountReason,
-			&i.DiscountMetadata,
 			&i.Metadata,
-			&i.PurchasedAt,
+			&i.OccurredAt,
 			&i.CreatedAt,
 			&i.CardBrand,
 			&i.CardLast4,
 			&i.MerchantID,
 			&i.CustomerID,
 			&i.PspID,
-			&i.AttemptKind,
-			&i.FailureCode,
-			&i.FailureReason,
 			&i.ReversalKind,
 			&i.TokenType,
 			&i.DeletedAt,
-			&i.MoneyMovement,
 			&i.InvoiceID,
 			&i.CheckoutSessionID,
-			&i.Quantity,
 			&i.RefundReason,
 			&i.PaymentMethodID,
 		); err != nil {
@@ -1470,7 +1439,7 @@ SELECT COALESCE(sum(-l.owed), 0)::bigint AS amount,
     AND l.owed < 0 AND p.amount >= -l.owed), true)::boolean AS consistent
 FROM billing.payments p LEFT JOIN LATERAL (SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions x
     WHERE x.merchant_id = p.merchant_id AND x.payment_id = p.id AND x.type = 'owed_payment' ORDER BY x.created_at, x.id LIMIT 1) l ON true
-WHERE p.merchant_id = $2::uuid AND p.invoice_id = $3::uuid AND p.status = 'succeeded' AND p.deleted_at IS NULL
+WHERE p.merchant_id = $2::uuid AND p.invoice_id = $3::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
 `
 
 type UsageRecoveryAllocationTotalParams struct {

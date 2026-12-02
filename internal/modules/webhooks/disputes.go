@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/disputes"
-	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/stripefees"
 )
@@ -55,9 +54,8 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 		return fmt.Errorf("load payment: %w", err)
 	}
 	if payment.PspID == nil || *payment.PspID != dispute.PspID || payment.Rail != models.RailNMI ||
-		payment.Status != payments.PaymentStatusSucceededValue || payment.Amount <= 0 || payment.MoneyMovement != models.MoneyMovementRail ||
-		payment.RefundedPaymentID != nil || payment.ReversalKind != nil {
-		return errors.New("payment must be a succeeded NMI charge with rail money movement on the dispute's PSP")
+		payment.Amount <= 0 || !payment.IsCharge() {
+		return errors.New("payment must be an NMI charge on the dispute's PSP")
 	}
 	// A resumed attach reads the record its first run cleared.
 	key := unmatchedChargebackKey(dispute.ProviderRef, dispute.PspID)

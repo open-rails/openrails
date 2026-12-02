@@ -728,14 +728,14 @@ SELECT x.psp_id::uuid AS psp_id, x.brand::text AS brand, x.currency::text AS cur
        sum(x.fraud_chargebacks)::bigint AS fraud_chargebacks, sum(x.fraud_chargeback_amount)::bigint AS fraud_chargeback_amount,
        sum(x.fraud_warnings)::bigint AS fraud_warnings
 FROM (
-    SELECT p.psp_id, COALESCE(p.card_brand, '') AS brand, p.currency, p.purchased_at AS at,
+    SELECT p.psp_id, COALESCE(p.card_brand, '') AS brand, p.currency, p.occurred_at AS at,
            1 AS sales, p.amount AS sales_amount, 0 AS chargebacks, 0 AS fraud_chargebacks, 0::bigint AS fraud_chargeback_amount, 0 AS fraud_warnings
     FROM billing.payments p
     WHERE p.merchant_id = $1::uuid
-      AND p.purchased_at >= $2::timestamptz AND p.purchased_at < $3::timestamptz
+      AND p.occurred_at >= $2::timestamptz AND p.occurred_at < $3::timestamptz
       AND p.psp_id IS NOT NULL AND ($4::uuid IS NULL OR p.psp_id = $4::uuid)
       AND p.channel = 'rail' AND p.rail IN ('nmi', 'stripe', 'ccbill') AND p.deleted_at IS NULL
-      AND p.reversal_kind IS NULL AND p.money_movement = 'rail' AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
+      AND p.reversal_kind IS NULL AND p.amount > 0
     UNION ALL
     SELECT d.psp_id, d.network, COALESCE(d.currency, ''), d.chargeback_at,
            0, 0::bigint, 1, CASE WHEN d.reason IN ('fraud', 'unrecognized') THEN 1 ELSE 0 END,

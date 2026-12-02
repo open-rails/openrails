@@ -1062,7 +1062,7 @@ type BillingParkedProviderSubscription struct {
 	ReleasedBy  *string
 }
 
-// Money that moved: one row per charge, refund, chargeback or dispute reversal at a PSP, or a payment the merchant recorded by hand, each tied to its invoice. Retention: permanent, never pruned.
+// Money that moved: one row per charge, refund, chargeback or won dispute at a PSP, or a payment the merchant recorded by hand, each tied to its invoice or checkout session. A charge is written when it settled, never before its provider call: the collection attempt or payment attempt is the record of trying, and of a decline. What a payment bought is its invoice's lines. Retention: permanent, never pruned.
 type BillingPayment struct {
 	ID uuid.UUID
 	// How the money arrived: rail (through a PSP) or manual (recorded by the merchant). Manual rows have no rail and no PSP.
@@ -1070,46 +1070,32 @@ type BillingPayment struct {
 	Rail          *string
 	TransactionID string
 	Amount        int64
-	ListAmount    int64
 	Currency      string
-	// pending (a refund awaiting its PSP), succeeded, refunded (an NMI same-id refund marks its sale), or failed: a refund the PSP refused, or a decline recorded before declines were payment attempts. No writer records a failed charge.
-	Status string
-	// Links a payment to the subscription that generated it (nullable for one-off payments)
+	// A reversal's state: pending (a refund awaiting its PSP), succeeded or failed (a refund the PSP refused). NULL on a charge, which exists only once its money moved; whether it is refunded is read from its reversals.
+	Status *string
+	// The subscription a charge paid a period or seats of; NULL for one-off payments.
 	SubscriptionID    *uuid.UUID
 	RefundedPaymentID *uuid.UUID
-	// Live units removed when a purchased-credit reversal settled, including zero. A NULL means no credit adjustment has been recorded.
-	CreditAdjustmentUnits *int64
-	DiscountCode          *string
-	DiscountReason        *string
-	DiscountMetadata      []byte
-	Metadata              []byte
-	PurchasedAt           time.Time
-	CreatedAt             time.Time
-	CardBrand             *string
-	CardLast4             *string
-	MerchantID            uuid.UUID
-	CustomerID            uuid.UUID
+	Metadata          []byte
+	// When the money moved at its rail (or the merchant received it): the provider's own time where it reports one.
+	OccurredAt time.Time
+	CreatedAt  time.Time
+	CardBrand  *string
+	CardLast4  *string
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
 	// PSP that took this charge. Set exactly when channel = rail (payments_channel_psp_check).
 	PspID *uuid.UUID
-	// initial|renewal, stamped at write time by the purchase vs rebill paths; NULL = unknown (imported/pre-instrumentation rows).
-	AttemptKind *string
-	// Raw rail decline code, recorded verbatim (no fabrication).
-	FailureCode *string
-	// Normalized decline category, derived deterministically from failure_code per rail.
-	FailureReason *string
-	// Discriminates mirror rows: refund | chargeback | dispute_reversal (dispute won). NULL on sale rows.
+	// Discriminates mirror rows: refund | chargeback | dispute_reversal (dispute won). NULL on a charge.
 	ReversalKind *string
 	// Credential form presented to the network: network_token | pan_via_proxy | psp_token. NULL = unknown/legacy; excluded from token_type-dimensioned metrics.
 	TokenType *string
 	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
 	DeletedAt *time.Time
-	// rail|none — positive marker for real money movement at the payment rail. 'rail' rows carry a rail-issued transaction_id and are the ONLY rows the host settlement feed publishes; 'none' rows are bookkeeping (attempt anchors, declines, placeholders). Fail-closed default: undeclared = 'none'.
-	MoneyMovement string
-	// Required immutable bill identity for every payment and reversal. Prices and products belong to the invoice lines.
-	InvoiceID         *uuid.UUID
+	// The bill a payment or reversal belongs to; exactly one of it and checkout_session_id is set.
+	InvoiceID *uuid.UUID
+	// Money that landed on an expired checkout session it could not complete, held for refund; exactly one of it and invoice_id is set.
 	CheckoutSessionID *uuid.UUID
-	// Seats a per-seat subscription payment billed: a period at that many seats, or the seats a mid-period increase added. NULL otherwise.
-	Quantity *int32
 	// Why a refund was made: requested_by_customer, duplicate, fraudulent, fraud_warning (an issuer's fraud report), dispute_prevention (resolved before a dispute was filed), charged_after_cancel, other or unknown (a provider dashboard refund that names none). Set exactly on refund rows.
 	RefundReason *string
 	// The saved card a charge was taken from, when its writer knows it; NULL on reversals, off-rail payments and charges no saved card names.

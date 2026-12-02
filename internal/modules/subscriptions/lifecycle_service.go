@@ -650,19 +650,13 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			PspID:         pspIDOf(subscription),
 			TransactionID: params.TransactionID,
 			Amount:        amount,
-			ListAmount:    price.Amount,
 			Currency:      currency,
-			Status:        payments.PaymentStatusSucceededValue,
 			Metadata:      WithPaidPeriod(params.PaymentMetadata, periodStartsAt),
-			AttemptKind:   func() *string { k := payments.AttemptInitial; return &k }(),
-			MoneyMovement: models.MoneyMovementRail, // the signup charge settled at the rail
-			PurchasedAt:   purchasedAt,
+			OccurredAt:    purchasedAt,
 			CreatedAt:     now,
-			Quantity:      CloneQuantity(subscription.Quantity),
 		}
 		if params.Prepared != nil {
-			// The accepted period's price for every seat, which its renewal qualifies against.
-			payment.ID, payment.ListAmount = params.Prepared.PaymentID, params.Prepared.RecurringAmount
+			payment.ID = params.Prepared.PaymentID
 			token := charge.TokenTypePSPToken
 			if params.PaymentCustodian != "" {
 				token = payments.DefaultTokenType(string(params.Rail), params.PaymentCustodian)
@@ -758,11 +752,7 @@ func (s *SubscriptionLifecycleService) RecordConfirmedChargeWithoutRenewal(ctx c
 		payment := &models.Payment{
 			ID: uuidutil.NewV7(), CustomerID: subscription.CustomerID, SubscriptionID: &subscription.ID,
 			Rail: params.Rail, PspID: new(renewalPaymentPSPID(params, subscription)), TransactionID: params.TransactionID,
-			Amount: amount, ListAmount: amount, Currency: currency, Status: payments.PaymentStatusSucceededValue,
-			Metadata:      metadata,
-			AttemptKind:   func() *string { k := payments.AttemptRenewal; return &k }(),
-			MoneyMovement: models.MoneyMovementRail, PurchasedAt: now, CreatedAt: now,
-			Quantity: CloneQuantity(subscription.Quantity),
+			Amount: amount, Currency: currency, Metadata: metadata, OccurredAt: now, CreatedAt: now,
 		}
 		if tt := payments.DefaultTokenType(string(params.Rail), renewalPaymentCustodian(params)); tt != "" {
 			payment.TokenType = &tt
@@ -784,11 +774,7 @@ func (s *SubscriptionLifecycleService) RecordConfirmedChargeWithoutRenewal(ctx c
 				return err
 			}
 			// This writer records the original financial fact without granting
-			// access. A later refund may already have changed its mutable status
-			// while the accepted operation still awaits policy-held cancellation.
-			if existing.Status == payments.PaymentStatusRefundedValue && existing.Amount == amount && strings.EqualFold(existing.Currency, currency) {
-				return nil
-			}
+			// access.
 			return validateCompletedPayment(existing, amount, currency)
 		}
 		if created && terminal {
@@ -1027,15 +1013,10 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				PspID:          new(renewalPaymentPSPID(params, subscription)),
 				TransactionID:  params.TransactionID,
 				Amount:         amount,
-				ListAmount:     amount,
 				Currency:       currency,
-				Status:         payments.PaymentStatusSucceededValue,
 				Metadata:       WithPaidPeriod(params.PaymentMetadata, renewalPeriodStart(params, subscription, now)),
-				AttemptKind:    func() *string { k := payments.AttemptRenewal; return &k }(),
-				MoneyMovement:  models.MoneyMovementRail, // the rebill settled at the rail
-				PurchasedAt:    purchasedAt,
+				OccurredAt:     purchasedAt,
 				CreatedAt:      now,
-				Quantity:       CloneQuantity(subscription.Quantity),
 			}
 			if tt := payments.DefaultTokenType(string(params.Rail), renewalPaymentCustodian(params)); tt != "" {
 				payment.TokenType = &tt
@@ -2467,9 +2448,8 @@ func validateCompletedPayment(payment *models.Payment, expectedAmount int64, exp
 	if payment == nil {
 		return errors.New("payment is required")
 	}
-	status := strings.TrimSpace(payment.Status)
-	if status != "" && !strings.EqualFold(status, "succeeded") {
-		return fmt.Errorf("payment transaction has not succeeded")
+	if !payment.IsCharge() {
+		return fmt.Errorf("payment transaction is not a charge")
 	}
 	if expectedAmount > 0 && payment.Amount != expectedAmount {
 		return fmt.Errorf("payment transaction amount mismatch")

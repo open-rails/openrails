@@ -203,9 +203,9 @@ func TestUsageReceivable(t *testing.T) {
 		recovery := uuid.New()
 		require.NoError(t, service.Create(ctx, &models.Payment{
 			ID: recovery, CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Rail: original.Rail, PspID: original.PspID,
-			TransactionID: "surplus-won", Metadata: map[string]any{"reverses_payment_id": chargeback.ID.String()}, Amount: 14_330_000, ListAmount: original.ListAmount,
-			Currency: original.Currency, ReversalKind: &kind, Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail,
-			PurchasedAt: w.clock.Now(), CreatedAt: w.clock.Now(),
+			TransactionID: "surplus-won", Metadata: map[string]any{"reverses_payment_id": chargeback.ID.String()}, Amount: 14_330_000,
+			Currency: original.Currency, ReversalKind: &kind, Status: payments.PaymentStatusSucceededValue,
+			OccurredAt: w.clock.Now(), CreatedAt: w.clock.Now(),
 		}))
 		owedIsReceivable(t, a, customer, 0)
 		require.Equal(t, []int64{14_321_000}, owedTransactions(t, w, "owed_reopened"), "nothing is owed again")
@@ -394,9 +394,9 @@ func win(t *testing.T, w *world, service *payments.PaymentService, payment billi
 	kind := payments.ReversalDisputeReversal
 	require.NoError(t, service.Create(ctx, &models.Payment{
 		ID: uuid.New(), CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Rail: original.Rail, PspID: original.PspID,
-		TransactionID: key, Metadata: map[string]any{"reverses_payment_id": chargeback.String()}, Amount: amount, ListAmount: original.ListAmount,
-		Currency: original.Currency, ReversalKind: &kind, Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail,
-		PurchasedAt: w.clock.Now(), CreatedAt: w.clock.Now(),
+		TransactionID: key, Metadata: map[string]any{"reverses_payment_id": chargeback.String()}, Amount: amount,
+		Currency: original.Currency, ReversalKind: &kind, Status: payments.PaymentStatusSucceededValue,
+		OccurredAt: w.clock.Now(), CreatedAt: w.clock.Now(),
 	}))
 }
 

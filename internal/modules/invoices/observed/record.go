@@ -86,14 +86,6 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	}
 	if bill.Payment != nil {
 		payment := *bill.Payment
-		if payment.AttemptKind == nil {
-			switch bill.Kind {
-			case "initial", "purchase":
-				payment.AttemptKind = new(payments.AttemptInitial)
-			case "renewal":
-				payment.AttemptKind = new(payments.AttemptRenewal)
-			}
-		}
 		payment.InvoiceID = &result.Invoice.ID
 		payment.PspID = &bill.PSPID
 		if payment.ID == uuid.Nil {
@@ -102,8 +94,8 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		if payment.CreatedAt.IsZero() {
 			payment.CreatedAt = now
 		}
-		if payment.PurchasedAt.IsZero() {
-			payment.PurchasedAt = now
+		if payment.OccurredAt.IsZero() {
+			payment.OccurredAt = now
 		}
 		// The bill's clock, so the books' start it may record is by it.
 		svc := payments.NewPaymentService(d, clockwork.NewFakeClockAt(now))
@@ -169,7 +161,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		if canceled == nil {
 			canceled = sub.EndedAt
 		}
-		before := canceled != nil && !result.Payment.PurchasedAt.After(*canceled)
+		before := canceled != nil && !result.Payment.OccurredAt.After(*canceled)
 		// An engine charge after cancellation is its collection's
 		// (life.charge_after_cancel); this names the provider's.
 		if sub.Status == "canceled" && !before && !bill.Restores && bill.Owner != OwnerEngine && terminal {
@@ -303,7 +295,7 @@ func validate(b Bill) error {
 		return errors.New("unsettled bill contains settlement facts")
 	}
 	if p := b.Payment; p != nil {
-		if p.CustomerID != b.CustomerID || p.PspID != nil && *p.PspID != b.PSPID || p.Currency != b.Currency || p.Amount <= 0 || p.Status != "succeeded" && p.Status != "refunded" || p.RefundedPaymentID != nil || p.MoneyMovement != models.MoneyMovementRail || p.TransactionID == "" || !sameID(p.SubscriptionID, b.SubscriptionID) {
+		if p.CustomerID != b.CustomerID || p.PspID != nil && *p.PspID != b.PSPID || p.Currency != b.Currency || p.Amount <= 0 || !p.IsCharge() || p.Status != "" || p.Channel == models.ChannelManual || p.TransactionID == "" || !sameID(p.SubscriptionID, b.SubscriptionID) {
 			return errors.New("bill payment must be an actual scoped positive capture")
 		}
 	}
@@ -330,5 +322,5 @@ func sameJSON(a, b []byte) bool {
 }
 func sameID(a, b *uuid.UUID) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 func samePayment(a, b *models.Payment) bool {
-	return sameID(a.InvoiceID, b.InvoiceID) && sameID(a.SubscriptionID, b.SubscriptionID) && sameID(a.PspID, b.PspID) && a.CustomerID == b.CustomerID && a.Amount == b.Amount && a.ListAmount == b.ListAmount && a.Currency == b.Currency && a.Rail == b.Rail && a.TransactionID == b.TransactionID && a.RefundedPaymentID == nil && a.MoneyMovement == b.MoneyMovement && (a.Status == "succeeded" || a.Status == "refunded")
+	return sameID(a.InvoiceID, b.InvoiceID) && sameID(a.SubscriptionID, b.SubscriptionID) && sameID(a.PspID, b.PspID) && a.CustomerID == b.CustomerID && a.Amount == b.Amount && a.Currency == b.Currency && a.Rail == b.Rail && a.TransactionID == b.TransactionID && a.IsCharge()
 }

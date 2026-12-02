@@ -249,8 +249,8 @@ func renewalRead(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], l
 		waiting = append(waiting, fmt.Sprintf("%s %s at %s %v", j.Kind, j.State, j.ScheduledAt.UTC().Format(time.RFC3339), j.Errors))
 	}
 	var payments, changes []string
-	rows, err = a.pool.Query(t.Context(), "SELECT purchased_at, amount, status FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
-		" WHERE merchant_id = $1 AND subscription_id = $2 ORDER BY purchased_at", a.alpha.MerchantID().UUID(), live.subs[0].UUID())
+	rows, err = a.pool.Query(t.Context(), "SELECT occurred_at, amount, COALESCE(status, 'charge') FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
+		" WHERE merchant_id = $1 AND subscription_id = $2 ORDER BY occurred_at", a.alpha.MerchantID().UUID(), live.subs[0].UUID())
 	require.NoError(t, err)
 	for rows.Next() {
 		var at time.Time

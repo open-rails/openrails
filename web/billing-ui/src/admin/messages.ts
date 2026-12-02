@@ -446,7 +446,6 @@ export const billingAdminMessages = {
   Expired: "Expired",
   Expires: "Expires",
   "Expires (optional)": "Expires (optional)",
-  Failure: "Failure",
   Filter: "Filter",
   "Filter meters on this page": "Filter meters on this page",
   "Filter this page…": "Filter this page…",

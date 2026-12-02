@@ -271,9 +271,9 @@ func keyed(t *testing.T, rows []map[string]any, measure string, cols ...string) 
 // and the processor fees, as they left the cash.
 func cashOf(t *testing.T, w *world, zone *time.Location, from, to time.Time) map[string]int64 {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT date_trunc('month', p.purchased_at, $2), CASE WHEN p.refunded_payment_id IS NULL THEN 'payment'"+
+	rows, err := w.pool.Query(t.Context(), "SELECT date_trunc('month', p.occurred_at, $2), CASE WHEN p.refunded_payment_id IS NULL THEN 'payment'"+
 		" WHEN p.reversal_kind = 'refund' THEN 'refund' WHEN p.reversal_kind = 'chargeback' THEN 'chargeback' ELSE 'dispute_won' END, sum(p.amount)::bigint"+
-		" FROM "+booksTable(w, "payments")+" p WHERE p.merchant_id = $1 AND p.status IN ('succeeded', 'refunded') AND p.purchased_at >= $3 AND p.purchased_at < $4 GROUP BY 1, 2"+
+		" FROM "+booksTable(w, "payments")+" p WHERE p.merchant_id = $1 AND (p.reversal_kind IS NULL OR p.status = 'succeeded') AND p.occurred_at >= $3 AND p.occurred_at < $4 GROUP BY 1, 2"+
 		" UNION ALL SELECT date_trunc('month', f.occurred_at, $2), 'fee', -sum(f.amount)::bigint FROM "+booksTable(w, "processor_fees")+" f"+
 		" WHERE f.merchant_id = $1 AND f.occurred_at >= $3 AND f.occurred_at < $4 GROUP BY 1, 2", w.alpha.MerchantID().UUID(), zone.String(), from, to)
 	require.NoError(t, err)

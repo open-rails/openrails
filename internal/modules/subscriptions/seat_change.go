@@ -91,15 +91,12 @@ func (s *SubscriptionLifecycleService) AddSeatsTx(ctx context.Context, txDB *db.
 		if custodian != "" {
 			token = payments.DefaultTokenType(string(rail), custodian)
 		}
-		kind := payments.AttemptInitial
 		payment = &models.Payment{
 			ID: terms.PaymentID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
 			Rail: rail, PspID: &terms.PSPID, TransactionID: transaction,
-			Amount: terms.Amount, ListAmount: terms.RecurringAmount, Currency: terms.Currency,
-			Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail,
-			AttemptKind: &kind, TokenType: &token, Quantity: &added,
-			Metadata:    WithPaidPeriod(staff.Metadata(map[string]any{"added_seats": added}), terms.PeriodStart),
-			PurchasedAt: terms.AcceptedAt, CreatedAt: s.now(),
+			Amount: terms.Amount, Currency: terms.Currency, TokenType: &token,
+			Metadata:   WithPaidPeriod(staff.Metadata(map[string]any{"added_seats": added}), terms.PeriodStart),
+			OccurredAt: terms.AcceptedAt, CreatedAt: s.now(),
 		}
 		if err := payments.SetMethodCard(ctx, txDB.Gen(ctx), sub.MerchantID, terms.PaymentMethodID, payment); err != nil {
 			return err

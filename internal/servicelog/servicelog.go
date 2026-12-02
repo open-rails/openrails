@@ -80,8 +80,8 @@ func paidAt(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice) (ti
 	}
 	var last time.Time
 	for _, p := range receipts {
-		if p.PurchasedAt.After(last) && !p.PurchasedAt.After(at) {
-			last = p.PurchasedAt
+		if p.OccurredAt.After(last) && !p.OccurredAt.After(at) {
+			last = p.OccurredAt
 		}
 	}
 	if !last.IsZero() {

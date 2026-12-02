@@ -14,13 +14,14 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
-// adjustPurchasedUnits is the credit effect of a settled payment debit.
-// The refund already holds the customer's lock. The receipt covers zero
-// and is written with the units and the ordinary cash reversal.
+// adjustPurchasedUnits is the credit effect of a settled payment debit, in
+// the transaction that settled it (syncReversals runs once per reversal):
+// the units withdrawn are the balance log's refund rows naming the
+// reversal. The refund already holds the customer's lock.
 func (s *PaymentService) adjustPurchasedUnits(ctx context.Context, mid, original, reversalID uuid.UUID) error {
 	q := s.db.Gen(ctx)
 	reversal, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid, ID: reversalID})
-	if err != nil || reversal.CreditAdjustmentUnits != nil || reversal.Status != "succeeded" || reversal.Amount >= 0 || reversal.DeletedAt != nil {
+	if err != nil || reversal.Status == nil || *reversal.Status != "succeeded" || reversal.Amount >= 0 || reversal.DeletedAt != nil {
 		return err
 	}
 	grant, err := q.GetPurchasedCreditGrant(ctx, gen.GetPurchasedCreditGrantParams{MerchantID: mid, PaymentID: original})
@@ -49,14 +50,6 @@ func (s *PaymentService) adjustPurchasedUnits(ctx context.Context, mid, original
 	now := s.now()
 	book := balance.New(q, mid, func() time.Time { return now })
 	coord := balance.Coord{Operation: balance.OpCreditAdjustment, Source: "credit", SourceID: reversal.ID.String()}
-	legs, err := book.AdjustDown(ctx, grant.CustomerID, grant.Unit, units(after)-units(before), grant.ID, coord, &reversal.ID)
-	if err != nil {
-		return err
-	}
-	var withdrawn int64
-	for _, leg := range legs {
-		withdrawn -= leg.Amount
-	}
-	_, err = q.RecordCreditAdjustment(ctx, gen.RecordCreditAdjustmentParams{MerchantID: mid, ReversalID: reversal.ID, Units: withdrawn})
+	_, err = book.AdjustDown(ctx, grant.CustomerID, grant.Unit, units(after)-units(before), grant.ID, coord, &reversal.ID)
 	return err
 }

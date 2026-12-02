@@ -59,8 +59,8 @@ func PrepareEngineRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 			}
 			return agreement, err
 		}
-		if payment.AttemptKind == nil || *payment.AttemptKind != payments.AttemptInitial {
-			return agreement, fmt.Errorf("%w: engine predecessor is not its initial payment", ErrRebillNotRetryable)
+		if kind, err := payments.BillKind(ctx, d.Gen(ctx), op.MerchantID, payment.ID); err != nil || kind != payments.AttemptInitial {
+			return agreement, errors.Join(fmt.Errorf("%w: engine predecessor is not its initial payment", ErrRebillNotRetryable), err)
 		}
 	case subscriptions.TypeSubscriptionCollection:
 		if err := ValidateSubscriptionCollectionTerminal(op); err != nil {
@@ -83,8 +83,8 @@ func PrepareEngineRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 			return agreement, err
 		}
 		accepted = subscriptions.InitialMembershipTerms{PaymentID: payment.ID, PSPID: p.Instrument.PSPID, SubscriptionID: agreement.SubscriptionID, CustomerID: agreement.CustomerID, PriceID: agreement.PriceID, ProductID: agreement.ProductID, Amount: agreement.Amount, RecurringAmount: agreement.Amount, Currency: agreement.Currency}
-		if payment.AttemptKind == nil || *payment.AttemptKind != payments.AttemptRenewal {
-			return agreement, fmt.Errorf("%w: engine predecessor is not a recurring payment", ErrRebillNotRetryable)
+		if kind, err := payments.BillKind(ctx, d.Gen(ctx), op.MerchantID, payment.ID); err != nil || kind != payments.AttemptRenewal {
+			return agreement, errors.Join(fmt.Errorf("%w: engine predecessor is not a recurring payment", ErrRebillNotRetryable), err)
 		}
 	case payments.TypeNMISale:
 		agreement, payment, err = invoiceAgreement(ctx, d, sub, op)
@@ -165,7 +165,8 @@ func invoiceAgreement(ctx context.Context, d *db.DB, sub *models.Subscription, o
 	if payment, err = q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: op.MerchantID, ID: p.PaymentID}); err != nil {
 		return agreement, payment, fmt.Errorf("%w: paid agreement payment is missing", ErrRebillNotRetryable)
 	}
-	if payment.InvoiceID == nil || *payment.InvoiceID != invoice.ID || payment.AttemptKind == nil || *payment.AttemptKind != payments.AttemptInitial || payment.Amount != invoice.Total || payment.Status != payments.PaymentStatusSucceededValue {
+	if payment.InvoiceID == nil || *payment.InvoiceID != invoice.ID || payment.Amount != invoice.Total || payment.ReversalKind != nil ||
+		invoice.Origin != string(billing.InvoiceOriginCheckout) && invoice.Origin != string(billing.InvoiceOriginMerchant) {
 		return agreement, payment, fmt.Errorf("%w: invoice payment contradicts its invoice", ErrRebillNotRetryable)
 	}
 	var access *int

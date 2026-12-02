@@ -375,10 +375,10 @@ func (q *Queries) SettleBookEnd(ctx context.Context, arg SettleBookEndParams) ([
 
 const stampProviderRead = `-- name: StampProviderRead :many
 WITH charges AS (
-    SELECT min(p.purchased_at) AS first_at, max(p.purchased_at) AS last_at
+    SELECT min(p.occurred_at) AS first_at, max(p.occurred_at) AS last_at
       FROM billing.payments p
      WHERE p.merchant_id = $2::uuid AND p.subscription_id = $3::uuid
-       AND p.deleted_at IS NULL AND p.status IN ('succeeded', 'refunded') AND p.amount > 0
+       AND p.deleted_at IS NULL AND p.reversal_kind IS NULL AND p.amount > 0
 )
 UPDATE billing.subscriptions s SET provider_read_at = $1::timestamptz,
     started_at = COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.ended_at, s.created_at, c.first_at)),

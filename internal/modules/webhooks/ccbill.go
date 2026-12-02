@@ -797,12 +797,8 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 			Rail:           models.RailCCBill,
 			TransactionID:  transactionID,
 			Amount:         amount,
-			ListAmount:     newPrice.Amount,
 			Currency:       currencyValue,
-			AttemptKind:    func() *string { k := payments.AttemptRenewal; return &k }(),
-			Status:         payments.PaymentStatusSucceededValue,
-			MoneyMovement:  models.MoneyMovementRail, // CCBill billed the upgrade.
-			PurchasedAt:    *purchasedAt,
+			OccurredAt:     *purchasedAt,
 			CreatedAt:      now,
 		}
 		payments.SetCard(payment, models.ParseCard(data.CardType, data.Last4, ""))
@@ -1531,8 +1527,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 			return err
 		}
 		bill.Payment = &models.Payment{CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, PspID: &sub.PspID, Rail: models.RailCCBill,
-			TransactionID: transactionID, Amount: amount, ListAmount: amount, Currency: currencyValue,
-			Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail, PurchasedAt: *at, CreatedAt: s.now()}
+			TransactionID: transactionID, Amount: amount, Currency: currencyValue, OccurredAt: *at, CreatedAt: s.now()}
 		payments.SetCard(bill.Payment, models.ParseCard(data.CardType, data.Last4, ""))
 		bill.Settled, bill.SettlementSource = true, "cash"
 		// CCBill signs nothing: its announced date is the paid-through only
