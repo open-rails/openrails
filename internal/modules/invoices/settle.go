@@ -303,7 +303,7 @@ func (s *Service) closeOwned(ctx context.Context, d *db.DB, invoice *Invoice, pa
 		return "", err
 	}
 	invoice.Status, invoice.PaymentStatus, invoice.PaymentID = string(billing.InvoiceVoid), string(billing.PaymentIntentSucceeded), &payment.ID
-	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, nil); err != nil {
+	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, billing.InvoiceHostEvent{PaymentID: (*billing.PaymentID)(&payment.ID)}); err != nil {
 		return "", err
 	}
 	if err := notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID); err != nil {

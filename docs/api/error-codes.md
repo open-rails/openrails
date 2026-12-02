@@ -50,8 +50,8 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `customer_tenant_mismatch` | 403 | `authorization_error` | The signed-in account does not belong to this merchant's tenant. |
 | `dashboard_invalid` | 400 | `invalid_request_error` | The dashboard is invalid; metadata.errors lists why. |
 | `database_busy` | 503 | `api_error` | No database connection is available; retry shortly. |
-| `default_payment_method_invalid` | 400 | `invalid_request_error` | The card cannot be the customer's default for the currency. |
-| `default_payment_method_required` | 400 | `invalid_request_error` | The customer has no default card for the currency. |
+| `default_payment_method_invalid` | 400 | `invalid_request_error` | The card cannot be the customer's default. |
+| `default_payment_method_required` | 400 | `invalid_request_error` | The customer has no default card. |
 | `destructive_actions_held` | 409 | `invalid_request_error` | The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open. |
 | `embed_origins_required` | 400 | `invalid_request_error` | An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins. |
 | `entitlement_required` | 403 | `invalid_request_error` | A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks. |

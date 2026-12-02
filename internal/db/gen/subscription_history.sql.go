@@ -24,7 +24,7 @@ WITH changes AS (
            NULL::uuid AS cycle_id, NULL::uuid AS payment_method_id, NULL::uuid AS psp_id,
            0::bigint AS amount, ''::text AS currency, 0::int AS attempt,
            COALESCE(c.origin, '')::text AS attribution_origin, COALESCE(c.actor, '')::text AS actor, COALESCE(c.executor, '')::text AS executor,
-           c.from_payment_method_id, c.to_payment_method_id, c.from_next_retry_at, c.to_next_retry_at, c.from_last_retry_at, c.to_last_retry_at, c.from_retry_attempts, c.to_retry_attempts, c.from_transient_retries, c.to_transient_retries, c.from_grace_ends_at, c.to_grace_ends_at, c.method_version_id,
+           c.from_payment_method_id, c.to_payment_method_id, c.from_next_retry_at, c.to_next_retry_at, c.from_last_retry_at, c.to_last_retry_at, c.from_retry_attempts, c.to_retry_attempts, c.from_transient_retries, c.to_transient_retries, c.from_grace_ends_at, c.to_grace_ends_at,
            fp.public_id AS from_price_id, tp.public_id AS to_price_id, c.price_migration_id
     FROM billing.subscription_changes c
     LEFT JOIN billing.prices fp ON fp.merchant_id = c.merchant_id AND fp.id = c.from_price_id
@@ -42,7 +42,7 @@ WITH changes AS (
            a.provider_intent_id AS operation_id, a.invoice_id, a.payment_id, a.cycle_id, a.payment_method_id,
            a.psp_id, a.amount, COALESCE(a.currency, '')::text AS currency, 0::int AS attempt,
            ''::text AS attribution_origin, ''::text AS actor, ''::text AS executor,
-           NULL::uuid AS from_payment_method_id, NULL::uuid AS to_payment_method_id, NULL::timestamptz AS from_next_retry_at, NULL::timestamptz AS to_next_retry_at, NULL::timestamptz AS from_last_retry_at, NULL::timestamptz AS to_last_retry_at, NULL::int AS from_retry_attempts, NULL::int AS to_retry_attempts, NULL::int AS from_transient_retries, NULL::int AS to_transient_retries, NULL::timestamptz AS from_grace_ends_at, NULL::timestamptz AS to_grace_ends_at, NULL::uuid AS method_version_id,
+           NULL::uuid AS from_payment_method_id, NULL::uuid AS to_payment_method_id, NULL::timestamptz AS from_next_retry_at, NULL::timestamptz AS to_next_retry_at, NULL::timestamptz AS from_last_retry_at, NULL::timestamptz AS to_last_retry_at, NULL::int AS from_retry_attempts, NULL::int AS to_retry_attempts, NULL::int AS from_transient_retries, NULL::int AS to_transient_retries, NULL::timestamptz AS from_grace_ends_at, NULL::timestamptz AS to_grace_ends_at,
            NULL::text AS from_price_id, NULL::text AS to_price_id, NULL::uuid AS price_migration_id
     FROM billing.payment_attempts a
     WHERE a.merchant_id = $2::uuid AND a.subscription_id = $3::uuid
@@ -61,7 +61,7 @@ WITH changes AS (
            COALESCE(l.changes->>'origin', '')::text AS attribution_origin,
            (CASE WHEN l.actor ~ '^(staff|customer):' THEN substr(l.actor, strpos(l.actor, ':') + 1) ELSE '' END)::text AS actor,
            COALESCE(l.changes->>'executor', '')::text AS executor,
-           NULL::uuid AS from_payment_method_id, NULL::uuid AS to_payment_method_id, NULL::timestamptz AS from_next_retry_at, NULL::timestamptz AS to_next_retry_at, NULL::timestamptz AS from_last_retry_at, NULL::timestamptz AS to_last_retry_at, NULL::int AS from_retry_attempts, NULL::int AS to_retry_attempts, NULL::int AS from_transient_retries, NULL::int AS to_transient_retries, NULL::timestamptz AS from_grace_ends_at, NULL::timestamptz AS to_grace_ends_at, NULL::uuid AS method_version_id,
+           NULL::uuid AS from_payment_method_id, NULL::uuid AS to_payment_method_id, NULL::timestamptz AS from_next_retry_at, NULL::timestamptz AS to_next_retry_at, NULL::timestamptz AS from_last_retry_at, NULL::timestamptz AS to_last_retry_at, NULL::int AS from_retry_attempts, NULL::int AS to_retry_attempts, NULL::int AS from_transient_retries, NULL::int AS to_transient_retries, NULL::timestamptz AS from_grace_ends_at, NULL::timestamptz AS to_grace_ends_at,
            NULL::text AS from_price_id, NULL::text AS to_price_id, NULL::uuid AS price_migration_id
     FROM billing.operation_log l
     WHERE l.merchant_id = $2::uuid AND l.subscription_id = $3::uuid
@@ -69,9 +69,9 @@ WITH changes AS (
            OR (l.occurred_at, 3::int, l.id) < ($4::timestamptz, $5::int, $6::uuid))
     ORDER BY l.occurred_at DESC, l.id DESC LIMIT $1::int
 )
-SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, cycle_id, payment_method_id, psp_id, amount, currency, attempt, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts, from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, method_version_id, from_price_id, to_price_id, price_migration_id FROM changes
-UNION ALL SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, cycle_id, payment_method_id, psp_id, amount, currency, attempt, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts, from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, method_version_id, from_price_id, to_price_id, price_migration_id FROM attempts
-UNION ALL SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, cycle_id, payment_method_id, psp_id, amount, currency, attempt, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts, from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, method_version_id, from_price_id, to_price_id, price_migration_id FROM operations
+SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, cycle_id, payment_method_id, psp_id, amount, currency, attempt, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts, from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, from_price_id, to_price_id, price_migration_id FROM changes
+UNION ALL SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, cycle_id, payment_method_id, psp_id, amount, currency, attempt, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts, from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, from_price_id, to_price_id, price_migration_id FROM attempts
+UNION ALL SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, cycle_id, payment_method_id, psp_id, amount, currency, attempt, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts, from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, from_price_id, to_price_id, price_migration_id FROM operations
 ORDER BY at DESC, source DESC, id DESC LIMIT $1::int
 `
 
@@ -125,7 +125,6 @@ type ListSubscriptionHistoryRow struct {
 	ToTransientRetries   *int32
 	FromGraceEndsAt      *time.Time
 	ToGraceEndsAt        *time.Time
-	MethodVersionID      *uuid.UUID
 	FromPriceID          *string
 	ToPriceID            *string
 	PriceMigrationID     *uuid.UUID
@@ -190,7 +189,6 @@ func (q *Queries) ListSubscriptionHistory(ctx context.Context, arg ListSubscript
 			&i.ToTransientRetries,
 			&i.FromGraceEndsAt,
 			&i.ToGraceEndsAt,
-			&i.MethodVersionID,
 			&i.FromPriceID,
 			&i.ToPriceID,
 			&i.PriceMigrationID,
