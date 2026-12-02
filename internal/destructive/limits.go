@@ -32,10 +32,10 @@ type Windows struct{ Hour, Day Quota }
 // batch counts each of its commands; replays and proven no-ops spend nothing.
 // Past a quota the action is refused (429) and the scope trips: a critical
 // finding alerts staff, every new destructive action in the scope is
-// refused and queued irreversible provider writes are held. The trip ends by
-// itself once the windows roll back under quota, or when a person resets it
-// (the merchant's configuration manager for a merchant, root for the
-// deployment); a reset restarts the windows.
+// refused and queued irreversible provider writes are held. The trip holds
+// for TripHold from the trip, whatever the windows do meanwhile, then ends by
+// itself; a person may reset it sooner (the merchant's configuration manager
+// for a merchant, root for the deployment), which restarts the windows.
 type Limits struct {
 	Merchant, Deployment               Windows
 	CleanupMerchant, CleanupDeployment Windows

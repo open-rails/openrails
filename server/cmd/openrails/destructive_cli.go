@@ -24,8 +24,8 @@ provider writes. While tripped, new destructive actions in its scope are
 refused and queued irreversible provider writes held; reads and effects
 already started continue.
 
-A trip ends by itself once its windows roll back under quota. Review before
-resetting it sooner: find what tripped it in the findings queue, revoke a
+A trip holds for a day from when it tripped, then ends by itself. Review
+before resetting it sooner: find what tripped it in the findings queue, revoke a
 credential where appropriate, and reconcile held writes ("openrails intents").
 A reset records the operator and reason and restarts the scope's windows. Over
 HTTP a merchant trip takes merchant:config:manage, a deployment trip

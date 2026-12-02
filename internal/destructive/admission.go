@@ -450,11 +450,8 @@ func (a *Admissions) GetHold(ctx context.Context, mid, id uuid.UUID) (Hold, erro
 		if err != nil {
 			return err
 		}
-		held, err := a.read(ctx, q, row)
-		if err == nil {
-			out = held[0]
-		}
-		return err
+		out = readHolds(row)[0]
+		return nil
 	})
 	return out, err
 }
@@ -475,8 +472,8 @@ func (a *Admissions) ListHolds(ctx context.Context, mid uuid.UUID, limit int, af
 		if err != nil {
 			return err
 		}
-		out, err = a.read(ctx, q, rows...)
-		return err
+		out = readHolds(rows...)
+		return nil
 	})
 	return out, err
 }
@@ -493,26 +490,21 @@ func (a *Admissions) ListHoldsByIDs(ctx context.Context, mid uuid.UUID, ids []uu
 		if err != nil {
 			return err
 		}
-		out, err = a.read(ctx, q, rows...)
-		return err
+		out = readHolds(rows...)
+		return nil
 	})
 	return out, err
 }
 
-// read is rows as holds, each open trip with when it ends.
-func (a *Admissions) read(ctx context.Context, q *gen.Queries, rows ...gen.BillingDestructiveHold) ([]Hold, error) {
+// readHolds is rows as holds, each open trip with when it releases.
+func readHolds(rows ...gen.BillingDestructiveHold) []Hold {
 	out := make([]Hold, 0, len(rows))
-	now := a.clock.Now().UTC()
 	for _, r := range rows {
 		h := holdOf(r)
-		end, err := a.endsAt(ctx, q, r, now)
-		if err != nil {
-			return nil, err
-		}
-		h.EndsAt = end
+		h.EndsAt = endsAt(r)
 		out = append(out, h)
 	}
-	return out, nil
+	return out
 }
 
 type HoldAddress struct{ MerchantID, ID uuid.UUID }

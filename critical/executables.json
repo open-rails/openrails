@@ -3674,7 +3674,7 @@
       "TestDestructiveBreaker/OR-J34-S47/while-tripped-new-actions-are-refused-and-queued-provider-writes-wait"
     ],
     "OR-J34-S48": [
-      "TestDestructiveBreaker/OR-J34-S48/a-trip-ends-by-itself-once-its-window-rolls-back"
+      "TestDestructiveBreaker/OR-J34-S48/a-trip-holds-a-day-whatever-its-windows-and-a-reset-releases-it-at-once"
     ],
     "OR-J34-S49": [
       "TestDestructiveBreaker/OR-J34-S49/only-the-right-person-resets-a-trip-and-a-reset-restarts-its-windows",

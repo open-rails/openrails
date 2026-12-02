@@ -154,7 +154,7 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 		var held *destructive.HeldError
 		switch {
 		case errors.As(err, &held):
-			r.park(withHistoryHold(ctx, "destructive_guard"), logEntry, stats, intent, now, Parked(fmt.Sprintf("destructive actions tripped their %s quota (%s, %d of %d); held until the window rolls back or a person resets it", held.Hold.Window, held.Hold.Scope, held.Hold.Observed, held.Hold.Limit)))
+			r.park(withHistoryHold(ctx, "destructive_guard"), logEntry, stats, intent, now, Parked(fmt.Sprintf("destructive actions tripped their %s quota (%s, %d of %d); held until %s or a person resets it", held.Hold.Window, held.Hold.Scope, held.Hold.Observed, held.Hold.Limit, held.Hold.OpenedAt.Add(destructive.TripHold).UTC().Format(time.RFC3339))))
 			return
 		case err != nil:
 			r.park(withHistoryHold(ctx, "breaker_unavailable"), logEntry, stats, intent, now, Parked("destructive-action breaker check failed: "+err.Error()))

@@ -731,7 +731,8 @@ function ResolveFindingDialog({
 
 // DestructiveHolds lists the open holds the destructive-action limit put on
 // refunds, revokes and cancels, the deployment's wherever it tripped, each
-// with when it ends by itself, and lets a different person clear one.
+// with when it ends by itself, a day after the trip, and lets a different
+// person clear one.
 function DestructiveHolds({ canUpdate }: { canUpdate: boolean }) {
   const { text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()

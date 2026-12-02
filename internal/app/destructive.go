@@ -59,7 +59,7 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 		if err != nil {
 			return err
 		}
-		action := "Review the destructive actions that tripped the breaker: a compromised route, credential or job, or a real wave. New ones are refused and irreversible provider writes held until the window rolls back under quota or an authorized operator resets it."
+		action := "Review the destructive actions that tripped the breaker: a compromised route, credential or job, or a real wave. New ones are refused and irreversible provider writes held for a day from the trip, unless an authorized operator resets it sooner."
 		if hold.Scope == destructive.ScopeErasure {
 			action = "Review the directory's contact erasures: they wait, the Users already gone from it, until a person holding merchant:provisioning:manage clears this hold."
 		}
@@ -73,7 +73,7 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 	} else {
 		eventType = billing.HostEventDestructiveHoldCleared
 		at = *hold.ClearedAt
-		by, reason := "openrails:breaker", "its windows rolled back under quota"
+		by, reason := "openrails:breaker", "a day passed since the trip"
 		if hold.ClearedBy != nil {
 			by, reason = hold.ClearedBy.Issuer+":"+hold.ClearedBy.ID, hold.ClearReason
 		}

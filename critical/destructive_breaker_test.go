@@ -333,9 +333,20 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.True(t, p.core.ScheduleLive(schedule))
 		require.Zero(t, p.core.ScheduleDeletes(schedule))
 
-		// Once the hour rolls back under quota its next attempt ends the
-		// trip, and it runs once.
+		// The hour rolls back under quota, but the trip holds its day: the
+		// delete's next attempt waits again.
+		parked := nmiDeletes(t, a.world)[0].UpdatedAt
 		a.clock.Advance(time.Hour)
+		require.Eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			held := nmiDeletes(t, a.world)
+			return len(held) == 1 && held[0].UpdatedAt.After(parked) && held[0].Status == "pending" && held[0].Reason != nil && strings.Contains(*held[0].Reason, "quota")
+		}, 20*time.Second, 100*time.Millisecond, "the trip still holds the delete")
+		require.True(t, p.core.ScheduleLive(schedule))
+		require.Zero(t, p.core.ScheduleDeletes(schedule))
+
+		// A day after the trip its next attempt ends it, and it runs once.
+		advanceTo(a.world, hold.OpenedAt.Add(24*time.Hour))
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			return !p.core.ScheduleLive(schedule)
@@ -345,28 +356,37 @@ func TestDestructiveBreaker(t *testing.T) {
 		p.money(t, 3, 2500)
 	})
 
-	t.Run("OR-J34-S48/a-trip-ends-by-itself-once-its-window-rolls-back", func(t *testing.T) {
+	t.Run("OR-J34-S48/a-trip-holds-a-day-whatever-its-windows-and-a-reset-releases-it-at-once", func(t *testing.T) {
 		a := newAuthorityWorld(t, merchantHourly(2))
-		grants := destructiveAccesses(t, a, 4, "recovering-access")
+		grants := destructiveAccesses(t, a, 5, "held-access")
 		for _, g := range grants[:2] {
 			require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, g))
 		}
 		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
 		hold := onlyTrip(t, a.alpha)
 		finding := tripFinding(t, a.alpha, hold)
+		release := hold.OpenedAt.Add(24 * time.Hour)
+		require.NotNil(t, hold.EndsAt)
+		require.True(t, release.Equal(*hold.EndsAt), "it is listed with its release, a day after the trip: %s", hold.EndsAt)
 
-		// Within the hour of the revocations that filled it, it holds.
-		a.clock.Advance(59 * time.Minute)
-		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
+		// Its hour rolls back under quota, then its day all but a minute: it
+		// still holds, and refuses the revoke.
+		for _, at := range []time.Time{hold.OpenedAt.Add(61 * time.Minute), release.Add(-time.Minute)} {
+			advanceTo(a.world, at)
+			requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
+			require.Nil(t, destructiveAccess(t, a, grants[2].ID).RevokedAt)
+			require.Nil(t, listHold(t, a.alpha, hold.ID).ClearedAt)
+		}
 
-		// Past it the next action is admitted, and the trip ends with no
-		// person.
-		a.clock.Advance(2 * time.Minute)
+		// A day after the trip the next action is admitted, and the trip ends
+		// at its release with no person.
+		advanceTo(a.world, release)
 		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]))
 		require.NotNil(t, destructiveAccess(t, a, grants[2].ID).RevokedAt)
 		ended := listHold(t, a.alpha, hold.ID)
 		require.NotNil(t, ended.ClearedAt)
-		require.WithinDuration(t, a.clock.Now(), *ended.ClearedAt, time.Second, "it ended at the admission that found the window under quota")
+		require.True(t, release.Equal(*ended.ClearedAt), "it ended at its release: %s", ended.ClearedAt)
+		require.Nil(t, ended.EndsAt)
 		_, _, clearedBy := holdEvidence(t, a, hold)
 		require.Nil(t, clearedBy, "no person ended it")
 		resolved, err := a.alpha.GetFinding(t.Context(), finding.ID)
@@ -376,12 +396,25 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Equal(t, 1, holdEvents(t, a.alpha, billing.HostEventDestructiveHoldCleared))
 
 		// An ended trip has nothing to reset.
-		status, raw := a.request(t, "POST", "/v1/merchant/destructive-holds/"+hold.ID.String()+"/clear", a.aliceToken, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
+		clear := "/v1/merchant/destructive-holds/" + hold.ID.String() + "/clear"
+		status, raw := a.request(t, "POST", clear, a.aliceToken, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"resource_conflict"`)
-		// The hour now holds the one admitted: one more fits, and no trip opens.
+
+		// The hour holds the one admitted: one more fits, and the next trips
+		// again. A person's reset releases that trip at once.
 		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grants[3]))
-		require.Equal(t, hold.ID, onlyTrip(t, a.alpha).ID)
+		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[4]), billing.CodeRateLimitExceeded)
+		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		require.NoError(t, err)
+		require.Len(t, holds.Items, 2)
+		again := holds.Items[1]
+		require.Nil(t, again.ClearedAt)
+		_, managerToken := configManager(t, a)
+		status, raw = a.request(t, "POST", "/v1/merchant/destructive-holds/"+again.ID.String()+"/clear", managerToken, billing.ClearDestructiveHoldParams{Reason: "reviewed the revocations"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grants[4]))
+		require.NotNil(t, destructiveAccess(t, a, grants[4].ID).RevokedAt)
 	})
 
 	t.Run("OR-J34-S49/only-the-right-person-resets-a-trip-and-a-reset-restarts-its-windows", func(t *testing.T) {
@@ -591,16 +624,15 @@ func TestDestructiveBreaker(t *testing.T) {
 		for _, g := range accessGrants(t, gamma, 2, "gamma-access") {
 			require.NoError(t, revokeAccess(t.Context(), gamma, g))
 		}
-		filled := w.clock.Now()
 		// Alpha's first is the deployment's fifth: the deployment trips at
 		// alpha.
 		requireCode(t, revokeAccess(t.Context(), w.alpha, alphas[0]), billing.CodeRateLimitExceeded)
 		hold := onlyTrip(t, w.alpha)
 		require.Equal(t, "deployment", hold.Scope)
 
-		// Every merchant lists it, and reads it by id, with when it ends: once
-		// the hour of the four that filled it rolls back, half an hour on too.
-		for _, advance := range []time.Duration{0, 30 * time.Minute} {
+		// Every merchant lists it, and reads it by id, with when it ends: a
+		// day after the trip, and still then once its hour rolled back.
+		for _, advance := range []time.Duration{0, 90 * time.Minute} {
 			w.clock.Advance(advance)
 			for _, client := range []*openrails.Client{w.alpha, w.beta, gamma} {
 				for _, listed := range []billing.DestructiveHold{onlyTrip(t, client), listHold(t, client, hold.ID)} {
@@ -608,8 +640,7 @@ func TestDestructiveBreaker(t *testing.T) {
 					require.Equal(t, w.alpha.MerchantID(), listed.MerchantID, "where it opened")
 					require.Nil(t, listed.ClearedAt)
 					require.NotNil(t, listed.EndsAt)
-					require.True(t, listed.EndsAt.After(filled.Add(time.Hour)), "%s", listed.EndsAt)
-					require.WithinDuration(t, filled.Add(time.Hour), *listed.EndsAt, time.Minute)
+					require.True(t, hold.OpenedAt.Add(24*time.Hour).Equal(*listed.EndsAt), "%s", listed.EndsAt)
 				}
 			}
 		}

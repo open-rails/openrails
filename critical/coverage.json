@@ -2205,12 +2205,12 @@
     {
       "id": "OR-J34-S47",
       "journey": "J34",
-      "name": "While a merchant's breaker is tripped a customer's own cancel and a staff refund are refused 429 before reaching the provider, and a queued irreversible NMI delete waits pending, then runs once after the trip ends"
+      "name": "While a merchant's breaker is tripped a customer's own cancel and a staff refund are refused 429 before reaching the provider, and a queued irreversible NMI delete waits pending, still once the hour rolls back under quota, then runs once a day after the trip"
     },
     {
       "id": "OR-J34-S48",
       "journey": "J34",
-      "name": "A trip ends by itself once its window rolls back under quota: the next action is admitted, the trip ends with no person, its finding resolves and the host hears it cleared; a reset of the ended trip answers 409"
+      "name": "A trip holds a day whatever its windows do: listed with its release a day after the trip, it still refuses once its hour and nearly its day rolled back under quota; at its release the next action is admitted, the trip ends then with no person, its finding resolves and the host hears it cleared, and a reset of the ended trip answers 409; a person's reset of the next trip releases it at once"
     },
     {
       "id": "OR-J34-S49",
@@ -2230,7 +2230,7 @@
     {
       "id": "OR-J34-S52",
       "journey": "J34",
-      "name": "The deployment's open trip is listed and read by id at every merchant, not only where it opened, each saying where it opened and when its windows roll back under quota, as long as it holds; a reviewer at another merchant resets it, after which only the merchant where it opened lists it and the action it refused is admitted"
+      "name": "The deployment's open trip is listed and read by id at every merchant, not only where it opened, each saying where it opened and that it releases a day after the trip, as long as it holds; a reviewer at another merchant resets it, after which only the merchant where it opened lists it and the action it refused is admitted"
     },
     {
       "id": "OR-J34-S56",
@@ -5715,7 +5715,7 @@
     {
       "id": "OR-J38-S124",
       "journey": "J38",
-      "name": "A merchant's Issues page shows the deployment's breaker trip another merchant opened: that all merchants together reached the deployment's limit, that this merchant's refunds, revokes and cancels are paused too, and until about when, an hour on from the actions that filled it; staff who only read configuration see no Clear hold, and looking writes nothing"
+      "name": "A merchant's Issues page shows the deployment's breaker trip another merchant opened: that all merchants together reached the deployment's limit, that this merchant's refunds, revokes and cancels are paused too, and until about when, a day on from the trip; staff who only read configuration see no Clear hold, and looking writes nothing"
     },
     {
       "id": "OR-J38-S122",

@@ -15,7 +15,7 @@ var opsRoutes = []Route{
 	{Method: GET, Path: "/v1/merchant/destructive-holds", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListDestructiveHolds", Level: LevelRead, Query: billing.DestructiveHoldListParams{}, Responses: []Reply{{200, billing.ListPage[billing.DestructiveHold]{}}}, Errors: codes("invalid_cursor", "service_unavailable"), Handler: h(handlers.ListDestructiveHolds),
 		Doc: "ListDestructiveHolds lists the destructive-action breaker's trips and the erasure holds that originated at this merchant, " +
 			"and the deployment's open trip wherever it opened: it refuses this merchant's destructive actions too. An open trip " +
-			"says when its windows roll back under quota (EndsAt)."},
+			"says when it releases, a day after it tripped (EndsAt)."},
 	{Method: POST, Path: "/v1/merchant/destructive-holds/{id}/clear", Group: MerchantConfig, Auth: AuthMerchant, Name: "ClearDestructiveHold", Level: LevelUpdate, Request: billing.ClearDestructiveHoldParams{}, Responses: []Reply{{200, billing.DestructiveHold{}}}, Errors: codes("invalid_param", "permission_required", "resource_not_found", "resource_conflict", "service_unavailable"), Bind: incidentClear,
 		Args: []any{billing.DestructiveHoldID{}},
 		Doc: "ClearDestructiveHold resets a breaker trip, or clears an erasure hold, after review, recording who and why; " +

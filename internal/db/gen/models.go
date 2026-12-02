@@ -311,7 +311,7 @@ type BillingDestructiveHold struct {
 	Requested   int64
 	Ceiling     int64
 	OpenedAt    time.Time
-	// When it ended: a person's reset (cleared_by_*), or a breaker trip whose windows rolled back under quota (no cleared_by).
+	// When it ended: a person's reset (cleared_by_*), or a breaker trip's release a day after it opened (no cleared_by).
 	ClearedAt            *time.Time
 	ClearThroughSequence *int64
 	ClearedByIssuer      *string

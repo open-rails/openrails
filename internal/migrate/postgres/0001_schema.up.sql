@@ -733,7 +733,7 @@ CREATE TABLE billing.destructive_holds (
     )
 );
 COMMENT ON TABLE billing.destructive_holds IS 'Trips of the destructive-action breaker (merchant and deployment quotas) and erasure holds, with how each ended. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.destructive_holds.cleared_at IS 'When it ended: a person''s reset (cleared_by_*), or a breaker trip whose windows rolled back under quota (no cleared_by).';
+COMMENT ON COLUMN billing.destructive_holds.cleared_at IS 'When it ended: a person''s reset (cleared_by_*), or a breaker trip''s release a day after it opened (no cleared_by).';
 
 CREATE INDEX destructive_holds_epoch_idx ON billing.destructive_holds (scope_key, cleared_at DESC)
     WHERE cleared_at IS NOT NULL;

@@ -115,7 +115,7 @@ func ClearDestructiveHold(r *httprequest.Request) {
 	case errors.Is(err, destructive.ErrSelfClear):
 		r.ErrorCode(billing.CodePermissionRequired, "an incident cannot be cleared by its triggering actor")
 	case errors.Is(err, destructive.ErrHoldEnded):
-		r.ErrorCode(billing.CodeResourceConflict, "the trip already ended: its windows rolled back under quota")
+		r.ErrorCode(billing.CodeResourceConflict, "the trip already ended: a day passed since it tripped")
 	case errors.Is(err, pgx.ErrNoRows):
 		r.ErrorCode(billing.CodeResourceNotFound, "")
 	case errors.Is(err, destructive.ErrConflict):

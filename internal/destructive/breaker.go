@@ -13,6 +13,10 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
+// TripHold is how long a trip holds its scope: from the trip, whatever its
+// windows do since, unless a person resets it sooner.
+const TripHold = 24 * time.Hour
+
 // Class is the quota a spend draws on.
 type Class string
 
@@ -155,9 +159,10 @@ func (a *Admissions) AdmitWrite(ctx context.Context, s Spend, spent bool, mark f
 }
 
 // spend decides s under the breaker's lock, which the caller holds. An open
-// trip holding s ends first if its windows rolled back under quota; one that
-// has not refuses s. Unless already spent, s then counts against its class's
-// merchant and deployment quotas, and the first it would cross trips.
+// trip holding s refuses it for TripHold from the trip, whatever its windows
+// do since, and past that ends with no person. Unless already spent, s then
+// counts against its class's merchant and deployment quotas, and the first it
+// would cross trips.
 func (a *Admissions) spend(ctx context.Context, q *gen.Queries, tx pgx.Tx, s Spend, spent bool) (*HeldError, error) {
 	now := a.clock.Now().UTC()
 	open, err := q.ListOpenDestructiveHolds(ctx, holding(s))
@@ -165,19 +170,16 @@ func (a *Admissions) spend(ctx context.Context, q *gen.Queries, tx pgx.Tx, s Spe
 		return nil, err
 	}
 	for _, h := range open {
-		m, err := a.measure(ctx, q, scopeOfHold(h), now, 1)
-		if err != nil {
-			return nil, err
-		}
-		if m.over {
+		release := h.OpenedAt.Add(TripHold)
+		if now.Before(release) {
 			return &HeldError{Hold: holdOf(h)}, nil
 		}
-		ended, err := q.EndRecoveredDestructiveHold(ctx, gen.EndRecoveredDestructiveHoldParams{MerchantID: h.MerchantID, ID: h.ID, Now: now})
+		ended, err := q.EndElapsedDestructiveHold(ctx, gen.EndElapsedDestructiveHoldParams{MerchantID: h.MerchantID, ID: h.ID, At: release})
 		if err != nil {
 			return nil, err
 		}
 		if err := a.project(ctx, tx, holdOf(ended)); err != nil {
-			return nil, fmt.Errorf("project the breaker's recovery: %w", err)
+			return nil, fmt.Errorf("project the breaker's release: %w", err)
 		}
 	}
 	if spent {
@@ -201,7 +203,7 @@ func (a *Admissions) spend(ctx context.Context, q *gen.Queries, tx pgx.Tx, s Spe
 		if err != nil {
 			return nil, err
 		}
-		h := holdOf(row)
+		h := readHolds(row)[0]
 		if err := a.project(ctx, tx, h); err != nil {
 			return nil, fmt.Errorf("project the breaker's trip: %w", err)
 		}
@@ -251,63 +253,15 @@ func (a *Admissions) measure(ctx context.Context, q *gen.Queries, sc breakerScop
 	return measurement{}, nil
 }
 
-// endsAt is when an open trip's windows roll back under the quotas they are
-// measured against now, should nothing more be counted, to the minute: the
-// next destructive action then ends it. Nil for an ended trip or an erasure
-// hold, and while actions in flight alone keep it over quota.
-func (a *Admissions) endsAt(ctx context.Context, q *gen.Queries, h gen.BillingDestructiveHold, now time.Time) (*time.Time, error) {
+// endsAt is when an open trip releases by itself, TripHold after it opened:
+// the next destructive action then ends it. Nil for an ended trip, and for an
+// erasure hold, which holds until a person clears it.
+func endsAt(h gen.BillingDestructiveHold) *time.Time {
 	if h.ClearedAt != nil || h.Scope == string(ScopeErasure) {
-		return nil, nil
+		return nil
 	}
-	sc := scopeOfHold(h)
-	reset, err := q.BreakerResetAt(ctx, sc.key())
-	if err != nil {
-		return nil, err
-	}
-	reset = reset.Add(time.Microsecond)
-	counts := func(at time.Time) (int64, int64, error) {
-		return a.counts(ctx, q, sc, at, later(at.Add(-time.Hour), reset), later(at.Add(-24*time.Hour), reset))
-	}
-	hourly, daily, err := counts(now)
-	if err != nil {
-		return nil, err
-	}
-	windows := a.windows(sc)
-	hourLimit, err := a.quota(ctx, q, sc, "hour", windows.Hour, hourly+1, now)
-	if err != nil {
-		return nil, err
-	}
-	dayLimit, err := a.quota(ctx, q, sc, "day", windows.Day, daily+1, now)
-	if err != nil {
-		return nil, err
-	}
-	if hourly+1 <= hourLimit && daily+1 <= dayLimit {
-		return &now, nil
-	}
-	// With nothing more counted, counts only fall: binary search the first
-	// minute both windows fit, within a day, by when all but actions in
-	// flight rolled out.
-	over := func(at time.Time) (bool, error) {
-		hourly, daily, err := counts(at)
-		return hourly+1 > hourLimit || daily+1 > dayLimit, err
-	}
-	lo, hi := now, now.Add(24*time.Hour+time.Minute)
-	if held, err := over(hi); err != nil || held {
-		return nil, err
-	}
-	for hi.Sub(lo) > time.Minute {
-		mid := lo.Add(hi.Sub(lo) / 2)
-		held, err := over(mid)
-		if err != nil {
-			return nil, err
-		}
-		if held {
-			lo = mid
-		} else {
-			hi = mid
-		}
-	}
-	return &hi, nil
+	release := h.OpenedAt.Add(TripHold)
+	return &release
 }
 
 func (a *Admissions) counts(ctx context.Context, q *gen.Queries, sc breakerScope, now, hourSince, daySince time.Time) (int64, int64, error) {

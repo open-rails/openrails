@@ -45,10 +45,9 @@ type DestructiveHold struct {
 	Ceiling    int64             `json:"ceiling"`
 	OpenedAt   time.Time         `json:"opened_at"`
 	ClearedAt  *time.Time        `json:"cleared_at"`
-	// EndsAt is when an open trip's windows roll back under quota should
-	// nothing more be counted, to the minute: the next destructive action
-	// then ends it. Null once it ended, for an erasure hold, and while
-	// actions in flight alone keep it over quota.
+	// EndsAt is when an open trip releases by itself, a day after it
+	// tripped: the next destructive action then ends it. Null once it ended,
+	// and for an erasure hold, which holds until a person clears it.
 	EndsAt *time.Time `json:"ends_at"`
 }
 

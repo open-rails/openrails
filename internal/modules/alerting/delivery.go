@@ -91,7 +91,7 @@ func (s *Service) Deliver(ctx context.Context, a DeliveryArgs) error {
 	case a.Hold != nil:
 		h := a.Hold
 		alert = Alert{Title: "Destructive actions tripped their breaker", Severity: SeverityCritical,
-			Summary:       fmt.Sprintf("The %s destructive-action breaker tripped (%s). New destructive actions are refused and irreversible provider writes held until its window rolls back under quota or an authorized operator resets it.", h.Scope, h.ID),
+			Summary:       fmt.Sprintf("The %s destructive-action breaker tripped (%s). New destructive actions are refused and irreversible provider writes held for a day from the trip, unless an authorized operator resets it sooner.", h.Scope, h.ID),
 			DashboardLink: s.opsLink("destructive_hold=" + h.ID.String()), FiredAt: h.OpenedAt}
 		key = "destructive-hold:" + h.ID.String()
 	case a.PSP != nil:

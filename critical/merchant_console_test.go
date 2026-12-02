@@ -637,12 +637,12 @@ products:
 		}
 		gammas := accessGrants(t, gamma, 2, "gamma-access")
 		require.NoError(t, revokeAccess(t.Context(), gamma, gammas[0]))
-		filled := a.clock.Now()
 		requireCode(t, revokeAccess(t.Context(), gamma, gammas[1]), billing.CodeRateLimitExceeded)
-		require.Equal(t, gamma.MerchantID(), onlyTrip(t, a.alpha).MerchantID, "alpha lists gamma's deployment trip")
+		trip := onlyTrip(t, a.alpha)
+		require.Equal(t, gamma.MerchantID(), trip.MerchantID, "alpha lists gamma's deployment trip")
 
 		staff := consoleStaff(t, a, "console-config-reader", billing.MerchantConfigRead)
-		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "filled": filled.Format(time.RFC3339Nano)}, nil,
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "tripped": trip.OpenedAt.Format(time.RFC3339Nano)}, nil,
 			"console-holds-show-the-deployments-trip-and-when-it-ends")
 		require.NotZero(t, counts["GET /v1/merchant/destructive-holds"])
 		require.Empty(t, writes(counts), "looking writes nothing")

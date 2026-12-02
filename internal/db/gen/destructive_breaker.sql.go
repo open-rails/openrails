@@ -207,21 +207,21 @@ func (q *Queries) DestructiveAnyMerchantActivityAtLeast(ctx context.Context, arg
 	return reached, err
 }
 
-const endRecoveredDestructiveHold = `-- name: EndRecoveredDestructiveHold :one
+const endElapsedDestructiveHold = `-- name: EndElapsedDestructiveHold :one
 UPDATE billing.destructive_holds SET cleared_at=$1::timestamptz
 WHERE merchant_id=$2::uuid AND id=$3::uuid AND cleared_at IS NULL AND scope<>'erasure'
 RETURNING merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason
 `
 
-type EndRecoveredDestructiveHoldParams struct {
-	Now        time.Time
+type EndElapsedDestructiveHoldParams struct {
+	At         time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-// A trip whose windows rolled back under quota ends with no person.
-func (q *Queries) EndRecoveredDestructiveHold(ctx context.Context, arg EndRecoveredDestructiveHoldParams) (BillingDestructiveHold, error) {
-	row := q.db.QueryRow(ctx, endRecoveredDestructiveHold, arg.Now, arg.MerchantID, arg.ID)
+// A trip ends with no person at its release, a day after it opened.
+func (q *Queries) EndElapsedDestructiveHold(ctx context.Context, arg EndElapsedDestructiveHoldParams) (BillingDestructiveHold, error) {
+	row := q.db.QueryRow(ctx, endElapsedDestructiveHold, arg.At, arg.MerchantID, arg.ID)
 	var i BillingDestructiveHold
 	err := row.Scan(
 		&i.MerchantID,

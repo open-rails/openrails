@@ -80,9 +80,9 @@ WHERE scope_key=sqlc.arg(scope_key)::text AND cleared_by_id IS NOT NULL;
 SELECT * FROM billing.destructive_holds WHERE scope_key=ANY(sqlc.arg(scope_keys)::text[]) AND cleared_at IS NULL
 ORDER BY opened_at,id;
 
--- A trip whose windows rolled back under quota ends with no person.
--- name: EndRecoveredDestructiveHold :one
-UPDATE billing.destructive_holds SET cleared_at=sqlc.arg(now)::timestamptz
+-- A trip ends with no person at its release, a day after it opened.
+-- name: EndElapsedDestructiveHold :one
+UPDATE billing.destructive_holds SET cleared_at=sqlc.arg(at)::timestamptz
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND cleared_at IS NULL AND scope<>'erasure'
 RETURNING *;
 

@@ -186,8 +186,8 @@ const (
 
 // Hold is a breaker trip or an erasure hold. MerchantID is the triggering
 // merchant, not the authority boundary of a deployment trip. ClearedBy is
-// the person who reset it; a trip whose windows rolled back under quota ended
-// with none. EndsAt is when an open trip's windows roll back (endsAt).
+// the person who reset it; a trip released a day after it opened ended with
+// none. EndsAt is when an open trip releases (endsAt).
 type Hold struct {
 	ID           uuid.UUID
 	MerchantID   uuid.UUID
@@ -221,8 +221,7 @@ var (
 )
 
 // HeldRetryAfter is the Retry-After of a refused action's 429: when to look
-// again, as a trip ends once its windows roll back under quota or a person
-// resets it.
+// again, as a person may reset a trip before its day ends.
 const HeldRetryAfter = time.Hour
 
 // HeldError refuses a destructive action while its scope is tripped. It is
