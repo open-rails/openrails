@@ -371,7 +371,7 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 		if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, billing.InvoiceHostEvent{}); err != nil {
 			return err
 		}
-		return notificationinbox.WithdrawInvoice(ctx, d, before)
+		return notificationinbox.ResolveInvoice(ctx, d, before)
 	})
 	if err != nil {
 		return nil, err

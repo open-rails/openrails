@@ -54,10 +54,14 @@ func DocumentOf(name string, value any, revision int64) Document {
 			d.Fields[field] = jsonValue(map[string]any{"name": hook.Name, "format": hook.Format, "enabled": hook.Enabled})
 			d.Secrets[field+".url"] = hook.URL
 		}
+		if n := v.Notifications; n != nil {
+			d.Fields["notifications"] = jsonValue(map[string]any{"url": n.URL, "producer": n.Producer})
+			d.Secrets["notifications.secrets.signing_secret"] = n.Secrets.SigningSecret
+		}
 		if v.Secrets.SCIMToken != "" {
 			secrets = map[string]string{"scim_token": v.Secrets.SCIMToken}
 		}
-		v.AlertWebhooks, v.Secrets = nil, MerchantSecrets{}
+		v.AlertWebhooks, v.Notifications, v.Secrets = nil, nil, MerchantSecrets{}
 		fields = objectFields(v)
 	case billing.MessageSettings:
 		// One field per event type and per layout language.

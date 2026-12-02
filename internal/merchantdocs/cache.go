@@ -542,6 +542,17 @@ func (c *Cache) StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]
 	return set.Merchant.Value.Currencies, nil
 }
 
+// MerchantNotifications is where the merchant document sends its customers'
+// notices; nil when it names nowhere.
+func (c *Cache) MerchantNotifications(ctx context.Context, id billing.MerchantID) (*billing.NotificationsConfig, error) {
+	set, err := c.Get(ctx, id)
+	if err != nil || set.Merchant.Value.Notifications == nil {
+		return nil, err
+	}
+	n := *set.Merchant.Value.Notifications
+	return &n, nil
+}
+
 func (c *Cache) MerchantSettings(ctx context.Context, id billing.MerchantID) (string, billing.MerchantSettings, error) {
 	set, err := c.Get(ctx, id)
 	if err != nil {

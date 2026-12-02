@@ -28,6 +28,9 @@ func CheckManifestDeclaration(slug string, t billing.MerchantDocument) error {
 		}
 		t.PSPs[key] = normalized
 	}
+	if err := config.ValidateNotifications(t.Notifications); err != nil {
+		return fmt.Errorf("merchant %q %w", slug, err)
+	}
 	return nil
 }
 

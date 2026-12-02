@@ -9,6 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/disputes"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	vaultapi "github.com/hashicorp/vault/api"
@@ -99,7 +100,7 @@ type runtimeOverrides struct {
 	EmailSender          config.EmailSender
 	MessageRenderer      func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)
 	UserInfo             userinfo.Lookup
-	Notifications        *config.NotificationChannel
+	Notifications        config.NotificationChannels
 	Migrations           fs.FS
 	Vault                *vaultapi.Client
 	ClickHouse           driver.Conn
@@ -192,12 +193,12 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		}
 		database.SetEventStore(events)
 	}
-	if overrides != nil && overrides.Notifications != nil {
-		if overrides.Notifications.Sink == nil || overrides.Notifications.Recipient == nil {
-			return nil, fmt.Errorf("notification channel requires a transactional sink and recipient mapping")
-		}
-		database.SetNotifications(overrides.Notifications)
+	var hostNotices config.NotificationChannels
+	if overrides != nil {
+		hostNotices = overrides.Notifications
 	}
+	noticeChannels := notificationinbox.NewChannels(hostNotices, database.MerchantConfig)
+	database.SetNoticeChannels(noticeChannels)
 
 	if overrides != nil && !nilRedis(overrides.Redis) {
 		redisClient = overrides.Redis
@@ -331,14 +332,15 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	moneyCharger := money.NewScopedCharger(database, nil)
 
 	runtime := &Runtime{
-		Log:           logger,
-		EventStore:    events,
-		StripeClients: stripeClients,
-		DB:            database,
-		leaseDB:       leaseDB,
-		RedisClient:   redisClient,
-		Config:        cfg,
-		Clock:         clock,
+		NoticeChannels: noticeChannels,
+		Log:            logger,
+		EventStore:     events,
+		StripeClients:  stripeClients,
+		DB:             database,
+		leaseDB:        leaseDB,
+		RedisClient:    redisClient,
+		Config:         cfg,
+		Clock:          clock,
 
 		ProviderEndpoints: endpoints,
 		// #746: one proxy-aware client-IP resolver, built once from config

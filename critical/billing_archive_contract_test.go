@@ -238,6 +238,7 @@ func TestBillingArchive(t *testing.T) {
 		access, err := target.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"archive:comp"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["archive:comp"])
+		require.Empty(t, customerNoticeJobs(t, targetWorld), "a financial restore queues no notice")
 		require.Empty(t, accountNotices(t, inbox, actor.alice.ID), "a financial restore must not replay old inbox messages")
 		balance(t, target, customer, 12345, 0, 12345)
 		restored, err := target.GetCustomer(t.Context(), customer)

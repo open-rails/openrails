@@ -3,6 +3,25 @@
 SELECT EXISTS (SELECT 1 FROM billing.eventlog_events
                WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::text)::boolean AS found;
 
+-- name: GetNoticeFact :one
+-- A customer fact as its notice job delivers it: recorded_at is the notice's
+-- sequence. An erased or pruned fact delivers nothing.
+SELECT event_type, occurred_at, recorded_at, subject_id::text AS customer_id, data FROM billing.eventlog_events
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::text
+  AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL;
+
+-- name: ListNoticeChanges :many
+-- A customer's facts that may change one notice, newest first: facts of its
+-- kind and its updates and resolutions, naming its subscription or invoice
+-- (by public id). The caller maps each to the notice it changes.
+SELECT id, event_type, data FROM billing.eventlog_events
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subject_id = sqlc.arg(customer_id)::uuid::text
+  AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL
+  AND (event_type = sqlc.arg(kind)::text OR (event_type IN ('notice_updated', 'notice_resolved') AND data->>'notice_kind' = sqlc.arg(kind)::text))
+  AND (data->>'subscription_id' = sqlc.arg(subject)::text OR data->>'invoice_id' = sqlc.arg(subject)::text)
+ORDER BY position DESC
+LIMIT 20;
+
 -- name: GetNotificationFactForDelivery :one
 -- An erased or pruned fact has no customer-visible payload to send.
 SELECT data, occurred_at FROM billing.eventlog_events

@@ -3378,14 +3378,6 @@ COMMENT ON TABLE billing.delivery_receipts IS 'CRM delivery outcomes for billing
 CREATE INDEX delivery_receipts_subject_idx ON billing.delivery_receipts (scope_id, subject_id, created_at, id);
 CREATE INDEX delivery_receipts_created_at_idx ON billing.delivery_receipts (scope_id, created_at, id);
 
-CREATE TABLE billing.notification_versions (
-    recipient uuid NOT NULL,
-    id text NOT NULL CHECK (octet_length(id) BETWEEN 1 AND 512),
-    version bigint NOT NULL CHECK (version > 0),
-    PRIMARY KEY (recipient, id)
-);
-COMMENT ON TABLE billing.notification_versions IS 'User Intelligence''s inbox queue (notify/river): the last version it numbered for each customer notice OpenRails publishes or withdraws, by inbox recipient. Written only by the queue in the billing transaction; erased with its recipient.';
-
 CREATE TABLE billing.eventlog_streams (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,
     epoch uuid NOT NULL DEFAULT uuidv7(),
@@ -3397,7 +3389,7 @@ CREATE TABLE billing.eventlog_streams (
     PRIMARY KEY (merchant_id)
 );
 COMMENT ON TABLE billing.eventlog_streams IS 'Each merchant''s event stream, created when it is registered: its epoch, head and prune floor, and the lock appends take.';
-COMMENT ON COLUMN billing.eventlog_streams.recorded_at IS 'When its last fact was recorded; a later one is recorded no earlier.';
+COMMENT ON COLUMN billing.eventlog_streams.recorded_at IS 'When its last fact was recorded; the next is recorded at least a microsecond later, so recorded_at orders a merchant''s facts in commit order.';
 
 CREATE TABLE billing.eventlog_events (
     merchant_id uuid NOT NULL REFERENCES billing.eventlog_streams (merchant_id) ON DELETE CASCADE,

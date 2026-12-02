@@ -68,3 +68,10 @@ messages:
         {{template "body" .}}
         -- {{.Merchant.Name}}
 # guide:end
+# guide:notifications
+notifications:
+  url: https://accounts.example/api/inbox # where the inbox handler is mounted; https, or http on loopback
+  producer: billing # OpenRails' producer name there
+  secrets:
+    signing_secret: whsec_eW91ci0yNC10by02NC1yYW5kb20tYnl0ZXM= # whsec_ and the base64 of 24-64 random bytes
+# guide:end

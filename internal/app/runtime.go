@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/disputes"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/captcha"
@@ -147,6 +148,8 @@ type Runtime struct {
 	EmailSender config.EmailSender
 	// Messages sends customers their billing messages.
 	Messages *messages.Service
+	// NoticeChannels are where each merchant's customer notices go.
+	NoticeChannels *notificationinbox.Channels
 
 	EntitlementService   *entitlements.EntitlementService
 	ProductAccessService *productaccess.Service

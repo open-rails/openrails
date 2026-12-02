@@ -473,7 +473,7 @@ type BillingEventlogStream struct {
 	HeadID        *string
 	PrunedThrough int64
 	PrunedID      *string
-	// When its last fact was recorded; a later one is recorded no earlier.
+	// When its last fact was recorded; the next is recorded at least a microsecond later, so recorded_at orders a merchant's facts in commit order.
 	RecordedAt *time.Time
 }
 
@@ -777,7 +777,7 @@ type BillingMerchantConfigChange struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	OccurredAt time.Time
-	// staff:<invoker>, customer:<invoker>, or system, file or vault.
+	// staff:<invoker>, customer:<invoker>, provider:<rail>, or system, file or vault.
 	Actor      string
 	Source     string
 	ObjectType string
@@ -869,11 +869,28 @@ type BillingMrrLog struct {
 	RiskReason *string
 }
 
-// User Intelligence's inbox queue (notify/river): the last version it numbered for each customer notice OpenRails publishes or withdraws, by inbox recipient. Written only by the queue in the billing transaction; erased with its recipient.
-type BillingNotificationVersion struct {
-	Recipient uuid.UUID
-	ID        string
-	Version   int64
+// History of every write OpenRails sends to a PSP or card vault: one row per phase (attempting, succeeded, failed...), the first written before the call. Retention: rows are deleted 25 months (761 days) after occurred_at.
+type BillingOperationLog struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	OccurredAt time.Time
+	// Who wanted the operation: staff:<invoker>, customer:<invoker>, provider:<rail> or system.
+	Actor      string
+	Source     string
+	ObjectType string
+	// The provider intent's id; an entry whose intent was never recorded names itself.
+	ObjectID string
+	Action   string
+	// The intent's kind, attempt, origin, executor, idempotency key and scrubbed outcome; never credentials, card data or provider bodies.
+	Changes   []byte
+	Reason    *string
+	RequestID *string
+	// The provider intent the entry belongs to; kept after retention deletes the intent.
+	OperationID    *uuid.UUID
+	Rail           string
+	PspID          *uuid.UUID
+	CustodianID    *uuid.UUID
+	SubscriptionID *uuid.UUID
 }
 
 // Problems needing attention or a decision (a mismatch with a PSP, a stuck operation, a proposed fix...), one incident per cause, with its alerts and resolution; its records are in operator_finding_records. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
@@ -1322,7 +1339,7 @@ type BillingProviderCycleReceipt struct {
 	Approved                bool
 }
 
-// Queue of writes OpenRails must make at a PSP or card vault (cancel, refund, update a card...), each run once per idempotency key and tracked to a verified result; a row is the record of its write: what, where, who asked, when it ran and its outcome. Retention: finished intents that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an intent that moved or refused money, enrolled a membership or erased a card is permanent.
+// Queue of writes OpenRails must make at a PSP or card vault (cancel, refund, update a card...), each run once per idempotency key and tracked to a verified result. Retention: finished intents that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an intent that moved or refused money, enrolled a membership or erased a card is permanent.
 type BillingProviderIntent struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -1338,7 +1355,7 @@ type BillingProviderIntent struct {
 	Status         string
 	Attempts       int32
 	NextAttemptAt  time.Time
-	// An in_flight intent, claimed in a commit before its provider call, becomes unknown_needs_verify past its lease; a provider read settles it before any retry.
+	// An in_flight intent past its lease becomes unknown_needs_verify; a provider read settles it before any retry.
 	LeaseExpiresAt *time.Time
 	// user and admin intents run under limited writes; system intents need full.
 	Origin       string
@@ -1349,13 +1366,12 @@ type BillingProviderIntent struct {
 	LastFailureReason *string
 	// Past it the intent expires with a finding instead of firing stale; NULL leaves relevance to the type.
 	ExpiresAt *time.Time
-	// How the terminal status was established. Success slims it to the provider's pointers and an operator's resolution unless its handler keeps it.
+	// How the terminal status was established.
 	ResultEvidence []byte
 	CreatedAt      time.Time
-	// When OpenRails recorded the provider's confirmation that the write took effect.
-	ExecutedAt *time.Time
-	UpdatedAt  time.Time
-	PspID      *uuid.UUID
+	ExecutedAt     *time.Time
+	UpdatedAt      time.Time
+	PspID          *uuid.UUID
 	// Set for a custodian-addressed intent (the batch account updater).
 	CustodianID *uuid.UUID
 	// Whose authority produced a user or admin intent.
@@ -1369,12 +1385,6 @@ type BillingProviderIntent struct {
 	// When a person approved this system operation; it then runs as that person's request.
 	ApprovedAt *time.Time
 	ApprovedBy *string
-	// Why the approver approved it. A revive, or a re-enqueue that changes its terms, clears the approval.
-	ApprovalReason *string
-	// When a person last canceled or denied it before it ran; a revive keeps it, with canceled_by and cancel_reason.
-	CanceledAt   *time.Time
-	CanceledBy   *string
-	CancelReason *string
 	// When the destructive-action breaker admitted the customer's own card removal this operation is, on the application's clock: the breaker counts the removal by it.
 	AdmittedAt *time.Time
 	// The cause the operation waits on (blocks.Cause: merchant.readonly, breaker:<scope>, psp.credentials:<psp>...): it has no next attempt of its own until the cause's release wakes it.

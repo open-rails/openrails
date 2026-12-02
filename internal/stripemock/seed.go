@@ -259,6 +259,20 @@ func (m *Mock) RenewSubscription(sub string, paid bool) Object {
 	return clone(m.invoiceLocked(sub, amount, paid))
 }
 
+// CollectRetry is Stripe's retry collecting the subscription's latest
+// invoice: paid, the subscription active again. It returns the invoice.
+func (m *Mock) CollectRetry(sub string) Object {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.subs[sub]
+	inv := s["latest_invoice"].(Object)
+	if inv["status"] != "paid" {
+		m.payInvoiceLocked(inv)
+	}
+	s["status"] = "active"
+	return clone(inv)
+}
+
 // ChargeInvoiceItem is Stripe invoicing a one-off item on price to the
 // subscription's customer, paid at once; it returns the invoice.
 func (m *Mock) ChargeInvoiceItem(sub, price string, amount int64) Object {

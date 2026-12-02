@@ -179,7 +179,7 @@ func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount 
 	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.paid", now, data); err != nil {
 		return invoice, err
 	}
-	if err := notificationinbox.WithdrawInvoice(ctx, d, before); err != nil {
+	if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {
 		return invoice, err
 	}
 	return invoice, changed(ctx, d, before, invoice, now)
@@ -293,7 +293,7 @@ func VoidInvoice(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now 
 	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, billing.InvoiceHostEvent{}); err != nil {
 		return false, err
 	}
-	if err := notificationinbox.WithdrawInvoice(ctx, d, before); err != nil {
+	if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {
 		return false, err
 	}
 	return true, changed(ctx, d, before, invoice, now)

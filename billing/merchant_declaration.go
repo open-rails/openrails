@@ -28,6 +28,10 @@ type MerchantDocument struct {
 	// its customers a message, and its own templates. A document whose
 	// templates do not render is refused alone. Nil sends the defaults.
 	Messages *MessageSettings `yaml:"messages,omitempty"`
+	// Notifications is where the merchant's customers' account-inbox notices
+	// go: an inbox reached over HTTP. An embedded host's Deps.Notifications
+	// for the merchant takes precedence. Nil sends none.
+	Notifications *NotificationsConfig `yaml:"notifications,omitempty"`
 	// Secrets are the merchant's own credentials.
 	Secrets MerchantSecrets `yaml:"secrets,omitempty"`
 }
@@ -63,6 +67,27 @@ type AlertWebhookConfig struct {
 	Format AlertWebhookFormat `yaml:"format,omitempty"`
 	// Enabled defaults to true.
 	Enabled *bool `yaml:"enabled,omitempty"`
+}
+
+// NotificationsConfig is a merchant's customer-notice destination: a User
+// Intelligence inbox's producer route, each delivery signed per Standard
+// Webhooks with its signing secret. Every customer of the merchant is
+// addressed by its customer ID; the inbox delivers to the users it knows.
+type NotificationsConfig struct {
+	// URL is where the receiving host mounts its inbox handler: https, or
+	// http on a loopback host.
+	URL string `yaml:"url" json:"url"`
+	// Producer is OpenRails' producer name in that inbox.
+	Producer string `yaml:"producer" json:"producer"`
+	// Secrets are the destination's credentials.
+	Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
+}
+
+// NotificationsSecrets are a notice destination's credentials.
+type NotificationsSecrets struct {
+	// SigningSecret is shared with the receiving inbox: whsec_ and the base64
+	// of 24-64 random bytes.
+	SigningSecret string `yaml:"signing_secret" json:"signing_secret"`
 }
 
 // MerchantSecrets are a merchant's own credentials, kept out of version

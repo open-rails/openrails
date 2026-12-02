@@ -21,7 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/notificationinbox"
+	"github.com/open-rails/openrails/internal/notice"
 	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 )
 
@@ -140,7 +140,7 @@ func byDefault(eventType string, data billing.NotificationData) bool {
 	switch {
 	case kind == models.NotificationPremiumEnded:
 		return slices.Contains(confirmedEndings, subscriptions.PremiumEndReason(data.Reason))
-	case notificationinbox.IsPaymentIssue(eventType) && slices.Contains(checkoutSources, data.Source):
+	case notice.IsPaymentIssue(eventType) && slices.Contains(checkoutSources, data.Source):
 		return false
 	case kind == models.NotificationPaymentMethodFailed && data.RecoveryAction == billing.NotificationRecoveryResubscribe:
 		// The failure that ended a subscription: its ending confirms it.

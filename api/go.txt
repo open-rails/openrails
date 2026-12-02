@@ -195,6 +195,7 @@ pkg openrails, method (*Gate) Record(context.Context, billing.UsageParams) error
 pkg openrails, method (*LocalClient) Client() *Client
 pkg openrails, method (*LocalClient) StartRunningChargeTx(context.Context, pgx.Tx, billing.StartRunningChargeParams) (*billing.RunningCharge, error)
 pkg openrails, method (*LocalClient) StopRunningChargeTx(context.Context, pgx.Tx, string, billing.StopRunningChargeParams) (*billing.RunningCharge, error)
+pkg openrails, method (*NotificationChannel) Channel(billing.MerchantID) *NotificationChannel
 pkg openrails, method (*Remote) Close(context.Context) error
 pkg openrails, method (*Remote) Merchant(billing.MerchantID) (*Client, error)
 pkg openrails, method (*Remote) Ready(context.Context) error
@@ -252,7 +253,7 @@ pkg openrails, type Deps struct, Logger *slog.Logger
 pkg openrails, type Deps struct, MerchantGroups billing.MerchantGroupReader
 pkg openrails, type Deps struct, MessageRenderer func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)
 pkg openrails, type Deps struct, NMITransport http.RoundTripper
-pkg openrails, type Deps struct, Notifications *NotificationChannel
+pkg openrails, type Deps struct, Notifications NotificationChannels
 pkg openrails, type Deps struct, Postgres *pgxpool.Pool
 pkg openrails, type Deps struct, PostgresSession *pgxpool.Config
 pkg openrails, type Deps struct, ProviderEndpoints ProviderEndpoints
@@ -296,12 +297,11 @@ pkg openrails, type NMIPSP struct, WebhookOverlapExpiresAt time.Time `psp:"webho
 pkg openrails, type NMIPSP struct, WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
 pkg openrails, type NMIPSP struct, WebhookSigningSecretPrevious string `psp:"secrets.webhook_signing_secret_previous"`
 pkg openrails, type NotificationChannel struct
-pkg openrails, type NotificationChannel struct, Recipient func(context.Context, NotificationRecipient) (string, bool, error)
-pkg openrails, type NotificationChannel struct, Sink notify.Publisher
-pkg openrails, type NotificationRecipient struct
-pkg openrails, type NotificationRecipient struct, CustomerID billing.CustomerID
-pkg openrails, type NotificationRecipient struct, Issuer string
-pkg openrails, type NotificationRecipient struct, MerchantID billing.MerchantID
+pkg openrails, type NotificationChannel struct, Issuers []string
+pkg openrails, type NotificationChannel struct, Merchant billing.MerchantID
+pkg openrails, type NotificationChannel struct, Publisher notify.Publisher
+pkg openrails, type NotificationChannels interface
+pkg openrails, type NotificationChannels interface, Channel(billing.MerchantID) *NotificationChannel
 pkg openrails, type Probe struct
 pkg openrails, type Probe struct, Check func(context.Context) error
 pkg openrails, type Probe struct, Name string
@@ -2923,6 +2923,7 @@ pkg openrails/billing, type MerchantDocument struct, AlertWebhooks []AlertWebhoo
 pkg openrails/billing, type MerchantDocument struct, Custodians Custodians `yaml:"custodians,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, DisplayName string `yaml:"display_name"`
 pkg openrails/billing, type MerchantDocument struct, Messages *MessageSettings `yaml:"messages,omitempty"`
+pkg openrails/billing, type MerchantDocument struct, Notifications *NotificationsConfig `yaml:"notifications,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, PSPs PSPs `yaml:"psps,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, Secrets MerchantSecrets `yaml:"secrets,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, Slug string `yaml:"slug,omitempty"`
@@ -3222,6 +3223,7 @@ pkg openrails/billing, type NotificationData struct, Message string `json:"messa
 pkg openrails/billing, type NotificationData struct, NewAmount *int64 `json:"new_amount,omitempty,string"`
 pkg openrails/billing, type NotificationData struct, NewProduct string `json:"new_product,omitempty"`
 pkg openrails/billing, type NotificationData struct, NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
+pkg openrails/billing, type NotificationData struct, NoticeKind string `json:"notice_kind,omitempty"`
 pkg openrails/billing, type NotificationData struct, OldAmount *int64 `json:"old_amount,omitempty,string"`
 pkg openrails/billing, type NotificationData struct, OverdueAmount *int64 `json:"overdue_amount,omitempty,string"`
 pkg openrails/billing, type NotificationData struct, OverdueInvoices int `json:"overdue_invoices,omitempty"`
@@ -3263,6 +3265,12 @@ pkg openrails/billing, type NotificationEvent struct, Optional bool `json:"optio
 pkg openrails/billing, type NotificationID [16]byte
 pkg openrails/billing, type NotificationRecoveryAction string
 pkg openrails/billing, type NotificationRetryStatus string
+pkg openrails/billing, type NotificationsConfig struct
+pkg openrails/billing, type NotificationsConfig struct, Producer string `yaml:"producer" json:"producer"`
+pkg openrails/billing, type NotificationsConfig struct, Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
+pkg openrails/billing, type NotificationsConfig struct, URL string `yaml:"url" json:"url"`
+pkg openrails/billing, type NotificationsSecrets struct
+pkg openrails/billing, type NotificationsSecrets struct, SigningSecret string `yaml:"signing_secret" json:"signing_secret"`
 pkg openrails/billing, type OutboxItem struct
 pkg openrails/billing, type OutboxItem struct, LeaseID LeaseID `json:"lease_id"`
 pkg openrails/billing, type OutboxItem struct, Usage LeaseUsage `json:"usage"`

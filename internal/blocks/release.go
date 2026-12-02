@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents/wake"
+	"github.com/open-rails/openrails/internal/notice"
 )
 
 // Release is the fix of cause, in the transaction q runs in: every
@@ -61,12 +62,36 @@ func release(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Ca
 			merchants = append(merchants, row.MerchantID)
 		}
 	}
+	if cause == MerchantReadonly {
+		if err := wakeNotices(ctx, q, merchantID, everywhere); err != nil {
+			return 0, fmt.Errorf("release %s: %w", cause, err)
+		}
+	}
 	for _, mid := range merchants {
 		if err := settle(ctx, q, mid, cause, now); err != nil {
 			return 0, fmt.Errorf("release %s: %w", cause, err)
 		}
 	}
 	return len(rows), nil
+}
+
+// wakeNotices makes the customer notices held for readonly writes (snoozed
+// notice jobs) run now, the merchant's or, everywhere, every merchant's. One
+// running may have read the writes before this change; it waits out its
+// snooze, at most notice's hold cap.
+func wakeNotices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, everywhere bool) error {
+	params := river.NewJobListParams().Kinds(notice.JobKind).States(rivertype.JobStateScheduled)
+	if !everywhere {
+		params = params.Where("args->>'merchant_id' = @merchant_id", river.NamedArgs{"merchant_id": merchantID.String()})
+	}
+	err := db.WakeRiverJobsWith(ctx, q, params, func(*rivertype.JobRow) error { return nil })
+	if errors.Is(err, db.ErrNoRiverProducer) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("wake held notices: %w", err)
+	}
+	return nil
 }
 
 // settle closes the merchant's finding of cause once the cause no longer

@@ -609,6 +609,10 @@ func (c declaredConfig) StoredCurrencies(_ context.Context, id billing.MerchantI
 	return c.declaration(id).Currencies, nil
 }
 
+func (c declaredConfig) MerchantNotifications(_ context.Context, id billing.MerchantID) (*billing.NotificationsConfig, error) {
+	return c.declaration(id).Notifications, nil
+}
+
 // worldStripePSP is the payment world's Stripe PSP.
 func worldStripePSP(t *testing.T, a *authorityWorld) uuid.UUID {
 	t.Helper()
