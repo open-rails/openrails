@@ -146,6 +146,7 @@ func TestPublicCart(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 		require.Nil(t, expired.InvoiceID)
+		requireTypedHostFacts(t, eventLog(t, a.alpha))
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+pending.ID.String()+"/expire", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, expired.ExpiredAt, readCheckout(t, raw).ExpiredAt)

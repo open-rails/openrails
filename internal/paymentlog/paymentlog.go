@@ -7,6 +7,7 @@ package paymentlog
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
@@ -29,9 +32,15 @@ func Changed(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPayme
 	}
 	if p := updated; p != nil && p.Status == "succeeded" && p.Amount > 0 && p.RefundedPaymentID == nil && p.MoneyMovement == "rail" &&
 		(old == nil || old.Status != p.Status) {
+		data, err := json.Marshal(billing.PaymentSettledEvent{PaymentID: billing.PaymentID(p.ID), CustomerID: billing.CustomerID(p.CustomerID),
+			InvoiceID: (*billing.InvoiceID)(p.InvoiceID), SubscriptionID: (*billing.SubscriptionID)(p.SubscriptionID),
+			CheckoutSessionID: (*billing.CheckoutSessionID)(p.CheckoutSessionID), Amount: p.Amount, Currency: catalog.Currency(p.Currency)})
+		if err != nil {
+			return err
+		}
 		amount, currency := p.Amount, p.Currency
 		if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: p.MerchantID, EventType: "payment.settled", SubjectType: "payment",
-			SubjectID: p.ID, PaymentID: &p.ID, Amount: &amount, Currency: &currency, OccurredAt: p.PurchasedAt, DedupeKey: "payment:" + p.ID.String()}); err != nil {
+			SubjectID: p.ID, PaymentID: &p.ID, Amount: &amount, Currency: &currency, OccurredAt: p.PurchasedAt, Data: data, DedupeKey: "payment:" + p.ID.String()}); err != nil {
 			return fmt.Errorf("paymentlog: payment.settled: %w", err)
 		}
 	}

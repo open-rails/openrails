@@ -877,7 +877,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				return false
 			}
 			invoice = rows.Items[0]
-			return invoice.Status == billing.InvoiceComplete
+			return invoice.Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond, "the euro invoice is collected")
 		require.Equal(t, catalog.Currency("EUR"), invoice.Currency)
 		require.EqualValues(t, 30_000_000, invoice.Total)
@@ -982,7 +982,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Eventually(t, func() bool {
 			invoice, err := a.alpha.GetInvoice(t.Context(), first.ID)
-			return err == nil && invoice.Status == billing.InvoiceComplete
+			return err == nil && invoice.Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		p.money(t, 1, 3000)
 		status, raw = a.request(t, http.MethodGet, "/v1/me/agreements", a.aliceToken, nil)

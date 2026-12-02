@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -213,11 +214,8 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 }
 
 func sessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, kind billing.HostEventType, invoice *uuid.UUID, at time.Time) error {
-	data := map[string]any{"customer_id": row.CustomerID.String()}
-	if invoice != nil {
-		data["invoice_id"] = billing.InvoiceID(*invoice).String()
-	}
-	body, err := json.Marshal(data)
+	body, err := json.Marshal(billing.CheckoutSessionHostEvent{CheckoutSessionID: billing.CheckoutSessionID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
+		InvoiceID: (*billing.InvoiceID)(invoice), Amount: row.Total, Currency: catalog.Currency(row.Currency)})
 	if err != nil {
 		return err
 	}

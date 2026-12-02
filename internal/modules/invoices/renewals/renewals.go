@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
 )
@@ -25,7 +26,8 @@ func VoidEnded(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) e
 		return fmt.Errorf("renewals: void subscription %s's renewals: %w", s.ID, err)
 	}
 	for _, v := range voided {
-		data, err := json.Marshal(map[string]any{"customer_id": v.CustomerID.String(), "status": "void", "payment_status": "requires_payment_method"})
+		data, err := json.Marshal(billing.InvoiceHostEvent{InvoiceID: billing.InvoiceID(v.ID), CustomerID: billing.CustomerID(v.CustomerID),
+			Status: billing.InvoiceVoid, PaymentStatus: billing.PaymentIntentRequiresPaymentMethod, Amount: v.Total, Currency: catalog.Currency(v.Currency)})
 		if err != nil {
 			return err
 		}

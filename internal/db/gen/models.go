@@ -357,7 +357,7 @@ type BillingEventlogEvent struct {
 	SubjectType string
 	SubjectID   *string
 	Data        []byte
-	// When the customer's erasure cleared the fact's subject and data; its position and id stay for cursors and deduplication, and no read lists it.
+	// When a customer's erasure or merchant purge cleared the fact's subject and data; its position and id stay for cursors and deduplication, and no read lists it.
 	ErasedAt *time.Time
 }
 

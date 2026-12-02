@@ -216,5 +216,6 @@ func TestDelinquency(t *testing.T) {
 		require.Len(t, eventsOf(t, a.alpha, "delinquency.entered"), 1)
 		require.Len(t, eventsOf(t, a.alpha, "delinquency.cleared"), 1)
 		require.Len(t, eventsOf(t, a.alpha, "account_delinquent"), 1)
+		requireTypedHostFacts(t, eventLog(t, a.alpha))
 	})
 }

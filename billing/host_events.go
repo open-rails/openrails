@@ -87,17 +87,32 @@ type BalanceHostEvent struct {
 }
 
 // InvoiceHostEvent is one invoice transition: the invoice's status and its
-// payment's as the transition left them. Number and PaymentID are set on
-// invoice.paid.
+// payment's as the transition left them. Number is set on invoice.paid;
+// PaymentID is set when a payment pays or voids the invoice, except for
+// observed provider bills. Reason is set on invoice.payment_failed.
+// SettlementSource is set on invoice.paid for an observed provider bill.
 type InvoiceHostEvent struct {
-	InvoiceID     InvoiceID           `json:"invoice_id"`
-	CustomerID    CustomerID          `json:"customer_id"`
-	Status        InvoiceStatus       `json:"status"`
-	PaymentStatus PaymentIntentStatus `json:"payment_status"`
-	Total         int64               `json:"total,string"`
-	Currency      catalog.Currency    `json:"currency"`
-	Number        *int64              `json:"number"`
-	PaymentID     *PaymentID          `json:"payment_id"`
+	InvoiceID        InvoiceID           `json:"invoice_id"`
+	CustomerID       CustomerID          `json:"customer_id"`
+	Status           InvoiceStatus       `json:"status"`
+	PaymentStatus    PaymentIntentStatus `json:"payment_status"`
+	Amount           int64               `json:"amount,string"`
+	Currency         catalog.Currency    `json:"currency"`
+	Number           *int64              `json:"number,omitempty"`
+	PaymentID        *PaymentID          `json:"payment_id,omitempty"`
+	Reason           DeclineReason       `json:"reason,omitempty"`
+	SettlementSource string              `json:"settlement_source,omitempty"`
+}
+
+// CheckoutSessionHostEvent is checkout.session.completed or
+// checkout.session.expired: the session's total as it closed. InvoiceID, the
+// invoice it paid, is set on checkout.session.completed.
+type CheckoutSessionHostEvent struct {
+	CheckoutSessionID CheckoutSessionID `json:"checkout_session_id"`
+	CustomerID        CustomerID        `json:"customer_id"`
+	InvoiceID         *InvoiceID        `json:"invoice_id,omitempty"`
+	Amount            int64             `json:"amount,string"`
+	Currency          catalog.Currency  `json:"currency"`
 }
 
 // ProductEntitlementsChangedEvent is one key edit of a product. Holders is how
@@ -115,12 +130,13 @@ type ProductEntitlementsChangedEvent struct {
 // from the authoritative payment row so a host can route the settlement
 // without a second read.
 type PaymentSettledEvent struct {
-	PaymentID      PaymentID        `json:"payment_id"`
-	CustomerID     CustomerID       `json:"customer_id"`
-	InvoiceID      *InvoiceID       `json:"invoice_id,omitempty"`
-	SubscriptionID *SubscriptionID  `json:"subscription_id,omitempty"`
-	Amount         int64            `json:"amount,string"`
-	Currency       catalog.Currency `json:"currency"`
+	PaymentID         PaymentID          `json:"payment_id"`
+	CustomerID        CustomerID         `json:"customer_id"`
+	InvoiceID         *InvoiceID         `json:"invoice_id,omitempty"`
+	SubscriptionID    *SubscriptionID    `json:"subscription_id,omitempty"`
+	CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id,omitempty"`
+	Amount            int64              `json:"amount,string"`
+	Currency          catalog.Currency   `json:"currency"`
 }
 
 type DelinquencyHostEvent struct {

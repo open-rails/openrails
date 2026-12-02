@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ccoveille/go-safecast/v2"
@@ -49,7 +50,12 @@ func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, q
 		err = expired()
 	}
 	if errors.Is(err, shared.ErrInvalidQuery) {
-		err = apperr.Invalidf("%v", err)
+		param := "type"
+		if query.Limit < 0 || query.Limit > shared.MaxLimit {
+			param = "limit"
+		}
+		msg := strings.TrimPrefix(err.Error(), shared.ErrInvalidQuery.Error()+": ")
+		err = apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, msg).WithParam(param)
 	}
 	out := billing.EventPage{Events: []billing.Event{}, NextCursor: p.NextCursor, HasMore: p.HasMore, RetentionSeconds: p.RetentionSeconds}
 	for _, e := range p.Events {

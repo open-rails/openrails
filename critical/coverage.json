@@ -5976,6 +5976,31 @@
       "id": "OR-J38-S102",
       "journey": "J38",
       "name": "The same canonical CCBill subscription ID on two subaccounts lands separately and replay preserves each account's subscription, provider spelling and import record"
+    },
+    {
+      "id": "OR-J39-S33",
+      "journey": "J39",
+      "name": "Invalid event queries answer 400 invalid_query naming limit or type without the helpers package prefix, remotely and in process"
+    },
+    {
+      "id": "OR-J39-S34",
+      "journey": "J39",
+      "name": "Pruning skips a merchant whose stream is held, reports its lock timeout and prunes the rest; the held merchant drains once its transaction ends"
+    },
+    {
+      "id": "OR-J39-S35",
+      "journey": "J39",
+      "name": "A cursor past retention expires before and after pruning, a caught-up one reads on, and a pruned fact can be recorded again under the same id"
+    },
+    {
+      "id": "OR-J39-S36",
+      "journey": "J39",
+      "name": "A merchant purge clears notification facts while keeping their positions and ids, and a reader whose cursor rests on one reads on to the host fact"
+    },
+    {
+      "id": "OR-J39-S37",
+      "journey": "J39",
+      "name": "Every host fact decodes into its exported Go type: no field it carries is dropped"
     }
   ]
 }

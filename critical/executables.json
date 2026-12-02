@@ -3844,6 +3844,21 @@
     ],
     "OR-J38-S102": [
       "TestPSPImport/OR-J38-S102/exact-ccbill-identities-stay-in-their-provider-accounts"
+    ],
+    "OR-J39-S33": [
+      "TestEventLog/OR-J39-S33/invalid-event-queries-answer-invalid-query-naming-the-parameter"
+    ],
+    "OR-J39-S34": [
+      "TestEventLog/OR-J39-S34/prune-skips-a-merchant-whose-stream-is-held-and-prunes-the-rest"
+    ],
+    "OR-J39-S35": [
+      "TestEventLog/OR-J39-S35/a-cursor-past-retention-expires-and-a-caught-up-one-reads-on"
+    ],
+    "OR-J39-S36": [
+      "TestEventLog/OR-J39-S36/a-merchant-purge-clears-notification-facts-and-a-reader-reads-on"
+    ],
+    "OR-J39-S37": [
+      "TestEventLog/OR-J39-S37/every-host-fact-decodes-into-its-exported-type"
     ]
   }
 }

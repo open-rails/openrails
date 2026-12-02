@@ -314,5 +314,6 @@ func TestKnownThrough(t *testing.T) {
 		alertsSettled(t, fleet)
 		require.Equal(t, 1, mail.count("PSP data is up to date"))
 		require.Zero(t, troubleNotices(t, a.world, b.customers), "no payment-failed, past-due or cancellation notice")
+		requireTypedHostFacts(t, eventLog(t, a.alpha))
 	})
 }

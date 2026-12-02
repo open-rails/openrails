@@ -389,7 +389,7 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 			return err
 		}
 		invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
-		if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, nil); err != nil {
+		if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, billing.InvoiceHostEvent{}); err != nil {
 			return err
 		}
 		return notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID)
@@ -407,13 +407,13 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 
 // event enqueues one host event of an invoice transition; invoice is the row as
 // the transition leaves it.
-func (s *Service) event(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, extra map[string]any) error {
-	return invoiceEvent(ctx, q, invoice, kind, at, extra)
+func (s *Service) event(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data billing.InvoiceHostEvent) error {
+	return invoiceEvent(ctx, q, invoice, kind, at, data)
 }
 
 // invoiceEvent records one invoice transition as a host event.
-func invoiceEvent(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, extra map[string]any) error {
-	return invoiceevent.Enqueue(ctx, q, invoice, kind, at, extra)
+func invoiceEvent(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data billing.InvoiceHostEvent) error {
+	return invoiceevent.Enqueue(ctx, q, invoice, kind, at, data)
 }
 
 // ExpiryMerchants lists merchants after the cursor with an open checkout
