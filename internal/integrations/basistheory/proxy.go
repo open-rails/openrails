@@ -105,7 +105,7 @@ func (c *Client) ProxyForm(ctx context.Context, destinationURL string, form url.
 	if destinationURL == "" {
 		return nil, errors.New("basistheory: proxy destination url is required")
 	}
-	if form.Get("type") == "sale" {
+	if strings.EqualFold(strings.TrimSpace(form.Get("type")), "sale") {
 		if err := externalwrite.RequireCharge(ctx, ""); err != nil {
 			return nil, err
 		}

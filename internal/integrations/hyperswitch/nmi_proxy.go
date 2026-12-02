@@ -30,7 +30,7 @@ func (c *Client) ProxyNMI(ctx context.Context, destination, methodID string, for
 	if c.readOnly {
 		return nil, errors.Join(ErrNotDispatched, ErrReadOnly)
 	}
-	if form["type"] == "sale" {
+	if strings.EqualFold(strings.TrimSpace(string(form["type"])), "sale") {
 		if err := externalwrite.RequireCharge(ctx, ""); err != nil {
 			return nil, errors.Join(ErrNotDispatched, err)
 		}

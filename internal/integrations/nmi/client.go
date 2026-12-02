@@ -345,7 +345,7 @@ func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body
 		c.Log.DebugContext(ctx, "NMI direct request blocked: provider is read-only (readonly write posture)", "provider", c.providerName, "request_type", requestType)
 		return "", errors.Join(ErrNotDispatched, ErrProviderReadOnly)
 	}
-	if requestType == "sale" {
+	if strings.EqualFold(requestType, "sale") {
 		if err := externalwrite.RequireChargeAt(ctx, c.accountMerchantID, c.accountPSPID, ""); err != nil {
 			return "", errors.Join(ErrNotDispatched, err)
 		}
