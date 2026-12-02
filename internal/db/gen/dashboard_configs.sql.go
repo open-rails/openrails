@@ -40,7 +40,8 @@ SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_
     (EXISTS (SELECT 1 FROM billing.usage_pending WHERE usage_pending.merchant_id = $1::uuid)
      OR EXISTS (SELECT 1 FROM billing.usage_receipts WHERE usage_receipts.merchant_id = $1::uuid))::boolean AS has_usage,
     EXISTS (SELECT 1 FROM billing.credit_lots WHERE credit_lots.merchant_id = $1::uuid AND funding_source IN ('purchase', 'recurring'))::boolean AS has_credits,
-    EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = $1::uuid AND purchase_number IS NOT NULL)::boolean AS has_checkouts,
+    (EXISTS (SELECT 1 FROM billing.checkout_sessions WHERE merchant_id = $1::uuid)
+     OR EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = $1::uuid AND purchase_number IS NOT NULL))::boolean AS has_checkouts,
     ((SELECT count(DISTINCT (p.product_id, r.key)) FROM billing.prices p
         CROSS JOIN LATERAL (SELECT o.key FROM billing.prices o
           WHERE o.merchant_id = p.merchant_id AND o.product_id = p.product_id
