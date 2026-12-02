@@ -1542,19 +1542,22 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		if _, terminal := subscriptions.TerminalCancelReason(sub); terminal && !reactivated {
 			blocked = subscriptions.ErrTerminalTransitionBlocked
 		}
-		// A read that recorded the rebill before its callback listed it under
-		// this subscription: the callback's attempt is listed then.
+		// A payment of the rebill no attempt records came from a read, which
+		// listed it under this subscription before its callback: the
+		// callback's first attempt is listed then. A redelivered callback
+		// finds its own attempt and stamps nothing.
 		q := d.Gen(ctx)
 		rail := string(models.RailCCBill)
 		prior, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: sub.MerchantID, PspID: &sub.PspID, Channel: "rail", Rail: &rail, TransactionID: transactionID})
 		if err != nil && !db.IsNotFound(err) {
 			return err
 		}
-		listed := err == nil && prior.SubscriptionID != nil && *prior.SubscriptionID == sub.ID
-		if err := attempts.Record(ctx, q, attempts.Attempt{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: rail, Kind: attempts.Rebill, Owner: attempts.OwnerProvider, ProviderSchedule: true, ObservedVia: "webhook", Approved: true, TransactionID: transactionID, Amount: bill.Total, Currency: bill.Currency, At: *at, SubscriptionID: &sub.ID, Renewal: &attempts.Renewal{SubscriptionID: sub.ID, DueAt: bill.PeriodStart}, InvoiceID: nil}); err != nil {
+		read := err == nil && prior.SubscriptionID != nil && *prior.SubscriptionID == sub.ID
+		inserted, err := attempts.Insert(ctx, q, attempts.Attempt{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: rail, Kind: attempts.Rebill, Owner: attempts.OwnerProvider, ProviderSchedule: true, ObservedVia: "webhook", Approved: true, TransactionID: transactionID, Amount: bill.Total, Currency: bill.Currency, At: *at, SubscriptionID: &sub.ID, Renewal: &attempts.Renewal{SubscriptionID: sub.ID, DueAt: bill.PeriodStart}, InvoiceID: nil})
+		if err != nil {
 			return err
 		}
-		if listed {
+		if read && inserted {
 			key := strings.TrimLeft(transactionID, "0")
 			if err := q.StampListedRebills(ctx, gen.StampListedRebillsParams{MerchantID: sub.MerchantID, PspID: sub.PspID, Keys: []string{key},
 				Listings: []string{key + ":" + rails.SubscriptionKey(rail, railSubID)}, ListedAt: prior.CreatedAt}); err != nil {
