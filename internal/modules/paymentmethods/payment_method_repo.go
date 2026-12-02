@@ -149,6 +149,12 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 	if rows < 1 {
 		return errors.New("no rows affected")
 	}
+	// The status the row was stored with: active, or requires_action while
+	// its setup awaits the customer.
+	m.Status = StatusActive
+	if m.SetupRef != "" {
+		m.Status = StatusRequiresAction
+	}
 	return nil
 }
 

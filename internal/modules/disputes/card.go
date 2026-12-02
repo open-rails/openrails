@@ -116,10 +116,47 @@ func ChargeSubscriptions(ctx context.Context, d *db.DB, payment *models.Payment)
 	return ids, nil
 }
 
-// endSubscription cancels a subscription and queues its provider's cancel:
-// at once with its access when revoke, else at period end. A subscription
-// no longer active is left as it is.
-func endSubscription(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, id uuid.UUID, cancelType models.CancelType, revoke bool, cause string) error {
+// stopCharged ends each NMI schedule the charge paid for as its chargeback
+// and queues the schedule's delete: NMI's schedule is what could charge the
+// card again. The notice's own cancel usually ended it already; this finds
+// that done. A replay finds the delete queued. notice marks a stop a
+// provider's notice requires, which runs whatever the merchant's arming.
+func stopCharged(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, payment *models.Payment, dispute billing.DisputeID, notice bool) error {
+	own, err := ChargeSubscriptions(ctx, d, payment)
+	if err != nil {
+		return err
+	}
+	cause := fmt.Sprintf("CHARGEBACK %s of its charge", dispute)
+	stops := intents.NewProviderCancelScheduler(d, intents.OriginProvider, cause)
+	if notice {
+		stops = stops.ForChargeback(dispute.String())
+	}
+	for _, id := range own {
+		sub, err := subscriptions.NewSubscriptionRepo(d).GetByID(ctx, id)
+		if err != nil {
+			return fmt.Errorf("load subscription %s: %w", id, err)
+		}
+		if kind, ok := intents.ProviderCancelType(sub); !ok || kind != intents.TypeNMIDeleteSubscription || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+			continue
+		}
+		queued, err := intents.NMIDeleteQueued(ctx, d, sub)
+		if err != nil {
+			return err
+		}
+		if queued {
+			continue
+		}
+		if err := endSubscription(ctx, d, lc, id, models.CancelTypeChargeback, true, cause, stops); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// endSubscription cancels a subscription and queues its provider's cancel
+// through stops: at once with its access when revoke, else at period end. A
+// subscription no longer active is left as it is.
+func endSubscription(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, id uuid.UUID, cancelType models.CancelType, revoke bool, cause string, stops *intents.ProviderCancelScheduler) error {
 	sub, err := subscriptions.NewSubscriptionRepo(d).GetByID(ctx, id)
 	if err != nil {
 		return fmt.Errorf("load subscription %s: %w", id, err)
@@ -137,7 +174,7 @@ func endSubscription(ctx context.Context, d *db.DB, lc *subscriptions.Subscripti
 	if sub, err = subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id); err != nil {
 		return fmt.Errorf("reload subscription %s: %w", id, err)
 	}
-	if err := intents.NewProviderCancelScheduler(d, intents.OriginProvider, cause).ScheduleProviderCancel(ctx, sub, timeutil.FirstClock(lc.Clock()).Now()); err != nil {
+	if err := stops.ScheduleProviderCancel(ctx, sub, timeutil.FirstClock(lc.Clock()).Now()); err != nil {
 		return fmt.Errorf("queue provider cancel for %s: %w", id, err)
 	}
 	return nil

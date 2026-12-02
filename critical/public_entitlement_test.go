@@ -196,7 +196,7 @@ func TestPublicEntitlements(t *testing.T) {
 		require.NotNil(t, pass.EndsAt)
 		require.Equal(t, purchasedAt, pass.StartsAt)
 		require.Equal(t, purchasedAt.Add(24*time.Hour), *pass.EndsAt)
-		require.Equal(t, "moved:"+granted[0].ID.UUID().String(), rest.SourceID)
+		require.Equal(t, "moved:"+granted[0].ID.String(), rest.SourceID)
 		require.Equal(t, *pass.EndsAt, rest.StartsAt)
 		require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), rest.ID, billing.RevokeProductAccessParams{Reason: "Comp withdrawn"}))
 		publicAccess(t, a, a.clock.Now(), true)
@@ -243,7 +243,7 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Equal(t, comp[0].ID, used.ID)
 			require.Equal(t, compAt, used.StartsAt)
 			require.Equal(t, paidAt, *used.EndsAt, "the comp's window ends where the pass begins")
-			rest, ok := windows["moved:"+comp[0].ID.UUID().String()]
+			rest, ok := windows["moved:"+comp[0].ID.String()]
 			require.True(t, ok, "the comp's unused 20 days move after the pass")
 			require.Equal(t, billing.ProductAccessSourceGrant, rest.SourceType)
 			require.Equal(t, paidEnd, rest.StartsAt)

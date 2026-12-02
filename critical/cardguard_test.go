@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -120,8 +121,8 @@ func TestCardGuard(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &answer))
 			require.Equal(t, billing.CodeInvalidParam, answer.Error.Code, param)
 			require.Equal(t, ptr(param), answer.Error.Param)
-			require.NotContains(t, string(raw), "4111", "the refusal never echoes the number")
-			require.NotContains(t, string(raw), "378282246310005", "the refusal never echoes the number")
+			require.NotContains(t, withoutRequestID(raw), "4111", "the refusal never echoes the number")
+			require.NotContains(t, withoutRequestID(raw), "378282246310005", "the refusal never echoes the number")
 		}
 		calls := len(journal.core.Calls())
 		// A token save carries no card, and an invoice payment names a token:
@@ -196,7 +197,7 @@ func TestCardGuard(t *testing.T) {
 			got := read(raw)
 			require.Equal(t, firewall, got.Error.Message, param)
 			require.Equal(t, ptr(param), got.Error.Param)
-			require.NotContains(t, string(raw), "4111")
+			require.NotContains(t, withoutRequestID(raw), "4111")
 		}
 		passed := func(status int, raw []byte) {
 			t.Helper()
@@ -235,7 +236,7 @@ func TestCardGuard(t *testing.T) {
 		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, map[string]any{"psp_id": psp, "4111111111111111": "x"})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Equal(t, billing.CodeUnknownField, read(raw).Error.Code)
-		require.NotContains(t, string(raw), "4111")
+		require.NotContains(t, withoutRequestID(raw), "4111")
 		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psp,
 			Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4343", Exp: "1235"}), BillingDetails: legit}, map[string]string{"X-E2E-Run-ID": "run-4111111111111111"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -307,3 +308,9 @@ func TestCardGuard(t *testing.T) {
 		}
 	})
 }
+
+// requestIDField is an answer's random request id, which can hold "4111" by
+// chance: echo checks read the answer without it.
+var requestIDField = regexp.MustCompile(`"request_id":"[^"]*"`)
+
+func withoutRequestID(raw []byte) string { return requestIDField.ReplaceAllString(string(raw), "") }

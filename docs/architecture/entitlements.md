@@ -50,7 +50,7 @@ after the customer's live paid windows of the product and starts at once, and
 the free grant time it overlaps moves after it, so a paid pass never uses up a
 comp (`Access.MoveGrantsAfter`): a grant not yet started moves whole; a started
 one ends where the purchase begins and its rest is a new grant whose source is
-`moved:` and the window's id. A free timed grant stacks after every live window. A
+`moved:` and the window's public id (`moved:pa_…`). A free timed grant stacks after every live window. A
 subscription period and renewal grace keep their own interval; a replay consults
 only its own source.
 Free grants are `productaccess.Service.GrantProducts`, all or none, once per

@@ -4,6 +4,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -37,11 +38,21 @@ type ProviderCancelScheduler struct {
 	store  *Store
 	origin Origin
 	reason string
+	// chargeback marks the NMI deletes it queues (NMIDeletePayload.Chargeback).
+	chargeback string
 }
 
 // NewProviderCancelScheduler builds the scheduler.
 func NewProviderCancelScheduler(d *db.DB, origin Origin, reason string) *ProviderCancelScheduler {
 	return &ProviderCancelScheduler{db: d, store: NewStore(d), origin: origin, reason: reason}
+}
+
+// ForChargeback is s for the stops a provider's notice of chargeback dispute
+// (dsp_…) requires: its NMI deletes run whatever the merchant's arming.
+func (s *ProviderCancelScheduler) ForChargeback(dispute string) *ProviderCancelScheduler {
+	c := *s
+	c.chargeback = dispute
+	return &c
 }
 
 // WithTx rebinds the scheduler onto the caller's transaction: the intent
@@ -51,7 +62,7 @@ func (s *ProviderCancelScheduler) WithTx(tx pgx.Tx) subscriptions.ProviderCancel
 		return s
 	}
 	txdb := s.db.NewWithPgxTx(tx)
-	return &ProviderCancelScheduler{db: txdb, store: s.store.withTxDB(txdb), origin: s.origin, reason: s.reason}
+	return &ProviderCancelScheduler{db: txdb, store: s.store.withTxDB(txdb), origin: s.origin, reason: s.reason, chargeback: s.chargeback}
 }
 
 // ScheduleProviderCancel queues the cancel of sub's provider schedule, if a
@@ -160,6 +171,7 @@ func (s *ProviderCancelScheduler) ScheduleNMIDelete(ctx context.Context, userID 
 		Payload: NMIDeletePayload{
 			UserID:             userID,
 			RailSubscriptionID: models.DerefStr(sub.RailSubscriptionID),
+			Chargeback:         s.chargeback,
 		},
 		IdempotencyKey: cancelActionKey(ctx, NMIDeleteIdempotencyKey(subscriptionID, sub.PspID, models.DerefStr(sub.RailSubscriptionID))),
 		NextAttemptAt:  runAt.UTC(),
@@ -167,6 +179,20 @@ func (s *ProviderCancelScheduler) ScheduleNMIDelete(ctx context.Context, userID 
 		OriginReason:   s.reason,
 	})
 	return err
+}
+
+// NMIDeleteQueued reports whether sub's NMI delete is queued for its current
+// schedule and not withdrawn, whether or not it has run.
+func NMIDeleteQueued(ctx context.Context, d *db.DB, sub *models.Subscription) (bool, error) {
+	in, err := d.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: sub.MerchantID,
+		IdempotencyKey: NMIDeleteIdempotencyKey(sub.ID, sub.PspID, sub.RailSubscriptionID)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read NMI delete of %s: %w", sub.ID, err)
+	}
+	return in.Status != StatusSuperseded && in.Status != StatusExpired, nil
 }
 
 // CancelNMIDelete supersedes any live deferred-delete intent for the
