@@ -103,7 +103,7 @@ func newRootCmd() *cobra.Command {
 
 	migratePgCmd := &cobra.Command{
 		Use:   "pg",
-		Short: "Apply OpenRails, AuthKit and River migrations",
+		Short: "Apply OpenRails, AuthKit and River migrations, and the event store's with clickhouse",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return applyStandaloneMigrations(cmd.Context(), hostconfig.FromContext(cmd.Context()))
 		},

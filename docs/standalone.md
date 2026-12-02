@@ -1060,7 +1060,7 @@ the merchant the token is bound to.
 |---|---|
 | `openrails run-server [--no-workers] [--merchant-manifest PATH]` | serve the API and work jobs; `--no-workers` serves but is never ready |
 | `openrails run-worker [--merchant-manifest PATH]` | work jobs only |
-| `openrails migrate up`, `openrails migrate pg` | apply OpenRails', AuthKit's and River's migrations |
+| `openrails migrate up`, `openrails migrate pg` | apply OpenRails', AuthKit's and River's migrations, and the event store's when ClickHouse is configured |
 | `openrails migrate status [--json]` | compare the applied ledger with the binary's; non-zero on any mismatch |
 | `openrails version` | the version, commit and build date |
 | `openrails setup-link` | print a single-use link, valid 24 hours, that creates an owner account, replacing a live one; works while operators exist (break-glass) |

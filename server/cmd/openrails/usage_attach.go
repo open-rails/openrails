@@ -19,7 +19,7 @@ import (
 func newUsageCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "usage", Short: "Operate the usage event store"}
 	attach := &cobra.Command{Use: "attach", Args: cobra.NoArgs, Short: "Attach the configured ClickHouse as the event store in place of the one this database recorded",
-		Long: `Attaches the configured ClickHouse (clickhouse.addr, clickhouse.database) as
+		Long: `Attaches the configured ClickHouse (clickhouse.url, including its database path) as
 this database's event store, creating its tables, when the database recorded
 another: an empty or different ClickHouse that New refuses.
 
