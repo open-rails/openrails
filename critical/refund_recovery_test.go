@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -218,10 +219,7 @@ func TestRefundRecovery(t *testing.T) {
 				row := refundOperation(t, a, payment, "unseen", false)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				// Past Stripe's idempotency window the verifier never resends.
-				_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-					" SET created_at = now() - interval '30 hours' WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), row.ID)
-				require.NoError(t, err)
-				a.clock.Advance(20 * time.Minute)
+				a.clock.Advance(34 * time.Hour)
 				row = refundOperation(t, a, payment, "unseen", true)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				require.Contains(t, *row.LastFailureReason, "safe Stripe replay window has closed")
@@ -293,6 +291,70 @@ func TestRefundRecovery(t *testing.T) {
 				require.Empty(t, open.Items)
 			})
 		}
+		t.Run("another-refunds-receipt", func(t *testing.T) {
+			a, p, invoice := purchasedSale(t, func(w *world) { w.clock.Advance(-4 * time.Hour) })
+			payment := *invoice.Payment.PaymentID
+			refundOf := func(key string, want billing.PaymentStatus) {
+				t.Helper()
+				refund, err := a.alpha.RefundPayment(t.Context(), key, payment, billing.RefundPaymentParams{Amount: 3_000_000, Reason: "Part of the order"})
+				require.NoError(t, err)
+				require.Equal(t, want, refund.Status, key)
+			}
+			// A: refunded and recorded.
+			refundOf("recorded", billing.PaymentSucceeded)
+			read, err := a.alpha.GetPayment(t.Context(), payment)
+			require.NoError(t, err)
+			require.Len(t, read.Refunds, 1)
+			recorded := read.Refunds[0].TransactionID
+			require.True(t, strings.HasPrefix(recorded, "re_"), recorded)
+			// B: Stripe made it, its answer was lost; OpenRails holds no receipt.
+			var lost string
+			p.core.Intercept(func(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Path == "/v1/refunds" },
+				func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+					made := serve()
+					var refund struct {
+						ID string `json:"id"`
+					}
+					require.NoError(t, json.NewDecoder(made.Body).Decode(&refund))
+					lost = refund.ID
+					return answer(r, http.StatusServiceUnavailable, `{"error":{"type":"api_error","message":"answer lost"}}`), nil
+				})
+			refundOf("lost", billing.PaymentPending)
+			require.True(t, strings.HasPrefix(lost, "re_"), lost)
+			// C: never sent, and unseen past Stripe's idempotency window.
+			p.core.Intercept(func(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Path == "/v1/refunds" },
+				func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+					return answer(r, http.StatusServiceUnavailable, `{"error":{"type":"api_error","message":"refund unavailable"}}`), nil
+				})
+			refundOf("unseen", billing.PaymentPending)
+			p.core.ClearIntercepts()
+			a.clock.Advance(34 * time.Hour)
+			row := refundOperation(t, a, payment, "unseen", true)
+			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+
+			rt := embedded.Graph(a.engine).Runtime
+			resolve := func(id uuid.UUID, resolution intents.Resolution) error {
+				return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+					_, err := rt.IntentRunner().Resolve(ctx, id, resolution)
+					return err
+				})
+			}
+			// Both are refunds of this charge for C's amount, and neither is C.
+			err = resolve(row.ID, intents.Resolution{ProviderReference: recorded, Actor: "operator", Reason: "Looks like the same refund"})
+			require.ErrorIs(t, err, intents.ErrResolutionRejected)
+			require.ErrorContains(t, err, "already recorded")
+			err = resolve(row.ID, intents.Resolution{ProviderReference: lost, Actor: "operator", Reason: "Looks like the same refund"})
+			require.ErrorIs(t, err, intents.ErrResolutionRejected)
+			require.ErrorContains(t, err, "another OpenRails refund's")
+			require.Equal(t, intents.StatusUnknownNeedsVerify, refundOperation(t, a, payment, "unseen", false).Status, "C is still owed")
+			// B's verifier finds its own refund by key; then nothing at Stripe
+			// is unrecorded and C is released to be refunded again.
+			require.Equal(t, intents.StatusSucceeded, refundOperation(t, a, payment, "lost", true).Status)
+			require.NoError(t, resolve(row.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Stripe lists no refund of C"}))
+			read, err = a.alpha.GetPayment(t.Context(), payment)
+			require.NoError(t, err)
+			require.EqualValues(t, 6_000_000, read.AmountRefunded, "A and B refunded; C's amount is refundable again")
+		})
 	})
 	t.Run("OR-J20-S07/an-nmi-refund-nmi-refuses-is-released-not-held", func(t *testing.T) {
 		for _, profile := range []string{"already-refunded", "gateway-refusal", "duplicate", "unparsed-4xx", "redirect", "rate-limited"} {

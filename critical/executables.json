@@ -4150,7 +4150,8 @@
     "OR-J20-S71": [
       "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator",
       "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator/refunded-in-the-dashboard",
-      "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator/never-sent"
+      "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator/never-sent",
+      "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator/another-refunds-receipt"
     ],
     "OR-J06-S155": [
       "TestMerchantConfigEdits/OR-J06-S155/a-document-with-an-unknown-field-and-a-retired-key-loads-without-them-and-names-each"

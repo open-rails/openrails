@@ -620,6 +620,11 @@ func (h *StripeRefundHandler) Resolve(ctx context.Context, intent gen.BillingPro
 		if err := confirmStripeRefund(re, p); err != nil {
 			return Outcome{}, RejectResolution("%v", err)
 		}
+		// Another refund of the same charge and amount is no receipt of this
+		// one: closing on it would mark this refund paid and never send it.
+		if err := h.unclaimedRefund(ctx, intent, p, re); err != nil {
+			return Outcome{}, err
+		}
 		if err := h.finalize(ctx, intent, p, re.ID); err != nil {
 			return AmbiguousWithEvidence("confirmed refund retained but local finalization failed: "+err.Error(), map[string]any{"provider_refund_id": re.ID}), nil
 		}
@@ -654,6 +659,30 @@ func (h *StripeRefundHandler) Resolve(ctx context.Context, intent gen.BillingPro
 		}
 	}
 	return h.terminally(ctx, intent, p, "operator attested release; Stripe lists no unrecorded refund of the charge", map[string]any{"operator_resolution": OperatorResolutionRecord(ctx)}), nil
+}
+
+// unclaimedRefund refuses a receipt OpenRails already recorded, or one
+// another operation created (its idempotency key in the refund's metadata).
+func (h *StripeRefundHandler) unclaimedRefund(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, re *subscriptions.RefundResult) error {
+	original, err := h.payments().GetByID(ctx, p.OriginalPaymentID)
+	if err != nil {
+		return RejectResolution("load original payment: %v", err)
+	}
+	lookup := ctx
+	if original.PspID != nil {
+		lookup = db.WithPSPID(ctx, *original.PspID)
+	}
+	recorded, err := h.payments().GetByPSPTransactionID(lookup, original.Rail, re.ID)
+	switch {
+	case err == nil:
+		return RejectResolution("OpenRails already recorded Stripe refund %s as payment %s; it is not this operation's receipt", re.ID, billing.PaymentID(recorded.ID))
+	case !db.IsNotFound(err):
+		return RejectResolution("look up Stripe refund %s: %v", re.ID, err)
+	}
+	if key := re.Metadata[subscriptions.StripeRefundMetadataKey]; key != "" && key != intent.IdempotencyKey {
+		return RejectResolution("Stripe refund %s is another OpenRails refund's (%s), not this operation's", re.ID, key)
+	}
+	return nil
 }
 
 // confirmStripeRefund checks that re is a succeeded refund of the payload's

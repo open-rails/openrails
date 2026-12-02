@@ -50,16 +50,7 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
 A retry with the same key reuses the reservation and intent
 (`preparedRefundReplay`); other terms are `idempotency_key_reused`.
 
-- **Stripe** (`StripeRefundHandler`): the intent key is the Stripe
-  `Idempotency-Key`; `Verify` pages the charge's refunds for it
-  (`FindRefundByIdempotencyKey`). A refund it does not find is sent again with
-  the same key only while Stripe still holds the key (`StripeReplaySafe`,
-  counted from the operation's creation); after that it stays
-  `unknown_needs_verify` with a `life.refund.unresolved` finding until its
-  receipt is found or an operator resolves it (`Resolve`): a receipt must be a
-  succeeded refund of the charge for the reserved amount (`GetRefund`), and a
-  release needs Stripe to list no refund of the charge that OpenRails has not
-  recorded (`ListChargeRefunds`). 4xx is terminal, 429 retryable, 5xx ambiguous.
+- **Stripe** (`StripeRefundHandler`): the intent key is the Stripe `Idempotency-Key`; `Verify` pages the charge's refunds for it (`FindRefundByIdempotencyKey`). A refund it does not find is sent again with the same key only while Stripe still holds the key (`StripeReplaySafe`, counted from the operation's creation); after that it stays `unknown_needs_verify` with a `life.refund.unresolved` finding until its receipt is found or an operator resolves it (`Resolve`): a receipt must be a succeeded refund of the charge for the reserved amount (`GetRefund`) that OpenRails has not recorded and whose metadata names no other operation (`unclaimedRefund`), and a release needs Stripe to list no refund of the charge that OpenRails has not recorded (`ListChargeRefunds`). 4xx is terminal, 429 retryable, 5xx ambiguous.
 - **NMI** (`NMIRefundHandler`): no request idempotency, so a second attempt never
   sends again. A refusal NMI answered (a v5 4xx, a decline, or a response 3 the
   gateway did not process, `nmi.ErrSaleRefused`) releases the reservation and

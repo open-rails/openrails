@@ -6465,7 +6465,7 @@
     {
       "id": "OR-J20-S71",
       "journey": "J20",
-      "name": "A Stripe refund unseen past Stripe's idempotency window raises life.refund.unresolved; the operator closes it with a receipt Stripe confirms is a succeeded refund of the charge for the reserved amount, or a release only while Stripe lists no unrecorded refund of the charge"
+      "name": "A Stripe refund unseen past Stripe's idempotency window raises life.refund.unresolved; the operator closes it with a receipt Stripe confirms is a succeeded refund of the charge for the reserved amount that OpenRails has not recorded and no other operation made, or a release only while Stripe lists no unrecorded refund of the charge"
     },
     {
       "id": "OR-J06-S155",
