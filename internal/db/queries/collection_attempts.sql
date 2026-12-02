@@ -4,34 +4,10 @@
 SELECT * FROM billing.collection_attempts WHERE collection_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
   AND deleted_at IS NULL;
 
--- name: UpdateCollectionAttempt :execrows
-UPDATE billing.collection_attempts SET
-    customer_id = sqlc.arg(customer_id)::uuid,
-    rail = sqlc.arg(rail)::text,
-    status = sqlc.arg(status)::text,
-    amount = sqlc.narg(amount)::bigint,
-    currency = sqlc.narg(currency)::text,
-    expires_at = sqlc.narg(expires_at),
-    reference = sqlc.narg(reference),
-    transaction_id = sqlc.narg(transaction_id),
-    payment_id = sqlc.narg(payment_id),
-    subscription_id = sqlc.narg(subscription_id),
-    metadata = sqlc.narg(metadata),
-    rail_fields = sqlc.narg(rail_fields),
-    rail_state = sqlc.narg(rail_state),
-    psp_id = sqlc.arg(psp_id)::uuid,
-    updated_at = sqlc.arg(updated_at)
-WHERE collection_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
-  AND deleted_at IS NULL
-  AND invoice_id IS NOT NULL
-  AND customer_id=sqlc.arg(customer_id)::uuid AND rail=sqlc.arg(rail)::text
-  AND amount IS NOT DISTINCT FROM sqlc.narg(amount)::bigint AND currency IS NOT DISTINCT FROM sqlc.narg(currency)::text
-  AND psp_id=sqlc.arg(psp_id)::uuid;
-
 -- name: BindSolanaCollectionAttempt :execrows
 UPDATE billing.collection_attempts SET
     reference = sqlc.arg(reference),
-    rail_state = sqlc.arg(rail_state),
+    rail_state = COALESCE(rail_state, '{}'::jsonb) || sqlc.arg(rail_state)::jsonb,
     updated_at = sqlc.arg(updated_at)
 WHERE collection_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
   AND rail = 'solana'
@@ -39,6 +15,17 @@ WHERE collection_attempts.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
   AND (reference IS NULL OR reference = sqlc.arg(reference))
   AND (COALESCE(rail_state ->> 'payer', '') = '' OR rail_state ->> 'payer' = sqlc.arg(payer)::text)
   AND deleted_at IS NULL;
+
+-- name: SaveSolanaSubscriptionPDA :execrows
+-- Only the wallet bound to the live reference can prepare its subscription.
+UPDATE billing.collection_attempts
+SET rail_state = jsonb_set(rail_state, '{subscription_pda}', to_jsonb(sqlc.arg(subscription_pda)::text)),
+    updated_at = sqlc.arg(updated_at)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND rail = 'solana' AND status = 'requires_action' AND deleted_at IS NULL
+  AND reference = sqlc.arg(reference)::text
+  AND rail_state ->> 'subscriber_wallet' = sqlc.arg(wallet)::text
+  AND (rail_state ->> 'subscription_pda' IS NULL OR rail_state ->> 'subscription_pda' = sqlc.arg(subscription_pda)::text);
 
 -- Binds a verified landed Solana transaction to the one purchase it settles.
 -- Zero rows: the purchase is already settled by another transaction. A unique

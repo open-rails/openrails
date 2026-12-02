@@ -22,19 +22,6 @@ func NewCollectionAttemptRepo(d *db.DB) *CollectionAttemptRepo {
 	return &CollectionAttemptRepo{db: d}
 }
 
-func collectionAttemptJSONB(s *models.CollectionAttempt) (meta, fields, state []byte, err error) {
-	if meta, err = models.ToJSONB(s.Metadata); err != nil {
-		return nil, nil, nil, err
-	}
-	if fields, err = models.ToJSONB(s.RailFields); err != nil {
-		return nil, nil, nil, err
-	}
-	if state, err = models.ToJSONB(s.RailState); err != nil {
-		return nil, nil, nil, err
-	}
-	return meta, fields, state, nil
-}
-
 func (r *CollectionAttemptRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.CollectionAttempt, error) {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
@@ -48,45 +35,18 @@ func (r *CollectionAttemptRepo) GetByID(ctx context.Context, id uuid.UUID) (*mod
 	return models.CollectionAttemptFromGen(row)
 }
 
-func (r *CollectionAttemptRepo) Update(ctx context.Context, session *models.CollectionAttempt) error {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return queryScopeErr
-	}
-
-	if err := session.ValidateTerms(); err != nil {
-		return err
-	}
-	meta, fields, state, err := collectionAttemptJSONB(session)
+func (r *CollectionAttemptRepo) SaveSolanaSubscriptionPDA(ctx context.Context, id uuid.UUID, reference, wallet, pda string, now time.Time) error {
+	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	rows, err := r.db.Gen(ctx).UpdateCollectionAttempt(ctx, gen.UpdateCollectionAttemptParams{MerchantID: queryMerchant.UUID(),
-		ID:         session.ID,
-		CustomerID: session.CustomerID,
-
-		Rail:           string(session.Rail),
-		Status:         string(session.Status),
-		Amount:         session.Amount,
-		Currency:       session.Currency,
-		ExpiresAt:      session.ExpiresAt,
-		Reference:      session.Reference,
-		TransactionID:  session.TransactionID,
-		PaymentID:      session.PaymentID,
-		SubscriptionID: session.SubscriptionID,
-		Metadata:       meta,
-		RailFields:     fields,
-		RailState:      state,
-		PspID:          session.PspID,
-		UpdatedAt:      models.UpdateTimestamp(session.UpdatedAt),
+	n, err := r.db.Gen(ctx).SaveSolanaSubscriptionPDA(ctx, gen.SaveSolanaSubscriptionPDAParams{
+		MerchantID: mid.UUID(), ID: id, Reference: reference, Wallet: wallet, SubscriptionPda: pda, UpdatedAt: now,
 	})
-	if err != nil {
-		return err
+	if err == nil && n != 1 {
+		return ErrCollectionAttemptConflict
 	}
-	if rows < 1 {
-		return errors.New("no rows affected")
-	}
-	return nil
+	return err
 }
 
 func (r *CollectionAttemptRepo) BindSolanaTransactionRequest(ctx context.Context, session *models.CollectionAttempt, payer string, now time.Time) error {

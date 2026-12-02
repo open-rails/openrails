@@ -651,9 +651,7 @@ func (s *CollectionAttemptService) buildSolanaSubscribeTransaction(ctx context.C
 
 	// Record the PDA for the poller's confirm. The bundle is one-step (init
 	// folded in for a first-time subscriber), so one signature settles it.
-	session.RailState["subscription_pda"] = res.SubscriptionPDA
-	session.UpdatedAt = s.now()
-	if err := s.repo.Update(ctx, session); err != nil {
+	if err := s.repo.SaveSolanaSubscriptionPDA(ctx, session.ID, reference, account, res.SubscriptionPDA, s.now()); err != nil {
 		return nil, err
 	}
 
