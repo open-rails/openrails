@@ -10,7 +10,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
 // UsageAccount is one customer's balance in a currency that usage moved.
@@ -49,7 +49,7 @@ func (s *MoneyService) capacities(ctx context.Context, q *gen.Queries, merchantI
 	if err != nil {
 		return nil, err
 	}
-	accrued, err := ledger.Accrued(ctx, q, merchantID, currency, customers, s.now())
+	accrued, err := balance.Accrued(ctx, q, merchantID, currency, customers, s.now())
 	if err != nil {
 		return nil, err
 	}

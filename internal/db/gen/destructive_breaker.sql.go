@@ -12,19 +12,76 @@ import (
 	"github.com/google/uuid"
 )
 
+const breakerCleanupSpend = `-- name: BreakerCleanupSpend :one
+SELECT count(*) FILTER (WHERE coalesce(executed_at,updated_at)>=$1::timestamptz OR status='in_flight')::bigint AS hourly,
+ count(*)::bigint AS daily
+FROM billing.provider_intents
+WHERE ($2::uuid IS NULL OR merchant_id=$2::uuid)
+  AND destructive_action_id IS NULL AND intent_type=ANY($3::text[]) AND updated_at>=$4::timestamptz
+  AND ((executed_at IS NOT NULL AND executed_at>=$4::timestamptz)
+    OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
+    OR (status='in_flight' AND sent_attempt=attempts))
+`
+
+type BreakerCleanupSpendParams struct {
+	HourSince    time.Time
+	MerchantID   *uuid.UUID
+	CleanupTypes []string
+	DaySince     time.Time
+}
+
+type BreakerCleanupSpendRow struct {
+	Hourly int64
+	Daily  int64
+}
+
+// Decline cleanups (the vaults of declined cards) spend an allowance of their
+// own, so a card-testing flood cannot exhaust the actions' quota.
+func (q *Queries) BreakerCleanupSpend(ctx context.Context, arg BreakerCleanupSpendParams) (BreakerCleanupSpendRow, error) {
+	row := q.db.QueryRow(ctx, breakerCleanupSpend,
+		arg.HourSince,
+		arg.MerchantID,
+		arg.CleanupTypes,
+		arg.DaySince,
+	)
+	var i BreakerCleanupSpendRow
+	err := row.Scan(&i.Hourly, &i.Daily)
+	return i, err
+}
+
 const breakerDeploymentSpend = `-- name: BreakerDeploymentSpend :one
-SELECT count(*) FILTER (WHERE admitted_at >= $1::timestamptz)::bigint AS hourly,
-       count(*)::bigint AS daily
-FROM billing.external_write_admissions
-WHERE class = $2::text AND admitted_at >= $3::timestamptz
-  AND admission_sequence > $4::bigint
+WITH spent AS (
+ SELECT 1 AS units, admitted_at AS at, true AS pending FROM billing.destructive_actions
+ WHERE kind<>'erase_contact'
+   AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=$2::timestamptz))
+ UNION ALL
+ SELECT 1, greatest(admitted_at,finished_at), false FROM billing.destructive_actions
+ WHERE kind<>'erase_contact' AND state='succeeded'
+   AND greatest(admitted_at,finished_at)>=$3::timestamptz
+ UNION ALL
+ SELECT 1, occurred_at, false FROM billing.subscription_changes
+ WHERE kind='status' AND to_status='canceled' AND from_status IS DISTINCT FROM 'canceled'
+   AND origin='user' AND occurred_at>=$3::timestamptz
+ UNION ALL
+ SELECT 1, admitted_at, false FROM billing.provider_intents
+ WHERE admitted_at>=$3::timestamptz
+ UNION ALL
+ SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
+ WHERE destructive_action_id IS NULL AND updated_at>=$3::timestamptz
+   AND origin<>'user' AND intent_type=ANY($4::text[]) AND (
+           (executed_at IS NOT NULL AND executed_at>=$3::timestamptz)
+        OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
+        OR (status='in_flight' AND sent_attempt=attempts))
+)
+SELECT coalesce(sum(units) FILTER (WHERE pending OR at>=$1::timestamptz),0)::bigint AS hourly,
+ coalesce(sum(units),0)::bigint AS daily FROM spent
 `
 
 type BreakerDeploymentSpendParams struct {
-	HourSince  time.Time
-	Class      string
-	DaySince   time.Time
-	ClearAfter int64
+	HourSince     time.Time
+	ReservedSince time.Time
+	DaySince      time.Time
+	WriteTypes    []string
 }
 
 type BreakerDeploymentSpendRow struct {
@@ -35,9 +92,9 @@ type BreakerDeploymentSpendRow struct {
 func (q *Queries) BreakerDeploymentSpend(ctx context.Context, arg BreakerDeploymentSpendParams) (BreakerDeploymentSpendRow, error) {
 	row := q.db.QueryRow(ctx, breakerDeploymentSpend,
 		arg.HourSince,
-		arg.Class,
+		arg.ReservedSince,
 		arg.DaySince,
-		arg.ClearAfter,
+		arg.WriteTypes,
 	)
 	var i BreakerDeploymentSpendRow
 	err := row.Scan(&i.Hourly, &i.Daily)
@@ -45,20 +102,40 @@ func (q *Queries) BreakerDeploymentSpend(ctx context.Context, arg BreakerDeploym
 }
 
 const breakerMerchantSpend = `-- name: BreakerMerchantSpend :one
-SELECT count(*) FILTER (WHERE admitted_at >= $1::timestamptz)::bigint AS hourly,
-       count(*)::bigint AS daily
-FROM billing.external_write_admissions
-WHERE merchant_id = $2::uuid AND class = $3::text
-  AND admitted_at >= $4::timestamptz
-  AND admission_sequence > $5::bigint
+
+WITH spent AS (
+ SELECT 1 AS units, admitted_at AS at, true AS pending FROM billing.destructive_actions
+ WHERE merchant_id=$2::uuid AND kind<>'erase_contact'
+   AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=$3::timestamptz))
+ UNION ALL
+ SELECT 1, greatest(admitted_at,finished_at), false FROM billing.destructive_actions
+ WHERE merchant_id=$2::uuid AND kind<>'erase_contact' AND state='succeeded'
+   AND greatest(admitted_at,finished_at)>=$4::timestamptz
+ UNION ALL
+ SELECT 1, occurred_at, false FROM billing.subscription_changes
+ WHERE merchant_id=$2::uuid AND kind='status' AND to_status='canceled' AND from_status IS DISTINCT FROM 'canceled'
+   AND origin='user' AND occurred_at>=$4::timestamptz
+ UNION ALL
+ SELECT 1, admitted_at, false FROM billing.provider_intents
+ WHERE merchant_id=$2::uuid AND admitted_at>=$4::timestamptz
+ UNION ALL
+ SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
+ WHERE merchant_id=$2::uuid AND destructive_action_id IS NULL AND updated_at>=$4::timestamptz
+   AND origin<>'user' AND intent_type=ANY($5::text[]) AND (
+           (executed_at IS NOT NULL AND executed_at>=$4::timestamptz)
+        OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
+        OR (status='in_flight' AND sent_attempt=attempts))
+)
+SELECT coalesce(sum(units) FILTER (WHERE pending OR at>=$1::timestamptz),0)::bigint AS hourly,
+ coalesce(sum(units),0)::bigint AS daily FROM spent
 `
 
 type BreakerMerchantSpendParams struct {
-	HourSince  time.Time
-	MerchantID uuid.UUID
-	Class      string
-	DaySince   time.Time
-	ClearAfter int64
+	HourSince     time.Time
+	MerchantID    uuid.UUID
+	ReservedSince time.Time
+	DaySince      time.Time
+	WriteTypes    []string
 }
 
 type BreakerMerchantSpendRow struct {
@@ -66,34 +143,85 @@ type BreakerMerchantSpendRow struct {
 	Daily  int64
 }
 
+// The destructive-action breaker counts each action once, from its own
+// record, on the application's clock: an admitted command
+// (destructive_actions, erasures aside; one whatever its targets), a
+// customer's own cancel (its status change), a customer's own card removal
+// (its provider operation's admitted_at), and an irreversible provider write
+// no admitted command owns, once sent. Pending commands count in both windows.
 func (q *Queries) BreakerMerchantSpend(ctx context.Context, arg BreakerMerchantSpendParams) (BreakerMerchantSpendRow, error) {
 	row := q.db.QueryRow(ctx, breakerMerchantSpend,
 		arg.HourSince,
 		arg.MerchantID,
-		arg.Class,
+		arg.ReservedSince,
 		arg.DaySince,
-		arg.ClearAfter,
+		arg.WriteTypes,
 	)
 	var i BreakerMerchantSpendRow
 	err := row.Scan(&i.Hourly, &i.Daily)
 	return i, err
 }
 
-const endRecoveredDestructiveHold = `-- name: EndRecoveredDestructiveHold :one
+const breakerResetAt = `-- name: BreakerResetAt :one
+SELECT coalesce(max(cleared_at),'epoch'::timestamptz)::timestamptz AS reset_at FROM billing.destructive_holds
+WHERE scope_key=$1::text AND cleared_by_id IS NOT NULL
+`
+
+// A person's last reset of a breaker scope restarts its windows.
+func (q *Queries) BreakerResetAt(ctx context.Context, scopeKey string) (time.Time, error) {
+	row := q.db.QueryRow(ctx, breakerResetAt, scopeKey)
+	var reset_at time.Time
+	err := row.Scan(&reset_at)
+	return reset_at, err
+}
+
+const destructiveAnyMerchantActivityAtLeast = `-- name: DestructiveAnyMerchantActivityAtLeast :one
+SELECT EXISTS (
+ SELECT 1 FROM (
+  SELECT s.merchant_id,s.customer_id FROM billing.subscriptions s
+  JOIN billing.prices p ON p.merchant_id=s.merchant_id AND p.id=s.price_id
+  JOIN billing.merchants m ON m.id=s.merchant_id
+  WHERE s.status IN ('active','past_due') AND s.deleted_at IS NULL AND p.amount>0
+    AND m.deleted_at IS NULL AND m.status='active'
+  UNION
+  SELECT p.merchant_id,p.customer_id FROM billing.payments p
+  JOIN billing.merchants m ON m.id=p.merchant_id
+  WHERE p.purchased_at>=$1::timestamptz AND p.status='succeeded'
+    AND p.amount>0 AND p.refunded_payment_id IS NULL AND p.deleted_at IS NULL
+    AND m.deleted_at IS NULL AND m.status='active'
+ ) active GROUP BY merchant_id HAVING count(*)>=$2::bigint
+)::boolean AS reached
+`
+
+type DestructiveAnyMerchantActivityAtLeastParams struct {
+	Since    time.Time
+	Required int64
+}
+
+// Whether some active merchant has at least `required` active customers,
+// reading only as many as that decides.
+func (q *Queries) DestructiveAnyMerchantActivityAtLeast(ctx context.Context, arg DestructiveAnyMerchantActivityAtLeastParams) (bool, error) {
+	row := q.db.QueryRow(ctx, destructiveAnyMerchantActivityAtLeast, arg.Since, arg.Required)
+	var reached bool
+	err := row.Scan(&reached)
+	return reached, err
+}
+
+const endElapsedDestructiveHold = `-- name: EndElapsedDestructiveHold :one
 UPDATE billing.destructive_holds SET cleared_at=$1::timestamptz
 WHERE merchant_id=$2::uuid AND id=$3::uuid AND cleared_at IS NULL AND scope<>'erasure'
 RETURNING merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason
 `
 
-type EndRecoveredDestructiveHoldParams struct {
-	Now        time.Time
+type EndElapsedDestructiveHoldParams struct {
+	At         time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-// A trip whose windows rolled back under quota ends with no person.
-func (q *Queries) EndRecoveredDestructiveHold(ctx context.Context, arg EndRecoveredDestructiveHoldParams) (BillingDestructiveHold, error) {
-	row := q.db.QueryRow(ctx, endRecoveredDestructiveHold, arg.Now, arg.MerchantID, arg.ID)
+// A trip ends with no person at its release, a day after it opened.
+func (q *Queries) EndElapsedDestructiveHold(ctx context.Context, arg EndElapsedDestructiveHoldParams) (BillingDestructiveHold, error) {
+	row := q.db.QueryRow(ctx, endElapsedDestructiveHold, arg.At, arg.MerchantID, arg.ID)
 	var i BillingDestructiveHold
 	err := row.Scan(
 		&i.MerchantID,
@@ -116,31 +244,6 @@ func (q *Queries) EndRecoveredDestructiveHold(ctx context.Context, arg EndRecove
 		&i.ClearedByID,
 		&i.ClearReason,
 	)
-	return i, err
-}
-
-const getExternalWriteAdmission = `-- name: GetExternalWriteAdmission :one
-SELECT kind, target FROM billing.external_write_admissions
-WHERE merchant_id = $1::uuid AND class = $2::text AND operation_key = $3::text
-`
-
-type GetExternalWriteAdmissionParams struct {
-	MerchantID   uuid.UUID
-	Class        string
-	OperationKey string
-}
-
-type GetExternalWriteAdmissionRow struct {
-	Kind   string
-	Target string
-}
-
-// Every logical external operation consumes one unit at its first send admission.
-// Repeated dispatches still check open holds before sending.
-func (q *Queries) GetExternalWriteAdmission(ctx context.Context, arg GetExternalWriteAdmissionParams) (GetExternalWriteAdmissionRow, error) {
-	row := q.db.QueryRow(ctx, getExternalWriteAdmission, arg.MerchantID, arg.Class, arg.OperationKey)
-	var i GetExternalWriteAdmissionRow
-	err := row.Scan(&i.Kind, &i.Target)
 	return i, err
 }
 
@@ -189,29 +292,20 @@ func (q *Queries) ListOpenDestructiveHolds(ctx context.Context, scopeKeys []stri
 	return items, nil
 }
 
-const recordExternalWriteAdmission = `-- name: RecordExternalWriteAdmission :exec
-INSERT INTO billing.external_write_admissions (merchant_id, class, operation_key, kind, target, admitted_at)
-VALUES ($1::uuid, $2::text, $3::text,
-        $4::text, $5::text, $6::timestamptz)
+const stampProviderIntentAdmission = `-- name: StampProviderIntentAdmission :exec
+UPDATE billing.provider_intents SET admitted_at=$1::timestamptz
+WHERE merchant_id=$2::uuid AND id=$3::uuid AND admitted_at IS NULL
 `
 
-type RecordExternalWriteAdmissionParams struct {
-	MerchantID   uuid.UUID
-	Class        string
-	OperationKey string
-	Kind         string
-	Target       string
-	AdmittedAt   time.Time
+type StampProviderIntentAdmissionParams struct {
+	At         time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
 }
 
-func (q *Queries) RecordExternalWriteAdmission(ctx context.Context, arg RecordExternalWriteAdmissionParams) error {
-	_, err := q.db.Exec(ctx, recordExternalWriteAdmission,
-		arg.MerchantID,
-		arg.Class,
-		arg.OperationKey,
-		arg.Kind,
-		arg.Target,
-		arg.AdmittedAt,
-	)
+// The breaker's admission of a customer's own card removal, on the
+// application's clock; a retry keeps the first.
+func (q *Queries) StampProviderIntentAdmission(ctx context.Context, arg StampProviderIntentAdmissionParams) error {
+	_, err := q.db.Exec(ctx, stampProviderIntentAdmission, arg.At, arg.MerchantID, arg.ID)
 	return err
 }

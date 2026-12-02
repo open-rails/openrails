@@ -8,11 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
@@ -89,20 +87,12 @@ func (s *Service) Deliver(ctx context.Context, a DeliveryArgs) error {
 	}
 	var alert Alert
 	var key string
-	actor := destructive.Actor{Issuer: "openrails:automation", ID: "operator_alert"}
 	switch {
 	case a.Hold != nil:
 		h := a.Hold
-		if h.ActorIssuer != "" && h.ActorID != "" {
-			actor = destructive.Actor{Issuer: h.ActorIssuer, ID: h.ActorID, Credential: h.Credential}
-		}
-		alert = Alert{Title: "External writes tripped their breaker", Severity: SeverityCritical,
-			Summary:       fmt.Sprintf("The %s breaker tripped (%s). The affected external activity waits until there is room in its quota or an authorized operator clears the hold.", h.Scope, h.ID),
+		alert = Alert{Title: "Destructive actions tripped their breaker", Severity: SeverityCritical,
+			Summary:       fmt.Sprintf("The %s destructive-action breaker tripped (%s). New destructive actions are refused and irreversible provider writes held for a day from the trip, unless an authorized operator resets it sooner.", h.Scope, h.ID),
 			DashboardLink: s.opsLink("destructive_hold=" + h.ID.String()), FiredAt: h.OpenedAt}
-		if h.Scope == string(destructive.ScopeErasure) {
-			alert.Title = "Contact erasures reached their limit"
-			alert.Summary = fmt.Sprintf("Contact erasures wait for an authorized operator to clear hold %s.", h.ID)
-		}
 		key = "destructive-hold:" + h.ID.String()
 	case a.PSP != nil:
 		alert = s.pspAlert(*a.PSP)
@@ -123,7 +113,7 @@ func (s *Service) Deliver(ctx context.Context, a DeliveryArgs) error {
 	default:
 		return errors.New("operator alert names no source")
 	}
-	return s.deliverOnce(ctx, *a.Channel, alert, actor, key)
+	return s.deliverOnce(ctx, *a.Channel, alert, key)
 }
 
 // episode reads the finding f names; current while f's episode is open,
@@ -192,7 +182,7 @@ func (s *Service) alertEmail(ctx context.Context) (string, error) {
 
 // deliverOnce makes one attempt to send alert to channel; key identifies the
 // alert to a webhook across retries.
-func (s *Service) deliverOnce(ctx context.Context, channel ChannelRef, alert Alert, actor destructive.Actor, key string) error {
+func (s *Service) deliverOnce(ctx context.Context, channel ChannelRef, alert Alert, key string) error {
 	switch {
 	case channel.Type == ChannelEmail:
 		recipient, err := s.alertEmail(ctx)
@@ -206,9 +196,6 @@ func (s *Service) deliverOnce(ctx context.Context, channel ChannelRef, alert Ale
 			return fmt.Errorf("%w: email sender is not configured", ErrUndeliverable)
 		}
 		html, plain := renderEmail(alert)
-		if err := s.admitDelivery(ctx, actor, "send_operator_email", key); err != nil {
-			return err
-		}
 		if err := s.deliverer.email.SendEmail(ctx, recipient, alertTitle(alert), html, plain); err != nil {
 			return errors.New("operator alert email delivery failed")
 		}
@@ -230,11 +217,7 @@ func (s *Service) deliverOnce(ctx context.Context, channel ChannelRef, alert Ale
 		if err = s.outbound.ValidateURL(hook.url); err != nil {
 			return fmt.Errorf("%w: destination refused", ErrUndeliverable)
 		}
-		deliveryKey := key + ":" + hook.ID.String()
-		if err := s.admitDelivery(ctx, actor, "send_operator_webhook", deliveryKey); err != nil {
-			return err
-		}
-		status, err := s.deliverer.post(ctx, hook.url, body, deliveryKey)
+		status, err := s.deliverer.post(ctx, hook.url, body, key+":"+hook.ID.String())
 		if err != nil {
 			return errors.New("operator alert webhook delivery failed")
 		}
@@ -253,26 +236,6 @@ func (s *Service) deliverOnce(ctx context.Context, channel ChannelRef, alert Ale
 		_, err := findings.Clear(ctx, s.db.Gen(ctx), mid.UUID(), undeliverableType, channelSubject(channel))
 		return err
 	})
-}
-
-// admitDelivery counts an attempt because delivery can succeed before the sender returns an error.
-func (s *Service) admitDelivery(ctx context.Context, actor destructive.Actor, kind, target string) error {
-	if s.admissions == nil {
-		return errors.New("operator notification breaker is not wired")
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return err
-	}
-	return s.admissions.AdmitExternalWrite(ctx, destructive.Spend{
-		MerchantID: mid.UUID(), Class: destructive.Email, Units: 1,
-		Actor: actor,
-		Kind:  kind, Target: target,
-	}, "operator_notification:"+id.String(), nil)
 }
 
 // Undeliverable records that alerts cannot reach channel: it cannot deliver

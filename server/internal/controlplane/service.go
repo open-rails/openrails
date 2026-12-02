@@ -270,10 +270,7 @@ func New(logger *slog.Logger, client *authkit.Client, cfg *billing.Config, auth 
 			pattern = re
 		}
 	}
-	naming, err := config.NormalizeNaming(opts.Naming)
-	if err != nil {
-		return nil, fmt.Errorf("controlplane: naming policy: %w", err)
-	}
+	naming := config.NormalizeNaming(opts.Naming)
 	return &ControlPlane{
 		client: client, issuer: strings.TrimSpace(auth.Issuer), registration: auth.Registration,
 		console: opts.Console, secondFactor: auth.TwoFactor != iam.TwoFactorDisabled,

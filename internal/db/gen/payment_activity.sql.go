@@ -11,40 +11,8 @@ import (
 	"github.com/google/uuid"
 )
 
-const addNetworkActivity = `-- name: AddNetworkActivity :exec
-
-INSERT INTO billing.network_activity_daily AS d (merchant_id, psp_id, rail, network, currency, day_at,
-    sales, sales_amount, refunds, refund_amount, chargebacks, chargeback_amount,
-    fraud_chargebacks, fraud_chargeback_amount, fraud_reports, fraud_report_amount)
-SELECT $1::uuid, x.psp_id, x.rail, x.network, x.currency, x.day_at,
-    x.sales, x.sales_amount, x.refunds, x.refund_amount, x.chargebacks, x.chargeback_amount,
-    x.fraud_chargebacks, x.fraud_chargeback_amount, x.fraud_reports, x.fraud_report_amount
-FROM jsonb_to_recordset($2::jsonb) AS x(psp_id uuid, rail text, network text, currency text, day_at timestamptz,
-    sales bigint, sales_amount bigint, refunds bigint, refund_amount bigint, chargebacks bigint, chargeback_amount bigint,
-    fraud_chargebacks bigint, fraud_chargeback_amount bigint, fraud_reports bigint, fraud_report_amount bigint)
-ORDER BY x.psp_id, x.network, x.currency, x.day_at
-ON CONFLICT (merchant_id, psp_id, network, currency, day_at) DO UPDATE SET
-    sales = d.sales + EXCLUDED.sales, sales_amount = d.sales_amount + EXCLUDED.sales_amount,
-    refunds = d.refunds + EXCLUDED.refunds, refund_amount = d.refund_amount + EXCLUDED.refund_amount,
-    chargebacks = d.chargebacks + EXCLUDED.chargebacks, chargeback_amount = d.chargeback_amount + EXCLUDED.chargeback_amount,
-    fraud_chargebacks = d.fraud_chargebacks + EXCLUDED.fraud_chargebacks, fraud_chargeback_amount = d.fraud_chargeback_amount + EXCLUDED.fraud_chargeback_amount,
-    fraud_reports = d.fraud_reports + EXCLUDED.fraud_reports, fraud_report_amount = d.fraud_report_amount + EXCLUDED.fraud_report_amount
-`
-
-type AddNetworkActivityParams struct {
-	MerchantID uuid.UUID
-	Days       []byte
-}
-
-// The card PSP's network activity, written by paymentlog.
-// Folds counts and amounts into each card PSP's day, in key order.
-func (q *Queries) AddNetworkActivity(ctx context.Context, arg AddNetworkActivityParams) error {
-	_, err := q.db.Exec(ctx, addNetworkActivity, arg.MerchantID, arg.Days)
-	return err
-}
-
 const getPaymentForChange = `-- name: GetPaymentForChange :one
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, money_movement, invoice_id, quantity, refund_reason, payment_method_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -87,11 +55,8 @@ func (q *Queries) GetPaymentForChange(ctx context.Context, arg GetPaymentForChan
 		&i.ReversalKind,
 		&i.TokenType,
 		&i.DeletedAt,
-		&i.DestructiveRunID,
-		&i.DestructiveRunClass,
 		&i.MoneyMovement,
 		&i.InvoiceID,
-		&i.LedgerTransferID,
 		&i.Quantity,
 		&i.RefundReason,
 		&i.PaymentMethodID,
@@ -100,7 +65,7 @@ func (q *Queries) GetPaymentForChange(ctx context.Context, arg GetPaymentForChan
 }
 
 const getPaymentsAnyState = `-- name: GetPaymentsAnyState :many
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, money_movement, invoice_id, quantity, refund_reason, payment_method_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 `
 
@@ -148,11 +113,8 @@ func (q *Queries) GetPaymentsAnyState(ctx context.Context, arg GetPaymentsAnySta
 			&i.ReversalKind,
 			&i.TokenType,
 			&i.DeletedAt,
-			&i.DestructiveRunID,
-			&i.DestructiveRunClass,
 			&i.MoneyMovement,
 			&i.InvoiceID,
-			&i.LedgerTransferID,
 			&i.Quantity,
 			&i.RefundReason,
 			&i.PaymentMethodID,
@@ -167,121 +129,9 @@ func (q *Queries) GetPaymentsAnyState(ctx context.Context, arg GetPaymentsAnySta
 	return items, nil
 }
 
-const listDisputesAfter = `-- name: ListDisputesAfter :many
-SELECT merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, evidence_due_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, responded_at, created_at, updated_at FROM billing.disputes
-WHERE merchant_id = $1::uuid AND id > $2::uuid
-ORDER BY id
-LIMIT $3::int
-`
-
-type ListDisputesAfterParams struct {
-	MerchantID uuid.UUID
-	AfterID    uuid.UUID
-	RowLimit   int32
-}
-
-func (q *Queries) ListDisputesAfter(ctx context.Context, arg ListDisputesAfterParams) ([]BillingDispute, error) {
-	rows, err := q.db.Query(ctx, listDisputesAfter, arg.MerchantID, arg.AfterID, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingDispute
-	for rows.Next() {
-		var i BillingDispute
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.PspID,
-			&i.Rail,
-			&i.ProviderRef,
-			&i.CustomerID,
-			&i.PaymentID,
-			&i.Kind,
-			&i.Network,
-			&i.Reason,
-			&i.ReasonCode,
-			&i.ProviderReason,
-			&i.Amount,
-			&i.Currency,
-			&i.Status,
-			&i.DisputedAt,
-			&i.ChargebackAt,
-			&i.EvidenceDueAt,
-			&i.ClosedAt,
-			&i.ReversalPaymentID,
-			&i.RecoveryPaymentID,
-			&i.AbsorbedRefundRef,
-			&i.ObservedVia,
-			&i.RespondedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listFraudReportsAfter = `-- name: ListFraudReportsAfter :many
-SELECT merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, network, fraud_type, actionable, amount, currency, reported_at, action, refund_payment_id, ended_at, responded_at, created_at, updated_at FROM billing.fraud_reports
-WHERE merchant_id = $1::uuid AND id > $2::uuid
-ORDER BY id
-LIMIT $3::int
-`
-
-type ListFraudReportsAfterParams struct {
-	MerchantID uuid.UUID
-	AfterID    uuid.UUID
-	RowLimit   int32
-}
-
-func (q *Queries) ListFraudReportsAfter(ctx context.Context, arg ListFraudReportsAfterParams) ([]BillingFraudReport, error) {
-	rows, err := q.db.Query(ctx, listFraudReportsAfter, arg.MerchantID, arg.AfterID, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingFraudReport
-	for rows.Next() {
-		var i BillingFraudReport
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.PspID,
-			&i.Rail,
-			&i.ProviderRef,
-			&i.CustomerID,
-			&i.PaymentID,
-			&i.Network,
-			&i.FraudType,
-			&i.Actionable,
-			&i.Amount,
-			&i.Currency,
-			&i.ReportedAt,
-			&i.Action,
-			&i.RefundPaymentID,
-			&i.EndedAt,
-			&i.RespondedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listPaymentsAfter = `-- name: ListPaymentsAfter :many
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
+
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, credit_adjustment_units, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, money_movement, invoice_id, quantity, refund_reason, payment_method_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND id > $2::uuid
 ORDER BY id
 LIMIT $3::int
@@ -293,6 +143,7 @@ type ListPaymentsAfterParams struct {
 	RowLimit   int32
 }
 
+// Payments and disputes as paymentlog and a restore read them.
 // A merchant's payments in id order, a page after a cursor: a restore
 // rebuilds what they keep.
 func (q *Queries) ListPaymentsAfter(ctx context.Context, arg ListPaymentsAfterParams) ([]BillingPayment, error) {
@@ -333,11 +184,8 @@ func (q *Queries) ListPaymentsAfter(ctx context.Context, arg ListPaymentsAfterPa
 			&i.ReversalKind,
 			&i.TokenType,
 			&i.DeletedAt,
-			&i.DestructiveRunID,
-			&i.DestructiveRunClass,
 			&i.MoneyMovement,
 			&i.InvoiceID,
-			&i.LedgerTransferID,
 			&i.Quantity,
 			&i.RefundReason,
 			&i.PaymentMethodID,
@@ -353,7 +201,7 @@ func (q *Queries) ListPaymentsAfter(ctx context.Context, arg ListPaymentsAfterPa
 }
 
 const lockDispute = `-- name: LockDispute :one
-SELECT merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, evidence_due_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, responded_at, created_at, updated_at FROM billing.disputes
+SELECT merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, actionable, response, ended_at, responded_at, created_at, updated_at FROM billing.disputes
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -384,12 +232,14 @@ func (q *Queries) LockDispute(ctx context.Context, arg LockDisputeParams) (Billi
 		&i.Status,
 		&i.DisputedAt,
 		&i.ChargebackAt,
-		&i.EvidenceDueAt,
 		&i.ClosedAt,
 		&i.ReversalPaymentID,
 		&i.RecoveryPaymentID,
 		&i.AbsorbedRefundRef,
 		&i.ObservedVia,
+		&i.Actionable,
+		&i.Response,
+		&i.EndedAt,
 		&i.RespondedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,

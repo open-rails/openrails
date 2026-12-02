@@ -8,7 +8,7 @@
 // bounded JSONL stream (internal/archivewire: format Version 4, a header,
 // ordered rows and a footer with the row count and a SHA-256 digest; 1 GiB
 // total, 8 MiB per line) and inserts it in one transaction. Merchant UUID,
-// record IDs, customer subjects, money, ledger history, catalog identities,
+// record IDs, customer subjects, money, balance history, catalog identities,
 // subscription state and provider references are kept; nothing is charged,
 // refunded, rebilled or notified. Not moved: AuthKit identities and
 // authority, credentials and secret storage, River and infrastructure state,

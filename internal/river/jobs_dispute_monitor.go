@@ -14,7 +14,7 @@ import (
 )
 
 // DisputeMonitorWorker evaluates one PSP's dispute monitoring programs after
-// a chargeback, a fraud report or a sale while a finding is open, raising,
+// a chargeback, a fraud warning or a sale while a finding is open, raising,
 // alerting and resolving the findings at their warning and excessive levels.
 type DisputeMonitorWorker struct {
 	WorkerDefaults[disputejob.MonitorArgs]

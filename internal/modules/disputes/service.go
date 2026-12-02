@@ -1,6 +1,8 @@
-// Package disputes records each provider dispute and issuer fraud report,
-// keeps a charged-back card from being charged again, and evaluates the card
-// networks' monitoring programs per PSP, raising findings that alert.
+// Package disputes records every case a processor reports about a charge
+// (inquiries, chargebacks, preventions and issuer fraud warnings), keeps a
+// charged-back card from being charged again, and evaluates the card
+// networks' monitoring programs per PSP from the records, raising findings
+// that alert.
 package disputes
 
 import (
@@ -25,8 +27,8 @@ import (
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/stripefees"
 )
 
 // Service records disputes, responds to them and evaluates the monitoring
@@ -76,9 +78,8 @@ type Report struct {
 	Currency string
 	// DisputedAt is when the case opened at the provider; At when this report
 	// says what it says. Zero is now.
-	DisputedAt    time.Time
-	At            time.Time
-	EvidenceDueAt *time.Time
+	DisputedAt time.Time
+	At         time.Time
 	// Pulled is a report a reconcile pull read, not a provider's notice.
 	Pulled bool
 }
@@ -133,7 +134,7 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 			MerchantID: mid.UUID(), PspID: r.PSPID, Rail: string(r.Rail), ProviderRef: strings.TrimSpace(r.ProviderRef),
 			Kind: string(r.Kind), Network: string(network), Reason: string(reason),
 			ReasonCode: nonEmpty(r.ReasonCode), ProviderReason: nonEmpty(r.ProviderReason),
-			Status: string(r.Status), DisputedAt: disputedAt, EvidenceDueAt: r.EvidenceDueAt, ObservedVia: observedVia(r),
+			Status: string(r.Status), DisputedAt: disputedAt, ObservedVia: observedVia(r),
 		}
 		if r.Payment != nil {
 			params.PaymentID, params.CustomerID = &r.Payment.ID, &r.Payment.CustomerID
@@ -153,7 +154,7 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 		row, err := q.InsertDispute(ctx, params)
 		switch {
 		case err == nil:
-			if err := paymentlog.DisputeChanged(ctx, q, nil, &row); err != nil {
+			if err := stripefees.DisputeChanged(ctx, q, nil, &row); err != nil {
 				return err
 			}
 			out = Case{BillingDispute: row, BecameChargeback: r.Kind == billing.DisputeChargeback}
@@ -161,6 +162,9 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 			existing, err := q.GetDisputeForUpdate(ctx, gen.GetDisputeForUpdateParams{MerchantID: mid.UUID(), PspID: r.PSPID, ProviderRef: params.ProviderRef})
 			if err != nil {
 				return fmt.Errorf("lock dispute %s: %w", params.ProviderRef, err)
+			}
+			if existing.Kind == string(billing.DisputeFraudWarning) {
+				return fmt.Errorf("dispute %s: the PSP reported a fraud warning under the same reference", params.ProviderRef)
 			}
 			if out, err = s.update(ctx, q, existing, r, network, reason, at); err != nil {
 				return err
@@ -171,7 +175,7 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 		if !out.BecameChargeback {
 			// A notice of a pulled chargeback no longer waits for arming.
 			if out.Noticed && out.Kind == string(billing.DisputeChargeback) && out.RespondedAt == nil {
-				return disputejob.QueueProtection(ctx, txDB, mid.UUID(), disputejob.SubjectDispute, out.BillingDispute.ID)
+				return disputejob.QueueProtection(ctx, txDB, mid.UUID(), out.BillingDispute.ID)
 			}
 			return nil
 		}
@@ -182,7 +186,7 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 		if err := raiseCustomerReview(ctx, txDB, out.BillingDispute, note); err != nil {
 			return err
 		}
-		if err := disputejob.QueueProtection(ctx, txDB, mid.UUID(), disputejob.SubjectDispute, out.BillingDispute.ID); err != nil {
+		if err := disputejob.QueueProtection(ctx, txDB, mid.UUID(), out.BillingDispute.ID); err != nil {
 			return err
 		}
 		return disputejob.QueueMonitor(ctx, txDB, mid.UUID(), r.PSPID)
@@ -194,7 +198,7 @@ func (s *Service) update(ctx context.Context, q *gen.Queries, existing gen.Billi
 	next := gen.UpdateDisputeParams{
 		MerchantID: existing.MerchantID, ID: existing.ID, Kind: existing.Kind, Network: existing.Network, Reason: existing.Reason,
 		ReasonCode: existing.ReasonCode, ProviderReason: existing.ProviderReason, Amount: existing.Amount, Currency: existing.Currency,
-		Status: existing.Status, ChargebackAt: existing.ChargebackAt, EvidenceDueAt: existing.EvidenceDueAt, ClosedAt: existing.ClosedAt,
+		Status: existing.Status, ChargebackAt: existing.ChargebackAt, ClosedAt: existing.ClosedAt,
 		ReversalPaymentID: existing.ReversalPaymentID, RecoveryPaymentID: existing.RecoveryPaymentID,
 		ObservedVia: existing.ObservedVia,
 	}
@@ -225,9 +229,6 @@ func (s *Service) update(ctx context.Context, q *gen.Queries, existing gen.Billi
 	if r.Amount > 0 && r.Currency != "" {
 		next.Amount, next.Currency = &r.Amount, &r.Currency
 	}
-	if r.EvidenceDueAt != nil {
-		next.EvidenceDueAt = r.EvidenceDueAt
-	}
 	// A decided case stays decided against a late notice from before the
 	// decision; only a new stage, an inquiry escalated, reopens it.
 	decided := closes(billing.DisputeStatus(existing.Status))
@@ -246,7 +247,7 @@ func (s *Service) update(ctx context.Context, q *gen.Queries, existing gen.Billi
 	if err != nil {
 		return Case{}, fmt.Errorf("update dispute %s: %w", existing.ProviderRef, err)
 	}
-	if err := paymentlog.DisputeChanged(ctx, q, &existing, &row); err != nil {
+	if err := stripefees.DisputeChanged(ctx, q, &existing, &row); err != nil {
 		return Case{}, err
 	}
 	return Case{BillingDispute: row, BecameChargeback: became, Noticed: existing.ObservedVia == "pull" && row.ObservedVia == "notice"}, nil

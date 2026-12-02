@@ -34,7 +34,7 @@ SELECT customer_id, currency FROM billing.running_charges
 WHERE merchant_id=$1::uuid AND stopped_at IS NULL
 UNION
 SELECT customer_id, unit AS currency FROM billing.credit_lots
-WHERE merchant_id=$1::uuid AND expires_at IS NOT NULL AND units_credited > units_debited
+WHERE merchant_id=$1::uuid AND expires_at IS NOT NULL AND units_remaining > 0
 ORDER BY customer_id, currency
 `
 
@@ -96,12 +96,15 @@ func (q *Queries) ListOpenBalanceAlerts(ctx context.Context, arg ListOpenBalance
 }
 
 const listUsageBalanceAccounts = `-- name: ListUsageBalanceAccounts :many
-SELECT a.customer_id::uuid FROM billing.ledger_accounts a
-WHERE a.merchant_id=$1::uuid AND a.customer_id=ANY($2::uuid[])
-  AND a.currency=$3::text AND a.account_type='customer_units'
-  AND (a.credits_posted > 0 OR EXISTS (
+SELECT b.customer_id::uuid FROM billing.balances b
+WHERE b.merchant_id=$1::uuid AND b.customer_id=ANY($2::uuid[])
+  AND b.currency=$3::text
+  AND (EXISTS (
+      SELECT 1 FROM billing.balance_transactions x
+      WHERE x.merchant_id=b.merchant_id AND x.customer_id=b.customer_id AND x.currency=b.currency AND x.amount > 0
+  ) OR EXISTS (
       SELECT 1 FROM billing.running_charges r
-      WHERE r.merchant_id=a.merchant_id AND r.customer_id=a.customer_id AND r.currency=a.currency AND r.stopped_at IS NULL
+      WHERE r.merchant_id=b.merchant_id AND r.customer_id=b.customer_id AND r.currency=b.currency AND r.stopped_at IS NULL
   ))
 `
 
@@ -111,7 +114,7 @@ type ListUsageBalanceAccountsParams struct {
 	Currency    string
 }
 
-// The first usage opens a zero account. A prepaid threshold crossing needs
+// The first usage opens a zero balance. A prepaid threshold crossing needs
 // past funding or an active running charge with its own spending floor.
 func (q *Queries) ListUsageBalanceAccounts(ctx context.Context, arg ListUsageBalanceAccountsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listUsageBalanceAccounts, arg.MerchantID, arg.CustomerIds, arg.Currency)
@@ -121,11 +124,11 @@ func (q *Queries) ListUsageBalanceAccounts(ctx context.Context, arg ListUsageBal
 	defer rows.Close()
 	var items []uuid.UUID
 	for rows.Next() {
-		var a_customer_id uuid.UUID
-		if err := rows.Scan(&a_customer_id); err != nil {
+		var b_customer_id uuid.UUID
+		if err := rows.Scan(&b_customer_id); err != nil {
 			return nil, err
 		}
-		items = append(items, a_customer_id)
+		items = append(items, b_customer_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -152,7 +155,7 @@ func (q *Queries) LockBalanceCustomers(ctx context.Context, arg LockBalanceCusto
 const nextBalanceCreditExpiry = `-- name: NextBalanceCreditExpiry :one
 SELECT expires_at FROM billing.credit_lots
 WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
-  AND unit=$3::text AND expires_at IS NOT NULL AND units_credited > units_debited
+  AND unit=$3::text AND expires_at IS NOT NULL AND units_remaining > 0
 ORDER BY expires_at LIMIT 1
 `
 

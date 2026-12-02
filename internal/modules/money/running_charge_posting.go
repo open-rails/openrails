@@ -9,7 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// A running charge reaches the ledger in the usage postings
+// A running charge reaches the balance in the usage postings
 // (usage_posting.go): the daily one through the accounting zone's last
 // midnight, and the ones before a usage invoice bills, a credit lot it draws
 // is expired, revoked or refunded, or a merchant is purged, through their
@@ -21,7 +21,7 @@ import (
 // leave owed: a usage invoice's line.
 const runningChargeOwedSource = "running_charge"
 
-// ledgerPosting is what a posting's ledger write runs under: accrual is held
+// ledgerPosting is what a posting's balance write runs under: accrual is held
 // as of accruedAsOf, and the lots live just before liveAt are drawn.
 type ledgerPosting struct {
 	accruedAsOf, liveAt time.Time

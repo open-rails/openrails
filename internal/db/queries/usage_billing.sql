@@ -55,11 +55,11 @@ WITH s AS (
 UPDATE billing.money_settings m SET usage_due_at = LEAST(m.usage_due_at, sqlc.arg(now)::timestamptz)
 FROM s
 WHERE m.merchant_id = s.merchant_id AND m.customer_id = s.customer_id AND m.currency = s.currency AND (
-    EXISTS (SELECT 1 FROM billing.ledger_accounts ar
-        WHERE ar.merchant_id=s.merchant_id AND ar.customer_id=s.customer_id AND ar.currency=s.currency AND ar.account_type='customer_owed'
-        AND ar.debits_posted-ar.credits_posted >= s.effective_threshold
-        AND ar.debits_posted-ar.credits_posted > 0
-        AND ar.debits_posted-ar.credits_posted >= COALESCE(s.usage_minimum_invoice_amount,(sqlc.arg(minimums)::jsonb->>s.currency)::bigint,0)
+    EXISTS (SELECT 1 FROM billing.balances ar
+        WHERE ar.merchant_id=s.merchant_id AND ar.customer_id=s.customer_id AND ar.currency=s.currency
+        AND ar.owed >= s.effective_threshold
+        AND ar.owed > 0
+        AND ar.owed >= COALESCE(s.usage_minimum_invoice_amount,(sqlc.arg(minimums)::jsonb->>s.currency)::bigint,0)
         AND EXISTS (SELECT 1 FROM billing.owed_items oi WHERE oi.merchant_id=s.merchant_id AND oi.customer_id=s.customer_id AND oi.currency=s.currency AND oi.invoice_id IS NULL
             HAVING COALESCE(SUM(oi.amount),0) >= GREATEST(1,COALESCE(s.usage_minimum_invoice_amount,(sqlc.arg(minimums)::jsonb->>s.currency)::bigint,0)))) OR
     (s.usage_next_bill_at IS NULL AND EXISTS (SELECT 1 FROM billing.owed_items oi

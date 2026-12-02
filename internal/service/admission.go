@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
@@ -60,6 +61,10 @@ func (s *Service) invokerWastedSpendPolicy(ctx context.Context) ([]abuse.WastedW
 // a window that names no currency is in the policy's policy_currency.
 func (s *Service) customerWastedWindows(ctx context.Context, customer identity.CustomerID, currency string) ([]abuse.WastedWindow, error) {
 	level, err := s.moneyService().TrustLevel(ctx, customer, currency)
+	if errors.Is(err, merchantconfig.ErrTierPending) {
+		// Usage of a customer never evaluated counts in the default tier.
+		level.TrustLevel, err = merchantconfig.DefaultTrustLevel, nil
+	}
 	if err != nil {
 		return nil, err
 	}

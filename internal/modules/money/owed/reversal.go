@@ -3,16 +3,18 @@ package owed
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	unit "github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money/books"
-	"github.com/open-rails/openrails/internal/modules/money/credits"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -20,26 +22,40 @@ import (
 // chargeback reopened: usage billing bills it whatever its minimum.
 const ReopenedSource = "chargeback"
 
-// SyncUsageReversals books, once each and in the order they were stored, the
-// chargebacks and won disputes of a usage invoice payment, in the caller's
-// transaction. A chargeback reopens the owed the payment paid, less what its
-// refunds already gave back: the usage was delivered and the network took the
-// cash back, so the debt stands again, owed again in the units book
-// (owed_reopened), billed at once on a usage invoice whatever its minimum, and
-// receivable again in the general ledger. Its won dispute settles the
-// reopened owed again as funding would, the invoices that claim the customer's
-// debt first; what it brings beyond that is the customer's, credited as a
-// lot at face with a books.dispute.customer_credit finding. A merchant's
-// refund reopens nothing: the refund is the usage's contra revenue. A payment
-// that settled no owed (not a usage invoice's) has nothing to sync.
+// DisputeCreditFindingType is raised when a usage invoice payment's won
+// dispute brings back more than the owed it reopened and the chargeback's
+// loss: the rest is the customer's, credited as a lot at face.
+const DisputeCreditFindingType = "credits.dispute_credit"
+
+// The operations of a usage payment's reversals' movements, at (_,
+// usage_payment:<id>, reversal id[:invoice]).
+const (
+	opChargeback         balance.Operation = "chargeback"
+	opDisputeWonReopened balance.Operation = "dispute_won_reopened"
+)
+
+// SyncUsageReversals records, once each and in the order they were stored,
+// the chargebacks and won disputes of a usage invoice payment, in the
+// caller's transaction. A chargeback reopens the owed the payment paid, less
+// what its refunds already gave back: the usage was delivered and the network
+// took the cash back, so the debt stands again (owed_reopened), billed at once
+// on a usage invoice whatever its minimum. Its won dispute settles the
+// reopened owed again as funding would, the invoices that claim the
+// customer's debt first; what it brings beyond that and the chargeback's
+// loss is the customer's, credited as a lot at face with a
+// credits.dispute_credit finding. A merchant's refund reopens nothing. A
+// payment that settled no owed has nothing to sync.
 func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uuid.UUID, now time.Time) error {
 	q := d.Gen(ctx)
 	p, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: merchantID, ID: paymentID})
-	if err != nil || p.LedgerTransferID == nil || p.RefundedPaymentID != nil || books.CheckCurrency(p.Currency) != nil {
+	if err != nil || p.RefundedPaymentID != nil || unit.IsUnitCode(p.Currency) {
 		return err
 	}
-	paid, err := q.GetUsageRecoveryLedgerTransfer(ctx, gen.GetUsageRecoveryLedgerTransferParams{MerchantID: merchantID, TransferID: *p.LedgerTransferID})
-	if err != nil || paid.TransferType != string(ledger.OwedPayment) {
+	paid, err := q.GetPaymentOwedPayment(ctx, gen.GetPaymentOwedPaymentParams{MerchantID: merchantID, PaymentID: p.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	reversals, err := q.ListUsagePaymentReversals(ctx, gen.ListUsagePaymentReversalsParams{MerchantID: merchantID, PaymentID: p.ID})
@@ -47,69 +63,51 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 		return err
 	}
 	source := "usage_payment:" + p.ID.String()
-	legs, err := q.ListUsagePaymentReopenings(ctx, gen.ListUsagePaymentReopeningsParams{MerchantID: merchantID, Source: source})
+	legs, err := q.ListBalanceTransactionsAtSource(ctx, gen.ListBalanceTransactionsAtSourceParams{MerchantID: merchantID, CustomerID: p.CustomerID, Source: source})
 	if err != nil {
 		return err
 	}
-	// What each reversal already posted in the units book, by reversal.
-	posted := map[string]int64{}
+	// What each reversal already moved of owed, by reversal.
+	posted, done := map[string]int64{}, map[string]bool{}
 	for _, leg := range legs {
 		id, _, _ := strings.Cut(leg.SourceID, ":")
-		posted[id] += leg.Amount
+		posted[id] += max(leg.Owed, -leg.Owed)
+		done[id] = true
 	}
-	// And in the general ledger: a reversal already booked is read as it
-	// posted, never recomputed, so a refund completed after it changes
-	// nothing.
-	glRows, err := q.ListPaymentBooksLegs(ctx, gen.ListPaymentBooksLegsParams{MerchantID: merchantID, PaymentID: p.ID})
-	if err != nil {
-		return err
-	}
-	booked := map[string]*bookedReversal{}
-	for _, row := range glRows {
-		b := booked[row.SourceID]
-		if b == nil {
-			b = &bookedReversal{}
-			booked[row.SourceID] = b
-		}
-		switch typ, op := books.TransferType(row.TransferType), books.Operation(row.Operation); {
-		case typ == books.UsageReopened:
-			b.reopened += row.Amount
-		case typ == books.ChargebackRecognized && row.RevenueScheduleID == nil && op == books.OpChargeback:
-			b.loss += row.Amount
-		case typ == books.DisputeWon && op == books.OpDisputeWonLoss:
-			b.loss += row.Amount
-		}
-	}
-	s := reversalSync{d: d, q: q, l: ledger.New(q, merchantID), gl: books.New(q, merchantID), merchant: merchantID, p: p, source: source, now: now}
+	s := reversalSync{d: d, q: q, book: balance.New(q, merchantID, func() time.Time { return now }), merchant: merchantID, p: p, source: source, now: now}
 	// The owed the payment's chargebacks have reopened, its refunds given
-	// back and its chargebacks lost to chargebacks, as of each reversal in
-	// turn.
+	// back and its chargebacks lost beyond what they reopened, as of each
+	// reversal in turn.
 	var reopened, refunded, lost int64
 	for _, r := range reversals {
 		kind := ""
 		if r.ReversalKind != nil {
 			kind = *r.ReversalKind
 		}
-		units, done := posted[r.ID.String()]
-		b := booked[r.ID.String()]
+		id := r.ID.String()
 		switch {
 		case kind == "refund" && r.Amount < 0:
 			refunded += -r.Amount
-		case kind == "chargeback" && r.Amount < 0 && b != nil:
-			reopened, lost = reopened+b.reopened, lost+b.loss
 		case kind == "chargeback" && r.Amount < 0:
-			owed := min(-r.Amount, max(paid.Amount-reopened-refunded, 0))
-			loss, err := s.chargeback(ctx, r, owed, done)
-			if err != nil {
+			owed := min(-r.Amount, max(-paid.Owed-reopened-refunded, 0))
+			if done[id] {
+				owed = posted[id]
+			} else if err := s.chargeback(ctx, r, owed); err != nil {
 				return err
 			}
-			reopened, lost = reopened+owed, lost+loss
-		case kind == "dispute_reversal" && r.Amount > 0 && b != nil:
-			reopened, lost = reopened-units, lost-b.loss
+			reopened, lost = reopened+owed, lost+(-r.Amount-owed)
 		case kind == "dispute_reversal" && r.Amount > 0:
-			settled, reversed, err := s.recovery(ctx, r, min(r.Amount, reopened), lost, done, units)
-			if err != nil {
-				return err
+			settled := posted[id]
+			if !done[id] {
+				if settled, err = s.recovery(ctx, r, min(r.Amount, reopened)); err != nil {
+					return err
+				}
+			}
+			reversed := min(r.Amount-settled, lost)
+			if excess := r.Amount - settled - reversed; excess > 0 {
+				if err := s.credit(ctx, r, excess); err != nil {
+					return err
+				}
 			}
 			reopened, lost = reopened-settled, lost-reversed
 		}
@@ -117,111 +115,73 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 	return nil
 }
 
-// bookedReversal is what the general ledger holds of one reversal of a
-// usage invoice payment: the owed it reopened, and its chargeback's loss or
-// the loss a recovery gave back.
-type bookedReversal struct{ reopened, loss int64 }
-
 type reversalSync struct {
 	d        *db.DB
 	q        *gen.Queries
-	l        *ledger.Ledger
-	gl       *books.Books
+	book     *balance.Book
 	merchant uuid.UUID
 	p        gen.BillingPayment
 	source   string
 	now      time.Time
 }
 
-// chargeback, one the general ledger has not booked, owes owed again unless
-// its units leg posted, and posts its general-ledger legs, returning its loss
-// to chargebacks.
-func (s reversalSync) chargeback(ctx context.Context, r gen.BillingPayment, owed int64, done bool) (int64, error) {
-	if !done && owed > 0 {
-		if _, err := s.l.ReopenOwed(ctx, s.p.CustomerID, s.p.Currency, owed, ledger.Coord{Operation: books.OpChargeback, Source: s.source, SourceID: r.ID.String()}, s.p.InvoiceID); err != nil {
-			return 0, err
-		}
-		meta, err := json.Marshal(map[string]any{"source": ReopenedSource, "payment_id": s.p.ID.String(), "chargeback_id": r.ID.String()})
-		if err != nil {
-			return 0, err
-		}
-		if err := s.q.InsertPendingOwedItem(ctx, gen.InsertPendingOwedItemParams{ID: uuidutil.NewV7(), MerchantID: s.merchant, CustomerID: s.p.CustomerID,
-			Currency: s.p.Currency, SourceType: string(ledger.OwedReopened), SourceID: r.ID.String(), AccruedAt: s.now, Amount: owed, Metadata: meta,
-			CreatedAt: s.now, UpdatedAt: s.now}); err != nil {
-			return 0, err
-		}
-		// Bill it at once: the customer is never held to debt no invoice lets
-		// them pay.
-		if err := s.q.FlagUsageCollectionDue(ctx, gen.FlagUsageCollectionDueParams{MerchantID: s.merchant, CustomerID: s.p.CustomerID, Currency: s.p.Currency, Now: s.now}); err != nil {
-			return 0, err
-		}
+// chargeback owes owed again and bills it at once.
+func (s reversalSync) chargeback(ctx context.Context, r gen.BillingPayment, owed int64) error {
+	if owed <= 0 {
+		return nil
 	}
-	if err := collectBeforeReopening(ctx, s.q, s.gl, s.p); err != nil {
-		return 0, err
+	if _, err := s.book.Reopen(ctx, s.p.CustomerID, s.p.Currency, owed, balance.Coord{Operation: opChargeback, Source: s.source, SourceID: r.ID.String()}, s.p.InvoiceID); err != nil {
+		return err
 	}
-	unapplied, err := s.q.GetPaymentUnappliedCash(ctx, gen.GetPaymentUnappliedCashParams{MerchantID: s.merchant, PaymentID: s.p.ID})
+	meta, err := json.Marshal(map[string]any{"source": ReopenedSource, "payment_id": s.p.ID.String(), "chargeback_id": r.ID.String()})
 	if err != nil {
-		return 0, err
+		return err
 	}
-	return s.gl.ReopenUsage(ctx, books.UsageReversal{Reversal: r, Original: s.p, Owed: owed, Unapplied: unapplied})
+	if err := s.q.InsertPendingOwedItem(ctx, gen.InsertPendingOwedItemParams{ID: uuidutil.NewV7(), MerchantID: s.merchant, CustomerID: s.p.CustomerID,
+		Currency: s.p.Currency, SourceType: string(balance.OwedReopened), SourceID: r.ID.String(), AccruedAt: s.now, Amount: owed, Metadata: meta,
+		CreatedAt: s.now, UpdatedAt: s.now}); err != nil {
+		return err
+	}
+	// Bill it at once: the customer is never held to debt no invoice lets
+	// them pay.
+	return s.q.FlagUsageCollectionDue(ctx, gen.FlagUsageCollectionDueParams{MerchantID: s.merchant, CustomerID: s.p.CustomerID, Currency: s.p.Currency, Now: s.now})
 }
 
-// recovery, one the general ledger has not booked, settles up to reopened of
-// the owed again unless its units legs posted (units is then what they
-// settled), and posts its general-ledger
-// legs: it gives back up to lost of the chargebacks' loss, and the cash
-// beyond becomes the customer's credit. It returns the owed settled and the
-// loss given back.
-func (s reversalSync) recovery(ctx context.Context, r gen.BillingPayment, reopened, lost int64, done bool, units int64) (settled, reversed int64, err error) {
-	settled = units
-	if !done {
-		recovery := r.ID
-		settled, err = settle(ctx, s.d, s.merchant, s.p.CustomerID, s.p.Currency, reopened, &recovery, s.now, func(amount int64, invoice *uuid.UUID) error {
-			coord := ledger.Coord{Operation: books.OpDisputeWonReopened, Source: s.source, SourceID: r.ID.String()}
-			if invoice != nil {
-				coord.SourceID += ":" + invoice.String()
-			}
-			_, err := s.l.PayOwed(ctx, s.p.CustomerID, s.p.Currency, amount, coord, invoice)
-			return err
-		})
-		if err != nil {
-			return 0, 0, err
+// recovery settles up to reopened of the owed again and returns what it
+// settled.
+func (s reversalSync) recovery(ctx context.Context, r gen.BillingPayment, reopened int64) (int64, error) {
+	recovery := r.ID
+	return settle(ctx, s.d, s.merchant, s.p.CustomerID, s.p.Currency, reopened, &recovery, s.now, func(amount int64, invoice *uuid.UUID) error {
+		coord := balance.Coord{Operation: opDisputeWonReopened, Source: s.source, SourceID: r.ID.String()}
+		if invoice != nil {
+			coord.SourceID += ":" + invoice.String()
 		}
-	}
-	reversed, excess, err := s.gl.ResettleUsage(ctx, books.UsageReversal{Reversal: r, Original: s.p, Owed: settled, Loss: lost})
-	if err != nil || excess <= 0 {
-		return settled, reversed, err
-	}
-	// The cash beyond the owed and the loss is the customer's: credit at
-	// face, funded from the unapplied cash it returned to, as a card's
-	// rounding change is.
-	lots := credits.New(s.q, s.merchant, func() time.Time { return s.now })
+		_, err := s.book.Pay(ctx, s.p.CustomerID, s.p.Currency, amount, coord, invoice, &recovery)
+		return err
+	})
+}
+
+// credit gives the customer the cash a won dispute brought beyond the owed
+// and the loss: a lot at face, bought by the recovery.
+func (s reversalSync) credit(ctx context.Context, r gen.BillingPayment, excess int64) error {
 	currency := s.p.Currency
-	lot, err := lots.Issue(ctx, credits.Issue{Customer: s.p.CustomerID, Unit: currency, Units: excess, Funding: credits.Purchase,
+	if _, err := s.q.GetCreditGrantBySourceID(ctx, gen.GetCreditGrantBySourceIDParams{MerchantID: s.merchant, CustomerID: s.p.CustomerID, SourceID: r.ID.String()}); err == nil {
+		return nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	lot, err := s.book.Issue(ctx, balance.Issue{Customer: s.p.CustomerID, Unit: currency, Units: excess, Funding: balance.Purchase,
 		PaidAmount: &excess, PaidCurrency: &currency, Source: "dispute_won_credit", SourceID: r.ID.String(), Invoker: s.p.CustomerID.String(), Payment: &r.ID})
 	if err != nil {
-		return settled, reversed, err
-	}
-	return settled, reversed, s.gl.RaiseCustomerCredit(ctx, r, lot.ID, excess)
-}
-
-// collectBeforeReopening books the collection of a payment whose cash the
-// general ledger received but applied to nothing (collected before the
-// receivable's postings existed), so its chargeback reopens what it
-// collected.
-func collectBeforeReopening(ctx context.Context, q *gen.Queries, gl *books.Books, p gen.BillingPayment) error {
-	posted, err := q.UsageCollectionPosted(ctx, gen.UsageCollectionPostedParams{MerchantID: p.MerchantID, PaymentID: p.ID.String()})
-	if err != nil || posted {
 		return err
 	}
-	paid, err := q.GetUsageRecoveryLedgerTransfer(ctx, gen.GetUsageRecoveryLedgerTransferParams{MerchantID: p.MerchantID, TransferID: *p.LedgerTransferID})
+	evidence, err := json.Marshal(map[string]any{"payment_id": s.p.ID.String(), "recovery_id": r.ID.String(), "credit_grant_id": lot.ID.String(),
+		"currency": currency, "amount": excess})
 	if err != nil {
 		return err
 	}
-	cash, err := q.GetPaymentCashApplication(ctx, gen.GetPaymentCashApplicationParams{MerchantID: p.MerchantID, PaymentID: p.ID.String()})
-	if err != nil || cash.Received <= 0 {
-		return err
-	}
-	return gl.CollectUsage(ctx, books.UsageCollection{Payment: p.ID, Customer: p.CustomerID, Invoice: p.InvoiceID, Currency: p.Currency,
-		Amount: min(paid.Amount, cash.Received-cash.Applied), At: p.PurchasedAt})
+	action := "A won dispute of a usage invoice payment brought back more than the owed it reopened and the chargeback's loss; the rest is credited to the customer's balance. Refund it if the customer should have it back as cash."
+	_, err = findings.Raise(ctx, s.q, findings.Observation{MerchantID: s.merchant, FindingType: DisputeCreditFindingType,
+		SubjectKey: "payment:" + r.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	return err
 }

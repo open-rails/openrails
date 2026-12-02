@@ -588,18 +588,48 @@ func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Cont
 	return methodDeleteOutcome(row), nil
 }
 
-// record writes a removal's durable operation before its manual execution.
+// record writes a removal's operation through enqueue. A customer's own is
+// first admitted against the destructive-action breaker in the same
+// transaction, so the operation it writes is what counts it.
 func (t *PaymentMethodDeleteThrough) record(ctx context.Context, pm *models.PaymentMethod, enqueue func(context.Context, *Store) (gen.BillingProviderIntent, error)) (gen.BillingProviderIntent, error) {
 	store := t.Runner.Store
 	if store == nil {
 		return gen.BillingProviderIntent{}, errors.New("payment method removal store is unavailable")
 	}
-	if origin, _ := paymentMethodDeleteAuthority(ctx, pm.CustomerID); origin == OriginUser {
-		if _, err := destructive.ActorFromContext(ctx); err != nil {
-			return gen.BillingProviderIntent{}, err
-		}
+	if origin, _ := paymentMethodDeleteAuthority(ctx, pm.CustomerID); origin != OriginUser {
+		return enqueue(ctx, store)
 	}
-	return enqueue(ctx, store)
+	if t.Runner.Admissions == nil {
+		return gen.BillingProviderIntent{}, errors.New("destructive-action breaker is not configured")
+	}
+	actor, err := destructive.ActorFromContext(ctx)
+	if err != nil {
+		return gen.BillingProviderIntent{}, err
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return gen.BillingProviderIntent{}, err
+	}
+	var row gen.BillingProviderIntent
+	var held *destructive.HeldError
+	err = store.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		err := t.Runner.Admissions.AdmitTx(ctx, tx, destructive.Spend{MerchantID: mid.UUID(), Class: destructive.Actions, Units: 1, Actor: actor,
+			Kind: string(destructive.DeletePaymentMethod), Target: pm.ID.String()})
+		if errors.As(err, &held) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if row, err = enqueue(ctx, store.withTxDB(store.db.NewWithPgxTx(tx))); err != nil {
+			return err
+		}
+		return t.Runner.Admissions.StampAdmission(ctx, tx, mid.UUID(), row.ID)
+	})
+	if held != nil {
+		return gen.BillingProviderIntent{}, held
+	}
+	return row, err
 }
 
 func methodDeleteOutcome(row gen.BillingProviderIntent) paymentmethods.PaymentMethodDeleteOutcome {

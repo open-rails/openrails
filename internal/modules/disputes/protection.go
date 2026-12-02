@@ -39,17 +39,22 @@ type gates struct {
 	pulled      bool
 }
 
-// ApplyProtection applies chargeback protection or the Stripe fraud-warning policy.
-// A held step raises the merchant's waiting finding and ends the job.
+// ApplyProtection applies chargeback protection or the fraud-warning policy
+// to the case. A held step raises the merchant's waiting finding and ends the
+// job.
 func (s *Service) ApplyProtection(ctx context.Context, args disputejob.ResponseArgs) error {
-	var err error
-	switch args.Subject {
-	case disputejob.SubjectDispute:
-		err = s.protectChargeback(ctx, args.ID)
-	case disputejob.SubjectFraudReport:
-		err = s.applyFraudWarningPolicy(ctx, args.ID)
-	default:
-		return fmt.Errorf("payment protection: unknown subject %q", args.Subject)
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	c, err := s.DB.Gen(ctx).GetDispute(ctx, gen.GetDisputeParams{MerchantID: mid.UUID(), ID: args.ID})
+	if err != nil {
+		return fmt.Errorf("load dispute: %w", err)
+	}
+	if c.Kind == string(billing.DisputeFraudWarning) {
+		err = s.applyFraudWarningPolicy(ctx, c)
+	} else {
+		err = s.protectChargeback(ctx, c)
 	}
 	var wait *waitError
 	if errors.As(err, &wait) {
@@ -61,65 +66,62 @@ func (s *Service) ApplyProtection(ctx context.Context, args disputejob.ResponseA
 	return s.resolveWaiting(ctx)
 }
 
-// applyFraudWarningPolicy follows the merchant setting for a Stripe warning.
+// applyFraudWarningPolicy follows the merchant setting for a fraud warning.
 // Refunding, ending funded access and blocking the card are protective steps.
 // Canceling other provider-billed subscriptions on the card requires arming.
-func (s *Service) applyFraudWarningPolicy(ctx context.Context, id uuid.UUID) error {
+func (s *Service) applyFraudWarningPolicy(ctx context.Context, warning gen.BillingDispute) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	report, err := s.DB.Gen(ctx).GetFraudReport(ctx, gen.GetFraudReportParams{MerchantID: mid.UUID(), ID: id})
-	if err != nil {
-		return fmt.Errorf("load fraud report: %w", err)
-	}
-	if !waitingReport(report) {
+	if !waitingWarning(warning) {
 		return nil
 	}
-	payment, err := payments.NewPaymentService(s.DB, s.Clock).GetByID(ctx, report.PaymentID)
+	id := warning.ID
+	payment, err := payments.NewPaymentService(s.DB, s.Clock).GetByID(ctx, *warning.PaymentID)
 	if err != nil {
 		return fmt.Errorf("load the reported charge: %w", err)
 	}
-	cause := fmt.Sprintf("FRAUD REPORT %s: %s", report.ProviderRef, report.FraudType)
-	if report.EndedAt == nil {
-		if report.Action == fraudPending {
+	cause := fmt.Sprintf("FRAUD WARNING %s: %s", warning.ProviderRef, models.DerefStr(warning.ProviderReason))
+	if warning.EndedAt == nil {
+		if billing.DisputeResponse(*warning.Response) == billing.DisputeResponsePending {
 			refunds, err := merchantconfig.FraudWarningRefunds(ctx, s.DB)
 			if err != nil {
 				return err
 			}
 			if !refunds {
-				_, err := s.DB.Gen(ctx).DecideFraudReport(ctx, gen.DecideFraudReportParams{MerchantID: mid.UUID(), ID: id, Action: fraudRecorded, Now: s.now()})
+				_, err := s.DB.Gen(ctx).DecideFraudWarning(ctx, gen.DecideFraudWarningParams{MerchantID: mid.UUID(), ID: id, Response: string(billing.DisputeResponseRecorded), Now: s.now()})
 				return err
 			}
 		}
-		step := s.command(mid.UUID(), destructive.Refund, billing.PaymentID(payment.ID).String(), "fraud_report:"+id.String())
+		step := s.command(mid.UUID(), destructive.Refund, billing.PaymentID(payment.ID).String(), "fraud_warning:"+id.String())
 		err := s.admitted(ctx, step, gates{}, func(ctx context.Context, d *db.DB) error {
 			q := d.Gen(ctx)
-			locked, err := q.GetFraudReportForUpdate(ctx, gen.GetFraudReportForUpdateParams{MerchantID: mid.UUID(), PspID: report.PspID, ProviderRef: report.ProviderRef})
+			locked, err := q.LockDispute(ctx, gen.LockDisputeParams{MerchantID: mid.UUID(), ID: id})
 			if err != nil {
-				return fmt.Errorf("lock fraud report: %w", err)
+				return fmt.Errorf("lock fraud warning: %w", err)
 			}
-			if !locked.Actionable || !waitingReport(locked) || locked.EndedAt != nil {
+			if !waitingWarning(locked) || !*locked.Actionable || locked.EndedAt != nil {
 				return nil
 			}
-			if locked.Action == fraudPending {
-				disputed, err := q.PaymentDisputeDecides(ctx, gen.PaymentDisputeDecidesParams{MerchantID: mid.UUID(), PaymentID: locked.PaymentID})
+			if billing.DisputeResponse(*locked.Response) == billing.DisputeResponsePending {
+				disputed, err := q.PaymentDisputeDecides(ctx, gen.PaymentDisputeDecidesParams{MerchantID: mid.UUID(), PaymentID: *locked.PaymentID})
 				if err != nil {
 					return fmt.Errorf("check the charge's disputes: %w", err)
 				}
-				decision := gen.DecideFraudReportParams{MerchantID: mid.UUID(), ID: id, Action: fraudDisputed, Now: s.now()}
+				decision := gen.DecideFraudWarningParams{MerchantID: mid.UUID(), ID: id, Response: string(billing.DisputeResponseDisputed), Now: s.now()}
 				if !disputed {
 					reservation, err := intents.QueueFraudWarningRefund(ctx, d, payment, s.Clock)
 					if err != nil {
 						return err
 					}
-					decision.Action = fraudNothingToRefund
+					decision.Response = string(billing.DisputeResponseNothingToRefund)
 					if reservation != nil {
-						decision.Action, decision.RefundPaymentID = fraudRefunded, reservation
+						decision.Response, decision.ReversalPaymentID = string(billing.DisputeResponseRefunded), reservation
 					}
 				}
-				if _, err := q.DecideFraudReport(ctx, decision); err != nil {
-					return fmt.Errorf("decide fraud report: %w", err)
+				if _, err := q.DecideFraudWarning(ctx, decision); err != nil {
+					return fmt.Errorf("decide fraud warning: %w", err)
 				}
 				if disputed {
 					return nil
@@ -142,24 +144,24 @@ func (s *Service) applyFraudWarningPolicy(ctx context.Context, id uuid.UUID) err
 			if err := s.BlockCard(ctx, d, payment, nil); err != nil {
 				return err
 			}
-			if err := q.MarkFraudReportEnded(ctx, gen.MarkFraudReportEndedParams{MerchantID: mid.UUID(), ID: id, EndedAt: s.now()}); err != nil {
+			if err := q.MarkFraudWarningEnded(ctx, gen.MarkFraudWarningEndedParams{MerchantID: mid.UUID(), ID: id, EndedAt: s.now()}); err != nil {
 				return err
 			}
 			return s.finishProtectionIfAlone(ctx, d, payment, func() error {
-				return q.MarkFraudReportResponded(ctx, gen.MarkFraudReportRespondedParams{MerchantID: mid.UUID(), ID: id, RespondedAt: s.now()})
+				return q.MarkDisputeResponded(ctx, gen.MarkDisputeRespondedParams{MerchantID: mid.UUID(), ID: id, RespondedAt: s.now()})
 			})
 		})
 		if err != nil {
 			return err
 		}
-		if report, err = s.DB.Gen(ctx).GetFraudReport(ctx, gen.GetFraudReportParams{MerchantID: mid.UUID(), ID: id}); err != nil || !waitingReport(report) {
+		if warning, err = s.DB.Gen(ctx).GetDispute(ctx, gen.GetDisputeParams{MerchantID: mid.UUID(), ID: id}); err != nil || !waitingWarning(warning) {
 			return err
 		}
 	}
-	step := s.command(mid.UUID(), destructive.CancelSubscription, billing.PaymentID(payment.ID).String(), "fraud_report:"+id.String()+":cancel")
+	step := s.command(mid.UUID(), destructive.CancelSubscription, billing.PaymentID(payment.ID).String(), "fraud_warning:"+id.String()+":cancel")
 	return s.admitted(ctx, step, gates{destructive: true}, func(ctx context.Context, d *db.DB) error {
 		return s.cancelOthers(ctx, d, payment, cause, func() error {
-			return d.Gen(ctx).MarkFraudReportResponded(ctx, gen.MarkFraudReportRespondedParams{MerchantID: mid.UUID(), ID: id, RespondedAt: s.now()})
+			return d.Gen(ctx).MarkDisputeResponded(ctx, gen.MarkDisputeRespondedParams{MerchantID: mid.UUID(), ID: id, RespondedAt: s.now()})
 		})
 	})
 }
@@ -168,16 +170,13 @@ func (s *Service) applyFraudWarningPolicy(ctx context.Context, id uuid.UUID) err
 // the charge paid for, then cancels the other subscriptions a provider bills
 // on the card. The cancellations require arming; the first step requires it
 // only for a case a pull found.
-func (s *Service) protectChargeback(ctx context.Context, id uuid.UUID) error {
+func (s *Service) protectChargeback(ctx context.Context, dispute gen.BillingDispute) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
 	q := s.DB.Gen(ctx)
-	dispute, err := q.GetDispute(ctx, gen.GetDisputeParams{MerchantID: mid.UUID(), ID: id})
-	if err != nil {
-		return fmt.Errorf("load dispute: %w", err)
-	}
+	id := dispute.ID
 	if dispute.RespondedAt != nil {
 		return nil
 	}

@@ -18,10 +18,8 @@ import (
 type Stage int
 
 const (
-	// StageLedger keeps the ledger rollups.
-	StageLedger Stage = iota + 1
 	// StageMRR keeps MRR history.
-	StageMRR
+	StageMRR Stage = iota + 1
 	// StageBalanceActions evaluates the balances the transaction changed.
 	StageBalanceActions
 	// StageEventLog numbers the transaction's events into their streams.

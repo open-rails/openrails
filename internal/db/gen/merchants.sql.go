@@ -7,7 +7,6 @@ package gen
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -39,11 +38,67 @@ func (q *Queries) CountMatchingPurgeInventories(ctx context.Context, arg CountMa
 	return count, err
 }
 
-const getMerchantByGroupID = `-- name: GetMerchantByGroupID :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, retired_at, group_release_completed_at, catalog_revision, tier_rules_revision, tier_rules_digest, tier_rules_generation, slug_changed_at, tenant_id FROM billing.merchants WHERE permission_group_id = $1::text
+const getLiveMerchant = `-- name: GetLiveMerchant :one
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, tier_rules_revision, tier_rules_digest, tier_rules_generation, tenant_id, writes, rebills_held, destructive_armed, first_pull_completed_at, inbox_restore_required FROM billing.merchants
+WHERE id = $1::uuid AND deleted_at IS NULL
 `
 
-// Includes retired rows so a group cannot silently acquire a new identity.
+func (q *Queries) GetLiveMerchant(ctx context.Context, id uuid.UUID) (BillingMerchant, error) {
+	row := q.db.QueryRow(ctx, getLiveMerchant, id)
+	var i BillingMerchant
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Status,
+		&i.PermissionGroupID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.PermissionGroupDeletedAt,
+		&i.CatalogRevision,
+		&i.TierRulesRevision,
+		&i.TierRulesDigest,
+		&i.TierRulesGeneration,
+		&i.TenantID,
+		&i.Writes,
+		&i.RebillsHeld,
+		&i.DestructiveArmed,
+		&i.FirstPullCompletedAt,
+		&i.InboxRestoreRequired,
+	)
+	return i, err
+}
+
+const getLiveMerchantBySlug = `-- name: GetLiveMerchantBySlug :one
+SELECT id, slug, status, permission_group_id
+FROM billing.merchants
+WHERE slug = $1::text AND deleted_at IS NULL
+`
+
+type GetLiveMerchantBySlugRow struct {
+	ID                uuid.UUID
+	Slug              string
+	Status            string
+	PermissionGroupID *string
+}
+
+func (q *Queries) GetLiveMerchantBySlug(ctx context.Context, slug string) (GetLiveMerchantBySlugRow, error) {
+	row := q.db.QueryRow(ctx, getLiveMerchantBySlug, slug)
+	var i GetLiveMerchantBySlugRow
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Status,
+		&i.PermissionGroupID,
+	)
+	return i, err
+}
+
+const getMerchantByGroupID = `-- name: GetMerchantByGroupID :one
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, tier_rules_revision, tier_rules_digest, tier_rules_generation, tenant_id, writes, rebills_held, destructive_armed, first_pull_completed_at, inbox_restore_required FROM billing.merchants WHERE permission_group_id = $1::text
+`
+
+// Includes deleted rows so a group cannot silently acquire a new identity.
 func (q *Queries) GetMerchantByGroupID(ctx context.Context, groupID string) (BillingMerchant, error) {
 	row := q.db.QueryRow(ctx, getMerchantByGroupID, groupID)
 	var i BillingMerchant
@@ -55,74 +110,17 @@ func (q *Queries) GetMerchantByGroupID(ctx context.Context, groupID string) (Bil
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
-		&i.RetiredAt,
-		&i.GroupReleaseCompletedAt,
+		&i.PermissionGroupDeletedAt,
 		&i.CatalogRevision,
 		&i.TierRulesRevision,
 		&i.TierRulesDigest,
 		&i.TierRulesGeneration,
-		&i.SlugChangedAt,
 		&i.TenantID,
-	)
-	return i, err
-}
-
-const getMerchantBySlugOrAlias = `-- name: GetMerchantBySlugOrAlias :one
-SELECT m.id, m.slug, m.status, m.permission_group_id
-FROM billing.merchants m
-WHERE m.slug = $1::text AND m.deleted_at IS NULL
-UNION ALL
-SELECT m.id, m.slug, m.status, m.permission_group_id
-FROM billing.merchant_slug_aliases a
-JOIN billing.merchants m ON m.id = a.merchant_id
-WHERE a.slug = $1::text AND (a.expires_at IS NULL OR a.expires_at > now()) AND m.deleted_at IS NULL
-LIMIT 1
-`
-
-type GetMerchantBySlugOrAliasRow struct {
-	ID                uuid.UUID
-	Slug              string
-	Status            string
-	PermissionGroupID *string
-}
-
-// A live name or an unexpired former name; the slug returned is the current one.
-func (q *Queries) GetMerchantBySlugOrAlias(ctx context.Context, slug string) (GetMerchantBySlugOrAliasRow, error) {
-	row := q.db.QueryRow(ctx, getMerchantBySlugOrAlias, slug)
-	var i GetMerchantBySlugOrAliasRow
-	err := row.Scan(
-		&i.ID,
-		&i.Slug,
-		&i.Status,
-		&i.PermissionGroupID,
-	)
-	return i, err
-}
-
-const getUnretiredLiveMerchant = `-- name: GetUnretiredLiveMerchant :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, retired_at, group_release_completed_at, catalog_revision, tier_rules_revision, tier_rules_digest, tier_rules_generation, slug_changed_at, tenant_id FROM billing.merchants
-WHERE id = $1::uuid AND deleted_at IS NULL AND retired_at IS NULL
-`
-
-func (q *Queries) GetUnretiredLiveMerchant(ctx context.Context, id uuid.UUID) (BillingMerchant, error) {
-	row := q.db.QueryRow(ctx, getUnretiredLiveMerchant, id)
-	var i BillingMerchant
-	err := row.Scan(
-		&i.ID,
-		&i.Slug,
-		&i.Status,
-		&i.PermissionGroupID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DeletedAt,
-		&i.RetiredAt,
-		&i.GroupReleaseCompletedAt,
-		&i.CatalogRevision,
-		&i.TierRulesRevision,
-		&i.TierRulesDigest,
-		&i.TierRulesGeneration,
-		&i.SlugChangedAt,
-		&i.TenantID,
+		&i.Writes,
+		&i.RebillsHeld,
+		&i.DestructiveArmed,
+		&i.FirstPullCompletedAt,
+		&i.InboxRestoreRequired,
 	)
 	return i, err
 }
@@ -142,32 +140,6 @@ type InsertMerchantParams struct {
 // Merchant directory: provisioning and names.
 func (q *Queries) InsertMerchant(ctx context.Context, arg InsertMerchantParams) error {
 	_, err := q.db.Exec(ctx, insertMerchant, arg.ID, arg.Slug, arg.GroupID)
-	return err
-}
-
-const insertMerchantSlugAlias = `-- name: InsertMerchantSlugAlias :exec
-INSERT INTO billing.merchant_slug_aliases (slug, merchant_id, expires_at)
-VALUES (
-    $1::text, $2::uuid,
-    CASE WHEN $3::boolean THEN NULL
-         ELSE now() + $4::float8 * interval '1 second' END
-)
-`
-
-type InsertMerchantSlugAliasParams struct {
-	Slug             string
-	MerchantID       uuid.UUID
-	Forever          bool
-	RetentionSeconds float64
-}
-
-func (q *Queries) InsertMerchantSlugAlias(ctx context.Context, arg InsertMerchantSlugAliasParams) error {
-	_, err := q.db.Exec(ctx, insertMerchantSlugAlias,
-		arg.Slug,
-		arg.MerchantID,
-		arg.Forever,
-		arg.RetentionSeconds,
-	)
 	return err
 }
 
@@ -235,23 +207,16 @@ func (q *Queries) LockMerchantManifestBootstrap(ctx context.Context, lockKey int
 }
 
 const lockMerchantNameForRename = `-- name: LockMerchantNameForRename :one
-SELECT slug, slug_changed_at, now()::timestamptz AS now
-FROM billing.merchants
+SELECT slug FROM billing.merchants
 WHERE id = $1::uuid AND deleted_at IS NULL
 FOR UPDATE
 `
 
-type LockMerchantNameForRenameRow struct {
-	Slug          string
-	SlugChangedAt *time.Time
-	Now           time.Time
-}
-
-func (q *Queries) LockMerchantNameForRename(ctx context.Context, id uuid.UUID) (LockMerchantNameForRenameRow, error) {
+func (q *Queries) LockMerchantNameForRename(ctx context.Context, id uuid.UUID) (string, error) {
 	row := q.db.QueryRow(ctx, lockMerchantNameForRename, id)
-	var i LockMerchantNameForRenameRow
-	err := row.Scan(&i.Slug, &i.SlugChangedAt, &i.Now)
-	return i, err
+	var slug string
+	err := row.Scan(&slug)
+	return slug, err
 }
 
 const recordPurgeInventory = `-- name: RecordPurgeInventory :one
@@ -274,7 +239,7 @@ func (q *Queries) RecordPurgeInventory(ctx context.Context, arg RecordPurgeInven
 }
 
 const renameMerchant = `-- name: RenameMerchant :exec
-UPDATE billing.merchants SET slug = $1::text, slug_changed_at = now(), updated_at = now()
+UPDATE billing.merchants SET slug = $1::text, updated_at = now()
 WHERE id = $2::uuid
 `
 

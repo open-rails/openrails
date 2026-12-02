@@ -420,11 +420,7 @@ func (s *Service) providerObjectHolders(ctx context.Context, productKey string, 
 // its terms are read from the provider (declared for CCBill, and for an NMI
 // plan until NMI answers), and nothing is written to the provider.
 func (s *Service) CreateProviderPrice(ctx context.Context, params billing.CreateProviderPriceParams) (*billing.Price, error) {
-	price, err := s.createProviderPrice(ctx, params)
-	if err == nil {
-		s.prepareBooks(ctx)
-	}
-	return price, err
+	return s.createProviderPrice(ctx, params)
 }
 
 func (s *Service) createProviderPrice(ctx context.Context, params billing.CreateProviderPriceParams) (*billing.Price, error) {

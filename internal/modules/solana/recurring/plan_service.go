@@ -10,7 +10,6 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/destructive"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -118,20 +117,19 @@ func (s *signerSubmitter) SubmitWithPresubmit(ctx context.Context, tenantID bill
 // PlanService publishes recurring Solana plans on-chain: owned by the
 // deployment's first cranker, paying into the merchant's treasury.
 type PlanService struct {
-	admissions *destructive.Admissions
-	submitter  Submitter
-	reader     solanaint.ChainReader // optional; enables the idempotent re-publish guard
-	tokens     Tokens
-	treasury   Treasury
-	now        func() time.Time
+	submitter Submitter
+	reader    solanaint.ChainReader // optional; enables the idempotent re-publish guard
+	tokens    Tokens
+	treasury  Treasury
+	now       func() time.Time
 }
 
 // NewPlanServiceWithReader builds a PlanService that reads the Plan PDA back
 // before submitting create_plan, so a re-publish with MATCHING terms is an
 // idempotent no-op and a re-publish with DIFFERING terms is rejected (plans are
 // immutable on-chain — see PublishPlan).
-func NewPlanServiceWithReader(submitter Submitter, reader solanaint.ChainReader, tokens Tokens, treasury Treasury, admissions *destructive.Admissions) *PlanService {
-	return &PlanService{admissions: admissions, submitter: submitter, reader: reader, tokens: tokens, treasury: treasury, now: time.Now}
+func NewPlanServiceWithReader(submitter Submitter, reader solanaint.ChainReader, tokens Tokens, treasury Treasury) *PlanService {
+	return &PlanService{submitter: submitter, reader: reader, tokens: tokens, treasury: treasury, now: time.Now}
 }
 
 // Publisher is the key new plans are published by, the owner half of their
@@ -387,9 +385,6 @@ func (s *PlanService) PublishPlan(ctx context.Context, in PublishPlanInput) (*Pl
 		return nil, fmt.Errorf("recurring: build create_plan: %w", err)
 	}
 
-	if err := s.admitExternalWrite(ctx, in.MerchantID, "solana_create_plan", planPDA); err != nil {
-		return nil, err
-	}
 	sig, err := s.submitter.Submit(ctx, in.MerchantID, merchant, []solanago.Instruction{ix})
 	if err != nil {
 		return nil, fmt.Errorf("recurring: submit create_plan: %w", err)
@@ -467,25 +462,10 @@ func (s *PlanService) ensureReceivingATA(ctx context.Context, tenantID billing.M
 		Mint:         mint,
 		TokenProgram: solanago.TokenProgramID,
 	})
-	if err := s.admitExternalWrite(ctx, tenantID, "solana_create_receiving_ata", ata); err != nil {
-		return err
-	}
 	if _, err := s.submitter.Submit(ctx, tenantID, payer, []solanago.Instruction{ix}); err != nil {
 		return fmt.Errorf("recurring: ensure receiving ata for %s: %w", owner, err)
 	}
 	return nil
-}
-
-func (s *PlanService) admitExternalWrite(ctx context.Context, mid billing.MerchantID, kind string, target solanago.PublicKey) error {
-	actor, err := destructive.ActorFromContext(ctx)
-	if err != nil {
-		return err
-	}
-	key := kind + ":" + s.Network(ctx) + ":" + target.String()
-	return s.admissions.AdmitExternalWrite(ctx, destructive.Spend{
-		MerchantID: mid.UUID(), Class: destructive.Actions, Units: 1,
-		Actor: actor, Kind: kind, Target: target.String(),
-	}, key, nil)
 }
 
 func normalizeSymbol(s string) string {
