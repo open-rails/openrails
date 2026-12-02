@@ -35,7 +35,7 @@ ORDER BY retired_at,id LIMIT sqlc.arg(batch_limit)::bigint;
 SELECT coalesce((EXISTS (SELECT 1 FROM billing.customers WHERE merchant_id = sqlc.arg(merchant_id)::uuid)
 	OR EXISTS (SELECT 1 FROM billing.payments WHERE merchant_id = sqlc.arg(merchant_id)::uuid)
 	OR EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = sqlc.arg(merchant_id)::uuid)
-	OR EXISTS (SELECT 1 FROM billing.ledger_accounts WHERE merchant_id = sqlc.arg(merchant_id)::uuid)
+	OR EXISTS (SELECT 1 FROM billing.balances WHERE merchant_id = sqlc.arg(merchant_id)::uuid)
 	OR EXISTS (SELECT 1 FROM billing.psps WHERE merchant_id = sqlc.arg(merchant_id)::uuid)
 	OR EXISTS (SELECT 1 FROM billing.custodians WHERE merchant_id = sqlc.arg(merchant_id)::uuid)
 	OR EXISTS (SELECT 1 FROM billing.webhook_events WHERE merchant_id = sqlc.arg(merchant_id)::uuid)

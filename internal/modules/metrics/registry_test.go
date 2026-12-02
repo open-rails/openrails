@@ -99,7 +99,7 @@ func TestDimensionNamesAreUnique(t *testing.T) {
 // merchant.
 func TestEveryFamilyNamesItsMerchant(t *testing.T) {
 	for fam, spec := range families {
-		if spec.Kind != "depletion" && spec.Kind != "store" && spec.Kind != "runoff" && merchantCols[fam] == "" {
+		if spec.Kind != "depletion" && spec.Kind != "store" && spec.Kind != "revenue" && merchantCols[fam] == "" {
 			t.Errorf("family %s names no merchant column", fam)
 		}
 	}

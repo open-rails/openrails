@@ -1,4 +1,4 @@
-package ledger
+package balance
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// Unposted is what the ledger has not taken of a customer's balance: usage at
+// Unposted is what the balance has not taken of a customer's balance: usage at
 // its provisional prices, and what its running charges accrued since their
 // last posting, a stopped one up to its stop.
 type Unposted struct{ Pending, Accrued int64 }
@@ -22,7 +22,7 @@ type Unposted struct{ Pending, Accrued int64 }
 func ReadUnposted(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, currency string, asOf time.Time, accruedAsOf *time.Time) (Unposted, error) {
 	pending, err := q.GetPendingUsage(ctx, gen.GetPendingUsageParams{MerchantID: merchant, CustomerID: customer, Currency: currency})
 	if err != nil {
-		return Unposted{}, fmt.Errorf("ledger: pending usage: %w", err)
+		return Unposted{}, fmt.Errorf("balance: pending usage: %w", err)
 	}
 	at := asOf
 	if accruedAsOf != nil {
@@ -40,7 +40,7 @@ func ReadUnposted(ctx context.Context, q *gen.Queries, merchant, customer uuid.U
 func Accrued(ctx context.Context, q *gen.Queries, merchant uuid.UUID, currency string, customers []uuid.UUID, asOf time.Time) (map[uuid.UUID]int64, error) {
 	rows, err := q.ListAccruingRunningCharges(ctx, gen.ListAccruingRunningChargesParams{MerchantID: merchant, CustomerIds: customers, Currency: currency})
 	if err != nil {
-		return nil, fmt.Errorf("ledger: running charges: %w", err)
+		return nil, fmt.Errorf("balance: running charges: %w", err)
 	}
 	out := make(map[uuid.UUID]int64, len(customers))
 	for _, rc := range rows {

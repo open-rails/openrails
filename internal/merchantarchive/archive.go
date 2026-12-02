@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
-	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/paymentlog"
 )
 
@@ -93,7 +92,7 @@ func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.
 			return err
 		}
 		q := gen.New(tx)
-		if err := q.CheckBillingRestoreLedger(ctx, id.UUID()); err != nil {
+		if err := q.CheckBillingRestoreBalances(ctx, id.UUID()); err != nil {
 			return err
 		}
 		catalogRevision, err := q.GetCatalogRevision(ctx, id.UUID())
@@ -315,11 +314,8 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 		} else if n != 1 {
 			return fmt.Errorf("restore: merchant %s inbox hold was not written", id)
 		}
-		// The archive carries no rollups or totals: they are rebuilt from
-		// the transfers and payments it restored, and proved at commit.
-		if err := books.RebuildRollups(ctx, q, id.UUID()); err != nil {
-			return err
-		}
+		// The archive carries no payment rollups: they are rebuilt from the
+		// payments it restored. Balances are proved at commit.
 		if err := paymentlog.Rebuild(ctx, q, id.UUID(), db.BusinessTimeOf(q, restoreNow)); err != nil {
 			return err
 		}

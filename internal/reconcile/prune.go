@@ -4,17 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -289,9 +286,6 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 			}); e != nil {
 				return e
 			}
-			if e := prunedRecognisingSubscription(ctx, tq, mid, subID, runID); e != nil {
-				return e
-			}
 			res.InvoiceAttempts += int(cs)
 			res.ProductAccess += len(ent)
 			return nil
@@ -307,9 +301,6 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 		if e == nil {
 			e = paymentlog.ChangedFrom(ctx, q, mid, payID, func(p *gen.BillingPayment) { *p = payment })
 		}
-		if e == nil {
-			e = prunedBookedPayment(ctx, q, payment, runID)
-		}
 		if e != nil {
 			return res, finishRunFailed(ctx, q, mid, runID, res, fmt.Errorf("prune excess payment %s: %w", payID, e))
 		}
@@ -321,41 +312,6 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 		return res, fmt.Errorf("close destructive run %s: %w", runID, err)
 	}
 	return res, nil
-}
-
-// prunedBookedPayment raises a finding for a pruned payment whose money the
-// general ledger booked: its cash and any application stand until a person
-// reverses them.
-func prunedBookedPayment(ctx context.Context, q *gen.Queries, p gen.BillingPayment, runID uuid.UUID) error {
-	booked, err := q.PaymentBookedCash(ctx, gen.PaymentBookedCashParams{MerchantID: p.MerchantID, CustomerID: p.CustomerID, Currency: p.Currency, PaymentID: p.ID.String()})
-	if err != nil || !booked {
-		return err
-	}
-	evidence, err := json.Marshal(map[string]any{"payment_id": billing.PaymentID(p.ID).String(), "run_id": runID.String(), "currency": p.Currency, "amount": strconv.FormatInt(p.Amount, 10)})
-	if err != nil {
-		return err
-	}
-	action := "The pruned payment's cash and its application remain in the general ledger. Review whether they need a reversal."
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: p.MerchantID, FindingType: "books.payment.pruned",
-		CauseKey: runID.String(), SubjectKey: "payment:" + p.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
-	return err
-}
-
-// prunedRecognisingSubscription raises a finding for a pruned subscription
-// whose revenue schedules keep recognising: a prune is no end of service.
-func prunedRecognisingSubscription(ctx context.Context, q *gen.Queries, mid, subID, runID uuid.UUID) error {
-	live, err := q.SubscriptionHasLiveSchedules(ctx, gen.SubscriptionHasLiveSchedulesParams{MerchantID: mid, SubscriptionID: subID})
-	if err != nil || !live {
-		return err
-	}
-	evidence, err := json.Marshal(map[string]any{"subscription_id": billing.SubscriptionID(subID).String(), "run_id": runID.String()})
-	if err != nil {
-		return err
-	}
-	action := "The pruned subscription's revenue schedules keep recognising. Review whether the service should end."
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: mid, FindingType: "books.subscription.pruned",
-		CauseKey: runID.String(), SubjectKey: "subscription:" + subID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
-	return err
 }
 
 func affectedJSON(res PruneResult) []byte {

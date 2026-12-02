@@ -209,7 +209,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 		charts = append(charts,
 			chart("outstanding-credit", "Outstanding credit, in money and in units", "line", metrics.Query{Measures: []string{"balance"}, By: []string{"time", "account"}, Grain: "auto",
 				Filters: map[string][]string{"account": {"deferred_revenue_credit", "customer_units"}}}),
-			fixed("breakage", "Breakage from expired credit by month", "bar", metrics.Query{Measures: []string{"recognized_revenue"}, By: []string{"time", "transfer_type"},
+			fixed("breakage", "Breakage from expired credit by month", "bar", metrics.Query{Measures: []string{"recognized_revenue"}, By: []string{"time"},
 				Grain: "month", Range: &metrics.QueryRange{Last: "12m"}, Filters: map[string][]string{"account": {"breakage_revenue"}}}),
 			chart("depletion-risk", "Customers at depletion risk", "line", series([]string{"customers_at_depletion_risk"})),
 		)

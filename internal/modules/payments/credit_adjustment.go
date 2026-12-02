@@ -11,9 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money/books"
-	"github.com/open-rails/openrails/internal/modules/money/credits"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
 // adjustPurchasedUnits is the credit effect of a settled payment debit.
@@ -49,35 +47,16 @@ func (s *PaymentService) adjustPurchasedUnits(ctx context.Context, mid, original
 		return new(big.Int).Quo(new(big.Int).Mul(big.NewInt(grant.Units), big.NewInt(cash)), big.NewInt(paid)).Int64()
 	}
 	now := s.now()
-	lots := credits.New(q, mid, func() time.Time { return now })
-	coord := ledger.Coord{Operation: ledger.OpCreditAdjustment, Source: "credit", SourceID: reversal.ID.String()}
-	legs, err := lots.AdjustDown(ctx, grant.CustomerID, grant.Unit, units(after)-units(before), grant.ID, coord)
+	book := balance.New(q, mid, func() time.Time { return now })
+	coord := balance.Coord{Operation: balance.OpCreditAdjustment, Source: "credit", SourceID: reversal.ID.String()}
+	legs, err := book.AdjustDown(ctx, grant.CustomerID, grant.Unit, units(after)-units(before), grant.ID, coord, &reversal.ID)
 	if err != nil {
 		return err
 	}
-	// A usage invoice can leave purchased change. Its ordinary cash path
-	// accounts for the repayment and any change without a credit line.
-	payment, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid, ID: original})
-	if err != nil {
-		return err
-	}
-	gl := books.New(q, mid)
-	var debited int64
+	var withdrawn int64
 	for _, leg := range legs {
-		debited += leg.Amount
-		if *leg.CreditGrantID == grant.ID && payment.LedgerTransferID == nil {
-			continue // The cash posting releases this purchase's deferred value.
-		}
-		lot, err := lots.Get(ctx, *leg.CreditGrantID)
-		if err != nil {
-			return err
-		}
-		if err := gl.MoveCredit(ctx, books.CreditLotOf(lot), books.CreditMove{
-			Kind: books.CreditAdjusted, Units: leg.Amount, At: now, Coord: coord,
-		}); err != nil {
-			return err
-		}
+		withdrawn -= leg.Amount
 	}
-	_, err = q.RecordCreditAdjustment(ctx, gen.RecordCreditAdjustmentParams{MerchantID: mid, ReversalID: reversal.ID, Units: debited})
+	_, err = q.RecordCreditAdjustment(ctx, gen.RecordCreditAdjustmentParams{MerchantID: mid, ReversalID: reversal.ID, Units: withdrawn})
 	return err
 }

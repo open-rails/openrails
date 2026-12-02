@@ -21,10 +21,11 @@ type stmt struct {
 	snapshot bool // snapshot/depletion: bucket column is the edge; balance: cumulative
 	// atEnd: a snapshot series read at each bucket's end (snapshotEdges),
 	// its rows labelled back to the bucket's start.
-	atEnd   bool
-	balance bool
+	atEnd bool
 	// unknownNull: a NULL leaf is unknown, not zero.
 	unknownNull bool
+	// loader: a revenue statement whose rows runRevenue folds in Go.
+	loader bool
 }
 
 // Statement is one SQL statement Execute runs for a plan, in the billing
@@ -83,7 +84,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 	for _, k := range famOrder {
 		fam := k.fam
 		leaves := famLeaves[k]
-		if storeFamily(fam) || fam == FamRunoff || fam == FamForecast {
+		if storeFamily(fam) || fam == FamForecast || fam == FamRevenue || fam == FamRunoff || fam == FamBalances {
 			continue
 		}
 		spec := families[fam]
@@ -150,8 +151,6 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 			st, err = compileMembers(plan, merchantID, leaves, del)
 		case "member_moves":
 			st, err = compileMemberMoves(plan, merchantID, leaves, del)
-		case "ledger_balance":
-			st, err = compileLedgerBalance(plan, merchantID, fam, spec, leaves)
 		case "depletion":
 			st, err = compileDepletion(plan, merchantID, leaves, burns)
 		default:
@@ -163,7 +162,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 		st.atEnd = plan.HasTime && !k.periodStart && edgeKinds[spec.Kind]
 		stmts = append(stmts, st)
 	}
-	return stmts, nil
+	return append(stmts, newRevenueRead(plan, merchantID).statements()...), nil
 }
 
 // edgeKinds are the family kinds read at snapshotEdges, their rows dated by
@@ -178,9 +177,7 @@ var merchantCols = map[Family]string{
 	FamLimitsReached:  "lw.merchant_id",
 	FamSubsSnapshot:   "s.merchant_id",
 	FamEntitlSnapshot: "e.merchant_id",
-	FamRevenue:        "ld.merchant_id",
-	FamCreditsSold:    "ld.merchant_id",
-	FamBalances:       "x.merchant_id",
+	FamCreditsSold:    "cl.merchant_id",
 	FamWebhookHealth:  "wh.merchant_id",
 	FamWebhookDaily:   "whd.merchant_id",
 	FamAttempts:       "a.merchant_id",
@@ -445,15 +442,12 @@ FROM unnest($2::timestamptz[]) AS edge(bucket)
 LEFT JOIN LATERAL (
   SELECT bal.customer_id
   FROM (
-    SELECT la.customer_id, la.currency,
-           SUM(CASE WHEN lt.credit_account_id = la.id THEN lt.amount ELSE -lt.amount END) AS balance
-    FROM billing.ledger_accounts la
-    JOIN billing.ledger_transfers lt
-      ON (lt.credit_account_id = la.id OR lt.debit_account_id = la.id)
-     AND lt.merchant_id = la.merchant_id
-     AND lt.created_at < edge.bucket
-    WHERE la.merchant_id = $1 AND la.account_type = 'customer_units' AND la.customer_id IS NOT NULL
-    GROUP BY la.customer_id, la.currency
+    SELECT b.customer_id, b.currency,
+           b.amount - COALESCE((SELECT SUM(x.amount) FROM billing.balance_transactions x
+               WHERE x.merchant_id = b.merchant_id AND x.customer_id = b.customer_id AND x.currency = b.currency
+                 AND x.created_at >= edge.bucket), 0) AS balance
+    FROM billing.balances b
+    WHERE b.merchant_id = $1
   ) bal
   JOIN unnest($3::timestamptz[], $4::uuid[], $5::text[], $6::bigint[]) AS burn(edge, customer_id, currency, burn)
     ON burn.edge = edge.bucket AND burn.customer_id = bal.customer_id AND burn.currency = bal.currency

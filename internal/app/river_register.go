@@ -239,9 +239,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	expiry := &riverjobs.InvoiceExpiryWorker{DB: r.DB, Invoices: r.Invoices, Clock: clock}
 	storedCards := &riverjobs.StoredCardRefreshDueWorker{DB: r.DB, Clock: clock, Merchants: func() *merchants.Service { return r.Merchants }, Posture: r.Posture(), Log: r.Log}
 	posting := &riverjobs.UsagePostingWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
-	// Deferred revenue recognised at each month boundary in the merchant's
-	// accounting timezone, at each schedule's end and at an early end.
-	recognition := &riverjobs.RevenueRecognitionWorker{DB: r.DB, Clock: clock, Log: r.Log}
 	scans := []riverjobs.Scan{
 		// A day's usage posts once its day ends, before anything bills it.
 		{Kind: riverjobs.KindUsagePosting, Run: posting.Pass, DueBy: posting.DueBy},
@@ -254,7 +251,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		}},
 		{Kind: riverjobs.KindDelinquency, Run: delinquency.Pass},
 		{Kind: riverjobs.KindInvoiceExpiry, Run: expiry.Pass, DueBy: expiry.DueBy},
-		{Kind: riverjobs.KindRevenueRecognition, Run: recognition.Pass, DueBy: recognition.DueBy},
 	}
 	scans = append(scans,
 		riverjobs.Scan{Kind: money.KindUsageInvoices, Run: usage.Pass, DueBy: usage.DueBy},

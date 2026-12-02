@@ -11,9 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money/books"
-	"github.com/open-rails/openrails/internal/modules/money/credits"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -27,15 +25,14 @@ func InMerchantUnit(code string) bool { return currency.IsUnitCode(code) }
 
 // payFromBalance pays a locked open invoice in a merchant's unit from its
 // customer's balance in that unit, then settles it: each line draws the live
-// lots, soonest expiry first, one credit_spend per lot at (invoice,
-// invoice_line, line), naming the invoice, and its money moves into the line's
-// deferred revenue at each lot's rate. The customer's usage and running
-// charges post first, lapsed lots expiring in turn, so lots are spent in time
-// order.
+// lots, soonest expiry first, one spend per lot at (order, order_line, line),
+// naming the invoice; the line's revenue is its lots' money at each lot's
+// rate. The customer's usage and running charges post first, lapsed lots
+// expiring in turn, so lots are spent in time order.
 func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice) (Outcome, error) {
 	q := d.Gen(ctx)
 	now := s.now()
-	lots := credits.New(q, invoice.MerchantID, s.now)
+	lots := balance.New(q, invoice.MerchantID, s.now)
 	if _, err := lots.SettleRunningCharges(ctx, invoice.CustomerID, invoice.Currency, now); err != nil {
 		return "", err
 	}
@@ -50,10 +47,10 @@ func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice
 		if line.Amount == 0 {
 			continue
 		}
-		coord := ledger.Coord{Operation: ledger.OpInvoice, Source: "order_line", SourceID: line.ID.String()}
-		into := &books.Line{Invoice: invoice.ID, InvoiceLine: line.ID, Product: line.ProductID}
+		coord := balance.Coord{Operation: balance.OpInvoice, Source: "order_line", SourceID: line.ID.String()}
+		into := &balance.Line{Invoice: invoice.ID, InvoiceLine: line.ID, Product: line.ProductID}
 		if _, err := lots.SpendInto(ctx, invoice.CustomerID, invoice.Currency, line.Amount, invoice.CustomerID.String(), "order", coord, into); err != nil {
-			if errors.Is(err, credits.ErrInsufficientCredits) {
+			if errors.Is(err, balance.ErrInsufficientCredits) {
 				return "", ErrBalanceShort
 			}
 			return "", fmt.Errorf("pay invoice line %s from the balance: %w", line.ID, err)
@@ -65,18 +62,13 @@ func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice
 // availableUnits is the customer's balance in the invoice's unit less its
 // pending usage and running charges' accrual.
 func availableUnits(ctx context.Context, q *gen.Queries, invoice *Invoice, now time.Time) (int64, error) {
-	l := ledger.New(q, invoice.MerchantID)
-	account, found, err := l.CustomerBalanceAccountID(ctx, invoice.CustomerID, invoice.Currency)
+	row, found, err := balance.New(q, invoice.MerchantID, func() time.Time { return now }).Get(ctx, invoice.CustomerID, invoice.Currency)
 	if err != nil || !found {
 		return 0, err
 	}
-	balance, err := l.Balance(ctx, account)
+	unposted, err := balance.ReadUnposted(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Currency, now, nil)
 	if err != nil {
 		return 0, err
 	}
-	unposted, err := ledger.ReadUnposted(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Currency, now, nil)
-	if err != nil {
-		return 0, err
-	}
-	return balance - unposted.Pending - unposted.Accrued, nil
+	return row.Amount - unposted.Pending - unposted.Accrued, nil
 }

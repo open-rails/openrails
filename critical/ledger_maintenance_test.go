@@ -77,7 +77,7 @@ func TestLedgerMaintenance(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J22-S04/concurrent-credit-replay-and-manual-ledger-diagnostic", func(t *testing.T) {
+	t.Run("OR-J22-S04/concurrent-credit-replay-and-manual-balance-diagnostic", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		input := []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "concurrent-ledger"}}
@@ -120,26 +120,17 @@ func TestLedgerMaintenance(t *testing.T) {
 		balance(t, w.alpha, customer, 0, 0, 0)
 		ledger, err = w.alpha.ListBalanceTransactions(t.Context(), customer, billing.BalanceTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
-		require.Len(t, ledger.Items, 2, "the resend leaves no extra transfer")
-		require.Contains(t, hostCLI(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Ledger integrity OK")
+		require.Len(t, ledger.Items, 2, "the resend leaves no extra transaction")
+		booksAudited(t, w)
 
 		// Privileged corruption is fixture injection, not a supported money API.
 		// The operator diagnostic must still detect it without a periodic worker.
-		tx, err := w.pool.Begin(t.Context())
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "balances"}.Sanitize()+" SET amount=amount+1 WHERE merchant_id=$1 AND customer_id=$2 AND currency='USD'",
+			w.alpha.MerchantID().UUID(), customer.UUID())
 		require.NoError(t, err)
-		defer tx.Rollback(context.Background())
-		table := pgx.Identifier{w.schema, "ledger_accounts"}.Sanitize()
-		_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" DISABLE TRIGGER guard_ledger_account_facts")
-		require.NoError(t, err)
-		_, err = tx.Exec(t.Context(), "UPDATE "+table+" SET credits_posted=credits_posted+1 WHERE merchant_id=$1 AND customer_id=$2 AND account_type='customer_units'", w.alpha.MerchantID().UUID(), customer.UUID())
-		require.NoError(t, err)
-		_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" ENABLE TRIGGER guard_ledger_account_facts")
-		require.NoError(t, err)
-		require.NoError(t, tx.Commit(t.Context()))
-		output, err := hostCLIResult(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String())
+		output, err := hostCLIResult(t, w, "balance-audit", "--merchant", "id:"+w.alpha.MerchantID().String())
 		require.Error(t, err)
 		require.Contains(t, output, "FAIL(1)")
-		require.Contains(t, output, "conservation:")
-		require.Contains(t, output, "counter drift:")
+		require.Contains(t, output, "customer "+customer.UUID().String()+" USD: balance 1/owed 0, transactions 0/0")
 	})
 }

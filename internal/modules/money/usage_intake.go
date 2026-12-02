@@ -29,7 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -43,7 +43,7 @@ import (
 // them, and makes it one event in the event store, carrying its priced meter
 // cells (under the card print in force, in its pricing period) and the limit
 // windows that count it, located when it was admitted. A failed item is not
-// priced: what its grace leaves is charged at once, with its own ledger legs.
+// priced: what its grace leaves is charged at once, with its own balance transactions.
 //
 // Intake is two steps per batch in the caller's transaction, gathered in its
 // UsageSettlement: PrepareUsageTx validates, prices and locates, writing
@@ -261,17 +261,17 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	// Rows, accounts and anchors are made and read for all customers at once.
 	var customers []uuid.UUID
 	if len(accounts) > 0 {
-		balances := make([]ledger.CustomerCurrency, len(accounts))
+		balances := make([]balance.CustomerCurrency, len(accounts))
 		for i, a := range accounts {
 			if i == 0 || a.customer != accounts[i-1].customer {
 				customers = append(customers, a.customer)
 			}
-			balances[i] = ledger.CustomerCurrency{Customer: a.customer, Currency: a.currency}
+			balances[i] = balance.CustomerCurrency{Customer: a.customer, Currency: a.currency}
 		}
 		if err := q.EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: merchantID, Ids: customers}); err != nil {
 			return nil, err
 		}
-		if err := ledger.New(q, merchantID).EnsureCustomerBalances(ctx, balances); err != nil {
+		if err := s.balances(q, merchantID).EnsureMany(ctx, balances); err != nil {
 			return nil, err
 		}
 	}

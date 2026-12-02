@@ -65,11 +65,13 @@ type Reversal struct {
 
 // Applied is a bill's money as recognition reads it: each line's moves (nil
 // for a line that takes none), when the bill was paid, and postings outside
-// any line (a non-cash settlement's adjustment, a credit lot's consumed
-// share a reversal took).
+// any line (a credit lot's consumed share a reversal took).
 type Applied struct {
-	Paid     time.Time
-	Lines    [][]Move
+	Paid  time.Time
+	Lines [][]Move
+	// NonCash is each line's share of the non-cash settlement: an
+	// adjustment at Paid against the revenue its line recognises in full.
+	NonCash  []int64
 	Postings []Posting
 }
 
@@ -276,7 +278,7 @@ func (b Bill) Apply() Applied {
 				out.Lines[i] = append(out.Lines[i], Move{At: out.Paid, Amount: funded})
 			}
 		}
-		out.Postings = appendPosting(out.Postings, out.Paid, RevenueAdjustments, -sum(a.nonCash))
+		out.NonCash = a.nonCash
 		applied = true
 	}
 
@@ -292,6 +294,9 @@ func (b Bill) Apply() Applied {
 	}
 	slices.SortStableFunc(events, func(x, y event) int {
 		if c := x.r.At.Compare(y.r.At); c != 0 {
+			return c
+		}
+		if c := x.r.Recorded.Compare(y.r.Recorded); c != 0 {
 			return c
 		}
 		return strings.Compare(x.r.ID, y.r.ID)

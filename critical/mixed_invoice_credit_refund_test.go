@@ -121,10 +121,10 @@ func mixedPendingRefund(t *testing.T) {
 	// remains deferred.
 	balance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
 	lot := paymentLot(t, a.alpha, m.customer, payment)
-	grant := lotMatchesLedger(t, a.world, lot)
+	grant := lotMatchesTransactions(t, a.world, lot)
 	require.Equal(t, billing.CreditGrantActive, grant.State)
 	require.Zero(t, grant.RefundedAmount)
-	require.EqualValues(t, 10_000_000, glBalance(t, a.world, "deferred_revenue_credit"))
+	require.EqualValues(t, 10_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 
 	compute, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "compute", DisplayName: "Compute"})
 	require.NoError(t, err)
@@ -162,7 +162,7 @@ func mixedPendingRefund(t *testing.T) {
 	// Settlement posts the usage first, then removes 20 purchased units
 	// and 5 gift units. The later top-up remains.
 	balance(t, a.alpha, m.customer, 1_000_000, 0, 1_000_000)
-	grant = lotMatchesLedger(t, a.world, lot)
+	grant = lotMatchesTransactions(t, a.world, lot)
 	require.Equal(t, billing.CreditGrantSpent, grant.State)
 	require.EqualValues(t, 20_000_000, grant.RefundedAmount)
 	transactions, err := a.alpha.ListBalanceTransactions(t.Context(), m.customer, billing.BalanceTransactionListParams{Currency: "USD"})
@@ -174,9 +174,7 @@ func mixedPendingRefund(t *testing.T) {
 		}
 	}
 	require.EqualValues(t, 25_000_000, refundedUnits)
-	require.Equal(t, []int64{8_000_000}, lotLegs(t, a.world, lot, "refund_deferred"))
-	require.Equal(t, []int64{2_000_000}, lotLegs(t, a.world, lot, "refund_recognized"))
-	require.Zero(t, glBalance(t, a.world, "deferred_revenue_credit"))
+	require.Equal(t, []int64{-20_000_000}, lotTransactions(t, a.world, lot, "refund"), "the pack's 20 left; the gift gave the other 5")
 	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 31_000_000, billing.BalanceTransactionSpend: -5_000_000,
 		billing.BalanceTransactionRefund: -25_000_000}, balanceMoves(t, a.alpha, m.customer, "USD"))
 	require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "usage_revenue": 2_000_000, "refunds": -2_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
@@ -210,11 +208,10 @@ func mixedRefusedRefund(t *testing.T) {
 	// The pending refund never moved units or deferred cash.
 	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	lot := paymentLot(t, a.alpha, m.customer, payment)
-	grant := lotMatchesLedger(t, a.world, lot)
+	grant := lotMatchesTransactions(t, a.world, lot)
 	require.EqualValues(t, 25_000_000, grant.RemainingAmount)
 	require.Zero(t, grant.RefundedAmount)
-	require.Empty(t, lotLegs(t, a.world, lot, "refund_deferred"))
-	require.EqualValues(t, 10_000_000, glBalance(t, a.world, "deferred_revenue_credit"))
+	require.Empty(t, lotTransactions(t, a.world, lot, "refund"))
 	require.Empty(t, balanceFacts(t, a.world, m.customer, "balance.depleted"))
 	require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
 	require.EqualValues(t, 10_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)), "a refused refund moved nothing")
@@ -271,14 +268,8 @@ func mixedRefundRefusedAcrossLapse(t *testing.T) {
 	require.EqualValues(t, 25_000_000, grant.ExpiredAmount)
 	require.Zero(t, grant.RefundedAmount)
 	require.Equal(t, billing.CreditGrantExpired, grant.State)
-	deferred, released := lotMoney(t, a.world, lot)
-	require.Equal(t, deferred, released)
-	var breakage int64
-	for _, amount := range lotLegs(t, a.world, lot, "credit_breakage") {
-		breakage += amount
-	}
-	require.EqualValues(t, 10_000_000, breakage)
-	require.Empty(t, lotLegs(t, a.world, lot, "refund_deferred"))
+	require.Equal(t, []int64{-25_000_000}, lotTransactions(t, a.world, lot, "expire"))
+	require.Empty(t, lotTransactions(t, a.world, lot, "refund"))
 	require.Equal(t, map[string]int64{"breakage_revenue": 10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the lapsed pack; its sale was a year back")
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 25_000_000, billing.BalanceTransactionExpire: -25_000_000},
@@ -408,15 +399,12 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 		return err == nil && read.AmountRefunded == 10_000_000
 	}, 20*time.Second, 20*time.Millisecond)
 	balance(t, a.alpha, m.customer, 0, 0, 0)
-	expired := lotMatchesLedger(t, a.world, lot)
+	expired := lotMatchesTransactions(t, a.world, lot)
 	require.EqualValues(t, 7, expired.ExpiredAmount)
 	require.Zero(t, expired.RefundedAmount)
-	deferred, released := lotMoney(t, a.world, lot)
-	require.Equal(t, deferred, released)
-	require.Empty(t, lotLegs(t, a.world, lot, "refund_deferred"))
-	require.ElementsMatch(t, []int64{6_000_000, 4_000_000}, lotLegs(t, a.world, lot, "refund_recognized"))
-	require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "credit_breakage"))
-	require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
+	require.Equal(t, []int64{-7}, lotTransactions(t, a.world, lot, "expire"))
+	require.Empty(t, lotTransactions(t, a.world, lot, "refund"), "nothing was left for the refunds to withdraw")
+	booksAudited(t, a.world)
 	require.Equal(t, map[string]int64{"breakage_revenue": 10_000_000, "refunds": -10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 		"the pack lapsed whole, then both refunds settled against it; its sale was a year back")
 	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 7, billing.BalanceTransactionExpire: -7},
@@ -511,10 +499,7 @@ func mixedReversals(t *testing.T) {
 		require.EqualValues(t, 100_000_000, charge.AmountRefunded)
 		// The line's $10 leaves deferral; the toolkit's $90 is not the lot's.
 		lot := paymentLot(t, a.alpha, m.customer, payment)
-		require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "cash_applied"))
-		require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "refund_deferred"))
-		deferred, released := lotMoney(t, a.world, lot)
-		require.Equal(t, deferred, released)
+		require.Equal(t, []int64{-25_000_000}, lotTransactions(t, a.world, lot, "refund"))
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
 		require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	})
@@ -558,10 +543,7 @@ func mixedReversals(t *testing.T) {
 		// The recovery brings back the cash, with the original lot exhausted.
 		balance(t, a.alpha, m.customer, 0, 0, 0)
 		lot := paymentLot(t, a.alpha, m.customer, payment)
-		require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "chargeback_deferred"))
-		require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "dispute_won"), "the credit line’s recovered cash is recorded")
-		deferred, released := lotMoney(t, a.world, lot)
-		require.Zero(t, deferred-released)
+		require.Equal(t, []int64{-25_000_000}, lotTransactions(t, a.world, lot, "refund"), "the won dispute reissues no credit")
 		require.Equal(t, map[string]int64{"one_time_revenue": 270_000_000, "refunds": -180_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 			"the won chargeback's contra came back; the credit line's cash stays unapplied")
 		require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
@@ -593,16 +575,11 @@ func mixedDisputeAroundRefund(t *testing.T) {
 	require.Len(t, read.Refunds, 3, "the chargeback, the refund and the won dispute are recorded")
 	balance(t, a.alpha, m.customer, 0, 0, 0)
 	var withdrawals int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "ledger_transfers"}.Sanitize()+
-		" WHERE merchant_id = $1 AND book = 'units' AND operation = 'credit_adjustment' AND source_id = $2", a.alpha.MerchantID().UUID(), refund.ID.UUID().String()).Scan(&withdrawals))
-	require.Zero(t, withdrawals, "the refund took none of the restored credit")
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "balance_transactions"}.Sanitize()+
+		" WHERE merchant_id = $1 AND type = 'refund' AND payment_id = $2", a.alpha.MerchantID().UUID(), refund.ID.UUID()).Scan(&withdrawals))
+	require.Zero(t, withdrawals, "the refund took none of the credit")
 	lot := paymentLot(t, a.alpha, m.customer, payment)
-	require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "chargeback_deferred"))
-	require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "dispute_won"))
-	require.Empty(t, lotLegs(t, a.world, lot, "refund_deferred"))
-	deferred, released := lotMoney(t, a.world, lot)
-	require.Zero(t, deferred-released)
-	require.EqualValues(t, 10_000_000, unappliedCash(t, a.world, "USD"))
+	require.Equal(t, []int64{-25_000_000}, lotTransactions(t, a.world, lot, "refund"), "the chargeback withdrew the pack; the won dispute reissued none")
 	require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 25_000_000, billing.BalanceTransactionRefund: -25_000_000},

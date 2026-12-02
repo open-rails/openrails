@@ -57,28 +57,28 @@ func (q *Queries) GetPlatformMerchantLastPayment(ctx context.Context, merchantID
 	return created_at, err
 }
 
-const listLedgerAuditMerchants = `-- name: ListLedgerAuditMerchants :many
+const listAuditMerchants = `-- name: ListAuditMerchants :many
 SELECT id, slug
 FROM billing.merchants
 ORDER BY slug
 `
 
-type ListLedgerAuditMerchantsRow struct {
+type ListAuditMerchantsRow struct {
 	ID   uuid.UUID
 	Slug string
 }
 
-// ListLedgerAuditMerchants is an on-demand fleet integrity sweep. It must list
+// ListAuditMerchants is an on-demand fleet integrity sweep. It must list
 // the complete merchant directory so an audit cannot silently omit a tenant.
-func (q *Queries) ListLedgerAuditMerchants(ctx context.Context) ([]ListLedgerAuditMerchantsRow, error) {
-	rows, err := q.db.Query(ctx, listLedgerAuditMerchants)
+func (q *Queries) ListAuditMerchants(ctx context.Context) ([]ListAuditMerchantsRow, error) {
+	rows, err := q.db.Query(ctx, listAuditMerchants)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListLedgerAuditMerchantsRow
+	var items []ListAuditMerchantsRow
 	for rows.Next() {
-		var i ListLedgerAuditMerchantsRow
+		var i ListAuditMerchantsRow
 		if err := rows.Scan(&i.ID, &i.Slug); err != nil {
 			return nil, err
 		}

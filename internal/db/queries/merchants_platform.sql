@@ -62,9 +62,9 @@ WHERE merchant_id = $1
 ORDER BY created_at DESC
 LIMIT 1;
 
--- ListLedgerAuditMerchants is an on-demand fleet integrity sweep. It must list
+-- ListAuditMerchants is an on-demand fleet integrity sweep. It must list
 -- the complete merchant directory so an audit cannot silently omit a tenant.
--- name: ListLedgerAuditMerchants :many
+-- name: ListAuditMerchants :many
 SELECT id, slug
 FROM billing.merchants
 ORDER BY slug;

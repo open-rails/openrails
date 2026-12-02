@@ -140,11 +140,11 @@ func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
 	}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles each imported subscription")
 }
 
-// noMoney: an import books no payment, invoice, ledger entry or provider
-// write.
+// noMoney: an import books no payment, invoice, balance movement or
+// provider write.
 func (c *claimWorld) noMoney(t *testing.T) {
 	t.Helper()
-	for _, table := range []string{"payments", "invoices", "ledger_transfers", "provider_intents"} {
+	for _, table := range []string{"payments", "invoices", "balance_transactions", "provider_intents"} {
 		require.Zero(t, c.count(t, table, "true"), "an import writes no %s", table)
 	}
 	require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")

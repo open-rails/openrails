@@ -1313,7 +1313,7 @@ func disputeOtherCardCredits(t *testing.T) {
 	require.EqualValues(t, 10_000_000, creditAdjustmentUnits(t, w, reversal))
 	require.Zero(t, lotUnits(t, w, lotA.UUID()))
 	require.EqualValues(t, 4_000_000, lotUnits(t, w, lotB.UUID()), "B's lot covers the 4 spent from A")
-	require.Equal(t, []int64{4_000_000}, lotLegs(t, w, lotB, "credit_breakage"), "B's money for them is released")
+	require.Equal(t, []int64{-4_000_000}, lotTransactions(t, w, lotB, "refund"), "B's lot gives them; their money is breakage")
 	balance(t, a.alpha, s.customer, 4_000_000, 0, 4_000_000)
 
 	s.usage(t, 3_000_000, "use-card-b-credits")
