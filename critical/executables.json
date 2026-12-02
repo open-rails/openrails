@@ -4154,6 +4154,11 @@
     ],
     "OR-J06-S155": [
       "TestMerchantConfigEdits/OR-J06-S155/a-document-with-an-unknown-field-and-a-retired-key-loads-without-them-and-names-each"
+    ],
+    "OR-J27-S24": [
+      "TestPublicEntitlements/OR-J27-S24/a-tier-change-and-a-staff-recorded-payment-need-the-products-required-entitlements",
+      "TestPublicEntitlements/OR-J27-S24/a-tier-change-and-a-staff-recorded-payment-need-the-products-required-entitlements/tier-change",
+      "TestPublicEntitlements/OR-J27-S24/a-tier-change-and-a-staff-recorded-payment-need-the-products-required-entitlements/staff-recorded-payment"
     ]
   }
 }

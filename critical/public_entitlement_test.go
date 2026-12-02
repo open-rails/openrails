@@ -544,6 +544,47 @@ func TestPublicEntitlements(t *testing.T) {
 			require.True(t, member(t, a, sub))
 		})
 	})
+	t.Run("OR-J27-S24/a-tier-change-and-a-staff-recorded-payment-need-the-products-required-entitlements", func(t *testing.T) {
+		t.Run("tier-change", func(t *testing.T) {
+			a, _, sub := purchasedMembership(t)
+			_, err := a.alpha.UpdateProduct(t.Context(), sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("gated-level"), TierRank: catalog.Value(1)})
+			require.NoError(t, err)
+			gated, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gated-membership", DisplayName: "Gated membership", TierGroup: ptr("gated-level"), TierRank: 2,
+				Entitlements: []string{"membership:gated"}, RequiredEntitlements: []string{"vip:verified"}})
+			require.NoError(t, err)
+			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: gated.ID, Key: "gated-day", Currency: "USD", Kind: "fixed",
+				FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+			require.NoError(t, err)
+			_, err = a.alpha.ChangeSubscription(t.Context(), "gated-upgrade", sub.ID, billing.ChangeSubscriptionParams{PriceID: &price.ID, Reason: "Customer asked for the gated plan"})
+			requireCode(t, err, billing.CodeEntitlementRequired)
+			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			require.NoError(t, err)
+			require.Equal(t, sub.PriceID, current.PriceID, "the subscription stays on its plan")
+			require.Nil(t, current.ScheduledChange)
+		})
+		t.Run("staff-recorded-payment", func(t *testing.T) {
+			a, _ := newPaymentWorld(t)
+			customer := customerOf(a.alice)
+			pass, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "vip-pass", DisplayName: "VIP pass", Entitlements: []string{"vip:verified"}})
+			require.NoError(t, err)
+			gated, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gated-item", DisplayName: "Gated item", Ownership: catalog.OwnershipConsumable,
+				Entitlements: []string{"gated:owned"}, RequiredEntitlements: []string{"vip:verified"}})
+			require.NoError(t, err)
+			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: gated.ID, Key: "gated-item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+			require.NoError(t, err)
+			_, err = a.alpha.CreateProductAccess(t.Context(), "vip-for-an-hour", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: pass.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
+			require.NoError(t, err)
+			invoice, err := a.alpha.CreateInvoice(t.Context(), "gated-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+			require.NoError(t, err, "a customer holding the key is invoiced")
+			// The key lapses before the money arrives outside OpenRails.
+			a.clock.Advance(2 * time.Hour)
+			_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "bank-gated"})
+			requireCode(t, err, billing.CodeEntitlementRequired)
+			read, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+			require.NoError(t, err)
+			require.NotEqual(t, billing.InvoicePaid, read.Status)
+		})
+	})
 }
 
 func exactCheckCacheMetadata(t *testing.T, a *authorityWorld, grant billing.ProductAccessGrant) {

@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
@@ -379,6 +380,15 @@ func (s *PurchaseService) resolveChange(ctx context.Context, req *SubscriptionCh
 	if c.tier {
 		if !sameTierGroup(c.currentProduct, c.product) {
 			return nil, ErrTierChangeDifferentGroup
+		}
+		// A product that sells only to holders of some keys takes a change
+		// into it on the same terms as a purchase of it.
+		missing, err := invoices.MissingEntitlements(ctx, s.SubscriptionService.Database().Gen(ctx), sub.MerchantID, sub.CustomerID, c.product, s.now())
+		if err != nil {
+			return nil, err
+		}
+		if len(missing) > 0 {
+			return nil, &TierChangeError{Code: billing.CodeEntitlementRequired, Message: "The product sells only to customers who hold " + strings.Join(missing, ", ") + "."}
 		}
 		// A tier group may mix currencies; a subscription never moves across
 		// one.

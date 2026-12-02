@@ -6471,6 +6471,11 @@
       "id": "OR-J06-S155",
       "journey": "J06",
       "name": "A Vault merchant document with an unknown field and a retired key, and a PSP document with a misspelled field, load without them: the PSP serves, a warning and a consistency.merchant_config.ignored_field finding name each field, the retired key's naming what replaced it, and removing them closes the findings"
+    },
+    {
+      "id": "OR-J27-S24",
+      "journey": "J27",
+      "name": "A tier change into a product with required entitlements, and a staff-recorded payment of an invoice for one, are refused entitlement_required when the customer does not hold them, as a purchase is"
     }
   ]
 }

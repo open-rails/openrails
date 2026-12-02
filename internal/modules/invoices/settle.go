@@ -669,6 +669,11 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 		case in.Amount != invoice.Total:
 			return ErrAmountNotTotal
 		}
+		// Money received outside OpenRails buys what a purchase would: a
+		// product its customer no longer qualifies for is refused.
+		if err := entitled(ctx, q, mid.UUID(), invoice.CustomerID, invoice.Lines, now); err != nil {
+			return err
+		}
 		paidAt := now
 		if in.PaidAt != nil {
 			paidAt = in.PaidAt.UTC()

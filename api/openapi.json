@@ -4591,6 +4591,7 @@
           "card_declined",
           "customer_action_required",
           "customer_email_required",
+          "entitlement_required",
           "invalid_param",
           "payment_duplicate_refused",
           "payment_method_stale",
@@ -5702,6 +5703,7 @@
           "card_declined",
           "customer_action_required",
           "customer_email_required",
+          "entitlement_required",
           "invalid_param",
           "payment_duplicate_refused",
           "payment_method_stale",
@@ -9073,6 +9075,7 @@
         },
         "x-openrails-operation-limit": "off_channel",
         "x-openrails-errors": [
+          "entitlement_required",
           "idempotency_key_reused",
           "invalid_param",
           "invoice_action_not_allowed",
