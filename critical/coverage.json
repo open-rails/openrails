@@ -620,7 +620,7 @@
     {
       "id": "OR-J17-S21",
       "journey": "J17",
-      "name": "A replacement membership of the same product or tier group refunds a canceled subscription's late renewal charge without another period or changes to the replacement"
+      "name": "A replacement membership of the same product or tier group refunds a canceled subscription's late renewal charge without another period or changes to the replacement; an open checkout of the product holds nothing, so the late charge buys its period and that checkout's payment is refused already_owned"
     },
     {
       "id": "OR-J17-S22",

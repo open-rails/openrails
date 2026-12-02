@@ -48,10 +48,17 @@ func readCheckout(t *testing.T, raw []byte) billing.CheckoutSession {
 
 func paidCheckoutInvoice(t *testing.T, a *authorityWorld, raw []byte) billing.Invoice {
 	t.Helper()
+	return paidCheckoutInvoiceOf(t, a.alphaRemote, raw)
+}
+
+// paidCheckoutInvoiceOf is paidCheckoutInvoice read through client, its
+// merchant's.
+func paidCheckoutInvoiceOf(t *testing.T, client *openrails.Client, raw []byte) billing.Invoice {
+	t.Helper()
 	session := readCheckout(t, raw)
 	require.Equal(t, billing.CheckoutSessionComplete, session.Status, string(raw))
 	require.NotNil(t, session.InvoiceID)
-	invoice, err := a.alphaRemote.GetInvoice(t.Context(), *session.InvoiceID)
+	invoice, err := client.GetInvoice(t.Context(), *session.InvoiceID)
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.Equal(t, &session.ID, invoice.CheckoutSessionID)

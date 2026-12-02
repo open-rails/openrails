@@ -52,7 +52,7 @@ func buyMembership(t *testing.T, a *authorityWorld, client *openrails.Client, pr
 	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "membership-purchase"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	invoice := paidCheckoutInvoice(t, a, raw)
+	invoice := paidCheckoutInvoiceOf(t, client, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.Len(t, invoice.Lines, 1)
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)

@@ -526,7 +526,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				p.money(t, 3, 2000)
 			})
 		}
-		t.Run("unpaid-replacement-invoice", func(t *testing.T) {
+		t.Run("open-replacement-checkout", func(t *testing.T) {
 			a, p, sub := nmiEngineMembership(t)
 			p.core.HideSales(1)
 			row := executeEngineRenewal(t, a, sub)
@@ -535,14 +535,14 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			require.NoError(t, err)
 			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop future renewals"})
 			require.Equal(t, http.StatusOK, status, string(raw))
-			canceled := subscriptionState(t, a, sub.ID, "canceled")
-			// An unpaid invoice for the same product claims the slot.
+			subscriptionState(t, a, sub.ID, "canceled")
+			// An open checkout of the same product holds nothing until its
+			// payment starts.
 			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000))}
-			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "unpaid-replacement"})
+			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "open-replacement"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
-			invoice := readCheckout(t, raw)
-			require.Equal(t, billing.CheckoutSessionOpen, invoice.Status)
-			require.Nil(t, invoice.InvoiceID)
+			session := readCheckout(t, raw)
+			require.Equal(t, billing.CheckoutSessionOpen, session.Status)
 			p.core.Reveal()
 			rt := embedded.Graph(a.engine).Runtime
 			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -552,18 +552,21 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			}))
 			require.Equal(t, intents.StatusSucceeded, row.Status)
 			current := subscriptionState(t, a, sub.ID, "canceled")
-			require.Equal(t, canceled.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt, "the late charge buys no period while a replacement invoice claims the slot")
-			oldInvoice, err := a.alpha.GetInvoice(t.Context(), billing.InvoiceID(accepted.InvoiceID))
+			require.Equal(t, accepted.Renewal.PeriodEnd, *current.CurrentPeriodEndsAt, "the late charge buys its period: an open checkout claims no slot")
+			paid, err := a.alpha.GetInvoice(t.Context(), billing.InvoiceID(accepted.InvoiceID))
 			require.NoError(t, err)
-			require.Equal(t, billing.InvoiceVoid, oldInvoice.Status)
-			fleet := startFleet(t, a.world)
-			require.Eventually(t, func() bool {
-				wakeJobs(t, fleet, "openrails.provider_operation")
-				var refunded int64
-				err := p.pool.QueryRow(t.Context(), "SELECT refunded FROM "+pgx.Identifier{p.schema, "transactions"}.Sanitize()+" WHERE id=$1", intents.EvidenceString(row, "transaction_id")).Scan(&refunded)
-				return err == nil && refunded == 1000
-			}, 15*time.Second, 20*time.Millisecond)
-			require.NoError(t, fleet.Stop(context.Background()))
+			require.Equal(t, billing.InvoicePaid, paid.Status)
+
+			// Paying the open checkout is refused: the canceled membership
+			// is paid through.
+			pay := billing.PayParams{ExpectedTotal: 10_000_000, Payment: billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
+			status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "open-replacement-pay"})
+			owner, hint := refusalHolder(t, status, raw)
+			require.Equal(t, sub.ID.String(), owner)
+			require.Equal(t, "resume", hint)
+			var refunds int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'nmi_refund'").Scan(&refunds))
+			require.Zero(t, refunds, "the late charge is kept")
 		})
 	})
 	t.Run("OR-J17-S18/revoke-access-cancel-refunds-a-late-paid-renewal", func(t *testing.T) {
