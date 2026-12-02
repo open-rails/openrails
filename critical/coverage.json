@@ -6486,6 +6486,11 @@
       "id": "OR-J06-S157",
       "journey": "J06",
       "name": "A standalone boot's manifest with keys that belong elsewhere (top-level users and catalogs, an entry's own slug) boots, applies the rest and warns naming where each belongs"
+    },
+    {
+      "id": "OR-J20-S72",
+      "journey": "J20",
+      "name": "An engine Stripe renewal read back refunded renews its period and loses only that payment's access by the merchant's refund policy; the membership is not canceled"
     }
   ]
 }

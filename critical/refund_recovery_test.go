@@ -356,6 +356,46 @@ func TestRefundRecovery(t *testing.T) {
 			require.EqualValues(t, 6_000_000, read.AmountRefunded, "A and B refunded; C's amount is refundable again")
 		})
 	})
+	t.Run("OR-J20-S72/an-engine-stripe-renewal-read-back-refunded-renews-and-loses-only-its-access", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t)
+		due := *sub.CurrentPeriodEndsAt
+		before := map[string]bool{}
+		for _, effect := range p.effects(t) {
+			before[effect.ID] = true
+		}
+		// The renewal reaches Stripe and its answer is lost; staff refund it
+		// at Stripe before OpenRails reads it back.
+		p.interruptPaymentResponses()
+		row := executeEngineRenewal(t, a, sub)
+		p.restorePaymentResponses()
+		require.NotEqual(t, intents.StatusSucceeded, row.Status)
+		var renewal string
+		for _, effect := range p.effects(t) {
+			if effect.Kind == "charge" && !before[effect.ID] {
+				renewal = effect.ID
+			}
+		}
+		require.NotEmpty(t, renewal)
+		_, err := p.core.Refund(renewal, 1000)
+		require.NoError(t, err)
+		rt := embedded.Graph(a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
+			return err
+		}))
+		require.Equal(t, intents.StatusSucceeded, row.Status)
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, current.Status, "a refund never cancels")
+		require.Nil(t, current.CanceledAt)
+		require.Equal(t, due, *current.CurrentPeriodStartsAt, "the refunded period renewed; the next stays scheduled")
+		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["membership:paid"], "the refunded payment's access goes by the default policy")
+		charges, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID, Kind: billing.PaymentCharge})
+		require.NoError(t, err)
+		require.Len(t, charges.Items, 2)
+	})
 	t.Run("OR-J20-S07/an-nmi-refund-nmi-refuses-is-released-not-held", func(t *testing.T) {
 		for _, profile := range []string{"already-refunded", "gateway-refusal", "duplicate", "unparsed-4xx", "redirect", "rate-limited"} {
 			t.Run(profile, func(t *testing.T) {

@@ -78,7 +78,7 @@ when the refund completes) and an invoice paid after it closed
   OpenRails refund of the payment is pending (`ErrRefundReservationPending`), and
   applies the merchant's `provider_refund_access` (`ApplyRefundAccessPolicy`) to
   that payment's access only. No refund, voids and refresh reads included,
-  cancels a membership; cancelling is a separate action.
+  cancels a membership; cancelling is a separate action. An engine Stripe renewal whose charge reads back refunded in full renews its period and then takes the same policy (`refundedRenewalAccess`); one read back disputed ends the membership as a chargeback.
 
 ### Dispute cases and payment protection
 
