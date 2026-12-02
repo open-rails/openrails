@@ -147,9 +147,9 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 	slog.Default().Info(buildinfo.Get().String())
 
-	// The boot waits through a failover or slow database start; refused
-	// credentials or a missing database fail it. Meanwhile the process is
-	// not listening, which is what "not ready" means to a probe.
+	// The boot waits for the database as long as it takes (a failover, a slow
+	// start); only a stop signal ends the wait. Meanwhile the process is not
+	// listening, which is what "not ready" means to a probe.
 	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	srv, graph, cp, closeDeps, err := openServer(ctx)

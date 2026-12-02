@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit/keys"
 	"github.com/open-rails/helpers/deps"
@@ -185,9 +184,9 @@ func (o *Opened) Close() {
 }
 
 // Pool opens the database section's pool for a serving process. retry
-// waits for the database until ctx ends, but refused credentials or a missing
-// database fail at once; otherwise it tries once. Beside a session_url, url is
-// a transaction pooler's, so its statements keep no server-side prepared statement.
+// waits for the database until ctx ends; otherwise it tries once. Beside a
+// session_url, url is a transaction pooler's, so its statements keep no
+// server-side prepared statement.
 func Pool(ctx context.Context, logger *slog.Logger, cfg *hostconfig.Config, retry bool) (*pgxpool.Pool, error) {
 	pooled := strings.TrimSpace(cfg.Database.SessionURL) != ""
 	return openPool(ctx, logger, cfg.Database.DSN(os.Getenv), pooled, retry)
@@ -242,9 +241,9 @@ func Session(cfg *hostconfig.Config) (*pgxpool.Config, error) {
 	return pc, nil
 }
 
-// pingUntil pings until what (database, clickhouse) answers or ctx ends.
-// PostgreSQL refusing credentials or naming a missing database fails at once;
-// other errors are waited for. The first failed ping warns; retries are debug.
+// pingUntil pings until what (database, clickhouse) answers or ctx ends: one
+// that is failing over is waited for, never a boot failure. The first failed
+// ping warns; the retries are debug.
 func pingUntil(ctx context.Context, logger *slog.Logger, what string, ping func(context.Context) error) error {
 	started, delay := time.Now(), connectBaseDelay
 	for attempt := 0; ; attempt++ {
@@ -253,13 +252,6 @@ func pingUntil(ctx context.Context, logger *slog.Logger, what string, ping func(
 		cancel()
 		if err == nil {
 			return nil
-		}
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			switch pgErr.Code {
-			case "28P01", "28000", "3D000":
-				return err
-			}
 		}
 		waited := time.Since(started).Round(time.Second)
 		level := slog.LevelDebug
