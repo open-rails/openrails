@@ -75,7 +75,7 @@ const (
 	FamWebhookDaily   Family = "webhook_daily"   // flow over webhook_health_daily counter buckets
 	FamAttempts       Family = "attempts"        // flow over payment_attempts (attempted_at)
 	FamPurchases      Family = "purchases"       // flow over purchases, one per purchase_id (first attempt)
-	FamRebillCycles   Family = "rebill_cycles"   // cohort over rebill_cycles (due_at: the period that came due)
+	FamRebillCycles   Family = "rebill_cycles"   // cohort over renewals (due_at: the period that came due)
 	FamFindings       Family = "findings"        // snapshot over operator_findings: open at t
 	FamCheckouts      Family = "checkouts"       // flow over checkouts: purchases frozen for a customer (created_at)
 	FamSales          Family = "sales"           // flow over paid checkouts (completed_at)
@@ -283,7 +283,7 @@ var Dimensions = []Dimension{
 	{Name: "customer", Description: "the customer id (usage measures)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseCustomerID(s) })},
 	{Name: "invoker", Description: "the invoker that fired a usage event (usage measures; read from raw usage events, kept 90 days, so the range must start within them)"},
 	{Name: "checkout_outcome", Description: "how a customer's checkout ended, dated at their first attempt: paid_first_try | paid_after_failure (an approval within 7 days of the first failure) | lost (none within 7 days: they gave up) | pending (failed under 7 days ago, nothing approved yet)", Values: checkoutOutcomes},
-	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open | unobserved; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_warnings pending | recorded | refunded | nothing_to_refund | disputed"},
+	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_warnings pending | recorded | refunded | nothing_to_refund | disputed"},
 	// Checkouts: from a checkout's creation to its payment, and who paid.
 	{Name: "step", Description: "how far a checkout got as of the range end: created | opened (its payment form loaded) | submitted (its customer asked to pay) | paid", Values: checkoutSteps},
 	{Name: "surface", Description: "where a checkout was paid: direct (the merchant's page, billing-ui or its own) | pay_url (the hosted payment page) | embedded (the payment page framed on the merchant's site)", Values: []string{"direct", "pay_url", "embedded"}},
@@ -973,7 +973,7 @@ var families = map[Family]familySpec{
 			"days_to_recover": `CASE WHEN NOT cy.first_failed OR cy.won_at IS NULL THEN ''
 				ELSE floor(EXTRACT(EPOCH FROM cy.won_at - COALESCE(cy.missed_at, cy.first_at)) / 86400)::bigint::text END`,
 		},
-		DimValues: map[string][]string{"outcome": {"approved", "recovered", "lost", "open", "unobserved"}, "network_transaction_id": {"", "sent", "missing", "none"}},
+		DimValues: map[string][]string{"outcome": {"approved", "recovered", "lost", "open"}, "network_transaction_id": {"", "sent", "missing", "none"}},
 	},
 	FamFindings: {
 		Kind: "snapshot",
@@ -999,10 +999,23 @@ const (
 	SolanaRenewalDeadline = solanasubs.PullMargin + EngineRenewalDeadline
 )
 
-// rebillCycles are the recorded cycles and the engine renewals missed as of
-// @to (a cycle row exists only once attempted).
-var rebillCycles = fmt.Sprintf(`(SELECT c.merchant_id, c.id, c.subscription_id, c.psp_id, c.rail, c.owner, c.due_at, c.currency, c.missed_at, c.miss_reason
-		FROM billing.rebill_cycles c
+// rebillCycles are the renewals: each subscription's attempted or missed
+// dues, and the engine renewals missed as of @to (nothing attempted them).
+var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, md5('renewal:' || d.subscription_id::text || ':' || extract(epoch FROM d.due_at)::text)::uuid AS id,
+		d.subscription_id, COALESCE(f.psp_id, s.psp_id) AS psp_id, COALESCE(f.rail, s.rail) AS rail, COALESCE(f.owner, s.collection_policy) AS owner,
+		d.due_at, COALESCE(t.currency, pr.currency) AS currency, m.occurred_at AS missed_at, m.decision AS miss_reason
+		FROM (SELECT a.merchant_id, a.subscription_id, a.renewal_due_at AS due_at FROM billing.payment_attempts a WHERE a.renewal_due_at IS NOT NULL
+			UNION SELECT c.merchant_id, c.subscription_id, c.from_current_period_ends_at FROM billing.subscription_changes c WHERE c.kind = 'renewal_missed') d
+		JOIN billing.subscriptions s ON s.merchant_id = d.merchant_id AND s.id = d.subscription_id
+		LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+		LEFT JOIN LATERAL (SELECT a.psp_id, a.rail, a.owner FROM billing.payment_attempts a
+			WHERE a.merchant_id = d.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at
+			ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
+		LEFT JOIN LATERAL (SELECT a.currency FROM billing.payment_attempts a
+			WHERE a.merchant_id = d.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at AND a.currency IS NOT NULL
+			ORDER BY a.attempted_at, a.id LIMIT 1) t ON true
+		LEFT JOIN billing.subscription_changes m ON m.merchant_id = d.merchant_id AND m.subscription_id = d.subscription_id
+			AND m.kind = 'renewal_missed' AND m.from_current_period_ends_at = d.due_at
 	UNION ALL
 	SELECT s.merchant_id, md5('renewal:' || s.id::text || ':' || extract(epoch FROM s.current_period_ends_at)::text)::uuid, s.id, s.psp_id, s.rail,
 		'engine'::text, s.current_period_ends_at, pr.currency, s.current_period_ends_at + %[1]s,
@@ -1015,8 +1028,8 @@ var rebillCycles = fmt.Sprintf(`(SELECT c.merchant_id, c.id, c.subscription_id, 
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 		WHERE s.collection_policy = 'engine' AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
 		AND s.current_period_ends_at + %[1]s <= @to
-		AND NOT EXISTS (SELECT 1 FROM billing.rebill_cycles c
-			WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.due_at = s.current_period_ends_at)
+		AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a
+			WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.renewal_due_at = s.current_period_ends_at)
 		AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
 			WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
 			AND i.intent_type IN ('subscription_collection', 'solana_pull')
@@ -1024,18 +1037,16 @@ var rebillCycles = fmt.Sprintf(`(SELECT c.merchant_id, c.id, c.subscription_id, 
 	fmt.Sprintf("CASE WHEN s.rail = 'solana' THEN interval '%d seconds' ELSE interval '%d seconds' END",
 		int(SolanaRenewalDeadline.Seconds()), int(EngineRenewalDeadline.Seconds())))
 
-// Each rebill cycle with its first attempt, the attempt that collected it and
+// Each renewal with its first attempt, the attempt that collected it and
 // when it closes: collected, the subscription canceled, or 15 days past due
-// (the dunning window is at most 14). A cycle is observed once an attempt or
-// a miss is recorded for it; an engine renewal always is (its miss is
-// OpenRails' own). ListRenewals derives the same facts. A cycle due after its
-// stale PSP's known-through is left out: nobody could see it.
+// (the dunning window is at most 14). ListRenewals derives the same facts. A
+// renewal due after its stale PSP's known-through is left out: nobody could
+// see it.
 var rebillCyclesFrom = `(SELECT c.merchant_id, c.id, c.psp_id, c.rail, c.owner, c.due_at, c.currency, c.missed_at, c.miss_reason,
 		f.outcome AS first_attempt_outcome, f.decline_cause AS first_cause, f.reason AS first_reason, f.attempted_at AS first_at,
 		f.card_brand AS first_card_brand, f.card_bin AS first_card_bin, f.token_type AS first_token_type, f.transaction_link AS first_transaction_link,
 		w.attempted_at AS won_at, w.ordinal AS won_ordinal,
 		(c.missed_at IS NOT NULL OR COALESCE(f.outcome <> 'approved', false)) AS first_failed,
-		(c.owner = 'engine' OR c.missed_at IS NOT NULL OR f.outcome IS NOT NULL) AS observed,
 		CASE WHEN c.missed_at IS NOT NULL THEN 'missed'
 			WHEN f.outcome IS NULL THEN 'pending'
 			ELSE f.outcome END AS first_outcome,
@@ -1051,28 +1062,27 @@ var rebillCyclesFrom = `(SELECT c.merchant_id, c.id, c.psp_id, c.rail, c.owner, 
 	FROM ` + rebillCycles + ` c
 	LEFT JOIN LATERAL (SELECT a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin, a.token_type,
 			` + networkTransactionID("a") + ` AS transaction_link FROM ` + cycleAttempts + ` a
-		WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
+		WHERE a.merchant_id = c.merchant_id AND a.subscription_id = c.subscription_id AND a.renewal_due_at = c.due_at ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
 	LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id,
 			(SELECT count(*) FROM ` + cycleAttempts + ` b
-				WHERE b.merchant_id = c.merchant_id AND b.cycle_id = c.id AND (b.attempted_at, b.id) <= (a.attempted_at, a.id)) AS ordinal
+				WHERE b.merchant_id = c.merchant_id AND b.subscription_id = c.subscription_id AND b.renewal_due_at = c.due_at
+				AND (b.attempted_at, b.id) <= (a.attempted_at, a.id)) AS ordinal
 		FROM ` + cycleAttempts + ` a
-		WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id AND a.outcome = 'approved'
+		WHERE a.merchant_id = c.merchant_id AND a.subscription_id = c.subscription_id AND a.renewal_due_at = c.due_at AND a.outcome = 'approved'
 		ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
 	LEFT JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id AND s.deleted_at IS NULL
 	WHERE NOT ` + pastKnownThrough("c.merchant_id", "c.psp_id", "c.due_at") + `) cy`
 
-// cycleAttempts are each cycle's attempts, those its PSP answered.
-const cycleAttempts = `(SELECT a.merchant_id, a.cycle_id, a.id, a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin,
+// cycleAttempts are each renewal's attempts, those its PSP answered.
+const cycleAttempts = `(SELECT a.merchant_id, a.subscription_id, a.renewal_due_at, a.id, a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin,
 		a.token_type, a.kind, a.source, a.payment_method_id, a.mandate_id, a.sent_initial_transaction_id, a.rail
-	FROM billing.payment_attempts a WHERE a.cycle_id IS NOT NULL)`
+	FROM billing.payment_attempts a WHERE a.renewal_due_at IS NOT NULL)`
 
-// rebillOutcome is a cycle as of the range end: approved when its first try
-// collected it, recovered when a later one did, unobserved when its provider
-// collects it and nothing records how it ended, lost when it closed
+// rebillOutcome is a renewal as of the range end: approved when its first
+// try collected it, recovered when a later one did, lost when it closed
 // uncollected, open otherwise.
 const rebillOutcome = `CASE WHEN cy.won_at <= @to AND NOT cy.first_failed THEN 'approved'
 	WHEN cy.won_at <= @to THEN 'recovered'
-	WHEN NOT cy.observed THEN 'unobserved'
 	WHEN cy.closed_at <= @to THEN 'lost'
 	ELSE 'open' END`
 
@@ -1430,7 +1440,7 @@ var declared = []Measure{
 		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "expected_rebill_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood, Prior: true,
 		Num: "rebills", NumSlice: Slice{"outcome": {"approved", "recovered"}}, Den: "rebills", DenSlice: Slice{"outcome": {"approved", "recovered", "lost"}},
-		Description: "the share of renewals expected_renewal_revenue assumes are paid: rebill_rate (collected after retries / closed renewals, unobserved ones left out) over renewals due in the three months before the range, each as of the window's end; null when none of them was observed, and the forecast then reads expected_involuntary_rate; the result's column names those months (period)",
+		Description: "the share of renewals expected_renewal_revenue assumes are paid: rebill_rate (collected after retries / closed renewals) over renewals due in the three months before the range, each as of the window's end; null when none of them closed, and the forecast then reads expected_involuntary_rate; the result's column names those months (period)",
 		Formula:     "rebills(approved, recovered) / rebills(approved, recovered, lost), due in the three months before the range",
 		Dims:        []string{"currency", "rail", "psp", "owner", "product_id", "product_group"}},
 	{Name: "expected_renewal_revenue", Class: ClassAdditive, Family: FamForecast, Money: true, Unit: UnitMoney, Direction: UpIsGood,
@@ -1615,7 +1625,7 @@ var declared = []Measure{
 		Formula:     "COUNT(card attempts, card testing left out)",
 		Agg:         count("NOT x.tester")},
 	{Name: "rebills", Class: ClassAdditive, Family: FamRebillCycles, Unit: "count", Direction: Neutral,
-		Description: "rebill cycles by the period that came due, attempted or missed; by outcome as of the range end: approved (the first try collected), recovered (collected after a failed or missed first try), lost (closed uncollected after a failed or missed try), open (in dunning), unobserved (its provider collects it and no attempt or miss is recorded: no rate counts it)",
+		Description: "rebill cycles by the period that came due, attempted or missed; by outcome as of the range end: approved (the first try collected), recovered (collected after a failed or missed first try), lost (closed uncollected after a failed or missed try), open (in dunning)",
 		Formula:     "COUNT(rebill cycles)",
 		Agg:         count(""),
 		Dims:        with(cycleDims, "outcome")},
@@ -1625,7 +1635,7 @@ var declared = []Measure{
 		Formula:     "rebills(first_outcome approved) / rebills(first_outcome approved, declined, refused, error)"},
 	{Name: "rebill_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
 		Num: "rebills", NumSlice: Slice{"outcome": {"approved", "recovered"}}, Den: "rebills", DenSlice: Slice{"outcome": {"approved", "recovered", "lost"}},
-		Description: "collected / closed rebill cycles: the share of renewals that came due and were paid; unobserved renewals are left out",
+		Description: "collected / closed rebill cycles: the share of renewals that came due and were paid",
 		Formula:     "rebills(approved, recovered) / rebills(approved, recovered, lost)"},
 	{Name: "dunning_recovery_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
 		Num: "rebills", NumSlice: Slice{"outcome": {"recovered"}},
@@ -1746,7 +1756,7 @@ var Caveats = []string{
 	"MRR measures read the MRR movements as of the query, cached for 60 seconds: a cancellation at period end is a movement dated at its end, counted once it passes; netted per customer and currency per transaction. At-risk MRR now reads state; its past reads cases of the subscriptions' own status, so card_expiring and delinquent have no history",
 	"a level's series (a snapshot: mrr, members, balance, at-risk MRR) reads each bucket as it ends, the range's end for the last and never after the query's instant, so its last point is its figure; without a time grouping it reads the range's end. A rate's opening base reads each bucket's start",
 	"token_type exists from its instrumentation onward: NULL/legacy rows read 'unknown' and are excluded from token_type-filtered analyses; kind on payments exists from instrumentation onward; older and imported rows read 'unknown'. Declines are measured on attempts, not payments: Stripe- and CCBill-owned renewals are recorded as their providers report them",
-	"attempts, purchases and rebill cycles begin at their instrumentation: earlier history lives in payments and the provider. Purchases and cycles are dated by their first attempt and due date; their outcome is as of the range end: a purchase quiet for an hour has failed, a cycle past its 15-day dunning window is lost, unless its provider collects it and nothing records an attempt or a miss: then it is unobserved, in no rate",
+	"attempts, purchases and rebill cycles begin at their instrumentation: earlier history lives in payments and the provider. Purchases and cycles are dated by their first attempt and due date; their outcome is as of the range end: a purchase quiet for an hour has failed, a cycle past its 15-day dunning window is lost. A renewal its provider collects is a cycle once an attempt or a miss records it",
 	"time buckets zero-fill: a bucket present with zeros means genuinely zero activity, not missing data",
 	"checkouts and sales count checkouts from their instrumentation (a purchase number set), dated by creation and payment; a zero-total checkout is a sale but not a checkout. Step and outcome are as of the range end; a checkout past its expiry is abandoned. Unpaid checkouts that never reached a payment attempt are kept 397 days, so checkout measures reach back 13 months. Attribution is the merchant's, unverified; country and language are the customer's, never their address",
 }

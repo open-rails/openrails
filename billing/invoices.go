@@ -70,9 +70,9 @@ const (
 //
 // Provider-run bills are invoices too: an NMI schedule's renewal
 // (CollectionOwner InvoiceCollectionNMISchedule) or a Stripe or CCBill bill
-// (InvoiceCollectionProvider), with CollectionPSPID when known and
-// ProviderBills holding the provider's document references and verified
-// settlement facts. Such an invoice takes no saved-card collection from
+// (InvoiceCollectionProvider), with CollectionPSPID when known and Source
+// naming the provider bill it records. Such an invoice takes no saved-card
+// collection from
 // OpenRails; the server refuses pay, confirm, remittance and retries on it.
 // The provider's confirmed amount, currency, service dates and terms are
 // frozen: catalog edits never reprice them. A renewal, an enrollment and an
@@ -100,9 +100,9 @@ type Invoice struct {
 	CollectionOwner InvoiceCollectionOwner `json:"collection_owner"`
 	// CollectionPSPID is the account responsible for collection, when known.
 	CollectionPSPID *PSPID `json:"collection_psp_id"`
-	// ProviderBills are verified provider document references and settlement
-	// facts. They never authorize local collection.
-	ProviderBills []InvoiceProviderBill `json:"provider_bills"`
+	// Source is the provider bill the invoice records, null on one OpenRails
+	// issued. It never authorizes local collection.
+	Source *InvoiceSource `json:"source"`
 	// Number is the invoice number: taken when the invoice completes, unique per merchant, not consecutive.
 	Number   *int64           `json:"number"`
 	Currency catalog.Currency `json:"currency"`
@@ -138,16 +138,14 @@ type Invoice struct {
 	CreatedAt       time.Time  `json:"created_at"`
 }
 
-// InvoiceProviderBill is a verified provider document attached to an invoice.
-// SettlementSource distinguishes gateway cash, credit, out_of_band or mixed
-// settlement. A null source/settled_at means settlement is not yet verified.
-type InvoiceProviderBill struct {
-	PSPID            PSPID      `json:"psp_id"`
-	Kind             string     `json:"kind"`
-	Reference        string     `json:"reference"`
-	SettlementSource *string    `json:"settlement_source"`
-	NonCashAmount    int64      `json:"non_cash_amount,string"`
-	SettledAt        *time.Time `json:"settled_at"`
+// InvoiceSource is the provider bill an invoice records: its kind
+// (provider_cycle, provider_pre_schedule, provider_unpriced_renewal,
+// stripe_invoice, solana_pull, ...) and its key, unique at the invoice's
+// CollectionPSPID. What a complete one's payments did not capture was
+// settled without cash.
+type InvoiceSource struct {
+	Kind string `json:"kind"`
+	Key  string `json:"key"`
 }
 
 // InvoiceRenewal is the period of a subscription a renewal invoice bills. It is

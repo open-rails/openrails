@@ -331,7 +331,6 @@ var captureJSON = object(map[string]jsonRule{
 })
 
 var jsonRules = map[string]jsonRule{
-	"provider_bills.snapshot":                           providerBillJSON(false),
 	"provider_schedules.accepted_bill":                  providerBillJSON(true),
 	"products.credit_grant":                             nullable(object(map[string]jsonRule{"currency": textValue, "amount": nullable(moneyStringValue), "from_payment": booleanValue, "expires_after_days": integerValue})),
 	"prices.provider_snapshot":                          providerPriceSnapshotJSON,

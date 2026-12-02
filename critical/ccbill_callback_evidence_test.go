@@ -304,8 +304,5 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		found := c.unconfirmed(t)
 		require.Len(t, found, 1, "a listing under another subscription confirms nothing")
 		require.Equal(t, genuine, found[0].SubjectKey)
-		remote, _ := found[0].Evidence["remote"].(map[string]any)
-		require.Equal(t, "223344556677889900", remote["listed_subscription_id"])
-		require.Equal(t, "10.00", remote["listed_amount"])
 	})
 }

@@ -110,7 +110,6 @@ type Invoice struct {
 	gen.BillingInvoice
 	Lines           []gen.BillingInvoiceLine
 	PriceReferences map[uuid.UUID]billing.PriceID
-	ProviderBills   []billing.InvoiceProviderBill
 }
 
 // Payable reports an engine-collected invoice available to pay.
@@ -161,7 +160,6 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 		ID: billing.InvoiceID(o.ID), CustomerID: billing.CustomerID(o.CustomerID), Origin: billing.InvoiceOrigin(o.Origin),
 		Status: billing.InvoiceStatus(o.Status), Number: o.Number, Currency: catalog.Currency(o.Currency), Total: o.Total,
 		CollectionOwner: billing.InvoiceCollectionOwner(o.CollectionOwner),
-		ProviderBills:   append(make([]billing.InvoiceProviderBill, 0, len(o.ProviderBills)), o.ProviderBills...),
 		Lines:           make([]billing.InvoiceLine, 0, len(o.Lines)), PaymentOptions: []billing.PaymentOption{},
 		Payment:     billing.PaymentState{Status: billing.PaymentIntentStatus(o.PaymentStatus)},
 		CompletedAt: o.CompletedAt, VoidedAt: o.VoidedAt, UncollectibleAt: o.UncollectibleAt, CreatedAt: o.CreatedAt,
@@ -169,6 +167,9 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 	if o.CheckoutSessionID != nil {
 		id := billing.CheckoutSessionID(*o.CheckoutSessionID)
 		out.CheckoutSessionID = &id
+	}
+	if o.SourceKind != nil && o.SourceKey != nil {
+		out.Source = &billing.InvoiceSource{Kind: *o.SourceKind, Key: *o.SourceKey}
 	}
 	if o.PspID != nil {
 		psp := billing.PSPID(*o.PspID)

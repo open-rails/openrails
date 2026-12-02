@@ -271,34 +271,33 @@ WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND rail::text = ANY (s
   AND transaction_id = ANY (sqlc.arg(transaction_ids)::text[])
   AND psp_id = sqlc.arg(psp_id)::uuid;
 
--- name: RecordProviderListedRebills :exec
--- The rebills a read of the PSP listed; the first listing stands.
-INSERT INTO billing.provider_listed_rebills (merchant_id, psp_id, transaction_key, subscription_key, amount, listed_at)
-SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, l.transaction_key, l.subscription_key, NULLIF(l.amount, ''), sqlc.arg(listed_at)::timestamptz
-FROM unnest(sqlc.arg(transaction_keys)::text[], sqlc.arg(subscription_keys)::text[], sqlc.arg(amounts)::text[]) AS l (transaction_key, subscription_key, amount)
-ON CONFLICT (merchant_id, psp_id, transaction_key) DO NOTHING;
+-- name: StampListedRebills :exec
+-- The PSP's CCBill callback rebills a read listed under their subscription;
+-- the first listing stands. keys are the listed transaction ids without
+-- leading zeros, and listings each key with its subscription's key.
+UPDATE billing.payment_attempts a SET provider_listed_at = sqlc.arg(listed_at)::timestamptz
+FROM billing.subscriptions s
+WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.psp_id = sqlc.arg(psp_id)::uuid
+  AND a.rail = 'ccbill' AND a.observed_via = 'webhook' AND a.renewal_due_at IS NOT NULL AND a.provider_listed_at IS NULL
+  AND ltrim(a.transaction_id, '0') = ANY(sqlc.arg(keys)::text[])
+  AND s.merchant_id = a.merchant_id AND s.id = a.subscription_id
+  AND (ltrim(a.transaction_id, '0') || ':' || s.rail_subscription_key) = ANY(sqlc.arg(listings)::text[]);
 
 -- name: ReconcileListUnconfirmedCallbackRebills :many
 -- The PSP's CCBill rebills recorded from its callbacks, received (created_at,
 -- the server's clock) in [received_from, received_before), that no read has
 -- listed under their subscription: positive rail charges, no reversals.
 SELECT p.id, p.customer_id, p.subscription_id, p.transaction_id, p.amount, p.currency, p.occurred_at, p.created_at,
-       s.rail_subscription_id, other.subscription_key AS listed_subscription_key, other.amount AS listed_amount
+       s.rail_subscription_id
 FROM billing.payments p
 LEFT JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.id = p.subscription_id
--- A listing of the transaction under another subscription is evidence only.
-LEFT JOIN billing.provider_listed_rebills other ON other.merchant_id = p.merchant_id AND other.psp_id = p.psp_id
-  AND other.transaction_key = ltrim(p.transaction_id, '0')
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid AND p.rail = 'ccbill'
   AND p.created_at >= sqlc.arg(received_from)::timestamptz AND p.created_at < sqlc.arg(received_before)::timestamptz
   AND p.deleted_at IS NULL AND p.amount > 0 AND p.channel = 'rail'
   AND p.reversal_kind IS NULL
   AND EXISTS (SELECT 1 FROM billing.payment_attempts a
               WHERE a.merchant_id = p.merchant_id AND a.psp_id = p.psp_id AND a.transaction_id = p.transaction_id
-                AND a.observed_via = 'webhook' AND a.kind IN ('rebill', 'dunning_retry', 'customer_retry'))
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_listed_rebills l
-              WHERE l.merchant_id = p.merchant_id AND l.psp_id = p.psp_id AND l.transaction_key = ltrim(p.transaction_id, '0')
-                AND l.subscription_key = s.rail_subscription_key)
+                AND a.observed_via = 'webhook' AND a.renewal_due_at IS NOT NULL AND a.provider_listed_at IS NULL)
 ORDER BY p.created_at, p.id;
 
 -- name: ReconcileListConfirmedUnconfirmedCharges :many
@@ -309,9 +308,9 @@ JOIN billing.payments p ON p.merchant_id = f.merchant_id AND p.psp_id = f.psp_id
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.id = p.subscription_id
 WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.psp_id = sqlc.arg(psp_id)::uuid
   AND f.finding_type = 'pull.charge.unconfirmed' AND f.resolved_at IS NULL
-  AND EXISTS (SELECT 1 FROM billing.provider_listed_rebills l
-              WHERE l.merchant_id = f.merchant_id AND l.psp_id = f.psp_id AND l.transaction_key = ltrim(f.cause_key, '0')
-                AND l.subscription_key = s.rail_subscription_key);
+  AND EXISTS (SELECT 1 FROM billing.payment_attempts a
+              WHERE a.merchant_id = p.merchant_id AND a.psp_id = p.psp_id AND a.transaction_id = p.transaction_id
+                AND a.provider_listed_at IS NOT NULL);
 
 -- name: ReconcilePSPHasExecutingOperations :one
 -- Whether one of the PSP's provider operations is executing: claimed, its

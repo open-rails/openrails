@@ -122,27 +122,29 @@ const (
 	ccbillListingWindow = 30 * 24 * time.Hour
 )
 
-// confirmCCBillCallbackRebills records the rebills snap lists, resolves the
-// unconfirmed-charge findings they confirm, and answers a finding for each
-// callback rebill received between 30 days and 36 hours ago, before the read
-// reached 36 hours past it, that no read has listed. It only reports: CCBill
-// signs nothing, and an unlisted rebill is a question for a person.
+// confirmCCBillCallbackRebills stamps the callback rebills snap lists under
+// their subscription, resolves the unconfirmed-charge findings they confirm,
+// and answers a finding for each callback rebill received between 30 days and
+// 36 hours ago, before the read reached 36 hours past it, that no read has
+// listed. A rebill listed before its callback is the read's own to record. It
+// only reports: CCBill signs nothing, and an unlisted rebill is a question for
+// a person.
 func (e *Engine) confirmCCBillCallbackRebills(ctx context.Context, pspID uuid.UUID, snap *RemoteSnapshot, readThrough, now time.Time) ([]Finding, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
 	q := e.Local.DB.Gen(ctx)
-	var keys, subs, amounts []string
+	var keys, listings []string
 	for _, t := range snap.Transactions {
 		key, sub := ccbillTransactionKey(t.TransactionID), rails.SubscriptionKey(string(ProviderCCBill), strings.TrimSpace(t.SubscriptionID))
 		if t.Type == TransactionTypeSale && key != "" && sub != "" {
-			keys, subs, amounts = append(keys, key), append(subs, sub), append(amounts, strings.TrimSpace(t.Amount))
+			keys, listings = append(keys, key), append(listings, key+":"+sub)
 		}
 	}
 	if len(keys) > 0 {
-		if err := q.RecordProviderListedRebills(ctx, gen.RecordProviderListedRebillsParams{MerchantID: mid.UUID(), PspID: pspID, TransactionKeys: keys, SubscriptionKeys: subs, Amounts: amounts, ListedAt: now}); err != nil {
-			return nil, fmt.Errorf("record listed rebills: %w", err)
+		if err := q.StampListedRebills(ctx, gen.StampListedRebillsParams{MerchantID: mid.UUID(), PspID: pspID, Keys: keys, Listings: listings, ListedAt: now}); err != nil {
+			return nil, fmt.Errorf("stamp listed rebills: %w", err)
 		}
 	}
 	confirmed, err := q.ReconcileListConfirmedUnconfirmedCharges(ctx, gen.ReconcileListConfirmedUnconfirmedChargesParams{MerchantID: mid.UUID(), PspID: pspID})
@@ -173,10 +175,6 @@ func (e *Engine) confirmCCBillCallbackRebills(ctx context.Context, pspID uuid.UU
 			local["rail_subscription_id"] = *p.RailSubscriptionID
 		}
 		remote := map[string]any{"source": "ccbill_datalink_export", "read_through": readThrough.UTC()}
-		if p.ListedSubscriptionKey != nil {
-			remote["listed_subscription_id"], remote["listed_amount"] = *p.ListedSubscriptionKey, p.ListedAmount
-			remote["listed_accounting_currency"] = ccbill.DataLinkAccountingCurrency
-		}
 		out = append(out, Finding{
 			Provider:          ProviderCCBill,
 			Type:              FindingChargeUnconfirmed,

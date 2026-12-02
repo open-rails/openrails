@@ -9471,13 +9471,6 @@
             }
           },
           {
-            "name": "cycle_id",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "name": "decline_cause",
             "in": "query",
             "style": "form",
@@ -9609,6 +9602,14 @@
                 "type": "string"
               },
               "maxItems": 100
+            }
+          },
+          {
+            "name": "renewal_due_at",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
             }
           },
           {
@@ -23103,11 +23104,15 @@
               }
             ]
           },
-          "provider_bills": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/InvoiceProviderBill"
-            }
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InvoiceSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "number": {
             "oneOf": [
@@ -23254,7 +23259,7 @@
           "status",
           "collection_owner",
           "collection_psp_id",
-          "provider_bills",
+          "source",
           "number",
           "currency",
           "total",
@@ -23497,53 +23502,6 @@
           "memo"
         ]
       },
-      "InvoiceProviderBill": {
-        "type": "object",
-        "properties": {
-          "psp_id": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "reference": {
-            "type": "string"
-          },
-          "settlement_source": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "non_cash_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "settled_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "psp_id",
-          "kind",
-          "reference",
-          "settlement_source",
-          "non_cash_amount",
-          "settled_at"
-        ]
-      },
       "InvoiceRenewal": {
         "type": "object",
         "properties": {
@@ -23568,6 +23526,21 @@
           "period_starts_at",
           "period_ends_at",
           "due_at"
+        ]
+      },
+      "InvoiceSource": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "key"
         ]
       },
       "InvoiceUsage": {
@@ -27013,10 +26986,11 @@
               }
             ]
           },
-          "cycle_id": {
+          "renewal_due_at": {
             "oneOf": [
               {
-                "type": "string"
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"
@@ -27097,7 +27071,7 @@
           "currency",
           "attempted_at",
           "invoice_id",
-          "cycle_id",
+          "renewal_due_at",
           "subscription_id",
           "payment_method_id",
           "payment_id",

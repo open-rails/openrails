@@ -64,6 +64,47 @@ func (q *Queries) GetSubscriptionDefaultCard(ctx context.Context, arg GetSubscri
 	return default_payment_method_id, err
 }
 
+const insertRenewalMissed = `-- name: InsertRenewalMissed :one
+INSERT INTO billing.subscription_changes
+    (merchant_id, subscription_id, kind, occurred_at, decision, from_current_period_ends_at, origin, actor, executor, operation_id)
+VALUES ($1::uuid, $2::uuid, 'renewal_missed', $3::timestamptz,
+        $4::text, $5::timestamptz,
+        $6::text, $7::text, $8::text, $9::uuid)
+ON CONFLICT (merchant_id, subscription_id, from_current_period_ends_at) WHERE kind = 'renewal_missed' DO NOTHING
+RETURNING md5('renewal:' || subscription_id::text || ':' || extract(epoch FROM from_current_period_ends_at)::text)::uuid AS renewal_id
+`
+
+type InsertRenewalMissedParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	OccurredAt     time.Time
+	Reason         string
+	DueAt          time.Time
+	Origin         *string
+	Actor          *string
+	Executor       *string
+	OperationID    *uuid.UUID
+}
+
+// An NMI renewal decided missed, once per due: a later read never decides it
+// again (no row). Answers the renewal's id.
+func (q *Queries) InsertRenewalMissed(ctx context.Context, arg InsertRenewalMissedParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, insertRenewalMissed,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.OccurredAt,
+		arg.Reason,
+		arg.DueAt,
+		arg.Origin,
+		arg.Actor,
+		arg.Executor,
+		arg.OperationID,
+	)
+	var renewal_id uuid.UUID
+	err := row.Scan(&renewal_id)
+	return renewal_id, err
+}
+
 const insertSubscriptionChange = `-- name: InsertSubscriptionChange :exec
 INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status, cancel_type,

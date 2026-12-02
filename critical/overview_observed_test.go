@@ -19,13 +19,13 @@ import (
 )
 
 // The overview shows what OpenRails observed: a renewal its provider collects
-// that nothing recorded is unobserved, never lost, and a forecast without
-// observed renewals assumes the churn of the months before; at-risk MRR is
+// that nothing recorded is no renewal, counted nowhere, and a forecast without
+// renewal history assumes the churn of the months before; at-risk MRR is
 // dunning and card expiry, each subscription once, beside the MRR nobody has
 // confirmed; and the members are counted in one state each.
 func TestOverviewObserved(t *testing.T) {
-	t.Run("OR-J53-S17/a-provider-renewal-nothing-recorded-is-unobserved-never-lost-and-in-no-rate", unobservedRenewals)
-	t.Run("OR-J53-S18/a-forecast-whose-only-renewal-history-is-unobserved-assumes-the-involuntary-churn-for-failed-payments", unknownForecast)
+	t.Run("OR-J53-S17/a-provider-renewal-nothing-recorded-is-no-renewal-counted-lost-or-in-a-rate", unrecordedRenewals)
+	t.Run("OR-J53-S18/a-forecast-without-renewal-history-assumes-the-involuntary-churn-for-failed-payments", unknownForecast)
 	t.Run("OR-J53-S20/the-overviews-at-risk-mrr-is-dunning-and-card-expiry-each-subscription-once", atRiskOnce)
 	t.Run("OR-J53-S21/unconfirmed-mrr-is-what-no-provider-has-confirmed-and-no-risk", unconfirmedMRR)
 	t.Run("OR-J53-S22/members-are-everyone-holding-access-each-in-one-state-each-day", membersByState)
@@ -36,9 +36,9 @@ var overviewRisk = []string{"past_due", "needs_payment_method", "delinquent", "c
 
 // providerRenewals is a member of an NMI schedule begun 200 days ago that
 // bills 10.00 every 205 days, paid at its start: a host's book lands it and
-// NMI's read settles it, active to its renewal five days ahead. Its renewals
-// due at dues are recorded as cycles no read observed the outcome of.
-func providerRenewals(t *testing.T, dues ...time.Duration) (*claimWorld, billing.Subscription, time.Time) {
+// NMI's read settles it, active to its renewal five days ahead. Nothing
+// records a renewal of it.
+func providerRenewals(t *testing.T) (*claimWorld, billing.Subscription, time.Time) {
 	t.Helper()
 	day := 24 * time.Hour
 	c := newClaimWorld(t)
@@ -52,51 +52,43 @@ func providerRenewals(t *testing.T, dues ...time.Duration) (*claimWorld, billing
 	readNMI(t, c)
 	member := onlySubscription(t, c.a.alpha, customer)
 	require.Equal(t, billing.SubscriptionActive, member.Status, "%v", statusHistory(t, c.a.world, member.ID))
-	table := pgx.Identifier{c.a.schema, "rebill_cycles"}.Sanitize()
-	for _, due := range dues {
-		_, err := c.a.pool.Exec(t.Context(), "INSERT INTO "+table+" (merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency) VALUES ($1, $2, $3, $4, 'nmi', 'provider', $5, 10000000, 'USD')",
-			c.a.alpha.MerchantID().UUID(), member.ID.UUID(), customer.UUID(), member.PSPID.UUID(), c.now.Add(-due))
-		require.NoError(t, err)
-	}
 	return c, member, c.now
 }
 
-// Two renewals came due 20 and 50 days ago and nothing recorded how they
-// ended: both are unobserved, the renewals list says so, and no rate counts
-// them, as it would a failure.
-func unobservedRenewals(t *testing.T) {
+// The member's provider collected its renewals and nothing recorded an
+// attempt or a miss: it has no renewal. None is counted, none lost, no rate
+// has one to count, the renewals list holds none, and its lost filter finds
+// none; never a failure.
+func unrecordedRenewals(t *testing.T) {
 	day := 24 * time.Hour
-	c, member, now := providerRenewals(t, 20*day, 50*day)
+	c, member, now := providerRenewals(t)
 	client := c.a.alpha
-	window := &billing.MetricsRange{From: now.Add(-60 * day).Format(time.RFC3339), To: now.Format(time.RFC3339)}
-	require.Equal(t, map[string]int64{"unobserved": 2}, split(t, metricTable(t, client, billing.QueryMetricsParams{Measures: []string{"rebills"}, By: []string{"outcome"}, Range: window}), "outcome", "rebills"))
+	window := &billing.MetricsRange{From: now.Add(-250 * day).Format(time.RFC3339), To: now.Format(time.RFC3339)}
+	for outcome, n := range split(t, metricTable(t, client, billing.QueryMetricsParams{Measures: []string{"rebills"}, By: []string{"outcome"}, Range: window}), "outcome", "rebills") {
+		require.Zero(t, n, "no %s renewal", outcome)
+	}
 	rates := only(t, metricTable(t, client, billing.QueryMetricsParams{Measures: []string{"rebill_rate", "first_try_rebill_approval_rate", "dunning_recovery_rate"}, Range: window}))
 	for _, rate := range []string{"rebill_rate", "first_try_rebill_approval_rate", "dunning_recovery_rate"} {
-		require.Nil(t, rates[rate], "%s has no observed renewal to count", rate)
+		require.Nil(t, rates[rate], "%s has no renewal to count", rate)
 	}
 
 	page, err := client.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: member.ID})
 	require.NoError(t, err)
-	require.Len(t, page.Items, 2)
-	for _, r := range page.Items {
-		require.Equal(t, "unobserved", r.Outcome)
-		require.Equal(t, "pending", r.FirstOutcome)
-	}
-	for outcome, n := range map[string]int{"unobserved": 2, "lost": 0} {
-		filtered, err := client.ListRenewals(t.Context(), billing.RenewalListParams{Outcome: []string{outcome}})
-		require.NoError(t, err)
-		require.Len(t, filtered.Items, n, outcome)
-	}
+	require.Empty(t, page.Items)
+	lost, err := client.ListRenewals(t.Context(), billing.RenewalListParams{Outcome: []string{"lost"}})
+	require.NoError(t, err)
+	require.Empty(t, lost.Items)
+	status, raw := c.a.request(t, http.MethodGet, "/v1/admin/renewals?outcome=unobserved", c.a.alphaKey.Secret, nil)
+	require.Equal(t, http.StatusBadRequest, status, "unobserved is no outcome: %s", raw)
 }
 
-// The member's only renewal history, in the three months before the next 30
-// days, is two unobserved renewals: no rebill rate has a basis, so the
-// renewals it expects assume the involuntary churn of those months for
-// failed payments, none, and nobody canceled: its renewal is expected in
-// full, never unknown nor $0; the overview's forecast reads the same.
+// The member has no renewal history in the three months before the next 30
+// days: no rebill rate has a basis, so the renewals it expects assume the
+// involuntary churn of those months for failed payments, none, and nobody
+// canceled: its renewal is expected in full, never unknown nor $0; the
+// overview's forecast reads the same.
 func unknownForecast(t *testing.T) {
-	day := 24 * time.Hour
-	c, member, _ := providerRenewals(t, 20*day, 50*day)
+	c, member, _ := providerRenewals(t)
 	client := c.a.alpha
 	query := billing.QueryMetricsParams{Measures: append([]string{"mrr"}, forecastMeasures...),
 		Range: &billing.MetricsRange{Next: "30d"}, Filters: map[string][]string{"currency": {"USD"}}}
@@ -104,7 +96,7 @@ func unknownForecast(t *testing.T) {
 	require.EqualValues(t, 10_000_000, whole(t, row["renewals_due"]), "its renewal falls in the 30 days")
 	require.EqualValues(t, mrrOf(t, client, member.ID).Amount, whole(t, row["mrr"]))
 	require.InDelta(t, 0, fraction(t, row["expected_cancel_rate"]), 1e-12, "nobody canceled: a known rate")
-	require.Nil(t, row["expected_rebill_rate"], "no renewal was observed")
+	require.Nil(t, row["expected_rebill_rate"], "no renewal was recorded")
 	require.InDelta(t, 0, fraction(t, row["expected_involuntary_rate"]), 1e-12, "nobody was lost to a failed payment: a known rate")
 	require.EqualValues(t, 10_000_000, whole(t, row["expected_renewal_revenue"]), "expected in full: known, not unknown")
 

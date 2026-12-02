@@ -1,0 +1,188 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/stripemock"
+)
+
+// A renewal a provider runs is what the engine records of it: the invoice
+// its bill records (keyed by the bill's source, or by the invoice a bill was
+// recorded onto), the attempts that tried it, and an NMI miss decided once.
+func TestProviderRenewals(t *testing.T) {
+	t.Run("OR-J41-S38/a-checkout-buying-two-subscriptions-records-each-once-on-one-invoice", func(t *testing.T) {
+		a, p := newPaymentWorld(t)
+		monthly := func(amount int64) billing.CreatePriceParams {
+			return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
+		}
+		basic, extra := mrrPlan(t, a.alpha, "two-basic", monthly(10_000_000)), mrrPlan(t, a.alpha, "two-extra", monthly(5_000_000))
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: basic}, {PriceID: extra}}, ExpectedTotal: ptr(int64(15_000_000)), Reusable: ptr(true),
+			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "two-subscriptions"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		invoice := paidCheckoutInvoice(t, a, raw)
+		require.Nil(t, invoice.Source, "OpenRails issued it: no provider bill keys it")
+		require.Len(t, invoice.Lines, 2)
+		subs := map[billing.SubscriptionID]bool{}
+		for _, line := range invoice.Lines {
+			require.NotNil(t, line.SubscriptionID, "each line bills its own subscription")
+			subs[*line.SubscriptionID] = true
+		}
+		require.Len(t, subs, 2)
+
+		// The same checkout sent again records nothing new.
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "two-subscriptions"})
+		require.Less(t, status, 300, string(raw))
+		require.Equal(t, invoice.ID, paidCheckoutInvoice(t, a, raw).ID)
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Len(t, invoices.Items, 1, "one invoice holds both subscriptions' first periods")
+		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Len(t, payments.Items, 1)
+		require.EqualValues(t, 15_000_000, payments.Items[0].Amount)
+		listed, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Len(t, listed.Items, 2)
+	})
+
+	t.Run("OR-J15-S127/an-nmi-decline-read-again-after-its-recovery-binds-its-original-invoice", func(t *testing.T) {
+		n := newNMIEnds(t)
+		fleet := startFleet(t, n.a.world)
+		n.declineRenewal(t, fleet, "202")
+		subscriptionState(t, n.a, n.sub.ID, "past_due")
+		declined := cycleInvoices(t, n.a, n.sub.ID)
+		require.Len(t, declined, 1, "the decline's cycle is billed once")
+		require.Equal(t, "open", declined[0].status)
+		require.True(t, declined[0].start.Equal(n.due))
+
+		// OpenRails' own retry collects the period.
+		n.card("")
+		cur, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		require.NoError(t, err)
+		require.NotNil(t, cur.Dunning)
+		require.NotNil(t, cur.Dunning.NextRetryAt)
+		n.a.clock.Advance(cur.Dunning.NextRetryAt.Sub(n.a.clock.Now()) + time.Minute)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		wakeOperations(t, fleet)
+		recovered := subscriptionState(t, n.a, n.sub.ID, "active")
+		require.True(t, recovered.CurrentPeriodStartsAt.Equal(n.due), "the retry paid the declined period")
+
+		// A read of NMI's transactions meets the decline again: it is the
+		// cycle it declined, never the next one.
+		require.NoError(t, worldVerifier(n.a.world).ReadTransactionsWindow(t.Context(), n.a.alpha.MerchantID(), n.sub.PSPID.UUID(), n.due.Add(-time.Hour), n.a.clock.Now()))
+		again := cycleInvoices(t, n.a, n.sub.ID)
+		require.Equal(t, declined[0].id, again[0].id)
+		require.Len(t, again, 1, "no invoice is opened for a cycle the decline never tried")
+		unresolved, err := n.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.bill.unresolved"})
+		require.NoError(t, err)
+		require.Empty(t, unresolved.Items, "the decline is placed")
+		after, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, recovered.CurrentPeriodEndsAt, after.CurrentPeriodEndsAt)
+	})
+
+	t.Run("OR-J15-S128/a-reversed-nmi-cycle-is-decided-once-and-never-collected", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		fleet := quietFleet(t, a.world)
+		settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up")
+		due := *sub.CurrentPeriodEndsAt
+		sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+		require.NoError(t, p.persist(t.Context()))
+		p.core.Void(sale.TransactionID)
+		require.NoError(t, p.persist(t.Context()))
+		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+		a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_reversed" }, 20*time.Second, 20*time.Millisecond)
+		reads, _ := verificationRead(t, a, sub.ID)
+
+		// NMI's index no longer shows the voided charge: read again, the cycle
+		// would look skipped. It stays decided, and nothing collects it.
+		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Hidden = true })
+		a.clock.Advance(2 * time.Hour)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		wakeJobs(t, fleet, "openrails.psp_reads")
+		require.Eventually(t, func() bool {
+			again, _ := verificationRead(t, a, sub.ID)
+			return again > reads
+		}, 20*time.Second, 20*time.Millisecond, "the verifier read the cycle again")
+		require.Equal(t, "provider_reversed", renewalMiss(t, a, sub.ID))
+		require.Equal(t, 1, renewalMisses(t, a, sub.ID), "decided once")
+		missed, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.rebill.missed"})
+		require.NoError(t, err)
+		require.Len(t, missed.Items, 1)
+		require.Empty(t, p.charges(), "a reversed cycle is never charged again")
+		p.money(t, 2, 1000)
+		current := subscriptionState(t, a, sub.ID, "unverified")
+		require.Equal(t, due, *current.CurrentPeriodEndsAt)
+
+		// The miss is no status change: the member is unknown and her MRR
+		// unconfirmed, as any unverified member's.
+		now := &billing.MetricsRange{From: a.clock.Now().Add(-time.Hour).Format(time.RFC3339), To: a.clock.Now().Add(time.Minute).Format(time.RFC3339)}
+		row := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"unconfirmed_mrr", "mrr"}, Range: now, Filters: map[string][]string{"currency": {"USD"}}}))
+		require.Positive(t, whole(t, row["mrr"]))
+		require.Equal(t, whole(t, row["mrr"]), whole(t, row["unconfirmed_mrr"]))
+		members := split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, By: []string{"member_state"}, Range: now}), "member_state", "members")
+		require.Equal(t, int64(1), members["unknown"])
+	})
+
+	t.Run("OR-J38-S127/a-rebill-a-read-lists-before-its-callback-raises-nothing", func(t *testing.T) {
+		c := startCallbackEvidence(t, "945280", false, func(now time.Time) time.Time { return now.Add(-3 * time.Hour) })
+		const genuine = "0912233445566778801"
+		at := c.clock.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+		// DataLink lists the rebill before CCBill's callback of it arrives:
+		// the read records its payment.
+		c.feed.addRebill(genuine, at)
+		c.refresh()
+		require.EqualValues(t, 10_000_000, ccbillPayments(t, c.world, c.alice)[genuine], "the read records the rebill it lists")
+		c.rebill(t, genuine, at)
+		c.later(37 * time.Hour)
+		require.Empty(t, c.unconfirmed(t))
+		require.EqualValues(t, 10_000_000, ccbillPayments(t, c.world, c.alice)[genuine], "recorded once")
+	})
+}
+
+type cycleInvoice struct {
+	id     uuid.UUID
+	status string
+	start  time.Time
+}
+
+// cycleInvoices are the invoices of sub's provider schedule cycles, oldest
+// first.
+func cycleInvoices(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []cycleInvoice {
+	t.Helper()
+	rows, err := a.pool.Query(t.Context(), "SELECT id, status, period_starts_at FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
+		" WHERE merchant_id = $1 AND subscription_id = $2 AND source_kind = 'provider_cycle' ORDER BY created_at, id", a.alpha.MerchantID().UUID(), sub.UUID())
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []cycleInvoice
+	for rows.Next() {
+		var c cycleInvoice
+		require.NoError(t, rows.Scan(&c.id, &c.status, &c.start))
+		out = append(out, c)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// renewalMisses counts the misses recorded of sub's renewals.
+func renewalMisses(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "subscription_changes"}.Sanitize()+
+		" WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'renewal_missed'", a.alpha.MerchantID().UUID(), sub.UUID()).Scan(&n))
+	return n
+}

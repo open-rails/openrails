@@ -30,7 +30,7 @@ const (
 	Verify  Kind = "verify"
 	Initial Kind = "initial"
 	Upgrade Kind = "upgrade"
-	// Rebill is a cycle's first attempt, whoever sent it.
+	// Rebill is a renewal's first attempt, whoever sent it.
 	Rebill        Kind = "rebill"
 	DunningRetry  Kind = "dunning_retry"
 	CustomerRetry Kind = "customer_retry"
@@ -103,8 +103,8 @@ type Attempt struct {
 	// Step keys an operation's attempts that carry no transaction id.
 	Step      string
 	TokenType string
-	// Cycle is the rebill a rebill, dunning or customer retry belongs to.
-	Cycle *Cycle
+	// Renewal is the renewal a rebill, dunning or customer retry attempts.
+	Renewal *Renewal
 	// Sent is the mandate whose lineage the attempt referenced, nil for a
 	// storing transaction or a purchase.
 	Sent *charge.Mandate
@@ -113,24 +113,16 @@ type Attempt struct {
 	ClientNetwork string
 }
 
-// Cycle is one expected rebill: the subscription's paid period that came due
-// at DueAt.
-type Cycle struct {
+// Renewal is the subscription's paid period that came due at DueAt. Its
+// attempts are the renewal; it bills its first stated amount, else the
+// subscription's price.
+type Renewal struct {
 	SubscriptionID uuid.UUID
 	DueAt          time.Time
-	// Terms is what the cycle bills, nil for the attempt's own amount and
-	// currency.
-	Terms *CycleTerms
 }
 
-// CycleTerms is what a cycle bills: the subscription's terms.
-type CycleTerms struct {
-	Amount   int64
-	Currency string
-}
-
-// RebillKind is a cycle charge's kind: the customer paying now, the cycle's
-// first try, or a later scheduled retry.
+// RebillKind is a renewal charge's kind: the customer paying now, the
+// renewal's first try, or a later scheduled retry.
 func RebillKind(customer bool, failures int) Kind {
 	switch {
 	case customer:
@@ -221,29 +213,16 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 		row.ResponseCode = optional(verdict.Code)
 		row.AdviceCode, row.NetworkAdviceCode = optional(truncate(a.Answer.Advice, 32)), optional(truncate(a.Answer.NetworkAdvice, 8))
 	}
-	if a.Cycle != nil {
-		terms := CycleTerms{Amount: a.Amount}
-		if row.Currency != nil {
-			terms.Currency = *row.Currency
+	if a.Renewal != nil {
+		if row.Owner == string(OwnerNone) {
+			return errors.New("attempt: a rebill needs its owner")
 		}
-		if a.Cycle.Terms != nil {
-			terms = *a.Cycle.Terms
-		}
-		if terms.Currency == "" || row.Owner == string(OwnerNone) {
-			return errors.New("attempt: a rebill needs its currency and owner")
-		}
-		cycle, err := q.UpsertRebillCycle(ctx, gen.UpsertRebillCycleParams{
-			ID: uuidutil.NewV7(), MerchantID: a.MerchantID, SubscriptionID: a.Cycle.SubscriptionID, CustomerID: a.CustomerID, PspID: a.PSPID,
-			Rail: rail, Owner: row.Owner, DueAt: a.Cycle.DueAt.UTC(), Amount: terms.Amount, Currency: strings.ToUpper(terms.Currency),
-		})
-		if err != nil {
-			return err
-		}
-		row.CycleID, row.SubscriptionID = &cycle, &a.Cycle.SubscriptionID
+		due := a.Renewal.DueAt.UTC()
+		row.RenewalDueAt, row.SubscriptionID = &due, &a.Renewal.SubscriptionID
 		// A provider that retries its own declines (Stripe, CCBill): its first
-		// charge of the cycle is the rebill, the rest are its retries.
+		// charge of the renewal is the rebill, the rest are its retries.
 		if a.ProviderSchedule && a.Kind == Rebill && a.Owner == OwnerProvider {
-			tried, err := q.CycleHasAttempt(ctx, gen.CycleHasAttemptParams{MerchantID: a.MerchantID, SubscriptionID: a.Cycle.SubscriptionID, DueAt: a.Cycle.DueAt.UTC()})
+			tried, err := q.RenewalHasAttempt(ctx, gen.RenewalHasAttemptParams{MerchantID: a.MerchantID, SubscriptionID: a.Renewal.SubscriptionID, DueAt: due})
 			if err != nil {
 				return err
 			}

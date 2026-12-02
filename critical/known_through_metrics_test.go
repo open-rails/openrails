@@ -517,10 +517,10 @@ func TestKnownThroughMetrics(t *testing.T) {
 		// it: missed. Nobody could see it, so no rebill rate counts it.
 		sub, err := a.alpha.GetSubscription(t.Context(), b.subs[0])
 		require.NoError(t, err)
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "rebill_cycles"}.Sanitize()+
-			` (merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency, missed_at, miss_reason)
-			VALUES ($1, $2, $3, $4, 'nmi', 'nmi_schedule', $5, 10000000, 'USD', $6, 'provider_stalled')`,
-			a.alpha.MerchantID().UUID(), sub.ID.UUID(), sub.CustomerID.UUID(), psp.UUID(), b.dues[0], b.dues[0].Add(25*time.Hour))
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "subscription_changes"}.Sanitize()+
+			` (merchant_id, subscription_id, kind, occurred_at, decision, from_current_period_ends_at)
+			VALUES ($1, $2, 'renewal_missed', $4, 'provider_stalled', $3)`,
+			a.alpha.MerchantID().UUID(), sub.ID.UUID(), b.dues[0], b.dues[0].Add(25*time.Hour))
 		require.NoError(t, err)
 
 		window := &billing.MetricsRange{From: b.asOf.Add(-30 * 24 * time.Hour).Format(time.RFC3339), To: now.Add(time.Second).Format(time.RFC3339)}

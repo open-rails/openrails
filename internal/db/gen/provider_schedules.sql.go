@@ -12,34 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const getProviderCycleReceipt = `-- name: GetProviderCycleReceipt :one
-SELECT merchant_id, psp_id, transaction_id, subscription_id, schedule_source_reference, due_at, amount, currency, occurred_at, approved FROM billing.provider_cycle_receipts WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND transaction_id = $3::text
-`
-
-type GetProviderCycleReceiptParams struct {
-	MerchantID    uuid.UUID
-	PspID         uuid.UUID
-	TransactionID string
-}
-
-func (q *Queries) GetProviderCycleReceipt(ctx context.Context, arg GetProviderCycleReceiptParams) (BillingProviderCycleReceipt, error) {
-	row := q.db.QueryRow(ctx, getProviderCycleReceipt, arg.MerchantID, arg.PspID, arg.TransactionID)
-	var i BillingProviderCycleReceipt
-	err := row.Scan(
-		&i.MerchantID,
-		&i.PspID,
-		&i.TransactionID,
-		&i.SubscriptionID,
-		&i.ScheduleSourceReference,
-		&i.DueAt,
-		&i.Amount,
-		&i.Currency,
-		&i.OccurredAt,
-		&i.Approved,
-	)
-	return i, err
-}
-
 const getProviderSchedule = `-- name: GetProviderSchedule :one
 SELECT merchant_id, subscription_id, customer_id, psp_id, initial_invoice_id, accepted_version, source_reference, provider_reference, first_due_at, cadence_hours, cadence_months, accepted_bill, created_at FROM billing.provider_schedules WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid AND source_reference = $3::text FOR UPDATE
 `
@@ -69,42 +41,6 @@ func (q *Queries) GetProviderSchedule(ctx context.Context, arg GetProviderSchedu
 		&i.CreatedAt,
 	)
 	return i, err
-}
-
-const insertProviderCycleReceipt = `-- name: InsertProviderCycleReceipt :exec
-INSERT INTO billing.provider_cycle_receipts (merchant_id, psp_id, transaction_id, subscription_id, schedule_source_reference, due_at, amount, currency, occurred_at, approved)
-VALUES ($1::uuid, $2::uuid, $3::text, $4::uuid, $5::text,
-        $6::timestamptz, $7::bigint, $8::text, $9::timestamptz,
-        $10::boolean)
-`
-
-type InsertProviderCycleReceiptParams struct {
-	MerchantID              uuid.UUID
-	PspID                   uuid.UUID
-	TransactionID           string
-	SubscriptionID          uuid.UUID
-	ScheduleSourceReference string
-	DueAt                   time.Time
-	Amount                  int64
-	Currency                string
-	OccurredAt              time.Time
-	Approved                bool
-}
-
-func (q *Queries) InsertProviderCycleReceipt(ctx context.Context, arg InsertProviderCycleReceiptParams) error {
-	_, err := q.db.Exec(ctx, insertProviderCycleReceipt,
-		arg.MerchantID,
-		arg.PspID,
-		arg.TransactionID,
-		arg.SubscriptionID,
-		arg.ScheduleSourceReference,
-		arg.DueAt,
-		arg.Amount,
-		arg.Currency,
-		arg.OccurredAt,
-		arg.Approved,
-	)
-	return err
 }
 
 const insertProviderSchedule = `-- name: InsertProviderSchedule :execrows
@@ -151,25 +87,6 @@ func (q *Queries) InsertProviderSchedule(ctx context.Context, arg InsertProvider
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const latestSettledProviderCycle = `-- name: LatestSettledProviderCycle :one
-SELECT due_at FROM billing.provider_cycle_receipts
-WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid AND schedule_source_reference = $3::text AND approved
-ORDER BY due_at DESC LIMIT 1
-`
-
-type LatestSettledProviderCycleParams struct {
-	MerchantID              uuid.UUID
-	SubscriptionID          uuid.UUID
-	ScheduleSourceReference string
-}
-
-func (q *Queries) LatestSettledProviderCycle(ctx context.Context, arg LatestSettledProviderCycleParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, latestSettledProviderCycle, arg.MerchantID, arg.SubscriptionID, arg.ScheduleSourceReference)
-	var due_at time.Time
-	err := row.Scan(&due_at)
-	return due_at, err
 }
 
 const listAcceptedProviderSchedules = `-- name: ListAcceptedProviderSchedules :many
@@ -288,32 +205,4 @@ func (q *Queries) SameProviderSubscription(ctx context.Context, arg SameProvider
 	var same bool
 	err := row.Scan(&same)
 	return same, err
-}
-
-const subscriptionRenewalSettledOn = `-- name: SubscriptionRenewalSettledOn :one
-SELECT EXISTS (SELECT 1 FROM billing.invoices
-    WHERE merchant_id = $1::uuid AND origin = 'subscription' AND subscription_id = $2::uuid
-      AND period_starts_at >= $3::timestamptz AND period_starts_at < $4::timestamptz
-      AND subscription_bill_kind = 'renewal' AND status = 'paid')::boolean
-`
-
-type SubscriptionRenewalSettledOnParams struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	DayStart       time.Time
-	DayEnd         time.Time
-}
-
-// A renewal bill of the subscription for the cycle due that day is complete,
-// whoever collected it (a provider receipt or OpenRails' own recovery).
-func (q *Queries) SubscriptionRenewalSettledOn(ctx context.Context, arg SubscriptionRenewalSettledOnParams) (bool, error) {
-	row := q.db.QueryRow(ctx, subscriptionRenewalSettledOn,
-		arg.MerchantID,
-		arg.SubscriptionID,
-		arg.DayStart,
-		arg.DayEnd,
-	)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }

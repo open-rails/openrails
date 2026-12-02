@@ -1,32 +1,41 @@
 -- name: LockProviderBillIdentity :exec
+-- Serializes the first recording of one provider bill.
 SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(merchant_id)::text || ':' || sqlc.arg(psp_id)::text || ':' || sqlc.arg(source_kind)::text || ':' || sqlc.arg(source_key)::text, 0));
 
--- name: GetProviderBill :one
-SELECT * FROM billing.provider_bills
+-- name: GetInvoiceBySource :one
+-- The invoice a provider bill recorded.
+SELECT * FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND source_kind = sqlc.arg(source_kind)::text AND source_key = sqlc.arg(source_key)::text;
+  AND source_kind = sqlc.arg(source_kind)::text AND source_key = sqlc.arg(source_key)::text
+FOR NO KEY UPDATE;
 
--- name: CreateProviderBill :exec
-INSERT INTO billing.provider_bills (merchant_id, psp_id, source_kind, source_key, invoice_id, customer_id, snapshot, provider_reference, created_at)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(source_kind)::text, sqlc.arg(source_key)::text,
-        sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(snapshot)::jsonb, sqlc.arg(provider_reference)::text, sqlc.arg(now)::timestamptz);
+-- name: GetCycleInvoice :one
+-- The invoice of the subscription's provider schedule cycle due that day: a
+-- provider dates its renewals by day.
+SELECT * FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND origin = 'subscription' AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND period_starts_at >= sqlc.arg(day_start)::timestamptz AND period_starts_at < sqlc.arg(day_end)::timestamptz
+  AND source_kind = 'provider_cycle'
+ORDER BY created_at, id LIMIT 1;
 
--- name: SetProviderBillSettled :execrows
-UPDATE billing.provider_bills SET settlement_source = sqlc.arg(settlement_source)::text, non_cash_amount = sqlc.arg(non_cash_amount)::bigint,
-    settled_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND source_kind = sqlc.arg(source_kind)::text AND source_key = sqlc.arg(source_key)::text AND settled_at IS NULL;
+-- name: LatestPaidRenewalStart :one
+-- When the subscription's latest paid renewal began: its next cycle is unpaid.
+SELECT period_starts_at::timestamptz FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND origin = 'subscription' AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND subscription_bill_kind = 'renewal' AND status = 'paid'
+ORDER BY period_starts_at DESC LIMIT 1;
 
 -- name: CreateObservedInvoice :one
--- A subscription's bill names the checkout that bought it.
+-- The invoice of a provider bill, keyed by its source. A subscription's bill
+-- names the checkout that bought it.
 INSERT INTO billing.invoices (merchant_id, id, customer_id, origin, status, payment_status, currency, total,
     psp_id, collection_owner, subscription_bill_kind, subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at,
-    checkout_session_id)
+    source_kind, source_key, checkout_session_id)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(origin)::text,
     'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint, sqlc.arg(psp_id)::uuid,
     sqlc.arg(collection_owner)::text, sqlc.narg(subscription_bill_kind)::text, sqlc.narg(subscription_id)::uuid,
     sqlc.narg(period_starts_at)::timestamptz, sqlc.narg(period_ends_at)::timestamptz, sqlc.narg(due_at)::timestamptz,
-    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz,
+    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(source_kind)::text, sqlc.arg(source_key)::text,
     (SELECT s.checkout_session_id FROM billing.subscriptions s
      WHERE sqlc.arg(origin)::text = 'subscription' AND s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.narg(subscription_id)::uuid))
 RETURNING *;
@@ -35,9 +44,8 @@ RETURNING *;
 UPDATE billing.invoices o SET collection_owner = sqlc.arg(collection_owner)::text, psp_id = sqlc.arg(psp_id)::uuid
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.id = sqlc.arg(invoice_id)::uuid
   AND ((o.collection_owner = sqlc.arg(collection_owner)::text AND (o.psp_id IS NULL OR o.psp_id = sqlc.arg(psp_id)::uuid)) OR
-      -- A checkout no provider bill holds is the provider's whose charge paid it, whichever PSP its last attempt used.
-      (o.origin IN ('checkout', 'merchant') AND NOT EXISTS (
-       SELECT 1 FROM billing.provider_bills b WHERE b.merchant_id = o.merchant_id AND b.invoice_id = o.id)));
+      -- A checkout no provider bill bound yet is the provider's whose charge paid it, whichever PSP its last attempt used.
+      (o.origin IN ('checkout', 'merchant') AND o.collection_owner = 'engine'));
 
 -- name: CreateObservedInvoiceLine :exec
 INSERT INTO billing.invoice_lines (merchant_id, id, invoice_id, customer_id, "position", price_id, product_id, description,
@@ -64,13 +72,3 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(payment_id
 -- name: PaymentMatchesInvoicePrice :one
 SELECT EXISTS (SELECT 1 FROM billing.payments p JOIN billing.invoice_lines l ON l.merchant_id = p.merchant_id AND l.invoice_id = p.invoice_id
  WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(payment_id)::uuid AND l.price_id = sqlc.arg(price_id)::uuid AND p.deleted_at IS NULL)::boolean;
-
--- name: ListProviderBillsForInvoices :many
-SELECT b.invoice_id, b.psp_id, b.source_kind, b.provider_reference, b.settlement_source, b.non_cash_amount, b.settled_at
-FROM unnest(sqlc.arg(invoice_ids)::uuid[]) AS invoices(id)
-CROSS JOIN LATERAL (
-    SELECT invoice_id, psp_id, source_kind, source_key, provider_reference, settlement_source, non_cash_amount, settled_at, created_at
-    FROM billing.provider_bills
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = invoices.id
-    ORDER BY created_at, source_kind, source_key LIMIT 100
-) b;

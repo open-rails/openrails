@@ -120,8 +120,8 @@ func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.Subscr
 			id := billing.PaymentID(*row.PaymentID)
 			out.Attempt.PaymentID = &id
 		}
-		if row.CycleID != nil {
-			id := billing.RenewalID(*row.CycleID)
+		if row.RenewalID != nil {
+			id := billing.RenewalID(*row.RenewalID)
 			out.Attempt.RenewalID = &id
 		}
 		if row.PaymentMethodID != nil {

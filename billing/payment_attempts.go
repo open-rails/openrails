@@ -57,8 +57,10 @@ type PaymentAttempt struct {
 	Currency        catalog.Currency `json:"currency"`
 	AttemptedAt     time.Time        `json:"attempted_at"`
 	// InvoiceID is the invoice the attempt tried to pay.
-	InvoiceID       *InvoiceID       `json:"invoice_id"`
-	CycleID         *RenewalID       `json:"cycle_id"`
+	InvoiceID *InvoiceID `json:"invoice_id"`
+	// RenewalDueAt is the renewal a rebill or retry attempted: its
+	// subscription's paid period that came due then.
+	RenewalDueAt    *time.Time       `json:"renewal_due_at"`
 	SubscriptionID  *SubscriptionID  `json:"subscription_id"`
 	PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
 	PaymentID       *PaymentID       `json:"payment_id"`
@@ -94,17 +96,19 @@ type PaymentAttemptListParams struct {
 	PaymentID      PaymentID          `form:"payment_id"`
 	InvoiceID      InvoiceID          `form:"invoice_id"`
 	SubscriptionID SubscriptionID     `form:"subscription_id"`
-	CycleID        RenewalID          `form:"cycle_id"`
+	RenewalDueAt   time.Time          `form:"renewal_due_at"`
 	TransactionID  []string           `form:"transaction_id,comma"`
 	Since          time.Time          `form:"since"`
 	Until          time.Time          `form:"until"`
 }
 
-// Renewal is one paid period that came due (#1111) and what its attempts
-// decided. Outcome is collected, unobserved (its provider collects it and no
-// attempt or miss is recorded), lost (closed without a collection) or open;
-// a cycle closes when collected, when its subscription is canceled, or 15
-// days past due.
+// Renewal is one paid period that came due and what its attempts decided: a
+// subscription's attempts for that due, its recorded miss, or an engine
+// renewal nothing attempted by its deadline. Its ID is derived from the
+// subscription and the due. Outcome is collected, lost (closed without a
+// collection) or open; a renewal closes when collected, when its subscription
+// is canceled, or 15 days past due. Amount is its first attempt's stated
+// charge, else the subscription's price for its seats.
 type Renewal struct {
 	ID             RenewalID        `json:"id"`
 	SubscriptionID SubscriptionID   `json:"subscription_id"`
@@ -126,17 +130,17 @@ type Renewal struct {
 	// dunning_retry, customer_retry, updated_card or late_provider_charge.
 	RecoveredBy string    `json:"recovered_by"`
 	ClosesAt    time.Time `json:"closes_at"`
-	// Attempts are the cycle's attempts, oldest first: read with a single
-	// cycle, null in lists.
+	// Attempts are the renewal's attempts, oldest first: read with a single
+	// renewal, null in lists.
 	Attempts []PaymentAttempt `json:"attempts"`
 }
 
-// RenewalListParams selects cycles, latest due first; every field is
+// RenewalListParams selects renewals, latest due first; every field is
 // optional, and a list matches any of its values. DueSince and DueUntil bound
 // due_at to [DueSince, DueUntil).
 //
-// IDs instead reads 1 to MaxBatchItems named cycles in one page; unknown ones
-// are absent.
+// IDs instead reads 1 to MaxBatchItems named renewals in one page; unknown
+// ones are absent.
 type RenewalListParams struct {
 	PageRequest
 	IDs            []RenewalID    `form:"ids,comma"`

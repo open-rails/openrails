@@ -112,7 +112,6 @@ var registry = []Spec{
 	// Proposals: each a change a person approves or dismisses; one alert per
 	// type and PSP while any is open, and another for a graver one.
 	{Type: "pull.bill.overpaid", Label: "One-off bill charged more than its total", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
-	{Type: "pull.bill.settlement_conflict", Label: "Bill settled two ways", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "pull.bill.unresolved", Label: "Provider receipt on no schedule", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
 	{Type: "pull.cancellation.capped", Label: "Pass stopped at its cancellation budget", Severity: SeverityCritical, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "pull.charge.after_cancel", Label: "Provider charged after cancellation", Severity: SeverityCritical, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},

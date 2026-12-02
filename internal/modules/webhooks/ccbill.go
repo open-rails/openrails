@@ -1546,7 +1546,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		if _, terminal := subscriptions.TerminalCancelReason(sub); terminal && !reactivated {
 			blocked = subscriptions.ErrTerminalTransitionBlocked
 		}
-		if err := attempts.Record(ctx, d.Gen(ctx), attempts.Attempt{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailCCBill), Kind: attempts.Rebill, Owner: attempts.OwnerProvider, ProviderSchedule: true, ObservedVia: "webhook", Approved: true, TransactionID: transactionID, Amount: bill.Total, Currency: bill.Currency, At: *at, SubscriptionID: &sub.ID, Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: bill.PeriodStart}, InvoiceID: nil}); err != nil {
+		if err := attempts.Record(ctx, d.Gen(ctx), attempts.Attempt{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailCCBill), Kind: attempts.Rebill, Owner: attempts.OwnerProvider, ProviderSchedule: true, ObservedVia: "webhook", Approved: true, TransactionID: transactionID, Amount: bill.Total, Currency: bill.Currency, At: *at, SubscriptionID: &sub.ID, Renewal: &attempts.Renewal{SubscriptionID: sub.ID, DueAt: bill.PeriodStart}, InvoiceID: nil}); err != nil {
 			return err
 		}
 		return s.lifecycleIn(d).RenewMembership(ctx, params)
@@ -1711,26 +1711,15 @@ func ccbillDeclinedPeriod(sub *models.Subscription, renewalAt *time.Time) time.T
 	return paidThrough
 }
 
-// recordCCBillDecline records CCBill's declined rebill as its cycle's
+// recordCCBillDecline records CCBill's declined rebill as its renewal's
 // attempt, when CCBill dated it. CCBill's RenewalFailure states no amount or
-// currency: the attempt's stay unknown, and its cycle bills the price.
+// currency: the attempt's stay unknown, and its renewal bills the price.
 func (s *CCBillWebhookService) recordCCBillDecline(ctx context.Context, d *db.DB, sub *models.Subscription, due time.Time, transactionID string, at time.Time, answer decline.Evidence) error {
-	if sub.Price == nil {
-		price, err := catalog.NewPriceService(d).GetByID(ctx, sub.PriceID)
-		if err != nil {
-			return err
-		}
-		sub.Price = price
-	}
-	amount, err := subscriptions.SeatAmount(sub.Price.Amount, sub.Quantity)
-	if err != nil {
-		return err
-	}
 	return attempts.Record(ctx, d.Gen(ctx), attempts.Attempt{
 		MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailCCBill),
 		Kind: attempts.Rebill, Owner: attempts.OwnerOf(sub.CollectionPolicy), ProviderSchedule: true, ObservedVia: "webhook",
 		Answer: answer, TransactionID: strings.TrimSpace(transactionID), At: at, SubscriptionID: &sub.ID, PaymentMethodID: sub.PaymentMethodID,
-		Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: due, Terms: &attempts.CycleTerms{Amount: amount, Currency: sub.Price.Currency}},
+		Renewal: &attempts.Renewal{SubscriptionID: sub.ID, DueAt: due},
 	})
 }
 

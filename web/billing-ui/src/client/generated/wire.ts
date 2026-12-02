@@ -1311,7 +1311,7 @@ export type Invoice = {
   status: "open" | "paid" | "uncollectible" | "void"
   collection_owner: "engine" | "nmi_schedule" | "provider"
   collection_psp_id: string | null
-  provider_bills: InvoiceProviderBill[]
+  source: InvoiceSource | null
   number: number | null
   currency: string
   total: string
@@ -1371,20 +1371,16 @@ export type InvoiceProfile = {
   memo: string
 }
 
-export type InvoiceProviderBill = {
-  psp_id: string
-  kind: string
-  reference: string
-  settlement_source: string | null
-  non_cash_amount: string
-  settled_at: string | null
-}
-
 export type InvoiceRenewal = {
   subscription_id: string
   period_starts_at: string
   period_ends_at: string
   due_at: string
+}
+
+export type InvoiceSource = {
+  kind: string
+  key: string
 }
 
 export type InvoiceUsage = {
@@ -2046,7 +2042,7 @@ export type PaymentAttempt = {
   currency: string
   attempted_at: string
   invoice_id: string | null
-  cycle_id: string | null
+  renewal_due_at: string | null
   subscription_id: string | null
   payment_method_id: string | null
   payment_id: string | null

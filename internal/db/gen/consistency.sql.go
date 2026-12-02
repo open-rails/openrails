@@ -458,7 +458,7 @@ WITH charges AS (
       AND p.subscription_id IS NOT NULL AND p.reversal_kind IS NULL
       AND p.channel = 'rail' AND p.amount>0 AND p.refunded_payment_id IS NULL
       AND o.period_ends_at IS NOT NULL
-      AND EXISTS (SELECT 1 FROM billing.provider_bills b WHERE b.merchant_id=o.merchant_id AND b.invoice_id=o.id AND b.source_kind='provider_pre_schedule')
+      AND o.source_kind='provider_pre_schedule'
       AND ($3::uuid IS NULL OR p.customer_id=$3::uuid)
 ), overlapping AS (
     SELECT DISTINCT subscription_id FROM charges

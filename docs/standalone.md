@@ -980,7 +980,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 
 | Table | Deleted |
 |---|---|
-| `subscription_changes`, `operation_log`, `payment_attempts`, `rebill_cycles` | 25 months |
+| `subscription_changes`, `operation_log`, `payment_attempts` | 25 months |
 | `provider_intents` | instruction-only intents 25 months after they last changed; the rest are permanent |
 | `operator_findings` | resolved ones, 12 months after resolved and last seen |
 | `collection_attempts`; `checkout_sessions`, `checkout_session_lines` | attempts that never reached a provider 90 days after `expires_at`; expired checkout sessions with no payment and no attempt, 397 days after `expired_at` |

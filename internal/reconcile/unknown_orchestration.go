@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/retention"
 )
 
 // backfillSubscriptionPayments imports a subscription's provider-observed
@@ -61,6 +62,11 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 		}
 		// A Stripe decline is attempt history; its open invoice is the bill.
 		if t.StripeBill == nil && t.Type == TransactionTypeDecline && sub.Rail == models.RailStripe {
+			continue
+		}
+		// A decline is placed by its attempt, which names its renewal: one
+		// older than the attempts kept is placed nowhere.
+		if t.StripeBill == nil && !t.Success && t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
 			continue
 		}
 		var result observed.Result

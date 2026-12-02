@@ -2,7 +2,6 @@ package observed
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -44,19 +43,18 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		return History{}, nil
 	}
 	q := d.Gen(ctx)
-	if _, err := q.GetProviderCycleReceipt(ctx, gen.GetProviderCycleReceiptParams{MerchantID: sub.MerchantID, PspID: sub.PspID, TransactionID: receipt.TransactionID}); err == nil {
-		return History{}, nil
-	} else if !db.IsNotFound(err) {
-		return History{}, err
-	}
-	// A recorded history bill replays as it was accepted.
-	if accepted, err := q.GetProviderBill(ctx, gen.GetProviderBillParams{MerchantID: sub.MerchantID, PspID: sub.PspID, SourceKind: SourceHistory, SourceKey: receipt.TransactionID}); err == nil {
-		var bill Bill
-		if err := json.Unmarshal(accepted.Snapshot, &bill); err != nil {
+	// A recorded history bill replays as its invoice records it; a charge a
+	// cycle's invoice holds is ScheduleBill's.
+	if receipt.Approved {
+		invoice, ok, err := receiptInvoice(ctx, q, sub, receipt.TransactionID)
+		switch source := models.DerefStr(invoice.SourceKind); {
+		case err != nil || ok && source == SourceCycle:
 			return History{}, err
+		case ok && source == SourceHistory:
+			bill, err := recorded(ctx, q, invoice)
+			return History{Bill: &bill}, err
 		}
-		return History{Bill: &bill}, nil
-	} else if !db.IsNotFound(err) {
+	} else if _, ok, err := declineInvoice(ctx, q, sub, receipt.TransactionID); err != nil || ok {
 		return History{}, err
 	}
 	if sub.PriceID == uuid.Nil {
