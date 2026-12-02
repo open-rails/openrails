@@ -202,7 +202,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		require.Equal(t, []string{"checkout.session.expired", "invoice.paid", "checkout.session.completed"}, trail)
 	})
 
-	t.Run("OR-J08-S70/expired-open-invoice-claims-nothing-before-the-pass", func(t *testing.T) {
+	t.Run("OR-J08-S70/an-open-checkout-holds-nothing-before-or-after-its-expiry", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		forMerchant, forCart := uniqueSale(t, a, "lapsed-merchant"), uniqueSale(t, a, "lapsed-cart")
@@ -212,10 +212,9 @@ func TestInvoiceExpiryClock(t *testing.T) {
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			lapsed = append(lapsed, readCheckout(t, raw).ID)
 		}
-		_, err := a.alphaRemote.CreateInvoice(t.Context(), "while-held", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}})
-		var refused *billing.StatusError
-		require.ErrorAs(t, err, &refused)
-		require.Equal(t, billing.CodeAlreadyOwned, refused.Code, "before its expiry the open checkout holds the line")
+		whileOpen, err := a.alphaRemote.CreateInvoice(t.Context(), "while-open", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}})
+		require.NoError(t, err, "before its expiry an open checkout holds nothing")
+		require.Equal(t, billing.InvoiceOpen, whileOpen.Status)
 		a.clock.Advance(invoiceTTL)
 
 		preview, err := a.alpha.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}, {PriceID: forCart}}})
@@ -240,8 +239,8 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		}
 		open, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer, Status: billing.InvoiceOpen})
 		require.NoError(t, err)
-		require.Len(t, open.Items, 1)
-		require.Equal(t, merchantInvoice.ID, open.Items[0].ID)
+		require.Len(t, open.Items, 2, "an open bill holds nothing either")
+		require.ElementsMatch(t, []billing.InvoiceID{whileOpen.ID, merchantInvoice.ID}, []billing.InvoiceID{open.Items[0].ID, open.Items[1].ID})
 		sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer, Status: billing.CheckoutSessionOpen})
 		require.NoError(t, err)
 		require.Len(t, sessions.Items, 1)

@@ -70,6 +70,9 @@ func (s *Service) Settle(ctx context.Context, d *db.DB, id uuid.UUID, charge *in
 	}
 }
 
+// settleExpired completes an expired checkout with money that arrived late
+// when its products are still sold to the customer; otherwise the payment is
+// held for refund.
 func (s *Service) settleExpired(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) (invoices.Outcome, error) {
 	q := d.Gen(ctx)
 	if row.PaymentID != nil {
@@ -79,31 +82,13 @@ func (s *Service) settleExpired(ctx context.Context, d *db.DB, row gen.BillingCh
 	if err != nil {
 		return "", err
 	}
-	if err := s.invoices.CheckoutStillBuyable(ctx, q, row, lines, now); err != nil {
+	if err := s.invoices.CheckoutEntitled(ctx, q, row, lines, now); err != nil {
+		var line *invoices.LineError
 		var refusal *apperr.Error
-		if !errors.As(err, &refusal) || refusal.Status < 400 || refusal.Status >= 500 {
+		if !errors.As(err, &line) && (!errors.As(err, &refusal) || refusal.Status < 400 || refusal.Status >= 500) {
 			return "", err
 		}
 		return s.holdPayment(ctx, d, row, charge, now)
-	}
-	for _, line := range lines {
-		if line.ClaimKey == nil {
-			continue
-		}
-		n, err := q.ClaimCheckoutOwnership(ctx, gen.ClaimCheckoutOwnershipParams{
-			MerchantID: row.MerchantID, CustomerID: row.CustomerID, CheckoutSessionID: row.ID, ClaimKey: *line.ClaimKey, Now: now,
-		})
-		if err != nil {
-			return "", err
-		}
-		if n == 0 {
-			if _, err := q.ReleaseCheckoutClaims(ctx, gen.ReleaseCheckoutClaimsParams{
-				MerchantID: row.MerchantID, CustomerID: row.CustomerID, CheckoutSessionID: row.ID,
-			}); err != nil {
-				return "", err
-			}
-			return s.holdPayment(ctx, d, row, charge, now)
-		}
 	}
 	return s.complete(ctx, d, row, charge, now)
 }
@@ -158,8 +143,32 @@ func recordAttemptReceipt(ctx context.Context, q *gen.Queries, row gen.BillingCh
 	return err
 }
 
+// complete issues the checkout's invoice and settles it. Money that arrives
+// when the customer owns every line by then is held for refund instead, and
+// the checkout closes expired; owning some lines refunds just theirs.
 func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) (invoices.Outcome, error) {
 	q := d.Gen(ctx)
+	if charge != nil {
+		lines, err := q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{MerchantID: row.MerchantID, CheckoutSessionID: row.ID})
+		if err != nil {
+			return "", err
+		}
+		owned, err := invoices.Owned(ctx, q, row.MerchantID, row.CustomerID, invoices.CheckoutLines(lines), now)
+		if err != nil {
+			return "", err
+		}
+		if len(lines) > 0 && len(owned) == len(lines) {
+			if row.Status == string(billing.CheckoutSessionOpen) {
+				if _, err := q.ExpireOwnedCheckoutSession(ctx, gen.ExpireOwnedCheckoutSessionParams{MerchantID: row.MerchantID, ID: row.ID, Now: now}); err != nil {
+					return "", err
+				}
+				if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, now); err != nil {
+					return "", err
+				}
+			}
+			return s.holdPayment(ctx, d, row, charge, now)
+		}
+	}
 	id := uuidutil.NewV7()
 	n, err := q.CreateCheckoutInvoice(ctx, gen.CreateCheckoutInvoiceParams{
 		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id, Now: now,
@@ -172,11 +181,6 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 	}
 	if err := q.CopyCheckoutInvoiceLines(ctx, gen.CopyCheckoutInvoiceLinesParams{
 		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id, Now: now,
-	}); err != nil {
-		return "", err
-	}
-	if _, err := q.TransferCheckoutClaims(ctx, gen.TransferCheckoutClaimsParams{
-		MerchantID: row.MerchantID, CustomerID: row.CustomerID, CheckoutSessionID: row.ID, InvoiceID: id, Now: now,
 	}); err != nil {
 		return "", err
 	}

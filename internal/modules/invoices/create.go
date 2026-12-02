@@ -31,7 +31,7 @@ func (s *Service) Preview(ctx context.Context, customerID uuid.UUID, lines []bil
 	if err != nil {
 		return nil, err
 	}
-	return s.Quote(ctx, s.DB.Gen(ctx), mid.UUID(), customerID, lines, uuid.Nil, s.now())
+	return s.Quote(ctx, s.DB.Gen(ctx), mid.UUID(), customerID, lines, s.now())
 }
 
 // CreateInput is a new invoice. IdempotencyKey is the request's scoped key,
@@ -74,9 +74,9 @@ func LinesDigest(lines []LineKey) []byte {
 	return sum[:]
 }
 
-// Create freezes lines into an invoice and claims what its unique lines buy.
-// A refused line is a LineError; a total other than ExpectedTotal is
-// ErrTotalChanged. An invoice with nothing to pay is paid at once.
+// Create freezes lines into an invoice. A line the customer already owns is
+// a LineError; a total other than ExpectedTotal is ErrTotalChanged. An invoice
+// with nothing to pay, or in a merchant's unit, is paid at once.
 func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -97,7 +97,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 			return err
 		}
 		now := s.now()
-		quote, err := s.Quote(ctx, q, mid.UUID(), in.CustomerID, in.Lines, uuid.Nil, now)
+		quote, err := s.Quote(ctx, q, mid.UUID(), in.CustomerID, in.Lines, now)
 		if err != nil {
 			return err
 		}
@@ -151,25 +151,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 				BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, ProviderAccessDefault: l.Price.ProviderAccessDefault,
 				CreditGrant: credit, Now: now}); err != nil {
 				return err
-			}
-			if l.ClaimKey == "" {
-				continue
-			}
-			if err := q.ReleaseLapsedPurchaseClaims(ctx, gen.ReleaseLapsedPurchaseClaimsParams{
-				MerchantID: mid.UUID(), CustomerID: in.CustomerID, ClaimKeys: []string{l.ClaimKey}, Now: now,
-			}); err != nil {
-				return err
-			}
-			n, err := q.ClaimOwnership(ctx, gen.ClaimOwnershipParams{MerchantID: mid.UUID(), CustomerID: in.CustomerID, ClaimKey: l.ClaimKey, InvoiceID: id, Now: now})
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				held, err := q.GetOwnershipClaim(ctx, gen.GetOwnershipClaimParams{MerchantID: mid.UUID(), CustomerID: in.CustomerID, ClaimKey: l.ClaimKey})
-				if err != nil {
-					return err
-				}
-				return &LineError{Index: i, Refusal: *claimRefusal(held)}
 			}
 		}
 		if in.Attach != nil {
@@ -384,9 +365,6 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 			if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: invoice.MerchantID, ID: *invoice.AttemptID, Status: "canceled", Now: now}); err != nil {
 				return err
 			}
-		}
-		if _, err := q.ReleaseInvoiceClaims(ctx, gen.ReleaseInvoiceClaimsParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, InvoiceID: invoice.ID}); err != nil {
-			return err
 		}
 		invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
 		if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, nil); err != nil {

@@ -18,6 +18,8 @@ VALUES (
     sqlc.narg(attribution_campaign)::text, sqlc.narg(attribution_term)::text,
     sqlc.narg(attribution_content)::text, sqlc.narg(attribution_referrer)::text, sqlc.narg(attribution_affiliate)::text
 )
+-- A concurrent create of the same key or open lines inserts nothing.
+ON CONFLICT DO NOTHING
 RETURNING *;
 
 -- name: GetCheckoutSession :one
@@ -58,29 +60,6 @@ SELECT * FROM billing.checkout_session_lines
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
 ORDER BY "position";
 
--- name: ClaimCheckoutOwnership :execrows
-INSERT INTO billing.ownership_claims (
-    merchant_id, customer_id, claim_key, checkout_session_id, holder_type, holder_id, created_at, updated_at
-)
-VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(claim_key)::text,
-    sqlc.arg(checkout_session_id)::uuid, 'checkout_session', sqlc.arg(checkout_session_id)::uuid,
-    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
-)
-ON CONFLICT (merchant_id, customer_id, claim_key) DO NOTHING;
-
--- name: ReleaseCheckoutClaims :execrows
-DELETE FROM billing.ownership_claims
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid AND holder_type = 'checkout_session';
-
--- name: TransferCheckoutClaims :execrows
-UPDATE billing.ownership_claims
-SET invoice_id = sqlc.arg(invoice_id)::uuid, checkout_session_id = NULL, holder_type = 'invoice',
-    holder_id = sqlc.arg(invoice_id)::uuid, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid AND holder_type = 'checkout_session';
-
 -- name: StartCheckoutCollectionAttempt :execrows
 UPDATE billing.checkout_sessions
 SET payment_status = 'processing', attempt_id = sqlc.arg(attempt_id)::uuid,
@@ -117,6 +96,14 @@ SET status = 'expired', payment_status = 'requires_payment_method',
     expired_at = LEAST(expires_at, sqlc.arg(now)::timestamptz), updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status = 'open' AND payment_status <> 'processing';
+
+-- name: ExpireOwnedCheckoutSession :execrows
+-- A payment settled a checkout whose every line its customer owned by then:
+-- it closes expired, as a late payment then holds it.
+UPDATE billing.checkout_sessions
+SET status = 'expired', payment_status = 'requires_payment_method',
+    expired_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'open';
 
 -- name: ListDueCheckoutSessions :many
 SELECT id FROM billing.checkout_sessions
@@ -252,19 +239,3 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND num_nonnulls(attribution_source, attribution_medium, attribution_campaign, attribution_term,
       attribution_content, attribution_referrer, attribution_affiliate) > 0;
 
--- name: ListLapsedCheckoutHolders :many
-SELECT id FROM billing.checkout_sessions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
-  AND (status = 'expired' OR status = 'open' AND payment_status <> 'processing' AND expires_at <= sqlc.arg(now)::timestamptz);
-
--- name: ReleaseLapsedPurchaseClaims :exec
--- The caller holds the customer row before replacing any claim. The expiry
--- pass still records the expired document and abandons its attempt.
-DELETE FROM billing.ownership_claims c
-WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.customer_id = sqlc.arg(customer_id)::uuid
-  AND c.claim_key = ANY(sqlc.arg(claim_keys)::text[])
-  AND c.holder_type = 'checkout_session' AND EXISTS (
-    SELECT 1 FROM billing.checkout_sessions s
-    WHERE s.merchant_id = c.merchant_id AND s.id = c.checkout_session_id
-      AND (s.status = 'expired' OR s.status = 'open' AND s.payment_status <> 'processing' AND s.expires_at <= sqlc.arg(now)::timestamptz)
-);

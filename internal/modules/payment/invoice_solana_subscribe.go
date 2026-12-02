@@ -237,6 +237,9 @@ func (s *CollectionAttemptService) enrollSolanaInvoice(ctx context.Context, atte
 			}
 		} else {
 			outcome, err = s.invoices.Paid(ctx, d, *attempt.InvoiceID, charge)
+			if err == nil && outcome == invoices.OutcomeRefunded {
+				return solanamodule.RecordOrphanedFirstPull(ctx, d, s.now().UTC(), enrolled.Signature, review)
+			}
 		}
 		if err != nil {
 			return err

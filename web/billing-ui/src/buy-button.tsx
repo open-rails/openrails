@@ -55,16 +55,6 @@ export interface BuyButtonProps {
   className?: string
 }
 
-// An open checkout of the customer's that holds what is being bought: the
-// refusal names it, and the customer pays that one instead.
-function heldBy(err: unknown): string | undefined {
-  if (!isBillingError(err) || err.code !== "already_owned") return undefined
-  const owner = err.metadata.owned_by
-  return typeof owner === "string" && owner.startsWith("cs_")
-    ? owner
-    : undefined
-}
-
 // Where checkout is paid on the host page or at the checkout origin.
 type Paying =
   | { kind: "inline"; sessionId: string; session?: CheckoutSession }
@@ -110,22 +100,13 @@ export function BuyButton({
     try {
       const { merchant } = await customerConfig.get()
       const embedded = framesCheckout(merchant.embed_origins)
-      let session: CheckoutSession
-      try {
-        // No key: OpenRails answers the customer's open checkout of these
-        // lines, so a second click, a closed dialog or a reload reopens it.
-        session = await client.createCheckoutSession({
-          lines: [{ price_id: price.id, ...(amount ? { amount } : {}) }],
-          ...(embedded ? { payUrl: { embedded: true } } : {}),
-          ...(attribution ? { attribution } : {}),
-        })
-      } catch (err) {
-        const held = heldBy(err)
-        // Only a checkout made with a pay URL answers its URL.
-        if (!held || embedded) throw err
-        setPaying({ kind: "inline", sessionId: held })
-        return
-      }
+      // No key: OpenRails answers the customer's open checkout of these
+      // lines, so a second click, a closed dialog or a reload reopens it.
+      const session: CheckoutSession = await client.createCheckoutSession({
+        lines: [{ price_id: price.id, ...(amount ? { amount } : {}) }],
+        ...(embedded ? { payUrl: { embedded: true } } : {}),
+        ...(attribution ? { attribution } : {}),
+      })
       if (session.status === "complete") return paid(session)
       if (!embedded) {
         setPaying({ kind: "inline", sessionId: session.id, session })

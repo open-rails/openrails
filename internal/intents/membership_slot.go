@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -26,8 +27,9 @@ type MembershipSlot struct {
 
 // Refuse refuses a new membership while the slot is held: by a live
 // subscription or a canceled one its provider may still bill, by a canceled
-// one paid through At, by a purchase awaiting its first payment, or by an
-// unpaid invoice.
+// one paid through At, by access the customer owns, by an enrollment
+// awaiting its first payment, or by another purchase whose payment is in
+// progress.
 func (s MembershipSlot) Refuse(ctx context.Context, q *gen.Queries) error {
 	held, err := q.GetConflictingInitialEnrollmentSubscription(ctx, gen.GetConflictingInitialEnrollmentSubscriptionParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID, ProductID: s.ProductID})
 	switch {
@@ -59,16 +61,28 @@ func (s MembershipSlot) Refuse(ctx context.Context, q *gen.Queries) error {
 	if reason != "" {
 		return apperr.Conflictf("%s", reason)
 	}
-	if _, err := q.GetConflictingInvoiceClaim(ctx, gen.GetConflictingInvoiceClaimParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID, ProductID: s.ProductID}); err == nil {
-		return apperr.Conflictf("an unpaid invoice of the customer buys this product or tier group; pay or cancel it")
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: s.MerchantID, ID: s.ProductID})
+	if err != nil {
 		return err
+	}
+	line := ownership.Line{Product: product.ID, TierGroup: product.TierGroup, Key: ownership.Key(product.ID, product.TierGroup)}
+	holders, err := ownership.Holders(ctx, q, s.MerchantID, s.CustomerID, []ownership.Line{line}, uuid.Nil, s.At)
+	if err != nil {
+		return err
+	}
+	for _, h := range holders {
+		switch h.HolderType {
+		case "product_access":
+			return apperr.Conflictf("the customer already owns this product or another of its tier group")
+		case "checkout_session", "invoice":
+			return apperr.Conflictf("another purchase of this product or tier group by the customer is being paid; retry once it settles")
+		}
 	}
 	return nil
 }
 
-// Pending names another purchase of the slot awaiting its first payment: a
-// unresolved enrollment. Solana invoice purchases hold ordinary invoice claims. It is "" when there is none.
+// Pending names another purchase of the slot awaiting its first payment: an
+// unresolved enrollment. It is "" when there is none.
 func (s MembershipSlot) Pending(ctx context.Context, q *gen.Queries) (string, error) {
 	_, err := q.GetConflictingInitialEnrollmentOperation(ctx, gen.GetConflictingInitialEnrollmentOperationParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID, ProductID: s.ProductID})
 	if err == nil {

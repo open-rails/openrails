@@ -12,40 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const claimCheckoutOwnership = `-- name: ClaimCheckoutOwnership :execrows
-INSERT INTO billing.ownership_claims (
-    merchant_id, customer_id, claim_key, checkout_session_id, holder_type, holder_id, created_at, updated_at
-)
-VALUES (
-    $1::uuid, $2::uuid, $3::text,
-    $4::uuid, 'checkout_session', $4::uuid,
-    $5::timestamptz, $5::timestamptz
-)
-ON CONFLICT (merchant_id, customer_id, claim_key) DO NOTHING
-`
-
-type ClaimCheckoutOwnershipParams struct {
-	MerchantID        uuid.UUID
-	CustomerID        uuid.UUID
-	ClaimKey          string
-	CheckoutSessionID uuid.UUID
-	Now               time.Time
-}
-
-func (q *Queries) ClaimCheckoutOwnership(ctx context.Context, arg ClaimCheckoutOwnershipParams) (int64, error) {
-	result, err := q.db.Exec(ctx, claimCheckoutOwnership,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.ClaimKey,
-		arg.CheckoutSessionID,
-		arg.Now,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const completeCheckoutSession = `-- name: CompleteCheckoutSession :execrows
 UPDATE billing.checkout_sessions
 SET status = 'complete', payment_status = 'succeeded', invoice_id = $1::uuid,
@@ -167,6 +133,7 @@ VALUES (
     $17::text, $18::text,
     $19::text, $20::text, $21::text
 )
+ON CONFLICT DO NOTHING
 RETURNING merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, attempt_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate
 `
 
@@ -194,6 +161,7 @@ type CreateCheckoutSessionParams struct {
 	AttributionAffiliate *string
 }
 
+// A concurrent create of the same key or open lines inserts nothing.
 func (q *Queries) CreateCheckoutSession(ctx context.Context, arg CreateCheckoutSessionParams) (BillingCheckoutSession, error) {
 	row := q.db.QueryRow(ctx, createCheckoutSession,
 		arg.MerchantID,
@@ -389,6 +357,29 @@ type ExpireCheckoutSessionParams struct {
 
 func (q *Queries) ExpireCheckoutSession(ctx context.Context, arg ExpireCheckoutSessionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, expireCheckoutSession, arg.Now, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const expireOwnedCheckoutSession = `-- name: ExpireOwnedCheckoutSession :execrows
+UPDATE billing.checkout_sessions
+SET status = 'expired', payment_status = 'requires_payment_method',
+    expired_at = $1::timestamptz, updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND status = 'open'
+`
+
+type ExpireOwnedCheckoutSessionParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A payment settled a checkout whose every line its customer owned by then:
+// it closes expired, as a late payment then holds it.
+func (q *Queries) ExpireOwnedCheckoutSession(ctx context.Context, arg ExpireOwnedCheckoutSessionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, expireOwnedCheckoutSession, arg.Now, arg.MerchantID, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -834,38 +825,6 @@ func (q *Queries) ListDueCheckoutSessions(ctx context.Context, arg ListDueChecko
 	return items, nil
 }
 
-const listLapsedCheckoutHolders = `-- name: ListLapsedCheckoutHolders :many
-SELECT id FROM billing.checkout_sessions
-WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
-  AND (status = 'expired' OR status = 'open' AND payment_status <> 'processing' AND expires_at <= $3::timestamptz)
-`
-
-type ListLapsedCheckoutHoldersParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-	Now        time.Time
-}
-
-func (q *Queries) ListLapsedCheckoutHolders(ctx context.Context, arg ListLapsedCheckoutHoldersParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listLapsedCheckoutHolders, arg.MerchantID, arg.Ids, arg.Now)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockCheckoutSession = `-- name: LockCheckoutSession :one
 SELECT merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, attempt_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND id = $2::uuid
@@ -1033,56 +992,6 @@ func (q *Queries) RecordCheckoutLatePayment(ctx context.Context, arg RecordCheck
 	return result.RowsAffected(), nil
 }
 
-const releaseCheckoutClaims = `-- name: ReleaseCheckoutClaims :execrows
-DELETE FROM billing.ownership_claims
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND checkout_session_id = $3::uuid AND holder_type = 'checkout_session'
-`
-
-type ReleaseCheckoutClaimsParams struct {
-	MerchantID        uuid.UUID
-	CustomerID        uuid.UUID
-	CheckoutSessionID uuid.UUID
-}
-
-func (q *Queries) ReleaseCheckoutClaims(ctx context.Context, arg ReleaseCheckoutClaimsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseCheckoutClaims, arg.MerchantID, arg.CustomerID, arg.CheckoutSessionID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const releaseLapsedPurchaseClaims = `-- name: ReleaseLapsedPurchaseClaims :exec
-DELETE FROM billing.ownership_claims c
-WHERE c.merchant_id = $1::uuid AND c.customer_id = $2::uuid
-  AND c.claim_key = ANY($3::text[])
-  AND c.holder_type = 'checkout_session' AND EXISTS (
-    SELECT 1 FROM billing.checkout_sessions s
-    WHERE s.merchant_id = c.merchant_id AND s.id = c.checkout_session_id
-      AND (s.status = 'expired' OR s.status = 'open' AND s.payment_status <> 'processing' AND s.expires_at <= $4::timestamptz)
-)
-`
-
-type ReleaseLapsedPurchaseClaimsParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	ClaimKeys  []string
-	Now        time.Time
-}
-
-// The caller holds the customer row before replacing any claim. The expiry
-// pass still records the expired document and abandons its attempt.
-func (q *Queries) ReleaseLapsedPurchaseClaims(ctx context.Context, arg ReleaseLapsedPurchaseClaimsParams) error {
-	_, err := q.db.Exec(ctx, releaseLapsedPurchaseClaims,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.ClaimKeys,
-		arg.Now,
-	)
-	return err
-}
-
 const setCheckoutPaymentFailed = `-- name: SetCheckoutPaymentFailed :execrows
 UPDATE billing.checkout_sessions
 SET payment_status = 'requires_payment_method', last_payment_error = $1::jsonb,
@@ -1204,36 +1113,6 @@ func (q *Queries) StartCheckoutCollectionAttempt(ctx context.Context, arg StartC
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const transferCheckoutClaims = `-- name: TransferCheckoutClaims :execrows
-UPDATE billing.ownership_claims
-SET invoice_id = $1::uuid, checkout_session_id = NULL, holder_type = 'invoice',
-    holder_id = $1::uuid, updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND customer_id = $4::uuid
-  AND checkout_session_id = $5::uuid AND holder_type = 'checkout_session'
-`
-
-type TransferCheckoutClaimsParams struct {
-	InvoiceID         uuid.UUID
-	Now               time.Time
-	MerchantID        uuid.UUID
-	CustomerID        uuid.UUID
-	CheckoutSessionID uuid.UUID
-}
-
-func (q *Queries) TransferCheckoutClaims(ctx context.Context, arg TransferCheckoutClaimsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, transferCheckoutClaims,
-		arg.InvoiceID,
-		arg.Now,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.CheckoutSessionID,
 	)
 	if err != nil {
 		return 0, err

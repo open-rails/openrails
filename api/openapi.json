@@ -433,6 +433,7 @@
         ],
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
+          "already_owned",
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
@@ -1667,6 +1668,7 @@
         ],
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
+          "already_owned",
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
@@ -1741,6 +1743,7 @@
         ],
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
+          "already_owned",
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
