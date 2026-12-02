@@ -1,8 +1,6 @@
 # Payment form contract
 
-`InvoicePayment` renders one real `<form autocomplete="on">` and submits through
-its native submit event. Every host-owned billing field has a stable `id`,
-`name`, label, and standards-based autocomplete token.
+`InvoicePayment` and `CheckoutPayment` use one form implementation. It renders a real `<form autocomplete="on">` and submits through its native submit event. Every host-owned billing field has a stable `id`, `name`, label, and standards-based autocomplete token.
 
 ## Money
 
