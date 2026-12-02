@@ -236,7 +236,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [psp_sync_state.sql](../internal/db/queries/psp_sync_state.sql) | 6 | `psp_sync_state`, `subscriptions` |
 | [psps.sql](../internal/db/queries/psps.sql) | 9 | `psps` |
 | [purchased_credits.sql](../internal/db/queries/purchased_credits.sql) | 2 | `payments` |
-| [rail_pull_prune.sql](../internal/db/queries/rail_pull_prune.sql) | 7 | `invoice_attempts`, `maintenance_runs`, `payments`, `product_access`, `provider_intents`, `subscriptions` |
+| [rail_pull_prune.sql](../internal/db/queries/rail_pull_prune.sql) | 6 | `invoice_attempts`, `maintenance_runs`, `payments`, `product_access`, `subscriptions` |
 | [rebill_cycles.sql](../internal/db/queries/rebill_cycles.sql) | 3 | `rebill_cycles` |
 | [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `operator_finding_records`, `payment_methods`, `provider_listed_rebills`, `psp_refresh_watermarks`, `operator_findings`, `subscription_verifications`, `subscriptions` |
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |

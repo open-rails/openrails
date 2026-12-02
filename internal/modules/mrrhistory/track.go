@@ -27,7 +27,6 @@ const (
 	CauseChargeback       = "chargeback"
 	CauseUpgrade          = "upgrade"
 	CausePrune            = "prune"
-	CauseUndo             = "undo"
 	CauseUnknown          = "unknown"
 )
 
@@ -137,10 +136,7 @@ func changeCause(c Change) (string, bool) {
 		return "", false
 	}
 	switch {
-	case o != nil && !sameTime(o.DeletedAt, n.DeletedAt):
-		if n.DeletedAt == nil {
-			return CauseUndo, true
-		}
+	case o != nil && o.DeletedAt == nil && n.DeletedAt != nil:
 		return CausePrune, true
 	case n.Status == "canceled":
 		return CancelCause(n.CancelType), true

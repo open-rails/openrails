@@ -12,7 +12,7 @@ import (
 
 // A service that ends early ends its revenue schedules there: they fall due
 // then, and Recognize forfeits what remains. An end undone or moved later (a
-// reactivation, a destructive run's undo) makes them due at the old end, and
+// reactivation) makes them due at the old end, and
 // Recognize takes back what it forfeited and recognises on. Each write that
 // moves a subscription's or an access window's end calls these, in its
 // transaction; a sync of an end that did not move changes nothing.

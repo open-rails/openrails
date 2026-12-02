@@ -222,7 +222,7 @@ type BillingDestructiveAction struct {
 	Target            string
 	ActionKey         string
 	RequestDigest     string
-	// Who asked: staff, the in-process host, or named automation.
+	// Who asked: staff, the in-process host, or named automation. Every origin spends the destructive-action quotas.
 	Origin             string
 	ActorIssuer        string
 	ActorID            string
@@ -253,7 +253,7 @@ type BillingDestructiveHold struct {
 	Requested   int64
 	Ceiling     int64
 	OpenedAt    time.Time
-	// When it ended: a person's reset (cleared_by_*), or a breaker trip whose windows rolled back under quota (no cleared_by).
+	// When it ended: a person's reset (cleared_by_*), or a breaker trip's release a day after it opened (no cleared_by).
 	ClearedAt            *time.Time
 	ClearThroughSequence *int64
 	ClearedByIssuer      *string
@@ -337,18 +337,6 @@ type BillingEventlogStream struct {
 	PrunedID      *string
 	// When its last fact was recorded; a later one is recorded no earlier.
 	RecordedAt *time.Time
-}
-
-// First breaker admission for each logical external write, shared across replicas. Retention: permanent, never pruned.
-type BillingExternalWriteAdmission struct {
-	MerchantID uuid.UUID
-	Class      string
-	// SHA-256 of the caller-generated identity of the external operation.
-	OperationKey      string
-	Kind              string
-	Target            string
-	AdmittedAt        time.Time
-	AdmissionSequence int64
 }
 
 // Idempotency-Key records of API requests, one per merchant, operation and key: the first request's result, which a retry replays instead of acting twice. Retention: rows are deleted at expires_at.
@@ -539,10 +527,8 @@ type BillingInvoiceAttempt struct {
 	CustomerID     uuid.UUID
 	PspID          uuid.UUID
 	// Set by openrails prune.
-	DeletedAt           *time.Time
-	DestructiveRunID    *uuid.UUID
-	DestructiveRunClass *string
-	InvoiceID           *uuid.UUID
+	DeletedAt *time.Time
+	InvoiceID *uuid.UUID
 }
 
 // The lines of an invoice (price, quantity, amount, what it grants), frozen with the invoice, and what paying each produced (access, subscription, credit). Retention: deleted with their invoice.
@@ -723,7 +709,7 @@ type BillingLimitWindow struct {
 	UpdatedAt time.Time
 }
 
-// Bulk maintenance runs on a merchant's data (prune, approval, merchant purge, usage discard, billing restore, purge inventory): who ran each, when and what it touched. Retention: permanent, never pruned.
+// Bulk maintenance runs on a merchant's data (prune, approval, merchant purge, billing restore, purge inventory): who ran each, when and what it touched. Retention: permanent, never pruned.
 type BillingMaintenanceRun struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -742,8 +728,6 @@ type BillingMaintenanceRun struct {
 	// A purge's row counts, secret names and omitted resources; not a backup.
 	InventoryManifest  []byte
 	InventoryTotalRows *int64
-	// Child foreign keys include it so they reference only destructive runs.
-	RunClass string
 }
 
 // A customer's consent to later charges on a saved card while absent (renewals, usage collection, one-click reuse), with the network references proving it. Retention: permanent, never pruned.
@@ -1147,9 +1131,7 @@ type BillingPayment struct {
 	// Credential form presented to the network: network_token | pan_via_proxy | psp_token. NULL = unknown/legacy; excluded from token_type-dimensioned metrics.
 	TokenType *string
 	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
-	DeletedAt           *time.Time
-	DestructiveRunID    *uuid.UUID
-	DestructiveRunClass *string
+	DeletedAt *time.Time
 	// rail|none — positive marker for real money movement at the payment rail. 'rail' rows carry a rail-issued transaction_id and are the ONLY rows the host settlement feed publishes; 'none' rows are bookkeeping (attempt anchors, declines, placeholders). Fail-closed default: undeclared = 'none'.
 	MoneyMovement string
 	// Required immutable bill identity for every payment and reversal. Prices and products belong to the invoice lines.
@@ -1432,11 +1414,9 @@ type BillingProductAccess struct {
 	RevokedAt     *time.Time
 	RevokeReason  *string
 	// A window removed before it started; it never granted access.
-	DeletedAt           *time.Time
-	DestructiveRunID    *uuid.UUID
-	DestructiveRunClass *string
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	DeletedAt *time.Time
+	CreatedAt time.Time
+	UpdatedAt time.Time
 	// Seats the window gives: its per-seat subscription's quantity; NULL otherwise.
 	Quantity *int32
 	// Who granted a free product: the operator or credential.
@@ -1532,12 +1512,8 @@ type BillingProviderIntent struct {
 	// user and admin intents run under limited writes; system intents need full.
 	Origin       string
 	OriginReason *string
-	// The invoker of a user or admin intent for business attribution.
+	// The invoker of a user or admin intent; keys the per-invoker destructive rate ceiling.
 	Actor *string
-	// The verified issuer of the invoker who queued or approved the operation, preserved for the external-write breaker.
-	OriginatorIssuer *string
-	// The verified invoker ID paired with its issuer.
-	OriginatorID *string
 	// Why the latest attempt did not succeed.
 	LastFailureReason *string
 	// Past it the intent expires with a finding instead of firing stale; NULL leaves relevance to the type.
@@ -1548,22 +1524,21 @@ type BillingProviderIntent struct {
 	ExecutedAt     *time.Time
 	UpdatedAt      time.Time
 	PspID          *uuid.UUID
-	// The destructive run that enqueued it; its reverse supersedes what is still pending. Never cleared.
-	DestructiveRunID    *uuid.UUID
-	DestructiveRunClass *string
 	// Set for a custodian-addressed intent (the batch account updater).
 	CustodianID *uuid.UUID
 	// Whose authority produced a user or admin intent.
 	Subject *string
 	// How the subject proved itself, as kind:id (session:…, api_key:…).
 	Credential *string
-	// The audited command that authorized the provider operation and its follow-ups.
+	// The admitted command; follow-ups reuse its authority without spending another unit.
 	DestructiveActionID *uuid.UUID
-	// The attempt the external-write breaker last authorized to send.
+	// The attempt the destructive-volume breaker last admitted; an in_flight intent counts against it only while this is its current attempt.
 	SentAttempt *int32
 	// When a person approved this system operation; it then runs as that person's request.
 	ApprovedAt *time.Time
 	ApprovedBy *string
+	// When the destructive-action breaker admitted the customer's own card removal this operation is, on the application's clock: the breaker counts the removal by it.
+	AdmittedAt *time.Time
 }
 
 // CCBill rebills listed by a CCBill DataLink read; a rebill a CCBill callback reported is confirmed once a read lists it under its subscription. Retention: rows are deleted 90 days after listed_at.
@@ -1942,13 +1917,11 @@ type BillingSubscription struct {
 	// PSP that produced this remote subscription mirror row. Required.
 	PspID uuid.UUID
 	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
-	DeletedAt           *time.Time
-	DestructiveRunID    *uuid.UUID
-	DestructiveRunClass *string
-	TransientRetries    int32
-	LifecycleRev        int64
-	RowVersion          int64
-	DunningPolicy       []byte
+	DeletedAt        *time.Time
+	TransientRetries int32
+	LifecycleRev     int64
+	RowVersion       int64
+	DunningPolicy    []byte
 	// Access duration accepted for the current paid phase in hours; NULL means no scheduled expiry. Retained independently of repricing.
 	AccessDurationHoursSnapshot *int32
 	// Seats of a per-seat price: renewals bill the unit price times this. NULL unless the price is sold per seat; only an engine-owned NMI or Stripe subscription has seats.

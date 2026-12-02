@@ -23,7 +23,6 @@ var ownedTables = []string{
 	"dashboard_configs",
 	"destructive_actions",
 	"destructive_holds",
-	"external_write_admissions",
 	"disputes",
 	"idempotency_keys",
 	"lease_in_flight",

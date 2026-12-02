@@ -1238,7 +1238,7 @@ func (c *Client) ListEvents(ctx context.Context, params billing.EventListParams)
 // ListDestructiveHolds lists the destructive-action breaker's trips and the
 // erasure holds that originated at this merchant, and the deployment's open
 // trip wherever it opened: it refuses this merchant's destructive actions
-// too. An open trip says when its windows roll back under quota (EndsAt).
+// too. An open trip says when it releases, a day after it tripped (EndsAt).
 func (c *Client) ListDestructiveHolds(ctx context.Context, params billing.DestructiveHoldListParams) (*billing.ListPage[billing.DestructiveHold], error) {
 	var out billing.ListPage[billing.DestructiveHold]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/destructive-holds", query: params}, &out); err != nil {

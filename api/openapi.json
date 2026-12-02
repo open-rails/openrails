@@ -12918,7 +12918,7 @@
           "merchant_config"
         ],
         "operationId": "ListDestructiveHolds",
-        "description": "ListDestructiveHolds lists the destructive-action breaker's trips and the erasure holds that originated at this merchant, and the deployment's open trip wherever it opened: it refuses this merchant's destructive actions too. An open trip says when its windows roll back under quota (EndsAt).",
+        "description": "ListDestructiveHolds lists the destructive-action breaker's trips and the erasure holds that originated at this merchant, and the deployment's open trip wherever it opened: it refuses this merchant's destructive actions too. An open trip says when it releases, a day after it tripped (EndsAt).",
         "parameters": [
           {
             "name": "cursor",
@@ -19216,9 +19216,6 @@
           "scope": {
             "type": "string"
           },
-          "activity": {
-            "type": "string"
-          },
           "action": {
             "type": "string"
           },
@@ -19265,7 +19262,6 @@
           "id",
           "merchant_id",
           "scope",
-          "activity",
           "action",
           "window",
           "observed",

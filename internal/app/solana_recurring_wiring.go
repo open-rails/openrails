@@ -51,7 +51,7 @@ func (r *Runtime) ArmSolanaRecurringServices(transit solanaint.TransitClient) {
 	}
 	chainReader := r.SolanaRPCResolver.ChainReader()
 	subscriptions := solanasubs.NewSolanaSubscriptionRepo(r.DB)
-	plan := recurring.NewPlanServiceWithReader(submitter, chainReader, tokens, r.SolanaRPCResolver.Treasury, r.DestructiveAdmissions)
+	plan := recurring.NewPlanServiceWithReader(submitter, chainReader, tokens, r.SolanaRPCResolver.Treasury)
 	enroll := recurring.NewEnrollService(chainReader, tokens)
 	r.SetSolanaPlanService(plan)
 	r.SetSolanaPrepareCancelService(recurring.NewPrepareCancelService(subscriptions, chainReader))

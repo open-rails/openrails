@@ -834,7 +834,7 @@
       "type DeleteProductParams struct {\n\tExpectedRevision *int64 `form:\"expected_revision\"`\n}",
       "type DelinquencyHostEvent struct {\n\tCustomerID       CustomerID       `json:\"customer_id\"`\n\tCurrency         catalog.Currency `json:\"currency\"`\n\tFromState        string           `json:\"from_state\"`\n\tToState          string           `json:\"to_state\"`\n\tOverdueStartedAt *time.Time       `json:\"overdue_started_at,omitempty\"`\n\tOverdueAmount    int64            `json:\"overdue_amount,string\"`\n\tOverdueInvoices  int64            `json:\"overdue_invoices\"`\n\tGraceDays        int64            `json:\"grace_days\"`\n\tAmountFloor      int64            `json:\"amount_floor,string\"`\n}",
       "type DenyCode string",
-      "type DestructiveHold struct {\n\tID         DestructiveHoldID `json:\"id\"`\n\tMerchantID MerchantID        `json:\"merchant_id\"`\n\tScope      string            `json:\"scope\"`\n\tActivity   string            `json:\"activity\"`\n\tAction     string            `json:\"action\"`\n\tWindow     string            `json:\"window\"`\n\tObserved   int64             `json:\"observed\"`\n\tRequested  int64             `json:\"requested\"`\n\tCeiling    int64             `json:\"ceiling\"`\n\tOpenedAt   time.Time         `json:\"opened_at\"`\n\tClearedAt  *time.Time        `json:\"cleared_at\"`\n\n\tEndsAt *time.Time `json:\"ends_at\"`\n}",
+      "type DestructiveHold struct {\n\tID         DestructiveHoldID `json:\"id\"`\n\tMerchantID MerchantID        `json:\"merchant_id\"`\n\tScope      string            `json:\"scope\"`\n\tAction     string            `json:\"action\"`\n\tWindow     string            `json:\"window\"`\n\tObserved   int64             `json:\"observed\"`\n\tRequested  int64             `json:\"requested\"`\n\tCeiling    int64             `json:\"ceiling\"`\n\tOpenedAt   time.Time         `json:\"opened_at\"`\n\tClearedAt  *time.Time        `json:\"cleared_at\"`\n\n\tEndsAt *time.Time `json:\"ends_at\"`\n}",
       "type DestructiveHoldEvent struct {\n\tHoldID DestructiveHoldID `json:\"hold_id\"`\n\tScope  string            `json:\"scope\"`\n}",
       "type DestructiveHoldID uuid.UUID",
       "type DestructiveHoldListParams struct {\n\tPageRequest\n\tIDs []DestructiveHoldID `form:\"ids,comma\"`\n}",
@@ -1652,7 +1652,7 @@
       "type Args struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tCustomerID uuid.UUID `json:\"customer_id\" river:\"unique\"`\n\tCurrency   string    `json:\"currency\" river:\"unique\"`\n\tAt         time.Time `json:\"at\" river:\"unique\"`\n}"
     ],
     "internal/billingfact": [
-      "type SendArgs struct {\n\tMerchantID  uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tMessageID   uuid.UUID `json:\"message_id\" river:\"unique\"`\n\tActorIssuer string    `json:\"actor_issuer,omitempty\"`\n\tActorID     string    `json:\"actor_id,omitempty\"`\n\tCredential  string    `json:\"credential,omitempty\"`\n}"
+      "type SendArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\"`\n\tMessageID  uuid.UUID `json:\"message_id\"`\n}"
     ],
     "internal/billingimport": [
       "type endRow struct {\n\tID             uuid.UUID  `json:\"id\"`\n\tEndedAt        *time.Time `json:\"ended_at\"`\n\tCanceledAt     *time.Time `json:\"canceled_at\"`\n\tCancelType     string     `json:\"cancel_type\"`\n\tCancelFeedback string     `json:\"cancel_feedback\"`\n}",
@@ -1864,7 +1864,7 @@
       "type ChannelRef struct {\n\tType      ChannelType `json:\"type\"`\n\tWebhookID *uuid.UUID  `json:\"webhook_id,omitempty\"`\n}",
       "type DeliveryArgs struct {\n\tMerchantID uuid.UUID     `json:\"merchant_id\"`\n\tHold       *HoldAlert    `json:\"hold,omitempty\"`\n\tFinding    *FindingAlert `json:\"finding,omitempty\"`\n\tPSP        *PSPAlert     `json:\"psp,omitempty\"`\n\tChannel    *ChannelRef   `json:\"channel,omitempty\"`\n}",
       "type FindingAlert struct {\n\tID       uuid.UUID `json:\"id\"`\n\tEpisode  int32     `json:\"episode\"`\n\tSeverity string    `json:\"severity\"`\n\tChannel  string    `json:\"channel\"`\n}",
-      "type HoldAlert struct {\n\tID          uuid.UUID `json:\"id\"`\n\tScope       string    `json:\"scope\"`\n\tOpenedAt    time.Time `json:\"opened_at\"`\n\tActorIssuer string    `json:\"actor_issuer,omitempty\"`\n\tActorID     string    `json:\"actor_id,omitempty\"`\n\tCredential  string    `json:\"credential,omitempty\"`\n}",
+      "type HoldAlert struct {\n\tID       uuid.UUID `json:\"id\"`\n\tScope    string    `json:\"scope\"`\n\tOpenedAt time.Time `json:\"opened_at\"`\n}",
       "type PSPAlert struct {\n\tID           uuid.UUID  `json:\"id\"`\n\tKey          string     `json:\"key\"`\n\tRail         string     `json:\"rail\"`\n\tCause        string     `json:\"cause\"`\n\tSeverity     string     `json:\"severity\"`\n\tStaleSince   time.Time  `json:\"stale_since\"`\n\tKnownThrough *time.Time `json:\"known_through,omitempty\"`\n\tRecovered    bool       `json:\"recovered,omitempty\"`\n\tRenewed      int64      `json:\"renewed,omitempty\"`\n\tFailed       int64      `json:\"failed,omitempty\"`\n\tCanceled     int64      `json:\"canceled,omitempty\"`\n\tUnconfirmed  int64      `json:\"unconfirmed,omitempty\"`\n}"
     ],
     "internal/modules/catalog": [
@@ -2721,7 +2721,6 @@
       "controls": "github.com/open-rails/openrails/internal/controls",
       "db": "github.com/open-rails/openrails/internal/db",
       "delivery": "github.com/open-rails/user-intelligence/delivery/postgres",
-      "destructive": "github.com/open-rails/openrails/internal/destructive",
       "errors": "errors",
       "eventlog": "github.com/open-rails/openrails/internal/eventlog",
       "fmt": "fmt",
@@ -4316,10 +4315,8 @@
       "clockwork": "github.com/jonboulle/clockwork",
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
-      "destructive": "github.com/open-rails/openrails/internal/destructive",
       "entitlements": "github.com/open-rails/openrails/internal/modules/entitlements",
       "errors": "errors",
-      "externalwrite": "github.com/open-rails/openrails/internal/externalwrite",
       "fmt": "fmt",
       "hex": "encoding/hex",
       "http": "net/http",
@@ -4667,7 +4664,6 @@
       "context": "context",
       "decline": "github.com/open-rails/openrails/internal/decline",
       "errors": "errors",
-      "externalwrite": "github.com/open-rails/openrails/internal/externalwrite",
       "fmt": "fmt",
       "http": "net/http",
       "io": "io",

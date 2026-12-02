@@ -395,7 +395,7 @@ the directory on each call, so a merchant provisioned while running is served at
 once and a deleted one is `merchant_unresolved`.
 
 - `Client.ActingFor(invoker)` returns a handle whose calls act for a signed-in
-  person. Operation audit and external-write hold records preserve that identity.
+  person: the destructive-action breaker and the provider records name them.
 - `Client.Uncached()` returns a handle that reads catalog, configuration and
   entitlements live.
 - `NewGate(client, deps)` admits usage in process over the same handle
