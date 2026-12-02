@@ -1,0 +1,127 @@
+-- name: CreateCheckoutSession :one
+INSERT INTO billing.checkout_sessions (
+    merchant_id, customer_id, origin, status, currency, total, idempotency_key,
+    request_digest, lines_digest, expires_at, created_at, updated_at, payment_status,
+    customer_type, purchase_number, ip_country, language,
+    attribution_source, attribution_medium, attribution_campaign, attribution_term,
+    attribution_content, attribution_referrer, attribution_affiliate
+)
+VALUES (
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(origin)::text,
+    'open', sqlc.arg(currency)::text, sqlc.arg(total)::bigint,
+    sqlc.narg(idempotency_key)::text, sqlc.narg(request_digest)::bytea,
+    sqlc.narg(lines_digest)::bytea, sqlc.arg(expires_at)::timestamptz, sqlc.arg(now)::timestamptz,
+    sqlc.arg(now)::timestamptz, 'requires_payment_method',
+    sqlc.narg(customer_type)::text, sqlc.narg(purchase_number)::int,
+    sqlc.narg(ip_country)::text, sqlc.narg(language)::text,
+    sqlc.narg(attribution_source)::text, sqlc.narg(attribution_medium)::text,
+    sqlc.narg(attribution_campaign)::text, sqlc.narg(attribution_term)::text,
+    sqlc.narg(attribution_content)::text, sqlc.narg(attribution_referrer)::text, sqlc.narg(attribution_affiliate)::text
+)
+RETURNING *;
+
+-- name: GetCheckoutSession :one
+SELECT * FROM billing.checkout_sessions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+
+-- name: LockCheckoutSession :one
+SELECT * FROM billing.checkout_sessions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+FOR UPDATE;
+
+-- name: GetCheckoutSessionByKey :one
+SELECT * FROM billing.checkout_sessions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND idempotency_key = sqlc.arg(idempotency_key)::text;
+
+-- name: GetOpenCheckoutSessionByLines :one
+SELECT * FROM billing.checkout_sessions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND lines_digest = sqlc.arg(lines_digest)::bytea AND status = 'open'
+  AND payment_status <> 'processing';
+
+-- name: CreateCheckoutSessionLine :exec
+INSERT INTO billing.checkout_session_lines (
+    merchant_id, checkout_session_id, "position", price_id, product_id, description,
+    quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours,
+    billing_interval_months, access_duration_hours, credit_grant, provider_access_default
+)
+VALUES (
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(checkout_session_id)::uuid, sqlc.arg("position")::integer,
+    sqlc.arg(price_id)::uuid, sqlc.arg(product_id)::uuid, sqlc.arg(description)::text,
+    sqlc.narg(quantity)::integer, sqlc.arg(unit_amount)::bigint, sqlc.arg(amount)::bigint,
+    sqlc.arg(ownership)::text, sqlc.narg(claim_key)::text, sqlc.narg(billing_interval_hours)::integer,
+    sqlc.narg(billing_interval_months)::integer, sqlc.narg(access_duration_hours)::integer, sqlc.narg(credit_grant)::jsonb,
+    sqlc.arg(provider_access_default)::boolean
+);
+
+-- name: ListCheckoutSessionLines :many
+SELECT * FROM billing.checkout_session_lines
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
+ORDER BY "position";
+
+-- name: ClaimCheckoutOwnership :execrows
+INSERT INTO billing.ownership_claims (
+    merchant_id, customer_id, claim_key, checkout_session_id, holder_type, holder_id, created_at, updated_at
+)
+VALUES (
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(claim_key)::text,
+    sqlc.arg(checkout_session_id)::uuid, 'checkout_session', sqlc.arg(checkout_session_id)::uuid,
+    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+)
+ON CONFLICT (merchant_id, customer_id, claim_key) DO NOTHING;
+
+-- name: ReleaseCheckoutClaims :execrows
+DELETE FROM billing.ownership_claims
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid AND holder_type = 'checkout_session';
+
+-- name: TransferCheckoutClaims :execrows
+UPDATE billing.ownership_claims
+SET invoice_id = sqlc.arg(invoice_id)::uuid, checkout_session_id = NULL, holder_type = 'invoice',
+    holder_id = sqlc.arg(invoice_id)::uuid, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid AND holder_type = 'checkout_session';
+
+-- name: StartCheckoutCollectionAttempt :execrows
+UPDATE billing.checkout_sessions
+SET payment_status = 'processing', attempt_id = sqlc.arg(attempt_id)::uuid,
+    payment_method_id = sqlc.narg(payment_method_id)::uuid, psp_id = sqlc.arg(psp_id)::uuid,
+    last_payment_error = NULL, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'open'
+  AND payment_status <> 'processing' AND expires_at > sqlc.arg(now)::timestamptz;
+
+-- name: SetCheckoutPaymentPending :execrows
+UPDATE billing.checkout_sessions
+SET payment_status = sqlc.arg(payment_status)::text, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND status = 'open' AND attempt_id = sqlc.arg(attempt_id)::uuid
+  AND sqlc.arg(payment_status)::text IN ('requires_action', 'processing');
+
+-- name: SetCheckoutPaymentFailed :execrows
+UPDATE billing.checkout_sessions
+SET payment_status = 'requires_payment_method', last_payment_error = sqlc.arg(last_payment_error)::jsonb,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND status = 'open' AND attempt_id = sqlc.arg(attempt_id)::uuid;
+
+-- name: CompleteCheckoutSession :execrows
+UPDATE billing.checkout_sessions
+SET status = 'complete', payment_status = 'succeeded', invoice_id = sqlc.arg(invoice_id)::uuid,
+    payment_id = sqlc.narg(payment_id)::uuid, last_payment_error = NULL,
+    completed_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND status IN ('open', 'expired') AND invoice_id IS NULL;
+
+-- name: ExpireCheckoutSession :execrows
+UPDATE billing.checkout_sessions
+SET status = 'expired', payment_status = 'requires_payment_method',
+    expired_at = LEAST(expires_at, sqlc.arg(now)::timestamptz), updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND status = 'open' AND payment_status <> 'processing';
+
+-- name: ListDueCheckoutSessions :many
+SELECT id FROM billing.checkout_sessions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'open' AND payment_status <> 'processing'
+  AND expires_at <= sqlc.arg(now)::timestamptz
+ORDER BY expires_at, id
+LIMIT sqlc.arg(row_limit)::integer;

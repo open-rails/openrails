@@ -71,19 +71,19 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 		if err != nil {
 			return gen.BillingInvoice{}, err
 		}
-		quantity, err := int32Ptr(r.Quantity)
+		quantity, err := LineInt32(r.Quantity)
 		if err != nil {
 			return gen.BillingInvoice{}, err
 		}
-		interval, err := int32Ptr(r.BillingIntervalHours)
+		interval, err := LineInt32(r.BillingIntervalHours)
 		if err != nil {
 			return gen.BillingInvoice{}, err
 		}
-		months, err := int32Ptr(r.BillingIntervalMonths)
+		months, err := LineInt32(r.BillingIntervalMonths)
 		if err != nil {
 			return gen.BillingInvoice{}, err
 		}
-		access, err := int32Ptr(r.AccessDurationHours)
+		access, err := LineInt32(r.AccessDurationHours)
 		if err != nil {
 			return gen.BillingInvoice{}, err
 		}

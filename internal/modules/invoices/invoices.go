@@ -291,7 +291,7 @@ func intPtr(v *int32) *int {
 	return &out
 }
 
-func int32Ptr(v *int) (*int32, error) {
+func LineInt32(v *int) (*int32, error) {
 	if v == nil {
 		return nil, nil
 	}

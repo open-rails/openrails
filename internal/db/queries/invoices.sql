@@ -384,10 +384,11 @@ WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = sqlc.arg(c
 -- A card attempt starts created; a Solana one requires_action, with its
 -- reference.
 INSERT INTO billing.collection_attempts (
-    id, merchant_id, customer_id, invoice_id, rail, status, reference, amount, currency,
+    id, merchant_id, customer_id, invoice_id, checkout_session_id, rail, status, reference, amount, currency,
     expires_at, rail_state, psp_id, created_at, updated_at
 ) VALUES (
-    sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(invoice_id)::uuid,
+    sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid,
+    NULLIF(sqlc.arg(invoice_id)::uuid, '00000000-0000-0000-0000-000000000000'::uuid), sqlc.narg(checkout_session_id)::uuid,
     sqlc.arg(rail)::text, sqlc.arg(status)::text, sqlc.narg(reference)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency)::text,
     sqlc.arg(expires_at)::timestamptz, sqlc.arg(rail_state)::jsonb, sqlc.arg(psp_id)::uuid,
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
@@ -395,7 +396,7 @@ INSERT INTO billing.collection_attempts (
 
 -- name: GetCollectionAttempt :one
 SELECT * FROM billing.collection_attempts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND invoice_id IS NOT NULL AND deleted_at IS NULL;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL;
 
 -- name: SetCollectionAttemptStatus :execrows
 -- A terminal attempt never moves again.
@@ -405,7 +406,7 @@ SET status = sqlc.arg(status)::text,
     transaction_id = COALESCE(sqlc.narg(transaction_id)::text, transaction_id),
     rail_state = COALESCE(rail_state, '{}'::jsonb) || COALESCE(sqlc.narg(rail_state)::jsonb, '{}'::jsonb),
     updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND invoice_id IS NOT NULL
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status IN ('created', 'requires_action', 'processing') AND deleted_at IS NULL;
 
 -- name: VoidPassedOverRenewals :execrows

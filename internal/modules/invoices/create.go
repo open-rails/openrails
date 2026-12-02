@@ -34,7 +34,7 @@ func (s *Service) Preview(ctx context.Context, customerID uuid.UUID, lines []bil
 	if err != nil {
 		return nil, err
 	}
-	return s.quote(ctx, s.DB.Gen(ctx), mid.UUID(), customerID, lines, uuid.Nil, s.now())
+	return s.Quote(ctx, s.DB.Gen(ctx), mid.UUID(), customerID, lines, uuid.Nil, s.now())
 }
 
 // PreviewToReplace prices the customer's own lines as FindOrCreate buys
@@ -65,7 +65,7 @@ func (s *Service) PreviewToReplace(ctx context.Context, customerID uuid.UUID, li
 	if err != nil {
 		return nil, err
 	}
-	return s.quote(ctx, s.DB.Gen(ctx), mid.UUID(), customerID, lines, held, s.now())
+	return s.Quote(ctx, s.DB.Gen(ctx), mid.UUID(), customerID, lines, held, s.now())
 }
 
 // CreateInput is a new invoice. IdempotencyKey is the request's scoped key,
@@ -282,14 +282,14 @@ func (s *Service) create(ctx context.Context, in CreateInput) (*Invoice, bool, e
 		}
 		lines := in.Lines
 		if in.FromCart {
-			taken, err := s.takeCart(ctx, q, mid.UUID(), in.CustomerID)
+			taken, err := s.TakeCart(ctx, q, mid.UUID(), in.CustomerID)
 			if err != nil {
 				return err
 			}
 			lines = taken
 		}
 		now := s.now()
-		quote, err := s.quote(ctx, q, mid.UUID(), in.CustomerID, lines, uuid.Nil, now)
+		quote, err := s.Quote(ctx, q, mid.UUID(), in.CustomerID, lines, uuid.Nil, now)
 		if err != nil {
 			return err
 		}
@@ -341,19 +341,19 @@ func (s *Service) create(ctx context.Context, in CreateInput) (*Invoice, bool, e
 			if l.ClaimKey != "" {
 				claim = &l.ClaimKey
 			}
-			quantity, err := int32Ptr(l.Quantity)
+			quantity, err := LineInt32(l.Quantity)
 			if err != nil {
 				return err
 			}
-			interval, err := int32Ptr(l.Price.RecurringCycleHours())
+			interval, err := LineInt32(l.Price.RecurringCycleHours())
 			if err != nil {
 				return err
 			}
-			months, err := int32Ptr(l.Price.BillingIntervalMonths)
+			months, err := LineInt32(l.Price.BillingIntervalMonths)
 			if err != nil {
 				return err
 			}
-			access, err := int32Ptr(l.Price.AccessDurationHours)
+			access, err := LineInt32(l.Price.AccessDurationHours)
 			if err != nil {
 				return err
 			}
@@ -380,8 +380,8 @@ func (s *Service) create(ctx context.Context, in CreateInput) (*Invoice, bool, e
 				if err != nil {
 					return err
 				}
-				if gone[held.InvoiceID] {
-					return &staleOpenInvoice{id: held.InvoiceID}
+				if gone[held.HolderID] {
+					return &staleOpenInvoice{id: held.HolderID}
 				}
 				return &LineError{Index: i, Refusal: *claimRefusal(held)}
 			}

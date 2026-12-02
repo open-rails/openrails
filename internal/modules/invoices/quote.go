@@ -117,9 +117,9 @@ func CheckLines(lines []billing.InvoiceLineParams) error {
 	return nil
 }
 
-// quote prices lines for customer through q (the caller's transaction when
+// Quote prices lines for customer through q (the caller's transaction when
 // creating). exceptInvoice's own claims do not refuse it.
-func (s *Service) quote(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, lines []billing.InvoiceLineParams, exceptInvoice uuid.UUID, at time.Time) (*Quote, error) {
+func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, lines []billing.InvoiceLineParams, exceptInvoice uuid.UUID, at time.Time) (*Quote, error) {
 	if err := CheckLines(lines); err != nil {
 		return nil, err
 	}
@@ -385,7 +385,7 @@ func (s *Service) refuseOwned(ctx context.Context, q *gen.Queries, merchantID, c
 			continue
 		}
 		for _, c := range claims {
-			if c.ClaimKey != l.ClaimKey || c.HolderType == "invoice" && (c.InvoiceID == exceptInvoice || lapsed[c.InvoiceID]) {
+			if c.ClaimKey != l.ClaimKey || (c.HolderType == "invoice" || c.HolderType == "checkout_session") && (c.HolderID == exceptInvoice || lapsed[c.HolderID]) {
 				continue
 			}
 			l.Refusal = claimRefusal(c)
@@ -410,7 +410,7 @@ func lapsedHolders(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cl
 	var ids []uuid.UUID
 	for _, c := range claims {
 		if c.HolderType == "invoice" {
-			ids = append(ids, c.InvoiceID)
+			ids = append(ids, c.HolderID)
 		}
 	}
 	out := map[uuid.UUID]bool{}
@@ -446,9 +446,12 @@ func claimRefusal(c gen.BillingOwnershipClaim) *billing.InvoiceLineRefusal {
 		return owned(billing.SubscriptionID(c.HolderID).String(), &hint, "The customer already has this subscription.")
 	case "product_access":
 		return owned(billing.ProductAccessID(c.HolderID).String(), nil, "The customer already owns this product.")
+	case "checkout_session":
+		hint := "resume"
+		return owned(billing.CheckoutSessionID(c.HolderID).String(), &hint, "Another checkout of the customer buys this.")
 	}
 	hint := "resume"
-	return owned(billing.InvoiceID(c.InvoiceID).String(), &hint, "Another unpaid invoice of the customer buys this.")
+	return owned(billing.InvoiceID(c.HolderID).String(), &hint, "Another unpaid invoice of the customer buys this.")
 }
 
 // creditSnapshot is a credit product's frozen benefit for one unit.

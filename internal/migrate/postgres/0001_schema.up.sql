@@ -2149,6 +2149,112 @@ CREATE SEQUENCE billing.invoice_number_seq START WITH 1001 CACHE 64;
 SELECT setval('billing.invoice_number_seq'::regclass, 1000);
 COMMENT ON SEQUENCE billing.invoice_number_seq IS 'Source of invoices.number, one per schema, starting at 1001. A number is taken when an invoice completes; nextval never blocks and is not rolled back, so numbers may skip or arrive out of order. Unique per merchant by invoices_number_key. A restore raises it past the restored numbers.';
 
+CREATE TABLE billing.checkout_sessions (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    id uuid NOT NULL DEFAULT uuidv7(),
+    customer_id uuid NOT NULL,
+    origin text NOT NULL CHECK (origin IN ('customer', 'merchant')),
+    status text NOT NULL CHECK (status IN ('open', 'complete', 'expired')),
+    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    total bigint NOT NULL CHECK (total >= 0),
+    idempotency_key text CHECK (octet_length(idempotency_key) BETWEEN 1 AND 512),
+    request_digest bytea,
+    lines_digest bytea CHECK (octet_length(lines_digest) = 32),
+    invoice_id uuid,
+    attempt_id uuid,
+    payment_id uuid,
+    payment_method_id uuid,
+    psp_id uuid,
+    payment_status text NOT NULL,
+    last_payment_error jsonb,
+    expires_at timestamptz NOT NULL,
+    completed_at timestamptz,
+    expired_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    pay_url_secret_hash bytea CHECK (octet_length(pay_url_secret_hash) = 32),
+    success_url text CHECK (success_url <> ''),
+    cancel_url text CHECK (cancel_url <> ''),
+    saved_payment_methods boolean,
+    embedded boolean,
+    customer_type text CHECK (customer_type IN ('new', 'returning', 'reactivated')),
+    purchase_number integer CHECK (purchase_number > 0),
+    opened_at timestamptz,
+    submitted_at timestamptz,
+    billing_country text CHECK (billing_country ~ '^[A-Z]{2}$'),
+    card_country text CHECK (card_country ~ '^[A-Z]{2}$'),
+    ip_country text CHECK (ip_country ~ '^[A-Z]{2}$'),
+    language text CHECK (language ~ '^[a-z]{2,8}(-[a-zA-Z0-9]{1,8})*$'),
+    attribution_source text CHECK (attribution_source <> ''),
+    attribution_medium text CHECK (attribution_medium <> ''),
+    attribution_campaign text CHECK (attribution_campaign <> ''),
+    attribution_term text CHECK (attribution_term <> ''),
+    attribution_content text CHECK (attribution_content <> ''),
+    attribution_referrer text CHECK (attribution_referrer <> ''),
+    attribution_affiliate text CHECK (attribution_affiliate <> ''),
+    PRIMARY KEY (merchant_id, id),
+    UNIQUE (merchant_id, customer_id, id),
+    FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
+    FOREIGN KEY (merchant_id, customer_id, payment_method_id) REFERENCES billing.payment_methods (merchant_id, customer_id, id),
+    FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id),
+    CONSTRAINT checkout_sessions_request_check CHECK ((idempotency_key IS NOT NULL) = (request_digest IS NOT NULL)),
+    CONSTRAINT checkout_sessions_complete_check CHECK ((status = 'complete') = (invoice_id IS NOT NULL) AND (status = 'complete') = (completed_at IS NOT NULL)),
+    CONSTRAINT checkout_sessions_expired_check CHECK (status <> 'expired' OR expired_at IS NOT NULL),
+    CONSTRAINT checkout_sessions_facts_check CHECK ((customer_type IS NULL) = (purchase_number IS NULL)),
+    CONSTRAINT checkout_sessions_payment_check CHECK (
+        CASE status
+            WHEN 'open' THEN payment_status IN ('requires_payment_method', 'requires_action', 'processing')
+            WHEN 'complete' THEN payment_status = 'succeeded'
+            ELSE payment_status IN ('requires_payment_method', 'succeeded')
+        END
+    ),
+    CONSTRAINT checkout_sessions_pay_url_check CHECK (
+        (pay_url_secret_hash IS NOT NULL) = (embedded IS NOT NULL AND saved_payment_methods IS NOT NULL)
+        AND (pay_url_secret_hash IS NOT NULL OR (success_url IS NULL AND cancel_url IS NULL))
+    )
+);
+COMMENT ON TABLE billing.checkout_sessions IS 'Frozen terms for a purchase in progress. Settlement makes a paid invoice. Retention: an expired session that never reached a provider and received no payment is deleted 397 days after expiry; all other sessions are permanent.';
+
+CREATE UNIQUE INDEX checkout_sessions_invoice_key ON billing.checkout_sessions (merchant_id, invoice_id)
+    WHERE invoice_id IS NOT NULL;
+CREATE UNIQUE INDEX checkout_sessions_idempotency_key ON billing.checkout_sessions (merchant_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX checkout_sessions_open_lines_key ON billing.checkout_sessions (merchant_id, customer_id, lines_digest)
+    WHERE status = 'open' AND payment_status <> 'processing' AND lines_digest IS NOT NULL;
+CREATE UNIQUE INDEX checkout_sessions_pay_url_key ON billing.checkout_sessions (pay_url_secret_hash)
+    WHERE pay_url_secret_hash IS NOT NULL;
+CREATE INDEX checkout_sessions_customer_created_idx ON billing.checkout_sessions (merchant_id, customer_id, created_at DESC, id DESC);
+CREATE INDEX checkout_sessions_created_idx ON billing.checkout_sessions (merchant_id, created_at DESC, id DESC);
+CREATE INDEX checkout_sessions_due_idx ON billing.checkout_sessions (merchant_id, expires_at)
+    WHERE status = 'open' AND payment_status <> 'processing';
+CREATE INDEX checkout_sessions_expired_idx ON billing.checkout_sessions (merchant_id, expired_at)
+    WHERE status = 'expired' AND payment_id IS NULL;
+
+CREATE TABLE billing.checkout_session_lines (
+    merchant_id uuid NOT NULL,
+    checkout_session_id uuid NOT NULL,
+    "position" integer NOT NULL CHECK ("position" >= 0 AND "position" < 100),
+    price_id uuid NOT NULL,
+    product_id uuid NOT NULL,
+    description text NOT NULL CHECK (description <> ''),
+    quantity integer CHECK (quantity > 0),
+    unit_amount bigint NOT NULL CHECK (unit_amount >= 0),
+    amount bigint NOT NULL CHECK (amount = unit_amount * COALESCE(quantity, 1)),
+    ownership text NOT NULL CHECK (ownership IN ('unique', 'consumable', 'extend')),
+    claim_key text,
+    billing_interval_hours integer CHECK (billing_interval_hours > 0),
+    billing_interval_months integer CHECK (billing_interval_hours IS NULL AND billing_interval_months BETWEEN 1 AND 1200),
+    access_duration_hours integer CHECK (access_duration_hours > 0),
+    credit_grant jsonb,
+    provider_access_default boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (merchant_id, checkout_session_id, "position"),
+    FOREIGN KEY (merchant_id, checkout_session_id) REFERENCES billing.checkout_sessions (merchant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (merchant_id, price_id, product_id) REFERENCES billing.prices (merchant_id, id, product_id),
+    CONSTRAINT checkout_session_lines_claim_check CHECK ((claim_key IS NOT NULL) = (ownership = 'unique')),
+    CONSTRAINT checkout_session_lines_access_check CHECK (NOT provider_access_default OR access_duration_hours IS NULL)
+);
+COMMENT ON TABLE billing.checkout_session_lines IS 'Frozen catalog terms copied to invoice lines at settlement. Retention: deleted with their checkout session.';
+
 -- invoices_attempt_id_fkey references collection_attempts and is added after it.
 -- invoices_payment_id_fkey references payments and is added after it.
 CREATE TABLE billing.invoices (
@@ -2362,6 +2468,9 @@ CREATE INDEX invoices_usage_open_idx ON billing.invoices (merchant_id, customer_
 CREATE UNIQUE INDEX invoices_usage_period_key ON billing.invoices (merchant_id, customer_id, currency, period_starts_at, period_ends_at)
     WHERE origin = 'usage';
 
+ALTER TABLE billing.checkout_sessions ADD CONSTRAINT checkout_sessions_invoice_id_fkey
+    FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
+
 ALTER TABLE billing.subscriptions ADD CONSTRAINT subscriptions_checkout_invoice_id_fkey
     FOREIGN KEY (merchant_id, checkout_invoice_id) REFERENCES billing.invoices (merchant_id, id) ON DELETE SET NULL (checkout_invoice_id) DEFERRABLE INITIALLY DEFERRED;
 
@@ -2397,6 +2506,7 @@ CREATE TABLE billing.payments (
     destructive_run_class text GENERATED ALWAYS AS (CASE WHEN destructive_run_id IS NOT NULL THEN 'destructive' ELSE NULL END) STORED,
     money_movement text NOT NULL DEFAULT 'none' CHECK (money_movement IN ('rail', 'none')),
     invoice_id uuid,
+    checkout_session_id uuid,
     ledger_transfer_id uuid,
     quantity integer,
     refund_reason text,
@@ -2411,6 +2521,8 @@ CREATE TABLE billing.payments (
     CONSTRAINT payments_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT payments_destructive_run_id_destructive_run_class_fkey FOREIGN KEY (merchant_id, destructive_run_id, destructive_run_class) REFERENCES billing.maintenance_runs (merchant_id, id, run_class) ON DELETE RESTRICT,
     CONSTRAINT payments_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id),
+    CONSTRAINT payments_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions (merchant_id, customer_id, id),
+    CONSTRAINT payments_payable_check CHECK (num_nonnulls(invoice_id, checkout_session_id) <= 1),
     CONSTRAINT payments_customer_id_payment_method_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_method_id) REFERENCES billing.payment_methods (merchant_id, customer_id, id) ON DELETE SET NULL (payment_method_id),
     CONSTRAINT payments_channel_psp_check CHECK (CASE WHEN (channel = 'rail') THEN (rail IS NOT NULL AND psp_id IS NOT NULL) ELSE (rail IS NULL AND psp_id IS NULL) END),
     CONSTRAINT payments_sign_check CHECK (CASE WHEN (reversal_kind IS NULL OR reversal_kind = 'dispute_reversal') THEN (amount >= 0) ELSE (amount <= 0) END),
@@ -2515,15 +2627,19 @@ CREATE TABLE billing.collection_attempts (
     destructive_run_id uuid,
     destructive_run_class text GENERATED ALWAYS AS (CASE WHEN destructive_run_id IS NOT NULL THEN 'destructive' ELSE NULL END) STORED,
     invoice_id uuid,
+    checkout_session_id uuid,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT collection_attempts_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
     CONSTRAINT collection_attempts_customer_id_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
     CONSTRAINT collection_attempts_customer_id_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id),
     CONSTRAINT collection_attempts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT collection_attempts_destructive_run_id_destructive_run_class_fkey FOREIGN KEY (merchant_id, destructive_run_id, destructive_run_class) REFERENCES billing.maintenance_runs (merchant_id, id, run_class) ON DELETE RESTRICT,
-    CONSTRAINT collection_attempts_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id)
+    CONSTRAINT collection_attempts_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id),
+    CONSTRAINT collection_attempts_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions (merchant_id, customer_id, id),
+    CONSTRAINT collection_attempts_payable_check CHECK (num_nonnulls(invoice_id, checkout_session_id) = 1),
+    CONSTRAINT collection_attempts_terms_check CHECK (amount IS NOT NULL AND currency IS NOT NULL)
 );
-COMMENT ON TABLE billing.collection_attempts IS 'One try at paying an invoice through one PSP (a card charge, a hosted payment, a Solana Pay transfer) and its status; an invoice has at most one live attempt. Retention: attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.';
+COMMENT ON TABLE billing.collection_attempts IS 'One attempt to pay an invoice or checkout session through one PSP. Each invoice or session has at most one live attempt. Retention: attempts that expired without reaching a provider are deleted 90 days after expires_at; every other attempt is permanent.';
 COMMENT ON COLUMN billing.collection_attempts.deleted_at IS 'Set only by openrails prune; undo-run clears it.';
 
 CREATE INDEX collection_attempts_customer_id_idx ON billing.collection_attempts (merchant_id, customer_id);
@@ -2537,6 +2653,10 @@ CREATE INDEX collection_attempts_invoice_id_idx ON billing.collection_attempts (
     WHERE invoice_id IS NOT NULL;
 CREATE UNIQUE INDEX collection_attempts_invoice_id_live_key ON billing.collection_attempts (merchant_id, invoice_id)
     WHERE invoice_id IS NOT NULL AND status IN ('created', 'requires_action', 'processing') AND deleted_at IS NULL;
+CREATE INDEX collection_attempts_checkout_session_id_idx ON billing.collection_attempts (merchant_id, checkout_session_id)
+    WHERE checkout_session_id IS NOT NULL;
+CREATE UNIQUE INDEX collection_attempts_checkout_session_live_key ON billing.collection_attempts (merchant_id, checkout_session_id)
+    WHERE checkout_session_id IS NOT NULL AND status IN ('created', 'requires_action', 'processing') AND deleted_at IS NULL;
 CREATE INDEX collection_attempts_payment_id_idx ON billing.collection_attempts (merchant_id, payment_id)
     WHERE payment_id IS NOT NULL;
 CREATE INDEX collection_attempts_psp_id_idx ON billing.collection_attempts (merchant_id, psp_id);
@@ -2552,9 +2672,10 @@ CREATE UNIQUE INDEX collection_attempts_transaction_id_key ON billing.collection
 ALTER TABLE billing.invoices ADD CONSTRAINT invoices_attempt_id_fkey
     FOREIGN KEY (merchant_id, attempt_id) REFERENCES billing.collection_attempts (merchant_id, id) ON DELETE SET NULL (attempt_id) DEFERRABLE INITIALLY DEFERRED;
 
--- Holds for every new row; rows that predate it are not checked.
-ALTER TABLE billing.collection_attempts ADD CONSTRAINT collection_attempts_invoice_terms_check
-    CHECK (invoice_id IS NOT NULL AND amount IS NOT NULL AND currency IS NOT NULL) NOT VALID;
+ALTER TABLE billing.checkout_sessions ADD CONSTRAINT checkout_sessions_attempt_id_fkey
+    FOREIGN KEY (merchant_id, attempt_id) REFERENCES billing.collection_attempts (merchant_id, id) ON DELETE SET NULL (attempt_id) DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE billing.checkout_sessions ADD CONSTRAINT checkout_sessions_payment_id_fkey
+    FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
 
 CREATE TABLE billing.product_access (
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -2950,17 +3071,26 @@ CREATE TABLE billing.ownership_claims (
     merchant_id uuid NOT NULL,
     customer_id uuid NOT NULL,
     claim_key text NOT NULL CHECK (claim_key ~ '^(product|tier_group):.+$'),
-    invoice_id uuid NOT NULL,
-    holder_type text NOT NULL CHECK (holder_type IN ('invoice', 'subscription', 'product_access')),
+    invoice_id uuid,
+    checkout_session_id uuid,
+    holder_type text NOT NULL CHECK (holder_type IN ('checkout_session', 'invoice', 'subscription', 'product_access')),
     holder_id uuid NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id, claim_key),
     CONSTRAINT ownership_claims_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT ownership_claims_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id) ON DELETE CASCADE,
-    CONSTRAINT ownership_claims_holder_check CHECK (holder_type <> 'invoice' OR holder_id = invoice_id)
+    CONSTRAINT ownership_claims_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions (merchant_id, customer_id, id) ON DELETE CASCADE,
+    CONSTRAINT ownership_claims_holder_check CHECK (
+        num_nonnulls(invoice_id, checkout_session_id) = 1
+        AND CASE holder_type
+            WHEN 'checkout_session' THEN checkout_session_id IS NOT NULL AND holder_id = checkout_session_id
+            WHEN 'invoice' THEN invoice_id IS NOT NULL AND holder_id = invoice_id
+            ELSE invoice_id IS NOT NULL
+        END
+    )
 );
-COMMENT ON TABLE billing.ownership_claims IS 'Keeps a customer to at most one live copy of a product (or one product per tier group): each row names the invoice, subscription or access window holding it.';
+COMMENT ON TABLE billing.ownership_claims IS 'Keeps a customer to at most one live copy of a product or tier group within a merchant. Each row names its checkout session, invoice, subscription or access window.';
 
 CREATE INDEX ownership_claims_holder_idx ON billing.ownership_claims (merchant_id, holder_type, holder_id);
 CREATE INDEX ownership_claims_invoice_id_idx ON billing.ownership_claims (merchant_id, customer_id, invoice_id);
@@ -3400,6 +3530,7 @@ CREATE TABLE billing.payment_attempts (
     mandate_id uuid,
     sent_initial_transaction_id text CHECK (sent_initial_transaction_id <> ''),
     invoice_id uuid,
+    checkout_session_id uuid,
     outcome text NOT NULL,
     decline_cause text,
     advice_code text,
@@ -3410,6 +3541,8 @@ CREATE TABLE billing.payment_attempts (
     CONSTRAINT payment_attempts_cycle_id_fkey FOREIGN KEY (merchant_id, cycle_id) REFERENCES billing.rebill_cycles (merchant_id, id),
     CONSTRAINT payment_attempts_mandate_id_fkey FOREIGN KEY (merchant_id, mandate_id) REFERENCES billing.mandates (merchant_id, id) ON DELETE SET NULL (mandate_id),
     CONSTRAINT payment_attempts_invoice_id_fkey FOREIGN KEY (merchant_id, invoice_id) REFERENCES billing.invoices (merchant_id, id) ON DELETE SET NULL (invoice_id),
+    CONSTRAINT payment_attempts_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions (merchant_id, customer_id, id),
+    CONSTRAINT payment_attempts_payable_check CHECK (num_nonnulls(invoice_id, checkout_session_id) <= 1),
     CONSTRAINT payment_attempts_payment_id_fkey FOREIGN KEY (merchant_id, payment_id) REFERENCES billing.payments (merchant_id, id) ON DELETE SET NULL (payment_id),
     CONSTRAINT payment_attempts_payment_method_id_fkey FOREIGN KEY (merchant_id, payment_method_id) REFERENCES billing.payment_methods (merchant_id, id) ON DELETE SET NULL (payment_method_id),
     CONSTRAINT payment_attempts_provider_intent_id_fkey FOREIGN KEY (merchant_id, provider_intent_id) REFERENCES billing.provider_intents (merchant_id, id) ON DELETE SET NULL (provider_intent_id),

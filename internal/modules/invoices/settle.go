@@ -290,7 +290,7 @@ func (s *Service) reclaim(ctx context.Context, q *gen.Queries, invoice *Invoice,
 			if err != nil {
 				return false, err
 			}
-			if held.InvoiceID != invoice.ID {
+			if held.InvoiceID == nil || *held.InvoiceID != invoice.ID {
 				return false, nil
 			}
 		}
