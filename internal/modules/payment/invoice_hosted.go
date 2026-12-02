@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/externalwrite"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -88,6 +89,7 @@ func (s *InvoiceAttemptService) payInvoiceHosted(ctx context.Context, in Invoice
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
+	ctx = externalwrite.WithChargeDispatch(db.WithPSPID(ctx, option.PSPID))
 	if models.Rail(option.Rail) == models.RailCCBill {
 		return InvoiceCharge{}, s.payInvoiceCCBill(ctx, in, *option, attemptID, returnURL)
 	}

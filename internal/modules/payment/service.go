@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/externalwrite"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -200,6 +201,7 @@ func (s *PurchaseService) processCCBillUpgrade(
 	}
 
 	target := destructive.Digest([]string{existingSub.ID.String(), newPrice.ID.String(), requestKey})
+	ctx = externalwrite.WithChargeDispatch(db.WithPSPID(ctx, existingSub.PspID))
 	if err := s.admitHostedCharge(ctx, existingSub.MerchantID, "ccbill_upgrade", target, nil); err != nil {
 		return nil, err
 	}

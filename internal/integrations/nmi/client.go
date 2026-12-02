@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/externalwrite"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
@@ -336,13 +337,18 @@ func (c *NMIClient) sendDirectRequest(ctx context.Context, data url.Values) (str
 	return c.sendDirectBody(ctx, strings.TrimSpace(data.Get("type")), []byte(data.Encode()))
 }
 
-// sendDirectBody posts an already-encoded form. requestType only labels logs.
+// sendDirectBody posts an already-encoded form of the specified request type.
 // A rate-limit answer (code 301 or HTTP 429) is ErrNotDispatched with
 // ErrRateLimited: NMI processed nothing.
 func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body []byte) (_ string, err error) {
 	if c.ReadOnly {
 		c.Log.DebugContext(ctx, "NMI direct request blocked: provider is read-only (readonly write posture)", "provider", c.providerName, "request_type", requestType)
 		return "", errors.Join(ErrNotDispatched, ErrProviderReadOnly)
+	}
+	if requestType == "sale" {
+		if err := externalwrite.RequireChargeAt(ctx, c.accountMerchantID, c.accountPSPID, ""); err != nil {
+			return "", errors.Join(ErrNotDispatched, err)
+		}
 	}
 
 	body = c.tagged(ctx, requestType, body)
