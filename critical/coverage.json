@@ -1193,6 +1193,11 @@
       "name": "A restore refuses a destination holding rows of any merchant table of the schema, a table added later included, and takes it once emptied"
     },
     {
+      "id": "OR-J31-S18",
+      "journey": "J31",
+      "name": "A merchant that approved a proposal exports its book and restores it: the approval run stays with the deployment where it ran, and the destination holds only its own restore receipt"
+    },
+    {
       "id": "OR-J32-S01",
       "journey": "J32",
       "name": "Provision find list and rename merchant retain stable identity"
@@ -2175,7 +2180,7 @@
     {
       "id": "OR-J34-S43",
       "journey": "J34",
-      "name": "A restore waits while a prune is running and can replay immediately once it finishes"
+      "name": "A prune or approval run left running by a crash holds nothing: the merchant's restore replays and its book exports"
     },
     {
       "id": "OR-J34-S44",
@@ -3075,7 +3080,7 @@
     {
       "id": "OR-J42-S08",
       "journey": "J42",
-      "name": "A prune records a maintenance result and an MRR correction, and removes the affected subscription's scheduled churn"
+      "name": "A prune records a maintenance result, with the one instant every row it hid carries as deleted_at, and an MRR correction, and removes the affected subscription's scheduled churn"
     },
     {
       "id": "OR-J42-S11",

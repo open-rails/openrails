@@ -608,10 +608,8 @@ type BillingInvoiceAttempt struct {
 	CustomerID     uuid.UUID
 	PspID          uuid.UUID
 	// Set by openrails prune.
-	DeletedAt           *time.Time
-	DestructiveRunID    *uuid.UUID
-	DestructiveRunClass *string
-	InvoiceID           *uuid.UUID
+	DeletedAt *time.Time
+	InvoiceID *uuid.UUID
 }
 
 // The lines of an invoice (price, quantity, amount, what it grants), frozen with the invoice, and what paying each produced (access, subscription, credit). Retention: deleted with their invoice.
@@ -790,8 +788,6 @@ type BillingMaintenanceRun struct {
 	// A purge's row counts, secret names and omitted resources; not a backup.
 	InventoryManifest  []byte
 	InventoryTotalRows *int64
-	// Child foreign keys include it so they reference only destructive runs.
-	RunClass string
 }
 
 // A customer's consent to later charges on a saved card while absent (renewals, usage collection, one-click reuse), with the network references proving it. Retention: permanent, never pruned.
@@ -1206,9 +1202,7 @@ type BillingPayment struct {
 	// Credential form presented to the network: network_token | pan_via_proxy | psp_token. NULL = unknown/legacy; excluded from token_type-dimensioned metrics.
 	TokenType *string
 	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
-	DeletedAt           *time.Time
-	DestructiveRunID    *uuid.UUID
-	DestructiveRunClass *string
+	DeletedAt *time.Time
 	// rail|none — positive marker for real money movement at the payment rail. 'rail' rows carry a rail-issued transaction_id and are the ONLY rows the host settlement feed publishes; 'none' rows are bookkeeping (attempt anchors, declines, placeholders). Fail-closed default: undeclared = 'none'.
 	MoneyMovement string
 	// Required immutable bill identity for every payment and reversal. Prices and products belong to the invoice lines.
@@ -1491,11 +1485,9 @@ type BillingProductAccess struct {
 	RevokedAt     *time.Time
 	RevokeReason  *string
 	// A window removed before it started; it never granted access.
-	DeletedAt           *time.Time
-	DestructiveRunID    *uuid.UUID
-	DestructiveRunClass *string
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	DeletedAt *time.Time
+	CreatedAt time.Time
+	UpdatedAt time.Time
 	// Seats the window gives: its per-seat subscription's quantity; NULL otherwise.
 	Quantity *int32
 	// Who granted a free product: the operator or credential.
@@ -1603,9 +1595,6 @@ type BillingProviderIntent struct {
 	ExecutedAt     *time.Time
 	UpdatedAt      time.Time
 	PspID          *uuid.UUID
-	// The destructive run that enqueued it; its reverse supersedes what is still pending. Never cleared.
-	DestructiveRunID    *uuid.UUID
-	DestructiveRunClass *string
 	// Set for a custodian-addressed intent (the batch account updater).
 	CustodianID *uuid.UUID
 	// Whose authority produced a user or admin intent.
@@ -1999,13 +1988,11 @@ type BillingSubscription struct {
 	// PSP that produced this remote subscription mirror row. Required.
 	PspID uuid.UUID
 	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
-	DeletedAt           *time.Time
-	DestructiveRunID    *uuid.UUID
-	DestructiveRunClass *string
-	TransientRetries    int32
-	LifecycleRev        int64
-	RowVersion          int64
-	DunningPolicy       []byte
+	DeletedAt        *time.Time
+	TransientRetries int32
+	LifecycleRev     int64
+	RowVersion       int64
+	DunningPolicy    []byte
 	// Access duration accepted for the current paid phase in hours; NULL means no scheduled expiry. Retained independently of repricing.
 	AccessDurationHoursSnapshot *int32
 	// Seats of a per-seat price: renewals bill the unit price times this. NULL unless the price is sold per seat; only an engine-owned NMI or Stripe subscription has seats.

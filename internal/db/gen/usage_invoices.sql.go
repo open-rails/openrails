@@ -283,7 +283,7 @@ func (q *Queries) EndUsageCollection(ctx context.Context, arg EndUsageCollection
 }
 
 const getInvoicePayment = `-- name: GetInvoicePayment :one
-SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, destructive_run_id, destructive_run_class, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, list_amount, currency, status, subscription_id, refunded_payment_id, discount_code, discount_reason, discount_metadata, metadata, purchased_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, attempt_kind, failure_code, failure_reason, reversal_kind, token_type, deleted_at, money_movement, invoice_id, ledger_transfer_id, quantity, refund_reason, payment_method_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND invoice_id = $3::uuid AND id = $4::uuid
 `
@@ -331,8 +331,6 @@ func (q *Queries) GetInvoicePayment(ctx context.Context, arg GetInvoicePaymentPa
 		&i.ReversalKind,
 		&i.TokenType,
 		&i.DeletedAt,
-		&i.DestructiveRunID,
-		&i.DestructiveRunClass,
 		&i.MoneyMovement,
 		&i.InvoiceID,
 		&i.LedgerTransferID,
@@ -481,7 +479,7 @@ func (q *Queries) GetUsageRecoveryLedgerTransfer(ctx context.Context, arg GetUsa
 }
 
 const getUsageRecoveryPayment = `-- name: GetUsageRecoveryPayment :many
-SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.list_amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.discount_code, p.discount_reason, p.discount_metadata, p.metadata, p.purchased_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.attempt_kind, p.failure_code, p.failure_reason, p.reversal_kind, p.token_type, p.deleted_at, p.destructive_run_id, p.destructive_run_class, p.money_movement, p.invoice_id, p.ledger_transfer_id, p.quantity, p.refund_reason, p.payment_method_id FROM billing.payments p
+SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.list_amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.discount_code, p.discount_reason, p.discount_metadata, p.metadata, p.purchased_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.attempt_kind, p.failure_code, p.failure_reason, p.reversal_kind, p.token_type, p.deleted_at, p.money_movement, p.invoice_id, p.ledger_transfer_id, p.quantity, p.refund_reason, p.payment_method_id FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id AND o.origin = 'usage'
 WHERE p.merchant_id = $1::uuid AND p.psp_id = $2::uuid
   AND p.transaction_id = $3::text
@@ -531,8 +529,6 @@ func (q *Queries) GetUsageRecoveryPayment(ctx context.Context, arg GetUsageRecov
 			&i.ReversalKind,
 			&i.TokenType,
 			&i.DeletedAt,
-			&i.DestructiveRunID,
-			&i.DestructiveRunClass,
 			&i.MoneyMovement,
 			&i.InvoiceID,
 			&i.LedgerTransferID,
@@ -713,7 +709,7 @@ func (q *Queries) ListDueUsageCollections(ctx context.Context, arg ListDueUsageC
 }
 
 const listInvoiceCollectionsForArchive = `-- name: ListInvoiceCollectionsForArchive :many
-SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.destructive_run_id, i.destructive_run_class, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.admitted_at, a.id AS payment_id, a.customer_id AS payment_customer_id, a.invoice_id AS payment_invoice_id,
+SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.admitted_at, a.id AS payment_id, a.customer_id AS payment_customer_id, a.invoice_id AS payment_invoice_id,
     a.psp_id AS payment_psp_id, a.rail AS payment_rail, a.transaction_id AS payment_transaction_id, a.amount AS payment_amount,
     a.currency AS payment_currency, a.status AS payment_status, l.amount AS ledger_amount,
     COALESCE(l.merchant_id = a.merchant_id AND l.customer_id = a.customer_id
@@ -786,8 +782,6 @@ func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg List
 			&i.BillingProviderIntent.ExecutedAt,
 			&i.BillingProviderIntent.UpdatedAt,
 			&i.BillingProviderIntent.PspID,
-			&i.BillingProviderIntent.DestructiveRunID,
-			&i.BillingProviderIntent.DestructiveRunClass,
 			&i.BillingProviderIntent.CustodianID,
 			&i.BillingProviderIntent.Subject,
 			&i.BillingProviderIntent.Credential,

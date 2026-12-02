@@ -26,6 +26,7 @@ var excludedTables = map[string]string{
 	"eventlog_streams":             "deployment cursor identity; never import source cursors",
 	"destructive_actions":          "deployment command admissions; never imported, re-exported or reset by merchant restore",
 	"destructive_holds":            "deployment incident authority and clears; never imported or reset by merchant restore",
+	"maintenance_runs":             "the deployment's maintenance receipts: a restore writes its own, and prunes, approvals and purges stay where they ran",
 	"notification_issue_revisions": "account-notification ordering transferred explicitly, not financial history",
 	"merchants":                    "destination identity is explicitly provisioned",
 	"merchant_slug_aliases":        "former names are directory identity, not billing history",
@@ -71,6 +72,7 @@ var excludedColumns = map[string]string{
 	"eventlog_streams":             "merchant_id epoch position head_id pruned_through pruned_id recorded_at",
 	"destructive_actions":          "merchant_id id admission_sequence kind target action_key request_digest origin actor_issuer actor_id actor_key credential units admitted_at state started_at finished_at completion_sequence result",
 	"destructive_holds":            "merchant_id id scope scope_key actor_issuer actor_id credential action_kind target window_name observed requested ceiling opened_at cleared_at clear_through_sequence cleared_by_issuer cleared_by_id clear_reason",
+	"maintenance_runs":             "merchant_id id kind actor psp_id started_at finished_at status coverage expected_rows affected note summary inventory_manifest inventory_total_rows",
 	"book_identity":                "singleton system_identifier database_oid schema_oid armed_by armed_at book_id tagging_started_at event_store_id event_store_attached_at",
 	"merchant_controls":            "merchant_id writes rebills_held destructive_armed first_pull_completed_at inbox_restore_required changed_by reason changed_at",
 	"run_leases":                   "key holder expires_at claimed_at",
@@ -128,15 +130,11 @@ var omittedColumns = map[string]string{
 	"psps": "credentials_validated_at webhook_endpoint_id webhook_digest credential_fingerprint credential_duplicate_at live",
 	// unverified_reason is our read evidence: the restored row awaits its
 	// provider until the destination reads it.
-	"subscriptions":    "destructive_run_class lifecycle_rev row_version rail_subscription_key unverified_reason",
-	"payments":         "destructive_run_class",
-	"invoice_attempts": "destructive_run_class",
-	"product_access":   "destructive_run_class",
-	"maintenance_runs": "run_class coverage affected note summary inventory_manifest inventory_total_rows",
+	"subscriptions": "lifecycle_rev row_version rail_subscription_key unverified_reason",
 	// The breaker's sent attempt and admission: the destination's breaker
 	// counts its own. An approval is the source operator's: the destination's
 	// approves anew.
-	"provider_intents": "destructive_run_class destructive_action_id sent_attempt approved_at approved_by admitted_at",
+	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by admitted_at",
 	"price_migrations": "destructive_action_id",
 	// Derived from the lines: a restored open invoice is not found by it.
 	"invoices": "lines_digest",
@@ -315,12 +313,10 @@ var preflightChecks = []rowCheck{
 	// A live usage writer may still report work after an archive snapshot.
 	{"usage_streams", fmt.Sprintf("closed_at IS NULL AND last_sync_at > now() - make_interval(secs => %d)", int(limits.LeaseLifetime/time.Second))},
 	{"webhook_events", "completed_at IS NULL"},
-	{"maintenance_runs", "status='running' OR kind NOT IN ('billing_restore','prune','approval','merchant_purge')"},
-	{"maintenance_runs", "kind IN ('prune','approval','merchant_purge') AND (coverage IS NOT NULL OR affected IS NOT NULL OR summary IS NOT NULL OR inventory_manifest IS NOT NULL OR inventory_total_rows IS NOT NULL)"},
 }
 
 func preflight(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
-	if err := destructiveArchiveBarrier(ctx, tx, id, false); err != nil {
+	if err := destructiveArchiveBarrier(ctx, tx, id); err != nil {
 		return err
 	}
 	for _, c := range preflightChecks {
@@ -526,10 +522,9 @@ func invoiceCollectionCanonical(row gen.ListInvoiceCollectionsForArchiveRow) boo
 
 // destructiveArchiveBarrier refuses moving a merchant's book while a
 // destructive action may still take effect or an incident it would escape is
-// open; deployment admission and hold history never travel with it. A restore
-// also waits for a prune or approval that can still write changes.
-func destructiveArchiveBarrier(ctx context.Context, tx pgx.Tx, id billing.MerchantID, restoring bool) error {
-	table, err := gen.New(tx).DestructiveArchiveBarrier(ctx, gen.DestructiveArchiveBarrierParams{MerchantID: id.UUID(), Restoring: restoring})
+// open; deployment admission and hold history never travel with it.
+func destructiveArchiveBarrier(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
+	table, err := gen.New(tx).DestructiveArchiveBarrier(ctx, id.UUID())
 	if err != nil {
 		return err
 	}

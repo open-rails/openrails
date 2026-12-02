@@ -23,7 +23,7 @@ WHERE merchant_id = $3::uuid
   AND id = ANY($4::uuid[])
   AND origin = 'system' AND approved_at IS NULL
   AND status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
-RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, destructive_run_id, destructive_run_class, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at
+RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at
 `
 
 type ApproveProviderIntentsParams struct {
@@ -75,8 +75,6 @@ func (q *Queries) ApproveProviderIntents(ctx context.Context, arg ApproveProvide
 			&i.ExecutedAt,
 			&i.UpdatedAt,
 			&i.PspID,
-			&i.DestructiveRunID,
-			&i.DestructiveRunClass,
 			&i.CustodianID,
 			&i.Subject,
 			&i.Credential,
@@ -97,7 +95,7 @@ func (q *Queries) ApproveProviderIntents(ctx context.Context, arg ApproveProvide
 }
 
 const listPendingActions = `-- name: ListPendingActions :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, destructive_run_id, destructive_run_class, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at FROM billing.provider_intents i
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at FROM billing.provider_intents i
 WHERE i.merchant_id = $1::uuid
   AND i.status IN ('pending', 'failed_retryable', 'unknown_needs_verify', 'in_flight')
   AND ($2::uuid[] IS NULL OR i.id = ANY($2::uuid[]))
@@ -183,8 +181,6 @@ func (q *Queries) ListPendingActions(ctx context.Context, arg ListPendingActions
 			&i.ExecutedAt,
 			&i.UpdatedAt,
 			&i.PspID,
-			&i.DestructiveRunID,
-			&i.DestructiveRunClass,
 			&i.CustodianID,
 			&i.Subject,
 			&i.Credential,

@@ -1026,7 +1026,7 @@ archive carries the merchant's usage from it, each table as stored: raw events
 within their 90 days and every rollup. Restoring one
 with usage needs an event store holding none of the merchant's; without a store
 an export refuses a merchant with pending usage. The event log, active
-destructive incidents and pending actions are not in an archive.
+destructive incidents, maintenance runs (prunes, approvals) and pending actions are not in an archive.
 
 An archive carries each PSP's import date but none of the source's reads of it: a restored PSP an import brought is stale from that date until the destination reads the gap.
 

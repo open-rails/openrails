@@ -69,25 +69,6 @@ func (r *PGDestructiveRunRecorder) Open(ctx context.Context, params OpenDestruct
 	return runID, nil
 }
 
-func (r *PGDestructiveRunRecorder) RecordProviderIntents(ctx context.Context, runID, subscriptionID uuid.UUID, since time.Time) (int, error) {
-	mid, err := requireMerchantUUID(ctx)
-	if err != nil {
-		return 0, err
-	}
-	n, err := r.DB.Gen(ctx).StampProviderIntentsForRun(ctx, gen.StampProviderIntentsForRunParams{
-		RunID: runID, MerchantID: mid, SubscriptionID: subscriptionID, Since: since,
-	})
-	if err != nil {
-		return 0, fmt.Errorf("stamp intents for %s: %w", subscriptionID, err)
-	}
-	return int(n), nil
-}
-
-// ProviderIntentStart reads the database clock that stamps queued intents.
-func (r *PGDestructiveRunRecorder) ProviderIntentStart(ctx context.Context) (time.Time, error) {
-	return r.DB.Gen(ctx).ConvergeObservedFrom(ctx)
-}
-
 func (r *PGDestructiveRunRecorder) Finish(ctx context.Context, runID uuid.UUID, status string, affected map[string]int) error {
 	mid, err := requireMerchantUUID(ctx)
 	if err != nil {

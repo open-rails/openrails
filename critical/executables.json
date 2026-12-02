@@ -795,6 +795,9 @@
     "OR-J31-S17": [
       "TestBillingArchive/OR-J31-S17/a-destination-holding-any-merchant-table-is-not-empty"
     ],
+    "OR-J31-S18": [
+      "TestBillingArchive/OR-J31-S18/a-merchant-that-approved-a-proposal-exports-and-restores"
+    ],
     "OR-J32-S01": [
       "TestMerchantHost/OR-J32-S01/provision-find-list-rename-retains-identity"
     ],
@@ -856,7 +859,7 @@
       "TestDestructiveSafeguards/OR-J34-S42/an-archive-export-beside-a-pending-destructive-action-is-refused"
     ],
     "OR-J34-S43": [
-      "TestDestructiveSafeguards/OR-J34-S43/a-restore-waits-until-an-active-prune-finishes"
+      "TestDestructiveSafeguards/OR-J34-S43/a-prune-left-running-holds-no-restore-or-export"
     ],
     "OR-J34-S34": [
       "TestDestructiveSafeguards/OR-J34-S34/a-card-removal-counts-once-whoever-asks"

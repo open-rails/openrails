@@ -173,7 +173,6 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 		} else if admitted != nil {
 			return destructive.ErrConflict
 		}
-		x.run = a.run
 		// The row the change touches, as it stood before: this call's later
 		// proposals on it were computed on the same basis.
 		touched, touches := touchedSubscription(rec.Change)
@@ -333,7 +332,6 @@ type execution struct {
 	psp      uuid.UUID
 	finding  reconcile.FindingRecord
 	now      time.Time
-	run      uuid.UUID
 	affected map[string]int
 	moved    map[uuid.UUID]versionMove
 }

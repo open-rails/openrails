@@ -222,7 +222,7 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 			if err := q.SetCatalogBatchMerchant(ctx, id.String()); err != nil {
 				return err
 			}
-			if err := destructiveArchiveBarrier(ctx, tx, id, true); err != nil {
+			if err := destructiveArchiveBarrier(ctx, tx, id); err != nil {
 				return err
 			}
 			var done *gen.GetCompletedBillingRestoreRow
@@ -462,9 +462,6 @@ func exportQuery(p contract.Profile) string {
 
 func exportWhere(table string) string {
 	where := "t.merchant_id=$1"
-	if table == "maintenance_runs" {
-		where += " AND t.kind IN ('prune','approval','merchant_purge')"
-	}
 	// Windows still open, and the end-less ones of lifetime and rate
 	// limits, carry their usage and staff adjustments to the destination.
 	if table == "limit_windows" {
