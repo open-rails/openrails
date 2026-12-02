@@ -289,7 +289,7 @@ func TestDueWork(t *testing.T) {
 		paid := func() int {
 			var n int
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
-				" WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'succeeded'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&n))
+				" WHERE merchant_id = $1 AND subscription_id = $2 AND reversal_kind IS NULL", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&n))
 			return n
 		}
 		fleet := quietFleet(t, a.world)

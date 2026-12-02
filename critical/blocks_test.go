@@ -94,6 +94,27 @@ func destructiveActionCount(t *testing.T, w *world) int {
 	return n
 }
 
+// nmiMembers lands n members of c's weekly NMI plan through a host's book,
+// each schedule paid at its start two days ago, and reads them from NMI with
+// no fleet: active, billed by NMI.
+func nmiMembers(t *testing.T, c *claimWorld, n int) []billing.CustomerID {
+	t.Helper()
+	book := billing.DeclaredBilling{}
+	var customers []billing.CustomerID
+	for range n {
+		m := c.schedule(t, c.now.Add(-2*claimDay), c.now.Add(5*claimDay))
+		c.p.core.AddScheduleSale(m.schedule, m.start)
+		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
+		book.Subscriptions = append(book.Subscriptions, c.subscription(m, "member-"+m.schedule, nil))
+		customers = append(customers, m.customer)
+	}
+	res := c.post(t, book)
+	require.Len(t, res.Imported, n, "%v", res.Reasons)
+	readNMI(t, c)
+	require.Equal(t, n, c.count(t, "subscriptions", "status = 'active'"), "NMI's reads settle each active")
+	return customers
+}
+
 // credentialsGone is two NMI members a person cancels after the PSP's key
 // left Vault: the cancels land, and each NMI delete waits on the PSP's
 // credentials. It returns the world, its fleet, the schedules in the order
