@@ -79,6 +79,8 @@ Basis Theory's Account Updater is asked about due cards only: triggers mark
 an expired-card decline) queues `openrails.stored_card_refresh`, which runs an
 `account_updater` operation whose id is the vendor's idempotency key.
 
+A declined card's refresh that finds no new card asks for one on the subscriptions in dunning on it, within their case (`AskForDeclinedCard`); one the card still pays is asked when its own renewal declines, so each customer hears once a case. A decline that lands while a refresh of its card runs queues its own refresh after it.
+
 A card that still expires before its subscription's renewal a week before it (`subscriptions.CardExpiringNotice`), after the updaters had their turn (the vault's ahead of the renewal, NMI's and Stripe's on their own schedules), asks its member for another: the same scan finds active subscriptions renewing within the week on such cards (`ListExpiringCardRenewals`) and queues `payment_method_update_required` with reason `card_expiring` (`AskForExpiringCard`), once per paid period like every ask for a card. Expiry is what the card's provider or vault last reported.
 
 A card's `default_eligible` and `SetDefaultPaymentMethod` apply one rule: the card can be charged now (active and not parked), its rail charges saved cards, one PSP routes it, and an active agreement on that PSP carries the references a default cites.

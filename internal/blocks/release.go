@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -106,7 +107,7 @@ func Raise(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Caus
 	if err != nil {
 		return err
 	}
-	evidence := map[string]any{"cause": string(cause), "operations": impact.Operations, "by_type": impact.ByType}
+	evidence := impact.into(map[string]any{"cause": string(cause)})
 	for k, v := range facts {
 		evidence[k] = v
 	}
@@ -124,8 +125,8 @@ func Raise(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Caus
 }
 
 // RaiseOnce raises cause's finding unless it is open: the first work a cause
-// blocks opens it, and Recheck keeps its impact current. A trip's finding is
-// its hold's own.
+// blocks opens it, and a read counts what waits on it then (Current). A
+// trip's finding is its hold's own.
 func RaiseOnce(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause) error {
 	t := cause.FindingType()
 	if t == "" || cause.Kind() == KindBreaker {
@@ -156,6 +157,32 @@ func Impact(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cau
 		out.ByType[r.IntentType] = r.Operations
 	}
 	return out, nil
+}
+
+// into sets w as evidence's impact.
+func (w Waiting) into(evidence map[string]any) map[string]any {
+	evidence["operations"], evidence["by_type"] = w.Operations, w.ByType
+	return evidence
+}
+
+// Current is an open finding's evidence as a read answers it: a cause's
+// finding counts what waits on its cause now, where the block that opened it
+// counted only what waited then. Any other finding's evidence is returned as
+// it is; a trip's is its hold's own.
+func Current(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType, causeKey string, evidence map[string]any) (map[string]any, error) {
+	cause, err := Parse(causeKey)
+	if err != nil || cause.FindingType() != findingType || cause.Kind() == KindBreaker {
+		return evidence, nil
+	}
+	impact, err := Impact(ctx, q, merchantID, cause)
+	if err != nil {
+		return evidence, err
+	}
+	out := maps.Clone(evidence)
+	if out == nil {
+		out = map[string]any{}
+	}
+	return impact.into(out), nil
 }
 
 // Remedy is what fixes cause, in plain words.

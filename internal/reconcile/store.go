@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
@@ -298,7 +299,7 @@ func (s *PGStore) GetFinding(ctx context.Context, id uuid.UUID) (FindingRecord, 
 }
 
 // Tally reads what the records of recs say now: each one's open count and
-// latest record.
+// latest record, and an open cause finding's waiting work (blocks.Current).
 func Tally(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, recs []FindingRecord) error {
 	if len(recs) == 0 {
 		return nil
@@ -320,6 +321,12 @@ func Tally(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, recs []Fin
 	for i := range recs {
 		t := byID[recs[i].ID]
 		recs[i].SubjectCount, recs[i].SubjectKey = t.OpenRecords, t.LastSubjectKey
+		if recs[i].ResolvedAt != nil {
+			continue
+		}
+		if recs[i].Evidence, err = blocks.Current(ctx, q, merchantID, string(recs[i].Type), recs[i].CauseKey, recs[i].Evidence); err != nil {
+			return fmt.Errorf("finding %s: %w", recs[i].ID, err)
+		}
 	}
 	return nil
 }
