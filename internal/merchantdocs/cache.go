@@ -372,11 +372,16 @@ func (c *Cache) loadNow(ctx context.Context, id billing.MerchantID, e *entry) (S
 		return previous, err
 	}
 	set, err := c.source.Load(ctx, id)
+	held := set.Revisions()
+	maps.Copy(held, set.RefusedRevisions)
 	c.mu.Lock()
 	reconcile := c.reconcile
 	c.mu.Unlock()
 	if err == nil && reconcile != nil {
 		set, err = reconcile(ctx, id, previous, set)
+	}
+	if err == nil {
+		set.RefusedRevisions = refusedRevisions(set.Rejected, held)
 	}
 	now := c.now()
 	e.mu.Lock()
@@ -401,6 +406,21 @@ func (c *Cache) loadNow(ctx context.Context, id billing.MerchantID, e *entry) (S
 	}
 	e.set, e.loaded, e.checked, e.failed = set, true, now, nil
 	return set, nil
+}
+
+// refusedRevisions are the source revisions, held, of the refused documents
+// that have one: a file's documents have none.
+func refusedRevisions(rejected map[string]string, held map[string]int64) map[string]int64 {
+	var out map[string]int64
+	for name := range rejected {
+		if revision := held[name]; revision > 0 {
+			if out == nil {
+				out = map[string]int64{}
+			}
+			out[name] = revision
+		}
+	}
+	return out
 }
 
 // refresh reloads in the background, once at a time; a request arriving

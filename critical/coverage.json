@@ -1813,6 +1813,11 @@
       "name": "A PSP or messages document added to Vault that does not decode, with no served revision changed, opens its not-served finding on a running engine's reload; fixing or deleting it closes the finding"
     },
     {
+      "id": "OR-J06-S147",
+      "journey": "J06",
+      "name": "A merchant document refused in Vault, whether it fails its checks or does not decode, keeps its served revision and names refused_revision; an edit merged into the served revision, one naming it and an alert-webhook create answer 409 revision_mismatch and leave it newest, and only an update naming refused_revision replaces it with the served document and the edit"
+    },
+    {
       "id": "OR-J06-S14",
       "journey": "J06",
       "name": "A threshold finding flapping within a day alerts once"

@@ -72,10 +72,12 @@ func (c *Cache) BeginEdit(ctx context.Context, terms any) (context.Context, func
 // can prove its result. It never rebases an uncertain write onto a newer CAS.
 var ErrWriteUncertain = errors.New("configuration write outcome is uncertain; reconcile its original revision before another edit")
 
+// documentValue is document name as the source holds it, with its
+// revision; one that does not decode has none but its revision.
 func documentValue(set Set, name string) (any, int64) {
 	if name == MerchantDoc {
 		if !set.HasMerchant {
-			return nil, 0
+			return nil, set.RefusedRevisions[name]
 		}
 		return set.Merchant.Value, set.Merchant.Revision
 	}
@@ -84,12 +86,12 @@ func documentValue(set Set, name string) (any, int64) {
 		if d, ok := set.PSPs[psp]; ok {
 			return d.Value, d.Revision
 		}
-		return nil, 0
+		return nil, set.RefusedRevisions[name]
 	}
 	if d, ok := set.Custodians[custodian]; ok {
 		return d.Value, d.Revision
 	}
-	return nil, 0
+	return nil, set.RefusedRevisions[name]
 }
 
 func configurationRevision(key string) (int64, error) {

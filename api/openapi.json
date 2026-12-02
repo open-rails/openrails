@@ -11480,6 +11480,7 @@
         },
         "x-openrails-mounted-when": "merchant_config_edits",
         "x-openrails-errors": [
+          "revision_mismatch",
           "service_unavailable",
           "webhook_invalid"
         ],
@@ -11537,6 +11538,7 @@
         "x-openrails-errors": [
           "invalid_param",
           "resource_not_found",
+          "revision_mismatch",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -11606,6 +11608,7 @@
         "x-openrails-errors": [
           "invalid_param",
           "resource_not_found",
+          "revision_mismatch",
           "service_unavailable",
           "webhook_invalid"
         ],
@@ -23355,6 +23358,16 @@
           "revision": {
             "type": "integer"
           },
+          "refused_revision": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "display_name": {
             "type": "string"
           },
@@ -23445,6 +23458,7 @@
         },
         "required": [
           "revision",
+          "refused_revision",
           "display_name"
         ]
       },

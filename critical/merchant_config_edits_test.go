@@ -99,6 +99,27 @@ func writeVaultDoc(t *testing.T, a *authorityWorld, name string, data map[string
 	return version
 }
 
+// editVaultDoc rewrites alpha's document name in Vault directly with edit,
+// announces it, and returns its version.
+func editVaultDoc(t *testing.T, a *authorityWorld, name string, edit func(map[string]any)) int64 {
+	t.Helper()
+	held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", name))
+	require.NoError(t, err)
+	data := held.Data["data"].(map[string]any)
+	edit(data)
+	return writeVaultDoc(t, a, name, data)
+}
+
+// vaultVersion is the newest version Vault holds of alpha's document name.
+func vaultVersion(t *testing.T, a *authorityWorld, name string) int64 {
+	t.Helper()
+	held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", name))
+	require.NoError(t, err)
+	version, err := held.Data["metadata"].(map[string]any)["version"].(json.Number).Int64()
+	require.NoError(t, err)
+	return version
+}
+
 // announceReload has the engine reload alpha now.
 func announceReload(t *testing.T, a *authorityWorld) {
 	t.Helper()
@@ -314,5 +335,65 @@ func TestMerchantConfigEdits(t *testing.T) {
 		announceReload(t, a)
 		eventuallyRefused(t, a)
 		served()
+	})
+
+	t.Run("OR-J06-S147/a-refused-merchant-document-is-replaced-only-by-an-edit-naming-its-revision", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"alert_email": "ops@alpha.example"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		hook, err := a.alphaRemote.CreateAlertWebhook(t.Context(), billing.CreateAlertWebhookParams{Name: "operations", URL: "https://alerts.example/hook"})
+		require.NoError(t, err)
+
+		for _, bad := range []struct {
+			name string
+			edit func(map[string]any)
+		}{
+			{"fails-its-checks", func(doc map[string]any) { doc["alert_email"] = "broken" }},
+			{"does-not-decode", func(doc map[string]any) { doc["alert_emial"] = "ops@alpha.example" }},
+		} {
+			served := merchantConfigState(t, a)
+			require.Nil(t, served["refused_revision"], bad.name)
+			refused := editVaultDoc(t, a, "merchant", bad.edit)
+			eventuallyServed(t, a, func(state map[string]any) bool { return state["refused_revision"] == float64(refused) }, bad.name+": the refused revision is named")
+			state := merchantConfigState(t, a)
+			require.Equal(t, served["revision"], state["revision"], "%s: the served revision keeps serving", bad.name)
+			require.Equal(t, "ops@alpha.example", state["alert_email"], bad.name)
+			eventuallyRefused(t, a, "merchant")
+
+			// An edit merged into the served revision, or naming it, never
+			// replaces the operator's newer one: neither does OpenRails'
+			// own merge of an alert webhook.
+			for _, edit := range []struct {
+				method, path string
+				body         map[string]any
+			}{
+				{http.MethodPatch, "/v1/merchant/configuration", map[string]any{"display_name": "Merged"}},
+				{http.MethodPatch, "/v1/merchant/configuration", map[string]any{"expected_revision": served["revision"], "display_name": "Stale"}},
+				{http.MethodPost, "/v1/merchant/alert-webhooks", map[string]any{"name": "second", "url": "https://alerts.example/second"}},
+			} {
+				status, raw := a.request(t, edit.method, edit.path, a.alphaKey.Secret, edit.body)
+				require.Equal(t, http.StatusConflict, status, "%s: %s %s: %s", bad.name, edit.method, edit.path, raw)
+				require.Contains(t, string(raw), `"code":"revision_mismatch"`)
+				require.Contains(t, string(raw), fmt.Sprintf(`"refused_revision":%d`, refused))
+			}
+			require.Equal(t, refused, vaultVersion(t, a, "merchant"), "%s: the refused revision is still the newest", bad.name)
+
+			status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"expected_revision": refused, "display_name": "Replaced " + bad.name})
+			require.Equal(t, http.StatusOK, status, "%s: %s", bad.name, raw)
+			var replaced map[string]any
+			require.NoError(t, json.Unmarshal(raw, &replaced))
+			require.Equal(t, float64(refused+1), replaced["revision"], bad.name)
+			require.Nil(t, replaced["refused_revision"], bad.name)
+			require.Equal(t, "ops@alpha.example", replaced["alert_email"], "%s: the served document is what replaces it", bad.name)
+			require.Equal(t, "Replaced "+bad.name, replaced["display_name"])
+			eventuallyRefused(t, a)
+			hooks, err := a.alphaRemote.ListAlertWebhooks(t.Context(), billing.AlertWebhookListParams{})
+			require.NoError(t, err)
+			require.Len(t, hooks.Items, 1)
+			require.Equal(t, hook.ID, hooks.Items[0].ID)
+		}
+		for _, e := range historyOf(t, a.alphaRemote, billing.LogListParams{ObjectType: billing.LogObjectMerchant, ObjectID: a.alpha.MerchantID().String()}) {
+			require.NotEqual(t, billing.LogActionDelete, e.Action, "a document that does not decode was never deleted")
+		}
 	})
 }
