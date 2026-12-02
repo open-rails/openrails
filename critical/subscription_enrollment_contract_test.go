@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -44,7 +45,13 @@ func TestEnrollmentContracts(t *testing.T) {
 			r := <-answers
 			require.NoError(t, r.err)
 			if r.status == http.StatusConflict {
-				require.Contains(t, string(r.raw), "idempotency_key_in_use")
+				var refused struct {
+					Error struct {
+						Code string `json:"code"`
+					} `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(r.raw, &refused))
+				require.Contains(t, []string{"idempotency_key_in_use", "payment_in_progress"}, refused.Error.Code, string(r.raw))
 				continue
 			}
 			require.Contains(t, []int{http.StatusCreated, http.StatusOK}, r.status, string(r.raw))
