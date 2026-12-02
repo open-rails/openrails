@@ -95,7 +95,7 @@ func (s *SubscriptionLifecycleService) AddSeatsTx(ctx context.Context, txDB *db.
 			ID: terms.PaymentID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
 			Rail: rail, PspID: &terms.PSPID, TransactionID: transaction,
 			Amount: terms.Amount, Currency: terms.Currency, TokenType: &token,
-			Metadata:   WithPaidPeriod(staff.Metadata(map[string]any{"added_seats": added}), terms.PeriodStart),
+			Metadata:   WithPaidPeriod(staff.Metadata(nil), terms.PeriodStart),
 			OccurredAt: terms.AcceptedAt, CreatedAt: s.now(),
 		}
 		if err := payments.SetMethodCard(ctx, txDB.Gen(ctx), sub.MerchantID, terms.PaymentMethodID, payment); err != nil {

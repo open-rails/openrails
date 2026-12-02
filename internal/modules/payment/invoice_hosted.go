@@ -399,7 +399,7 @@ func (s *CollectionAttemptService) SettleInvoiceHosted(ctx context.Context, atte
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := s.settleCollectionAttempt(db.WithPSPID(ctx, attempt.PspID), s.db.NewWithPgxTx(tx), attempt, invoices.Charge{PaymentID: payment, AttemptID: attemptID, PSPID: attempt.PspID,
 			Rail: string(models.RailStripe), TransactionID: transaction, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: s.now().UTC(),
-			Metadata: map[string]any{"stripe_checkout_session_id": sessionID, "stripe_payment_intent_id": paymentIntent, "collection_attempt_id": attemptID.String()}})
+			Metadata: map[string]any{"stripe_payment_intent_id": paymentIntent}})
 		return err
 	})
 }

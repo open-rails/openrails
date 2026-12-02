@@ -144,8 +144,7 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 		}
 		paid := &models.Payment{ID: uuidutil.NewV7(), CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
 			PspID: &sub.PspID, Rail: models.RailStripe, TransactionID: receipt.ChargeID, Amount: amount,
-			Currency: invoice.Currency, OccurredAt: at, CreatedAt: at, Metadata: map[string]any{"stripe_invoice_id": invoice.ID,
-				"stripe_invoice_payment_id": receipt.ID, "stripe_payment_intent_id": receipt.PaymentIntentID}}
+			Currency: invoice.Currency, OccurredAt: at, CreatedAt: at, Metadata: map[string]any{"stripe_payment_intent_id": receipt.PaymentIntentID}}
 		// The card the Charge was taken from, when the customer saved it here.
 		if ref := receipt.PaymentMethodRef; ref != "" {
 			method, err := d.Gen(ctx).GetPaymentMethodByRailMethodRefForPSP(ctx, gen.GetPaymentMethodByRailMethodRefForPSPParams{

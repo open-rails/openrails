@@ -223,11 +223,8 @@ func (s *CollectionAttemptService) enrollSolanaInvoice(ctx context.Context, atte
 		payment := uuidutil.NewV7()
 		charge := invoices.Charge{PaymentID: payment, AttemptID: attempt.ID, PSPID: attempt.PspID, Rail: string(models.RailSolana),
 			TransactionID: enrolled.Signature, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: enrolled.PeriodStart,
-			Metadata: map[string]any{
-				"solana_reference": in.Reference, "solana_subscriber_wallet": sub.SubscriberWallet, "solana_subscription_pda": sub.SubscriptionPDA,
-				"solana_token_symbol": in.MintSymbol, "solana_token_mint": sub.Mint, "solana_token_amount": strconv.FormatUint(in.AmountBaseUnits, 10),
-				"solana_treasury": sub.Treasury,
-			},
+			// The enrollment's validation reads the subscription it opened.
+			Metadata: map[string]any{"solana_subscription_pda": sub.SubscriptionPDA},
 			Enrolled: &invoices.Enrolled{RailSubscriptionID: sub.SubscriptionPDA, PeriodStart: enrolled.PeriodStart, PeriodEnd: enrolled.PeriodEnd}}
 		var outcome invoices.Outcome
 		if attempt.CheckoutSessionID != nil {

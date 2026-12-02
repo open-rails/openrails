@@ -2052,8 +2052,6 @@ CREATE INDEX payments_created_at_id_idx ON billing.payments (merchant_id, create
 CREATE INDEX payments_customer_id_created_at_id_idx ON billing.payments (merchant_id, customer_id, created_at DESC, id DESC);
 CREATE INDEX payments_destructive_scale_idx ON billing.payments (merchant_id, customer_id, occurred_at)
     WHERE reversal_kind IS NULL AND amount > 0 AND deleted_at IS NULL;
-CREATE INDEX payments_metadata_stripe_invoice_idx ON billing.payments (merchant_id, (metadata ->> 'stripe_invoice_id'::text))
-    WHERE (metadata ->> 'stripe_invoice_id') IS NOT NULL;
 CREATE INDEX payments_invoice_id_idx ON billing.payments (merchant_id, invoice_id) WHERE invoice_id IS NOT NULL;
 CREATE INDEX payments_payment_method_id_idx ON billing.payments (merchant_id, payment_method_id) WHERE payment_method_id IS NOT NULL;
 CREATE INDEX payments_psp_id_idx ON billing.payments (merchant_id, psp_id) WHERE psp_id IS NOT NULL;
