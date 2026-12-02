@@ -89,7 +89,7 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	output, err := cmd.CombinedOutput()
 	t.Log(string(output))
 	require.NoError(t, err)
-	raw, err = os.ReadFile(report)
+	raw, err := os.ReadFile(report)
 	require.NoError(t, err)
 	var receipt struct {
 		Stats struct{ Expected, Unexpected, Flaky, Skipped int }
