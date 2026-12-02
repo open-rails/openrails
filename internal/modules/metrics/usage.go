@@ -221,7 +221,9 @@ func (s *Service) depletionBurns(ctx context.Context, plan *Plan) ([]burn, error
 	for _, e := range edges {
 		from, to = earliest(from, e), latest(to, e)
 	}
-	rows, err := money.NewMoneyService(s.db).UsageHistory(ctx, eventstore.HistoryFilter{From: back(from), To: to})
+	storeCtx, cancel := context.WithTimeout(ctx, usageReadTimeout)
+	rows, err := money.NewMoneyService(s.db).UsageHistory(storeCtx, eventstore.HistoryFilter{From: back(from), To: to})
+	cancel()
 	if err != nil {
 		return nil, err
 	}
