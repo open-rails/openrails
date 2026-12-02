@@ -1,6 +1,9 @@
 -- name: GetMerchantControls :one
 -- A merchant's controls, its last recorded change of them, and whether this
--- database is the one the billing book was armed in.
+-- database is the one the billing book was armed in. The last change is the
+-- one written last: a merchant's control changes serialize and their ids are
+-- the database's time-ordered uuidv7, while occurred_at is each writer's own
+-- clock (a CLI's wall clock, an engine's).
 SELECT m.writes, m.rebills_held, m.destructive_armed, m.first_pull_completed_at,
     l.changes #>> '{fields,changed_by,after}' AS changed_by, l.reason, l.occurred_at AS changed_at,
     EXISTS (SELECT 1 FROM billing.book_identity b, pg_control_system() s, pg_database d
@@ -11,7 +14,7 @@ FROM billing.merchants m
 LEFT JOIN billing.merchant_config_changes l ON l.merchant_id = m.id AND l.id = (
     SELECT e.id FROM billing.merchant_config_changes e
     WHERE e.merchant_id = m.id AND e.object_type = 'controls' AND e.object_id = m.id::text
-    ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1)
+    ORDER BY e.id DESC LIMIT 1)
 WHERE m.id = sqlc.arg(merchant_id)::uuid;
 
 -- name: LockMerchantControls :exec
@@ -31,14 +34,14 @@ WHERE id = sqlc.arg(merchant_id)::uuid AND first_pull_completed_at IS NULL;
 
 -- name: ListMerchantControls :many
 -- CROSS-MERCHANT: every merchant in the directory with its controls and their
--- last recorded change, by name.
+-- last recorded change (written last, as GetMerchantControls), by name.
 SELECT m.id AS merchant_id, m.slug, m.writes, m.rebills_held, m.destructive_armed, m.first_pull_completed_at,
     l.changes #>> '{fields,changed_by,after}' AS changed_by, l.reason, l.occurred_at AS changed_at
 FROM billing.merchants m
 LEFT JOIN billing.merchant_config_changes l ON l.merchant_id = m.id AND l.id = (
     SELECT e.id FROM billing.merchant_config_changes e
     WHERE e.merchant_id = m.id AND e.object_type = 'controls' AND e.object_id = m.id::text
-    ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1)
+    ORDER BY e.id DESC LIMIT 1)
 WHERE m.deleted_at IS NULL
 ORDER BY m.slug;
 
