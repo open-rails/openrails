@@ -3106,7 +3106,7 @@
       "TestCheckoutBoundaries/OR-J09-S78/sub-cent-hosted-checkout-is-refused-before-any-session"
     ],
     "OR-J09-S79": [
-      "TestCheckoutBoundaries/OR-J09-S79/a-vanished-vault-parks-the-saved-card"
+      "TestCheckoutBoundaries/OR-J09-S79/a-vault-nmi-answers-missing-keeps-the-card-and-raises-a-finding-naming-its-psp"
     ],
     "OR-J09-S80": [
       "TestCheckoutBoundaries/OR-J09-S80/an-unconfirmed-vault-refusal-keeps-the-card"

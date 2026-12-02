@@ -84,7 +84,11 @@ subscription until storage recovers. The subscription waits for its method. Late
 storage also records the accepted card-on-file agreement for a reusable card,
 including a one-time purchase, once. Gateway refusals retain `request_refused` and
 `gateway_refused` evidence and use the response code for `last_payment_error`;
-they do not count as card declines.
+they do not count as card declines. A saved NMI card refused 300 "Invalid Customer
+Vault Id" whose vault NMI then answers missing is kept, not parked: a key for
+another gateway account answers the same. `life.sale.vault_missing`, under the
+card's PSP, asks the operator to check the PSP credentials, then the customer for a
+new card; a successful sale on the card closes it (OR-J09-S79).
 
 ### 3. Exact money
 Totals and line amounts are `int64` micros (`invoices.total`, `CHECK (total >= 0)`);

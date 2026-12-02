@@ -4850,7 +4850,7 @@
     {
       "id": "OR-J09-S79",
       "journey": "J09",
-      "name": "A saved card whose NMI vault is gone is parked by its refused sale: the next payment answers payment_method_stale and its renewal waits for a new card without a charge"
+      "name": "A saved card NMI answers missing (as a wrong key would) is kept, not parked: its refused sale raises a finding naming the PSP, a later sale on it is still sent, and a successful one closes the finding"
     },
     {
       "id": "OR-J09-S80",

@@ -210,23 +210,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND park_reason IS NULL
 RETURNING id, customer_id, psp_id;
 
--- name: ParkNMIVaultPaymentMethod :execrows
--- A PSP-held NMI card whose vault NMI confirms is gone parks: charges on it
--- answer payment_method_stale until the customer adds a card. Keyed on the
--- card and the vault its sale named; an already-parked card keeps its first
--- park.
-UPDATE billing.payment_methods SET
-    park_reason = 'nmi_vault_missing',
-    parked_at = now(),
-    updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id = sqlc.arg(id)::uuid
-  AND rail = 'nmi'
-  AND custodian = 'psp'
-  AND psp_id = sqlc.arg(psp_id)::uuid
-  AND rail_customer_ref = sqlc.arg(rail_customer_ref)::text
-  AND park_reason IS NULL;
-
 -- name: ListVaultPaymentMethods :many
 -- #1115: the stored cards on one NMI vault of one PSP.
 SELECT * FROM billing.payment_methods
