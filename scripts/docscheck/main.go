@@ -185,10 +185,7 @@ func realIndex(ctx context.Context, root string) (*Index, error) {
 		base := filepath.Base(name)
 		switch {
 		case strings.HasPrefix(base, "catalog"):
-			app, err := catalog.ParseApplicationYAML(raw)
-			if ignored := app.Ignored(); err == nil && len(ignored) > 0 {
-				err = fmt.Errorf("%s", ignored[0])
-			}
+			_, err := catalog.ParseApplicationYAML(raw)
 			return err
 		case strings.HasPrefix(base, "merchant"):
 			// A standalone manifest (top-level merchants) is the server

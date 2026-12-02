@@ -1,6 +1,7 @@
 package merchantbootstrap
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -117,7 +118,7 @@ func stripManifest[M any](raw []byte) ([]byte, map[string][]configdocument.Ignor
 		}
 	}
 	merchants, _ := tree["merchants"].(map[string]any)
-	w := configdocument.Walker{Tag: "yaml", Retired: config.RetiredMerchantKeys, Flat: config.DocumentKeys}
+	w := configdocument.Walker{Tag: "yaml", Retired: config.RetiredMerchantKeys, Flat: config.DocumentKeys, Guarded: config.GuardedTypes}
 	for _, key := range slices.Sorted(maps.Keys(merchants)) {
 		var ignored []configdocument.Ignored
 		if entry, ok := merchants[key].(map[string]any); ok {
@@ -137,17 +138,79 @@ func stripManifest[M any](raw []byte) ([]byte, map[string][]configdocument.Ignor
 	return clean, out, err
 }
 
-// IgnoredFields are a merchant's ignored manifest fields as its configuration
+// IgnoredFields are a merchant's stale manifest fields as its configuration
 // set names them, with why.
 func IgnoredFields(key string, ignored []configdocument.Ignored) map[string]string {
-	if len(ignored) == 0 {
+	stale := configdocument.Stale(ignored)
+	if len(stale) == 0 {
 		return nil
 	}
-	out := make(map[string]string, len(ignored))
-	for _, field := range ignored {
+	out := make(map[string]string, len(stale))
+	for _, field := range stale {
 		out["merchants."+key+"."+field.Path] = field.Reason()
 	}
 	return out
+}
+
+// RefusedDocuments are the documents of a manifest entry a typo-like field
+// refuses, with why: a PSP's or custodian's field refuses that document, a
+// messages field the messages document, any other the merchant's.
+func RefusedDocuments(ignored []configdocument.Ignored) map[string]string {
+	out := map[string]string{}
+	for _, field := range ignored {
+		if !field.Refuses() {
+			continue
+		}
+		doc := merchantdocs.MerchantDoc
+		switch parts := strings.SplitN(field.Path, ".", 3); {
+		case len(parts) == 3 && parts[0] == "psps":
+			doc = merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(parts[1])))
+		case len(parts) == 3 && parts[0] == "custodians":
+			doc = merchantdocs.CustodianDoc(strings.ToLower(strings.TrimSpace(parts[1])))
+		case parts[0] == "messages":
+			doc = merchantdocs.MessagesDoc
+		}
+		why := field.Path + ": " + field.Reason()
+		if prior, ok := out[doc]; ok {
+			why = prior + "; " + why
+		}
+		out[doc] = why
+	}
+	return out
+}
+
+// withoutRefused is mt without the documents refused names, and every
+// document so refused: the merchant document takes its PSPs and custodians
+// with it, as ScopeDeclaration does.
+func withoutRefused(mt billing.MerchantDocument, refused map[string]string) (billing.MerchantDocument, map[string]string) {
+	out := maps.Clone(refused)
+	if len(out) == 0 {
+		return mt, map[string]string{}
+	}
+	mt.PSPs, mt.Custodians = maps.Clone(mt.PSPs), maps.Clone(mt.Custodians)
+	_, merchantRefused := out[merchantdocs.MerchantDoc]
+	for key := range mt.PSPs {
+		doc := merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(key)))
+		if _, ok := out[doc]; ok || merchantRefused {
+			if !ok {
+				out[doc] = "the merchant document is not served"
+			}
+			delete(mt.PSPs, key)
+		}
+	}
+	for key := range mt.Custodians {
+		doc := merchantdocs.CustodianDoc(strings.ToLower(strings.TrimSpace(key)))
+		if _, ok := out[doc]; ok || merchantRefused {
+			if !ok {
+				out[doc] = "the merchant document is not served"
+			}
+			delete(mt.Custodians, key)
+		}
+	}
+	if _, ok := out[merchantdocs.MessagesDoc]; ok {
+		mt.Messages = nil
+	}
+	return mt, out
 }
 
 // ProvisionMerchantParams provisions one declared merchant (#527). Standalone
@@ -163,9 +226,10 @@ type ProvisionMerchantParams struct {
 	Merchants *merchants.Service
 	Slug      string
 	Merchant  billing.MerchantDocument
-	// Ignored are the fields its declaration names and OpenRails does not
-	// read (IgnoredFields): the configuration set notes them.
-	Ignored map[string]string
+	// Ignored are the fields its manifest entry names and OpenRails does not
+	// read: the configuration set notes the stale ones (IgnoredFields), and a
+	// typo-like one refuses its document (RefusedDocuments).
+	Ignored []configdocument.Ignored
 	// Insert registers the merchant when it is missing.
 	Insert bool
 }
@@ -231,7 +295,9 @@ func PutDeclaration(ctx context.Context, req ProvisionMerchantParams, id billing
 	if !ok {
 		return nil, config.RefuseDeclarationBesideVault(req.Config, mt.Slug, mt)
 	}
+	mt, typos := withoutRefused(mt, RefusedDocuments(req.Ignored))
 	mt, refused := ScopeDeclaration(req.Config, mt)
+	maps.Copy(refused, typos)
 	logIgnoredPreviousWebhookSecrets(ctx, req.Merchants.Log, mt)
 	set := merchantdocs.Declared(id, mt, time.Now().UTC())
 	if _, ok := refused[merchantdocs.MerchantDoc]; ok {
@@ -240,7 +306,7 @@ func PutDeclaration(ctx context.Context, req ProvisionMerchantParams, id billing
 	if len(refused) > 0 {
 		set.Rejected = refused
 	}
-	set.Ignored = req.Ignored
+	set.Ignored = IgnoredFields(cmp.Or(req.Slug, mt.Slug), req.Ignored)
 	source.Put(id, set)
 	set, err := cache.Reload(ctx, id)
 	if err != nil {

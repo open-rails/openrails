@@ -35,17 +35,10 @@ limits:
 	require.Equal(t, map[string][]string{"gold": {"spend"}}, app.TierEntitlements)
 	require.Equal(t, Value(RatedSpendMeter), app.Limits["spend"].Meter)
 
-	for document, ignored := range map[string]string{
-		"schema_version: 1\nlimits:\n  weekly: {counts: [{meter: tokens}], meter: tokens, capacity: \"1000\", reset: {kind: week}}\n": `limits: weekly: unknown field "counts"`,
-		"schema_version: 1\nlimits:\n  weekly: {product: pro, meter: tokens, capacity: \"1000\", reset: {kind: week}}\n":              `limits: weekly: unknown field "product"`,
-		"schema_version: 1\nlimits:\n  daily: {tier: free, meter: tokens, capacity: \"10\", reset: {kind: week}}\n":                   `limits: daily: unknown field "tier"`,
-	} {
-		app, err := ParseApplicationYAML([]byte(document))
-		require.NoError(t, err, document)
-		require.Len(t, app.Ignored(), 1, document)
-		require.Contains(t, app.Ignored()[0], ignored, document)
-	}
 	for document, refusal := range map[string]string{
+		"schema_version: 1\nlimits:\n  weekly: {counts: [{meter: tokens}]}\n":                                    `unknown field "counts"`,
+		"schema_version: 1\nlimits:\n  weekly: {product: pro, meter: tokens}\n":                                  `unknown field "product"`,
+		"schema_version: 1\nlimits:\n  daily: {tier: free, meter: rated-spend}\n":                                `unknown field "tier"`,
 		"schema_version: 1\nlimits:\n  spend: {meter: tokens, unit: USD, capacity: 100, reset: {kind: month}}\n": "a currency limit requires the rated-spend meter",
 		"schema_version: 1\ndefault_entitlements: null\n":                                                        "default_entitlements must be a string list",
 		"schema_version: 1\ntier_entitlements: {gold: [a, a]}\n":                                                 "duplicate entitlement",

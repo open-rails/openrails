@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,6 +21,7 @@ import (
 	"github.com/knadh/koanf/v2"
 
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/server"
 )
 
@@ -98,8 +100,8 @@ var envNames = map[string]string{
 }
 
 // FileOnlySections are policy, set in config.yaml alone: the environment
-// holds secrets and per-environment facts. A variable naming one is ignored
-// with a warning.
+// holds secrets and per-environment facts. A variable naming one refuses
+// boot.
 var FileOnlySections = []string{"rate_limits"}
 
 // fileOnlySection is the file-only section key is in, "" for none.
@@ -117,7 +119,7 @@ func fileOnlySection(key string) string {
 // database.url. A name that routes to no section is "" and never loaded (the
 // process environment is full of names that are not ours: PATH, HOME,
 // Compose's interpolation); a name inside a section that hits no key
-// (DATABASE_TYPO) is ignored with a warning like any unknown key.
+// (DATABASE_TYPO) is an unknown key like any other.
 func envKeyToConfigKey(s string) string {
 	s = strings.ToLower(s)
 
@@ -139,7 +141,9 @@ func envKeyToConfigKey(s string) string {
 // Load reads the binary's configuration: the file at configPath
 // (OPENRAILS_CONFIG, else config.yaml), mounted secret files, then the
 // environment, each over the last, onto the defaults. A key that neither
-// the server nor the binary reads is ignored and named in Config.Ignored.
+// the server nor the binary reads is ignored and named in Config.Ignored,
+// unless it nearly spells a key of a guarded section (GuardedSections),
+// which refuses the load.
 func Load(configPath string) (*Config, error) {
 	k := koanf.New(".")
 	cfg := defaults()
@@ -163,7 +167,7 @@ func Load(configPath string) (*Config, error) {
 		return nil, err
 	}
 
-	var fileOnly []IgnoredKey
+	var fileOnly []string
 	envCallbackWithValue := func(key string, value string) (string, interface{}) {
 		upperKey := strings.ToUpper(key)
 		if serviceLink(upperKey, strings.TrimSpace(value)) {
@@ -181,7 +185,7 @@ func Load(configPath string) (*Config, error) {
 			return "", nil
 		}
 		if section := fileOnlySection(mapped); section != "" {
-			fileOnly = append(fileOnly, IgnoredKey{Key: upperKey, Why: section + " is set in config.yaml, not the environment: unset " + upperKey})
+			fileOnly = append(fileOnly, fmt.Sprintf("%s is set in config.yaml, not the environment: unset %s", section, upperKey))
 			return "", nil
 		}
 
@@ -231,7 +235,10 @@ func Load(configPath string) (*Config, error) {
 	if err := k.Load(env.ProviderWithValue("", ".", envCallbackWithValue), nil); err != nil {
 		return nil, fmt.Errorf("loading environment variables: %w", err)
 	}
-	slices.SortFunc(fileOnly, func(a, b IgnoredKey) int { return strings.Compare(a.Key, b.Key) })
+	if len(fileOnly) > 0 {
+		slices.Sort(fileOnly)
+		return nil, errors.New(strings.Join(fileOnly, "; "))
+	}
 
 	// One tree, two targets: a key either reads is known, and one neither
 	// reads is ignored and named, never silently ("config I set is silently
@@ -256,9 +263,28 @@ func Load(configPath string) (*Config, error) {
 		}
 		unused = append(unused, meta.Unused)
 	}
-	cfg.Ignored = fileOnly
+	var refused []string
 	for _, key := range unknownKeys(unused...) {
-		cfg.Ignored = append(cfg.Ignored, IgnoredKey{Key: key, Why: "unknown key"})
+		parent, name := "", key
+		if i := strings.LastIndex(key, "."); i >= 0 {
+			parent, name = key[:i], key[i+1:]
+		}
+		meant := configdocument.NearMiss(name, knownKeys(parent))
+		if meant == "" {
+			cfg.Ignored = append(cfg.Ignored, IgnoredKey{Key: key, Why: "unknown key"})
+			continue
+		}
+		if parent != "" {
+			meant = parent + "." + meant
+		}
+		if guarded(meant) {
+			refused = append(refused, key+": did you mean "+meant+"?")
+			continue
+		}
+		cfg.Ignored = append(cfg.Ignored, IgnoredKey{Key: key, Why: "unknown key; did you mean " + meant + "?"})
+	}
+	if len(refused) > 0 {
+		return nil, fmt.Errorf("unknown configuration keys refuse boot: %s", strings.Join(refused, "; "))
 	}
 	// A clickhouse.url any source names, empty included, is the operator's.
 	if cfg.ClickHouse != nil && k.Exists("clickhouse.url") {
@@ -271,6 +297,69 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("config validation failed: %w", err)
 	}
 	return cfg, nil
+}
+
+// GuardedSections are the sections a typo must not silently weaken: a key
+// that nearly spells one of theirs refuses boot instead of being ignored.
+var GuardedSections = []string{"auth", "admin_console", "captcha"}
+
+func guarded(key string) bool {
+	for _, section := range GuardedSections {
+		if key == section || strings.HasPrefix(key, section+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// knownKeys are the keys either decode target reads under parent, a dotted
+// path ("" is the top level); none under a map, whose keys are free.
+func knownKeys(parent string) []string {
+	var out []string
+	for _, t := range []reflect.Type{reflect.TypeFor[server.Config](), reflect.TypeFor[Config]()} {
+		out = append(out, keysAt(t, parent)...)
+	}
+	return out
+}
+
+func keysAt(t reflect.Type, path string) []string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	fields := map[string]reflect.Type{}
+	var collect func(t reflect.Type)
+	collect = func(t reflect.Type) {
+		for i := range t.NumField() {
+			f := t.Field(i)
+			name, opts, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+			ft := f.Type
+			for ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			switch {
+			case opts == "inline" && ft.Kind() == reflect.Struct:
+				collect(ft)
+			case name == "-" || !f.IsExported():
+			case name == "":
+				fields[f.Name] = f.Type
+			default:
+				fields[name] = f.Type
+			}
+		}
+	}
+	collect(t)
+	if path == "" {
+		return slices.Collect(maps.Keys(fields))
+	}
+	head, rest, _ := strings.Cut(path, ".")
+	field, ok := fields[head]
+	if !ok {
+		return nil
+	}
+	return keysAt(field, rest)
 }
 
 // unknownKeys are the keys every decode left unused: a key, or one of its

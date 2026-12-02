@@ -3,6 +3,7 @@ package configdocument
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -11,18 +12,108 @@ import (
 )
 
 // Ignored is a field a configuration document names that OpenRails does not
-// read: the document loads without it. Hint names what replaced a retired key.
+// read. A stale one is dropped and the document loads without it; Hint names
+// what replaced a retired key or where a misplaced one belongs. One that
+// looks like a typo refuses its document: Meant is the key at its level it
+// nearly spells, Empties the guarded object dropping it would leave empty.
 type Ignored struct {
-	Path string
-	Hint string
+	Path    string
+	Hint    string
+	Meant   string
+	Empties string
 }
 
-// Reason is why the field is ignored, for a log line or a finding.
+// Refuses reports whether the field refuses its document rather than being
+// dropped.
+func (i Ignored) Refuses() bool { return i.Meant != "" || i.Empties != "" }
+
+// Reason is why the field is ignored or refused, for a log line, a finding or
+// an error.
 func (i Ignored) Reason() string {
-	if i.Hint != "" {
+	switch {
+	case i.Meant != "":
+		return "unknown field; did you mean " + strconv.Quote(i.Meant) + "?"
+	case i.Empties != "":
+		return "unknown field; dropping it would leave " + i.Empties + " empty, which matches everything"
+	case i.Hint != "":
 		return i.Hint + "; ignored"
 	}
 	return "unknown field, ignored"
+}
+
+// Refusal is the error a document with a refusing field answers, naming each;
+// nil when every field is stale.
+func Refusal(ignored []Ignored) error {
+	var parts []string
+	for _, field := range ignored {
+		if field.Refuses() {
+			parts = append(parts, field.Path+": "+field.Reason())
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(parts, "; "))
+}
+
+// Stale are the fields that are dropped, not refused.
+func Stale(ignored []Ignored) []Ignored {
+	var out []Ignored
+	for _, field := range ignored {
+		if !field.Refuses() {
+			out = append(out, field)
+		}
+	}
+	return out
+}
+
+// NearMiss is the key of known that key nearly spells, "" for none: equal
+// but for case, underscores and hyphens; a known key with an "s" added or
+// dropped; or at most two edits (insert, delete, substitute or swap two
+// neighbours) away.
+func NearMiss(key string, known []string) string {
+	squash := func(s string) string {
+		return strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(s))
+	}
+	best, bestDistance := "", 3
+	for _, k := range slices.Sorted(slices.Values(known)) {
+		switch {
+		case k == key:
+			return ""
+		case squash(k) == squash(key), k+"s" == key, key+"s" == k:
+			return k
+		}
+		if d := editDistance(key, k); d < bestDistance {
+			best, bestDistance = k, d
+		}
+	}
+	return best
+}
+
+// editDistance is the optimal string alignment distance between a and b.
+func editDistance(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	d := make([][]int, len(ra)+1)
+	for i := range d {
+		d[i] = make([]int, len(rb)+1)
+		d[i][0] = i
+	}
+	for j := range d[0] {
+		d[0][j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			d[i][j] = min(d[i-1][j]+1, d[i][j-1]+1, d[i-1][j-1]+cost)
+			if i > 1 && j > 1 && ra[i-1] == rb[j-2] && ra[i-2] == rb[j-1] {
+				d[i][j] = min(d[i][j], d[i-2][j-2]+1)
+			}
+		}
+	}
+	return d[len(ra)][len(rb)]
 }
 
 // Walker finds the fields a document's shape does not name.
@@ -36,6 +127,9 @@ type Walker struct {
 	// Flat answers the keys an object of a type with its own decoder takes
 	// (a flat PSP document); ok false leaves the object to that decoder.
 	Flat func(t reflect.Type, object map[string]any) (keys []string, ok bool)
+	// Guarded are types whose empty object means "everything" (a routing
+	// rule's match): one emptied by a drop refuses its document.
+	Guarded []reflect.Type
 }
 
 // Strip removes from tree (a decoded document: maps, lists, scalars) each key
@@ -62,7 +156,7 @@ func (w Walker) walk(value any, t reflect.Type, path string, root bool, out *[]I
 			for _, key := range slices.Sorted(maps.Keys(object)) {
 				if !slices.Contains(keys, key) {
 					delete(object, key)
-					*out = append(*out, Ignored{Path: join(path, key)})
+					*out = append(*out, Ignored{Path: join(path, key), Meant: NearMiss(key, keys)})
 				}
 			}
 			return
@@ -77,6 +171,7 @@ func (w Walker) walk(value any, t reflect.Type, path string, root bool, out *[]I
 			return
 		}
 		fields := w.fields(t, map[string]reflect.Type{})
+		dropped := len(*out)
 		for _, key := range slices.Sorted(maps.Keys(object)) {
 			field, ok := w.lookup(fields, key)
 			if !ok {
@@ -85,10 +180,20 @@ func (w Walker) walk(value any, t reflect.Type, path string, root bool, out *[]I
 				if root {
 					ignored.Hint = w.Retired[key]
 				}
+				if ignored.Hint == "" {
+					ignored.Meant = NearMiss(key, slices.Collect(maps.Keys(fields)))
+				}
 				*out = append(*out, ignored)
 				continue
 			}
 			w.walk(object[key], field, join(path, key), false, out)
+		}
+		if len(object) == 0 && slices.Contains(w.Guarded, t) {
+			for i := dropped; i < len(*out); i++ {
+				if parent, _, _ := strings.Cut(strings.TrimPrefix((*out)[i].Path, path+"."), "."); join(path, parent) == (*out)[i].Path {
+					(*out)[i].Empties = path
+				}
+			}
 		}
 	case reflect.Map:
 		for _, key := range slices.Sorted(maps.Keys(object)) {

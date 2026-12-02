@@ -269,7 +269,7 @@ func unavailable(err error) error {
 // merchantWalker and documentWalker find the fields a document does not
 // take; the merchant document's retired keys name what replaced them.
 var (
-	merchantWalker = configdocument.Walker{Tag: "json", Retired: config.RetiredMerchantKeys}
+	merchantWalker = configdocument.Walker{Tag: "json", Retired: config.RetiredMerchantKeys, Guarded: config.GuardedTypes}
 	documentWalker = configdocument.Walker{Tag: "json", Flat: flatDocument}
 )
 
@@ -284,12 +284,16 @@ func flatDocument(t reflect.Type, object map[string]any) ([]string, bool) {
 	return nil, false
 }
 
-// decode reads the document name into into without the fields it does not
-// take, noting each in s.Ignored; a document that still does not decode
-// notes none.
+// decode reads the document name into into without the stale fields it does
+// not take, noting each in s.Ignored. A field that looks like a typo refuses
+// the document (its previous revision keeps serving), and so does one that
+// still does not decode; neither notes a field.
 func (s *Set) decode(name string, w configdocument.Walker, data []byte, into any) error {
 	clean, ignored, err := w.StripJSON(data, reflect.TypeOf(into).Elem())
 	if err != nil {
+		return err
+	}
+	if err := configdocument.Refusal(ignored); err != nil {
 		return err
 	}
 	if err := decodeStrict(clean, into); err != nil {

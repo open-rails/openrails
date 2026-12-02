@@ -41,6 +41,11 @@ func TestOneDatabaseSection(t *testing.T) {
 	for yaml, want := range map[string]string{
 		"clickhouse:\n  url: http://events.internal\n": "clickhouse.url (CLICKHOUSE_URL) must be clickhouse://",
 		"host: billing.internal\n":                     `invalid host "billing.internal"`,
+		// A typo of a guarded section's key refuses boot rather than weaken it.
+		"admin_console:\n  disabel: true\n": "admin_console.disabel: did you mean admin_console.disabled?",
+		"auth:\n  key:\n    path: /x\n":     "auth.key: did you mean auth.keys?",
+		"captcha:\n  site_kye: x\n":         "captcha.site_kye: did you mean captcha.site_key?",
+		"admin_consol:\n  disabled: true\n": "admin_consol: did you mean admin_console?",
 	} {
 		if _, err := Load(write(t, yaml)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", yaml, err, want)
@@ -63,14 +68,22 @@ func TestOneDatabaseSection(t *testing.T) {
 			t.Errorf("%q: %v", yaml, err)
 			continue
 		}
-		if want := []IgnoredKey{{Key: key, Why: "unknown key"}}; !reflect.DeepEqual(cfg.Ignored, want) {
-			t.Errorf("%q: ignored %+v, want %+v", yaml, cfg.Ignored, want)
+		if len(cfg.Ignored) != 1 || cfg.Ignored[0].Key != key || !strings.HasPrefix(cfg.Ignored[0].Why, "unknown key") {
+			t.Errorf("%q: ignored %+v, want %s", yaml, cfg.Ignored, key)
 		}
+	}
+	// Outside the guarded sections a near miss warns with its suggestion.
+	cfg, err = Load(write(t, "database:\n  urll: x\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []IgnoredKey{{Key: "database.urll", Why: "unknown key; did you mean database.url?"}}; !reflect.DeepEqual(cfg.Ignored, want) {
+		t.Errorf("ignored %+v, want %+v", cfg.Ignored, want)
 	}
 }
 
 // Policy sections are set in config.yaml alone: a rate-limit bucket at 0
-// there is unlimited, and a variable naming one is ignored and named.
+// there is unlimited, and a variable naming one refuses the load.
 func TestPolicySectionsAreFileOnly(t *testing.T) {
 	configPath, _ := isolate(t)
 	if err := os.WriteFile(configPath, []byte("rate_limits:\n  payment:\n    requests_per_minute: 0\n"), 0o600); err != nil {
@@ -89,13 +102,9 @@ func TestPolicySectionsAreFileOnly(t *testing.T) {
 		t.Run(env, func(t *testing.T) {
 			configPath, _ := isolate(t)
 			t.Setenv(env, "1")
-			cfg, err := Load(configPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := []IgnoredKey{{Key: env, Why: section + " is set in config.yaml, not the environment: unset " + env}}
-			if !reflect.DeepEqual(cfg.Ignored, want) || cfg.Server.Engine.RateLimits.Payment.RequestsPerMinute == 1 {
-				t.Fatalf("ignored %+v, want %+v; limits %+v", cfg.Ignored, want, cfg.Server.Engine.RateLimits.Payment)
+			want := section + " is set in config.yaml, not the environment: unset " + env
+			if _, err := Load(configPath); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("load: %v, want %q", err, want)
 			}
 		})
 	}

@@ -18,6 +18,12 @@ var RetiredMerchantKeys = map[string]string{
 	"provider_accounts":      "renamed psps",
 }
 
+// GuardedTypes are the configuration types whose empty object means
+// "everything": a psp_routing rule's match. A document whose match a dropped
+// field empties is refused, as NormalizePSPRouting refuses rather than
+// repairs.
+var GuardedTypes = []reflect.Type{reflect.TypeFor[billing.PSPRoutingMatch]()}
+
 // DocumentKeys are the keys a flat PSP or custodian declaration takes
 // (billing.PSPConfig, billing.CustodianConfig); ok is false for any other
 // type, and for an unknown rail or kind, which its decoder refuses.

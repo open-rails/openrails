@@ -19,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -129,8 +130,8 @@ type ProvisionMerchantParams struct {
 	Slug         string
 	Merchant     MerchantConfig
 	// Ignored are the fields its manifest entry names and OpenRails does not
-	// read (merchantbootstrap.IgnoredFields).
-	Ignored map[string]string
+	// read: stale ones are noted, a typo-like one refuses its document.
+	Ignored []configdocument.Ignored
 	Insert  bool
 	// Tolerate refuses a document the merchant cannot serve alone, instead
 	// of failing.
@@ -161,6 +162,10 @@ func ReconcileMerchantManifestData(ctx context.Context, logger *slog.Logger, cfg
 			path := field.Path
 			if key != "" {
 				path = "merchants." + key + "." + path
+			}
+			if field.Refuses() {
+				logger.ErrorContext(ctx, "merchant config manifest: a field looks like a typo; its document is not served", "field", path, "reason", field.Reason())
+				continue
 			}
 			logger.WarnContext(ctx, "merchant config manifest: ignoring a field OpenRails does not read", "field", path, "reason", field.Reason())
 		}
@@ -194,7 +199,7 @@ func ReconcileMerchantManifestData(ctx context.Context, logger *slog.Logger, cfg
 		tn, err := ProvisionMerchant(ctx, ProvisionMerchantParams{
 			Config: cfg, ControlPlane: cp, Database: database, Merchants: opts.Merchants,
 			Slug: slug, Merchant: merchantsDeclared[slug], Insert: opts.Insert,
-			Ignored:  merchantbootstrap.IgnoredFields(slug, manifest.Ignored[slug]),
+			Ignored:  manifest.Ignored[slug],
 			Tolerate: opts.Refuse != nil,
 		})
 		if err != nil && opts.Refuse != nil {

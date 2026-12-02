@@ -1207,7 +1207,7 @@ pkg openrails/billing, func ParseInvoiceLineID(string) (InvoiceLineID, error)
 pkg openrails/billing, func ParseLeaseID(string) (LeaseID, error)
 pkg openrails/billing, func ParseLogEntryID(string) (LogEntryID, error)
 pkg openrails/billing, func ParseMandateID(string) (MandateID, error)
-pkg openrails/billing, func ParseMerchantConfigurationYAML([]byte) (*UpdateMerchantConfigurationParams, []string, error)
+pkg openrails/billing, func ParseMerchantConfigurationYAML([]byte) (*UpdateMerchantConfigurationParams, error)
 pkg openrails/billing, func ParseMerchantID(string) (MerchantID, error)
 pkg openrails/billing, func ParseNotificationID(string) (NotificationID, error)
 pkg openrails/billing, func ParsePSPID(string) (PSPID, error)
@@ -4805,7 +4805,6 @@ pkg openrails/catalog, func ParseApplicationYAML([]byte) (*Application, error)
 pkg openrails/catalog, func ParseCurrency(string) (Currency, error)
 pkg openrails/catalog, func ReadFile(string) (*Application, error)
 pkg openrails/catalog, func Value[T any](T) Field[T]
-pkg openrails/catalog, method (*Application) Ignored() []string
 pkg openrails/catalog, method (*ApplyPrice) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*ApplyProviderPrice) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*Capacity) UnmarshalJSON([]byte) error

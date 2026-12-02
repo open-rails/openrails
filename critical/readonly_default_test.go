@@ -202,7 +202,7 @@ func TestReadonlyDefault(t *testing.T) {
 			_, _ = w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
 		})
 		manifest := filepath.Join(t.TempDir(), "merchant.yaml")
-		require.NoError(t, os.WriteFile(manifest, []byte("version: 1\nusers:\n  - email: ops@misplaced.example\ncatalogs: {}\nmerchants:\n  misplaced-shop:\n    slug: other-shop\n    display_name: Misplaced Shop\n"), 0o600))
+		require.NoError(t, os.WriteFile(manifest, []byte("version: 1\nusers:\n  - email: ops@misplaced.example\ncatalogs: {}\nmerchants:\n  misplaced-shop:\n    slug: other-shop\n    display_name: Misplaced Shop\n  typo-shop:\n    display_nam: Typo Shop\n"), 0o600))
 		settings := map[string]any{"public_url": criticalPublicURL, "auth": map[string]any{"keys": map[string]any{"path": staffKeys(t)}}}
 		cmd := hostCLICommand(t, w, settings, "run-worker", "--merchant-manifest", manifest)
 		log := &lockedBuffer{}
@@ -213,6 +213,10 @@ func TestReadonlyDefault(t *testing.T) {
 		for _, want := range []string{"ignoring a field OpenRails does not read", "push-auth-bootstrap", "openrails catalog apply", "is its slug"} {
 			require.Contains(t, log.String(), want, "the warning names where each key belongs")
 		}
+		// A near miss refuses that merchant's document alone; the boot goes on.
+		require.Contains(t, log.String(), "looks like a typo")
+		require.Contains(t, log.String(), "display_nam")
+		require.Regexp(t, `typo-shop\s+readonly`, hostCLI(t, w, "merchant", "controls", "--merchant", "typo-shop"), "the merchant exists; its document is not served")
 		require.Regexp(t, `misplaced-shop\s+readonly`, hostCLI(t, w, "merchant", "controls", "--merchant", "misplaced-shop"), "the merchant is its key's, never the slug field's")
 	})
 	t.Run("OR-J06-S91/a-merchant-a-standalone-boot-creates-from-its-manifest-is-readonly", func(t *testing.T) {

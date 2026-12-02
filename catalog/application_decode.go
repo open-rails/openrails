@@ -14,9 +14,8 @@ import (
 	"github.com/open-rails/openrails/internal/configdocument"
 )
 
-// ReadFile reads a catalog file: YAML (.yaml, .yml) or JSON (.json); fields
-// the schema does not name are dropped and named in Ignored. Pass the result
-// as a declared merchant's Catalog. A catalog held in memory (go:embed) uses
+// ReadFile reads a catalog file: YAML (.yaml, .yml) or JSON (.json). Pass the
+// result as a declared merchant's Catalog. A catalog held in memory (go:embed) uses
 // ParseApplicationYAML or ParseApplicationJSON instead.
 func ReadFile(path string) (*Application, error) {
 	raw, err := os.ReadFile(path)
@@ -48,14 +47,11 @@ func ParseApplicationYAML(raw []byte) (*Application, error) {
 	return ParseApplicationJSON(body)
 }
 
-// ParseApplicationJSON reads a catalog document. A field the schema does not
-// name (names are case-sensitive) is dropped and named in Ignored.
 func ParseApplicationJSON(raw []byte) (*Application, error) {
 	if err := configdocument.GuardJSON(raw, MaxApplicationBytes); err != nil {
 		return nil, err
 	}
-	raw, ignored, err := stripApplication(raw)
-	if err != nil {
+	if err := applicationJSONNames(raw, reflect.TypeFor[Application]()); err != nil {
 		return nil, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -67,7 +63,6 @@ func ParseApplicationJSON(raw []byte) (*Application, error) {
 	if err := out.Validate(); err != nil {
 		return nil, err
 	}
-	out.ignored = ignored
 	return &out, nil
 }
 
@@ -80,45 +75,25 @@ var keyedCollections = map[reflect.Type]string{
 	reflect.TypeFor[ApplyLimit]():         "limit",
 }
 
-// stripApplication is raw without the fields the schema does not name, and
-// each of them; raw itself when there are none. encoding/json accepts
-// case-insensitive aliases for struct fields. Catalog declarations require
-// exact schema names, while opaque map keys (entitlement names, provider
-// names, dimensions) retain their original case.
-func stripApplication(raw []byte) ([]byte, []string, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var tree any
-	if err := decoder.Decode(&tree); err != nil {
-		return nil, nil, fmt.Errorf("decode catalog application: %w", err)
-	}
-	var ignored []string
-	if err := applicationNames(tree, reflect.TypeFor[Application](), "", &ignored); err != nil {
-		return nil, nil, err
-	}
-	if len(ignored) == 0 {
-		return raw, nil, nil
-	}
-	clean, err := json.Marshal(tree)
-	return clean, ignored, err
-}
-
-func applicationNames(value any, shape reflect.Type, at string, ignored *[]string) error {
-	if value == nil {
+// encoding/json accepts case-insensitive aliases for struct fields. Catalog
+// declarations deliberately require exact schema names, while opaque map keys
+// (entitlement names, provider names, dimensions) retain their original case.
+func applicationJSONNames(raw []byte, shape reflect.Type) error {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil
 	}
 	for shape.Kind() == reflect.Pointer {
 		shape = shape.Elem()
 	}
 	if _, ok := reflect.Zero(shape).Interface().(interface{ validateField() error }); ok {
-		inner, _ := shape.FieldByName("Value")
-		return applicationNames(value, inner.Type, at, ignored)
+		value, _ := shape.FieldByName("Value")
+		return applicationJSONNames(raw, value.Type)
 	}
 	switch shape.Kind() {
 	case reflect.Struct:
-		object, ok := value.(map[string]any)
-		if !ok {
-			return nil // the decoder names the type mismatch
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &object); err != nil {
+			return err
 		}
 		fields := map[string]reflect.Type{}
 		if shape == reflect.TypeFor[ApplyFixedPrice]() || shape == reflect.TypeFor[ApplyProviderPrice]() {
@@ -127,37 +102,41 @@ func applicationNames(value any, shape reflect.Type, at string, ignored *[]strin
 			}
 		}
 		applicationStructFields(shape, fields)
-		for _, name := range slices.Sorted(maps.Keys(object)) {
+		for name, value := range object {
 			field, ok := fields[name]
-			if !ok {
-				why := fmt.Sprintf("unknown field %q in catalog (schema names are case-sensitive)", name)
-				if noun, keyed := keyedCollections[shape]; keyed && name == "key" {
-					why = fmt.Sprintf("field \"key\" is not allowed: a %s's map key is its key", noun)
-				}
-				delete(object, name)
-				*ignored = append(*ignored, at+why)
-				continue
+			if noun, keyed := keyedCollections[shape]; !ok && keyed && name == "key" {
+				return fmt.Errorf("field \"key\" is not allowed: a %s's map key is its key", noun)
 			}
-			if err := applicationNames(object[name], field, at+name+": ", ignored); err != nil {
+			if !ok {
+				if meant := configdocument.NearMiss(name, slices.Collect(maps.Keys(fields))); meant != "" {
+					return fmt.Errorf("unknown field %q in catalog; did you mean %q? (schema names are case-sensitive)", name, meant)
+				}
+				return fmt.Errorf("unknown field %q in catalog (schema names are case-sensitive)", name)
+			}
+			if err := applicationJSONNames(value, field); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
 		}
 	case reflect.Map:
-		if _, list := value.([]any); list {
-			if noun, keyed := keyedCollections[shape.Elem()]; keyed {
-				return fmt.Errorf("must be a map keyed by %s key, not a list: catalog products, prices, meters and limits are maps keyed by their key (write `<key>:`, not `- key: <key>`)", noun)
-			}
+		if noun, keyed := keyedCollections[shape.Elem()]; keyed && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+			return fmt.Errorf("must be a map keyed by %s key, not a list: catalog products, prices, meters and limits are maps keyed by their key (write `<key>:`, not `- key: <key>`)", noun)
 		}
-		object, _ := value.(map[string]any)
-		for _, key := range slices.Sorted(maps.Keys(object)) {
-			if err := applicationNames(object[key], shape.Elem(), at+key+": ", ignored); err != nil {
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &object); err != nil {
+			return err
+		}
+		for key, value := range object {
+			if err := applicationJSONNames(value, shape.Elem()); err != nil {
 				return fmt.Errorf("%s: %w", key, err)
 			}
 		}
 	case reflect.Slice, reflect.Array:
-		list, _ := value.([]any)
-		for _, item := range list {
-			if err := applicationNames(item, shape.Elem(), at, ignored); err != nil {
+		var values []json.RawMessage
+		if err := json.Unmarshal(raw, &values); err != nil {
+			return err
+		}
+		for _, value := range values {
+			if err := applicationJSONNames(value, shape.Elem()); err != nil {
 				return err
 			}
 		}

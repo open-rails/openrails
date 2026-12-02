@@ -4162,13 +4162,22 @@
       "TestPublicEntitlements/OR-J27-S24/a-tier-change-and-a-staff-recorded-payment-need-the-products-required-entitlements/staff-recorded-payment"
     ],
     "OR-J06-S156": [
-      "TestMerchantConfigEdits/OR-J06-S156/a-cli-configuration-file-with-an-unknown-field-applies-the-rest-and-warns"
+      "TestMerchantConfigEdits/OR-J06-S156/a-cli-configuration-file-with-a-misspelled-field-is-refused-naming-it-and-applies-nothing"
     ],
     "OR-J06-S157": [
       "TestReadonlyDefault/OR-J06-S157/a-manifest-with-misplaced-keys-boots-and-names-where-each-belongs"
     ],
     "OR-J20-S72": [
       "TestRefundRecovery/OR-J20-S72/an-engine-stripe-renewal-read-back-refunded-renews-and-loses-only-its-access"
+    ],
+    "OR-J23-S68": [
+      "TestUsageLimits/OR-J23-S68/a-catalog-file-with-a-misspelled-field-is-refused-naming-the-field-and-applies-nothing"
+    ],
+    "OR-J06-S158": [
+      "TestMerchantConfigEdits/OR-J06-S158/a-document-with-a-field-that-looks-like-a-typo-is-refused-and-its-previous-revision-serves"
+    ],
+    "OR-J06-S159": [
+      "TestStandaloneAuthSurface/OR-J06-S159/a-typo-in-a-guarded-section-or-a-policy-variable-refuses-boot"
     ]
   }
 }

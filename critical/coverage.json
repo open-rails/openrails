@@ -1750,7 +1750,7 @@
     {
       "id": "OR-J23-S36",
       "journey": "J23",
-      "name": "A catalog naming a field a limit does not take (rate_cards) loads without it from a file and is refused over HTTP, applying nothing; the one-to-one count applies"
+      "name": "A catalog naming a field a limit does not take (rate_cards) is refused, as YAML and over HTTP, and applies nothing; the one-to-one count applies"
     },
     {
       "id": "OR-J23-S37",
@@ -6470,7 +6470,7 @@
     {
       "id": "OR-J06-S155",
       "journey": "J06",
-      "name": "A Vault merchant document with an unknown field and a retired key, and a PSP document with a misspelled field, load without them: the PSP serves, a warning and a consistency.merchant_config.ignored_field finding name each field, the retired key's naming what replaced it, and removing them closes the findings"
+      "name": "A Vault merchant document with a stale field and a retired key, and a PSP document with a stale field, none a near miss of a key, load without them: the PSP serves, a warning and a consistency.merchant_config.ignored_field finding name each field, the retired key's naming what replaced it, and removing them closes the findings"
     },
     {
       "id": "OR-J27-S24",
@@ -6480,17 +6480,32 @@
     {
       "id": "OR-J06-S156",
       "journey": "J06",
-      "name": "A CLI configuration file naming a field OpenRails does not take applies the rest; the command warns naming the field"
+      "name": "A CLI configuration file naming a misspelled field is refused, naming it and the field it nearly spells, and applies nothing"
     },
     {
       "id": "OR-J06-S157",
       "journey": "J06",
-      "name": "A standalone boot's manifest with keys that belong elsewhere (top-level users and catalogs, an entry's own slug) boots, applies the rest and warns naming where each belongs"
+      "name": "A standalone boot's manifest with keys that belong elsewhere (top-level users and catalogs, an entry's own slug) boots, applies the rest and warns naming where each belongs; an entry with a near miss of a key has its merchant document refused alone"
     },
     {
       "id": "OR-J20-S72",
       "journey": "J20",
       "name": "An engine Stripe renewal read back refunded renews its period and loses only that payment's access by the merchant's refund policy; the membership is not canceled"
+    },
+    {
+      "id": "OR-J23-S68",
+      "journey": "J23",
+      "name": "An operator's catalog file naming a misspelled field (biling_interval_months) is refused by catalog apply, naming the field and the one it nearly spells, and applies nothing"
+    },
+    {
+      "id": "OR-J06-S158",
+      "journey": "J06",
+      "name": "A Vault document with a field that nearly spells one of its keys (takes_new_payment), or whose drop would empty a routing rule's match, is refused: its previous revision keeps serving and a high not_served finding says what it meant"
+    },
+    {
+      "id": "OR-J06-S159",
+      "journey": "J06",
+      "name": "A server config key that nearly spells one under auth, admin_console or captcha (admin_console.disabel), or a policy variable set in the environment, refuses boot with what it meant; a near miss elsewhere warns and the binary runs"
     }
   ]
 }

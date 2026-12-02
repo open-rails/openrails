@@ -10,6 +10,7 @@ import (
 	vaultapi "github.com/hashicorp/vault/api"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -106,13 +107,13 @@ func OneOffMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, 
 	}
 	svc := opened.Service
 	if _, ok := svc.Config().Source().(*merchantdocs.FileSource); ok {
-		declaration, err := manifestEntry(ctx, database, svc, merchantID, manifest, manifestPath)
+		declaration, ignored, err := manifestEntry(ctx, database, svc, merchantID, manifest, manifestPath)
 		if err != nil {
 			opened.Close()
 			return nil, err
 		}
 		if declaration != nil {
-			req := ProvisionMerchantParams{Config: cfg, Database: database, Merchants: svc}
+			req := ProvisionMerchantParams{Config: cfg, Database: database, Merchants: svc, Slug: declaration.Slug, Ignored: ignored}
 			refused, err := PutDeclaration(ctx, req, merchantID, *declaration)
 			if err == nil && len(refused) > 0 {
 				err = rejected(refused)
@@ -135,7 +136,7 @@ var ErrManifestUnbound = errors.New("the manifest has not bound this merchant, s
 // else the file at manifestPath, else the conventional path when it exists.
 // It configures only a merchant the manifest created or a boot bound, or one
 // no user can own (no permission group).
-func manifestEntry(ctx context.Context, database *db.DB, directory *merchants.Service, merchantID billing.MerchantID, manifest *BillingConfig, manifestPath string) (*billing.MerchantDocument, error) {
+func manifestEntry(ctx context.Context, database *db.DB, directory *merchants.Service, merchantID billing.MerchantID, manifest *BillingConfig, manifestPath string) (*billing.MerchantDocument, []configdocument.Ignored, error) {
 	logger := database.Log
 	if manifest == nil {
 		path := strings.TrimSpace(manifestPath)
@@ -146,45 +147,46 @@ func manifestEntry(ctx context.Context, database *db.DB, directory *merchants.Se
 		raw, err := os.ReadFile(path) // #nosec G304 -- operator CLI flag or the fixed conventional path
 		if errors.Is(err, os.ErrNotExist) && !explicit {
 			logger.WarnContext(ctx, "no merchant manifest was supplied or found; the merchant has no configuration and no rail can be armed")
-			return nil, nil
+			return nil, nil, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read merchant manifest %s: %w", path, err)
+			return nil, nil, fmt.Errorf("read merchant manifest %s: %w", path, err)
 		}
 		if manifest, err = LoadManifest(raw, CheckManifestDeclaration); err != nil {
-			return nil, fmt.Errorf("merchant manifest %s: %w", path, err)
+			return nil, nil, fmt.Errorf("merchant manifest %s: %w", path, err)
 		}
 	}
 	var selected *billing.MerchantDocument
 	var holder *merchants.Merchant
+	var ignored []configdocument.Ignored
 	for name, mt := range manifest.Merchants {
 		owner, err := directory.GetBySlug(ctx, name)
 		if errors.Is(err, billing.ErrMerchantNotFound) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("resolve manifest merchant %q: %w", name, err)
+			return nil, nil, fmt.Errorf("resolve manifest merchant %q: %w", name, err)
 		}
 		if owner.ID != merchantID {
 			continue
 		}
 		if selected != nil {
-			return nil, fmt.Errorf("multiple manifest names resolve to merchant %s", merchantID)
+			return nil, nil, fmt.Errorf("multiple manifest names resolve to merchant %s", merchantID)
 		}
 		mt.Slug = name
-		selected, holder = &mt, owner
+		selected, holder, ignored = &mt, owner, manifest.Ignored[name]
 	}
 	if selected == nil {
-		return nil, fmt.Errorf("the merchant manifest has no entry for merchant %s", merchantID)
+		return nil, nil, fmt.Errorf("the merchant manifest has no entry for merchant %s", merchantID)
 	}
 	if holder.PermissionGroupID != "" {
 		bound, err := gen.New(database.Qx(ctx)).MerchantManifestBound(ctx, holder.ID.UUID())
 		if err != nil {
-			return nil, fmt.Errorf("read merchant %q manifest binding: %w", selected.Slug, err)
+			return nil, nil, fmt.Errorf("read merchant %q manifest binding: %w", selected.Slug, err)
 		}
 		if bound == nil || !*bound {
-			return nil, fmt.Errorf("merchant manifest entry %q: %w", selected.Slug, ErrManifestUnbound)
+			return nil, nil, fmt.Errorf("merchant manifest entry %q: %w", selected.Slug, ErrManifestUnbound)
 		}
 	}
-	return selected, nil
+	return selected, ignored, nil
 }

@@ -251,6 +251,22 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		require.NoError(t, err, "the key path alone loads: %s", out)
 	})
 
+	t.Run("OR-J06-S159/a-typo-in-a-guarded-section-or-a-policy-variable-refuses-boot", func(t *testing.T) {
+		w := newWorld(t)
+		out, err := hostCLICommand(t, w, map[string]any{"admin_console": map[string]any{"disabel": true}}, "book", "status").CombinedOutput()
+		require.Error(t, err, "a console meant off never serves on a typo: %s", out)
+		require.Contains(t, string(out), "admin_console.disabel: did you mean admin_console.disabled?")
+		cmd := hostCLICommand(t, w, nil, "book", "status")
+		cmd.Env = append(cmd.Env, "RATE_LIMITS_PAYMENT_REQUESTS_PER_MINUTE=1")
+		out, err = cmd.CombinedOutput()
+		require.Error(t, err, "policy is set in config.yaml: %s", out)
+		require.Contains(t, string(out), "rate_limits is set in config.yaml, not the environment: unset RATE_LIMITS_PAYMENT_REQUESTS_PER_MINUTE")
+		// A near miss elsewhere warns and the binary runs.
+		out, err = hostCLICommand(t, w, map[string]any{"metrics_prot": 9091}, "book", "status").CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		require.Contains(t, string(out), "did you mean metrics_port?")
+	})
+
 	t.Run("OR-J06-S85/a-server-whose-staff-cannot-enroll-a-second-factor-is-not-ready", func(t *testing.T) {
 		w := newWorld(t)
 		keys := t.TempDir()

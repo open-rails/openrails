@@ -281,16 +281,16 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.NotEqual(t, billing.LogActorVault, written[0].Actor)
 	})
 
-	t.Run("OR-J06-S156/a-cli-configuration-file-with-an-unknown-field-applies-the-rest-and-warns", func(t *testing.T) {
+	t.Run("OR-J06-S156/a-cli-configuration-file-with-a-misspelled-field-is-refused-naming-it-and-applies-nothing", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		merchantConfigState(t, a)
+		before := merchantConfigState(t, a)
 		patch := filepath.Join(t.TempDir(), "patch.yaml")
-		require.NoError(t, os.WriteFile(patch, []byte("display_name: Warned shop\nmonthly_floor: \"5000000\"\n"), 0o600))
+		require.NoError(t, os.WriteFile(patch, []byte("display_nam: Misspelled shop\n"), 0o600))
 		output, err := hostCLICommand(t, a.world, vaultCLISettings(a), "apply-merchant-config", "--merchant", "alpha", "-f", patch).CombinedOutput()
-		require.NoError(t, err, "an unknown field never refuses the file: %s", output)
-		require.Contains(t, string(output), "ignoring a field OpenRails does not read")
-		require.Contains(t, string(output), "monthly_floor", "the warning names the field")
-		eventuallyServed(t, a, func(state map[string]any) bool { return state["display_name"] == "Warned shop" }, "the rest of the file applies")
+		require.Error(t, err, "an operator's file with a typo is refused: %s", output)
+		require.Contains(t, string(output), `unknown field "display_nam"`)
+		require.Contains(t, string(output), `did you mean "display_name"`)
+		require.Equal(t, before, merchantConfigState(t, a), "nothing applied")
 	})
 
 	t.Run("OR-J06-S145/with-vault-out-of-reach-reads-answer-from-memory-and-edits-answer-503-with-retry-after-within-the-bound", func(t *testing.T) {
@@ -432,11 +432,11 @@ func TestMerchantConfigEdits(t *testing.T) {
 			return out
 		}
 
-		// An unknown field and a retired key on the merchant, a misspelled
-		// field on its PSP: each document loads without them.
+		// A stale field and a retired key on the merchant, a stale field on
+		// its PSP, none a near miss of a key: each document loads without them.
 		editVaultDoc(t, a, "merchant", func(doc map[string]any) { doc["monthly_floor"] = "5000000"; doc["charge_psps"] = []any{"stripe"} })
-		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { doc["publishable_kye"] = "pk_test_typo" })
-		want := []string{"merchant: charge_psps", "merchant: monthly_floor", "psps/stripe: publishable_kye"}
+		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { doc["legacy_note"] = "set by the old importer" })
+		want := []string{"merchant: charge_psps", "merchant: monthly_floor", "psps/stripe: legacy_note"}
 		require.Eventually(t, func() bool { return slices.Equal(slices.Sorted(maps.Keys(ignored())), want) }, 10*time.Second, 50*time.Millisecond, "each ignored field is named")
 		eventuallyRefused(t, a)
 		require.Contains(t, *ignored()["merchant: charge_psps"].RecommendedAction, "takes_new_payments", "a retired key names what replaced it")
@@ -449,15 +449,59 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.True(t, psps.Items[0].Credentials["secret_key"].Configured)
 		require.Eventually(t, func() bool {
 			text := logs.text()
-			return strings.Contains(text, "ignoring a field OpenRails does not read") && strings.Contains(text, "merchant: monthly_floor") && strings.Contains(text, "merchant: charge_psps") && strings.Contains(text, "psps/stripe: publishable_kye")
+			return strings.Contains(text, "ignoring a field OpenRails does not read") && strings.Contains(text, "merchant: monthly_floor") && strings.Contains(text, "merchant: charge_psps") && strings.Contains(text, "psps/stripe: legacy_note")
 		}, 10*time.Second, 50*time.Millisecond, "a warning names each field")
 
 		// Removing them closes the findings.
 		editVaultDoc(t, a, "merchant", func(doc map[string]any) { delete(doc, "monthly_floor"); delete(doc, "charge_psps") })
-		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { delete(doc, "publishable_kye") })
+		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { delete(doc, "legacy_note") })
 		require.Eventually(t, func() bool { return len(ignored()) == 0 }, 10*time.Second, 50*time.Millisecond, "the findings close")
 	})
 
+	t.Run("OR-J06-S158/a-document-with-a-field-that-looks-like-a-typo-is-refused-and-its-previous-revision-serves", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"alert_email": "ops@alpha.example"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		notServed := func(name string) billing.Finding {
+			t.Helper()
+			page, err := a.alphaRemote.ListFindings(t.Context(), billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType, Status: "requires_review"})
+			require.NoError(t, err)
+			for _, f := range page.Items {
+				if f.SubjectKey == name {
+					return f
+				}
+			}
+			t.Fatalf("no not_served finding for %s", name)
+			return billing.Finding{}
+		}
+
+		// An operator meant to stop new payments on the PSP, misspelled.
+		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { doc["takes_new_payment"] = false })
+		eventuallyRefused(t, a, "psps/stripe")
+		finding := notServed("psps/stripe")
+		require.Equal(t, "high", finding.Severity)
+		require.Contains(t, *finding.RecommendedAction, `did you mean "takes_new_payments"`)
+		psps, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		require.Equal(t, psp.ID, psps.Items[0].ID)
+		require.True(t, psps.Items[0].TakesNewPayments, "the previous revision serves, never one guessed from a typo")
+
+		// A routing rule whose only condition is a field OpenRails does not
+		// read would route every purchase: the merchant document is refused.
+		editVaultDoc(t, a, "merchant", func(doc map[string]any) {
+			doc["alert_email"] = "routing@alpha.example"
+			doc["psp_routing"] = []any{map[string]any{"match": map[string]any{"region": "eu"}, "prefer": []any{"stripe"}}}
+		})
+		require.Eventually(t, func() bool {
+			names, err := refusedDocuments(t.Context(), a)
+			return err == nil && slices.Contains(names, "merchant")
+		}, 10*time.Second, 50*time.Millisecond)
+		require.Contains(t, *notServed("merchant").RecommendedAction, "psp_routing[0].match empty")
+		require.Equal(t, "ops@alpha.example", merchantConfigState(t, a)["alert_email"], "the merchant's previous revision serves")
+	})
 	t.Run("OR-J06-S152/a-configuration-write-whose-reload-fails-spends-one-action-that-the-window-ends", func(t *testing.T) {
 		var gate *vaultGate
 		a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
