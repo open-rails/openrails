@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"strings"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
 	solana "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
@@ -106,7 +106,7 @@ func OneOffMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, 
 	}
 	svc := opened.Service
 	if _, ok := svc.Config().Source().(*merchantdocs.FileSource); ok {
-		declaration, err := manifestEntry(ctx, database.Log, svc, merchantID, manifest, manifestPath)
+		declaration, err := manifestEntry(ctx, database, svc, merchantID, manifest, manifestPath)
 		if err != nil {
 			opened.Close()
 			return nil, err
@@ -126,9 +126,17 @@ func OneOffMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, 
 	return opened, nil
 }
 
+// ErrManifestUnbound refuses a manifest entry for a merchant found by its
+// name that the manifest neither created nor bound at a server's boot: a
+// user may have claimed the name.
+var ErrManifestUnbound = errors.New("the manifest has not bound this merchant, so a user may have claimed its name: start the server with this manifest to bind a merchant no user owns, or rename one of them")
+
 // manifestEntry is the merchant's declaration in the manifest: the one given,
 // else the file at manifestPath, else the conventional path when it exists.
-func manifestEntry(ctx context.Context, logger *slog.Logger, directory *merchants.Service, merchantID billing.MerchantID, manifest *BillingConfig, manifestPath string) (*billing.MerchantDocument, error) {
+// It configures only a merchant the manifest created or a boot bound, or one
+// no user can own (no permission group).
+func manifestEntry(ctx context.Context, database *db.DB, directory *merchants.Service, merchantID billing.MerchantID, manifest *BillingConfig, manifestPath string) (*billing.MerchantDocument, error) {
+	logger := database.Log
 	if manifest == nil {
 		path := strings.TrimSpace(manifestPath)
 		explicit := path != ""
@@ -148,6 +156,7 @@ func manifestEntry(ctx context.Context, logger *slog.Logger, directory *merchant
 		}
 	}
 	var selected *billing.MerchantDocument
+	var holder *merchants.Merchant
 	for name, mt := range manifest.Merchants {
 		owner, err := directory.GetBySlug(ctx, name)
 		if errors.Is(err, billing.ErrMerchantNotFound) {
@@ -163,10 +172,19 @@ func manifestEntry(ctx context.Context, logger *slog.Logger, directory *merchant
 			return nil, fmt.Errorf("multiple manifest names resolve to merchant %s", merchantID)
 		}
 		mt.Slug = name
-		selected = &mt
+		selected, holder = &mt, owner
 	}
 	if selected == nil {
 		return nil, fmt.Errorf("the merchant manifest has no entry for merchant %s", merchantID)
+	}
+	if holder.PermissionGroupID != "" {
+		bound, err := gen.New(database.Qx(ctx)).MerchantManifestBound(ctx, holder.ID.UUID())
+		if err != nil {
+			return nil, fmt.Errorf("read merchant %q manifest binding: %w", selected.Slug, err)
+		}
+		if bound == nil || !*bound {
+			return nil, fmt.Errorf("merchant manifest entry %q: %w", selected.Slug, ErrManifestUnbound)
+		}
 	}
 	return selected, nil
 }

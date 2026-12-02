@@ -263,6 +263,49 @@ func TestMerchantHost(t *testing.T) {
 		require.True(t, bound["operator-shop"], "an operator's merchant without a user owner is bound")
 		require.True(t, bound["fresh-shop"], "a merchant the manifest creates is bound")
 	})
+	t.Run("OR-J32-S16/a-one-off-command-never-applies-the-manifest-to-a-merchant-a-user-claimed", func(t *testing.T) {
+		w := newWorld(t)
+		t.Cleanup(func() {
+			_, _ = w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
+		})
+		keys := staffKeys(t)
+		users := filepath.Join(t.TempDir(), "users.yaml")
+		require.NoError(t, os.WriteFile(users, []byte(`users:
+  - email: claimer@critical.invalid
+    username: claimer
+    email_verified: true
+    password: { plaintext: "Seeded-member-7", enforce: true }
+`), 0o600))
+		out, err := staffCLI(t, w, keys, nil, "push-auth-bootstrap", "--file", users).CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		var claimer string
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id::text FROM "+pgx.Identifier{w.schema + "_auth", "users"}.Sanitize()+" WHERE email = 'claimer@critical.invalid'").Scan(&claimer))
+		out, err = staffCLI(t, w, keys, nil, "merchants", "create", "claimed-shop", "--owner-user-id", claimer).CombinedOutput()
+		require.NoError(t, err, "%s", out)
+
+		dir := t.TempDir()
+		manifest := filepath.Join(dir, "merchant.yaml")
+		require.NoError(t, os.WriteFile(manifest, []byte("version: 1\nmerchants:\n  claimed-shop:\n    display_name: Declared Shop\n"), 0o600))
+		catalogFile := filepath.Join(dir, "catalog.yaml")
+		require.NoError(t, os.WriteFile(catalogFile, []byte(`schema_version: 1
+products:
+  claimed-course:
+    display_name: Claimed course
+    entitlements: ["course:claimed"]
+    prices:
+      purchase:
+        kind: fixed
+        fixed:
+          amount: 4.99 USD
+          access_duration: forever
+`), 0o600))
+		out, err = staffCLI(t, w, keys, nil, "catalog", "apply", catalogFile, "--merchant", "claimed-shop", "--merchant-manifest", manifest).CombinedOutput()
+		require.Error(t, err, "a one-off reads no manifest entry into a merchant a user claimed: %s", out)
+		require.Contains(t, string(out), "the manifest has not bound this merchant", "%s", out)
+		var products int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "products"}.Sanitize()+" p JOIN "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+" m ON m.id = p.merchant_id WHERE m.slug = 'claimed-shop'").Scan(&products))
+		require.Zero(t, products, "nothing ran under the manifest's configuration")
+	})
 	t.Run("OR-J32-S10/a-renamed-merchant-answers-only-at-its-new-name", func(t *testing.T) {
 		w := newStandaloneWorld(t)
 		m := hostProvision(t, w, "first-name")

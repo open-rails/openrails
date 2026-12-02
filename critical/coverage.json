@@ -6431,6 +6431,11 @@
       "id": "OR-J46-S32",
       "journey": "J46",
       "name": "An NMI chargeback dated outside each of a customer's identical charges matches none by nearness and waits for disputes attach, unless every charge is one subscription's"
+    },
+    {
+      "id": "OR-J32-S16",
+      "journey": "J32",
+      "name": "A one-off command applies no manifest entry to a merchant a user claimed under the declared name; it refuses and names the binding"
     }
   ]
 }

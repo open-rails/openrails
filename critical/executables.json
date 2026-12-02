@@ -4128,6 +4128,9 @@
       "TestDisputes/OR-J46-S32/an-nmi-chargeback-near-several-identical-charges-matches-none-by-nearness",
       "TestDisputes/OR-J46-S32/an-nmi-chargeback-near-several-identical-charges-matches-none-by-nearness/one-offs-around-its-day",
       "TestDisputes/OR-J46-S32/an-nmi-chargeback-near-several-identical-charges-matches-none-by-nearness/one-membership-around-its-day"
+    ],
+    "OR-J32-S16": [
+      "TestMerchantHost/OR-J32-S16/a-one-off-command-never-applies-the-manifest-to-a-merchant-a-user-claimed"
     ]
   }
 }

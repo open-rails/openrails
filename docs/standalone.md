@@ -329,7 +329,10 @@ none boots control-plane-only. At boot:
    created or bound that merchant before, or nobody (no user, key or
    application) holds a role in it. Any other merchant under the name, such as
    one a user claimed, is refused and reported until an operator renames one of
-   them and restarts, and never receives the manifest's configuration.
+   them and restarts, and never receives the manifest's configuration. A
+   one-off command that reads the manifest (`openrails catalog apply
+   --merchant-manifest`, the conventional path) configures only a merchant the
+   manifest created or a boot bound, and refuses any other.
 3. A document the merchant still cannot serve is refused alone and reported (`openrails_configuration`); the merchant serves the rest.
 4. Each PSP's environment is verified with its provider in the background
    before it arms; the server never waits on a provider to start.
