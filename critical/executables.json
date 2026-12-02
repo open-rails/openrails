@@ -1057,6 +1057,12 @@
     "OR-J06-S149": [
       "TestMerchantControls/OR-J06-S149/each-switch-change-is-recorded-with-its-actor-and-reason-and-takes-effect"
     ],
+    "OR-J06-S150": [
+      "TestFindingIncidents/OR-J06-S150/a-findings-count-latest-record-and-status-follow-its-records"
+    ],
+    "OR-J06-S151": [
+      "TestCancellationCustody/OR-J06-S151/a-proposal-closes-as-its-own-finding-approved-with-its-run-or-dismissed-as-ignored"
+    ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
     ],
@@ -3699,6 +3705,9 @@
     ],
     "OR-J34-S56": [
       "TestDestructiveBreaker/OR-J34-S56/an-approver-cannot-reset-the-trip-their-approved-writes-opened"
+    ],
+    "OR-J34-S57": [
+      "TestDestructiveBreaker/OR-J34-S57/a-persons-reset-closes-the-trips-finding-as-theirs"
     ],
     "OR-J12-S75": [
       "TestNMIRecovery/OR-J12-S75/a-default-change-nmi-refuses-keeps-the-schedule-on-its-card"

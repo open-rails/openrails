@@ -134,7 +134,7 @@ func listHold(t *testing.T, client *openrails.Client, id billing.DestructiveHold
 func tripFinding(t *testing.T, client *openrails.Client, hold billing.DestructiveHold) billing.Finding {
 	t.Helper()
 	for _, f := range trips(t, client) {
-		if f.SubjectKey == hold.ID.UUID().String() {
+		if f.CauseKey == hold.ID.UUID().String() {
 			return f
 		}
 	}
@@ -394,6 +394,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, resolved.ResolvedAt)
 		require.Equal(t, billing.FindingStatus("auto_fixed"), resolved.Status)
+		require.Equal(t, "enforced", *resolved.Resolution, "OpenRails ended it")
 		require.Equal(t, 1, holdEvents(t, a.alpha, billing.HostEventDestructiveHoldCleared))
 
 		// An ended trip has nothing to reset.
@@ -416,6 +417,27 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grants[4]))
 		require.NotNil(t, destructiveAccess(t, a, grants[4].ID).RevokedAt)
+	})
+
+	t.Run("OR-J34-S57/a-persons-reset-closes-the-trips-finding-as-theirs", func(t *testing.T) {
+		a := newAuthorityWorld(t, merchantHourly(2))
+		grants := destructiveAccesses(t, a, 3, "reset-finding")
+		for _, g := range grants[:2] {
+			require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, g))
+		}
+		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
+		hold := onlyTrip(t, a.alpha)
+		finding := tripFinding(t, a.alpha, hold)
+		_, managerToken := configManager(t, a)
+		status, raw := a.request(t, "POST", "/v1/merchant/destructive-holds/"+hold.ID.String()+"/clear", managerToken, billing.ClearDestructiveHoldParams{Reason: "reviewed the revocations"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		reset, err := a.alpha.GetFinding(t.Context(), finding.ID)
+		require.NoError(t, err)
+		require.NotNil(t, reset.ResolvedAt)
+		require.Equal(t, billing.FindingStatus("fixed"), reset.Status, "a person fixed it; OpenRails repaired nothing")
+		require.Equal(t, "admin_fixed", *reset.Resolution)
+		require.NotNil(t, reset.ResolvedBy)
+		require.Equal(t, "reviewed the revocations", *reset.Notes)
 	})
 
 	t.Run("OR-J34-S49/only-the-right-person-resets-a-trip-and-a-reset-restarts-its-windows", func(t *testing.T) {
