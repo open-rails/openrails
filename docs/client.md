@@ -792,7 +792,7 @@ decision takes the request's cost from the view, less what the gate has in
 flight, with no network call; nothing is decided or held on OpenRails. A
 customer with no view waits for one `SyncLeases` round trip. Nothing tunes it.
 
-A limit may be overshot by a small, bounded amount: what other gates (and batch jobs) admit for the customer within about four sync intervals, plus one request per gate. The balance sees other gates' usage once it settles; spending past zero posts as owed, or is forgiven in your own unit. While OpenRails is unreachable a gate keeps deciding on the views it had when the outage began, spending at most its share of what each had left (the remaining under the request's credit line and caps, less what running charges drain, divided by the merchant's live gates), so the gates together never spend more than was left; a request no share covers, or for a customer with no such view, is `openrails.ErrUnavailable`. A gate with nothing to do stops syncing and its lease lapses; its next request is decided on its last view, and the next waits for a sync. A request whose view OpenRails refuses (a currency or invoker type it does not take, or a billing policy it cannot resolve now) gets that error alone; the gate's other customers and usage go on.
+A limit can be exceeded by work other gates or batch jobs begin before their usage reaches OpenRails. Once reported usage settles, later views account for it. Spending past zero posts as owed, or is forgiven in your own unit. While OpenRails is unreachable a gate keeps deciding on the views it had when the outage began, spending at most its share of what each had left (the remaining under the request's credit line and caps, less what running charges drain, divided by the merchant's live gates); a request no share covers, or for a customer with no such view, is `openrails.ErrUnavailable`. A gate with nothing to do stops syncing and its lease lapses; its next request is decided on its last view, and the next waits for a sync. A request whose view OpenRails refuses (a currency or invoker type it does not take, or a billing policy it cannot resolve now) gets that error alone; the gate's other customers and usage go on.
 
 ```go guide:gate-new
 gate, err := openrails.NewGate(client, openrails.GateDeps{})
@@ -842,7 +842,7 @@ if err := ticket.Capture(r.Context(), billing.CaptureUsage{Dimensions: map[strin
 | `Gate.Record` | report usage no ticket admitted |
 | `Gate.ListCustomerLimits` | a customer's lines less usage not yet sent, for display |
 | `Gate.Flush` | sync now and wait for settlement |
-| `Gate.Close` | send pending usage and close the lease, clearing its in-flight report |
+| `Gate.Close` | send pending usage and close the usage stream |
 
 Usage is never refused for money: the work happened, and admission is the check
 before it. A Gate without an outbox keeps captured usage in memory until it is

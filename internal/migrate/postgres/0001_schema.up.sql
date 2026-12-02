@@ -3843,7 +3843,7 @@ COMMENT ON COLUMN billing.limit_windows.reached_at IS 'When usage and holds firs
 CREATE INDEX limit_windows_window_ends_at_idx ON billing.limit_windows (merchant_id, window_ends_at)
     WHERE window_ends_at IS NOT NULL;
 
-CREATE TABLE billing.leases (
+CREATE TABLE billing.usage_streams (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -3852,16 +3852,16 @@ CREATE TABLE billing.leases (
     closed_at timestamptz,
     receipts jsonb NOT NULL CHECK (jsonb_typeof(receipts) = 'array' AND octet_length(receipts::text) <= 262144),
     PRIMARY KEY (merchant_id, id),
-    CONSTRAINT leases_last_sync_at_check CHECK (last_sync_at >= created_at),
-    CONSTRAINT leases_closed_at_check CHECK (closed_at IS NULL OR closed_at >= created_at)
+    CONSTRAINT usage_streams_last_sync_at_check CHECK (last_sync_at >= created_at),
+    CONSTRAINT usage_streams_closed_at_check CHECK (closed_at IS NULL OR closed_at >= created_at)
 );
-COMMENT ON TABLE billing.leases IS 'A connection from a host''s usage gate (or batch job) that reports usage and in-flight work against limits; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.';
-COMMENT ON COLUMN billing.leases.id IS 'The UUID the client chose; lse_ on the wire.';
-COMMENT ON COLUMN billing.leases.settled_through_n IS 'The highest usage item number settled; items settle in order.';
-COMMENT ON COLUMN billing.leases.closed_at IS 'Usage against a closed lease still settles.';
-COMMENT ON COLUMN billing.leases.receipts IS 'The latest settlements'' receipts, oldest first.';
+COMMENT ON TABLE billing.usage_streams IS 'A host gate or batch job''s numbered usage stream, with its settled cursor and replay receipts; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.';
+COMMENT ON COLUMN billing.usage_streams.id IS 'The UUID the client chose; lse_ on the wire.';
+COMMENT ON COLUMN billing.usage_streams.settled_through_n IS 'The highest usage item number settled; items settle in order.';
+COMMENT ON COLUMN billing.usage_streams.closed_at IS 'Usage against a closed lease still settles.';
+COMMENT ON COLUMN billing.usage_streams.receipts IS 'The latest settlements'' receipts, oldest first.';
 
-CREATE INDEX leases_last_sync_at_idx ON billing.leases (merchant_id, last_sync_at);
+CREATE INDEX usage_streams_last_sync_at_idx ON billing.usage_streams (merchant_id, last_sync_at);
 
 CREATE TABLE billing.usage_deliveries (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -3876,21 +3876,6 @@ COMMENT ON TABLE billing.usage_deliveries IS 'Accepted lease usage awaiting Clic
 CREATE INDEX usage_deliveries_lease_idx ON billing.usage_deliveries (merchant_id, lease_id, id);
 CREATE INDEX usage_deliveries_customers_idx ON billing.usage_deliveries USING gin (customer_ids);
 CREATE INDEX usage_deliveries_created_at_idx ON billing.usage_deliveries (created_at, merchant_id, id);
-
-CREATE TABLE billing.lease_in_flight (
-    merchant_id uuid NOT NULL,
-    lease_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    limit_key text NOT NULL CHECK ((limit_key ~ '^[a-z][a-z0-9_-]{0,63}$' AND limit_key <> 'balance') OR limit_key ~ '^spend:[0-9a-f]{64}$'),
-    unit text NOT NULL CHECK (unit ~ '^[a-z][a-z0-9_]{0,63}$' OR unit ~ '^[A-Z0-9]{3,12}$'),
-    amount bigint NOT NULL CHECK (amount > 0),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id, limit_key, unit, lease_id),
-    CONSTRAINT lease_in_flight_lease_id_fkey FOREIGN KEY (merchant_id, lease_id) REFERENCES billing.leases (merchant_id, id) ON DELETE CASCADE
-);
-COMMENT ON TABLE billing.lease_in_flight IS 'Work a gate has admitted but not yet settled, per lease and customer limit or spend window; other gates count it against the window''s capacity. Retention: rows; each sync replaces its lease''s rows, close clears them, and they go with the lease.';
-
-CREATE INDEX lease_in_flight_lease_id_idx ON billing.lease_in_flight (merchant_id, lease_id);
 
 CREATE TABLE billing.limit_adjustments (
     merchant_id uuid NOT NULL,

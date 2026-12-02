@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/modules/limits"
 )
 
@@ -40,11 +39,9 @@ type gateState struct {
 	// waiters the waits their answers close.
 	wanted  map[string]billing.ViewParams
 	waiters map[string]*viewWait
-	// active is anything done since the last sync; reported is a last sync
-	// that reported something in flight; deferred a last sync that left its
+	// active is anything done since the last sync; deferred a last sync that left its
 	// usage to the next to answer waiting requests sooner.
 	active   bool
-	reported bool
 	deferred bool
 	tickets  map[*Ticket]struct{}
 	queues   map[billing.LeaseID]*usageQueue
@@ -227,7 +224,7 @@ func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams
 func (g *gateState) open(gate *Gate, p billing.AdmitParams, v *custView, takes []take, now time.Time) *Ticket {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	t := &Ticket{gate: gate, params: p, view: v, takes: takes, admittedAt: now, build: g.builds}
+	t := &Ticket{gate: gate, params: p, view: v, takes: takes, admittedAt: now}
 	g.tickets[t] = struct{}{}
 	return t
 }
@@ -386,18 +383,13 @@ type usageQueue struct {
 	items []*queued
 }
 
-// queued is one usage item, what it costs in its view, the view the sync
-// carrying it asks for, the sync count when it was captured, how many syncs
-// carried it, and whether its ticket was reported in flight.
+// queued is one usage item, its cost, and the view to refresh with its sync.
 type queued struct {
-	item     billing.LeaseUsage
-	view     *custView
-	takes    []take
-	attrs    string
-	ask      billing.ViewParams
-	build    int64
-	sends    int
-	reported bool
+	item  billing.LeaseUsage
+	view  *custView
+	takes []take
+	attrs string
+	ask   billing.ViewParams
 }
 
 // write is one item for the outbox writer.
@@ -425,12 +417,10 @@ func (g *gateState) enqueue(ctx context.Context, item billing.LeaseUsage, v *cus
 		g.mu.Unlock()
 		return errGateClosed
 	}
-	e := &queued{item: item, view: v, takes: takes, build: g.builds}
+	e := &queued{item: item, view: v, takes: takes}
 	if t != nil && v != nil {
 		e.attrs, e.ask = attrsKey(t.params), viewParams(t.params)
 	}
-	// A ticket the last sync reported stays reported until its usage settles.
-	e.reported = t != nil && t.build < g.builds-1
 	if g.outbox == nil {
 		q := g.queueLocked(g.lease)
 		q.next++
@@ -562,12 +552,12 @@ func (g *gateState) run() {
 }
 
 // idle reports a gate with nothing to sync: no open ticket, no queued usage
-// or release, no view asked for, nothing done since the last sync and
-// nothing reported in flight. It stops syncing and lets its lease lapse.
+// or release, no view asked for and nothing done since the last sync.
+// It stops syncing and lets its lease lapse.
 func (g *gateState) idle() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.active || g.reported || g.closing || len(g.tickets) > 0 || len(g.wanted) > 0 || len(g.waiters) > 0 {
+	if g.active || g.closing || len(g.tickets) > 0 || len(g.wanted) > 0 || len(g.waiters) > 0 {
 		return false
 	}
 	for _, q := range g.queues {
@@ -622,61 +612,6 @@ func headLocked(q *usageQueue, limit int) []*queued {
 	return q.items[:min(len(q.items), limit)]
 }
 
-// inFlightLocked is what the gate reports in flight: the takes of tickets
-// open since before the previous sync (number prev) was built, and the costs
-// of usage captured before it that no sync has settled, by customer and
-// limit. The balance is never reported: other gates see usage once it
-// settles. carried is this sync's usage: an item it carries is never also
-// reported, first send or resend, so no view counts it twice. What the
-// server had no time to settle is carried again by the next sync, at once.
-func (g *gateState) inFlightLocked(carried map[*queued]bool, prev int64) []billing.InFlight {
-	type key struct {
-		customer    billing.CustomerID
-		limit, unit string
-	}
-	sum := map[key]int64{}
-	var order []key
-	add := func(v *custView, takes []take) {
-		if v == nil {
-			return
-		}
-		for _, t := range takes {
-			if t.limit == catalog.BalanceLimit {
-				continue
-			}
-			k := key{v.key.customer, t.limit, t.unit}
-			if _, ok := sum[k]; !ok {
-				order = append(order, k)
-			}
-			sum[k] = satAdd(sum[k], t.cost)
-		}
-	}
-	for t := range g.tickets {
-		if t.build < prev {
-			add(t.view, t.takes)
-		}
-	}
-	for _, e := range g.queues[g.lease].itemsOrNil() {
-		if !carried[e] && (e.reported || e.build < prev) {
-			add(e.view, e.takes)
-		}
-	}
-	out := make([]billing.InFlight, 0, len(order))
-	for _, k := range order {
-		if sum[k] > 0 && len(out) < billing.MaxSyncInFlight {
-			out = append(out, billing.InFlight{CustomerID: k.customer, Limit: k.limit, Unit: k.unit, Amount: sum[k]})
-		}
-	}
-	return out
-}
-
-func (q *usageQueue) itemsOrNil() []*queued {
-	if q == nil {
-		return nil
-	}
-	return q.items
-}
-
 // syncOnce is one sync of the lease, then the usage of earlier leases. A
 // closing gate's sync closes its lease.
 func (g *gateState) syncOnce() {
@@ -695,10 +630,8 @@ func (g *gateState) syncOnce() {
 	if coldOnly {
 		head = nil
 	}
-	carried := map[*queued]bool{}
 	usage := make([]billing.LeaseUsage, len(head))
 	for i, e := range head {
-		carried[e] = true
 		usage[i] = e.item
 		// The view of usage this sync settles comes back with it.
 		if e.attrs != "" && len(g.wanted) < billing.MaxSyncViews {
@@ -706,10 +639,6 @@ func (g *gateState) syncOnce() {
 				g.wanted[e.attrs] = e.ask
 			}
 		}
-	}
-	report := g.inFlightLocked(carried, build-1)
-	for _, e := range head {
-		e.sends++
 	}
 	var keys []string
 	var views []billing.ViewParams
@@ -723,7 +652,7 @@ func (g *gateState) syncOnce() {
 	g.active = false
 	g.mu.Unlock()
 
-	params := billing.SyncLeasesParams{LeaseID: g.lease, Usage: usage, InFlight: report, Views: views, Close: closing}
+	params := billing.SyncLeasesParams{LeaseID: g.lease, Usage: usage, Views: views, Close: closing}
 	sent := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	res, err := g.c.SyncLeases(ctx, params)
@@ -794,7 +723,7 @@ func (g *gateState) apply(params billing.SyncLeasesParams, keys []string, res *b
 		return nil
 	}
 	g.failure, g.unreachable, g.failedAt, g.downSince = nil, false, time.Time{}, time.Time{}
-	g.gates, g.reported = res.Gates, len(params.InFlight) > 0
+	g.gates = res.Gates
 	g.leaseClosed = g.leaseClosed || params.Close
 	acks, settled := g.settleLocked(g.lease, res.Usage)
 	g.applied = build

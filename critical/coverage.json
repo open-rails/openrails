@@ -710,7 +710,7 @@
     {
       "id": "OR-J22-S01",
       "journey": "J22",
-      "name": "Settled usage is pending in the balance at once and posts at the end of its accounting day; a gate never reports the balance in flight"
+      "name": "Settled usage reduces available balance immediately as pending and posts at the end of its accounting day"
     },
     {
       "id": "OR-J22-S62",
@@ -775,7 +775,7 @@
     {
       "id": "OR-J24-S07",
       "journey": "J24",
-      "name": "A dead lease's outbox resend with close settles each item once and clears its in-flight report"
+      "name": "A dead stream’s outbox resend with close settles each usage item once"
     },
     {
       "id": "OR-J24-S08",
@@ -805,12 +805,12 @@
     {
       "id": "OR-J24-S16",
       "journey": "J24",
-      "name": "A closed lease settles and clears its report"
+      "name": "Closing a usage stream settles its batch and permits late usage to settle on the same cursor"
     },
     {
       "id": "OR-J24-S18",
       "journey": "J24",
-      "name": "A lapsed lease's report counts nowhere until it syncs again"
+      "name": "A gate subtracts its own open work and other gates see its usage after reporting"
     },
     {
       "id": "OR-J24-S19",
@@ -921,11 +921,6 @@
       "id": "OR-J24-S43",
       "journey": "J24",
       "name": "Usage counts in the spend window current at its admission to the millisecond: items admitted either side of a window's end in one second count apart"
-    },
-    {
-      "id": "OR-J24-S45",
-      "journey": "J24",
-      "name": "A sync whose in-flight report first names a customer another transaction holds the spend lock of commits without waiting for it"
     },
     {
       "id": "OR-J24-S47",
@@ -1160,7 +1155,7 @@
     {
       "id": "OR-J31-S04",
       "journey": "J31",
-      "name": "A live gate's in-flight report refuses export without changing custody or source write posture"
+      "name": "A live usage stream refuses export without changing custody or source write posture"
     },
     {
       "id": "OR-J31-S06",
@@ -1615,7 +1610,7 @@
     {
       "id": "OR-J23-S27",
       "journey": "J23",
-      "name": "Closing a gate settles its usage and clears its in-flight report before its lease would lapse"
+      "name": "Closing a gate settles captured usage and discards its open tickets"
     },
     {
       "id": "OR-J23-S33",
@@ -5720,12 +5715,12 @@
     {
       "id": "OR-J23-S51",
       "journey": "J23",
-      "name": "Calendar product quotas share a meter, retain usage on upgrade, and keep holds and delayed captures on a retryable reset"
+      "name": "Calendar product quotas share a meter, retain usage on upgrade, and keep delayed captures on their original boundary on a retryable reset"
     },
     {
       "id": "OR-J23-S52",
       "journey": "J23",
-      "name": "A lease sync refuses a usage item counting more than limits.MaxUnits toward a limit, alone, while the next settles; an in-flight amount past it holds that much and a view still answers"
+      "name": "A usage sync refuses an item counting more than limits.MaxUnits toward a limit while the next item settles"
     },
     {
       "id": "OR-J23-S53",

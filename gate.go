@@ -22,9 +22,9 @@ import (
 // process. Each sync answers views: where each customer the gate serves
 // stands on its limits, which reserve nothing. Every decision takes the
 // request's cost from the view, less what the gate has in flight, with no
-// I/O; nothing is decided or held on the server. Overshoot is bounded by
-// what other gates admit within about four syncs, plus one request per
-// gate. While OpenRails is unreachable the gate keeps
+// I/O. Other gates' work becomes visible once it settles, so concurrent
+// gates can exceed a shared limit before reporting. While OpenRails is
+// unreachable the gate keeps
 // deciding on its views, spending at most its share of each. The gate syncs
 // while it is active, carrying the usage its tickets captured, which the
 // server prices exactly. It works over the remote Client and the embedded
@@ -193,8 +193,8 @@ func (g *Gate) Flush(ctx context.Context) error {
 }
 
 // Close sends pending usage and ends the gate's lease
-// (SyncLeasesParams.Close), which clears its in-flight report, then stops syncing, within ctx (or a bound when ctx has
-// no deadline). A sync that cannot reach OpenRails is retried until then;
+// (SyncLeasesParams.Close), then stops syncing within ctx (or a bound
+// when ctx has no deadline). A sync that cannot reach OpenRails is retried until then;
 // usage still unsent at the end is named in the error, and without an Outbox
 // it is lost when the process exits. Close after the gate's tickets are
 // captured or released: a ticket captured after Close is refused.
@@ -243,9 +243,6 @@ type Ticket struct {
 	view       *custView
 	takes      []take
 	admittedAt time.Time
-	// build is the gate's sync count when the ticket was admitted: it is
-	// reported in flight once a sync built after it has passed.
-	build int64
 }
 
 type ticketState uint8

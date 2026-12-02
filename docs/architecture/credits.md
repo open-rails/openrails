@@ -26,9 +26,9 @@ A customer's prepaid balance in a currency is a set of credit lots: staff grants
 
 ### Spending
 
-- A gate decides a request against available and what it has in flight itself;
-  it never reports the balance in flight. A lease sync takes its usage into the
-  event store, pending at its provisional price until it posts (OR-J22-S01).
+- A gate deducts its own open work from its cached available balance. The sync
+  sends captured usage, which counts toward pending deductions until it posts
+  (OR-J22-S01).
 - A posting (`postUsageTx`, of usage and running charges together) runs `spendBalanceThenOwedTx` once for what it takes. The balance leg is capped at what the spendable lots have available (`ListSpendableCreditLots`: started and unexpired with units left, `credit_grants_live_idx`), and `credits.Lots.Spend` draws them soonest expiry first, one `credit_spend` per lot at the posting's coordinate. The rest is `owed_accrual` plus `owed_items`; a usage posting's owed is also usage revenue receivable in the general ledger (`books.Books.AccrueUsage`, `usage_accrued`), and a period whose price fell gives its difference back as a lot priced at face (`books.Books.ReverseUsage`, `usage_reversed`: `revenue_adjustments` to `deferred_revenue_credit`). A posting of usage is never re-gated (`preAuthorized`): beyond the balance it is owed even without a credit line.
 - Each lot's leg releases its money at the lot's rate, cumulatively (`books.Books.MoveCredit`): `deferred_revenue_credit` to `usage_revenue` (`credit_released`) for the difference between what the lot had deferred and the worth of its units left, at the leg's coordinate. `credits.Lots.SpendInto` sends it to an invoice line's `deferred_revenue` instead, for a product priced in the lot's unit. A gift in a registry currency grosses usage revenue up at face, `promotional_credit` to `usage_revenue` (`promotional_credit_applied`); a gift in a merchant's own unit posts nothing.
 - Owed repaid from a lot (`owed.Repay`) is repaid at face (`books.Books.RepayFromCredit`): as many of the units as the general ledger holds receivable repay it, `usage_receivable` falling by them, the lot's money at its rate paying for them (`usage_repaid`) and `promotional_credit` for the rest, a gift's all promotional. The rest repay owed that accrued before the credit books, which has no receivable, and are revenue as a spend is (a gift's at (`deposit`, `grant:unaccrued`, ...)). The split depends only on the books when it posts.

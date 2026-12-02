@@ -24,19 +24,9 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// A view is where one customer stands on every limit its requests in one
-// currency may claim, read after the sync committed and leaving out the
-// syncing lease's own in-flight report, which its gate counts itself. It
-// reserves nothing and takes no lock. Usage is read only through
-// UsageReader.
-//
-// Views are read once the sync's transaction committed and its events were
-// inserted, in one read-only snapshot taken before any event store read:
-// they cover every item whose receipt the sync answers, unless the store
-// never took it. An item another sync settles meanwhile is counted at worst
-// twice (its events and its in-flight line), and not at all only between
-// that sync's commit and its insert. What other gates settled since is what
-// the gate measures as others' additions.
+// A view reads where a customer stands on its limits in one currency after
+// the sync commits and its usage is visible in the event store. It reserves
+// no capacity and takes no lock. Usage is read through UsageReader.
 
 type viewKey struct {
 	customer uuid.UUID
@@ -257,7 +247,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			DrainPerHour: v.rates[k]}}}}
 	b.lines[catalog.BalanceLimit] = true
 	if len(v.defs) > 0 {
-		reader := limits.Customer{Q: v.q, Events: r.DB.EventStore(), MerchantID: r.merchant, CustomerID: k.customer, Now: r.now, ExceptLease: &r.lease.ID,
+		reader := limits.Customer{Q: v.q, Events: r.DB.EventStore(), MerchantID: r.merchant, CustomerID: k.customer, Now: r.now,
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.money.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
 			}}
@@ -298,7 +288,7 @@ func (v *viewing) line(customer uuid.UUID, c limits.Claim, next *limits.Window) 
 	}
 	reset := c.Reset
 	out := billing.ViewLimit{Limit: c.Key, Unit: c.Unit, Reset: &reset, Overrun: cmp.Or(c.Overrun, catalog.OverrunRequireEstimate),
-		Capacity: s.Capacity, Used: s.Settled, Held: s.Held, Remaining: s.Remaining(), ResetsAt: resets}
+		Capacity: s.Capacity, Used: s.Settled, Remaining: s.Remaining(), ResetsAt: resets}
 	// A window that ends is the gate's to switch at its end; one that never
 	// ends, or a session not yet open, has none.
 	if c.Window.EndsAt != nil && !c.Opens && c.Reset.Kind != catalog.ResetRolling {

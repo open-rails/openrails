@@ -157,10 +157,10 @@ func (q *Queries) DeleteFinishedOutboxIntentsBefore(ctx context.Context, arg Del
 }
 
 const deleteLeasesBefore = `-- name: DeleteLeasesBefore :execrows
-DELETE FROM billing.leases l
+DELETE FROM billing.usage_streams l
 WHERE (l.merchant_id, l.id) IN (
     SELECT e.merchant_id, e.id
-    FROM billing.leases e
+    FROM billing.usage_streams e
     WHERE e.merchant_id = $1::uuid AND e.last_sync_at < $2::timestamptz
     ORDER BY e.last_sync_at
     LIMIT $3::int
@@ -515,7 +515,7 @@ FROM (
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT le.merchant_id AS mid
-       FROM billing.leases le
+       FROM billing.usage_streams le
       WHERE ($1::uuid IS NULL OR le.merchant_id > $1::uuid)
         AND le.last_sync_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)
