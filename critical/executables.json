@@ -834,6 +834,9 @@
     "OR-J31-S18": [
       "TestBillingArchive/OR-J31-S18/a-merchant-that-approved-a-proposal-exports-and-restores"
     ],
+    "OR-J31-S19": [
+      "TestBillingArchive/OR-J31-S19/a-late-checkout-payment-held-for-refund-moves-with-its-session"
+    ],
     "OR-J32-S01": [
       "TestMerchantHost/OR-J32-S01/provision-find-list-rename-retains-identity"
     ],

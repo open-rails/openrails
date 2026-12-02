@@ -1258,6 +1258,11 @@
       "name": "A merchant that approved a proposal exports its book and restores it: the approval run stays with the deployment where it ran, and the destination holds only its own restore receipt"
     },
     {
+      "id": "OR-J31-S19",
+      "journey": "J31",
+      "name": "A merchant holding a late checkout payment on an expired session, refunded because the customer already owned what it bought, exports its book and restores it with that payment, its refund and the session they name"
+    },
+    {
       "id": "OR-J32-S01",
       "journey": "J32",
       "name": "Provision find list and rename merchant retain stable identity"
