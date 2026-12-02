@@ -4135,6 +4135,9 @@
     ],
     "OR-J12-S93": [
       "TestCardCustody/OR-J12-S93/billing-details-round-trip-through-the-customer-edit"
+    ],
+    "OR-J12-S94": [
+      "TestCardCustody/OR-J12-S94/a-removal-set-aside-keeps-a-platform-card-from-export-until-a-retry-erases-it"
     ]
   }
 }

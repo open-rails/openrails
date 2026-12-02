@@ -217,8 +217,10 @@ func (s *PurchaseService) enqueueEngineChange(ctx context.Context, req *Subscrip
 		if method.CustomerID != terms.CustomerID || method.Rail != string(sub.Rail) || !paymentmethods.Chargeable(method) {
 			return charge.ErrInstrumentChanged
 		}
-		if err := charge.MayCharge(ctx, d.Gen(ctx), method, terms.PSPID); err != nil {
+		if err := charge.MayCharge(ctx, d.Gen(ctx), method, terms.PSPID); errors.Is(err, charge.ErrPSPCannotCharge) {
 			return fmt.Errorf("%w: %w", charge.ErrInstrumentChanged, err)
+		} else if err != nil {
+			return err
 		}
 		var binding *charge.HyperSwitchBinding
 		if method.Custodian == models.CustodianHyperSwitch {

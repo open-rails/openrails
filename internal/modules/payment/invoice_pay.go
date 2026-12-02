@@ -584,6 +584,13 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 		// (its proxy takes no one-time card-on-file charge); a Basis Theory
 		// card pays after collection, or by saved platform consent. Only platform
 		// custody supports recurring invoices through the proxy.
+		if collected != "" {
+			// A fresh collection presents the saved card on the PSP it was
+			// collected for.
+			if err := charge.MayChargeCard(ctx, s.db.Gen(ctx), mid.UUID(), method, chosen.PSPID); err != nil {
+				return InvoiceCharge{}, err
+			}
+		}
 		protocol := custodians.ProtocolOf(method.Custodian)
 		switch {
 		case method.InPSPVault():
@@ -608,9 +615,11 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 				if !rails.SameRail(method.Rail, models.Rail(o.Rail)) || !method.InPSPVault() && (o.CustodianID == nil || *o.CustodianID != method.CustodianID) {
 					continue
 				}
-				if err := charge.MayChargeCard(ctx, s.db.Gen(ctx), mid.UUID(), method, o.PSPID); err != nil {
+				if err := charge.MayChargeCard(ctx, s.db.Gen(ctx), mid.UUID(), method, o.PSPID); errors.Is(err, charge.ErrPSPCannotCharge) {
 					refused = err
 					continue
+				} else if err != nil {
+					return InvoiceCharge{}, err
 				}
 				chosen = &options[i]
 				break

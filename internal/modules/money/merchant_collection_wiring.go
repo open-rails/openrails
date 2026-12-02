@@ -96,8 +96,10 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCollectionAdapter(ctx context.
 		return nil, false, nil // rail has no store-armable collection adapter
 	}
 	mid := billing.MerchantID(method.MerchantID)
-	if err := charge.MayCharge(ctx, b.DB.Gen(ctx), method, psp); err != nil {
+	if err := charge.MayCharge(ctx, b.DB.Gen(ctx), method, psp); errors.Is(err, charge.ErrPSPCannotCharge) {
 		return nil, false, fmt.Errorf("%w: %w", charge.ErrInstrumentChanged, err)
+	} else if err != nil {
+		return nil, false, err
 	}
 	scope, ok, err := b.resolveScope(ctx, svc, mid, rail, &psp)
 	if err != nil {

@@ -36,7 +36,7 @@ func (h *PlatformMethodDeleteHandler) admit(ctx context.Context, store *Store, p
 		}
 		scoped := store.withTxDB(d)
 		prior, err := scoped.GetByIdempotencyKey(ctx, key)
-		if err == nil {
+		if err == nil && !revivable(prior) {
 			p, err := DecodePlatformMethodDelete(prior)
 			if err != nil {
 				return err
@@ -47,7 +47,7 @@ func (h *PlatformMethodDeleteHandler) admit(ctx context.Context, store *Store, p
 			operation = prior
 			return nil
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		handle := paymentmethods.CustodianHandle{Custodian: pm.CustodianID, Method: pm.RailMethodRef}
@@ -107,7 +107,7 @@ func (h *PlatformMethodDeleteHandler) admit(ctx context.Context, store *Store, p
 	return operation, err
 }
 
-func (h *PlatformMethodDeleteHandler) checkFence(ctx context.Context, in gen.BillingProviderIntent, p PlatformMethodDeletePayload) error {
+func (h *PlatformMethodDeleteHandler) checkRemoval(ctx context.Context, in gen.BillingProviderIntent, p PlatformMethodDeletePayload) error {
 	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.CustomerID}); err != nil {

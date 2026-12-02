@@ -186,8 +186,11 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 		r.ErrorCode(billing.CodeInvalidParam, "Payment method belongs to a different payment provider")
 		return
 	}
-	if subscriptions.ValidatePaymentMethodProviderAccount(ctx, r.State.DB.Gen(ctx), paymentMethod, subscription) != nil {
+	if err := subscriptions.ValidatePaymentMethodProviderAccount(ctx, r.State.DB.Gen(ctx), paymentMethod, subscription); errors.Is(err, subscriptions.ErrPaymentMethodProviderAccountMismatch) {
 		writePaymentMethodPSPMismatch(r)
+		return
+	} else if err != nil {
+		writeRefusal(r, err, "Failed to update payment method")
 		return
 	}
 	if err := subscriptions.ValidatePaymentMethodSourceCustody(paymentMethod); err != nil {

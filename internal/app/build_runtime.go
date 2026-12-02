@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 
@@ -456,6 +457,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if overrides != nil {
 		custodianTransport = overrides.BasisTheoryTransport
 	}
+	runtime.BasisTheoryWebhooks = &basistheory.WebhookVerifiers{Transport: custodianTransport}
 	if err := runtime.wireMerchantConfig(ctx, borrowedVault, custodianTransport); err != nil {
 		return nil, fmt.Errorf("initialize merchant configuration: %w", err)
 	}

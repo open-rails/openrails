@@ -230,7 +230,7 @@ func (s *basisTheoryWebhookService) refreshInstrumentFromToken(ctx context.Conte
 	token, err := client.GetToken(ctx, data.Token.ID)
 	if err != nil {
 		if basistheory.IsNotFound(err) {
-			// Updated-then-deleted race; the delete event parks it.
+			// Updated-then-deleted race; the delete event removes the card.
 			return nil
 		}
 		return fmt.Errorf("basistheory token.updated: fetch token: %w", err)

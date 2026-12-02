@@ -82,8 +82,13 @@ func platformRenewalAccount(ctx context.Context, q *gen.Queries, configuration *
 		return uuid.Nil, err
 	}
 	for _, account := range accounts {
-		if !account.Declared || account.DuplicateAccount || charge.MayCharge(ctx, q, method, account.ID) != nil {
+		if !account.Declared || account.DuplicateAccount {
 			continue
+		}
+		if err := charge.MayCharge(ctx, q, method, account.ID); errors.Is(err, charge.ErrPSPCannotCharge) {
+			continue
+		} else if err != nil {
+			return uuid.Nil, err
 		}
 		switch account.Rail {
 		case string(models.RailNMI):

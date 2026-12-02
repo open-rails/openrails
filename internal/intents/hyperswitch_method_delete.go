@@ -116,7 +116,7 @@ func (h *HyperSwitchMethodDeleteHandler) Execute(ctx context.Context, in gen.Bil
 	if h.Rails == nil {
 		return parkedBeforeEffect("custodian deletion is unavailable")
 	}
-	if err := h.checkFence(ctx, current, p); err != nil {
+	if err := h.checkRemoval(ctx, current, p); err != nil {
 		return parkedBeforeEffect("accepted deletion no longer matches its card")
 	}
 	if p.DetachOnly {

@@ -6430,7 +6430,7 @@
     {
       "id": "OR-J12-S90",
       "journey": "J12",
-      "name": "A neutral-vault card names no PSP and may be charged through any PSP its vault reaches; a PSP's own vault's card only through that PSP"
+      "name": "A neutral-vault card names no PSP and may be charged through any PSP its vault reaches: saved through one gateway and collected again, it pays through the second by the vault's proxy"
     },
     {
       "id": "OR-J12-S91",
@@ -6440,12 +6440,17 @@
     {
       "id": "OR-J12-S92",
       "journey": "J12",
-      "name": "A card its vault reports gone is removed: charging it is refused, a finding names it, and the membership it paid is not canceled"
+      "name": "A card its vault reports gone in a signed webhook is removed: charging it is refused, a finding names it, and the membership it paid is not canceled; a delivery its signature does not cover changes nothing"
     },
     {
       "id": "OR-J12-S93",
       "journey": "J12",
       "name": "Billing details given with a card are shown back and stored typed; a customer edit replaces a given field, clears an empty one and keeps an absent one"
+    },
+    {
+      "id": "OR-J12-S94",
+      "journey": "J12",
+      "name": "A card removal set aside before it ran keeps a platform card from export, and the person's retry revives the same removal, which erases the card"
     }
   ]
 }

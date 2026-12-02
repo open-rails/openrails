@@ -213,6 +213,9 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		if err == nil {
 			return nil
 		}
+		if !errors.Is(err, charge.ErrPSPCannotCharge) {
+			return err
+		}
 		refused = err
 	}
 	return refused

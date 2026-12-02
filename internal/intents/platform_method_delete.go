@@ -108,7 +108,7 @@ func (h *PlatformMethodDeleteHandler) resolve(ctx context.Context, in gen.Billin
 	if current.Status != StatusInFlight && current.Status != StatusUnknownNeedsVerify {
 		return Ambiguous("platform card removal is not claimed")
 	}
-	if err := h.checkFence(ctx, current, p); err != nil {
+	if err := h.checkRemoval(ctx, current, p); err != nil {
 		return Ambiguous("accepted platform card removal no longer matches its card")
 	}
 	configuration := merchants.Of(h.DB)

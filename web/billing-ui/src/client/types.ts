@@ -339,7 +339,7 @@ export const paymentMethodSchema = z.object({
     })
     .nullish(),
   rail: z.string().nullish(),
-  /** The PSP holding the card; null for a card a custodian holds. */
+  /** The PSP whose own vault holds the card, the only one that charges it; null for a neutral vault's card. */
   psp_id: z.string().nullish(),
   card: cardSummarySchema.nullish(),
   billing_details: billingDetailsSchema.nullish(),

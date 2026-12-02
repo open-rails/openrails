@@ -1169,12 +1169,15 @@ CREATE TABLE billing.payment_methods (
         capture IS NULL
         OR (custodian = 'hyperswitch' AND jsonb_typeof(capture) = 'object' AND octet_length(capture::text) <= 16384)
     ),
+    -- billing.BillingDetails: known keys only, every leaf a non-empty string.
     CONSTRAINT payment_methods_billing_details_check CHECK (
-        jsonb_typeof(billing_details) = 'object'
+        jsonb_typeof(billing_details) = 'object' AND billing_details <> '{}'::jsonb
         AND billing_details - ARRAY['name', 'email', 'phone', 'address'] = '{}'::jsonb
+        AND NOT jsonb_path_exists(billing_details - 'address', 'strict $.* ? (@.type() != "string" || @ == "")')
         AND CASE WHEN billing_details ? 'address' THEN jsonb_typeof(billing_details -> 'address') = 'object'
-            AND (billing_details -> 'address') - ARRAY['line1', 'line2', 'city', 'state', 'postal_code', 'country'] = '{}'::jsonb ELSE true END
-        AND NOT jsonb_path_exists(billing_details, 'strict $.** ? (@.type() != "object" && @.type() != "string" || @ == "")')
+            AND billing_details -> 'address' <> '{}'::jsonb
+            AND (billing_details -> 'address') - ARRAY['line1', 'line2', 'city', 'state', 'postal_code', 'country'] = '{}'::jsonb
+            AND NOT jsonb_path_exists(billing_details -> 'address', 'strict $.* ? (@.type() != "string" || @ == "")') ELSE true END
     ),
     CONSTRAINT payment_methods_card_expiry_pair_check CHECK ((card_exp_month IS NULL) = (card_exp_year IS NULL)),
     CONSTRAINT payment_methods_setup_ref_check CHECK ((status = 'requires_action') = (setup_ref IS NOT NULL) AND setup_ref <> ''),

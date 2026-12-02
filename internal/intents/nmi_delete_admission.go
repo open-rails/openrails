@@ -42,7 +42,7 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 			return err
 		}
 		prior, err := store.GetByIdempotencyKey(ctx, p.IdempotencyKey)
-		if err == nil {
+		if err == nil && !revivable(prior) {
 			accepted, err := decodeNMIVaultDeletePayload(prior)
 			if err != nil {
 				return err
@@ -55,7 +55,7 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 			row = prior
 			return nil
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if err := paymentmethods.LockNativeVault(ctx, q, p.MerchantID, p.PspID, terms.RailCustomerRef); err != nil {

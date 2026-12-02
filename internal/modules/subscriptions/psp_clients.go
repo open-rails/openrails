@@ -58,8 +58,10 @@ func ValidatePaymentMethodProviderAccount(ctx context.Context, q *gen.Queries, p
 	if pm == nil || sub == nil {
 		return errors.New("payment method and subscription are required")
 	}
-	if err := charge.MayChargeCard(ctx, q, sub.MerchantID, pm, sub.PspID); err != nil {
+	if err := charge.MayChargeCard(ctx, q, sub.MerchantID, pm, sub.PspID); errors.Is(err, charge.ErrPSPCannotCharge) {
 		return fmt.Errorf("%w: %w; card re-entry on the active provider is required", ErrPaymentMethodProviderAccountMismatch, err)
+	} else if err != nil {
+		return err
 	}
 	return nil
 }

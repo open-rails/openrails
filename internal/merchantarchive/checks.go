@@ -445,12 +445,16 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID) e
 	if err := validateSaleReferences(ctx, tx, id); err != nil {
 		return err
 	}
-	// Stored platform cards require a custody export. Erased cards retain their billing history.
-	if err := refuseRowsAs(ctx, tx, id, "platform_cards", "payment_methods", `custodian='platform' AND status<>'removed' AND NOT (
- status IN ('closed','replaced') AND EXISTS (
+	// Stored platform cards require a custody export. A card leaves the vault
+	// only by its removal's confirmed erasure, or as one the vault reported gone
+	// (removed with no removal at all). Erased cards retain their billing history.
+	if err := refuseRowsAs(ctx, tx, id, "platform_cards", "payment_methods", `custodian='platform' AND NOT EXISTS (
  SELECT 1 FROM billing.provider_intents d WHERE d.merchant_id=payment_methods.merchant_id
  AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text
- AND d.intent_type='platform_method_delete' AND d.status='succeeded'))`); err != nil {
+ AND d.intent_type='platform_method_delete' AND d.status='succeeded')
+ AND NOT (status='removed' AND NOT EXISTS (
+ SELECT 1 FROM billing.provider_intents d WHERE d.merchant_id=payment_methods.merchant_id
+ AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text))`); err != nil {
 		return err
 	}
 	cardCaptureInvalid, err := gen.New(tx).CountInvalidPaymentMethodCaptureReferences(ctx, id.UUID())

@@ -180,7 +180,7 @@ type custodianProbeWire struct {
 }
 
 func (w custodianProbeWire) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Host == "api.basistheory.com" || r.URL.Host == "api.test.basistheory.com" {
+	if r.URL.Host == "api.basistheory.com" || r.URL.Host == "api.test.basistheory.com" || r.URL.Host == "cdn.basistheory.com" {
 		return w.loopback.RoundTrip(r)
 	}
 	return w.wire.RoundTrip(r)

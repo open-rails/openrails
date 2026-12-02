@@ -66,7 +66,7 @@ func (h *HyperSwitchMethodDeleteHandler) admit(ctx context.Context, store *Store
 		}
 		scoped := store.withTxDB(d)
 		prior, err := scoped.GetByIdempotencyKey(ctx, key)
-		if err == nil {
+		if err == nil && !revivable(prior) {
 			p, err := DecodeHyperSwitchMethodDelete(prior)
 			if err != nil {
 				return err
@@ -77,7 +77,7 @@ func (h *HyperSwitchMethodDeleteHandler) admit(ctx context.Context, store *Store
 			operation = prior
 			return nil
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		handle := paymentmethods.CustodianHandle{Custodian: pm.CustodianID, Method: pm.RailMethodRef}
@@ -134,7 +134,7 @@ func (h *HyperSwitchMethodDeleteHandler) admit(ctx context.Context, store *Store
 	return operation, err
 }
 
-func (h *HyperSwitchMethodDeleteHandler) checkFence(ctx context.Context, in gen.BillingProviderIntent, p HyperSwitchMethodDeletePayload) error {
+func (h *HyperSwitchMethodDeleteHandler) checkRemoval(ctx context.Context, in gen.BillingProviderIntent, p HyperSwitchMethodDeletePayload) error {
 	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.CustomerID}); err != nil {

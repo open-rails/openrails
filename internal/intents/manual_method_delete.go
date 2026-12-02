@@ -48,6 +48,13 @@ func methodDeleteKeyMatches(key string, id uuid.UUID) bool {
 	return id != uuid.Nil && key == MethodDeleteKey(id)
 }
 
+// revivable reports a removal a person's retry starts again: one set aside
+// (superseded) or expired before it finished. Admitting it again revives the
+// same operation (EnqueueProviderIntent).
+func revivable(in gen.BillingProviderIntent) bool {
+	return in.Status == StatusSuperseded || in.Status == StatusExpired
+}
+
 // removalOf reports whether in is the admitted removal of card: its key names
 // the card, and the admission ended the card (removalEnds).
 func removalOf(in gen.BillingProviderIntent, card gen.BillingPaymentMethod) bool {

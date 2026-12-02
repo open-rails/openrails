@@ -286,13 +286,13 @@ func TestPaymentMethodContracts(t *testing.T) {
 		var methods billing.ListPage[billing.PaymentMethod]
 		require.NoError(t, json.Unmarshal(raw, &methods))
 		require.Len(t, methods.Items, 1)
-		parked := methods.Items[0]
-		require.Len(t, parked.Mandates, len(saved.Mandates), "an unconfirmed erasure keeps the card's agreements")
-		for i, m := range parked.Mandates {
+		pending := methods.Items[0]
+		require.Len(t, pending.Mandates, len(saved.Mandates), "an unconfirmed erasure keeps the card's agreements")
+		for i, m := range pending.Mandates {
 			require.Equal(t, saved.Mandates[i].ID, m.ID)
 			require.Equal(t, billing.MandateActive, m.Status)
 		}
-		require.False(t, parked.DefaultEligible, "a removed card is not offered as a default")
+		require.False(t, pending.DefaultEligible, "a removed card is not offered as a default")
 		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: saved.ID})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"default_payment_method_invalid"`)

@@ -109,8 +109,13 @@ func confirmationSnapshot(ctx context.Context, d *db.DB, sub *models.Subscriptio
 	if err != nil {
 		return p, false, err
 	}
-	if method.CustomerID != sub.CustomerID || method.Custodian != models.CustodianNMI || !paymentmethods.Chargeable(method) || method.Rail != string(sub.Rail) || charge.MayCharge(ctx, d.Gen(ctx), method, sub.PspID) != nil {
+	if method.CustomerID != sub.CustomerID || method.Custodian != models.CustodianNMI || !paymentmethods.Chargeable(method) || method.Rail != string(sub.Rail) {
 		return p, false, nil
+	}
+	if err := charge.MayCharge(ctx, d.Gen(ctx), method, sub.PspID); errors.Is(err, charge.ErrPSPCannotCharge) {
+		return p, false, nil
+	} else if err != nil {
+		return p, false, err
 	}
 	instrument := charge.FreezeInstrument(method, sub.PspID)
 	if instrument.RailCustomerRef == "" {

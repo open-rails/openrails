@@ -11,7 +11,7 @@ agreement, and keeps each card true to its vault.
 
 - **Payment method** (`payment_methods`): one stored card, with `rail`, its custodian (`custodian_id`, and `custodian` its kind), `psp_id` when that custodian is a PSP's own vault, and the `billing_details` the customer gave with it (`billing.BillingDetails`, a typed column).
 - **Custodian** (`custodians`): the vault holding a card; every card has one. A PSP's own vault (`nmi`, `stripe`) is created with its PSP and bound to it (`custodians.psp_id`): only that PSP charges its cards, so a card in NMI gateway A's vault is never charged through gateway B. A neutral vault (`basis_theory`, `hyperswitch`, or `platform`, the deployment's vault, one partition per merchant) is declared by key and bound to no PSP: any PSP of the merchant on a rail it reaches, in its money class, may charge its cards. Each kind is a `custodians.Custodian` (bound or not, the rails it reaches, how a charge presents its card, the operation that erases one, whether it is asked for reissues); a merchant declares neutral custodians of a kind.
-- **Chargers**: `charge.Chargers` answers from a card's record which PSPs may charge it. Routing, renewals, dunning, retries and moves of a subscription onto a card ask `charge.MayCharge`, which refuses any other PSP with `409 payment_method_psp_mismatch` (`charge.ErrPSPCannotCharge`) before any provider call. The database holds a card's `custodian` and `psp_id` equal to its custodian's kind and PSP (`payment_methods_custodian_id_custodian_fkey`, `payment_methods_custodian_id_psp_id_fkey`, `payment_methods_psp_vault_check`).
+- **Who may charge a card**: `charge.MayCharge` answers from the card's record. Routing, renewals, dunning, retries and moves of a subscription onto a card ask it; it refuses any other PSP with `409 payment_method_psp_mismatch` (`charge.ErrPSPCannotCharge`) before any provider call. The database holds a card's `custodian` and `psp_id` equal to its custodian's kind and PSP (`payment_methods_custodian_id_custodian_fkey`, `payment_methods_custodian_id_psp_id_fkey`, `payment_methods_psp_vault_check`).
 - **Card storage**: a card PSP's `custodian`, where the cards it takes are held: its own vault, a declared custodian of its environment, or `platform`. A PSP's `takes_new_payments` decides whether new checkouts may use it.
 - **`card_entry`**: an NMI PSP setting: `browser` (a Collect.js token, the default) or `server` (the card is posted to OpenRails).
 - **Status**: `requires_action`, `active`, then `closed`, `replaced` or `removed`; chargeable only when `active` (`paymentmethods.Chargeable`). A card's state is its status: nothing else on the row stops a charge.
@@ -93,7 +93,7 @@ When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new defau
 `DeletePaymentMethod` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved
 operation or an in-flight charge uses the card. The customer's own removal is admitted against the
 destructive-action breaker with its operation, which counts it; a staff or host removal is admitted as
-`delete_payment_method` instead. The removal is one request-only operation per card, keyed `payment_method_delete:<card id>`, so a person's retry finds and reuses it, never a second. Its type is the card's custodian's (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`, `custodians.Custodian.DeleteOperation`). The transaction that admits it ends the card (`RemovePaymentMethodForDeletion`): a live card is `removed` and stops being the default, one already final keeps its status. The operation then verifies and erases the card from its vault; on the provider's confirmation its mandates end and the card leaves the customer's list. The row stays, and an erased handle cannot be saved again. A removal the merchant's readonly writes hold waits on `merchant.readonly`; raising the writes runs it once, as the request it was, with no new request.
+`delete_payment_method` instead. The removal is one request-only operation per card, keyed `payment_method_delete:<card id>`, so a person's retry finds and reuses it, never a second; one set aside (`CancelProviderIntents`) or expired before it ran is admitted again and revived. Its type is the card's custodian's (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`, `custodians.Custodian.DeleteOperation`). The transaction that admits it ends the card (`RemovePaymentMethodForDeletion`): a live card is `removed` and stops being the default, one already final keeps its status. The operation then verifies and erases the card from its vault; on the provider's confirmation its mandates end and the card leaves the customer's list. The row stays, and an erased handle cannot be saved again. A removal the merchant's readonly writes hold waits on `merchant.readonly`; raising the writes runs it once, as the request it was, with no new request.
 
 An NMI removal that NMI cannot confirm under the key that saw the card answers `needs_support`, and no retry finishes it. Its stuck finding names the command that does: `openrails intents resolve --merchant id:<merchant> --intent <pin_ reference> --receipt <vault id> --reason <evidence>`.
 
@@ -155,6 +155,7 @@ Checks:
 - OR-J12-S91: a person retrying a card removal reuses its operation.
 - OR-J12-S92: a card its vault reports gone stops charging with a finding and cancels nothing.
 - OR-J12-S93: billing details round-trip through the customer edit.
+- OR-J12-S94: a removal set aside keeps a platform card from export until a retry revives it and erases the card.
 
 ### 3. Exact money
 
@@ -231,7 +232,7 @@ Checks:
 
 ## Tests
 
-- J12: OR-J12-S01 to S04, S15 (`TestPaymentMethodContracts`), S05 (`TestFinancialFailures`), S06 (`TestMerchantOwnedBasisTheoryCardLifecycle`), S07, S71 (`TestMerchantCardRemoval`), S08 to S11, S30 (`TestStoredCardRefresh`), S20 to S22 (`TestNMIAccountUpdater`), S12, S14, S16 (`TestCardGuard`), S13 (`TestStripeCustomerPerAccount`), S70 (`TestInvoiceExpiryClock`), S89 to S93 (`TestCardCustody`).
+- J12: OR-J12-S01 to S04, S15 (`TestPaymentMethodContracts`), S05 (`TestFinancialFailures`), S06 (`TestMerchantOwnedBasisTheoryCardLifecycle`), S07, S71 (`TestMerchantCardRemoval`), S08 to S11, S30 (`TestStoredCardRefresh`), S20 to S22 (`TestNMIAccountUpdater`), S12, S14, S16 (`TestCardGuard`), S13 (`TestStripeCustomerPerAccount`), S70 (`TestInvoiceExpiryClock`), S89 to S94 (`TestCardCustody`).
 - Custody and imports: OR-J06-S06 (`TestMerchantCustodyConfiguration`), OR-J38-S36 (`TestCardGuard`).
 - Agreements: OR-J14-S06 (`TestRenewalAgreements`), OR-J17-S04 (`TestCancellationRecoveryContracts`), OR-J26-S58 (`TestUsageBillingContracts`), OR-J16-S02 (`TestDunning`: a healthy card does not revive a terminal decline).
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
@@ -26,33 +27,11 @@ var ErrPSPCannotCharge = apperr.New(http.StatusConflict, billing.CodePaymentMeth
 // holding it.
 var ErrNoRoute = errors.New("no single PSP can charge this card")
 
-// Chargers are the PSPs that may charge card, from its record: the PSP whose
-// own vault holds it, else every PSP of the merchant, archived or not, on a
-// rail its neutral vault reaches and in the vault's money class. Routing,
-// renewals, dunning, retries and card moves ask it (MayCharge).
-func Chargers(ctx context.Context, q *gen.Queries, card gen.BillingPaymentMethod) ([]uuid.UUID, error) {
-	if card.PspID != nil {
-		return []uuid.UUID{*card.PspID}, nil
-	}
-	vault, custodian, err := neutralVault(ctx, q, card)
-	if err != nil {
-		return nil, err
-	}
-	psps, err := q.ListPSPsForMerchant(ctx, card.MerchantID)
-	if err != nil {
-		return nil, err
-	}
-	var out []uuid.UUID
-	for _, psp := range psps {
-		if reaches(vault, custodian, psp) {
-			out = append(out, psp.ID)
-		}
-	}
-	return out, nil
-}
-
-// MayCharge refuses, with ErrPSPCannotCharge, a charge of card through a PSP
-// Chargers does not name.
+// MayCharge answers from card's record whether psp may charge it: the PSP
+// whose own vault holds it alone, else any PSP of the merchant, archived or
+// not, on a rail its neutral vault reaches and in the vault's money class.
+// Routing, renewals, dunning, retries and card moves ask it; any other PSP is
+// refused with ErrPSPCannotCharge, a failed read is returned as it is.
 func MayCharge(ctx context.Context, q *gen.Queries, card gen.BillingPaymentMethod, psp uuid.UUID) error {
 	if card.PspID != nil {
 		if *card.PspID != psp {
@@ -65,6 +44,9 @@ func MayCharge(ctx context.Context, q *gen.Queries, card gen.BillingPaymentMetho
 		return err
 	}
 	row, err := q.GetPSP(ctx, gen.GetPSPParams{MerchantID: card.MerchantID, ID: psp})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
 	if err != nil || !reaches(vault, custodian, row) {
 		return fmt.Errorf("%w: card %s's %s vault is not reached by PSP %s", ErrPSPCannotCharge, card.ID, card.Custodian, psp)
 	}

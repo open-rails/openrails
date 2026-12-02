@@ -489,6 +489,8 @@ func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Cont
 	if found && prior.Status == StatusSucceeded {
 		return methodDeleteOutcome(prior), nil
 	}
+	// A removal set aside or expired is admitted again, which revives it.
+	found = found && !revivable(prior)
 	// The card's custodian names the operation that erases it.
 	custodian, ok := custodians.Of(pm.Custodian)
 	if !ok {
@@ -664,9 +666,10 @@ func (t *PaymentMethodDeleteThrough) admitStaffDeletion(ctx context.Context, pm 
 	}
 	// The canonical admission below validates the old row's frozen ownership.
 	// Retrying an existing deletion resumes that command without spending again.
-	if _, err := store.GetByIdempotencyKey(ctx, MethodDeleteKey(pm.ID)); err == nil {
+	// A removal set aside or expired is admitted again before it is revived.
+	if prior, err := store.GetByIdempotencyKey(ctx, MethodDeleteKey(pm.ID)); err == nil && !revivable(prior) {
 		return ctx, nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return ctx, err
 	}
 	command, err := destructive.CommandFromContext(ctx, destructive.DeletePaymentMethod, pm.ID.String(), "method-delete:"+pm.ID.String(), struct {

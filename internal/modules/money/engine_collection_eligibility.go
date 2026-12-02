@@ -84,8 +84,10 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 	if method.CustomerID != sub.CustomerID || method.Rail != string(sub.Rail) || !paymentmethods.Chargeable(method) {
 		return unusable(errors.New("engine recurring method is not qualified for this obligation"))
 	}
-	if err := charge.MayCharge(ctx, q, method, sub.PspID); err != nil {
+	if err := charge.MayCharge(ctx, q, method, sub.PspID); errors.Is(err, charge.ErrPSPCannotCharge) {
 		return unusable(err)
+	} else if err != nil {
+		return readFailure(err)
 	}
 	configuration := merchants.Of(s.db)
 	if configuration == nil {
