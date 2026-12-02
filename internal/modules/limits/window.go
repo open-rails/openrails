@@ -1,5 +1,5 @@
 // Package limits is the usage-limit model: declared limits, the capacity
-// products and overrides give a customer, and its windows, which the server
+// products give a customer, and its windows, which the server
 // clock identifies.
 package limits
 
@@ -33,7 +33,6 @@ type Window struct {
 type Stored struct {
 	StartsAt  time.Time
 	EndsAt    *time.Time
-	Adjusted  int64
 	ReachedAt *time.Time
 	UpdatedAt time.Time
 }

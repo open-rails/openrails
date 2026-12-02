@@ -43,8 +43,8 @@ var pendingActionsRoutes = []Route{
 			"a change kind or what raised them.",
 		Query: billing.ProposalListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Finding]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListProposals)},
 	{Method: POST, Path: "/v1/merchant/pending-actions/proposals/approve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ApproveProposals", Level: LevelUpdate, Permission: needPendingActions, Person: true, IdempotencyKey: true,
-		Doc: "ApproveProposals applies 1 to 100 proposals, each in its own transaction, under one approval run " +
-			"that `openrails undo-run` reverses. Only a person signed in, or the in-process host, approves; " +
+		Doc: "ApproveProposals applies 1 to 100 proposals, each in its own transaction, and records one approval run. " +
+			"Only a person signed in, or the in-process host, approves; " +
 			"a change that refunds, revokes or cancels also needs merchant:customer:manage. idempotencyKey is " +
 			"required: a retry with it answers the first call's results.",
 		Request: billing.ApproveProposalsParams{}, Responses: []Reply{{200, billing.ProposalResults{}}}, Errors: codes("finding_not_actionable", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "person_required", "service_unavailable"), Bind: func(e *Env) router.Handler { return h(handlers.ApproveProposals(e.staffCan)) }},

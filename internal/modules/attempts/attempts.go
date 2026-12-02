@@ -98,6 +98,8 @@ type Attempt struct {
 	SubscriptionID, PaymentMethodID, PaymentID, ProviderIntentID *uuid.UUID
 	// InvoiceID is the invoice the attempt tried to pay.
 	InvoiceID *uuid.UUID
+	// CheckoutSessionID is the purchase the attempt tried to pay.
+	CheckoutSessionID *uuid.UUID
 	// Step keys an operation's attempts that carry no transaction id.
 	Step      string
 	TokenType string
@@ -174,7 +176,7 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 		Kind: string(a.Kind), Owner: string(OwnerNone), CardEntry: "saved", Source: "openrails", ObservedVia: "response",
 		Amount: a.Amount, Currency: optional(strings.ToUpper(a.Currency)), AttemptedAt: a.At.UTC(),
 		SubscriptionID: a.SubscriptionID, PaymentMethodID: a.PaymentMethodID, PaymentID: a.PaymentID,
-		ProviderIntentID: a.ProviderIntentID, Step: a.Step, InvoiceID: a.InvoiceID,
+		ProviderIntentID: a.ProviderIntentID, Step: a.Step, InvoiceID: a.InvoiceID, CheckoutSessionID: a.CheckoutSessionID,
 		TransactionID: optional(a.TransactionID), ResponseText: optional(truncate(a.Answer.Text, 128)),
 		ClientNetwork: optional(a.ClientNetwork),
 	}

@@ -107,7 +107,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 -- name: CompleteCheckoutSession :execrows
 UPDATE billing.checkout_sessions
 SET status = 'complete', payment_status = 'succeeded', invoice_id = sqlc.arg(invoice_id)::uuid,
-    payment_id = sqlc.narg(payment_id)::uuid, last_payment_error = NULL,
+    payment_id = sqlc.narg(payment_id)::uuid, payment_method_id = sqlc.narg(payment_method_id)::uuid, last_payment_error = NULL,
     completed_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status IN ('open', 'expired') AND invoice_id IS NULL;
@@ -169,3 +169,36 @@ SET submitted_at = coalesce(submitted_at, sqlc.arg(now)::timestamptz),
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'open'
   AND expires_at > sqlc.arg(now)::timestamptz;
+
+-- name: DeleteExpiredUnattemptedCheckouts :execrows
+DELETE FROM billing.checkout_sessions c
+WHERE (c.merchant_id, c.id) IN (
+    SELECT pending.merchant_id, pending.id
+    FROM billing.checkout_sessions pending
+    WHERE pending.merchant_id = sqlc.arg(merchant_id)::uuid AND pending.status = 'expired'
+      AND pending.payment_id IS NULL AND pending.attempt_id IS NULL
+      AND pending.expired_at < sqlc.arg(before)::timestamptz
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.collection_attempts ca
+          WHERE ca.merchant_id = pending.merchant_id AND ca.checkout_session_id = pending.id
+      )
+    ORDER BY pending.expired_at
+    LIMIT sqlc.arg(row_limit)::int
+);
+
+-- name: SettleCheckoutCollectionAttempt :execrows
+-- Once the provider proves that money moved, retain that receipt even for an
+-- expired or declined attempt. Another sale never replaces its first receipt.
+UPDATE billing.collection_attempts
+SET status = 'succeeded', payment_id = sqlc.arg(payment_id)::uuid,
+    transaction_id = sqlc.arg(transaction_id)::text, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
+  AND status <> 'succeeded' AND deleted_at IS NULL;
+
+-- name: GetCheckoutSessionMerchant :many
+SELECT checkout.merchant_id
+FROM billing.checkout_sessions checkout
+JOIN billing.merchants m ON m.id = checkout.merchant_id
+WHERE checkout.id = sqlc.arg(id)::uuid AND m.deleted_at IS NULL AND m.status = 'active'
+LIMIT 2;

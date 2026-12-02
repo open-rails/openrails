@@ -228,11 +228,12 @@ func TestCustomerBindingContracts(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, status, string(raw))
 		status, raw = w.request(t, http.MethodGet, "/v1/network/links", w.AliceToken, nil)
 		require.Equal(t, http.StatusNotFound, status, string(raw), "the removed hosted account route is not a fallback enrollment path")
-		// A merchant with an open invoice still bills: its operator withdraws it first.
+		removeMerchant := map[string]any{"Op": "host-delete", "Merchant": w.Merchants["alpha"].ID.String()}
+		require.Contains(t, w.hostResult(t, removeMerchant, nil), "open invoices")
 		voided, err := w.alpha.VoidInvoice(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, voided.Status)
-		require.Empty(t, w.hostResult(t, map[string]any{"Op": "host-delete", "Merchant": w.Merchants["alpha"].ID.String()}, nil))
+		require.Empty(t, w.hostResult(t, removeMerchant, nil))
 		status, raw = w.request(t, http.MethodGet, path, w.AliceToken, nil)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), "merchant_unresolved")

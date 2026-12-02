@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/purchasedcredits"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -139,12 +138,6 @@ func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *models.Paym
 	if remaining <= 0 || svc.ValidateRefund(ctx, payment, remaining) != nil {
 		return nil, nil
 	}
-	// Credits bought and spent cannot be given back.
-	if err := purchasedcredits.New(d, clock).ValidateRefund(ctx, payment.ID, remaining); errors.Is(err, billing.ErrConflict) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
 	if _, _, _, err := RefundIntentFor(payment, fraudWarningRefundKey); err != nil {
 		return nil, nil
 	}
@@ -166,7 +159,7 @@ func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *models.Paym
 // payment; it answers the intent key and the reservation, or "" when the rail
 // cannot refund automatically or nothing remains.
 func queueFullRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
-	if payment.Rail == models.RailCCBill || payment.PspID == nil {
+	if payment.Rail == models.RailCCBill || payment.Rail == models.RailSolana || payment.PspID == nil {
 		return "", uuid.Nil, nil
 	}
 	svc := payments.NewPaymentService(d, clock)

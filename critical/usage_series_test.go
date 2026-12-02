@@ -299,12 +299,13 @@ func TestUsageSeries(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S83/a-late-item-whose-limit-window-ended-settles-and-counts-toward-no-window", func(t *testing.T) {
-		w := newWorld(t, spendCap(billing.BudgetWindow{Key: "hourly", WindowSeconds: 3600, Limit: 1_000_000, Currency: "USD"}))
+		w := newWorld(t)
+		setTierSpendLimit(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetWeek})
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
-		// A gate's item admitted two days ago, its first sync lost, sent again
-		// now: its hourly spend window is long over.
-		admitted := w.clock.Now().Add(-48 * time.Hour)
+		// A gate's item admitted eight days ago, its first sync lost, sent
+		// again now: its calendar spend window is over.
+		admitted := w.clock.Now().Add(-8 * 24 * time.Hour)
 		late := usageInput(customer, "late", 2)
 		late.OccurredAt, late.AdmittedAt = admitted, ptr(admitted)
 		settleUsage(t, w.alpha, leaseMintedAt(admitted), numbered(1, late)...)

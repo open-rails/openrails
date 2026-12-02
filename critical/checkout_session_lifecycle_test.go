@@ -77,4 +77,147 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, host.Events, 2)
 	})
+	t.Run("OR-J08-S77/a-card-decline-and-a-later-success-keep-distinct-checkout-receipts", func(t *testing.T) {
+		a, provider := newPaymentWorld(t)
+		price := uniqueSale(t, a, "session-card")
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var session billing.CheckoutSession
+		require.NoError(t, json.Unmarshal(raw, &session))
+		base := "/v1/me/checkout-sessions/" + session.ID.String()
+		pay := func(key, token string) (int, []byte) {
+			t.Helper()
+			input := billing.PayInvoiceParams{ExpectedTotal: session.Total, Payment: billing.InvoicePaymentParams{Token: token}}
+			return a.request(t, http.MethodPost, base+"/pay", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+		}
+		receipt := func(key string) billing.CollectionAttempt {
+			t.Helper()
+			status, raw := a.request(t, http.MethodGet, base+"/collection-attempt", a.aliceToken, nil, map[string]string{"Idempotency-Key": key})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var result billing.CollectionAttempt
+			require.NoError(t, json.Unmarshal(raw, &result))
+			require.Equal(t, &session.ID, result.CheckoutSessionID)
+			require.Nil(t, result.InvoiceID)
+			return result
+		}
+		decline := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4002", Decline: "insufficient_funds"})
+		status, raw = pay("checkout-declined", decline)
+		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+		var failure struct {
+			Error struct {
+				CheckoutSession *billing.CheckoutSession `json:"checkout_session"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &failure))
+		require.NotNil(t, failure.Error.CheckoutSession)
+		require.Equal(t, billing.CheckoutSessionOpen, failure.Error.CheckoutSession.Status)
+		require.NotNil(t, failure.Error.CheckoutSession.Payment.LastPaymentError)
+		declined := receipt("checkout-declined")
+		require.Equal(t, "failed", declined.State)
+		require.Empty(t, provider.effects(t))
+
+		success := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+		status, raw = pay("checkout-succeeded", success)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, json.Unmarshal(raw, &session))
+		require.Equal(t, billing.CheckoutSessionComplete, session.Status)
+		require.NotNil(t, session.InvoiceID)
+		require.NotNil(t, session.Payment.PaymentID)
+		status, raw = pay("checkout-succeeded", success)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Len(t, provider.effects(t), 1)
+		require.Equal(t, declined, receipt("checkout-declined"))
+		paid := receipt("checkout-succeeded")
+		require.Equal(t, "succeeded", paid.State)
+		require.Equal(t, session.Payment.PaymentID, paid.PaymentID)
+	})
+
+	t.Run("OR-J08-S78/a-late-ccbill-sale-settles-only-a-buyable-checkout", func(t *testing.T) {
+		for _, held := range []bool{false, true} {
+			name := "still-buyable"
+			if held {
+				name = "already-bought-by-card"
+			}
+			t.Run(name, func(t *testing.T) {
+				a, provider, lines, page := ccbillMembership(t)
+				const amount = 10_000_000
+				const checkoutPath = "/v1/me/checkout-sessions"
+				status, raw := a.request(t, http.MethodPost, checkoutPath, a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines})
+				require.Equal(t, http.StatusCreated, status, string(raw))
+				var session billing.CheckoutSession
+				require.NoError(t, json.Unmarshal(raw, &session))
+				path := checkoutPath + "/" + session.ID.String()
+				pay := billing.PayInvoiceParams{ExpectedTotal: amount, Payment: billing.InvoicePaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}
+				status, raw = a.request(t, http.MethodPost, path+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "late-ccbill"})
+				require.Equal(t, http.StatusOK, status, string(raw))
+				reservation := ccbillReservation(t, raw)
+				require.NotEmpty(t, reservation)
+				status, raw = a.request(t, http.MethodPost, path+"/expire", a.aliceToken, nil)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				require.NoError(t, json.Unmarshal(raw, &session))
+				require.Equal(t, billing.CheckoutSessionExpired, session.Status)
+				require.Nil(t, session.InvoiceID)
+				if held {
+					card := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+					status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{
+						Lines: lines, ExpectedTotal: ptr(int64(amount)), Payment: &billing.InvoicePaymentParams{Token: card},
+					}, map[string]string{"Idempotency-Key": "replacement-card"})
+					require.Equal(t, http.StatusCreated, status, string(raw))
+				}
+				sale := ccbillLateSale(a, reservation, "0778899001122334461", "0812233445566778831")
+				for range 2 {
+					status, body := ccbillNotice(t, a, "NewSaleSuccess", sale)
+					require.Equal(t, http.StatusOK, status, body)
+				}
+				status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				require.NoError(t, json.Unmarshal(raw, &session))
+				require.NotNil(t, session.Payment.PaymentID)
+				retried, err := a.alpha.GetPayment(t.Context(), *session.Payment.PaymentID)
+				require.NoError(t, err)
+				require.Equal(t, sale["transactionId"], retried.TransactionID)
+				subscription := onlySubscription(t, a.alpha, customerOf(a.alice))
+				if held {
+					require.Equal(t, billing.CheckoutSessionExpired, session.Status)
+					require.Nil(t, session.InvoiceID)
+					require.Equal(t, &session.ID, retried.CheckoutSessionID)
+					require.Nil(t, retried.InvoiceID)
+					require.Equal(t, billing.RailStripe, subscription.Rail)
+					late, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.checkout_session.late_payment"})
+					require.NoError(t, err)
+					require.Len(t, late.Items, 1)
+				} else {
+					require.Equal(t, billing.CheckoutSessionComplete, session.Status)
+					require.NotNil(t, session.InvoiceID)
+					require.Equal(t, session.InvoiceID, retried.InvoiceID)
+					require.Equal(t, billing.RailCCBill, subscription.Rail)
+				}
+			})
+		}
+	})
+	t.Run("OR-J08-S79/the-expiry-pass-releases-claims-on-an-unpaid-checkout", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		fleet := quietFleet(t, a.world)
+		price := uniqueSale(t, a, "session-expiry")
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price}}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var session billing.CheckoutSession
+		require.NoError(t, json.Unmarshal(raw, &session))
+		path := "/v1/me/checkout-sessions/" + session.ID.String()
+		advanceTo(a.world, session.ExpiresAt.Add(time.Minute))
+		require.False(t, runPass(t, fleet))
+		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, json.Unmarshal(raw, &session))
+		require.Equal(t, billing.CheckoutSessionExpired, session.Status)
+		require.Nil(t, session.InvoiceID)
+		events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"checkout.session.expired"}, Limit: 10})
+		require.NoError(t, err)
+		require.Len(t, events.Events, 1, "the worker persisted the expiry")
+		bill := billFor(t, a, "claim-after-session-expiry", price)
+		require.Equal(t, billing.InvoiceOpen, bill.Status)
+	})
+
 }

@@ -57,9 +57,6 @@ func CancelCause(cancelType *string) string {
 // New after it.
 type Change struct {
 	Old, New *gen.BillingSubscription
-	// Undo restores what a destructive run removed: its MRR moves as a
-	// correction.
-	Undo bool
 }
 
 // ErrNoTransaction refuses MRR work outside the transaction of the write
@@ -69,8 +66,8 @@ var ErrNoTransaction = errors.New("mrr: a subscription's MRR is written in the t
 // Track records what a subscription's write changed of its MRR, in q's
 // transaction: its level now, and its customer's movements and risk episodes
 // before the transaction commits. Every writer of a subscription calls it.
-func Track(ctx context.Context, q *gen.Queries, old, new *gen.BillingSubscription, undo bool) error {
-	return TrackAll(ctx, q, []Change{{Old: old, New: new, Undo: undo}})
+func Track(ctx context.Context, q *gen.Queries, old, new *gen.BillingSubscription) error {
+	return TrackAll(ctx, q, []Change{{Old: old, New: new}})
 }
 
 // TrackAll is Track for several writes, in order.
@@ -140,8 +137,6 @@ func changeCause(c Change) (string, bool) {
 		return "", false
 	}
 	switch {
-	case c.Undo:
-		return CauseUndo, true
 	case o != nil && !sameTime(o.DeletedAt, n.DeletedAt):
 		if n.DeletedAt == nil {
 			return CauseUndo, true

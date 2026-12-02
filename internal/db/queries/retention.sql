@@ -33,7 +33,7 @@ FROM (
     (SELECT DISTINCT ca.merchant_id AS mid
        FROM billing.collection_attempts ca
       WHERE (sqlc.narg(after)::uuid IS NULL OR ca.merchant_id > sqlc.narg(after)::uuid)
-        AND ca.status = 'expired' AND ca.deleted_at IS NULL
+        AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
         AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
         AND ca.expires_at < sqlc.arg(collection_attempt_cutoff)::timestamptz
         AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
@@ -46,6 +46,17 @@ FROM (
       WHERE (sqlc.narg(after)::uuid IS NULL OR o.merchant_id > sqlc.narg(after)::uuid)
         AND o.collection_owner = 'engine' AND o.status IN ('canceled', 'expired') AND o.payment_id IS NULL AND o.attempt_id IS NULL
         AND COALESCE(o.canceled_at, o.expired_at) < sqlc.arg(unpaid_invoice_cutoff)::timestamptz
+      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
+    UNION
+    (SELECT DISTINCT c.merchant_id AS mid
+       FROM billing.checkout_sessions c
+      WHERE (sqlc.narg(after)::uuid IS NULL OR c.merchant_id > sqlc.narg(after)::uuid)
+        AND c.status = 'expired' AND c.payment_id IS NULL AND c.attempt_id IS NULL
+        AND c.expired_at < sqlc.arg(unpaid_invoice_cutoff)::timestamptz
+        AND NOT EXISTS (
+            SELECT 1 FROM billing.collection_attempts ca
+            WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
+        )
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT wh.merchant_id AS mid
@@ -96,15 +107,9 @@ FROM (
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT la.merchant_id AS mid
-       FROM billing.limit_adjustments la
+       FROM billing.limit_resets la
       WHERE (sqlc.narg(after)::uuid IS NULL OR la.merchant_id > sqlc.narg(after)::uuid)
-        AND la.created_at < sqlc.arg(replay_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT cm.merchant_id AS mid
-       FROM billing.customer_messages cm
-      WHERE (sqlc.narg(after)::uuid IS NULL OR cm.merchant_id > sqlc.narg(after)::uuid)
-        AND cm.created_at < sqlc.arg(message_cutoff)::timestamptz
+        AND la.reset_at < sqlc.arg(replay_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT lr.merchant_id AS mid
@@ -181,7 +186,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
     SELECT ca.id FROM billing.collection_attempts ca
     WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND ca.status = 'expired' AND ca.deleted_at IS NULL
+      AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
       AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
       AND ca.expires_at < sqlc.arg(cutoff)::timestamptz
       AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
@@ -265,24 +270,13 @@ WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key
     FOR UPDATE SKIP LOCKED
 );
 
--- name: DeleteLimitAdjustmentsBefore :execrows
-DELETE FROM billing.limit_adjustments a
+-- name: DeleteLimitResetsBefore :execrows
+DELETE FROM billing.limit_resets a
 WHERE (a.merchant_id, a.customer_id, a.source_id) IN (
     SELECT e.merchant_id, e.customer_id, e.source_id
-    FROM billing.limit_adjustments e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.created_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY e.created_at
-    LIMIT sqlc.arg(row_limit)::int
-    FOR UPDATE SKIP LOCKED
-);
-
--- name: DeleteCustomerMessagesBefore :execrows
-DELETE FROM billing.customer_messages m
-WHERE (m.merchant_id, m.id) IN (
-    SELECT e.merchant_id, e.id
-    FROM billing.customer_messages e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.created_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY e.created_at
+    FROM billing.limit_resets e
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.reset_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.reset_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED
 );

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -193,7 +192,7 @@ func (h *NMISaleIntentHandler) authenticationAbandoned(in gen.BillingProviderInt
 		return false
 	}
 	// A closed invoice abandons its challenge at once.
-	if p.InvoiceID != uuid.Nil && intents.EvidenceString(in, invoiceClosedKey) == "true" {
+	if intents.EvidenceString(in, invoiceClosedKey) == "true" {
 		return true
 	}
 	return h.Sale.now().After(p.AcceptedAt.Add(subscriptions.EngineAuthenticationWindow))

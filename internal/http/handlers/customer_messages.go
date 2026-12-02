@@ -5,12 +5,13 @@ import (
 	"fmt"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 )
 
 // ListCustomerMessages handles GET /v1/admin/customers/{customer_id}/messages:
@@ -30,26 +31,27 @@ func ListCustomerMessages(r *httprequest.Request) {
 		r.InternalError("customer messages unavailable", err)
 		return
 	}
-	params := gen.ListCustomerMessagesParams{MerchantID: mid.UUID(), CustomerID: customer.UUID()}
+	params := delivery.Page{ScopeID: mid.UUID(), SubjectID: customer.UUID()}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
 	if !ok {
 		return
 	}
-	params.RowLimit = pagination.Fetch(limit)
-	rows, err := r.State.DB.Gen(ctx).ListCustomerMessages(ctx, params)
+	params.Limit = pagination.Fetch(limit)
+	q := r.State.DB.Gen(ctx)
+	rows, err := db.MessageReceipts(q).List(ctx, q.DBTX(), params)
 	if err != nil {
 		r.InternalError("customer messages could not be listed", err)
 		return
 	}
-	page := pagination.Cut(rows, limit, func(m gen.BillingCustomerMessage) any { return pagination.TimeID{At: m.CreatedAt, ID: m.ID} })
+	page := pagination.Cut(rows, limit, func(m delivery.Receipt) any { return pagination.TimeID{At: m.CreatedAt, ID: m.ID} })
 	r.SuccessJSON(pagination.Map(page, customerMessageToAPI))
 }
 
-func customerMessageToAPI(m gen.BillingCustomerMessage) billing.CustomerMessage {
+func customerMessageToAPI(m delivery.Receipt) billing.CustomerMessage {
 	out := billing.CustomerMessage{
-		ID: billing.CustomerMessageID(m.ID), CustomerID: billing.CustomerID(m.CustomerID), EventID: billing.NotificationID(m.EventID),
-		EventType: m.EventType, Channel: billing.MessageChannel(m.Channel), Status: billing.MessageStatus(m.Status), Attempts: int(m.Attempts),
-		Recipient: m.Recipient, CreatedAt: m.CreatedAt.UTC(), UpdatedAt: m.UpdatedAt.UTC(),
+		ID: billing.CustomerMessageID(m.ID), CustomerID: billing.CustomerID(m.SubjectID), EventID: billing.NotificationID(m.SourceID),
+		EventType: m.Category, Channel: billing.MessageChannel(m.Channel), Status: messages.APIStatus(m.Status), Attempts: int(m.Attempts),
+		Recipient: m.Address, CreatedAt: m.CreatedAt.UTC(), UpdatedAt: m.UpdatedAt.UTC(),
 	}
 	if m.LastErrorCode != nil {
 		code := billing.MessageError(*m.LastErrorCode)

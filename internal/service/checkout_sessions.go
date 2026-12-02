@@ -203,16 +203,19 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	if err != nil {
 		return nil, false, err
 	}
-	if pay.hosted == nil {
-		return nil, false, invoices.ErrOptionMissing
-	}
 	lines, err := s.checkoutFrozenQuote(ctx, session)
 	if err != nil {
 		return nil, false, err
 	}
+	key = "pay:" + strings.TrimSpace(key)
+	if err := s.reconsentPaying(ctx, actor.Customer.UUID(), pay.method, key); err != nil {
+		return nil, false, err
+	}
 	user := &payment.CustomerIdentity{ID: session.CustomerID.String(), ClientIP: actor.ClientIP}
-	outcome, err := s.rt.CollectionAttemptService.PayCheckoutHosted(ctx, session, payment.InvoicePayInput{
-		Hosted: pay.hosted, User: user, Key: "pay:" + strings.TrimSpace(key), Prices: lines.prices, Products: lines.products,
+	identify := func(ctx context.Context, user *payment.CustomerIdentity) error { return s.identify(ctx, actor, user) }
+	outcome, err := s.rt.CollectionAttemptService.PayCheckout(ctx, session, payment.InvoicePayInput{
+		PaymentMethodID: pay.method, Card: pay.card, Hosted: pay.hosted, Solana: pay.solana,
+		User: user, Identify: identify, Key: key, Prices: lines.prices, Products: lines.products,
 	})
 	if err != nil {
 		return nil, false, err
@@ -225,7 +228,7 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	return view, outcome.Failed, err
 }
 
-func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID, p billing.ConfirmInvoiceParams) (*billing.CheckoutSession, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -236,7 +239,11 @@ func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor
 		return nil, err
 	}
 	if session.Status == string(billing.CheckoutSessionOpen) {
-		if err := s.rt.CollectionAttemptService.ConfirmCheckoutHosted(ctx, session); err != nil {
+		var signature string
+		if p.Signature != nil {
+			signature = strings.TrimSpace(*p.Signature)
+		}
+		if _, err := s.rt.CollectionAttemptService.ConfirmCheckout(ctx, session, actor.Principal, signature); err != nil {
 			return nil, err
 		}
 		session, err = s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())
@@ -263,7 +270,7 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 		return &view, nil
 	}
 	if actor != nil && actor.Present && view.Payment.Status == billing.InvoicePaymentRequiresAction {
-		action, err := s.rt.CollectionAttemptService.CheckoutHostedAction(ctx, session)
+		action, err := s.rt.CollectionAttemptService.CheckoutNextAction(ctx, session, actor.Principal, s.rt.StripeEngines())
 		if err != nil {
 			return nil, err
 		}
@@ -277,17 +284,8 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 	if err != nil {
 		return nil, err
 	}
-	for _, option := range options {
-		if option.Rail != billing.RailStripe {
-			continue
-		}
-		for _, accept := range option.Accepts {
-			if accept == "redirect" {
-				option.Accepts, option.SavedPaymentMethodIDs = []string{"redirect"}, nil
-				view.PaymentOptions = append(view.PaymentOptions, option)
-				break
-			}
-		}
+	if view.Payment.Status != billing.InvoicePaymentProcessing {
+		view.PaymentOptions = append(view.PaymentOptions, options...)
 	}
 	return &view, nil
 }

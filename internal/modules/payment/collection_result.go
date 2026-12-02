@@ -13,6 +13,9 @@ import (
 // SetCheckouts supplies the other payable that collection attempts can pay.
 func (s *CollectionAttemptService) SetCheckouts(checkouts *checkout.Service) {
 	s.checkouts = checkouts
+	if sale := s.saleService(); sale != nil {
+		sale.Checkouts = checkouts
+	}
 }
 
 func (s *CollectionAttemptService) settleCollectionAttempt(ctx context.Context, d *db.DB, attempt gen.BillingCollectionAttempt, charge invoices.Charge) (invoices.Outcome, error) {

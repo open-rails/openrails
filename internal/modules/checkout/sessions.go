@@ -268,31 +268,74 @@ func (s *Service) abandonAttempt(ctx context.Context, id *uuid.UUID) {
 
 // Expire closes an open purchase and releases its claims.
 func (s *Service) Expire(ctx context.Context, id billing.CheckoutSessionID, customer uuid.UUID) (*Session, error) {
+	if err := s.close(ctx, id.UUID(), customer, nil); err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, id, customer)
+}
+
+// ExpireDue closes due nonprocessing purchases with the same claim and attempt
+// handling as customer and merchant expiry.
+func (s *Service) ExpireDue(ctx context.Context, now time.Time, batch int32) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	for {
+		ids, err := s.database.Gen(ctx).ListDueCheckoutSessions(ctx, gen.ListDueCheckoutSessionsParams{MerchantID: mid.UUID(), Now: now, RowLimit: batch})
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := s.close(ctx, id, uuid.Nil, &now); err != nil {
+				return err
+			}
+		}
+		if len(ids) < int(batch) {
+			return nil
+		}
+	}
+}
+
+func (s *Service) close(ctx context.Context, id, customer uuid.UUID, due *time.Time) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
 	}
 	var abandoning *uuid.UUID
 	err = s.database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := s.database.NewWithPgxTx(tx).Gen(ctx)
-		row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: mid.UUID(), ID: id.UUID()})
+		row, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: mid.UUID(), ID: id})
 		if db.IsNotFound(err) || err == nil && customer != uuid.Nil && row.CustomerID != customer {
+			if due != nil {
+				return nil
+			}
 			return ErrNotFound
 		}
+		if err != nil {
+			return err
+		}
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: row.CustomerID}); err != nil {
+			return err
+		}
+		row, err = q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: mid.UUID(), ID: id})
 		if err != nil {
 			return err
 		}
 		if row.Status == string(billing.CheckoutSessionExpired) {
 			return nil
 		}
+		if due != nil && (row.Status != string(billing.CheckoutSessionOpen) ||
+			row.PaymentStatus == string(billing.InvoicePaymentProcessing) || row.ExpiresAt.After(*due)) {
+			return nil
+		}
 		abandoning, err = expire(ctx, q, row, s.now())
 		return err
 	})
-	if err != nil {
-		return nil, err
+	if err == nil {
+		s.abandonAttempt(ctx, abandoning)
 	}
-	s.abandonAttempt(ctx, abandoning)
-	return s.Get(ctx, id, customer)
+	return err
 }
 
 func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, now time.Time) (*uuid.UUID, error) {
@@ -338,6 +381,20 @@ func (s *Session) View() billing.CheckoutSession {
 		out.SuccessURL, out.CancelURL = s.SuccessUrl, s.CancelUrl
 		out.SavedPaymentMethods = s.SavedPaymentMethods != nil && *s.SavedPaymentMethods
 		out.Embedded = s.Embedded != nil && *s.Embedded
+	}
+	if len(s.LastPaymentError) > 0 {
+		var failure billing.PaymentFailure
+		if json.Unmarshal(s.LastPaymentError, &failure) == nil {
+			out.Payment.LastPaymentError = &failure
+		}
+	}
+	if s.PaymentMethodID != nil {
+		id := billing.PaymentMethodID(*s.PaymentMethodID)
+		out.Payment.PaymentMethodID = &id
+	}
+	if s.PaymentID != nil {
+		id := billing.PaymentID(*s.PaymentID)
+		out.Payment.PaymentID = &id
 	}
 	if s.InvoiceID != nil {
 		id := billing.InvoiceID(*s.InvoiceID)

@@ -299,9 +299,13 @@ SELECT merchant_id FROM (
     WHERE collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing' AND expires_at <= sqlc.arg(now)::timestamptz
       AND merchant_id > sqlc.arg(after_merchant_id)::uuid
     UNION
+    SELECT merchant_id FROM billing.checkout_sessions
+    WHERE status = 'open' AND payment_status <> 'processing' AND expires_at <= sqlc.arg(now)::timestamptz
+      AND merchant_id > sqlc.arg(after_merchant_id)::uuid
+    UNION
     SELECT merchant_id FROM billing.collection_attempts
     WHERE expires_at IS NOT NULL AND expires_at < sqlc.arg(now)::timestamptz
-      AND deleted_at IS NULL AND status IN ('created', 'requires_action')
+      AND deleted_at IS NULL AND status IN ('created', 'requires_action') AND checkout_session_id IS NULL
       AND merchant_id > sqlc.arg(after_merchant_id)::uuid
 ) due
 ORDER BY merchant_id

@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payment"
 )
@@ -20,15 +21,13 @@ import (
 // KindInvoiceExpiry is the billing pass's invoice expiry scan.
 const KindInvoiceExpiry = "openrails.invoice_expiry"
 
-// InvoiceExpiryWorker expires customer purchases past their expiry, the only
-// invoices that have one, releasing their claims, and the collection attempts
-// still waiting on their customer past theirs: it is their one expiry writer. It never touches an invoice whose payment is
-// processing: only the provider's answer ends that. It also removes card
-// saves left waiting for the bank's authentication.
+// InvoiceExpiryWorker closes overdue purchases, abandoned collection
+// attempts and card saves left waiting for the bank's authentication.
 type InvoiceExpiryWorker struct {
-	DB       *db.DB
-	Invoices *invoices.Service
-	Clock    clockwork.Clock
+	DB        *db.DB
+	Invoices  *invoices.Service
+	Checkouts *checkout.Service
+	Clock     clockwork.Clock
 }
 
 // invoiceExpiryBatch is how many merchants, invoices or attempts one read takes.
@@ -62,6 +61,11 @@ func (w InvoiceExpiryWorker) Pass(ctx context.Context) error {
 			if err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(id), "invoice expiry sweep", func(ctx context.Context) error {
 				if _, err := w.Invoices.ExpireDue(ctx, invoiceExpiryBatch); err != nil {
 					return err
+				}
+				if w.Checkouts != nil {
+					if err := w.Checkouts.ExpireDue(ctx, now, invoiceExpiryBatch); err != nil {
+						return err
+					}
 				}
 				for {
 					n, err := w.DB.Gen(ctx).ExpireCollectionAttempts(ctx, gen.ExpireCollectionAttemptsParams{MerchantID: id, Now: now, RowLimit: invoiceExpiryBatch})

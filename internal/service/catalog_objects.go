@@ -79,7 +79,7 @@ var catalogFields = map[billing.CatalogObjectKind][]string{
 	billing.CatalogObjectProduct: {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "entitlements", "required_entitlements", "credit_grant"},
 	billing.CatalogObjectPrice:   {"kind", "currency", "metered", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "trial_unit_amount", "trial_duration_hours", "customer_amount", "quantity", "archived", "sell_via", "provider"},
 	billing.CatalogObjectMeter:   {"event_type", "value_property", "aggregation", "unit", "group_by"},
-	billing.CatalogObjectLimit:   {"product", "meter", "capacity", "unit", "reset", "overrun"},
+	billing.CatalogObjectLimit:   {"product", "tier", "meter", "capacity", "unit", "reset", "overrun"},
 }
 
 // catalogObjectState is one object as stored: each field as the document
@@ -277,10 +277,10 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 	return state, nil
 }
 
-// catalogLimitValues are a product allowance's fields as the document writes them.
+// catalogLimitValues are a limit's fields as the document writes them.
 func catalogLimitValues(d limits.Definition) map[string]json.RawMessage {
 	return map[string]json.RawMessage{
-		"product": catalogJSON(d.Product), "meter": catalogJSON(d.Meter), "capacity": catalogMoney(d.Capacity),
+		"product": catalogJSON(d.Product), "tier": catalogJSON(d.Tier), "meter": catalogJSON(d.Meter), "capacity": catalogMoney(d.Capacity),
 		"unit": catalogJSON(d.Unit), "reset": catalogJSON(d.Reset), "overrun": catalogJSON(string(d.Overrun)),
 	}
 }
@@ -467,11 +467,11 @@ func documentMeterFields(key string, d catalogwire.ApplyMeter) map[string]json.R
 // documentLimitFields are the limit fields a declaration names, normalized
 // as the apply stores them.
 func documentLimitFields(key string, d catalogwire.ApplyLimit) (map[string]json.RawMessage, error) {
-	def := limits.Definition{Key: key, Product: d.Product.Value, Meter: d.Meter.Value, Unit: d.Unit.Value,
+	def := limits.Definition{Key: key, Product: d.Product.Value, Tier: strings.TrimSpace(d.Tier.Value), Meter: d.Meter.Value, Unit: d.Unit.Value,
 		Capacity: int64(d.Capacity.Value), Reset: d.Reset.Value, Overrun: d.Overrun.Value}
 	values := catalogLimitValues(def)
 	out := map[string]json.RawMessage{}
-	for field, set := range map[string]bool{"product": d.Product.Set, "meter": d.Meter.Set, "capacity": d.Capacity.Set,
+	for field, set := range map[string]bool{"product": d.Product.Set, "tier": d.Tier.Set, "meter": d.Meter.Set, "capacity": d.Capacity.Set,
 		"unit": d.Unit.Set, "reset": d.Reset.Set, "overrun": d.Overrun.Set} {
 		if set {
 			out[field] = values[field]

@@ -33,7 +33,8 @@ type CollectionAttempt struct {
 	// CustomerID is the host's subject UUID within MerchantID.
 	CustomerID uuid.UUID `json:"customer_id,omitempty"`
 
-	InvoiceID *uuid.UUID `json:"invoice_id,omitempty"`
+	InvoiceID         *uuid.UUID `json:"invoice_id,omitempty"`
+	CheckoutSessionID *uuid.UUID `json:"checkout_session_id,omitempty"`
 
 	Rail   Rail                    `json:"rail"`
 	Status CollectionAttemptStatus `json:"status"`
@@ -124,8 +125,9 @@ const (
 
 // ValidateTerms checks the invoice's frozen payment amount and currency.
 func (s *CollectionAttempt) ValidateTerms() error {
-	if s == nil || s.InvoiceID == nil || *s.InvoiceID == uuid.Nil {
-		return fmt.Errorf("payment attempt requires its invoice")
+	if s == nil || (s.InvoiceID == nil) == (s.CheckoutSessionID == nil) ||
+		(s.InvoiceID != nil && *s.InvoiceID == uuid.Nil) || (s.CheckoutSessionID != nil && *s.CheckoutSessionID == uuid.Nil) {
+		return fmt.Errorf("collection attempt needs exactly one payable")
 	}
 	if s.Amount == nil || s.Currency == nil || strings.TrimSpace(*s.Currency) == "" {
 		return fmt.Errorf("payment attempt requires amount and currency")

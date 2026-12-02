@@ -11,8 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/invoices"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/settlement"
 )
@@ -64,6 +68,12 @@ func (s *CollectionAttemptService) SettleSolanaTransfer(ctx context.Context, ref
 				return err
 			}
 		}
+		if open && session.CheckoutSessionID != nil {
+			open, err = checkoutTakesSolana(ctx, d, session)
+			if err != nil {
+				return err
+			}
+		}
 		receipt.Disposition, receipt.ReviewReason = solanamodule.Decide(ref, open, receipt.ExpectedAmount, t, now)
 		if receipt.Disposition == solanamodule.Credited {
 			err = s.creditSolanaTransfer(ctx, d, session, &receipt, t, now)
@@ -93,6 +103,30 @@ func (s *CollectionAttemptService) SettleSolanaTransfer(ctx context.Context, ref
 	return out, err
 }
 
+// checkoutTakesSolana leaves a qualified transfer from an expired session to
+// checkout settlement. An unresolved different attempt must settle before the
+// same session can accept this transfer.
+func checkoutTakesSolana(ctx context.Context, d *db.DB, attempt *models.CollectionAttempt) (bool, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return false, err
+	}
+	q := d.Gen(ctx)
+	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: attempt.CustomerID}); err != nil {
+		return false, err
+	}
+	row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: mid.UUID(), ID: *attempt.CheckoutSessionID})
+	if err != nil {
+		return false, err
+	}
+	if row.Status == string(billing.CheckoutSessionOpen) &&
+		(row.AttemptID == nil || *row.AttemptID != attempt.ID) &&
+		(row.PaymentStatus == string(billing.InvoicePaymentProcessing) || row.PaymentStatus == string(billing.InvoicePaymentRequiresAction)) {
+		return false, invoices.ErrInProgress
+	}
+	return true, nil
+}
+
 // creditSolanaTransfer credits the purchase from its accepted terms, confirms
 // the reference and records the credit, all inside a savepoint: a transfer
 // already recorded elsewhere, or a purchase that refuses, leaves nothing.
@@ -106,7 +140,7 @@ func (s *CollectionAttemptService) creditSolanaTransfer(ctx context.Context, d *
 		} else if err != nil {
 			return err
 		}
-		paymentID, err := s.creditSolanaInvoice(ctx, inner, session, receipt.Reference, t)
+		paymentID, outcome, err := s.creditSolanaPayable(ctx, inner, session, receipt.Reference, t)
 		// Under the reference lock, the transfer's payment or purchase
 		// transaction id already taken means it settled something else.
 		var pgErr *pgconn.PgError
@@ -121,6 +155,9 @@ func (s *CollectionAttemptService) creditSolanaTransfer(ctx context.Context, d *
 			return errors.Join(err, fmt.Errorf("solana reference %s left pending state under lock", receipt.Reference))
 		}
 		receipt.PaymentID = &paymentID
+		if outcome == invoices.OutcomeRefunded {
+			receipt.Disposition, receipt.ReviewReason = solanamodule.Review, solanamodule.ReasonSessionClosed
+		}
 		return ledger.Record(ctx, *receipt, now)
 	})
 }

@@ -136,6 +136,9 @@ type MerchantSource string
 // MerchantInvoice: the merchant of the invoice its {id} names.
 const MerchantInvoice MerchantSource = "invoice"
 
+// MerchantCheckoutSession: the merchant of the checkout session named by {id}.
+const MerchantCheckoutSession MerchantSource = "checkout_session"
+
 // PayURLAccess is how the checkout origin serves a route under a
 // pay URL's secret, which acts as its invoice's customer.
 type PayURLAccess string
@@ -460,9 +463,9 @@ func (r Route) validate() error {
 		if r.Auth == AuthPublic && !r.NoConn {
 			return fmt.Errorf("a public route names its merchant in the request, or reads no merchant's rows (NoConn)")
 		}
-	case MerchantInvoice:
+	case MerchantInvoice, MerchantCheckoutSession:
 		if r.Auth != AuthPublic || r.NoConn || !strings.Contains(r.Path, "{id}") {
-			return fmt.Errorf("only a public route names its merchant, by the invoice its {id} names")
+			return fmt.Errorf("only a public route identifies its merchant by the document its {id} names")
 		}
 	default:
 		return fmt.Errorf("unknown merchant source %s", r.Merchant)

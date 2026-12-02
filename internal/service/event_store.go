@@ -50,9 +50,6 @@ func (s *Service) refuseUsageSettings(settings *billing.MerchantSettings) error 
 	}
 	for i, p := range settings.BillingPolicies {
 		at := "billing_policies[" + strconv.Itoa(i) + "]."
-		if len(p.SpendWindows) > 0 {
-			paths = append(paths, at+"spend_windows")
-		}
 		if len(p.BadSpendWindows) > 0 {
 			paths = append(paths, at+"bad_spend_windows")
 		}

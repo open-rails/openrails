@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"strconv"
 	"testing"
 	"time"
@@ -89,7 +88,7 @@ func mrrKind(currency, kind string, delta int64) string {
 }
 
 // settledBy is an instant every write so far is dated by: the world's clock,
-// or the database's (read here) for an import, an undo or a raw write that dates itself.
+// or the database's (read here) for an import or a raw write that dates itself.
 func settledBy(t *testing.T, w *world) time.Time {
 	t.Helper()
 	var at time.Time
@@ -224,7 +223,7 @@ func ghostCCBillMembership(t *testing.T, w *world, customer billing.CustomerID, 
 		if err != nil {
 			return err
 		}
-		if err := mrrhistory.Track(ctx, q, nil, &written[0], false); err != nil {
+		if err := mrrhistory.Track(ctx, q, nil, &written[0]); err != nil {
 			return err
 		}
 		return mrrhistory.Restate(ctx, q, w.alpha.MerchantID().UUID(), []uuid.UUID{id}, w.clock.Now())
@@ -589,7 +588,7 @@ func TestMRR(t *testing.T) {
 		require.Equal(t, map[string]int64{"new": 1, "expansion": 1}, mrrKindCounts(t, a.world, a.alpha, "USD", a.clock.Now()))
 	})
 
-	t.Run("OR-J42-S08/a-prune-and-its-undo-are-corrections-the-pruned-scheduled-churn-goes-and-comes-back", func(t *testing.T) {
+	t.Run("OR-J42-S08/a-prune-records-a-correction-and-removes-scheduled-churn", func(t *testing.T) {
 		var feed *httptest.Server
 		var rebill time.Time
 		w := newWorld(t, func(w *world) {
@@ -651,22 +650,19 @@ func TestMRR(t *testing.T) {
 		require.Empty(t, scheduledChurn(), "the churn it scheduled never happens")
 		require.Equal(t, [3]int64{0, 0, 0}, mrrTotals(t, w, w.alpha, "USD", settledBy(t, w)))
 
-		// Undoing the prune restores the row: a correction back, and its
-		// churn written again.
-		undo := func(args ...string) string {
-			return hostCLI(t, w, append([]string{"undo-run", "--merchant", "id:" + w.alpha.MerchantID().String(), "--run", run.RunID.String()}, args...)...)
-		}
-		rows := regexp.MustCompile(`--expect-rows (\d+)`).FindStringSubmatch(undo())
-		require.Len(t, rows, 2)
-		undo("--apply", "--expect-rows", rows[1])
-		moves = mrrMovesBy(t, w, w.alpha, gone, settledBy(t, w))
-		require.Equal(t, []string{mrrKind("USD", "new", ccbillMemberMRR), mrrKind("USD", "correction", -ccbillMemberMRR), mrrKind("USD", "correction", ccbillMemberMRR)},
-			mrrKinds(moves))
-		require.Equal(t, "undo", moves[2].Cause)
-		require.Equal(t, 1, moves[2].Logo)
-		require.Equal(t, churnAtEnd, scheduledChurn())
-		require.Equal(t, [3]int64{ccbillMemberMRR, 1, 1}, mrrTotals(t, w, w.alpha, "USD", settledBy(t, w)))
-		require.Equal(t, map[string]int64{"new": 1, "correction": 2}, mrrKindCounts(t, w, w.alpha, "USD", settledBy(t, w)))
+		var snapshots bool
+		require.NoError(t, w.pool.QueryRow(t.Context(), `SELECT to_regclass($1) IS NOT NULL`, w.schema+".destructive_run_before_images").Scan(&snapshots))
+		require.False(t, snapshots, "maintenance uses the run record")
+		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
+			kind := reconcile.DestructiveRunKindPrune
+			receipts, err := database.Gen(ctx).ListDestructiveRuns(ctx, gen.ListDestructiveRunsParams{MerchantID: w.alpha.MerchantID().UUID(), Kind: &kind, Lim: 1})
+			require.NoError(t, err)
+			require.Len(t, receipts, 1)
+			require.Equal(t, run.RunID, receipts[0].ID)
+			require.Equal(t, "completed", receipts[0].Status)
+			require.JSONEq(t, `{"subscriptions":1,"payments":0,"collection_attempts":0,"product_access":0}`, string(receipts[0].Affected))
+			return nil
+		}))
 	})
 
 }

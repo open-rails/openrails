@@ -380,7 +380,12 @@ func (s *solanaWorld) paid(t *testing.T, invoice billing.Invoice, signature stri
 
 func (s *solanaWorld) walletTransaction(t *testing.T, invoice billing.Invoice) *solanago.Transaction {
 	t.Helper()
-	status, raw := s.request(t, http.MethodPost, "/v1/invoices/"+invoice.ID.String()+"/solana-pay", s.aliceToken, map[string]string{"account": s.payer.PublicKey().String()})
+	return s.walletPayable(t, "/v1/invoices/"+invoice.ID.String()+"/solana-pay")
+}
+
+func (s *solanaWorld) walletPayable(t *testing.T, path string) *solanago.Transaction {
+	t.Helper()
+	status, raw := s.request(t, http.MethodPost, path, s.aliceToken, map[string]string{"account": s.payer.PublicKey().String()})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var prepared struct {
 		Transaction string `json:"transaction"`
@@ -452,6 +457,73 @@ func (s *solanaWorld) renewed(t *testing.T, sub *billing.Subscription, end time.
 }
 
 func TestSolanaContracts(t *testing.T) {
+	t.Run("OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout", func(t *testing.T) {
+		for _, held := range []bool{false, true} {
+			name := "still-buyable"
+			if held {
+				name = "claimed-by-a-bill"
+			}
+			t.Run(name, func(t *testing.T) {
+				s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+				product, err := s.alpha.CreateProduct(t.Context(), billing.CreateProductParams{
+					Key: "chain-session", DisplayName: "Chain checkout", Ownership: catalog.OwnershipUnique, Entitlements: []string{"chain:paid"},
+				})
+				require.NoError(t, err)
+				price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{
+					ProductID: product.ID, Currency: "USD", Kind: "fixed",
+					FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}},
+				})
+				require.NoError(t, err)
+				status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions", s.aliceToken,
+					billing.CreateMyCheckoutSessionParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+				require.Equal(t, http.StatusCreated, status, string(raw))
+				var session billing.CheckoutSession
+				require.NoError(t, json.Unmarshal(raw, &session))
+				path := "/v1/me/checkout-sessions/" + session.ID.String()
+				status, raw = s.request(t, http.MethodPost, path+"/pay", s.aliceToken,
+					billing.PayInvoiceParams{ExpectedTotal: session.Total, Payment: billing.InvoicePaymentParams{TokenSymbol: "USDC"}},
+					map[string]string{"Idempotency-Key": "solana-checkout"})
+				require.Equal(t, http.StatusOK, status, string(raw))
+				require.NoError(t, json.Unmarshal(raw, &session))
+				require.NotNil(t, session.Payment.NextAction)
+				wallet := s.walletPayable(t, "/v1/checkout-sessions/"+session.ID.String()+"/solana-pay")
+				ref := session.Payment.NextAction.Payload["reference"]
+				require.NotEmpty(t, ref)
+				status, raw = s.request(t, http.MethodPost, path+"/expire", s.aliceToken, nil)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				if held {
+					billFor(t, s.authorityWorld, "claim-before-transfer", price.ID)
+				}
+				s.clock.Advance(time.Second)
+				signature, err := s.node.Pay(solanafake.Transfer{
+					Payer: s.payer.PublicKey(), Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint,
+					Amount: 10_000_000, Reference: ref, BlockTime: s.clock.Now(), Memo: solanaMemo(t, wallet),
+				})
+				require.NoError(t, err)
+				startFleet(t, s.world)
+				var current billing.CheckoutSession
+				require.Eventually(t, func() bool {
+					s.advance(t, time.Second)
+					status, raw, err := s.do(t.Context(), http.MethodGet, path, s.aliceToken, nil)
+					return err == nil && status == http.StatusOK && json.Unmarshal(raw, &current) == nil && current.Payment.PaymentID != nil
+				}, 20*time.Second, 100*time.Millisecond)
+				payment, err := s.alpha.GetPayment(t.Context(), *current.Payment.PaymentID)
+				require.NoError(t, err)
+				require.Equal(t, signature, payment.TransactionID)
+				if held {
+					require.Equal(t, billing.CheckoutSessionExpired, current.Status)
+					require.Nil(t, current.InvoiceID)
+					require.Equal(t, &current.ID, payment.CheckoutSessionID)
+					require.Nil(t, payment.InvoiceID)
+				} else {
+					require.Equal(t, billing.CheckoutSessionComplete, current.Status)
+					require.NotNil(t, current.InvoiceID)
+					require.Equal(t, current.InvoiceID, payment.InvoiceID)
+				}
+			})
+		}
+	})
+
 	t.Run("OR-J37-S75/an-unpaid-reference-is-read-less-often-as-it-ages", func(t *testing.T) {
 		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
 		invoice := s.invoice(t, false)

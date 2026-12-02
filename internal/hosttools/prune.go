@@ -72,8 +72,7 @@ type pruneConverge struct {
 
 // Prune soft-deletes a PSP's local subscriptions and payments that its
 // provider no longer lists. It reads the provider and never writes it. An
-// applied prune stamps every row with a destructive run, which
-// `openrails undo-run` reverses.
+// applied prune records every affected row's maintenance run.
 func Prune(ctx context.Context, logger *slog.Logger, opts PruneOptions) error {
 	if opts.Out == nil {
 		opts.Out = io.Discard
@@ -136,7 +135,7 @@ func Prune(ctx context.Context, logger *slog.Logger, opts PruneOptions) error {
 		if err != nil {
 			return err
 		}
-		return renderPrune(opts.Out, opts.Format, logPath, merchantID, apply, targets, converged)
+		return renderPrune(opts.Out, opts.Format, logPath, apply, targets, converged)
 	})
 }
 
@@ -254,7 +253,7 @@ func writePruneLog(logDir string, started time.Time, merchantID billing.Merchant
 	return path, nil
 }
 
-func renderPrune(w io.Writer, format, logPath string, merchantID billing.MerchantID, apply bool, targets []pruneTarget, converged *pruneConverge) error {
+func renderPrune(w io.Writer, format, logPath string, apply bool, targets []pruneTarget, converged *pruneConverge) error {
 	counts := summarizePrune(targets, apply)
 	if format == "json" {
 		runs := []uuid.UUID{}
@@ -276,8 +275,7 @@ func renderPrune(w io.Writer, format, logPath string, merchantID billing.Merchan
 	fmt.Fprintf(w, "prune %s: %s\n", label, formatPruneCounts(counts))
 	for _, t := range targets {
 		if t.Result.RunID != uuid.Nil {
-			fmt.Fprintf(w, "  %s (%s): destructive run %s — reverse with `openrails undo-run --merchant %s --run %s`\n",
-				t.Provider, t.Binding.AccountID, t.Result.RunID, merchantFlag(merchantID), t.Result.RunID)
+			fmt.Fprintf(w, "  %s (%s): maintenance run %s\n", t.Provider, t.Binding.AccountID, t.Result.RunID)
 		}
 	}
 	if !apply {

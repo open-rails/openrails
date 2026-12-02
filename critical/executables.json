@@ -529,10 +529,10 @@
       "TestUsageLimits/OR-J23-S08/live-products-each-give-their-own-allowance"
     ],
     "OR-J23-S09": [
-      "TestUsageLimits/OR-J23-S09/an-override-replaces-the-products-capacity"
+      "TestUsageLimits/OR-J23-S09/customer-settings-cannot-replace-the-product-allowance"
     ],
     "OR-J23-S10": [
-      "TestUsageLimits/OR-J23-S10/an-adjustment-adds-to-the-current-window-only"
+      "TestUsageLimits/OR-J23-S10/staff-cannot-add-capacity-to-the-current-window"
     ],
     "OR-J23-S11": [
       "TestUsageLimits/OR-J23-S11/limit-reads-stay-within-their-merchant-and-customer"
@@ -553,7 +553,7 @@
       "TestLimitDecisions/OR-J23-S17/a-delegated-invoker-is-refused-and-takes-nothing"
     ],
     "OR-J23-S18": [
-      "TestLimitDecisions/OR-J23-S18/invokers-with-one-limit-set-share-windows-another-trust-level-has-its-own"
+      "TestLimitDecisions/OR-J23-S18/invokers-share-the-customers-tier-allowance"
     ],
     "OR-J23-S19": [
       "TestGate/OR-J23-S19/remote-and-embedded-gates-decide-warm-without-openrails"
@@ -574,7 +574,7 @@
       "TestGate/OR-J23-S27/closing-a-gate-ends-its-lease-and-releases-what-it-had"
     ],
     "OR-J23-S33": [
-      "TestLimitDecisions/OR-J23-S33/a-spend-window-that-names-no-currency-is-in-its-policys-currency"
+      "TestLimitDecisions/OR-J23-S33/rated-spend-from-usd-and-eur-shares-one-metered-limit"
     ],
     "OR-J23-S35": [
       "TestLimitDecisions/OR-J23-S35/a-product-limit-counts-only-its-selected-meter"
@@ -643,7 +643,7 @@
       "TestLeaseVersions/OR-J24-S24/views-answer-per-customer-and-a-host-stated-set-claims-only-money"
     ],
     "OR-J24-S25": [
-      "TestLeaseVersions/OR-J24-S25/a-trust-levels-policy-is-its-own-limit-set-and-usage-counts-in-its-window"
+      "TestLeaseVersions/OR-J24-S25/changing-the-customers-tier-keeps-metered-usage-in-the-current-month"
     ],
     "OR-J24-S26": [
       "TestLeaseVersions/OR-J24-S26/a-view-never-opens-a-session-and-the-first-use-opens-it-at-its-admission"
@@ -658,7 +658,7 @@
       "TestLeaseVersions/OR-J24-S31/a-sync-with-a-held-customer-or-posting-lock-fails-fast-and-retries-once"
     ],
     "OR-J24-S32": [
-      "TestLeaseVersions/OR-J24-S32/trust-levels-whose-spend-windows-share-a-key-but-not-a-cap-decide-apart"
+      "TestLeaseVersions/OR-J24-S32/different-customer-tiers-are-enforced-at-their-catalog-capacities"
     ],
     "OR-J24-S33": [
       "TestLeaseVersions/OR-J24-S33/usage-without-a-grant-opens-no-window-and-a-lapsed-grants-windows-keep-counting"
@@ -793,7 +793,7 @@
       "TestBillingArchive/OR-J31-S06/nmi-receipts-naming-their-card-move-with-the-book"
     ],
     "OR-J31-S14": [
-      "TestLimitArchive/OR-J31-S14/open-limit-windows-and-staff-adjustments-move-with-the-book"
+      "TestLimitArchive/OR-J31-S14/open-limit-windows-and-staff-resets-move-with-the-book"
     ],
     "OR-J31-S15": [
       "TestBillingArchive/OR-J31-S15/canceled-renewal-retains-revocation-evidence-through-restore"
@@ -865,7 +865,7 @@
       "TestDestructiveSafeguards/OR-J34-S42/an-archive-export-beside-a-pending-destructive-action-is-refused"
     ],
     "OR-J34-S43": [
-      "TestDestructiveSafeguards/OR-J34-S43/a-restore-waits-a-day-after-a-prune-that-can-be-undone"
+      "TestDestructiveSafeguards/OR-J34-S43/a-restore-waits-until-an-active-prune-finishes"
     ],
     "OR-J34-S34": [
       "TestDestructiveSafeguards/OR-J34-S34/a-card-removal-counts-once-whoever-asks"
@@ -1510,6 +1510,8 @@
       "TestPublicEntitlements/OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke"
     ],
     "OR-J27-S21": [
+      "TestPublicEntitlements/OR-J27-S21/a-paid-pass-moves-the-comp-time-it-overlaps-after-it/a-started-comp-resumes-after-the-pass",
+      "TestPublicEntitlements/OR-J27-S21/a-paid-pass-moves-the-comp-time-it-overlaps-after-it/a-comp-queued-behind-a-pass-moves-whole-after-the-next-pass",
       "TestPublicEntitlements/OR-J27-S21/a-paid-pass-moves-the-comp-time-it-overlaps-after-it"
     ],
     "OR-J27-S20": [
@@ -1574,7 +1576,7 @@
       "TestMerchantCardRemoval/OR-J12-S73/a-card-an-unverified-membership-bills-is-kept"
     ],
     "OR-J22-S07": [
-      "TestMixedInvoiceCreditRefunds/OR-J22-S07/a-pending-credit-line-refund-takes-the-whole-lot-off-the-balance-at-once"
+      "TestMixedInvoiceCreditRefunds/OR-J22-S07/only-a-settled-credit-refund-draws-available-units"
     ],
     "OR-J22-S08": [
       "TestMixedInvoiceCreditRefunds/OR-J22-S08/refunds-and-chargebacks-reverse-the-credit-line-first/full-refund",
@@ -1727,7 +1729,7 @@
       "TestMRR/OR-J42-S07/an-engine-upgrade-replacing-a-subscription-is-one-expansion"
     ],
     "OR-J42-S08": [
-      "TestMRR/OR-J42-S08/a-prune-and-its-undo-are-corrections-the-pruned-scheduled-churn-goes-and-comes-back"
+      "TestMRR/OR-J42-S08/a-prune-records-a-correction-and-removes-scheduled-churn"
     ],
     "OR-J42-S11": [
       "TestMRRRisk/OR-J42-S11/a-decline-puts-mrr-at-risk-as-past-due-payment-recovers-it-exhaustion-churns-it"
@@ -2094,6 +2096,7 @@
     ],
     "OR-J46-S07": [
       "TestDisputes/OR-J46-S07/an-early-fraud-warning-refunds-its-charge/refunds-by-default",
+      "TestDisputes/OR-J46-S07/an-early-fraud-warning-refunds-its-charge/spent-credits-allow-the-refund",
       "TestDisputes/OR-J46-S07/an-early-fraud-warning-refunds-its-charge/a-disputed-charge-is-not-refunded",
       "TestDisputes/OR-J46-S07/an-early-fraud-warning-refunds-its-charge/unactionable-stays-so",
       "TestDisputes/OR-J46-S07/an-early-fraud-warning-refunds-its-charge/record-only",
@@ -2174,10 +2177,13 @@
       "TestDisputes/OR-J46-S27/a-failed-nmi-chargeback-match-is-retried-and-books-the-entry-once"
     ],
     "OR-J46-S28": [
-      "TestDisputes/OR-J46-S28/credits-bought-with-another-card-remain-spendable-after-a-chargeback"
+      "TestDisputes/OR-J46-S28/a-chargeback-takes-its-credit-from-credit-bought-with-another-card"
     ],
     "OR-J46-S29": [
       "TestDisputes/OR-J46-S29/another-provider-billed-subscription-on-the-card-keeps-its-paid-period"
+    ],
+    "OR-J46-S30": [
+      "TestDisputes/OR-J46-S30/a-chargeback-draws-other-lots-soonest-expiry-first-and-stops-at-zero"
     ],
     "OR-J43-S08": [
       "TestOperationsHistory/OR-J43-S08/an-operation-is-recorded-before-its-provider-call-and-survives-a-crash"
@@ -2219,7 +2225,7 @@
       "TestGate/OR-J23-S41/a-window-that-resets-between-syncs-is-decided-from-the-next-window"
     ],
     "OR-J23-S42": [
-      "TestLimitDecisions/OR-J23-S42/one-policy-caps-what-is-owed-and-spend-per-window-and-a-customers-own-limit-overrides-its-cap"
+      "TestLimitDecisions/OR-J23-S42/credit-and-metered-spend-ceilings-are-independent"
     ],
     "OR-J23-S43": [
       "TestTrustTiers/OR-J23-S43/a-customer-graduates-once-its-net-amount-paid-reaches-a-tier"
@@ -2234,7 +2240,7 @@
       "TestTrustTiers/OR-J23-S46/a-chargeback-or-refund-lowers-the-net-amount-paid-and-the-tier-drops"
     ],
     "OR-J23-S47": [
-      "TestTrustTiers/OR-J23-S47/an-explicit-trust-level-beats-the-rules-and-a-requests-beats-both"
+      "TestTrustTiers/OR-J23-S47/a-named-customer-tier-controls-the-limit-until-cleared"
     ],
     "OR-J23-S48": [
       "TestTrustTiers/OR-J23-S48/a-gates-view-carries-the-computed-tier-and-its-policy"
@@ -2245,11 +2251,17 @@
     "OR-J23-S50": [
       "TestTrustTiers/OR-J23-S50/the-credit-line-and-delinquency-grace-follow-the-computed-tiers-policy"
     ],
+    "OR-J23-S54": [
+      "TestTrustTiers/OR-J23-S54/a-tier-awaiting-refresh-serves-the-last-tier-and-refuses-no-batch"
+    ],
+    "OR-J23-S55": [
+      "TestTrustTiers/OR-J23-S55/publishing-trust-rules-locks-no-tier-and-a-refresh-recomputes-them"
+    ],
     "OR-J24-S37": [
       "TestLeaseSyncs/OR-J24-S37/a-batch-reporters-usage-only-sync-answers-as-before"
     ],
     "OR-J24-S38": [
-      "TestLeaseSyncs/OR-J24-S38/usage-counts-in-the-spend-windows-of-the-attributes-it-reports"
+      "TestLeaseSyncs/OR-J24-S38/batch-and-invoker-usage-accumulates-in-the-same-tier-limit"
     ],
     "OR-J24-S39": [
       "TestEventStore/OR-J24-S39/without-clickhouse-usage-answers-event-store-required-and-the-rest-works/usage-catalog-routes-client-and-gate",
@@ -2352,10 +2364,10 @@
       "TestConsoleFirstRun/OR-J01-S61/the-team-is-the-merchants-with-preset-roles-and-server-operators-are-apart"
     ],
     "OR-J24-S42": [
-      "TestLeaseSyncs/OR-J24-S42/a-view-request-is-refused-alone-and-the-sync-stands"
+      "TestLeaseSyncs/OR-J24-S42/missing-fx-retries-capture-and-refuses-only-the-affected-view"
     ],
     "OR-J24-S43": [
-      "TestLeaseSyncs/OR-J24-S43/usage-counts-in-the-spend-window-of-its-admission-to-the-millisecond"
+      "TestLeaseSyncs/OR-J24-S43/usage-counts-on-the-correct-side-of-a-millisecond-limit-reset"
     ],
     "OR-J24-S45": [
       "TestLeaseSyncs/OR-J24-S45/a-report-naming-a-customer-another-transaction-spends-does-not-wait"
@@ -2564,7 +2576,7 @@
       "TestRevenueRecognition/OR-J41-S12/a-purchase-is-applied-over-the-access-its-grant-gives-and-a-replay-applies-an-invoice-with-no-schedule"
     ],
     "OR-J41-S13": [
-      "TestRevenueRecognition/OR-J41-S13/a-prune-that-hides-booked-money-or-a-recognising-subscription-raises-a-finding-its-undo-resolves"
+      "TestRevenueRecognition/OR-J41-S13/a-prune-that-hides-booked-money-or-a-recognising-subscription-raises-a-finding"
     ],
     "OR-J41-S14": [
       "TestRevenueRecognition/OR-J41-S14/an-end-before-the-schedule-exists-reaches-it"
@@ -2591,12 +2603,12 @@
       "TestCreditBooksEdges/OR-J40-S14/an-archive-with-a-partly-spent-pack-and-a-pack-from-before-the-books-restores"
     ],
     "OR-J40-S15": [
-      "TestCreditBooksEdges/OR-J40-S15/a-won-dispute-repays-again-only-owed-still-outstanding"
+      "TestCreditBooksEdges/OR-J40-S15/a-credit-reversal-leaves-repaid-usage-owed-closed"
     ],
     "OR-J40-S16": [
-      "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-follow-the-units-and-end-exact/without-owed",
-      "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-follow-the-units-and-end-exact/with-reopened-owed",
-      "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-follow-the-units-and-end-exact"
+      "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units/after-usage",
+      "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units/after-repaying-owed",
+      "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units"
     ],
     "OR-J40-S17": [
       "TestCreditBooksEdges/OR-J40-S17/owed-from-before-the-books-is-repaid-as-revenue-beside-the-receivable"
@@ -2613,9 +2625,7 @@
       "TestCreditBooksEdges/OR-J40-S26/a-lot-whose-payment-brought-no-cash-defers-nothing-and-raises-a-finding"
     ],
     "OR-J40-S42": [
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-spent-credit-are-conflicts-and-move-nothing",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-spent-credit-are-conflicts-and-move-nothing/partial",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-spent-credit-are-conflicts-and-move-nothing/full"
+      "TestCreditBooksEdges/OR-J40-S42/a-refund-of-spent-credit-records-zero-and-a-retry-keeps-later-purchases"
     ],
     "OR-J41-S18": [
       "TestRevenueReversals/OR-J41-S18/a-partial-refund-while-service-runs-is-a-price-reduction-with-catch-up"
@@ -3274,6 +3284,22 @@
     "OR-J08-S76": [
       "TestCheckoutSessionLifecycle/OR-J08-S76/a-hosted-checkout-issues-one-invoice-only-at-settlement"
     ],
+    "OR-J08-S77": [
+      "TestCheckoutSessionLifecycle/OR-J08-S77/a-card-decline-and-a-later-success-keep-distinct-checkout-receipts"
+    ],
+    "OR-J08-S78": [
+      "TestCheckoutSessionLifecycle/OR-J08-S78/a-late-ccbill-sale-settles-only-a-buyable-checkout",
+      "TestCheckoutSessionLifecycle/OR-J08-S78/a-late-ccbill-sale-settles-only-a-buyable-checkout/still-buyable",
+      "TestCheckoutSessionLifecycle/OR-J08-S78/a-late-ccbill-sale-settles-only-a-buyable-checkout/already-bought-by-card"
+    ],
+    "OR-J08-S79": [
+      "TestCheckoutSessionLifecycle/OR-J08-S79/the-expiry-pass-releases-claims-on-an-unpaid-checkout"
+    ],
+    "OR-J08-S80": [
+      "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout",
+      "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout/still-buyable",
+      "TestSolanaContracts/OR-J08-S80/a-qualified-solana-transfer-settles-or-holds-an-expired-checkout/claimed-by-a-bill"
+    ],
     "OR-J08-S75": [
       "TestMerchantInvoicesStayOpen/OR-J08-S75/money-on-a-void-bill-is-refunded"
     ],
@@ -3346,6 +3372,9 @@
     ],
     "OR-J39-S31": [
       "TestCustomerMessages/OR-J39-S31/an-email-hold-pauses-delivery-without-spending-an-attempt"
+    ],
+    "OR-J39-S32": [
+      "TestCustomerMessages/OR-J39-S32/competing-workers-that-saw-the-same-receipt-send-once"
     ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"

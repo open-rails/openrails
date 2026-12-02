@@ -157,7 +157,7 @@ INSERT INTO billing.payment_attempts (
     card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target,
     subscription_id, payment_method_id, payment_id, provider_intent_id, step, cycle_id,
     card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id,
-    advice_code, network_advice_code, client_network
+    advice_code, network_advice_code, client_network, checkout_session_id
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, $4::uuid,
     $5::text, $6::text, $7::text, $8::text,
@@ -172,7 +172,7 @@ INSERT INTO billing.payment_attempts (
     $34::text, $35::text, $36::text,
     $37::uuid, $38::text,
     $39::uuid, $40::text, $41::text,
-    $42::text
+    $42::text, $43::uuid
 )
 ON CONFLICT DO NOTHING
 `
@@ -220,6 +220,7 @@ type InsertPaymentAttemptParams struct {
 	AdviceCode               *string
 	NetworkAdviceCode        *string
 	ClientNetwork            *string
+	CheckoutSessionID        *uuid.UUID
 }
 
 // Idempotent on the gateway transaction id, else on the operation step.
@@ -267,6 +268,7 @@ func (q *Queries) InsertPaymentAttempt(ctx context.Context, arg InsertPaymentAtt
 		arg.AdviceCode,
 		arg.NetworkAdviceCode,
 		arg.ClientNetwork,
+		arg.CheckoutSessionID,
 	)
 	if err != nil {
 		return 0, err

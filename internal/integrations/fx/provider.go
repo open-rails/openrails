@@ -9,12 +9,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 func normalizeCurrency(currency string) string {
-	return money.NormalizeCurrency(currency)
+	return moneyutil.NormalizeCurrency(currency)
 }
 
 // Quote represents an FX rate quote from a provider.
@@ -34,8 +33,8 @@ type Quote struct {
 // units. Enforcement paths use ceil so cross-currency spend cannot under-count
 // because of fractional internal-unit conversion.
 func ConvertAmount(ctx context.Context, provider *Rates, fromCurrency, toCurrency string, amount int64) (int64, *Quote, error) {
-	from := money.NormalizeCurrency(fromCurrency)
-	to := money.NormalizeCurrency(toCurrency)
+	from := normalizeCurrency(fromCurrency)
+	to := normalizeCurrency(toCurrency)
 	if err := moneyutil.ValidateCurrency(from); err != nil {
 		return 0, nil, err
 	}
@@ -45,7 +44,7 @@ func ConvertAmount(ctx context.Context, provider *Rates, fromCurrency, toCurrenc
 	if amount < 0 {
 		return 0, nil, fmt.Errorf("amount must be non-negative")
 	}
-	quote := &Quote{FromCurrency: normalizeCurrency(from), ToCurrency: normalizeCurrency(to), Rate: 1, AsOf: time.Now()}
+	quote := &Quote{FromCurrency: from, ToCurrency: to, Rate: 1, AsOf: time.Now()}
 	if amount == 0 || from == to {
 		return amount, quote, nil
 	}
@@ -59,24 +58,41 @@ func ConvertAmount(ctx context.Context, provider *Rates, fromCurrency, toCurrenc
 	if q == nil || q.Rate <= 0 {
 		return 0, nil, fmt.Errorf("invalid FX quote for %s -> %s", from, to)
 	}
+	converted, err := ConvertAtRate(from, to, amount, q.Rate)
+	if err != nil {
+		return 0, nil, err
+	}
+	return converted, q, nil
+}
+
+// ConvertAtRate expresses amount in the target currency's internal units, with
+// one final ceiling. The rate converts source major units to target major units.
+func ConvertAtRate(from, to string, amount int64, rate float64) (int64, error) {
+	from, to = normalizeCurrency(from), normalizeCurrency(to)
+	if amount < 0 {
+		return 0, fmt.Errorf("amount must be non-negative")
+	}
 	fromScale, ok := moneyutil.CurrencyScale(from)
 	if !ok {
-		return 0, nil, fmt.Errorf("money: unknown currency %q", from)
+		return 0, fmt.Errorf("money: unknown currency %q", from)
 	}
 	toScale, ok := moneyutil.CurrencyScale(to)
 	if !ok {
-		return 0, nil, fmt.Errorf("money: unknown currency %q", to)
+		return 0, fmt.Errorf("money: unknown currency %q", to)
 	}
-	rate, err := ratFromRate(q.Rate)
+	if amount == 0 || from == to {
+		return amount, nil
+	}
+	ratio, err := ratFromRate(rate)
 	if err != nil {
-		return 0, nil, err
+		return 0, err
 	}
 	// The rate is a float, the amount never is: amount * rate *
 	// 10^(toScale-fromScale) is an exact rational with one final ceiling. A
 	// float multiply + math.Ceil would round representation error up into a
 	// phantom unit.
 	v := new(big.Rat).SetInt64(amount)
-	v.Mul(v, rate)
+	v.Mul(v, ratio)
 	if shift := toScale - fromScale; shift >= 0 {
 		v.Mul(v, new(big.Rat).SetInt(pow10(shift)))
 	} else {
@@ -84,9 +100,9 @@ func ConvertAmount(ctx context.Context, provider *Rates, fromCurrency, toCurrenc
 	}
 	n := ceilRat(v)
 	if !n.IsInt64() {
-		return 0, nil, fmt.Errorf("converted amount overflows int64")
+		return 0, fmt.Errorf("converted amount overflows int64")
 	}
-	return n.Int64(), q, nil
+	return n.Int64(), nil
 }
 
 // ratFromRate converts an FX rate to the exact rational of its shortest decimal

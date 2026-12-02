@@ -46,7 +46,8 @@ type NMISalePayload struct {
 	AcceptedAt          time.Time               `json:"accepted_at"`
 	// InvoiceID is the invoice the sale pays, through its collection attempt
 	// CollectionAttemptID.
-	InvoiceID uuid.UUID `json:"order_id,omitzero"`
+	InvoiceID         uuid.UUID `json:"order_id,omitzero"`
+	CheckoutSessionID uuid.UUID `json:"checkout_session_id,omitzero"`
 	// Recurring: the invoice has a recurring line, so the charge stores the
 	// card for a recurring agreement.
 	Recurring bool `json:"recurring,omitempty"`
@@ -127,9 +128,9 @@ func DecodeNMISalePayload(in gen.BillingProviderIntent) (NMISalePayload, error) 
 // validateInvoiceSale checks an invoice sale: money, instrument and binding.
 func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID, parseErr error) error {
 	if parseErr != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeNMISale || !saleRails[in.Rail] || in.PspID == nil || *in.PspID != p.Instrument.PSPID || invalidInvoiceCustodianAddress(in, p.Instrument) || in.PriceID != nil ||
-		p.InvoiceID == uuid.Nil || p.CollectionAttemptID == uuid.Nil ||
+		(p.InvoiceID == uuid.Nil) == (p.CheckoutSessionID == uuid.Nil) || p.CollectionAttemptID == uuid.Nil ||
 		p.PaymentID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Amount <= 0 || p.ListAmount != p.Amount || p.Currency != strings.ToUpper(strings.TrimSpace(p.Currency)) || p.AcceptedAt.IsZero() || !p.AcceptedAt.Equal(p.AcceptedAt.Truncate(time.Microsecond)) {
-		return errors.New("invoice sale contradicts its invoice")
+		return errors.New("card sale contradicts its payable")
 	}
 	digest, err := hex.DecodeString(p.RequestFingerprint)
 	if err != nil || len(digest) != 32 || p.RequestFingerprint != strings.ToLower(p.RequestFingerprint) {
