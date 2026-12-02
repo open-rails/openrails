@@ -6233,6 +6233,11 @@
       "name": "A CCBill rebill a DataLink read lists before its callback arrives is recorded by the read; the callback that follows adds nothing to confirm and, 37 hours on, raises no pull.charge.unconfirmed"
     },
     {
+      "id": "OR-J38-S130",
+      "journey": "J38",
+      "name": "A CCBill rebill callback applied a second time, after the delivery log forgot it, with no DataLink read listing it, is still raised as pull.charge.unconfirmed once 36 hours pass: the callback meeting its own payment is no listing; the payment is recorded once"
+    },
+    {
       "id": "OR-J38-S122",
       "journey": "J38",
       "name": "The console's Customers › Shared cards lists each card two subscribed customers hold, newest first, linking to each customer; a customer's page notes the card's other account with a link to it, and a customer whose card is its own shows no note"

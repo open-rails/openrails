@@ -315,11 +315,33 @@ func TestProviderRenewals(t *testing.T) {
 		require.Empty(t, c.unconfirmed(t))
 		require.EqualValues(t, 10_000_000, ccbillPayments(t, c.world, c.alice)[genuine], "recorded once")
 	})
+
+	t.Run("OR-J38-S130/a-rebill-callback-applied-twice-that-no-read-lists-is-raised", func(t *testing.T) {
+		c := startCallbackEvidence(t, "945280", false, func(now time.Time) time.Time { return now.Add(-3 * time.Hour) })
+		const forged = "0999999999999999999"
+		at := c.clock.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+		c.rebill(t, forged, at)
+		// The delivery log forgets the callback, as past its retention, and
+		// CCBill delivers it again: the handler meets its own payment, which
+		// no read recorded.
+		_, err := c.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{c.schema, "webhook_events"}.Sanitize()+" WHERE merchant_id = $1 AND event_id = $2", c.alpha.MerchantID().UUID(), forged)
+		require.NoError(t, err)
+		_, err = c.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{c.schema, "idempotency_keys"}.Sanitize()+" WHERE merchant_id = $1 AND idempotency_key = $2", c.alpha.MerchantID().UUID(), forged)
+		require.NoError(t, err)
+		c.rebill(t, forged, at)
+		c.later(37 * time.Hour)
+		found := c.unconfirmed(t)
+		require.Len(t, found, 1, "a redelivery is no listing")
+		require.Equal(t, forged, found[0].SubjectKey)
+		payments, err := c.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: c.alice, TransactionID: forged})
+		require.NoError(t, err)
+		require.Len(t, payments.Items, 1, "recorded once")
+	})
 }
 
 // ccbillRebill is alice's CCBill membership, imported paid through a day
-// past its start, an hour into the day after its paid-through: its rebill is
-// due.
+// past its start, ten days ago, an hour into the day after its paid-through:
+// its rebill is due.
 type ccbillRebill struct {
 	a        *authorityWorld
 	customer billing.CustomerID
@@ -331,12 +353,13 @@ type ccbillRebill struct {
 func newCCBillRebill(t *testing.T) *ccbillRebill {
 	t.Helper()
 	a := ccbillWebhookWorld(t, func(w *world) {
-		now := w.clock.Now().UTC()
+		// Ten days back: its rebills land before the database's now.
+		now := w.clock.Now().UTC().Add(-10 * 24 * time.Hour)
 		at := now.Truncate(24 * time.Hour).Add(time.Hour)
 		if at.After(now) {
 			at = at.Add(-24 * time.Hour)
 		}
-		w.clock.Advance(at.Sub(now))
+		w.clock.Advance(at.Sub(w.clock.Now()))
 	})
 	price := ccbillMemberPrice(t, a.alpha)
 	c := &ccbillRebill{a: a, customer: customerOf(a.alice)}

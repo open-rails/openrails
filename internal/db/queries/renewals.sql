@@ -138,17 +138,17 @@ ORDER BY cf.due_at DESC, cf.subscription_id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListRenewalDeclines :many
--- Each named subscription's declines of its renewal due then, excluding
--- engine NMI merchant refusals: how many, and the latest one's reason. One row
--- per subscription bounds row_limit.
+-- Each named subscription's declines of its renewal due then, attempted from
+-- its case's start on, excluding engine NMI merchant refusals: how many, and
+-- the latest one's reason. One row per subscription bounds row_limit.
 SELECT k.subscription_id::uuid AS subscription_id, d.declines, d.reason
-FROM unnest(sqlc.arg(subscription_ids)::uuid[], sqlc.arg(due_ats)::timestamptz[]) AS k(subscription_id, due_at)
+FROM unnest(sqlc.arg(subscription_ids)::uuid[], sqlc.arg(due_ats)::timestamptz[], sqlc.arg(case_starts)::timestamptz[]) AS k(subscription_id, due_at, case_start)
 CROSS JOIN LATERAL (
     SELECT count(*) FILTER (WHERE NOT (pa.owner = 'engine' AND pa.kind = 'customer_retry' AND pa.action = 'retry'))::int AS declines,
            (array_agg(pa.reason ORDER BY pa.attempted_at DESC, pa.id DESC))[1]::text AS reason
     FROM billing.payment_attempts pa
     WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.subscription_id = k.subscription_id AND pa.renewal_due_at = k.due_at
-      AND pa.outcome <> 'approved'
+      AND pa.attempted_at >= k.case_start AND pa.outcome <> 'approved'
       AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
 ) d
 WHERE d.declines > 0

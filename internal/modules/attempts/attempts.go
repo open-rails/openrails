@@ -158,8 +158,15 @@ var (
 // same operation step, is a no-op. A host's report of the same transaction
 // gives way to it.
 func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
+	_, err := Insert(ctx, q, a)
+	return err
+}
+
+// Insert is Record, reporting whether it wrote the attempt: false for a
+// replay.
+func Insert(ctx context.Context, q *gen.Queries, a Attempt) (bool, error) {
 	if q == nil || a.MerchantID == uuid.Nil || a.CustomerID == uuid.Nil || a.PSPID == uuid.Nil || a.Kind == "" || a.At.IsZero() {
-		return errors.New("attempt: merchant, customer, PSP, kind and time are required")
+		return false, errors.New("attempt: merchant, customer, PSP, kind and time are required")
 	}
 	rail := strings.ToLower(strings.TrimSpace(a.Rail))
 	a.Answer.Rail = rail
@@ -194,7 +201,7 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 		row.ObservedVia = a.ObservedVia
 	}
 	if err := cardFromMethod(ctx, q, a, &row); err != nil {
-		return err
+		return false, err
 	}
 	if a.Answer.NetworkToken {
 		a.TokenType = "network_token"
@@ -215,7 +222,7 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 	}
 	if a.Renewal != nil {
 		if row.Owner == string(OwnerNone) {
-			return errors.New("attempt: a rebill needs its owner")
+			return false, errors.New("attempt: a rebill needs its owner")
 		}
 		due := a.Renewal.DueAt.UTC()
 		row.RenewalDueAt, row.SubscriptionID = &due, &a.Renewal.SubscriptionID
@@ -224,7 +231,7 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 		if a.ProviderSchedule && a.Kind == Rebill && a.Owner == OwnerProvider {
 			tried, err := q.RenewalHasAttempt(ctx, gen.RenewalHasAttemptParams{MerchantID: a.MerchantID, SubscriptionID: a.Renewal.SubscriptionID, DueAt: due})
 			if err != nil {
-				return err
+				return false, err
 			}
 			if tried {
 				row.Kind = string(DunningRetry)
@@ -234,7 +241,7 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 	if a.Target != "" {
 		purchase, err := purchaseFor(ctx, q, a)
 		if err != nil {
-			return err
+			return false, err
 		}
 		row.PurchaseID, row.PurchaseTarget = &purchase, &a.Target
 		if !a.NewCard && a.Kind != Verify && a.PaymentMethodID != nil {
@@ -242,17 +249,15 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 				MerchantID: a.MerchantID, CustomerID: a.CustomerID, PurchaseTarget: a.Target, PurchaseID: purchase, PaymentMethodID: *a.PaymentMethodID,
 			})
 			if err != nil {
-				return err
+				return false, err
 			}
 			if verified {
 				row.CardEntry = "new"
 			}
 		}
 	}
-	if _, err := q.InsertPaymentAttempt(ctx, row); err != nil {
-		return err
-	}
-	return nil
+	n, err := q.InsertPaymentAttempt(ctx, row)
+	return n == 1, err
 }
 
 // card is an answer's card and issuer columns, as stored.
