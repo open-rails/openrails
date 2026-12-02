@@ -296,6 +296,11 @@ func TestPriceMigrationScale(t *testing.T) {
 		migrations, err := a.alpha.ListPriceMigrations(t.Context(), billing.PriceMigrationListParams{})
 		require.NoError(t, err)
 		require.Len(t, migrations.Items, 1)
+		// The repeated create tells once; a canceled migration tells no one
+		// more, so its notices go out first.
+		fleet := manualFleet(t, a.world)
+		noticesTold(t, fleet)
+		require.Len(t, notices(t, a, alice), 1, "the same create tells its subscribers once")
 		// Once canceled, its prices are free to move elsewhere.
 		_, err = a.alpha.CancelPriceMigration(t.Context(), first.ID)
 		require.NoError(t, err)
@@ -303,7 +308,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEqual(t, first.ID, next.ID)
 		require.Equal(t, 2, next.Scheduled)
-		noticesTold(t, manualFleet(t, a.world))
+		noticesTold(t, fleet)
 		require.Len(t, notices(t, a, alice), 2, "each migration tells its subscribers once")
 		require.Len(t, p.effects(t), 2, "a migration charges nothing")
 	})
