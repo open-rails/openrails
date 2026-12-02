@@ -629,6 +629,15 @@ ORDER BY id LIMIT sqlc.arg(page_size)::int;
 -- Select by obligation identity and boundary, not mutable catalog/account
 -- filters: an ambiguous or mismatched retained owner must fail qualification.
 -- Each source is its own index read, so a renewal never scans past sales.
+WITH paid_first_period AS (
+    SELECT o.merchant_id, o.id, o.origin, o.checkout_session_id
+    FROM billing.invoice_lines l
+    JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
+    WHERE l.merchant_id=sqlc.arg(merchant_id)::uuid AND l.subscription_id=sqlc.arg(subscription_id)::uuid
+      AND o.status='paid'
+      AND (o.completed_at + make_interval(hours => l.billing_interval_hours)=sqlc.arg(period_end)::timestamptz
+        OR ((o.completed_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC'=sqlc.arg(period_end)::timestamptz)
+)
 SELECT * FROM billing.provider_intents
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id IN (
     SELECT i.id FROM billing.provider_intents i
@@ -643,15 +652,15 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id IN (
       AND i.subscription_id=sqlc.arg(subscription_id)::uuid
       AND (i.payload->'renewal'->>'period_end')::timestamptz=sqlc.arg(period_end)::timestamptz
     UNION ALL
-    -- An invoice's sale paid the first period of the subscription its line made.
-    SELECT i.id FROM billing.invoice_lines l
-    JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
+    -- The first period can come from a card sale on an issued invoice or on
+    -- the session that produced a paid checkout invoice.
+    SELECT i.id FROM paid_first_period o
     JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.payload->>'order_id' = o.id::text
-    WHERE l.merchant_id=sqlc.arg(merchant_id)::uuid AND l.subscription_id=sqlc.arg(subscription_id)::uuid
-      AND o.status='paid'
-      AND (o.completed_at + make_interval(hours => l.billing_interval_hours)=sqlc.arg(period_end)::timestamptz
-        OR ((o.completed_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC'=sqlc.arg(period_end)::timestamptz)
-      AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'order_id')
+    WHERE o.origin <> 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'order_id'
+    UNION ALL
+    SELECT i.id FROM paid_first_period o
+    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.payload->>'checkout_session_id' = o.checkout_session_id::text
+    WHERE o.origin = 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'checkout_session_id')
 ORDER BY id LIMIT 2;
 -- name: ExpireProviderIntentByID :execrows
 UPDATE billing.provider_intents pi
