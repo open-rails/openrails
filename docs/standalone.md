@@ -323,28 +323,12 @@ group holding its owner role ([trusted issuers](#trusted-issuers)).
 none boots control-plane-only. At boot:
 
 1. The manifest parses: a field it does not take is ignored, with a warning and a `consistency.merchant_config.ignored_field` finding (a retired key names what replaced it; a misplaced one, such as top-level `users` or `catalogs` or an entry's own `slug`, where it belongs); settings and PSP declarations the configuration API would refuse, and secrets for an undeclared PSP, refuse boot.
-2. Missing merchants are created and each PSP's and custodian's identity is
-   recorded; PostgreSQL keeps only those identities, never configuration. A
-   name that already belongs to a merchant is bound only when the manifest
-   created or bound that merchant before, or nobody (no user, key or
-   application) holds a role in it. Any other merchant under the name, such as
-   one a user claimed, is refused and reported until an operator renames one of
-   them and restarts, and never receives the manifest's configuration. A
-   one-off command that reads the manifest (`openrails catalog apply
-   --merchant-manifest`, the conventional path) configures only a merchant the
-   manifest created or a boot bound, and refuses any other.
+2. Missing merchants are created and each PSP's and custodian's identity is recorded; PostgreSQL keeps only those identities, never configuration. A name that already belongs to a merchant is bound only when the manifest created or bound that merchant before, or nobody (no user, key or application) holds a role in it. Any other merchant under the name, such as one a user claimed, is refused and reported until an operator renames one of them and restarts, and never receives the manifest's configuration. A one-off command that reads the manifest (`openrails catalog apply --merchant-manifest`, the conventional path) configures only a merchant the manifest created or a boot bound, and refuses any other.
 3. A document the merchant still cannot serve is refused alone and reported (`openrails_configuration`); the merchant serves the rest.
 4. Each PSP's environment is verified with its provider in the background
    before it arms; the server never waits on a provider to start.
 
-Without Vault the file is the configuration, held in memory with its
-credentials: the configuration routes read it (never credentials) and the edit
-routes are not mounted. Change it by editing the file and restarting.
-`openrails get-merchant-config` and `apply-merchant-config` read and apply
-metadata by revision where Vault holds it (a field the applied file does not
-take is dropped with a warning; the HTTP route refuses it); `push-merchant-config --insert`
-creates the merchants a manifest names; `dump-merchant-config --slug` prints a
-merchant's configuration in the manifest's shape, without credentials.
+Without Vault the file is the configuration, held in memory with its credentials: the configuration routes read it (never credentials) and the edit routes are not mounted. Change it by editing the file and restarting. `openrails get-merchant-config` and `apply-merchant-config` read and apply metadata by revision where Vault holds it (a field the applied file does not take is dropped with a warning; the HTTP route refuses it); `push-merchant-config --insert` creates the merchants a manifest names; `dump-merchant-config --slug` prints a merchant's configuration in the manifest's shape, without credentials.
 
 **Secrets.** The manifest is one file. Keep PSP secrets out of a committed copy: put them in Vault (`vault.kv_mount`), or keep the whole manifest, secrets included, in a secret store and mount the file from it (the chart's `secrets.merchantManifest`). To rotate a credential in the file, update the secret and restart.
 
@@ -398,12 +382,7 @@ openssl rand -base64 32 > totp.key
 <card_vault.kv_mount>/<scope_prefix>/platform_vault/<tenant_id>
 ```
 
-Documents use the manifest's spelling, flat, with credentials under `secrets`;
-a field a document does not take is ignored: the document loads without it, the
-log warns and a `consistency.merchant_config.ignored_field` finding names it,
-and a retired key (`card_vault`, `charge_psps`) names what replaced it. A key matches `^[a-z0-9][a-z0-9_-]{0,62}$`.
-`credential_fingerprint_key` is created on first start and keys the fingerprints
-that catch one gateway account declared twice: back it up with Vault.
+Documents use the manifest's spelling, flat, with credentials under `secrets`; a field a document does not take is ignored: the document loads without it, the log warns and a `consistency.merchant_config.ignored_field` finding names it, and a retired key (`card_vault`, `charge_psps`) names what replaced it. A key matches `^[a-z0-9][a-z0-9_-]{0,62}$`. `credential_fingerprint_key` is created on first start and keys the fingerprints that catch one gateway account declared twice: back it up with Vault.
 
 ```sh
 id=$(openrails merchants get shop | jq -r .id)
