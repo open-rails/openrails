@@ -4137,6 +4137,9 @@
     ],
     "OR-J07-S22": [
       "TestDirectoryAuthority/OR-J07-S22/a-retried-erasure-of-a-customer-never-provisioned-answers-the-waiting-one"
+    ],
+    "OR-J07-S23": [
+      "TestCustomerDirectory/OR-J07-S23/the-hosted-portal-lists-only-merchants-where-the-account-signed-in"
     ]
   }
 }

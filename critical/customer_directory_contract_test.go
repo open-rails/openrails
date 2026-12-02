@@ -354,6 +354,43 @@ func TestCustomerDirectory(t *testing.T) {
 		require.Len(t, found.Items, 1)
 		require.Equal(t, alice, found.Items[0].ID)
 	})
+	t.Run("OR-J07-S23/the-hosted-portal-lists-only-merchants-where-the-account-signed-in", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		alice := billing.CustomerID(uuid.MustParse(w.AliceID))
+		portal := func(subject string) []string {
+			t.Helper()
+			var refs []billing.MerchantRef
+			w.command(t, map[string]any{"Op": "host-merchants-for-subject", "ID": subject}, &refs)
+			slugs := []string{}
+			for _, ref := range refs {
+				slugs = append(slugs, ref.Slug)
+			}
+			return slugs
+		}
+		signIn := func(merchant, account string) {
+			t.Helper()
+			var native struct {
+				Value string `json:"value"`
+			}
+			w.command(t, map[string]string{"Op": "native-customer-token", "Merchant": merchant, "Account": account}, &native)
+			status, raw := w.request(t, http.MethodGet, "/v1/me", native.Value, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+		}
+		// Beta's staff make a customer under Alice's id; alpha's backend
+		// asserts Bob's.
+		_, err := w.beta.UpdateCustomer(t.Context(), alice, billing.UpdateCustomerParams{})
+		require.NoError(t, err)
+		var asserted billing.CustomerToken
+		w.command(t, map[string]any{"Op": "customer-token", "Merchant": "alpha", "ID": w.BobID}, &asserted)
+		status, raw := w.request(t, http.MethodGet, "/v1/me", asserted.AccessToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Empty(t, portal(w.AliceID), "a merchant puts itself in no one's portal")
+		require.Empty(t, portal(w.BobID), "an assertion is not the account's own sign-in")
+		signIn("alpha", "alice")
+		require.Equal(t, []string{"alpha"}, portal(w.AliceID))
+		signIn("beta", "alice")
+		require.Equal(t, []string{"alpha", "beta"}, portal(w.AliceID), "once she signs in there, beta is hers")
+	})
 	t.Run("OR-J07-S16/a-live-directory-names-the-customers-it-holds-and-the-merchants-copy-the-rest", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))

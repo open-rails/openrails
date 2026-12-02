@@ -6446,6 +6446,11 @@
       "id": "OR-J07-S22",
       "journey": "J07",
       "name": "An application's retried EraseCustomer of a customer never provisioned answers its waiting erasure: one erasure, the budget spent once"
+    },
+    {
+      "id": "OR-J07-S23",
+      "journey": "J07",
+      "name": "The hosted portal lists only the merchants where the account signed in itself: a customer row a merchant made or asserted under its id lists nothing"
     }
   ]
 }

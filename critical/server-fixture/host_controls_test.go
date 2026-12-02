@@ -151,6 +151,9 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		if err == nil {
 			result, err = srv.ListMerchants(t.Context(), p)
 		}
+	case "host-merchants-for-subject":
+		// The hosted portal's merchants for the AuthKit user ID.
+		result, err = srv.ListMerchantsForSubject(t.Context(), cmd.ID)
 	case "host-find":
 		var id billing.MerchantID
 		var name string

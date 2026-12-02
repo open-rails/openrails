@@ -106,6 +106,7 @@ Checks:
   `provisioning_tokens.sql` filters by `merchant_id`, except
   `ResolveProvisioningToken`, which finds the merchant by the hash.
 - `Live.Contacts`, `Live.Search` and `searchDirectories` keep a contact only from a source that may name the customer (`Live.sources`): its own issuer's, and the server's accounts only with `signed_in_at`.
+- The hosted portal's merchants (`Server.ListMerchantsForSubject`) are those where the account has `signed_in_at`: a merchant cannot list itself by making a customer under the account's id (OR-J07-S23).
 - `Layered` reads the copy only for the customers no live source names (`Layered.unnamed`); every copy query names the merchant, and the gate records claims only into `identity.Kept` alone.
 - `merchantarchive` omits `customers.signed_in_at` and the contact fields.
 - OR-J07-S17: on a standalone server, a merchant's declared contact names its customer to that merchant alone, never the account's, until the account signs in there.

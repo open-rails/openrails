@@ -22,8 +22,10 @@ type MerchantForSubject struct {
 }
 
 // ListMerchantsForSubject returns the active merchants where subject, a user
-// of the server's own AuthKit, is a customer, ordered by slug: a trusted
-// issuer's customer with the same subject is someone else (OIDC Core §5.7).
+// of the server's own AuthKit, signed in as a customer, ordered by slug: a
+// customer a merchant made or asserted under the id names no account, and a
+// trusted issuer's customer with the same subject is someone else (OIDC
+// Core §5.7).
 // An empty subject yields no rows rather than an error.
 //
 // #824: this is a deliberately cross-merchant read — the hosted portal asks it

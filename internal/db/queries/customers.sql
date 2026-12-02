@@ -101,11 +101,14 @@ LIMIT sqlc.arg(row_limit)::int;
 -- before any merchant is chosen: the host's own user's customers, never a
 -- trusted issuer's with the same subject.
 -- name: ListMerchantsForCustomerSubject :many
+-- The merchants where the native account signed in itself: a customer row a
+-- merchant made or asserted names no account.
 SELECT m.id, m.slug
 FROM billing.merchants m
 WHERE m.deleted_at IS NULL
   AND m.status = 'active'
-  AND m.id IN (SELECT c.merchant_id FROM billing.customers c WHERE c.id = sqlc.arg(subject)::uuid AND c.issuer IS NULL)
+  AND m.id IN (SELECT c.merchant_id FROM billing.customers c
+               WHERE c.id = sqlc.arg(subject)::uuid AND c.issuer IS NULL AND c.signed_in_at IS NOT NULL)
 ORDER BY m.slug;
 
 -- name: GetCustomerCollection :one
