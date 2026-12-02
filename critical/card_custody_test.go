@@ -112,7 +112,11 @@ func TestCardCustody(t *testing.T) {
 
 	t.Run("OR-J12-S90/a-neutral-vault-card-may-be-charged-through-any-psp-its-vault-reaches", func(t *testing.T) {
 		a, journal, vendor := custodyWorld(t)
-		primary, err := a.alphaRemote.CreatePSP(t.Context(), nmiStoragePSP("owned"))
+		// Neither PSP is keyed "nmi": a PSP keyed by its rail is what the rail
+		// selector routes to, so it would shadow the second gateway.
+		first := nmiAccount("primary", "critical-primary")
+		first.Custodian = "owned"
+		primary, err := a.alphaRemote.CreatePSP(t.Context(), first)
 		require.NoError(t, err)
 		setNewPayments(t, a, primary.ID, true)
 		backup, err := a.alphaRemote.CreatePSP(t.Context(), nmiAccount("backup", "critical-backup"))
