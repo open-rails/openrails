@@ -17,18 +17,24 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	eventloghelpers "github.com/open-rails/helpers/eventlog"
 	riverhelpers "github.com/open-rails/helpers/river"
 	"github.com/open-rails/helpers/smtp"
 	"github.com/open-rails/helpers/smtp/smtptest"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/adapters/smtpmail"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingfact"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/eventlog"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -49,6 +55,334 @@ func (m *receiptMailbox) Send(ctx context.Context, email openrails.Email) error 
 		return m.alertMailbox.Send(ctx, email)
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+func TestEventLog(t *testing.T) {
+	t.Run("OR-J39-S36/a-merchant-purge-clears-notification-facts-and-a-reader-reads-on", func(t *testing.T) {
+		w := newWorld(t, withoutEventStore)
+		ctx := t.Context()
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		mid := w.alpha.MerchantID()
+		customer := uuid.New()
+		for range 2 {
+			fact := models.NotificationEvent{ID: uuid.New(), CustomerID: customer, EventType: receiptEvent}
+			require.NoError(t, database.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
+				return subscriptions.NewNotificationService(database.NewWithPgxTx(tx)).CreateIfAbsent(ctx, &fact)
+			}))
+		}
+		require.NoError(t, database.DataPool().MerchantTx(ctx, mid, func(ctx context.Context, tx pgx.Tx) error {
+			return hostevents.Record(ctx, gen.New(tx), hostevents.Fact{
+				MerchantID: mid.UUID(), EventType: string(billing.HostEventMandateRevoked), SubjectType: "mandate",
+				SubjectID: uuid.New(), OccurredAt: time.Now(), Data: []byte(`{}`), DedupeKey: "after-notifications",
+			})
+		}))
+		events := pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()
+		var positions []int64
+		var ids []string
+		require.NoError(t, w.pool.QueryRow(ctx, "SELECT array_agg(position ORDER BY position), array_agg(id ORDER BY position) FROM "+events+" WHERE merchant_id = $1 AND source = 'notification'", mid.UUID()).Scan(&positions, &ids))
+		require.Len(t, positions, 2)
+		page, err := eventlog.List(ctx, database, mid, billing.EventListParams{Limit: 1}, time.Now())
+		require.NoError(t, err)
+		require.Len(t, page.Events, 1)
+		require.Equal(t, ids[0], page.Events[0].ID)
+		require.True(t, page.HasMore, "the cursor rests on the first notification fact")
+
+		setControl(t, w, "destructive_armed", true, mid)
+		purge := func(out any, args ...string) {
+			stdout, err := hostCLICommand(t, w, nil, append([]string{"merchant", "purge", "--merchant", "alpha", "--by", "critical operator"}, args...)...).Output()
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(stdout, out))
+		}
+		var inventory billing.MerchantPurgeInventory
+		purge(&inventory)
+		require.Equal(t, 2, inventory.RowCounts["eventlog_events"])
+		var purged billing.MerchantPurge
+		purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", fmt.Sprint(inventory.TotalRows))
+		require.Equal(t, inventory.TotalRows, purged.Rows)
+
+		next, err := eventlog.List(ctx, database, mid, billing.EventListParams{After: page.NextCursor}, time.Now())
+		require.NoError(t, err, "a cursor resting on a purged notification fact reads on")
+		require.Len(t, next.Events, 1)
+		require.Equal(t, "host", next.Events[0].Source)
+		require.Equal(t, hostevents.ID("after-notifications"), next.Events[0].ID)
+		require.False(t, next.HasMore)
+		var erasedPositions []int64
+		var erasedIDs []string
+		require.NoError(t, w.pool.QueryRow(ctx, "SELECT array_agg(position ORDER BY position), array_agg(id ORDER BY position) FROM "+events+" WHERE merchant_id = $1 AND source = 'notification' AND erased_at IS NOT NULL AND subject_id IS NULL AND data = '{}'::jsonb", mid.UUID()).Scan(&erasedPositions, &erasedIDs))
+		require.Equal(t, positions, erasedPositions)
+		require.Equal(t, ids, erasedIDs)
+		remaining, err := database.GenDirectory().CountMerchantNotificationFacts(ctx, mid.UUID())
+		require.NoError(t, err)
+		require.Zero(t, remaining, "the inventory counts only notification facts a purge would still clear")
+	})
+	t.Run("OR-J39-S35/a-cursor-past-retention-expires-and-a-caught-up-one-reads-on", func(t *testing.T) {
+		w := newWorld(t, withoutEventStore)
+		ctx := t.Context()
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		mid := w.alpha.MerchantID()
+		appendFact := func(key string) {
+			t.Helper()
+			require.NoError(t, database.DataPool().MerchantTx(ctx, mid, func(ctx context.Context, tx pgx.Tx) error {
+				return hostevents.Record(ctx, gen.New(tx), hostevents.Fact{
+					MerchantID: mid.UUID(), EventType: string(billing.HostEventMandateRevoked), SubjectType: "mandate",
+					SubjectID: uuid.New(), OccurredAt: time.Now(), Data: []byte(`{}`), DedupeKey: key,
+				})
+			}))
+		}
+		start, err := w.alpha.ListEvents(ctx, billing.EventListParams{})
+		require.NoError(t, err)
+		require.Empty(t, start.Events)
+		require.NotEmpty(t, start.NextCursor)
+		appendFact("old-1")
+		appendFact("old-2")
+		middle, err := w.alpha.ListEvents(ctx, billing.EventListParams{After: start.NextCursor, Limit: 1})
+		require.NoError(t, err)
+		require.Len(t, middle.Events, 1)
+		require.Equal(t, hostevents.ID("old-1"), middle.Events[0].ID)
+		appendFact("old-3")
+		caughtUp, err := w.alpha.ListEvents(ctx, billing.EventListParams{After: middle.NextCursor})
+		require.NoError(t, err)
+		require.Len(t, caughtUp.Events, 2)
+		require.Equal(t, hostevents.ID("old-3"), caughtUp.Events[1].ID)
+		require.False(t, caughtUp.HasMore)
+		head, err := database.GenDirectory().GetEventLogStream(ctx, mid.UUID())
+		require.NoError(t, err)
+		require.Equal(t, int64(3), head.Position)
+		require.Equal(t, hostevents.ID("old-3"), head.HeadID)
+
+		events := pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()
+		_, err = w.pool.Exec(ctx, "ALTER TABLE "+events+" DISABLE TRIGGER eventlog_immutable")
+		require.NoError(t, err)
+		aged, err := w.pool.Exec(ctx, "UPDATE "+events+" SET recorded_at = recorded_at - interval '91 days', occurred_at = occurred_at - interval '91 days' WHERE merchant_id = $1", mid.UUID())
+		require.NoError(t, err)
+		require.Equal(t, int64(3), aged.RowsAffected())
+		_, err = w.pool.Exec(ctx, "ALTER TABLE "+events+" ENABLE TRIGGER eventlog_immutable")
+		require.NoError(t, err)
+		requireExpired := func() {
+			t.Helper()
+			for _, cursor := range []string{start.NextCursor, middle.NextCursor} {
+				_, err := w.alpha.ListEvents(ctx, billing.EventListParams{After: cursor})
+				var refusal *billing.StatusError
+				require.ErrorAs(t, err, &refusal)
+				require.Equal(t, http.StatusGone, refusal.Status)
+				require.Equal(t, billing.CodeEventCursorExpired, refusal.Code)
+			}
+		}
+		requireExpired()
+		page, err := w.alpha.ListEvents(ctx, billing.EventListParams{After: caughtUp.NextCursor})
+		require.NoError(t, err)
+		require.Empty(t, page.Events)
+		n, err := eventlog.Prune(ctx, database, time.Now(), 1000)
+		require.NoError(t, err)
+		require.Equal(t, 3, n)
+		stream, err := database.GenDirectory().GetEventLogStream(ctx, mid.UUID())
+		require.NoError(t, err)
+		require.Equal(t, head.Position, stream.PrunedThrough)
+		requireExpired()
+		appendFact("new-1")
+		appendFact("new-2")
+		appendFact("old-1")
+		page, err = w.alpha.ListEvents(ctx, billing.EventListParams{After: caughtUp.NextCursor})
+		require.NoError(t, err)
+		require.Len(t, page.Events, 3)
+		require.Equal(t, hostevents.ID("new-1"), page.Events[0].ID)
+		require.Equal(t, hostevents.ID("new-2"), page.Events[1].ID)
+		require.Equal(t, hostevents.ID("old-1"), page.Events[2].ID)
+		require.False(t, page.HasMore)
+	})
+	t.Run("OR-J39-S34/prune-skips-a-merchant-whose-stream-is-held-and-prunes-the-rest", func(t *testing.T) {
+		w := newWorld(t, withoutEventStore)
+		ctx := t.Context()
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		alpha, beta := w.alpha.MerchantID(), w.beta.MerchantID()
+		for _, mid := range []billing.MerchantID{alpha, beta} {
+			require.NoError(t, database.DataPool().MerchantTx(ctx, mid, func(ctx context.Context, tx pgx.Tx) error {
+				return hostevents.Record(ctx, gen.New(tx), hostevents.Fact{
+					MerchantID: mid.UUID(), EventType: string(billing.HostEventMandateRevoked), SubjectType: "mandate",
+					SubjectID: uuid.New(), OccurredAt: time.Now(), Data: []byte(`{}`), DedupeKey: "expired",
+				})
+			}))
+		}
+		events := pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()
+		_, err = w.pool.Exec(ctx, "ALTER TABLE "+events+" DISABLE TRIGGER eventlog_immutable")
+		require.NoError(t, err)
+		expired := make(map[billing.MerchantID]int)
+		for i, mid := range []billing.MerchantID{alpha, beta} {
+			aged, err := w.pool.Exec(ctx, "UPDATE "+events+" SET recorded_at = recorded_at - $2::int * interval '1 day', occurred_at = occurred_at - $2::int * interval '1 day' WHERE merchant_id = $1", mid.UUID(), 92-i)
+			require.NoError(t, err)
+			expired[mid] = int(aged.RowsAffected())
+			require.Positive(t, expired[mid])
+		}
+		_, err = w.pool.Exec(ctx, "ALTER TABLE "+events+" ENABLE TRIGGER eventlog_immutable")
+		require.NoError(t, err)
+		alphaStream, err := database.GenDirectory().GetEventLogStream(ctx, alpha.UUID())
+		require.NoError(t, err)
+		betaStream, err := database.GenDirectory().GetEventLogStream(ctx, beta.UUID())
+		require.NoError(t, err)
+
+		hostCtx := merchant.WithID(ctx, alpha)
+		raw, err := w.pool.Begin(hostCtx)
+		require.NoError(t, err)
+		defer func() { _ = raw.Rollback(context.Background()) }()
+		host := database.NewWithPgxTx(raw)
+		require.NoError(t, hostevents.Record(hostCtx, host.Gen(hostCtx), hostevents.Fact{
+			MerchantID: alpha.UUID(), EventType: string(billing.HostEventMandateRevoked), SubjectType: "mandate",
+			SubjectID: uuid.New(), OccurredAt: time.Now(), Data: []byte(`{}`), DedupeKey: "held",
+		}))
+
+		pruneCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		started := time.Now()
+		n, err := eventlog.Prune(pruneCtx, database, time.Now(), 1000)
+		require.Less(t, time.Since(started), 8*time.Second, "a held stream must not stall the pass")
+		require.ErrorContains(t, err, alpha.UUID().String())
+		require.ErrorContains(t, err, "lock timeout")
+		require.Equal(t, expired[beta], n)
+		count := func(mid billing.MerchantID) int {
+			var n int
+			require.NoError(t, w.pool.QueryRow(ctx, "SELECT count(*) FROM "+events+" WHERE merchant_id = $1", mid.UUID()).Scan(&n))
+			return n
+		}
+		require.Zero(t, count(beta))
+		require.Equal(t, expired[alpha], count(alpha))
+		stream, err := database.GenDirectory().GetEventLogStream(ctx, beta.UUID())
+		require.NoError(t, err)
+		require.Equal(t, betaStream.Position, stream.PrunedThrough)
+		stream, err = database.GenDirectory().GetEventLogStream(ctx, alpha.UUID())
+		require.NoError(t, err)
+		require.Equal(t, alphaStream.PrunedThrough, stream.PrunedThrough)
+
+		require.NoError(t, raw.Rollback(ctx))
+		n, err = eventlog.Prune(pruneCtx, database, time.Now(), 1000)
+		require.NoError(t, err)
+		require.Equal(t, expired[alpha], n)
+		require.Zero(t, count(alpha))
+		stream, err = database.GenDirectory().GetEventLogStream(ctx, alpha.UUID())
+		require.NoError(t, err)
+		require.Equal(t, alphaStream.Position, stream.PrunedThrough)
+	})
+	t.Run("OR-J39-S33/invalid-event-queries-answer-invalid-query-naming-the-parameter", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		types := make([]string, eventloghelpers.MaxTypes+1)
+		for i := range types {
+			types[i] = fmt.Sprintf("event.%d", i)
+		}
+		for _, tc := range []struct {
+			query   billing.EventListParams
+			param   string
+			message string
+		}{
+			{billing.EventListParams{Limit: 501}, "limit", "limit must be between 1 and 500"},
+			{billing.EventListParams{Types: types}, "type", fmt.Sprintf("at most %d types", eventloghelpers.MaxTypes)},
+		} {
+			for _, client := range []*openrails.Client{a.alphaRemote, a.alpha} {
+				_, err := client.ListEvents(t.Context(), tc.query)
+				var refusal *billing.StatusError
+				require.ErrorAs(t, err, &refusal)
+				require.Equal(t, http.StatusBadRequest, refusal.Status)
+				require.Equal(t, billing.CodeInvalidQuery, refusal.Code)
+				require.Equal(t, tc.param, deref(refusal.Param))
+				require.Equal(t, tc.message, refusal.Message)
+				require.NotContains(t, refusal.Message, "eventlog:")
+			}
+		}
+	})
+	t.Run("OR-J39-S32/every-host-fact-decodes-into-its-exported-type", func(t *testing.T) {
+		a, p := newPaymentWorld(t, lowAt600)
+		product, price := publicSale(t, a, "typed-facts", 10_000_000, nil)
+		publicPurchase(t, a, p, price.ID, 1, 10_000_000, "typed-paid")
+		declined := openPurchase(t, a, price.ID, 1)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+declined.ID.String()+"/pay", a.aliceToken,
+			billing.PayInvoiceParams{ExpectedTotal: 10_000_000, Payment: billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})}},
+			map[string]string{"Idempotency-Key": "typed-declined"})
+		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+declined.ID.String()+"/cancel", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+
+		meterForCapture(t, a.world)
+		customer, _ := fundedCustomer(t, a.world)
+		spend(t, a.alpha, customer, "typed-low", 400)
+		spend(t, a.alpha, customer, "typed-depleted", 600)
+		_, err := a.alpha.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{Entitlements: catalog.Value([]string{"library:read", "library:write"})})
+		require.NoError(t, err)
+
+		events := eventLog(t, a.alpha)
+		requireTypedHostFacts(t, events)
+		seen := map[billing.HostEventType]bool{}
+		for _, event := range events {
+			if event.Source == "host" {
+				seen[billing.HostEventType(event.Type)] = true
+			}
+		}
+		for _, kind := range []billing.HostEventType{billing.HostEventPaymentSettled, billing.HostEventInvoiceCompleted, billing.HostEventInvoicePaymentFailed,
+			billing.HostEventInvoiceCanceled, billing.HostEventBalanceLow, billing.HostEventBalanceDepleted, billing.HostEventProductEntitlementsChanged} {
+			require.True(t, seen[kind], "missing %s", kind)
+		}
+	})
+}
+
+func requireTypedHostFacts(t *testing.T, events []billing.Event) {
+	t.Helper()
+	types := map[billing.HostEventType]func() any{
+		billing.HostEventPaymentSettled:             func() any { return new(billing.PaymentSettledEvent) },
+		billing.HostEventInvoiceCompleted:           func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventInvoiceRequiresAction:      func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventInvoicePaymentFailed:       func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventInvoiceCanceled:            func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventInvoiceExpired:             func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventInvoiceVoided:              func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventDelinquencyGrace:           func() any { return new(billing.DelinquencyHostEvent) },
+		billing.HostEventDelinquencyEntered:         func() any { return new(billing.DelinquencyHostEvent) },
+		billing.HostEventDelinquencyCleared:         func() any { return new(billing.DelinquencyHostEvent) },
+		billing.HostEventBalanceLow:                 func() any { return new(billing.BalanceHostEvent) },
+		billing.HostEventBalanceDepleted:            func() any { return new(billing.BalanceHostEvent) },
+		billing.HostEventProductEntitlementsChanged: func() any { return new(billing.ProductEntitlementsChangedEvent) },
+		billing.HostEventMandateRevoked:             func() any { return new(billing.MandateHostEvent) },
+		billing.HostEventPSPStale:                   func() any { return new(billing.PSPHostEvent) },
+		billing.HostEventPSPRecovered:               func() any { return new(billing.PSPHostEvent) },
+		billing.HostEventDestructiveHoldOpened:      func() any { return new(billing.DestructiveHoldEvent) },
+		billing.HostEventDestructiveHoldCleared:     func() any { return new(billing.DestructiveHoldEvent) },
+	}
+	for _, event := range events {
+		if event.Source != "host" {
+			continue
+		}
+		t.Logf("fact %s %s", event.Type, event.Data)
+		constructor, ok := types[billing.HostEventType(event.Type)]
+		require.True(t, ok, "unknown host type %s", event.Type)
+		payload := constructor()
+		require.NoError(t, json.Unmarshal(event.Data, payload), "%s", event.Type)
+		raw, err := json.Marshal(payload)
+		require.NoError(t, err)
+		var original, encoded map[string]any
+		require.NoError(t, json.Unmarshal(event.Data, &original))
+		require.NoError(t, json.Unmarshal(raw, &encoded))
+		for key, value := range original {
+			if key == "account_id" || key == "account_issuer" {
+				continue
+			}
+			require.Contains(t, encoded, key, "%s", event.Type)
+			require.Equal(t, value, encoded[key], "%s %s", event.Type, key)
+		}
+	}
+}
+
+func eventLog(t *testing.T, client *openrails.Client) []billing.Event {
+	t.Helper()
+	var events []billing.Event
+	params := billing.EventListParams{Limit: 500}
+	for {
+		page, err := client.ListEvents(t.Context(), params)
+		require.NoError(t, err)
+		events = append(events, page.Events...)
+		if !page.HasMore {
+			return events
+		}
+		params.After = page.NextCursor
 	}
 }
 

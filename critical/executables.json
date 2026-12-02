@@ -3730,6 +3730,21 @@
     ],
     "OR-J61-S34": [
       "TestBookAccess/OR-J61-S34/an-imported-ccbill-cancel-ends-at-ccbills-expiry"
+    ],
+    "OR-J39-S32": [
+      "TestEventLog/OR-J39-S32/every-host-fact-decodes-into-its-exported-type"
+    ],
+    "OR-J39-S33": [
+      "TestEventLog/OR-J39-S33/invalid-event-queries-answer-invalid-query-naming-the-parameter"
+    ],
+    "OR-J39-S34": [
+      "TestEventLog/OR-J39-S34/prune-skips-a-merchant-whose-stream-is-held-and-prunes-the-rest"
+    ],
+    "OR-J39-S35": [
+      "TestEventLog/OR-J39-S35/a-cursor-past-retention-expires-and-a-caught-up-one-reads-on"
+    ],
+    "OR-J39-S36": [
+      "TestEventLog/OR-J39-S36/a-merchant-purge-clears-notification-facts-and-a-reader-reads-on"
     ]
   }
 }

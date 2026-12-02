@@ -85,17 +85,21 @@ type BalanceHostEvent struct {
 }
 
 // InvoiceHostEvent is one invoice transition: the invoice's status and its
-// payment's as the transition left them. Number and PaymentID are set on
-// invoice.completed.
+// payment's as the transition left them. Number is set on invoice.completed;
+// PaymentID is set when a payment completes or voids the invoice, except for
+// observed provider bills. Reason is set on invoice.payment_failed.
+// SettlementSource is set on invoice.completed for an observed provider bill.
 type InvoiceHostEvent struct {
-	InvoiceID     InvoiceID            `json:"invoice_id"`
-	CustomerID    CustomerID           `json:"customer_id"`
-	Status        InvoiceStatus        `json:"status"`
-	PaymentStatus InvoicePaymentStatus `json:"payment_status"`
-	Total         int64                `json:"total,string"`
-	Currency      catalog.Currency     `json:"currency"`
-	Number        *int64               `json:"number"`
-	PaymentID     *PaymentID           `json:"payment_id"`
+	InvoiceID        InvoiceID            `json:"invoice_id"`
+	CustomerID       CustomerID           `json:"customer_id"`
+	Status           InvoiceStatus        `json:"status"`
+	PaymentStatus    InvoicePaymentStatus `json:"payment_status"`
+	Amount           int64                `json:"amount,string"`
+	Currency         catalog.Currency     `json:"currency"`
+	Number           *int64               `json:"number,omitempty"`
+	PaymentID        *PaymentID           `json:"payment_id,omitempty"`
+	Reason           DeclineReason        `json:"reason,omitempty"`
+	SettlementSource string               `json:"settlement_source,omitempty"`
 }
 
 // ProductEntitlementsChangedEvent is one key edit of a product. Holders is how

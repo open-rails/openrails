@@ -39,8 +39,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // below (#334: each table has a STATIC generated count/purge query — no runtime
 // SQL assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
-	// eventlog_events: the customers' notification facts; host facts expire.
-	"eventlog_events", delivery.Table, "usage_deliveries",
+	delivery.Table, "usage_deliveries",
 	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
@@ -49,6 +48,9 @@ var merchantOwnedTables = []string{
 	// The directory's copy of the merchant's customers and the tokens it
 	// pushes them with.
 	"customer_contacts", "provisioning_tokens",
+	// eventlog_events: the customers' notification facts, cleared under the
+	// stream lock, which billing takes last too; host facts expire.
+	"eventlog_events",
 	// The append-only balance_transactions and credit_lots (and the balances
 	// and processor fees beside them) are immutable and intentionally NOT
 	// row-purged here — which is also why a merchant whose credit lots pin
@@ -116,6 +118,9 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uuid.UUID) error {
 	switch table {
 	case "eventlog_events":
+		if err := q.LockEventLogStream(ctx, id); err != nil {
+			return err
+		}
 		return q.PurgeMerchantNotificationFacts(ctx, id)
 	case delivery.Table:
 		return db.MessageReceipts(q).DeleteScope(ctx, q.DBTX(), id)

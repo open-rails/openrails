@@ -41,6 +41,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		var waiting billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &waiting))
 		require.Equal(t, billing.InvoicePaymentRequiresAction, waiting.Payment.Status)
+		requireTypedHostFacts(t, eventLog(t, a.alpha))
 		require.NotNil(t, waiting.Payment.NextAction)
 		require.Empty(t, p.effects(t))
 		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Entitlements: []string{"sale:owned"}})

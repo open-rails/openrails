@@ -659,6 +659,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				invoice, err := a.alpha.GetInvoice(t.Context(), billing.InvoiceID(accepted.InvoiceID))
 				require.NoError(t, err)
 				require.Equal(t, billing.InvoiceVoid, invoice.Status)
+				requireTypedHostFacts(t, eventLog(t, a.alpha))
 				a.clock.Advance(8 * 24 * time.Hour)
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)

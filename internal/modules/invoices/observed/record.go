@@ -213,7 +213,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	if result.Completed {
 		result.Invoice.Status, result.Invoice.PaymentStatus = "complete", "succeeded"
 		result.Invoice.PaymentID = paymentID
-		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.completed", now, map[string]any{"number": number, "settlement_source": bill.SettlementSource}); err != nil {
+		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.completed", now, billing.InvoiceHostEvent{Number: &number, SettlementSource: bill.SettlementSource}); err != nil {
 			return result, err
 		}
 		if err := notificationinbox.WithdrawInvoice(ctx, d, result.Invoice.CustomerID, result.Invoice.ID); err != nil {

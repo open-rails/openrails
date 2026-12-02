@@ -118,7 +118,7 @@ func Create(ctx context.Context, d *db.DB, merchantID uuid.UUID, u Invoice, now 
 	if number == nil {
 		return invoice, changed(ctx, d, gen.BillingInvoice{}, invoice, now)
 	}
-	return invoice, invoiceevent.Enqueue(ctx, q, &invoice, "invoice.completed", now, map[string]any{"number": *number})
+	return invoice, invoiceevent.Enqueue(ctx, q, &invoice, "invoice.completed", now, billing.InvoiceHostEvent{Number: number})
 }
 
 // foldLines keeps the first maxLines-1 sources and folds the rest
@@ -169,11 +169,11 @@ func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount 
 		return invoice, errors.Join(err, fmt.Errorf("usage invoice %s did not complete", invoiceID))
 	}
 	invoice.Status, invoice.PaymentStatus, invoice.Number = string(billing.InvoiceComplete), string(billing.InvoicePaymentSucceeded), &number
-	extra := map[string]any{"number": number}
+	data := billing.InvoiceHostEvent{Number: &number}
 	if payment != nil {
-		extra["payment_id"] = payment.String()
+		data.PaymentID = (*billing.PaymentID)(payment)
 	}
-	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.completed", now, extra); err != nil {
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.completed", now, data); err != nil {
 		return invoice, err
 	}
 	if err := notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID); err != nil {
@@ -251,7 +251,7 @@ func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, att
 	if err != nil {
 		return err
 	}
-	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.payment_failed", now, map[string]any{"reason": failure.Reason}); err != nil {
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.payment_failed", now, billing.InvoiceHostEvent{Reason: failure.Reason}); err != nil {
 		return err
 	}
 	return changed(ctx, d, inCollection(invoice), invoice, now)
@@ -287,7 +287,7 @@ func VoidInvoice(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now 
 	}
 	before := invoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.InvoicePaymentRequiresPaymentMethod)
-	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, nil); err != nil {
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, billing.InvoiceHostEvent{}); err != nil {
 		return false, err
 	}
 	if err := notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID); err != nil {

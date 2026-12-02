@@ -7,17 +7,21 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
 )
 
 // Enqueue records one invoice transition as a host event; invoice is the row as
 // the transition leaves it.
-func Enqueue(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, extra map[string]any) error {
-	data := map[string]any{"customer_id": invoice.CustomerID.String(), "status": invoice.Status, "payment_status": invoice.PaymentStatus}
-	for k, v := range extra {
-		data[k] = v
-	}
+func Enqueue(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data billing.InvoiceHostEvent) error {
+	data.InvoiceID = billing.InvoiceID(invoice.ID)
+	data.CustomerID = billing.CustomerID(invoice.CustomerID)
+	data.Status = billing.InvoiceStatus(invoice.Status)
+	data.PaymentStatus = billing.InvoicePaymentStatus(invoice.PaymentStatus)
+	data.Amount = invoice.Total
+	data.Currency = catalog.Currency(invoice.Currency)
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return err

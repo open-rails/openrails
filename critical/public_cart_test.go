@@ -138,6 +138,7 @@ func TestPublicCart(t *testing.T) {
 		expired, err := a.alphaRemote.GetInvoice(t.Context(), pending.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceExpired, expired.Status)
+		requireTypedHostFacts(t, eventLog(t, a.alpha))
 		_, err = a.alphaRemote.CancelInvoice(t.Context(), pending.ID)
 		require.Error(t, err)
 		a.clock.Advance(31 * 24 * time.Hour)

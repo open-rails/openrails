@@ -689,7 +689,7 @@ func (s *Service) closeLocked(ctx context.Context, d *db.DB, invoice *Invoice, s
 		return nil, err
 	}
 	invoice.Status, invoice.PaymentStatus = string(status), string(billing.InvoicePaymentRequiresPaymentMethod)
-	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice."+string(status), now, nil); err != nil {
+	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice."+string(status), now, billing.InvoiceHostEvent{}); err != nil {
 		return nil, err
 	}
 	return awaiting, notificationinbox.WithdrawInvoice(ctx, d, invoice.CustomerID, invoice.ID)
@@ -704,13 +704,13 @@ func attemptClosed(status billing.InvoiceStatus) string {
 
 // event enqueues one host event of an invoice transition; invoice is the row as
 // the transition leaves it.
-func (s *Service) event(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, extra map[string]any) error {
-	return invoiceEvent(ctx, q, invoice, kind, at, extra)
+func (s *Service) event(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data billing.InvoiceHostEvent) error {
+	return invoiceEvent(ctx, q, invoice, kind, at, data)
 }
 
 // invoiceEvent records one invoice transition as a host event.
-func invoiceEvent(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, extra map[string]any) error {
-	return invoiceevent.Enqueue(ctx, q, invoice, kind, at, extra)
+func invoiceEvent(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data billing.InvoiceHostEvent) error {
+	return invoiceevent.Enqueue(ctx, q, invoice, kind, at, data)
 }
 
 // ExpireDue expires every live customer purchase of the merchant past its

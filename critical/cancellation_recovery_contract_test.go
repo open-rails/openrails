@@ -115,6 +115,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		var revoked billing.AgreementRevocation
 		require.NoError(t, json.Unmarshal(raw, &revoked))
 		require.Equal(t, "revoked", string(revoked.Agreement.Status))
+		requireTypedHostFacts(t, eventLog(t, a.alpha))
 		require.NotNil(t, revoked.Subscription)
 		require.Equal(t, billing.SubscriptionCanceled, revoked.Subscription.Status)
 		object := p.core.PaymentIntent(p.effects(t)[0].Operation)
