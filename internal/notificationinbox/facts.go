@@ -150,17 +150,20 @@ var collectionKinds = []string{notice.PaymentFailed, notice.UpdateMethod, notice
 // closed or was voided, of only the kinds its state could have published;
 // before is the invoice as it stood before that change. A failed collection
 // leaves its count; a renewal awaiting authentication, its status until an
-// attempt starts again, and the attempt that awaited after.
+// attempt starts again, and the attempt that awaited after. A renewal's
+// failed collection is told on its subscription's notices, which the
+// subscription resolves as it leaves dunning: the invoice has none of its own.
 func ResolveInvoice(ctx context.Context, d *db.DB, before gen.BillingInvoice) error {
 	var refs []notice.Ref
-	if before.CollectionFailedAt != nil || before.CollectionFailureCount != nil && *before.CollectionFailureCount > 0 {
+	renewal := before.Origin == string(billing.InvoiceOriginSubscription)
+	if !renewal && (before.CollectionFailedAt != nil || before.CollectionFailureCount != nil && *before.CollectionFailureCount > 0) {
 		for _, kind := range collectionKinds {
 			refs = append(refs, notice.Invoice(before.ID, kind))
 		}
 	}
 	q := d.Gen(ctx)
 	awaited := before.PaymentStatus == string(billing.PaymentIntentRequiresAction)
-	if !awaited && before.Origin == string(billing.InvoiceOriginSubscription) {
+	if !awaited && renewal {
 		var err error
 		if awaited, err = q.InvoiceAwaitedCustomer(ctx, gen.InvoiceAwaitedCustomerParams{MerchantID: before.MerchantID, InvoiceID: before.ID}); err != nil {
 			return err

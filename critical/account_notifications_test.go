@@ -739,6 +739,8 @@ func TestNoticesFollowState(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, body)
 		canceled := onlySubscription(t, a.alpha, customerOf(erin))
 		require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
+		// Notices are delivered by their jobs: the fleet runs them.
+		quietFleet(t, a.world)
 		key := "subscription:" + canceled.ID.UUID().String() + ":premium_ended"
 		require.Eventually(t, func() bool { return slices.Equal(noticeIDs(t, inbox, erin.ID), []string{key}) }, 20*time.Second, 20*time.Millisecond,
 			"the member is told its access ended")
@@ -825,11 +827,14 @@ func TestNoticesFollowState(t *testing.T) {
 		var waiting *billing.Subscription
 		for failures := 1; failures <= 3; failures++ {
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
+			// A decline is recorded before the case advances: wait for the
+			// retry it scheduled, not for the attempt count alone.
 			require.Eventually(t, func() bool {
 				var err error
 				waiting, err = a.alpha.GetSubscription(t.Context(), sub.ID)
-				return err == nil && waiting.Dunning != nil && waiting.Dunning.Attempts == failures && waiting.Dunning.NextRetryAt != nil
-			}, 20*time.Second, 20*time.Millisecond, "failure %d is counted", failures)
+				return err == nil && waiting.Dunning != nil && waiting.Dunning.Attempts == failures &&
+					waiting.Dunning.NextRetryAt != nil && waiting.Dunning.NextRetryAt.After(a.clock.Now())
+			}, 20*time.Second, 20*time.Millisecond, "failure %d is counted and its retry scheduled", failures)
 			if failures < 3 {
 				a.clock.Advance(waiting.Dunning.NextRetryAt.Sub(a.clock.Now()))
 			}
@@ -912,11 +917,14 @@ func TestNoticesFollowState(t *testing.T) {
 		waiting := subscriptionState(t, a, sub.ID, "past_due")
 		a.clock.Advance(waiting.Dunning.NextRetryAt.Sub(a.clock.Now()))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		// A decline is recorded before the case advances: wait for the retry
+		// it scheduled, not for the attempt count alone.
 		require.Eventually(t, func() bool {
 			var err error
 			waiting, err = a.alpha.GetSubscription(t.Context(), sub.ID)
-			return err == nil && waiting.Dunning != nil && waiting.Dunning.Attempts == 2 && waiting.Dunning.NextRetryAt != nil
-		}, 20*time.Second, 20*time.Millisecond, "the retry declines")
+			return err == nil && waiting.Dunning != nil && waiting.Dunning.Attempts == 2 &&
+				waiting.Dunning.NextRetryAt != nil && waiting.Dunning.NextRetryAt.After(a.clock.Now())
+		}, 20*time.Second, 20*time.Millisecond, "the retry declines and the next is scheduled")
 		p.core.SetDecline("4242", "")
 		a.clock.Advance(waiting.Dunning.NextRetryAt.Sub(a.clock.Now()))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
@@ -971,78 +979,79 @@ func TestNoticesFollowState(t *testing.T) {
 	})
 
 	t.Run("OR-J39-S60/a-readonly-merchant-holds-its-notices-and-lets-their-withdrawals-through", func(t *testing.T) {
-		key := func(sub *billing.Subscription) string {
-			return "subscription:" + sub.ID.UUID().String() + ":payment_method_failed"
+		// The notice is Stripe's card updater asking for a card in Stripe's
+		// dunning. A Stripe decline webhook cannot be it: a renewal Stripe
+		// retries is moved past due without a payment fact (Stripe tells its
+		// customer), and the Stripe fixture's failed renewal carries no decline.
+		card := func(sub *billing.Subscription) string {
+			return "subscription:" + sub.ID.UUID().String() + ":payment_method_update_required"
 		}
-		// held is the notice job of the failure, run once and waiting.
+		// held is the ask's notice job, run once and waiting for writes.
 		held := func(t *testing.T, w *world) *rivertype.JobRow {
 			t.Helper()
-			failed := loggedFacts(t, w, "payment_method_failed")
-			require.Len(t, failed, 1)
 			var job *rivertype.JobRow
 			require.Eventually(t, func() bool {
 				for _, j := range customerNoticeJobs(t, w) {
-					var args struct {
-						EventID string `json:"event_id"`
-					}
 					var meta struct {
 						Snoozes int `json:"snoozes"`
 					}
-					if json.Unmarshal(j.EncodedArgs, &args) == nil && args.EventID == failed[0].ID && j.State == rivertype.JobStateScheduled &&
-						json.Unmarshal(j.Metadata, &meta) == nil && meta.Snoozes > 0 {
+					if j.State == rivertype.JobStateScheduled && json.Unmarshal(j.Metadata, &meta) == nil && meta.Snoozes > 0 {
 						job = j
 						return true
 					}
 				}
 				return false
-			}, 20*time.Second, 20*time.Millisecond, "the failure's notice job runs and waits for writes")
+			}, 20*time.Second, 20*time.Millisecond, "the ask's notice job runs and waits for writes")
 			return job
 		}
-
-		t.Run("a-failure-waits-for-writes", func(t *testing.T) {
+		// asked is a Stripe membership in Stripe's dunning whose card the
+		// updater replaces while the merchant's writes are readonly.
+		asked := func(t *testing.T) (*authorityWorld, *stripeAccounts, *river.Client[pgx.Tx], *billing.Subscription, *notifypg.Store) {
+			t.Helper()
 			var inbox *notifypg.Store
 			a, accounts, sub := stripeMembership(t, accountInbox(t, &inbox))
 			fleet := quietFleet(t, a.world)
-			changePosture(t, a, billing.ProviderWritesReadOnly)
-			// Stripe's decline arrives while the merchant communicates nothing.
 			stripeDecline(t, a, accounts, fleet, sub)
+			changePosture(t, a, billing.ProviderWritesReadOnly)
+			stripeCardUpdated(t, a, accounts, sub, "mastercard", "4444")
+			return a, accounts, fleet, sub, inbox
+		}
+
+		t.Run("a-notice-waits-for-writes", func(t *testing.T) {
+			a, _, _, sub, inbox := asked(t)
 			held(t, a.world)
 			require.Empty(t, accountNotices(t, inbox, a.alice.ID), "a readonly merchant's notice reaches no inbox")
 
 			// Writes come back: the held notice arrives at once.
 			changePosture(t, a, billing.ProviderWritesFull)
-			require.Eventually(t, func() bool { return slices.Equal(noticeIDs(t, inbox, a.alice.ID), []string{key(sub)}) }, 20*time.Second, 20*time.Millisecond,
+			require.Eventually(t, func() bool { return slices.Equal(noticeIDs(t, inbox, a.alice.ID), []string{card(sub)}) }, 20*time.Second, 20*time.Millisecond,
 				"raised writes wake the held notice")
 			noticesDelivered(t, a.world)
 		})
 
-		t.Run("a-resolution-passes-and-the-held-failure-stays-withdrawn", func(t *testing.T) {
-			var inbox *notifypg.Store
-			a, accounts, sub := stripeMembership(t, accountInbox(t, &inbox))
-			fleet := quietFleet(t, a.world)
-			changePosture(t, a, billing.ProviderWritesReadOnly)
-			stripeDecline(t, a, accounts, fleet, sub)
-			failure := held(t, a.world)
+		t.Run("a-resolution-passes-and-the-held-notice-stays-withdrawn", func(t *testing.T) {
+			a, accounts, fleet, sub, inbox := asked(t)
+			ask := held(t, a.world)
 
 			// Stripe collects while writes are still readonly: the resolution
 			// only removes stale content, and is delivered at once.
 			stripeCollects(t, a, accounts, fleet, sub)
 			require.Eventually(t, func() bool {
 				for _, j := range customerNoticeJobs(t, a.world) {
-					if j.ID != failure.ID && j.State != rivertype.JobStateCompleted {
+					if j.ID != ask.ID && j.State != rivertype.JobStateCompleted {
 						return false
 					}
 				}
 				var withdrawn bool
 				err := a.pool.QueryRow(t.Context(), "SELECT withdrawn FROM "+pgx.Identifier{a.schema + "_inbox", "notifications"}.Sanitize()+
-					" WHERE source_id = $1", key(sub)).Scan(&withdrawn)
+					" WHERE source_id = $1", card(sub)).Scan(&withdrawn)
 				return err == nil && withdrawn
 			}, 20*time.Second, 20*time.Millisecond, "the resolution is delivered while writes are readonly")
 
-			// Writes come back: the older, held failure arrives and is ignored.
+			// Writes come back: the older, held ask arrives and is ignored.
 			changePosture(t, a, billing.ProviderWritesFull)
 			noticesDelivered(t, a.world)
-			require.Empty(t, accountNotices(t, inbox, a.alice.ID), "the held failure cannot revive a resolved notice")
+			require.Empty(t, accountNotices(t, inbox, a.alice.ID), "the held ask cannot revive a resolved notice")
 		})
 	})
 
