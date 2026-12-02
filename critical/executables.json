@@ -4131,6 +4131,9 @@
     ],
     "OR-J32-S16": [
       "TestMerchantHost/OR-J32-S16/a-one-off-command-never-applies-the-manifest-to-a-merchant-a-user-claimed"
+    ],
+    "OR-J32-S17": [
+      "TestMerchantHost/OR-J32-S17/claims-hold-no-pooled-connection-and-an-unverified-email-takes-no-lock"
     ]
   }
 }

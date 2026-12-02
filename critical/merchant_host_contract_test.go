@@ -364,6 +364,39 @@ products:
 		w.command(t, map[string]any{"Op": "host-find", "ID": "verified-shop"}, &found)
 		require.Equal(t, claimed.MerchantID, found.ID)
 	})
+	t.Run("OR-J32-S17/claims-hold-no-pooled-connection-and-an-unverified-email-takes-no-lock", func(t *testing.T) {
+		w := newStandaloneWorld(t, func(s map[string]any) { s["MerchantCreation"], s["PoolMaxConns"] = true, 6 })
+		var claims []billing.ProvisionMerchantParams
+		for i := range 12 {
+			var owner string
+			w.command(t, map[string]any{"Op": "host-user", "ID": fmt.Sprintf("crowd-%d@critical.invalid", i), "Account": "verified"}, &owner)
+			claims = append(claims, billing.ProvisionMerchantParams{Slug: fmt.Sprintf("crowd-shop-%d", i), OwnerUserID: owner})
+		}
+		type outcome struct {
+			Result *billing.ProvisionMerchantResult
+			Error  string
+		}
+		var crowd []outcome
+		w.command(t, map[string]any{"Op": "host-concurrent-provisions", "Body": claims}, &crowd)
+		require.Len(t, crowd, 12)
+		for _, result := range crowd {
+			require.Empty(t, result.Error, "twelve users' claims at once on a six-connection pool all complete")
+			require.True(t, result.Result.Created)
+		}
+		var unverified string
+		w.command(t, map[string]any{"Op": "host-user", "ID": "hasty@critical.invalid"}, &unverified)
+		claims = nil
+		for i := range 4 {
+			claims = append(claims, billing.ProvisionMerchantParams{Slug: fmt.Sprintf("hasty-shop-%d", i), OwnerUserID: unverified})
+		}
+		var hasty []outcome
+		w.command(t, map[string]any{"Op": "host-concurrent-provisions", "Body": claims}, &hasty)
+		require.Len(t, hasty, 4)
+		for _, result := range hasty {
+			require.Contains(t, result.Error, "verified email", "the email is checked before the user's lock")
+			require.NotContains(t, result.Error, "in progress")
+		}
+	})
 	t.Run("OR-J32-S11/deleting-a-merchant-deletes-its-permission-group", func(t *testing.T) {
 		w := newStandaloneWorld(t)
 		merchants := pgx.Identifier{w.schema, "merchants"}.Sanitize()

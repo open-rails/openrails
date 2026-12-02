@@ -2,8 +2,8 @@ package operator
 
 // A hosted product's merchant creation cost gate, from OpenRails' own state:
 // past a free allowance of owned merchants, a vaulted payment method on file
-// (no charge). The control plane checks the verified email before it, and
-// holds the creator's lock across it and the creation.
+// (no charge). The control plane checks the verified email before it and
+// any lock, and holds the creator's lock across it and the creation.
 
 import (
 	"context"

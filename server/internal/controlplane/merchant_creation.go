@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/iam"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/pgsession"
 )
 
 // MerchantCreationConfig declares a hosted deployment's policy for merchant
@@ -77,49 +80,62 @@ func (c *ControlPlane) holdsRootRole(ctx context.Context, userID, role string) (
 	return ok && (strings.EqualFold(held.Name(), role) || strings.EqualFold(held.String(), role)), nil
 }
 
-// EnforceMerchantCreationPolicy applies the declared creation policy to a new
-// merchant a user claims: the name claim rules, a verified email, then the
-// admission gate. Hold LockMerchantCreator from it until the merchant exists.
+// AdmitMerchantCreation applies the declared creation policy to a new
+// merchant a user claims: the name claim rules and a verified email, then,
+// under the user's creation lock, the admission gate, so an allowance it
+// counts still holds when the merchant is created. The caller holds release
+// until the merchant exists. A claim while another of the user's runs is
+// refused at once (billing.ErrMerchantCreationRefused) rather than waiting.
 // No-op without a declared policy or for an operator (empty ownerUserID).
-func (c *ControlPlane) EnforceMerchantCreationPolicy(ctx context.Context, name, ownerUserID string) error {
+func (c *ControlPlane) AdmitMerchantCreation(ctx context.Context, name, ownerUserID string) (release func(), err error) {
+	release = func() {}
 	ownerUserID = strings.TrimSpace(ownerUserID)
 	if c == nil || ownerUserID == "" {
-		return nil
+		return release, nil
 	}
 	if err := c.authorizeNameClaim(ctx, name, ownerUserID); err != nil || c.merchantCreation == nil {
-		return err
+		return release, err
 	}
 	u, err := c.client.User(ctx, iam.UserByID(ownerUserID))
 	if err != nil {
-		return fmt.Errorf("resolve creating user: %w", err)
+		return nil, fmt.Errorf("resolve creating user: %w", err)
 	}
 	if !u.EmailVerified {
-		return fmt.Errorf("%w: %w", billing.ErrMerchantCreationRefused, billing.ErrMerchantCreationEmailUnverified)
+		return nil, fmt.Errorf("%w: %w", billing.ErrMerchantCreationRefused, billing.ErrMerchantCreationEmailUnverified)
+	}
+	if release, err = c.lockMerchantCreator(ctx, ownerUserID); err != nil {
+		return nil, err
 	}
 	if admit := c.merchantCreation.Admission; admit != nil {
 		if err := admit(ctx, billing.NormalizeMerchantSlug(name), ownerUserID); err != nil {
-			return fmt.Errorf("%w: %w", billing.ErrMerchantCreationRefused, err)
+			release()
+			return nil, fmt.Errorf("%w: %w", billing.ErrMerchantCreationRefused, err)
 		}
 	}
-	return nil
+	return release, nil
 }
 
-// LockMerchantCreator admits one of ownerUserID's merchant claims at a time,
-// so an allowance counted by the admission gate still holds when the merchant
-// is created. The lock is a transaction's, held open until the release ends
-// it. A claim while another of the user's runs is refused at once
-// (billing.ErrMerchantCreationRefused) rather than waiting. A claim without a
-// user or a creation policy takes no lock.
-func (c *ControlPlane) LockMerchantCreator(ctx context.Context, ownerUserID string) (func(), error) {
-	ownerUserID = strings.TrimSpace(ownerUserID)
-	if c == nil || c.merchantCreation == nil || ownerUserID == "" {
-		return func() {}, nil
-	}
-	tx, err := c.pool.Raw().Begin(ctx)
+// lockMerchantCreator takes ownerUserID's creation lock: a transaction's, on
+// a connection of its own, since the claim's reads and its creation need the
+// pool and claims holding pooled slots while they wait would starve it.
+func (c *ControlPlane) lockMerchantCreator(ctx context.Context, ownerUserID string) (func(), error) {
+	conn, err := pgsession.Dial(ctx, c.pool.Raw().Config())
 	if err != nil {
+		return nil, fmt.Errorf("merchant creation: connect lock: %w", err)
+	}
+	var tx pgx.Tx
+	release := func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if tx != nil {
+			_ = tx.Rollback(cleanup)
+		}
+		_ = conn.Close(cleanup)
+	}
+	if tx, err = conn.Begin(ctx); err != nil {
+		release()
 		return nil, fmt.Errorf("merchant creation: begin lock: %w", err)
 	}
-	release := func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }
 	held, err := gen.New(tx).TryLockMerchantCreator(ctx, ownerUserID)
 	if err != nil {
 		release()

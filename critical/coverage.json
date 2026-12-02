@@ -6436,6 +6436,11 @@
       "id": "OR-J32-S16",
       "journey": "J32",
       "name": "A one-off command applies no manifest entry to a merchant a user claimed under the declared name; it refuses and names the binding"
+    },
+    {
+      "id": "OR-J32-S17",
+      "journey": "J32",
+      "name": "A user's merchant claim holds no pooled connection while it runs: twelve users' claims at once on a six-connection pool all complete, and an unverified user's claims are refused for the email before any lock"
     }
   ]
 }
