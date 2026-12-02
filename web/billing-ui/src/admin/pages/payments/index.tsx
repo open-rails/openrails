@@ -149,7 +149,7 @@ export function PaymentsPage() {
     ...new Set(rows.flatMap((a) => (a.payment_id ? [a.payment_id] : []))),
   ]
   const { data: paid } = useQuery({
-    ...adminQueries.payments({ ids: paymentIds.join(",") }, Math.max(paymentIds.length, 1)),
+    ...adminQueries.paymentsByIds(paymentIds),
     enabled: charges && paymentIds.length > 0,
   })
   const payments = new Map((paid?.data ?? []).map((p) => [p.id, p]))
