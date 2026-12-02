@@ -246,6 +246,10 @@ func OpenImportedEpisodes(ctx context.Context, d *db.DB, merchantID uuid.UUID, p
 // whose read failed is due again after its backoff, its error kept on it; a
 // PSP that cannot be read leaves its rows waiting an hour.
 func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) (*time.Duration, error) {
+	return v.readQueued(ctx, mid, psp, false)
+}
+
+func (v *Verifier) readQueued(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, manual bool) (*time.Duration, error) {
 	v.init()
 	var next *time.Time
 	var backoff *time.Time
@@ -269,6 +273,18 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			next = &at
 			return nil
 		}
+		// A large manual refresh can read the live roster whole. An
+		// omitted schedule still needs its own record or tombstone.
+		if nmiReader, ok := reader.(*nmiPSPReader); ok && manual && len(due) > 200 {
+			roster, err := nmiReader.rosterOnce(ctx)
+			if err != nil {
+				return err
+			}
+			nmiReader.rosterByID = make(map[string]nmi.V5Subscription, len(roster))
+			for _, record := range roster {
+				nmiReader.rosterByID[record.ID] = record
+			}
+		}
 		// The drain that ends an import's reads walks the PSP's roster.
 		imported := slices.ContainsFunc(due, func(r gen.ListDuePSPReadsRow) bool { return r.Imported })
 		preparatory := slices.ContainsFunc(due, func(r gen.ListDuePSPReadsRow) bool { return r.Preparatory })
@@ -276,7 +292,7 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		var roster []RemoteSubscription
 		for len(due) > 0 {
 			n := min(len(due), reader.Batch())
-			read, err := v.readBatch(ctx, lc, reader, provider, psp, due[:n], now, false)
+			read, err := v.readBatch(ctx, lc, reader, provider, psp, due[:n], now, manual)
 			if until, ok := BackoffUntil(err); ok {
 				// The provider's pacing holds the account: the run stops, its
 				// rows still due, and sleeps until it may read again.
@@ -454,6 +470,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	var roster []RemoteSubscription
 	verifying := slices.ContainsFunc(due, func(row gen.ListDuePSPReadsRow) bool { return row.Verification && !row.Imported })
 	byID := make(map[uuid.UUID]gen.ListDuePSPReadsRow, len(due))
+	unverified := make(map[uuid.UUID]bool, len(due))
 	repo := subscriptions.NewSubscriptionRepo(v.DB)
 	var subs, charged []*models.Subscription
 	var gone []gen.ListDuePSPReadsRow
@@ -471,6 +488,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			charged = append(charged, sub)
 			continue
 		}
+		unverified[sub.ID] = sub.Status == models.StatusUnverified
 		subs = append(subs, sub)
 	}
 	charges, err := importCharges(ctx, q, mid.UUID(), charged)
@@ -526,10 +544,10 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		}
 		row := byID[sub.ID]
 		if read.Err == nil && provider == ProviderNMI {
-			switch {
-			case read.Unheld && row.Verification && !row.Imported:
+			if read.Unheld && unverified[sub.ID] {
 				read.Err = recordProviderRecordAbsent(ctx, q, sub)
-			default:
+			}
+			if read.Err == nil && (!read.Unheld || row.Imported || !unverified[sub.ID]) {
 				read.Err = settlePSPRead(ctx, v.DB, lc, sub, read, now)
 			}
 		}
@@ -602,7 +620,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			continue // its resolution took it off the queue
 		case settled[id]:
 			done = append(done, id)
-			if row.Verification {
+			if unverified[id] {
 				inconclusive = append(inconclusive, id)
 			}
 			continue

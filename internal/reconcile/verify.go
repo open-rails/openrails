@@ -134,7 +134,7 @@ func (v *Verifier) Pass(ctx context.Context, mid billing.MerchantID) error {
 			continue
 		}
 		seen[psp] = true
-		_, err := v.ReadQueued(ctx, mid, psp)
+		_, err := v.readQueued(ctx, mid, psp, true)
 		errs = errors.Join(errs, err)
 	}
 	return errs
