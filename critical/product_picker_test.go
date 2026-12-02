@@ -49,6 +49,7 @@ func pageWithoutUsageStore(t *testing.T) {
 	body := billing.QueryMetricsBatchParams{Page: &billing.MetricsPage{Range: *month}, Queries: []billing.MetricsBatchQuery{
 		{ID: "mrr", Query: billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"currency"}, Range: month}},
 		{ID: "usage_charged", Query: billing.QueryMetricsParams{Measures: []string{"usage_charged"}, Range: month}},
+		{ID: "depletion", Query: billing.QueryMetricsParams{Measures: []string{"customers_at_depletion_risk"}, Range: month}},
 	}}
 	client := *a.server.Client()
 	client.Timeout = 0
@@ -68,7 +69,7 @@ func pageWithoutUsageStore(t *testing.T) {
 			answers = append(answers, line)
 		}
 		require.NoError(t, lines.Err())
-		require.Len(t, answers, 3, string(raw))
+		require.Len(t, answers, 4, string(raw))
 		require.NotNil(t, answers[0].Page)
 		require.Len(t, answers[0].Page.Currencies, 1)
 		require.EqualValues(t, "USD", answers[0].Page.Currencies[0])
@@ -79,11 +80,13 @@ func pageWithoutUsageStore(t *testing.T) {
 			require.NotNil(t, answer.ID)
 			byID[*answer.ID] = answer
 		}
-		require.Len(t, byID, 2)
+		require.Len(t, byID, 3)
 		require.Nil(t, byID["mrr"].Error)
 		require.Nil(t, byID["usage_charged"].Result)
 		require.NotNil(t, byID["usage_charged"].Error)
 		require.Equal(t, billing.CodeServiceUnavailable, byID["usage_charged"].Error.Code)
+		require.NotNil(t, byID["depletion"].Error)
+		require.Equal(t, billing.CodeServiceUnavailable, byID["depletion"].Error.Code)
 		out := pageAnswer{Answers: map[string]pageQueryAnswer{"mrr": {Result: byID["mrr"].Result}}}
 		require.EqualValues(t, 10_000_000, out.cell(t, "mrr", map[string]string{"currency": "USD"}, "mrr"))
 	}
