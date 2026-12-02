@@ -410,12 +410,13 @@ export function createEndpoints(client: AdminClient) {
     api<Payment>(`/admin/payments/${id}`, { signal })
 
   // refundPayment answers the refund: succeeded, or pending (202) while the
-  // rail settles it.
+  // rail settles it. A retry with the same key returns the same refund.
   const refundPayment = (
     id: string,
     amount: string,
     reason: string,
-    revokeAccess: boolean
+    revokeAccess: boolean,
+    idempotencyKey: string
   ) => {
     const body: RefundPaymentParams = {
       amount,
@@ -424,7 +425,7 @@ export function createEndpoints(client: AdminClient) {
     }
     return api<Payment>(`/admin/payments/${id}/refunds`, {
       method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
+      headers: { "Idempotency-Key": idempotencyKey },
       body,
     })
   }

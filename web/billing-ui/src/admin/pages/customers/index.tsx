@@ -80,6 +80,8 @@ export function CustomersPage() {
     data,
     isPending: loading,
     isFetching,
+    error,
+    refetch,
   } = useQuery(adminQueries.customers(filter, pages.size, pages.cursor))
 
   // Export walks every page of the current filter, not just the visible one.
@@ -175,6 +177,8 @@ export function CustomersPage() {
               ? "No customer holds access now."
               : "No customers yet."
         }
+        error={error}
+        onRetry={() => void refetch()}
       />
       <CursorPager
         pages={pages}

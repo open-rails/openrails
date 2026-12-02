@@ -1802,6 +1802,96 @@ test("console-holds-show-the-deployments-trip-and-when-it-ends", async ({
   await expect(page.getByRole("button", { name: "Clear hold" })).toHaveCount(0)
 })
 
+test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
+  page,
+}) => {
+  const fx = await fixture<{ payment: string }>(page)
+  // The first refund reaches the server, but its answer is lost.
+  const keys: string[] = []
+  let lose = true
+  let decline = false
+  await page.route(/\/v1\/admin\/payments\/[^/]+\/refunds$/, async (route) => {
+    keys.push(route.request().headers()["idempotency-key"])
+    if (decline) {
+      decline = false
+      return route.fulfill({
+        status: 502,
+        json: { error: { code: "refund_failed", message: "refund failed" } },
+      })
+    }
+    const answer = await route.fetch()
+    if (lose) {
+      lose = false
+      return route.abort("connectionreset")
+    }
+    return route.fulfill({ response: answer })
+  })
+  await open(page, `/payments/${fx.payment}`)
+  const refund = async (amount: string) => {
+    await page.getByRole("button", { name: "Refund", exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    await dialog.getByLabel(/^Amount/).fill(amount)
+    await dialog.getByRole("button", { name: `Refund $${amount}` }).click()
+    return dialog
+  }
+  const dialog = await refund("1.00")
+  await expect(
+    page.getByText("Couldn't reach the server").first()
+  ).toBeVisible()
+  // Its dialog stays open; trying again replays the same refund.
+  await dialog.getByRole("button", { name: "Refund $1.00" }).click()
+  await expect(
+    page.locator("[data-sonner-toast]", { hasText: "Refunded" })
+  ).toBeVisible()
+  await expect(dialog).toBeHidden()
+  expect(keys).toHaveLength(2)
+  expect(keys[1]).toBe(keys[0])
+  // After the provider declines, trying again is a new refund attempt.
+  decline = true
+  const declined = await refund("2.00")
+  await expect(page.getByText("refund failed").first()).toBeVisible()
+  await declined.getByRole("button", { name: "Refund $2.00" }).click()
+  await expect(declined).toBeHidden()
+  expect(keys).toHaveLength(4)
+  expect(keys[2]).not.toBe(keys[0])
+  expect(keys[3]).not.toBe(keys[2])
+})
+
+test.describe(() => {
+  // Fourteen hours ahead of UTC, the subscription's day here is not UTC's.
+  const timeZone = "Pacific/Kiritimati"
+  test.use({ timezoneId: timeZone })
+
+  test("console-subscription-dates-filter-the-days-the-list-shows", async ({
+    page,
+  }) => {
+    const fx = await fixture<{ started: string }>(page)
+    const started = new Date(fx.started)
+    const day = (offset: number) =>
+      new Intl.DateTimeFormat("en-CA", { timeZone }).format(
+        new Date(started.getTime() + offset * 86_400_000)
+      )
+    const rows = page.locator("tbody tr")
+    // The day it started, from and to, finds it, on the day the list shows.
+    await open(
+      page,
+      `/subscriptions?started_after=${day(0)}&started_before=${day(0)}`
+    )
+    await expect(rows).toHaveCount(1)
+    await expect(rows.first()).toContainText(
+      started.toLocaleDateString("en-US", { dateStyle: "medium", timeZone })
+    )
+    // The day before and the day after do not.
+    for (const offset of [-1, 1]) {
+      await open(
+        page,
+        `/subscriptions?started_after=${day(offset)}&started_before=${day(offset)}`
+      )
+      await expect(page.getByText("No subscriptions match.")).toBeVisible()
+    }
+  })
+})
+
 test("console-shared-cards-name-each-account-on-a-card", async ({ page }) => {
   type Person = { id: string; email: string }
   const fx = await fixture<{

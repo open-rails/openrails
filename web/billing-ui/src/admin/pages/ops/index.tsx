@@ -44,6 +44,7 @@ import { CursorPager } from "#orck/admin/components/cursor-pager"
 
 import { DUPLICATE_SUBSCRIPTION, DuplicateRecords } from "./duplicate-records"
 import {
+  useAdminUpdates,
   useCatalogWrites,
   useMerchantConfig,
   useMerchantConfigUpdates,
@@ -634,7 +635,12 @@ function ResolveFindingDialog({
   const queryClient = useQueryClient()
   const resolution = useMutation(adminMutations.resolveFinding(queryClient))
   const form = useForm({ defaultValues: { notes: "" } })
-  const canApprove = Boolean(finding.recommendation)
+  // Every recommendation but a plain resume revokes, grants, cancels or
+  // refunds, which also needs customer support's manage.
+  const customerWrites = useAdminUpdates()
+  const canApprove =
+    Boolean(finding.recommendation) &&
+    (finding.recommendation?.action === "ack_resume" || customerWrites)
 
   const resolve = async (outcome: "approve" | "resolve") => {
     try {
