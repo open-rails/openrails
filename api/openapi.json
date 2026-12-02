@@ -4436,7 +4436,6 @@
           "cancel_unsupported_on_rail",
           "invalid_param",
           "payment_in_progress",
-          "provider_cancel_held",
           "resource_conflict",
           "subscription_not_active",
           "subscription_not_found"
@@ -9264,7 +9263,6 @@
           "invalid_param",
           "payment_not_found",
           "payment_not_refundable",
-          "provider_cancel_held",
           "rebill_terms_committed",
           "refund_failed",
           "refund_rail_unavailable",
@@ -15275,7 +15273,6 @@
           "invalid_param",
           "payment_not_found",
           "payment_not_refundable",
-          "provider_cancel_held",
           "rebill_terms_committed",
           "refund_failed",
           "refund_rail_unavailable",
@@ -17884,6 +17881,16 @@
               }
             ]
           },
+          "blocked_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -17912,6 +17919,7 @@
           "origin",
           "origin_reason",
           "last_failure_reason",
+          "blocked_by",
           "created_at",
           "was_status"
         ]
@@ -21712,7 +21720,6 @@
               "product_not_found",
               "product_tier_group_conflict",
               "product_tier_group_in_use",
-              "provider_cancel_held",
               "provider_outcome_unknown",
               "provider_price_unreadable",
               "provider_writes_disabled",
@@ -27487,6 +27494,16 @@
               }
             ]
           },
+          "blocked_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -27597,6 +27614,7 @@
           "origin",
           "origin_reason",
           "last_failure_reason",
+          "blocked_by",
           "created_at",
           "category",
           "customer_id",
@@ -28819,7 +28837,6 @@
               "product_not_found",
               "product_tier_group_conflict",
               "product_tier_group_in_use",
-              "provider_cancel_held",
               "provider_outcome_unknown",
               "provider_price_unreadable",
               "provider_writes_disabled",
@@ -29321,6 +29338,16 @@
               }
             ]
           },
+          "blocked_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -29336,6 +29363,7 @@
           "origin",
           "origin_reason",
           "last_failure_reason",
+          "blocked_by",
           "created_at"
         ]
       },
@@ -34254,11 +34282,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The tier group cannot change while a subscription has a plan change in flight."
-    },
-    "provider_cancel_held": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "Canceling needs a destructive provider action that is not armed for this merchant."
     },
     "provider_outcome_unknown": {
       "status": 409,
