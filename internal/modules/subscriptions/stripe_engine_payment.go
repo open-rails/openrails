@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/externalwrite"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/providerposture"
@@ -236,7 +237,7 @@ func (s *StripeService) CreateEnginePayment(ctx context.Context, p StripeEngineP
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	stripeapi.SetIdempotencyKey(req, "engine:"+p.OperationID.String())
 	resp, err := scoped.StripeClients.Client(0).Do(req)
-	if errors.Is(err, stripeapi.ErrProviderReadOnly) || errors.Is(err, providerposture.ErrDisarmed) {
+	if errors.Is(err, stripeapi.ErrProviderReadOnly) || errors.Is(err, providerposture.ErrDisarmed) || errors.Is(err, externalwrite.ErrChargeNotAdmitted) {
 		// Refused before a byte was sent: nothing for receipt recovery.
 		return StripeEnginePaymentResult{}, fmt.Errorf("%w: %v", charge.ErrNotDispatched, err)
 	}

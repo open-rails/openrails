@@ -331,6 +331,10 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 	// front: it is stamped on the row. The subject and credential it acted
 	// with are audit only.
 	actor := ResolveActor(ctx, p.Actor)
+	var originatorIssuer, originatorID *string
+	if originator, err := destructive.ActorFromContext(ctx); err == nil {
+		originatorIssuer, originatorID = &originator.Issuer, &originator.ID
+	}
 	var subject, credential *string
 	if who, ok := admitted(ctx); ok {
 		subject, credential = textOrNil(who.Subject), textOrNil(billingauth.CredentialName(who))
@@ -388,6 +392,8 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 			Origin:              string(p.Origin),
 			OriginReason:        originReason,
 			Actor:               actorPtr,
+			OriginatorIssuer:    originatorIssuer,
+			OriginatorID:        originatorID,
 			Subject:             subject,
 			Credential:          credential,
 			ExpiresAt:           p.ExpiresAt,
