@@ -66,6 +66,8 @@ const maxRecipient = 320
 // sendError is a send the sender refused, its message settled already.
 type sendError struct{ error }
 
+var errUnclaimedMessage = errors.New("customer message settled before its dispatch claim")
+
 func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, actor destructive.Actor, last bool) error {
 	end := func(status, code string) error {
 		return s.settle(ctx, m, settled{status: status, attempts: m.Attempts, code: code})
@@ -255,13 +257,16 @@ func (s *Service) claim(ctx context.Context, m gen.GetCustomerMessageRow, actor 
 				CustomerID: m.CustomerID, MessageID: m.ID, EventType: m.EventType, Cap: RateCap, Window: RateWindow,
 			})
 		}
-		sendKey := fmt.Sprintf("customer_email:%s:%d", m.ID, m.Attempts+1)
+		attempt, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
 		spend := destructive.Spend{
 			MerchantID: m.MerchantID, Class: destructive.Email, Units: 1,
 			Actor: actor,
-			Kind:  "send_customer_email", Target: "customer_message:" + m.ID.String(),
+			Kind:  "send_customer_email", Target: fmt.Sprintf("customer_message:%s:%d", m.ID, m.Attempts+1),
 		}
-		if err := s.Admissions.AdmitExternalWriteTx(ctx, tx, spend, sendKey); err != nil {
+		if err := s.Admissions.AdmitExternalWriteTx(ctx, tx, spend, "customer_email:"+attempt.String()); err != nil {
 			if errors.Is(err, destructive.ErrHeld) {
 				held = err
 				return nil
@@ -269,9 +274,15 @@ func (s *Service) claim(ctx context.Context, m gen.GetCustomerMessageRow, actor 
 			return err
 		}
 		n, err := q.SettleCustomerMessage(ctx, settled{status: statusSending, attempts: m.Attempts + 1, recipient: recipient}.params(m, now))
+		if err == nil && n == 0 {
+			return errUnclaimedMessage
+		}
 		claimed = n == 1
 		return err
 	})
+	if errors.Is(err, errUnclaimedMessage) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
