@@ -169,7 +169,7 @@ func atRiskFollowsAPriceChange(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return mrrhistory.Track(ctx, q, &old[0], &written[0], false)
+			return mrrhistory.Track(ctx, q, &old[0], &written[0])
 		}))
 	}
 	write(declined, "status = 'past_due'")

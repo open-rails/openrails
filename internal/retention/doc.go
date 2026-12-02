@@ -4,7 +4,7 @@
 // baseline states its class (tables.go lists them):
 //   - permanent: the ledger, credit lots, payments, owed usage, usage receipts
 //     and card prints, receipts, operation authorizations, refusals, running charges,
-//     maintenance runs and destructive before-images; also an invoice attempt
+//     maintenance runs; also an invoice attempt
 //     that reached a provider, and a cost observation while its operation is
 //     open;
 //   - rows: deleted by the hourly cleanup;
@@ -21,9 +21,8 @@
 // 90 days after completion; idempotency_keys and
 // solana_pay_references at expiry (after the 7-day watch); limit_windows a day after
 // window_ends_at, 61 days once reached_at is set (lifetime and rate limits
-// stay; usage settled after a window ended counts toward none); leases with
-// their in-flight reports, and limit_adjustments, 61 days after the last
-// sync; usage_totals a day after their period's late usage window closes;
+// stay; usage settled after a window ended counts toward none); usage_streams
+// 61 days after their last sync, and limit_adjustments after 61 days; usage_totals a day after their period's late usage window closes;
 // webhook_health_daily 13 months; provider_listed_rebills 90 days;
 // run_leases 30 days after they expire.
 //

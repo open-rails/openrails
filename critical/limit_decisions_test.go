@@ -119,9 +119,7 @@ func reservation(customer billing.CustomerID, id string, amount int64) billing.A
 // computeUsage is a reservation's usage: it charges the stated amount.
 var computeUsage = billing.CaptureUsage{EventType: "compute", Dimensions: map[string]int64{"units": 1}}
 
-// decided is one request a gate of its own decided on a view it read for
-// it. An admitted request's limit windows are reported in flight before
-// admitOne returns; the balance never is.
+// decided is one request decided on a gate's cached view.
 type decided struct {
 	g *openrails.Gate
 	*openrails.Ticket
@@ -129,12 +127,13 @@ type decided struct {
 
 func admitOne(t *testing.T, client *openrails.Client, p billing.AdmitParams) decided {
 	t.Helper()
-	g := newGate(t, client, openrails.GateDeps{})
+	return decideWith(t, newGate(t, client, openrails.GateDeps{}), p)
+}
+
+func decideWith(t *testing.T, g *openrails.Gate, p billing.AdmitParams) decided {
+	t.Helper()
 	ticket, err := g.Admit(t.Context(), p)
 	require.NoError(t, err)
-	if ticket.Allowed() {
-		inFlightReported()
-	}
 	return decided{g, ticket}
 }
 
@@ -145,17 +144,11 @@ func (d decided) capture(t *testing.T, u billing.CaptureUsage) {
 	gateFlush(t, d.g)
 }
 
-// release gives the request's take back and returns once it is no longer
-// reported in flight.
+// release gives the request's take back to its gate.
 func (d decided) release(t *testing.T) {
 	t.Helper()
 	require.NoError(t, d.Release(t.Context()))
-	inFlightReported()
 }
-
-// inFlightReported waits for an active gate's report to catch up: it reports a
-// ticket once a sync has passed it, and it syncs every interval.
-func inFlightReported() { time.Sleep(2*limits.SyncInterval + 500*time.Millisecond) }
 
 func requireLimitReached(t *testing.T, d decided, limit string) *billing.Refusal {
 	t.Helper()
@@ -208,20 +201,10 @@ func fund(t *testing.T, client *openrails.Client, customer billing.CustomerID, i
 }
 
 func TestLimitDecisions(t *testing.T) {
-	t.Run("OR-J23-S52/absurd-usage-units-are-refused-and-absurd-in-flight-amounts-held-at-the-bound", func(t *testing.T) {
+	t.Run("OR-J23-S52/absurd-usage-units-are-refused-alone", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, unitPlan)
-		customer := billing.CustomerID(uuid.New())
-		grantLimitProduct(t, w.alpha, customer, "plan", 24)
-		const most, bound = int64(math.MaxInt64), int64(1) << 53 // limits.MaxUnits
-		// An in-flight report past limits.MaxUnits holds that much: a report
-		// lasts a moment, so the sync takes it rather than failing every
-		// customer the gate serves, and a view still answers.
-		for _, amount := range []int64{most, bound} {
-			syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), InFlight: []billing.InFlight{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: amount}}})
-		}
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{workView(customer)}})
-		require.LessOrEqual(t, lineOf(t, viewOf(t, out, customer), "quota").Remaining, int64(0), "what is in flight fills the limit")
+		const most = int64(math.MaxInt64)
 
 		// A usage item counting more than limits.MaxUnits toward a limit is
 		// refused alone; the next settles.
@@ -231,7 +214,7 @@ func TestLimitDecisions(t *testing.T) {
 			return billing.LeaseUsage{CustomerID: other, Invoker: other.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 				EventType: "work", Dimensions: map[string]int64{"units": units}, Amount: ptr(int64(0)), Source: "critical", SourceID: id}
 		}
-		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, work("most", most), work("one", 1))})
+		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, work("most", most), work("one", 1))})
 		require.Len(t, out.Usage.Refused, 1)
 		require.EqualValues(t, 1, out.Usage.Refused[0].N)
 		require.Equal(t, billing.CodeInvalidParam, out.Usage.Refused[0].Error.Code)
@@ -332,8 +315,7 @@ func TestLimitDecisions(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 8000)
 
-		// An open ticket holds nothing of the balance on the server: its
-		// usage counts once it settles. The spend window counts it in flight.
+		// The gate counts the open ticket locally. The balance sees it once it settles.
 		a := admitOne(t, w.alpha, reservation(customer, "a", 4000))
 		require.True(t, a.Allowed())
 		balance(t, w.alpha, customer, 8000, 0, 8000)
@@ -342,12 +324,12 @@ func TestLimitDecisions(t *testing.T) {
 		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: "balance", Unit: "USD", Capacity: 8000, Held: 0, Remaining: 8000}, line,
 			"balance is a limit: the prepaid balance, its pending usage and what remains")
 
-		refusal := requireDenied(t, admitOne(t, w.alpha, reservation(customer, "b", 2000)), billing.DenyBudgetExceeded)
+		refusal := requireDenied(t, decideWith(t, a.g, reservation(customer, "b", 2000)), billing.DenyBudgetExceeded)
 		require.NotNil(t, refusal.RetryAfterSeconds)
 		require.Positive(t, *refusal.RetryAfterSeconds)
 		balance(t, w.alpha, customer, 8000, 0, 8000)
 
-		c := admitOne(t, w.alpha, reservation(customer, "c", 1000))
+		c := decideWith(t, a.g, reservation(customer, "c", 1000))
 		require.True(t, c.Allowed(), "the window has exactly 1000 left")
 		c.release(t)
 		balance(t, w.alpha, customer, 8000, 0, 8000)
@@ -363,11 +345,11 @@ func TestLimitDecisions(t *testing.T) {
 		fund(t, w.alpha, thin, "thin", 500)
 		requireDenied(t, admitOne(t, w.alpha, reservation(thin, "x", 800)), billing.DenyInsufficientBalance)
 		balance(t, w.alpha, thin, 500, 0, 500)
-		require.True(t, admitOne(t, w.alpha, reservation(thin, "y", 500)).Allowed())
-		fund(t, w.alpha, thin, "more", 4500)
-		require.True(t, admitOne(t, w.alpha, reservation(thin, "z", 4500)).Allowed(), "the refused 800 took nothing from the window")
-		fund(t, w.alpha, thin, "spare", 1000)
-		requireDenied(t, admitOne(t, w.alpha, reservation(thin, "q", 1)), billing.DenyBudgetExceeded)
+		fund(t, w.alpha, thin, "more", 5500)
+		thinGate := newGate(t, w.alpha, openrails.GateDeps{})
+		require.True(t, decideWith(t, thinGate, reservation(thin, "y", 500)).Allowed())
+		require.True(t, decideWith(t, thinGate, reservation(thin, "z", 4500)).Allowed(), "the refused 800 took nothing from the window")
+		requireDenied(t, decideWith(t, thinGate, reservation(thin, "q", 1)), billing.DenyBudgetExceeded)
 		balance(t, w.alpha, thin, 6000, 0, 6000)
 	})
 
@@ -452,13 +434,14 @@ func TestLimitDecisions(t *testing.T) {
 			p.Invoker, p.TrustLevel = invoker, trust
 			return p
 		}
-		require.True(t, admitOne(t, w.alpha, key(reservation(customer, "key-one", 600), "apiKey:one", "")).Allowed())
-		requireDenied(t, admitOne(t, w.alpha, key(reservation(customer, "key-two", 600), "apiKey:two", "")), billing.DenyBudgetExceeded)
-		require.True(t, admitOne(t, w.alpha, key(reservation(customer, "key-two-small", 400), "apiKey:two", "")).Allowed(),
+		g := newGate(t, w.alpha, openrails.GateDeps{})
+		require.True(t, decideWith(t, g, key(reservation(customer, "key-one", 600), "apiKey:one", "")).Allowed())
+		requireDenied(t, decideWith(t, g, key(reservation(customer, "key-two", 600), "apiKey:two", "")), billing.DenyBudgetExceeded)
+		require.True(t, decideWith(t, g, key(reservation(customer, "key-two-small", 400), "apiKey:two", "")).Allowed(),
 			"two keys with the same limits share one window")
-		require.True(t, admitOne(t, w.alpha, key(reservation(customer, "gold-key", 600), "apiKey:three", "gold")).Allowed(),
+		require.True(t, decideWith(t, g, key(reservation(customer, "gold-key", 600), "apiKey:three", "gold")).Allowed(),
 			"another trust level is decided against its own window")
-		// Open tickets hold their windows, never the balance on the server.
+		// Open tickets count against the gate’s local windows.
 		balance(t, w.alpha, customer, 10_000, 0, 10_000)
 	})
 
@@ -473,8 +456,9 @@ func TestLimitDecisions(t *testing.T) {
 		})
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 300_000_000)
-		require.True(t, admitOne(t, w.alpha, reservation(customer, "within", 60_000_000)).Allowed(), "$60 is within ¥100, not past 1,000,000 USD units")
-		requireDenied(t, admitOne(t, w.alpha, reservation(customer, "past", 50_000_000)), billing.DenyBudgetExceeded)
+		g := newGate(t, w.alpha, openrails.GateDeps{})
+		require.True(t, decideWith(t, g, reservation(customer, "within", 60_000_000)).Allowed(), "$60 is within ¥100, not past 1,000,000 USD units")
+		requireDenied(t, decideWith(t, g, reservation(customer, "past", 50_000_000)), billing.DenyBudgetExceeded)
 		balance(t, w.alpha, customer, 300_000_000, 0, 300_000_000)
 	})
 
@@ -522,17 +506,8 @@ func TestLimitDecisions(t *testing.T) {
 		// The customer's own $40 overrides the cap.
 		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 40_000_000}}})
 		require.NoError(t, err)
-		set, window = view()
+		set, _ = view()
 		require.EqualValues(t, 20_000_000, set.CreditLine, "$40 less the $20 owed")
 		require.Equal(t, billing.DenyInsufficientCredit, set.BalanceDenyCode)
-
-		// Another gate's $20 of open requests fills the window while the line
-		// has room.
-		syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(),
-			InFlight: []billing.InFlight{{CustomerID: customer, Limit: window.Limit, Unit: window.Unit, Amount: 20_000_000}}})
-		set, window = view()
-		require.EqualValues(t, 20_000_000, window.Held)
-		require.LessOrEqual(t, window.Remaining, int64(0), "the window refuses")
-		require.EqualValues(t, 20_000_000, set.CreditLine)
 	})
 }

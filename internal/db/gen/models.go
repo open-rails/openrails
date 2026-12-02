@@ -319,23 +319,6 @@ type BillingDestructiveHold struct {
 	ClearReason          *string
 }
 
-// Copies of each row a destructive run changed, as it was before, so `openrails undo-run` can put it back. Retention: permanent, never pruned.
-type BillingDestructiveRunBeforeImage struct {
-	ID               uuid.UUID
-	MerchantID       uuid.UUID
-	DestructiveRunID uuid.UUID
-	TableName        string
-	RowID            uuid.UUID
-	// to_jsonb(row) captured inside the run; the restore reads typed columns from it.
-	Before     []byte
-	CapturedAt time.Time
-	// When the reverse replayed the image; an access image gives back only the end of a window the run bounded.
-	RestoredAt          *time.Time
-	DestructiveRunClass string
-	// The subscription's lifecycle_rev after the run's write; the reverse restores the row only while it still matches, never when NULL.
-	AfterLifecycleRev *int64
-}
-
 // Disputes over a charge (inquiries, chargebacks, cases resolved before filing), one row per provider case, with their status and money outcome. Retention: permanent, never pruned.
 type BillingDispute struct {
 	MerchantID uuid.UUID
@@ -638,7 +621,7 @@ type BillingInvoiceAttempt struct {
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID
 	PspID          uuid.UUID
-	// Set only by openrails prune; undo-run clears it.
+	// Set by openrails prune.
 	DeletedAt           *time.Time
 	DestructiveRunID    *uuid.UUID
 	DestructiveRunClass *string
@@ -676,32 +659,6 @@ type BillingInvoiceLine struct {
 	ProviderAccessDefault bool
 	// Calendar-month cadence; the first completed invoice fixes the UTC anchor.
 	BillingIntervalMonths *int32
-}
-
-// A connection from a host's usage gate (or batch job) that reports usage and in-flight work against limits; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
-type BillingLease struct {
-	MerchantID uuid.UUID
-	// The UUID the client chose; lse_ on the wire.
-	ID         uuid.UUID
-	CreatedAt  time.Time
-	LastSyncAt time.Time
-	// The highest usage item number settled; items settle in order.
-	SettledThroughN int64
-	// Usage against a closed lease still settles.
-	ClosedAt *time.Time
-	// The latest settlements' receipts, oldest first.
-	Receipts []byte
-}
-
-// Work a gate has admitted but not yet settled, per lease and customer limit or spend window; other gates count it against the window's capacity. Retention: rows; each sync replaces its lease's rows, close clears them, and they go with the lease.
-type BillingLeaseInFlight struct {
-	MerchantID uuid.UUID
-	LeaseID    uuid.UUID
-	CustomerID uuid.UUID
-	LimitKey   string
-	Unit       string
-	Amount     int64
-	UpdatedAt  time.Time
 }
 
 // Accounts of the double-entry ledger: customers' balances and what they owe (units book) and the merchant's money accounts (general ledger), each in one currency. Retention: permanent, never pruned.
@@ -822,7 +779,7 @@ type BillingLimitWindow struct {
 	Capacity int64
 	// Capacity staff added to this window only (negative takes it away).
 	Adjusted int64
-	// When usage and holds first reached capacity.
+	// When settled usage first reached capacity.
 	ReachedAt *time.Time
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -842,8 +799,6 @@ type BillingMaintenanceRun struct {
 	Coverage     []byte
 	ExpectedRows *int64
 	Affected     []byte
-	ReversedAt   *time.Time
-	ReversedBy   *string
 	Note         *string
 	Summary      []byte
 	// A purge's row counts, secret names and omitted resources; not a backup.
@@ -1128,7 +1083,7 @@ type BillingOperatorFinding struct {
 	Source *string
 	// SHA-256 of the change's kind and evidence; a dismissed proposal returns only with another digest.
 	EvidenceDigest *string
-	// The approval run that applied the proposal; undo-run reverses it.
+	// The approval run that applied the proposal.
 	ApprovalRunID *uuid.UUID
 	// The import an import.* finding names; NULL once it is deleted.
 	ImportID *uuid.UUID
@@ -1264,7 +1219,7 @@ type BillingPayment struct {
 	ReversalKind *string
 	// Credential form presented to the network: network_token | pan_via_proxy | psp_token. NULL = unknown/legacy; excluded from token_type-dimensioned metrics.
 	TokenType *string
-	// Soft delete: set, the row is invisible to every live read. Only `openrails prune` sets it, and `openrails undo-run` clears it.
+	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
 	DeletedAt           *time.Time
 	DestructiveRunID    *uuid.UUID
 	DestructiveRunClass *string
@@ -2059,7 +2014,7 @@ type BillingSubscription struct {
 	CustomerID          uuid.UUID
 	// PSP that produced this remote subscription mirror row. Required.
 	PspID uuid.UUID
-	// Soft delete: set, the row is invisible to every live read. Only `openrails prune` sets it, and `openrails undo-run` clears it.
+	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
 	DeletedAt           *time.Time
 	DestructiveRunID    *uuid.UUID
 	DestructiveRunClass *string
@@ -2220,6 +2175,21 @@ type BillingUsageReceipt struct {
 	Forgiven int64
 	// [{running_charge_id, starts_at, ends_at, amount}] per running charge taken.
 	Charges []byte
+}
+
+// A host gate or batch job's numbered usage stream, with its settled cursor and replay receipts; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
+type BillingUsageStream struct {
+	MerchantID uuid.UUID
+	// The UUID the client chose; lse_ on the wire.
+	ID         uuid.UUID
+	CreatedAt  time.Time
+	LastSyncAt time.Time
+	// The highest usage item number settled; items settle in order.
+	SettledThroughN int64
+	// Usage against a closed lease still settles.
+	ClosedAt *time.Time
+	// The latest settlements' receipts, oldest first.
+	Receipts []byte
 }
 
 // Running usage totals per customer, currency, pricing period, meter cell and rate-card version: what is settled but unposted, then what each period posted. Retention: rows are deleted a day after their period's late usage window closes (36 days after period_ends_at), once none of the period's rows is unposted.

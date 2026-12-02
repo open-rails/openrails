@@ -1,8 +1,7 @@
 // Package proposals approves and dismisses the pull.* plane of the findings
 // queue. It is the only code that applies a proposal's change: HTTP, the CLI
 // and in-process callers all go through Executor. Each id runs in its own
-// transaction; one approve call opens at most one approval run, which
-// `openrails undo-run` reverses.
+// transaction. An approve call records at most one approval run.
 package proposals
 
 import (

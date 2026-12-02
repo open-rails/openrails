@@ -37,7 +37,7 @@ var limitsRoutes = []Route{
 		Responses: []Reply{{200, billing.ListPage[billing.CustomerLimit]{}}}, Handler: h(handlers.ListMyLimits)},
 	{Method: POST, Path: "/v1/app/leases/sync", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "SyncLeases",
 		Doc: "SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate). A sync carries the " +
-			"lease's usage, numbered within the lease, what its gate has had in flight across a sync and the " +
+			"stream's usage, numbered within the stream, and the " +
 			"customers whose views it asks for; it settles all the usage it carries and answers how far the " +
 			"usage settled (a resend is matched by lease and number), each view (where the customer stands on " +
 			"its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate " +

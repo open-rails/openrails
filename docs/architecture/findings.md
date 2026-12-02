@@ -7,7 +7,7 @@ The staff review queue and how merchants hear about it. Reconciliation, converge
 - **Finding**: one cause of a problem, a row of `operator_findings` keyed by merchant, type, PSP and cause (`cause_key`), with the records it affects in `operator_finding_records`. `internal/findings` registers every type: its severity, its class (`issue`, `info` or `proposal`), what names its cause (one finding per type and PSP, a named key such as a plan or a price, or each record its own), how it closes and where it alerts; a test fails for a type raised but not registered. Types are namespaced by plane (`pull`, `derive`, `life`, `consistency`, `notify`, `catalog`, `books`, `mrr`, `card`, `import`); status is `reconcile_required` or `requires_review` (open), `auto_fixed`, `fixed`, or `ignored` (a dismissed proposal only).
 - **Episode**: one opening of a finding, from its first open record to its close. It alerts once; a person acknowledges it or snoozes it until a time. A closed finding seen again opens a new episode.
 - **Proposal**: a `pull.*` finding carrying a `change` and the basis it was computed on; only `proposals.Executor` applies it.
-- **Approval run**: one approve call's applied changes, reversible by `openrails undo-run`.
+- **Approval run**: the audit record for one approve call's applied changes.
 - **Park**: a `parked_provider_subscriptions` row: a live provider subscription converge cannot land (`billing.ParkReason`: `price_unmapped`, `customer_unlinked`).
 - **Alert**: one episode of a finding, or a destructive hold, sent to the alert email and alert webhooks.
 
@@ -34,7 +34,7 @@ Alert webhooks live in the merchant document (`AlertWebhooks`), not PostgreSQL; 
 - Go: `Client.ListFindings`, `GetFinding`, `ListFindingSubjects`, `GetFindingSummary`, `AcknowledgeFindings`, `SnoozeFindings`, `ResolveFinding`, `ListParkedSubscriptions`, `ListAlertWebhooks`, `CreateAlertWebhook`, `UpdateAlertWebhook`, `DeleteAlertWebhook`.
 - HTTP, `merchant:config:read` to read and `merchant:config:manage` to change: `GET /v1/merchant/findings`, `GET /v1/merchant/findings/summary`, `GET /v1/merchant/findings/{id}`, `GET /v1/merchant/findings/{id}/subjects`, `POST /v1/merchant/findings/acknowledge`, `POST /v1/merchant/findings/snooze`, `POST /v1/merchant/findings/{id}/resolve`; `GET /v1/merchant/parked-subscriptions`; `GET|POST /v1/merchant/alert-webhooks`, `PATCH|DELETE /v1/merchant/alert-webhooks/{id}`.
 - HTTP, proposals are pending actions, `merchant:pending-actions:read` to read and `merchant:pending-actions:manage` to decide: `GET /v1/merchant/pending-actions/proposals`, `POST /v1/merchant/pending-actions/proposals/approve` and `POST /v1/merchant/pending-actions/proposals/dismiss` (a person only); the console decides them on **Pending actions** through `POST /v1/merchant/pending-actions/approve|deny`.
-- CLI: `openrails proposals` (`list`, `show`, `approve`, `dismiss`, `foreign`), `openrails undo-run`.
+- CLI: `openrails proposals` (`list`, `show`, `approve`, `dismiss`, `foreign` and `runs`).
 - Configuration: the merchant's `alert_email` and alert webhooks.
 - Jobs: `openrails.finding_alerts`, `openrails.operator_alert`.
 
@@ -95,7 +95,7 @@ Checks:
 - `deliverOnce` re-validates the URL before posting.
 
 ### 9. Destructive-action safeguards
-Approving proposals is a person's act, at most 100 ids a call; each cancellation is admitted through the destructive policy before it applies, disarmed destructive actions and readonly writes hold what they cover, and each call's changes are one approval run `openrails undo-run` can reverse. A destructive hold's finding, alert job and host event commit with the hold, alert at critical, go to every channel, and cannot be resolved around the hold.
+Approving proposals is a person's act, at most 100 ids a call; each cancellation is admitted through the destructive policy before it applies, disarmed destructive actions and readonly writes hold what they cover, and each call's changes are recorded under one approval run. A destructive hold's finding, alert job and host event commit with the hold, alert at critical, go to every channel, and cannot be resolved around the hold.
 
 Checks:
 - `holdFor` holds access-ending and provider-writing changes while destructive actions are disarmed, and money-moving and provider-writing ones while writes are readonly.

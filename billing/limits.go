@@ -39,10 +39,11 @@ type CustomerLimitListParams struct {
 }
 
 // CustomerLimit is where one customer stands on one limit in its current
-// window. Capacity is its product's allowance (or its override) plus the window's
-// adjustments; Used is settled usage and Held what live gates report in
-// flight;
-// Remaining is Capacity - Used - Held and may be negative. A window not yet
+// window. Capacity is the product allowance or override plus adjustments.
+// On the server Used is settled usage. For balance Held counts pending usage
+// and running accrual. A gate's local view adds captured usage to Used and
+// open work to Held. Remaining is Capacity - Used - Held and may be negative.
+// A window not yet
 // opened (a session or first-use window before its first use), a rate limit
 // and a lifetime limit have no WindowStartsAt; ResetsAt is null when nothing
 // will refill.

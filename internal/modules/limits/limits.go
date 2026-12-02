@@ -108,17 +108,15 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 
 // Customer reads one customer's limits: what usage took of them from the
 // event store (Events, else the one bound to Q's transaction; Loaded when
-// already read), the rest from PostgreSQL. ExceptLease leaves one lease's
-// in-flight report out of what it reads as held.
+// already read), and the rest from PostgreSQL.
 type Customer struct {
-	Q           *gen.Queries
-	Events      *eventstore.Store
-	Loaded      []eventstore.LimitRow
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	Period      PeriodFunc
-	Now         time.Time
-	ExceptLease *uuid.UUID
+	Q          *gen.Queries
+	Events     *eventstore.Store
+	Loaded     []eventstore.LimitRow
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Period     PeriodFunc
+	Now        time.Time
 }
 
 // capacities are the customer's base allowances from live products and overrides.
@@ -304,7 +302,7 @@ func (c Customer) standing(ctx context.Context, def Definition, base int64, gran
 			return line, err
 		}
 	}
-	line.Capacity, line.Used, line.Held = s.Capacity, s.Settled, s.Held
+	line.Capacity, line.Used = s.Capacity, s.Settled
 	switch def.Reset.Kind {
 	case catalog.ResetRolling:
 		line.WindowStartsAt = ptr(RollingFrom(def.Reset.WindowSeconds, c.Now))
@@ -320,7 +318,7 @@ func (c Customer) standing(ctx context.Context, def Definition, base int64, gran
 }
 
 func (c Customer) holder() Holder {
-	return Holder{Q: c.Q, Events: c.Events, Loaded: c.Loaded, MerchantID: c.MerchantID, CustomerID: c.CustomerID, Now: c.Now, ExceptLease: c.ExceptLease}
+	return Holder{Q: c.Q, Events: c.Events, Loaded: c.Loaded, MerchantID: c.MerchantID, CustomerID: c.CustomerID, Now: c.Now}
 }
 
 // Applies reports whether def counts a request in currency of eventType
@@ -501,10 +499,8 @@ func find(defs []Definition, key string) (Definition, bool) {
 // MaxAdjustment bounds one adjustment's units.
 const MaxAdjustment = int64(1) << 53
 
-// MaxUnits bounds the units one usage item counts toward a limit (more is
-// refused, so garbage never fills a lifetime limit for good) and one in-flight
-// report holds (more is held as this): far above any real count at any scale a
-// unit may have, yet sums of many stay exact.
+// MaxUnits bounds the units one usage item can count toward a limit.
+// A larger item is refused before it can consume the allowance.
 const MaxUnits = MaxAdjustment
 
 // Adjust adds amount to the capacity of the customer's current window of
