@@ -159,7 +159,8 @@ func (a *authorityWorld) bindCustomers(t *testing.T, slug string) {
 	a.restart(t)
 }
 
-// restart closes the engine and starts it again on a.cfg and a.deps.
+// restart closes the engine and starts it again on a.cfg and a.deps, served
+// on a new server its remote clients call.
 func (a *authorityWorld) restart(t *testing.T) {
 	t.Helper()
 	require.NoError(t, a.engine.Close(context.Background()))
@@ -172,6 +173,8 @@ func (a *authorityWorld) restart(t *testing.T) {
 	a.beta, err = declaredMerchant(a.engine, "beta")
 	require.NoError(t, err)
 	a.serve(t)
+	a.alphaRemote = a.remote(t, a.alpha.MerchantID(), a.alphaKey.Secret)
+	a.betaRemote = a.remote(t, a.beta.MerchantID(), a.betaKey.Secret)
 }
 
 // browserSession is next with each request's bearer presented as the browser

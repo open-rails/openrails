@@ -302,7 +302,7 @@ func TestPublicEntitlements(t *testing.T) {
 	})
 	t.Run("OR-J27-S23/checks-answer-keys-granted-every-customer-and-a-trust-tier", func(t *testing.T) {
 		w := newWorld(t, goldTrust)
-		applyLimits(t, w.alpha, "schema_version: 1\ndefault_entitlements: [site:read]\ntier_entitlements: {gold: [site:priority]}\nproducts:\n  plus: {display_name: Plus, entitlements: [site:plus]}\n")
+		applyLimits(t, w.alpha, "schema_version: 1\ndefault_entitlements: [site:read]\ntier_entitlements: {gold: ['site:priority']}\nproducts:\n  plus: {display_name: Plus, entitlements: ['site:plus']}\n")
 		customer := billing.CustomerID(uuid.New())
 		keys := []string{"site:plus", "site:priority", "site:read"}
 		check := func(validity bool) *billing.EntitlementCheck {

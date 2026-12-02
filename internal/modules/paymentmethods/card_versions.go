@@ -123,6 +123,9 @@ type StoredCardRefreshArgs struct {
 	// since needs no second request.
 	Card      string     `json:"card,omitempty"`
 	CheckedAt *time.Time `json:"checked_at,omitempty"`
+	// After is the refresh of the card that was running when this decline
+	// queued its own: it may have asked before the decline committed.
+	After int64 `json:"after,omitempty" river:"unique"`
 }
 
 // StoredCardRefreshFor queues a refresh of method as it stands, or of the

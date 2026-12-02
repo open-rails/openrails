@@ -48,10 +48,17 @@ func readCheckout(t *testing.T, raw []byte) billing.CheckoutSession {
 
 func paidCheckoutInvoice(t *testing.T, a *authorityWorld, raw []byte) billing.Invoice {
 	t.Helper()
+	return paidCheckoutInvoiceOf(t, a.alphaRemote, raw)
+}
+
+// paidCheckoutInvoiceOf is paidCheckoutInvoice read through client, its
+// merchant's.
+func paidCheckoutInvoiceOf(t *testing.T, client *openrails.Client, raw []byte) billing.Invoice {
+	t.Helper()
 	session := readCheckout(t, raw)
 	require.Equal(t, billing.CheckoutSessionComplete, session.Status, string(raw))
 	require.NotNil(t, session.InvoiceID)
-	invoice, err := a.alphaRemote.GetInvoice(t.Context(), *session.InvoiceID)
+	invoice, err := client.GetInvoice(t.Context(), *session.InvoiceID)
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.Equal(t, &session.ID, invoice.CheckoutSessionID)
@@ -77,7 +84,7 @@ func TestPublicCatalog(t *testing.T) {
 		flex := "681cb38f-afb9-4665-931f-2b896072178a"
 		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
 default_entitlements: [member:basic]
-tier_entitlements: {builder: [member:builder]}
+tier_entitlements: {builder: ['member:builder']}
 products:
   gold:
     display_name: Gold
@@ -105,6 +112,9 @@ products:
       day: {kind: fixed, fixed: {amount: 1.50 USD, access_duration: 1 day}}
 `))
 		require.NoError(t, err)
+		// Unquoted, the YAML parser reads [member:builder] inside {…} as a mapping.
+		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\ntier_entitlements: {builder: [member:builder]}\n"))
+		require.ErrorContains(t, err, `quote "member:builder"`)
 		first, err := api.ApplyCatalog(ctx, document)
 		require.NoError(t, err)
 		require.Empty(t, first.Conflicts)
@@ -602,10 +612,10 @@ products:
 			"schema_version":1,
 			"meters":{"jobs":{"event_type":"jobs","aggregation":"count"},"Jobs":{"event_type":"Jobs","aggregation":"count"}},
 			"limits":{
-				"mixed":{"product":"document-metered","meter":"Mixed Case","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}},
-				"jobs":{"product":"document-metered","meter":"Jobs","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}
+				"mixed":{"meter":"Mixed Case","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}},
+				"jobs":{"meter":"Jobs","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}
 			},
-			"products":{"document-metered":{"display_name":"Document metered","prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"unit_amount":"1000000"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case","pricing":{"model":"per_unit","per_unit":{"unit_amount":"1","divide_by":1}}}}}}}
+			"products":{"document-metered":{"display_name":"Document metered","entitlements":["jobs","mixed"],"prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"unit_amount":"1000000"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case","pricing":{"model":"per_unit","per_unit":{"unit_amount":"1","divide_by":1}}}}}}}
 		}`))
 		require.NoError(t, err)
 		receipt, err = a.alphaRemote.ApplyCatalog(t.Context(), references)
@@ -822,9 +832,9 @@ products:
 		ctx := t.Context()
 		document, err := catalog.ParseApplicationJSON([]byte(`{
 			"schema_version": 1,
-			"products": {"declared": {"display_name": "Original", "prices": {"standard": {"kind":"fixed","fixed":{"amount":"9.99 USD"}}}}, "peer": {"display_name": "Peer"}},
+			"products": {"declared": {"display_name": "Original", "entitlements": ["cap"], "prices": {"standard": {"kind":"fixed","fixed":{"amount":"9.99 USD"}}}}, "peer": {"display_name": "Peer"}},
 			"meters": {"calls": {"aggregation":"count","event_type":"calls"}},
-			"limits": {"cap": {"product":"declared","meter":"calls","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}}
+			"limits": {"cap": {"meter":"calls","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}}
 		}`))
 		require.NoError(t, err)
 		first, err := a.alphaRemote.ApplyCatalog(ctx, document)

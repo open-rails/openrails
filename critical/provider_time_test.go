@@ -686,9 +686,13 @@ func TestProviderTime(t *testing.T) {
 		dataLink.AddMember(ccbillmock.Member{SubscriptionID: sub, Username: "member", Email: "member@critical.invalid", Signup: lapsed.Add(-720 * time.Hour), Expiry: &expires})
 
 		// A live account's unverified row is read by a status read, which
-		// answers 1 (canceled, access left) and the expiration date.
-		_, merchantPass, _ := liveCCBillRefresh(t, w)
+		// answers 1 (canceled, access left) and the expiration date: the
+		// merchant's refresh makes it due, and the PSP's reads job reads it.
+		psp, merchantPass, _ := liveCCBillRefresh(t, w)
 		require.NoError(t, merchantPass())
+		verifier := worldVerifier(w)
+		verifier.Builder.WireDataLink = liveDataLink
+		drainReads(t, verifier, w.alpha.MerchantID(), psp)
 		require.NotEmpty(t, dataLink.Calls())
 		for _, call := range dataLink.Calls() {
 			require.Equal(t, "viewSubscriptionStatus", call.Form.Get("action"))

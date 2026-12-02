@@ -182,7 +182,7 @@ func (w *StoredCardRefreshWorker) askUnlessReissued(ctx context.Context, args pa
 		if err != nil || current.Status != paymentmethods.StatusActive || args.Card != "" && paymentmethods.ReissueKey(current) != args.Card {
 			return err
 		}
-		_, err = w.Lifecycle.AskForCard(ctx, d, args.MerchantID, args.PaymentMethodID, now)
+		_, err = w.Lifecycle.AskForDeclinedCard(ctx, d, args.MerchantID, args.PaymentMethodID, now)
 		return err
 	})
 }

@@ -1856,7 +1856,7 @@
       "type NMIPaymentMethodDeletePayload struct {\n\tBillingEntryOnly bool      `json:\"billing_entry_only\"`\n\tUserID           string    `json:\"user_id\"`\n\tPaymentMethodID  uuid.UUID `json:\"payment_method_id\"`\n\tRailCustomerRef  string    `json:\"rail_customer_ref,omitempty\"`\n\tRailMethodRef    string    `json:\"rail_method_ref,omitempty\"`\n}",
       "type NMIPaymentSourceUpdatePayload struct {\n\tUserID             string     `json:\"user_id\"`\n\tRailSubscriptionID string     `json:\"rail_subscription_id,omitempty\"`\n\tNewPaymentMethodID uuid.UUID  `json:\"new_payment_method_id\"`\n\tNewRailCustomerRef string     `json:\"new_vault_id\"`\n\tNewPspID           uuid.UUID  `json:\"new_psp_id\"`\n\tOldPaymentMethodID *uuid.UUID `json:\"old_payment_method_id,omitempty\"`\n\tOldRailCustomerRef string     `json:\"old_vault_id,omitempty\"`\n\n\tFollow bool `json:\"follow,omitempty\"`\n\n\tVerifiedTransactionID string `json:\"verified_transaction_id,omitempty\"`\n}",
       "type NMISchedulePausePayload struct {\n\tRailSubscriptionID string `json:\"rail_subscription_id\"`\n\tPaused             bool   `json:\"paused\"`\n}",
-      "type NMIVaultDiscardPayload struct {\n\tVaultID   string `json:\"vault_id\"`\n\tBillingID string `json:\"billing_id,omitempty\"`\n}",
+      "type NMIVaultDiscardPayload struct {\n\tVaultID string `json:\"vault_id\"`\n}",
       "type PlatformMethodDeletePayload struct {\n\tCustomerID      uuid.UUID               `json:\"customer_id\"`\n\tPaymentMethodID uuid.UUID               `json:\"payment_method_id\"`\n\tInstrument      charge.FrozenInstrument `json:\"instrument\"`\n\tTenantID        string                  `json:\"tenant_id\"`\n\tEnvironment     string                  `json:\"environment\"`\n}",
       "type PriceMigrationPushPayload struct {\n\tPriceMigrationID uuid.UUID `json:\"price_migration_id\"`\n}",
       "type RefundPayload struct {\n\tOriginalPaymentID uuid.UUID `json:\"original_payment_id\"`\n\n\tReservationID uuid.UUID `json:\"reservation_id\"`\n\n\tAmountCents moneyutil.Cents `json:\"amount_cents\"`\n\tCurrency    string          `json:\"currency\"`\n\tReason      string          `json:\"reason,omitempty\"`\n\n\tRefundReason billing.RefundReason `json:\"refund_reason,omitempty\"`\n\tRevokeAccess bool                 `json:\"revoke_access\"`\n\n\tProviderTarget string `json:\"provider_target\"`\n\n\tProviderTransactionID string `json:\"provider_transaction_id,omitempty\"`\n}",
@@ -1973,7 +1973,7 @@
       "type stripeTierChangeStep struct {\n\tSubmittedAt   time.Time                              `json:\"submitted_at\"`\n\tSubscription  *subscriptions.StripeSubscriptionState `json:\"subscription,omitempty\"`\n\tSchedule      *subscriptions.StripeScheduleState     `json:\"schedule,omitempty\"`\n\tRefusal       string                                 `json:\"refusal,omitempty\"`\n\tRefusalCode   string                                 `json:\"refusal_code,omitempty\"`\n\tRefusalStatus int                                    `json:\"refusal_status,omitempty\"`\n\tResolution    map[string]any                         `json:\"resolution,omitempty\"`\n}"
     ],
     "internal/modules/paymentmethods": [
-      "type StoredCardRefreshArgs struct {\n\tMerchantID      uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPaymentMethodID uuid.UUID `json:\"payment_method_id\" river:\"unique\"`\n\n\tDeclined bool `json:\"declined\" river:\"unique\"`\n\n\tCard      string     `json:\"card,omitempty\"`\n\tCheckedAt *time.Time `json:\"checked_at,omitempty\"`\n}"
+      "type StoredCardRefreshArgs struct {\n\tMerchantID      uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPaymentMethodID uuid.UUID `json:\"payment_method_id\" river:\"unique\"`\n\n\tDeclined bool `json:\"declined\" river:\"unique\"`\n\n\tCard      string     `json:\"card,omitempty\"`\n\tCheckedAt *time.Time `json:\"checked_at,omitempty\"`\n\n\tAfter int64 `json:\"after,omitempty\" river:\"unique\"`\n}"
     ],
     "internal/modules/payments": [
       "type NMISalePayload struct {\n\tInvoiceCaptchaSubjects []string `json:\"order_captcha_subjects,omitempty\"`\n\n\tCollectionAttemptID uuid.UUID               `json:\"order_attempt_id,omitempty\"`\n\tRequestFingerprint  string                  `json:\"request_fingerprint\"`\n\tProvider            string                  `json:\"provider\"`\n\tPSP                 string                  `json:\"psp\"`\n\tAmount              int64                   `json:\"amount,string\"`\n\tCurrency            string                  `json:\"currency\"`\n\tDescription         string                  `json:\"description\"`\n\tUserID              string                  `json:\"user_id\"`\n\tE2ERunID            string                  `json:\"e2e_run_id,omitempty\"`\n\tPaymentMethodID     uuid.UUID               `json:\"payment_method_id\"`\n\tInstrument          charge.FrozenInstrument `json:\"instrument\"`\n\tPaymentID           uuid.UUID               `json:\"payment_id\"`\n\tAcceptedAt          time.Time               `json:\"accepted_at\"`\n\n\tInvoiceID         uuid.UUID `json:\"order_id,omitzero\"`\n\tCheckoutSessionID uuid.UUID `json:\"checkout_session_id,omitzero\"`\n\n\tRecurring bool `json:\"recurring,omitempty\"`\n\n\tReuseConsent *charge.Mandate `json:\"reuse_consent,omitempty\"`\n\n\tNewCard bool `json:\"new_card,omitempty\"`\n\n\tToken   string          `json:\"token,omitempty\"`\n\tBilling *NewCardBilling `json:\"billing,omitempty\"`\n\n\tCard        *models.Card `json:\"card,omitempty\"`\n\tFingerprint string       `json:\"fingerprint,omitempty\"`\n\n\tClientNetwork string `json:\"client_network,omitempty\"`\n\n\tReuse          bool `json:\"reuse,omitempty\"`\n\tPurchaseScoped bool `json:\"purchase_scoped,omitempty\"`\n\n\tHyperSwitch *charge.HyperSwitchBinding `json:\"hyperswitch,omitempty\"`\n}",
@@ -2773,6 +2773,7 @@
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "json": "encoding/json",
+      "maps": "maps",
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
       "slices": "slices",
@@ -5260,6 +5261,7 @@
     },
     "internal/reconcile/store.go": {
       "billing": "github.com/open-rails/openrails/billing",
+      "blocks": "github.com/open-rails/openrails/internal/blocks",
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
       "findings": "github.com/open-rails/openrails/internal/findings",

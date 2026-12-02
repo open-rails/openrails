@@ -615,6 +615,7 @@ func TestCCBillIdentity(t *testing.T) {
 				require.Len(t, findings.Items, 1)
 				require.Equal(t, "provider_bill_unresolved", findings.Items[0].Evidence["operation"])
 				require.Equal(t, transaction, findings.Items[0].Evidence["transaction_id"])
+				require.Contains(t, *findings.Items[0].RecommendedAction, "only while the PSP's refresh watermark (psp_refresh_watermarks) is still before the rebill")
 				require.Empty(t, ccbillPayments(t, a.world, bob))
 			}
 			importLegacyCCBill(t, a, now)(legacyCCBillMember(bob, price, unknown[1:], "0812233445566779903", now.Add(-3*time.Hour)))

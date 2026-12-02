@@ -79,6 +79,10 @@ Basis Theory's Account Updater is asked about due cards only: triggers mark
 an expired-card decline) queues `openrails.stored_card_refresh`, which runs an
 `account_updater` operation whose id is the vendor's idempotency key.
 
+The operation's key is the card, its handle, its last check and the day, so a retried job or a decline beside a renewal check shares one request. Every check moves `account_updater_checked_at` forward, even on a clock that has not moved, so a check after another is a new request (OR-J39-S49).
+
+A declined card's refresh that finds no new card asks for one on the subscriptions in dunning on it, within their case (`AskForDeclinedCard`); one the card still pays is asked when its own renewal declines, so each customer hears once a case. A decline that lands while a refresh of its card runs queues its own refresh after it.
+
 A card that still expires before its subscription's renewal a week before it (`subscriptions.CardExpiringNotice`), after the updaters had their turn (the vault's ahead of the renewal, NMI's and Stripe's on their own schedules), asks its member for another: the same scan finds active subscriptions renewing within the week on such cards (`ListExpiringCardRenewals`) and queues `payment_method_update_required` with reason `card_expiring` (`AskForExpiringCard`), once per paid period like every ask for a card. Expiry is what the card's provider or vault last reported.
 
 A card's `default_eligible` and `SetDefaultPaymentMethod` apply one rule: the card can be charged now (active and not parked), its rail charges saved cards, one PSP routes it, and an active agreement on that PSP carries the references a default cites.
@@ -104,7 +108,7 @@ An NMI vault OpenRails will not delete whole is refused before removal is admitt
 
 ### Card-number firewall
 
-`cardguard.ContainsPAN` is the one detector: 13 to 19 digits in a plausible grouping, Luhn-valid and in an issued range. Only a phone field (`billing_details.phone`) exempts one unseparated run of at most 15 digits right after a `+` (an E.164 phone number). Unknown request fields are refused, and every field of a card save, edit or confirmation and of an invoice create or payment is scanned before anything else (`refuseCardNumber`, `cardguard.PANField`; `400 invalid_param` naming the field), as are idempotency keys, external transaction ids and declared books; an unknown field named by a card number is refused without echoing it. The typed `card` field (`billing.Card`), the one field a card number belongs in, is admitted only on a `card_entry: server` PSP (`ErrCardEntryNotEnabled`), over HTTPS unless the merchant has no live card PSP (`cardFieldAdmitted`); it prints as `[card]`, is read only by `Unseal`, is wiped by `Zero` once NMI has it, and only brand, last four and expiry are kept.
+`cardguard.ContainsPAN` is the one detector: 13 to 19 digits in a plausible grouping, Luhn-valid and in an issued range. Only a phone field (`billing_details.phone`) exempts one unseparated run of at most 15 digits right after a `+` (an E.164 phone number). Unknown request fields are refused, and every field of a card save, edit or confirmation, of a checkout session create and of a payment is scanned before anything else (`refuseCardNumber`, `cardguard.PANField`; `400 invalid_param` naming the field), as are idempotency keys, external transaction ids and declared books; an unknown field named by a card number is refused without echoing it. Checkout attribution is the exception: a field holding a card number is dropped, never stored and never refusing the sale. The typed `card` field (`billing.Card`), the one field a card number belongs in, is admitted only on a `card_entry: server` PSP (`ErrCardEntryNotEnabled`), over HTTPS unless the merchant has no live card PSP (`cardFieldAdmitted`); it prints as `[card]`, is read only by `Unseal`, is wiped by `Zero` once NMI has it, and only brand, last four and expiry are kept.
 
 Tables owned: `payment_methods`, `mandates`, `custodians`, `psp_customers`,
 `stored_card_checks`.
@@ -189,7 +193,7 @@ Checks:
 
 Checks:
 - Each table is in `internal/retention/tables.go` and `internal/merchantarchive/owned_tables.go`.
-- Removal leaves a `removed` row and ends its mandates (OR-J12-S72); `DiscardDeclinedCard` leaves a `removed` row too (`DiscardPaymentMethod`), and the declined card's vault goes by a queued `nmi_vault_discard`, which the breaker counts on its decline-cleanup allowance.
+- Removal leaves a `removed` row and ends its mandates (OR-J12-S72). The vault a refused sale left goes by a queued `nmi_vault_discard`, which the breaker counts on its decline-cleanup allowance.
 
 ### 7. Work scales with activity
 

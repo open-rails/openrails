@@ -241,7 +241,7 @@ func TestCheckoutFunnel(t *testing.T) {
 			return price.ID
 		}
 		via := func(country string, more map[string]string) map[string]string {
-			out := map[string]string{"CF-IPCountry": country, "X-Forwarded-For": viaCloudflare("203.0.113.90")}
+			out := map[string]string{"CF-IPCountry": country, "CF-Connecting-IP": "203.0.113.90", "X-Forwarded-For": viaCloudflare("203.0.113.90")}
 			for k, v := range more {
 				out[k] = v
 			}
@@ -391,7 +391,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		_, other := publicSale(t, a, "funnel-country-ip", 9_990_000, nil)
 		// The client's own address reaches OpenRails only in X-Forwarded-For.
 		const client = "203.0.113.77"
-		viaFrance := map[string]string{"CF-IPCountry": "FR", "X-Forwarded-For": viaCloudflare(client)}
+		viaFrance := map[string]string{"CF-IPCountry": "FR", "CF-Connecting-IP": client, "X-Forwarded-For": viaCloudflare(client)}
 		invoice := openCheckout(t, a, price.ID, nil, viaFrance)
 		facts := checkoutOf(t, a, invoice.ID)
 		require.Equal(t, "FR", *facts.IPCountry)
@@ -399,7 +399,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, billing.CountrySourceIP, *facts.CountrySource)
 		require.Nil(t, facts.CardCountry, "card country is not recorded yet")
 		billingDE := &billing.BillingDetails{Address: &billing.BillingAddress{Country: ptr("de")}}
-		status, _ := payCheckout(t, a, invoice, billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billingDE}, "funnel-country-pay", map[string]string{"CF-IPCountry": "US", "X-Forwarded-For": viaCloudflare(client)})
+		status, _ := payCheckout(t, a, invoice, billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billingDE}, "funnel-country-pay", map[string]string{"CF-IPCountry": "US", "CF-Connecting-IP": client, "X-Forwarded-For": viaCloudflare(client)})
 		require.Equal(t, http.StatusOK, status)
 		facts = checkoutOf(t, a, invoice.ID)
 		require.Equal(t, "DE", *facts.BillingCountry)
@@ -408,7 +408,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, "FR", *facts.IPCountry, "the first request's country is kept")
 
 		// Unknown and malformed countries are no evidence.
-		unknown := openCheckout(t, a, other.ID, nil, map[string]string{"CF-IPCountry": "XX", "X-Forwarded-For": viaCloudflare(client)})
+		unknown := openCheckout(t, a, other.ID, nil, map[string]string{"CF-IPCountry": "XX", "CF-Connecting-IP": client, "X-Forwarded-For": viaCloudflare(client)})
 		facts = checkoutOf(t, a, unknown.ID)
 		require.Nil(t, facts.IPCountry)
 		require.Nil(t, facts.Country)
@@ -484,13 +484,14 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, invoice.ID, reopened.ID)
 		require.Equal(t, "newsletter", *checkoutOf(t, a, invoice.ID).Attribution.Source, "the open invoice keeps its first attribution")
 
-		// An @creator source still makes the invoice, without that field.
+		// An @creator source or a card number still makes the checkout, without that field.
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: creator.ID}},
-			Attribution: &billing.Attribution{Source: ptr("@creator"), Campaign: ptr("launch")}})
+			Attribution: &billing.Attribution{Source: ptr("@creator"), Campaign: ptr("launch"), Affiliate: ptr("4242424242424242")}})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		made := readCheckout(t, raw)
 		kept := checkoutOf(t, a, made.ID).Attribution
 		require.Nil(t, kept.Source)
+		require.Nil(t, kept.Affiliate)
 		require.Equal(t, "launch", *kept.Campaign)
 
 		app, err := a.alphaRemote.CreateCheckoutSession(t.Context(), "funnel-attribution-app", billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: merchantPrice.ID}},
@@ -544,7 +545,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
 		_, price := publicSale(t, a, "funnel-retained", 9_990_000, nil)
-		invoice := openCheckout(t, a, price.ID, &billing.Attribution{Campaign: ptr("retained")}, map[string]string{"CF-IPCountry": "JP", "X-Forwarded-For": viaCloudflare("203.0.113.81"), "Accept-Language": "ja"})
+		invoice := openCheckout(t, a, price.ID, &billing.Attribution{Campaign: ptr("retained")}, map[string]string{"CF-IPCountry": "JP", "CF-Connecting-IP": "203.0.113.81", "X-Forwarded-For": viaCloudflare("203.0.113.81"), "Accept-Language": "ja"})
 		status, raw := a.request(t, http.MethodGet, "/v1/me/checkout-sessions/"+invoice.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		w.clock.Advance(25 * time.Hour)
@@ -576,7 +577,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.NoError(t, err)
 		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, Attribution: &billing.Attribution{Campaign: ptr("renewals")}}
-		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "funnel-membership", "CF-IPCountry": "SE", "X-Forwarded-For": viaCloudflare("203.0.113.80")})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "funnel-membership", "CF-IPCountry": "SE", "CF-Connecting-IP": "203.0.113.80", "X-Forwarded-For": viaCloudflare("203.0.113.80")})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		bought := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, billing.InvoicePaid, bought.Status)

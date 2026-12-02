@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/solana/pull"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -43,12 +44,6 @@ func ValidateValues(p Profile, values []*string) error {
 	if p.Name == "provider_bills" || p.Name == "provider_schedules" {
 		if err := validateProviderBillValues(p, values); err != nil {
 			return err
-		}
-	}
-	if p.Name == "payments" {
-		invoice := value(p, values, "invoice_id")
-		if invoice == nil || strings.TrimSpace(*invoice) == "" {
-			return fmt.Errorf("payments without invoice identity are incompatible with this archive contract; historical invoices are not reconstructed")
 		}
 	}
 	if p.Name == "prices" {
@@ -204,10 +199,8 @@ func ValidateValues(p Profile, values []*string) error {
 		case "jsonb":
 			field := p.Name + "." + c.Name
 			if p.Name == "provider_intents" && (c.Name == "payload" || c.Name == "result_evidence") {
-				if typ := value(p, values, "intent_type"); typ != nil && (*typ == intents.TypeNMIPaymentMethodDelete || *typ == intents.TypeHyperSwitchMethodDelete || *typ == intents.TypePlatformMethodDelete || *typ == "nmi_sale" || *typ == "initial_membership" || *typ == intents.TypeInvoiceCollection || *typ == "manual_rebill" || *typ == subscriptions.TypeSubscriptionCollection || *typ == intents.TypeNMIRecurringConfirmation || *typ == solanaTierChange) {
+				if typ := value(p, values, "intent_type"); typ != nil && (*typ == intents.TypeNMIPaymentMethodDelete || *typ == intents.TypeHyperSwitchMethodDelete || *typ == intents.TypePlatformMethodDelete || *typ == "nmi_sale" || *typ == "initial_membership" || *typ == intents.TypeInvoiceCollection || *typ == "manual_rebill" || *typ == subscriptions.TypeSubscriptionCollection || *typ == intents.TypeNMIRecurringConfirmation || *typ == solanaPull || *typ == solanaTierChange || *typ == intents.TypeNMIRefund || *typ == intents.TypeStripeRefund) {
 					field = p.Name + "." + *typ + "." + c.Name
-				} else if typ != nil && *typ == solanaPull && c.Name == "payload" {
-					field = p.Name + "." + solanaPull + ".payload"
 				}
 			}
 			if err := validateJSON(field, v); err != nil {
@@ -260,6 +253,11 @@ func ValidateValues(p Profile, values []*string) error {
 	if p.Name == "collection_attempts" && (value(p, values, "amount") == nil || value(p, values, "currency") == nil) {
 		return fmt.Errorf("collection attempt requires its monetary terms")
 	}
+	if p.Name == "collection_attempts" {
+		if err := validatePullAttempt(p, values); err != nil {
+			return err
+		}
+	}
 
 	if p.Name == "webhook_events" && value(p, values, "completed_at") == nil {
 		return fmt.Errorf("unfinished webhook event")
@@ -267,10 +265,10 @@ func ValidateValues(p Profile, values []*string) error {
 	if p.Name == "provider_intents" {
 		typ := value(p, values, "intent_type")
 		payload := value(p, values, "payload")
-		if payload != nil && *payload != "null" && *payload != "{}" && (typ == nil || (*typ != intents.TypeNMIPaymentMethodDelete && *typ != intents.TypeHyperSwitchMethodDelete && *typ != intents.TypePlatformMethodDelete && *typ != "nmi_refund" && *typ != "stripe_refund" && *typ != intents.TypeInvoiceCollection && *typ != "nmi_sale" && *typ != "initial_membership" && *typ != "manual_rebill" && *typ != subscriptions.TypeSubscriptionCollection && *typ != intents.TypeNMIRecurringConfirmation && *typ != solanaPull && *typ != solanaTierChange)) {
+		if payload != nil && *payload != "null" && *payload != "{}" && (typ == nil || (*typ != intents.TypeNMIPaymentMethodDelete && *typ != intents.TypeHyperSwitchMethodDelete && *typ != intents.TypePlatformMethodDelete && *typ != intents.TypeNMIRefund && *typ != intents.TypeStripeRefund && *typ != intents.TypeInvoiceCollection && *typ != "nmi_sale" && *typ != "initial_membership" && *typ != "manual_rebill" && *typ != subscriptions.TypeSubscriptionCollection && *typ != intents.TypeNMIRecurringConfirmation && *typ != solanaPull && *typ != solanaTierChange)) {
 			return fmt.Errorf("unsupported retained intent payload")
 		}
-		if typ != nil && (*typ == "nmi_refund" || *typ == "stripe_refund") {
+		if typ != nil && (*typ == intents.TypeNMIRefund || *typ == intents.TypeStripeRefund) {
 			if payload == nil {
 				return fmt.Errorf("refund operation has no accepted payload")
 			}
@@ -296,7 +294,7 @@ func validateRetainedPayment(p Profile, values []*string) (bool, error) {
 		return ""
 	}
 	typ := field("intent_type")
-	if typ != intents.TypeNMIPaymentMethodDelete && typ != intents.TypeHyperSwitchMethodDelete && typ != intents.TypePlatformMethodDelete && typ != intents.TypeInvoiceCollection && typ != subscriptions.TypeManualRebill && typ != subscriptions.TypeSubscriptionCollection && typ != payments.TypeNMISale && typ != subscriptions.TypeInitialMembership && typ != intents.TypeNMIRecurringConfirmation {
+	if typ != intents.TypeNMIPaymentMethodDelete && typ != intents.TypeHyperSwitchMethodDelete && typ != intents.TypePlatformMethodDelete && typ != intents.TypeInvoiceCollection && typ != subscriptions.TypeManualRebill && typ != subscriptions.TypeSubscriptionCollection && typ != payments.TypeNMISale && typ != subscriptions.TypeInitialMembership && typ != intents.TypeNMIRecurringConfirmation && typ != solanaPull {
 		return false, nil
 	}
 	id, _ := uuid.Parse(field("id"))
@@ -313,6 +311,9 @@ func validateRetainedPayment(p Profile, values []*string) (bool, error) {
 			}
 			*target = &parsed
 		}
+	}
+	if typ == solanaPull {
+		return false, pull.ValidateRetained(row)
 	}
 	if typ == intents.TypeNMIRecurringConfirmation {
 		return false, intents.ValidateNMIRecurringConfirmationTerminal(row)

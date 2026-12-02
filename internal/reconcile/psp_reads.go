@@ -577,9 +577,14 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		case read.Err != nil:
 		case mode != readFull:
 			// A decision read states no terms: a schedule its provider says
-			// it never held is a finding, and nothing is decided of it.
+			// it never held is a finding, and nothing is decided of it. The
+			// read still settles the row, dating what it holds from its own
+			// evidence.
 			if read.Unheld {
 				read.Err = recordProviderRecordAbsent(ctx, q, sub)
+				if read.Err == nil {
+					read.Err = subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now)
+				}
 			}
 		case provider == ProviderNMI:
 			if read.Unheld && unverified[sub.ID] {
@@ -654,6 +659,9 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	if err := RefreshSubscriptionImports(ctx, q, mid.UUID(), read); err != nil {
 		failed.Add("import reads", err)
 	}
+	// A full read answers each of its rows' reasons; a decision read only
+	// their verifications, an import's or a person's read waiting for its own.
+	full := mode == readFull
 	var done, inconclusive []uuid.UUID
 	for _, row := range due {
 		id := row.SubscriptionID
@@ -675,7 +683,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		}
 		reason := truncate(cause.Error(), 400)
 		if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{DueAt: now.Add(pspReadBackoff(row.Attempts)), LastError: &reason, ReadAt: now,
-			MerchantID: mid.UUID(), Ids: []uuid.UUID{id}}); err != nil {
+			MerchantID: mid.UUID(), Ids: []uuid.UUID{id}, FullRead: full}); err != nil {
 			return nil, err
 		}
 	}
@@ -691,7 +699,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := v.DB.NewWithPgxTx(tx)
 			q := txdb.Gen(ctx)
-			if err := q.CompleteOtherPSPReads(ctx, gen.CompleteOtherPSPReadsParams{MerchantID: mid.UUID(), Ids: done}); err != nil {
+			if err := q.CompleteOtherPSPReads(ctx, gen.CompleteOtherPSPReadsParams{MerchantID: mid.UUID(), Ids: done, FullRead: full}); err != nil {
 				return err
 			}
 			// A row still unverified keeps its verification, its age kept:
@@ -702,7 +710,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 				}); err != nil {
 					return err
 				}
-				if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{MerchantID: mid.UUID(), Ids: inconclusive, ReadAt: now, DueAt: now.Add(time.Hour)}); err != nil {
+				if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{MerchantID: mid.UUID(), Ids: inconclusive, ReadAt: now, DueAt: now.Add(time.Hour), FullRead: false}); err != nil {
 					return err
 				}
 			}
@@ -733,7 +741,7 @@ func (v *Verifier) unreadBatch(ctx context.Context, mid billing.MerchantID, psp 
 	reason := truncate(cause.Error(), 400)
 	for _, row := range due {
 		if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{DueAt: now.Add(pspReadBackoff(row.Attempts)), LastError: &reason, ReadAt: now,
-			MerchantID: mid.UUID(), Ids: []uuid.UUID{row.SubscriptionID}}); err != nil {
+			MerchantID: mid.UUID(), Ids: []uuid.UUID{row.SubscriptionID}, FullRead: mode == readFull}); err != nil {
 			return err
 		}
 	}

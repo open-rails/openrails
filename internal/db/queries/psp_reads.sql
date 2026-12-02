@@ -48,17 +48,19 @@ DELETE FROM billing.psp_reads
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: DeferPSPReads :exec
--- The subscriptions whose read was failed or inconclusive, due again at due_at.
+-- The subscriptions whose read was failed or inconclusive, due again at due_at:
+-- every reason after a full read, only the verification after a decision read.
 UPDATE billing.psp_reads
 SET due_at = sqlc.arg(due_at)::timestamptz, attempts = attempts + 1, last_read_at = sqlc.arg(read_at)::timestamptz, last_error = sqlc.narg(last_error)::text, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]);
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[])
+  AND (sqlc.arg(full_read)::boolean OR reason = 'unverified');
 
--- name: ExpeditePSPVerifications :many
--- An operator refresh makes the merchant's queued verifications due now and
--- answers their PSPs, each once.
+-- name: ExpeditePSPReads :many
+-- An operator refresh makes the merchant's queued reads due now, a failed
+-- one's backoff included, and answers their PSPs, each once.
 WITH expedited AS (
     UPDATE billing.psp_reads SET due_at = LEAST(due_at, sqlc.arg(now)::timestamptz), updated_at = now()
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND reason = 'unverified'
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     RETURNING psp_id
 )
 SELECT DISTINCT psp_id FROM expedited ORDER BY psp_id;
@@ -75,12 +77,15 @@ ORDER BY min(r.due_at), r.merchant_id, r.psp_id
 LIMIT 500;
 
 -- name: CompleteOtherPSPReads :exec
--- A read that leaves verification open still settles its import or request.
+-- What a read settled: a full read every reason but a verification still open,
+-- a decision read only a verification it closed. An import's or a person's
+-- read waits for its full read.
 DELETE FROM billing.psp_reads
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]) AND (reason <> 'unverified' OR NOT EXISTS (
-    SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = billing.psp_reads.merchant_id
-      AND s.id = billing.psp_reads.subscription_id AND s.status = 'unverified' AND s.deleted_at IS NULL
-));
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]) AND CASE
+    WHEN reason = 'unverified' THEN NOT EXISTS (
+        SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = billing.psp_reads.merchant_id
+          AND s.id = billing.psp_reads.subscription_id AND s.status = 'unverified' AND s.deleted_at IS NULL)
+    ELSE sqlc.arg(full_read)::boolean END;
 
 -- name: ListSubscriptionRails :many
 -- The named subscriptions' rails and provider ids.

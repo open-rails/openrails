@@ -54,15 +54,7 @@ type RailPaymentMethodService struct {
 	// CardVaults routes a card the server received through the durable
 	// nmi_card_vault provider intent (#1129); wired at runtime assembly.
 	CardVaults CardVaultExecutor
-	// Discards queues a declined card's vault removal (intents.VaultDiscardThrough).
-	Discards VaultDiscarder
-	Log      *slog.Logger
-}
-
-// VaultDiscarder queues the removal of the vault a declined card left, as a
-// decline cleanup the destructive-action breaker counts on its own allowance.
-type VaultDiscarder interface {
-	DiscardVault(ctx context.Context, merchantID, pspID uuid.UUID, vaultID, billingID string, now time.Time) error
+	Log        *slog.Logger
 }
 
 type subscriptionReader interface {
@@ -73,7 +65,6 @@ type paymentMethodStore interface {
 	Create(ctx context.Context, method *models.PaymentMethod) error
 	CreateStored(ctx context.Context, method *models.PaymentMethod, storing charge.Mandate, at time.Time) error
 	Update(ctx context.Context, method *models.PaymentMethod) error
-	Delete(ctx context.Context, id uuid.UUID) error
 	GetByUserID(ctx context.Context, userID string) ([]*models.PaymentMethod, error)
 }
 
@@ -683,9 +674,6 @@ func (s *RailPaymentMethodService) DeletePaymentMethod(ctx context.Context, pm *
 	if pm == nil {
 		return errors.New("payment method is required")
 	}
-	if Discarded(pm) {
-		return nil
-	}
 	if pm.Custodian != models.CustodianPSP && pm.Custodian != models.CustodianHyperSwitch && !models.BasisTheoryCustody(pm.Custodian) {
 		return ErrPaymentMethodCustodianUnsupported
 	}
@@ -721,95 +709,6 @@ func (s *RailPaymentMethodService) DeletePaymentMethod(ctx context.Context, pm *
 	default:
 		return ErrPaymentMethodDeleteProcessing
 	}
-}
-
-// Discarded reports a card DiscardDeclinedCard removed: its tombstone names
-// no operation.
-func Discarded(pm *models.PaymentMethod) bool {
-	return pm != nil && pm.ParkReason == "removed:"+pm.ID.String()
-}
-
-// DiscardDeclinedCard removes a card a purchase saved for an attempt that
-// was declined: at once in OpenRails, and at NMI by a queued decline cleanup
-// (the vault, or only this card's billing entry in a vault others share),
-// which the destructive-action breaker counts on an allowance of its own, so
-// a card-testing flood cannot spend the actions' quota. A cleanup it holds
-// waits; the vault meanwhile is inert, referenced by nothing.
-func (s *RailPaymentMethodService) DiscardDeclinedCard(ctx context.Context, pm *models.PaymentMethod) error {
-	shared, err := s.deletePaymentMethodGuards(ctx, pm)
-	if err != nil {
-		return err
-	}
-	psp := pm.HoldingPSP()
-	if s.Discards == nil || psp == uuid.Nil {
-		return errors.New("declined card discard is not wired")
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	if err := s.PaymentMethodService.Delete(ctx, pm.ID); err != nil {
-		return fmt.Errorf("discard the declined card: %w", err)
-	}
-	if strings.TrimSpace(pm.RailCustomerRef) == "" {
-		return nil
-	}
-	billingID := ""
-	if shared {
-		billingID = pm.RailMethodRef
-	}
-	return s.Discards.DiscardVault(ctx, mid.UUID(), psp, pm.RailCustomerRef, billingID, s.now())
-}
-
-// deletePaymentMethodGuards runs the pre-discard checks: no live subscription
-// may use the method, and a shared vault without a billing id is refused
-// outright.
-func (s *RailPaymentMethodService) deletePaymentMethodGuards(ctx context.Context, pm *models.PaymentMethod) (shared bool, err error) {
-	if pm == nil {
-		return false, errors.New("payment method is required")
-	}
-
-	if pm.Custodian != models.CustodianPSP {
-		return false, ErrPaymentMethodCustodianUnsupported
-	}
-
-	rail := strings.ToLower(string(pm.Rail))
-	if rail == "" {
-		return false, errors.New("payment method rail is required")
-	}
-	if !rails.SupportsPaymentMethodCRUD(models.Rail(rail)) {
-		return false, RailPaymentMethodsUnsupported(rail)
-	}
-
-	liveCount, err := s.countLiveSubscriptionsUsingPaymentMethod(ctx, pm)
-	if err != nil {
-		s.Log.ErrorContext(ctx, "Failed to check subscriptions for payment method", logx.Err(err), "vault_id", pm.RailCustomerRef, "user_id", pm.CustomerID.String())
-		return false, fmt.Errorf("failed to check payment method usage: %w", err)
-	}
-	if liveCount > 0 {
-		return false, fmt.Errorf("%w: %d subscription(s) not canceled", ErrPaymentMethodInUse, liveCount)
-	}
-
-	// #682 shared-vault handling: deleting the remote vault customer destroys
-	// EVERY billing entry in it. Our minting policy is one vault per card, so
-	// sharing only happens when an importer materialized a multi-card vault as
-	// several payment-method rows — in that case delete ONLY this row's billing
-	// entry (the vault survives for the sibling cards; NMI refuses to empty a
-	// vault, so the LAST row's delete is the whole-vault delete).
-	if s.DB != nil && strings.TrimSpace(pm.RailCustomerRef) != "" {
-		n, err := NewPaymentMethodRepo(s.DB).CountSharingCustomerRef(ctx, rail, pm.HoldingPSP(), pm.RailCustomerRef, pm.ID)
-		if err != nil {
-			return false, fmt.Errorf("failed to check payment method sharing: %w", err)
-		}
-		shared = n > 0
-	}
-	if shared && strings.TrimSpace(pm.RailMethodRef) == "" {
-		// Cannot identify WHICH entry is this card — refuse rather than
-		// destroy the siblings (an importer that shares vaults must record
-		// per-row billing ids, see #682's shared-vault contract).
-		return shared, fmt.Errorf("%w: shared NMI customer %s has no billing id for this method", ErrPaymentMethodDeleteUnsafe, pm.RailCustomerRef)
-	}
-	return shared, nil
 }
 
 func (s *RailPaymentMethodService) countLiveSubscriptionsUsingPaymentMethod(ctx context.Context, pm *models.PaymentMethod) (int, error) {

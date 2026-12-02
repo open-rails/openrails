@@ -54,8 +54,8 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 	if !db.IsNotFound(err) {
 		return SavedCard{}, err
 	}
-	if (controls.View{DB: d}).Posture(ctx, mid.UUID()).ReadOnly() {
-		return SavedCard{}, ProviderWritesDisabled("card setup is unavailable while provider writes are disabled")
+	if posture := (controls.View{DB: d}).Posture(ctx, mid.UUID()); posture.ReadOnly() {
+		return SavedCard{}, ProviderWritesDisabled(posture.Reason)
 	}
 	cfg, proxy, bt, err := s.CustodianSaleService.basisTheory(ctx, req.PSPID.UUID())
 	if err != nil {

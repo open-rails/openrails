@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -97,7 +100,7 @@ func TestRosterGaps(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool { return read(held.schedule) == 1 }, 3*time.Minute, 100*time.Millisecond, "the book's schedule is read")
-		settle(t, fleet, "openrails.psp_reads")
+		readsDrained(t, c, fleet)
 		require.Equal(t, 1, walks(), "the import's drain walks the roster")
 
 		// The member then starts a schedule the book lacks. A Read now drains
@@ -110,7 +113,7 @@ func TestRosterGaps(t *testing.T) {
 		require.NoError(t, err)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reason <> 'unverified'") == 0 }, time.Minute, 100*time.Millisecond, "the Read now is read")
-		settle(t, fleet, "openrails.psp_reads")
+		readsDrained(t, c, fleet)
 		require.Equal(t, 1, walks(), "a later drain walks nothing")
 		require.Zero(t, c.count(t, "subscriptions", "rail_subscription_id = $2", gap))
 
@@ -160,12 +163,33 @@ func TestRosterGaps(t *testing.T) {
 		require.Eventually(t, func() bool {
 			return c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", held.schedule) == 1
 		}, 3*time.Minute, 100*time.Millisecond, "the archived PSP's book is read with its own credentials")
-		settle(t, fleet, "openrails.psp_reads")
+		readsDrained(t, c, fleet)
 		c.a.clock.Advance(claimDay + time.Hour)
 		require.NoError(t, worldVerifier(c.a.world).ReadNewTransactions(t.Context(), c.a.alpha.MerchantID(), onlyPSP(t, c.a.alpha).UUID()))
 		require.Zero(t, c.p.core.Reads()["v5:subscriptions"], "neither its import's drain nor its daily read walks its roster")
 		require.Zero(t, c.count(t, "subscriptions", "rail_subscription_id = $2", gap), "nothing lands on an archived PSP")
 	})
+}
+
+// readsDrained waits until the PSP's job has read every queued read but the
+// verifications, which keep their own pace: the job is then asleep until the
+// next is due, its drain (and any roster walk) done.
+func readsDrained(t *testing.T, c *claimWorld, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		if c.count(t, "psp_reads", "reason <> 'unverified'") > 0 {
+			return false
+		}
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads").
+			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable))
+		require.NoError(t, err)
+		for _, job := range jobs.Jobs {
+			if !jobAsleep(job) {
+				return false
+			}
+		}
+		return true
+	}, time.Minute, 100*time.Millisecond, "the PSP's queued reads are read")
 }
 
 // onlyPSP is alpha's one PSP.

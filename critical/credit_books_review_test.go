@@ -79,7 +79,8 @@ func (s *creditShop) chargeback(t *testing.T, payment billing.PaymentID, id stri
 }
 
 // recover records a won dispute's partial recovery of a chargeback, as the
-// Stripe webhook records a whole one.
+// Stripe webhook records a whole one. It is stored at its chargeback's
+// instant with an id sorting before the chargeback's, as an imported one's may.
 func (s *creditShop) recover(t *testing.T, payment billing.PaymentID, chargeback uuid.UUID, amount int64, key string) {
 	t.Helper()
 	w := s.a.world
@@ -89,12 +90,17 @@ func (s *creditShop) recover(t *testing.T, payment billing.PaymentID, chargeback
 	service := payments.NewPaymentService(database, w.clock)
 	original, err := service.GetByID(ctx, payment.UUID())
 	require.NoError(t, err)
+	reversal, err := service.GetByID(ctx, chargeback)
+	require.NoError(t, err)
+	id := uuid.New()
+	id[0], id[1] = 0, 0
+	require.Less(t, id.String(), chargeback.String())
 	kind := payments.ReversalDisputeReversal
 	require.NoError(t, service.Create(ctx, &models.Payment{
-		ID: uuid.New(), CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Channel: original.Channel, Rail: original.Rail,
+		ID: id, CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Channel: original.Channel, Rail: original.Rail,
 		PspID: original.PspID, TransactionID: key, Metadata: map[string]any{"reverses_payment_id": chargeback.String()}, Amount: amount,
 		Currency: original.Currency, ReversalKind: &kind, Status: payments.PaymentStatusSucceededValue,
-		OccurredAt: w.clock.Now(), CreatedAt: w.clock.Now(),
+		OccurredAt: reversal.OccurredAt, CreatedAt: reversal.CreatedAt,
 	}))
 }
 
@@ -269,7 +275,7 @@ func (s *creditShop) cardPayment(t *testing.T, amount int64, key string) uuid.UU
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(w, "psps")+" WHERE merchant_id=$1 AND rail='stripe' ORDER BY created_at LIMIT 1", mid).Scan(&psp))
 	invoice := uuid.New()
 	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoices")+" (merchant_id, id, customer_id, origin, status, currency, total, number, payment_status, collection_owner, completed_at, created_at, updated_at)"+
-		" VALUES ($1, $2, $3, 'customer', 'complete', 'USD', $4, (SELECT COALESCE(max(number), 0) + 1000 FROM "+booksTable(w, "invoices")+" WHERE merchant_id = $1), 'succeeded', 'provider', $5, $5, $5)",
+		" VALUES ($1, $2, $3, 'checkout', 'paid', 'USD', $4, (SELECT COALESCE(max(number), 0) + 1000 FROM "+booksTable(w, "invoices")+" WHERE merchant_id = $1), 'succeeded', 'provider', $5, $5, $5)",
 		mid, invoice, s.customer.UUID(), amount, w.clock.Now())
 	require.NoError(t, err)
 	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoice_lines")+" (merchant_id, id, invoice_id, customer_id, position, description, quantity, unit_amount, amount, credit_grant, source)"+

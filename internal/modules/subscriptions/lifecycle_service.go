@@ -13,6 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
+	"github.com/riverqueue/river/rivertype"
+
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
@@ -129,6 +131,22 @@ func declinedCardRefresh(ctx context.Context, d *db.DB, merchantID, methodID uui
 		return paymentmethods.StoredCardRefreshArgs{}, false
 	}
 	return paymentmethods.StoredCardRefreshFor(method, true, chargedRef), true
+}
+
+// queueDeclinedRefresh queues a declined card's refresh in tx. A refresh of
+// the card still waiting reads after this commits; one already running may
+// have asked before it, so the decline gets its own after it.
+func queueDeclinedRefresh(ctx context.Context, d *db.DB, tx pgx.Tx, args paymentmethods.StoredCardRefreshArgs) error {
+	for range 4 {
+		opts := args.InsertOpts()
+		res, err := d.InsertRiverJobTx(ctx, tx, args, &opts)
+		if err != nil || res == nil || !res.UniqueSkippedAsDuplicate || res.Job == nil || res.Job.State != rivertype.JobStateRunning {
+			return err
+		}
+		args.After = res.Job.ID
+	}
+	// Four running at once: this decline's ask is left to them.
+	return nil
 }
 
 // SetProviderCancelScheduler injects the provider-cancel scheduler.
@@ -2415,8 +2433,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			args, refresh = declinedCardRefresh(ctx, db, subscription.MerchantID, *charged, params.DeclinedMethodRef)
 		}
 		if refresh {
-			opts := args.InsertOpts()
-			if _, err := s.DB.InsertRiverJobTx(ctx, tx, args, &opts); err != nil {
+			if err := queueDeclinedRefresh(ctx, s.DB, tx, args); err != nil {
 				return fmt.Errorf("queue declined card refresh: %w", err)
 			}
 			// The decline is real, but the holder may have a reissued card.

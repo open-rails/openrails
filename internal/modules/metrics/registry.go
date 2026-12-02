@@ -1584,7 +1584,7 @@ var declared = []Measure{
 		Agg:         count(""),
 		Dims:        with(purchaseDims, "outcome")},
 	{Name: "failed_first_payments", Class: ClassAdditive, Family: FamFirstPayments, Unit: "count", Direction: DownIsGood,
-		Description: "first purchases' card attempts (a customer's charge to start a subscription or buy, kind initial) that did not go through, by decline_cause; a suspected card tester's (card_testers) are left out. Product: the subscription's, its price's, else its invoice's first line's",
+		Description: "first purchases' card attempts (a customer's charge to start a subscription or buy, kind initial) that did not go through, by decline_cause; a suspected card tester's (card_testers) are left out. Product: the subscription's, its price's, else the first line of its invoice or checkout session",
 		Formula:     "COUNT(first-purchase attempts not approved, card testing left out)",
 		Agg:         count("NOT x.ok"),
 		Dims:        []string{"decline_cause", "rail", "psp", "product_id", "product_group"}},

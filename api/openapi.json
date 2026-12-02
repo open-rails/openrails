@@ -8811,7 +8811,7 @@
           "app"
         ],
         "operationId": "ReleaseConsumption",
-        "description": "ReleaseConsumption gives a consumption's units back when the action it admitted failed: they count no more. Releasing it again answers it released. The release commits whatever happens next: its Limits are null when the lines cannot be read.",
+        "description": "ReleaseConsumption gives a consumption's units back when the action it admitted failed: they count no more. Releasing it again answers it released. The release commits whatever happens next: its Limits are empty when the lines cannot be read.",
         "parameters": [
           {
             "name": "id",
@@ -34510,7 +34510,7 @@
     "provider_writes_disabled": {
       "status": 503,
       "type": "api_error",
-      "meaning": "Provider writes are off for the merchant, so it takes no payment."
+      "meaning": "Provider writes are off for the merchant, so it takes no payment; the message names why (the merchant's write posture)."
     },
     "provider_writes_held": {
       "status": 409,

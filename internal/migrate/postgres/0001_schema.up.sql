@@ -90,6 +90,7 @@ CREATE TABLE billing.merchants (
     rebills_held boolean NOT NULL DEFAULT true,
     destructive_armed boolean NOT NULL DEFAULT false,
     first_pull_completed_at timestamptz,
+    manifest_bound_at timestamptz,
     PRIMARY KEY (id),
     CONSTRAINT merchants_tenant_group_check CHECK (tenant_id IS NULL OR (permission_group_id IS NOT NULL AND permission_group_id = id::text)),
     CONSTRAINT merchants_permission_group_deleted_check CHECK (permission_group_deleted_at IS NULL OR (deleted_at IS NOT NULL AND permission_group_id IS NOT NULL))
@@ -99,6 +100,7 @@ COMMENT ON COLUMN billing.merchants.slug IS 'Public name, unique among live merc
 COMMENT ON COLUMN billing.merchants.permission_group_id IS 'The merchant''s AuthKit permission group, with no foreign key into the auth schema; NULL for a host-owned merchant without a control plane.';
 COMMENT ON COLUMN billing.merchants.permission_group_deleted_at IS 'When a deleted merchant''s permission group was deleted; a deleted merchant with its group and no time here has that deletion pending, and cannot be restored once it is set.';
 COMMENT ON COLUMN billing.merchants.tenant_id IS 'The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.';
+COMMENT ON COLUMN billing.merchants.manifest_bound_at IS 'When the standalone merchant manifest first created or bound this merchant; the manifest configures a merchant found by its name only once it holds this or has no user owner.';
 COMMENT ON COLUMN billing.merchants.tier_rules_revision IS 'The configuration revision whose trust rules are active: an older load cannot publish over them.';
 COMMENT ON COLUMN billing.merchants.tier_rules_digest IS 'The digest of the active trust rules; NULL when there are none.';
 COMMENT ON COLUMN billing.merchants.tier_rules_generation IS 'Counts the changes of the active trust rules: a customer tier computed under an earlier generation awaits recomputation.';
@@ -3670,7 +3672,7 @@ CREATE TABLE billing.mrr_log (
 COMMENT ON TABLE billing.mrr_log IS 'Each subscription''s monthly recurring revenue (MRR) facts as they change: its level, its cancel decisions and the reason its MRR is at risk. Movements, churn, cancellations and at-risk MRR are computed from it when read. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.mrr_log.kind IS 'level: what the subscription adds while live changed; cancel: a cancel decided, reversed (a resume) or amended; risk: the reason its MRR is at risk changed.';
 COMMENT ON COLUMN billing.mrr_log.occurred_at IS 'The business instant of the change: its writer''s, a subscription''s start, or a bill''s period start in history a read of its provider wrote. Never ahead of the write.';
-COMMENT ON COLUMN billing.mrr_log.change_id IS 'One per writing transaction: a customer''s rows of one transaction at one instant are one movement.';
+COMMENT ON COLUMN billing.mrr_log.change_id IS 'One per writing transaction: a customer''s rows of one transaction at one instant are one movement; imported history joins its other changes at its instant.';
 COMMENT ON COLUMN billing.mrr_log.mrr IS 'What the subscription adds to MRR while live, in currency for product_id, after the change; mrr_before before it. A move to another product or currency leaves one (mrr 0) and enters the other.';
 COMMENT ON COLUMN billing.mrr_log.imported IS 'History a read of its provider wrote: its next restate replaces it.';
 COMMENT ON COLUMN billing.mrr_log.returned IS 'Entering from none, the customer had paid for an earlier subscription: a first MRR then is a reactivation. Kept because the payments that show it are pruned.';

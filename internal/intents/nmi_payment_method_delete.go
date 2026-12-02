@@ -44,8 +44,8 @@ import (
 // wants TypeNMIDeleteSubscription, which cancels the rail schedule and leaves
 // the instrument alone.
 //
-// The only other remote-vault deletes roll back a vault created moments
-// earlier in the same request (paymentmethods.DiscardDeclinedCard).
+// The only other remote-vault deletes remove a vault no card refers to: one
+// a refused sale left, or a card vault no saved card names (TypeNMIVaultDiscard).
 // The value is persisted in provider_intents.intent_type, so it never changes.
 const TypeNMIPaymentMethodDelete = "nmi_vault_delete"
 

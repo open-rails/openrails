@@ -78,7 +78,11 @@ func recordCredentialFingerprint(ctx context.Context, tx pgx.Tx, merchantID, psp
 	}
 	err = gen.New(savepoint).SetPSPCredentialFingerprint(ctx, gen.SetPSPCredentialFingerprintParams{MerchantID: merchantID, ID: pspID, Fingerprint: fingerprint})
 	if err == nil {
-		return false, savepoint.Commit(ctx)
+		if err := savepoint.Commit(ctx); err != nil {
+			return false, err
+		}
+		_, err := findings.Clear(ctx, q, merchantID, DuplicateAccountFindingType, pspID.String())
+		return false, err
 	}
 	_ = savepoint.Rollback(ctx)
 	var pgErr *pgconn.PgError

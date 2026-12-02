@@ -174,26 +174,25 @@ func (s *CollectionAttemptService) Clock() clockwork.Clock {
 
 func (s *CollectionAttemptService) requireProviderWrites(ctx context.Context) error {
 	if s == nil {
-		return ErrProviderWritesDisabled
+		return ProviderWritesDisabled("write posture is unknown (nothing wired)")
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
 	if posture := (controls.View{DB: s.db}).Posture(ctx, mid.UUID()); posture.ReadOnly() {
-		s.db.Log.WarnContext(ctx, "provider writes disabled", "merchant_id", mid.String(), "reason", posture.Reason)
-		return ErrProviderWritesDisabled
+		return ProviderWritesDisabled(posture.Reason)
 	}
 	return nil
 }
 
 // ErrProviderWritesDisabled refuses a payment while the merchant's provider
-// writes are off.
-var ErrProviderWritesDisabled = apperr.New(http.StatusServiceUnavailable, billing.CodeProviderWritesDisabled, "the merchant is not taking payments right now")
+// writes are off; ProviderWritesDisabled names why.
+var ErrProviderWritesDisabled = apperr.New(http.StatusServiceUnavailable, billing.CodeProviderWritesDisabled, "provider writes are off")
 
-// ProviderWritesDisabled refuses a payment with a customer-safe message.
-func ProviderWritesDisabled(message string) error {
-	return apperr.New(http.StatusServiceUnavailable, billing.CodeProviderWritesDisabled, message)
+// ProviderWritesDisabled is ErrProviderWritesDisabled naming its reason.
+func ProviderWritesDisabled(reason string) error {
+	return apperr.New(http.StatusServiceUnavailable, billing.CodeProviderWritesDisabled, "provider writes are off, so the merchant takes no payment: "+reason)
 }
 
 // priceHasSolanaRecurring reports whether a price carries a published Solana

@@ -29,9 +29,10 @@ const (
 	opDisputeWonReopened balance.Operation = "dispute_won_reopened"
 )
 
-// SyncUsageReversals records, once each and in the order they were stored,
-// the chargebacks and won disputes of a usage invoice payment, in the
-// caller's transaction. A chargeback reopens the owed the payment paid, less
+// SyncUsageReversals records, once each and in the order they were stored
+// (at one instant a won dispute after the chargebacks it may recover), the
+// chargebacks and won disputes of a usage invoice payment, in the caller's
+// transaction. A chargeback reopens the owed the payment paid, less
 // what its refunds already gave back: the usage was delivered and the network
 // took the cash back, so the debt stands again (owed_reopened), billed at once
 // on a usage invoice whatever its minimum. Its won dispute settles the

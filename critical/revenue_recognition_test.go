@@ -551,8 +551,8 @@ type rawLine struct {
 	accessHours    *int
 }
 
-// rawInvoice is a completed invoice as stored data, written by no writer: made
-// and completed at made (the database's now when nil). It returns the invoice
+// rawInvoice is a paid merchant bill as stored data, written by no writer:
+// made and paid at made (the database's now when nil). It returns the invoice
 // and its first line.
 func rawInvoice(t *testing.T, w *world, customer uuid.UUID, currency string, made *time.Time, lines ...rawLine) (invoice, first uuid.UUID) {
 	t.Helper()
@@ -565,7 +565,7 @@ func rawInvoice(t *testing.T, w *world, customer uuid.UUID, currency string, mad
 	_, err := w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "customers")+" (merchant_id, id) VALUES ($1, $2) ON CONFLICT DO NOTHING", mid, customer)
 	require.NoError(t, err)
 	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoices")+" (merchant_id, id, customer_id, origin, status, currency, total, number, payment_status, collection_owner, completed_at, created_at, updated_at)"+
-		" VALUES ($1, $2, $3, 'customer', 'complete', $4, $5, (SELECT COALESCE(max(number), 0) + 1000 FROM "+booksTable(w, "invoices")+" WHERE merchant_id = $1), 'succeeded', 'provider',"+
+		" VALUES ($1, $2, $3, 'merchant', 'paid', $4, $5, (SELECT COALESCE(max(number), 0) + 1000 FROM "+booksTable(w, "invoices")+" WHERE merchant_id = $1), 'succeeded', 'provider',"+
 		" COALESCE($6::timestamptz, now()), COALESCE($6::timestamptz, now()), COALESCE($6::timestamptz, now()))", mid, invoice, customer, currency, total, made)
 	require.NoError(t, err)
 	for i, l := range lines {

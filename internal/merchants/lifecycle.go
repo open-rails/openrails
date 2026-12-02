@@ -51,6 +51,9 @@ type ProvisionRequest struct {
 	// Required for control-plane provisioning; embedded/no-AuthKit registration
 	// uses internal/db.RegisterUnboundMerchant.
 	PermissionGroupID string
+	// ManifestBound records, in the claim's transaction, that the standalone
+	// merchant manifest created the merchant (merchants.manifest_bound_at).
+	ManifestBound bool
 }
 
 // ErrPermissionGroupRequired indicates control-plane merchant provisioning
@@ -199,6 +202,11 @@ func (s *Service) Provision(ctx context.Context, req ProvisionRequest, bind func
 	}
 	if err := gen.New(tx).InsertMerchant(ctx, gen.InsertMerchantParams{ID: id, Slug: slug, GroupID: groupID}); err != nil {
 		return nil, fmt.Errorf("merchants: provision %q: %w", slug, nameClaimError(err))
+	}
+	if req.ManifestBound {
+		if err := gen.New(tx).MarkMerchantManifestBound(ctx, id); err != nil {
+			return nil, fmt.Errorf("merchants: provision %q: %w", slug, err)
+		}
 	}
 	if err := eventlog.EnsureStream(ctx, gen.New(tx), id); err != nil {
 		return nil, fmt.Errorf("merchants: provision %q: %w", slug, err)

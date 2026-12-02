@@ -195,11 +195,13 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 				evidence = map[string]any{"request_refused": true, "gateway_refused": true, "response_code": refusal.ResponseCode, "localization_id": refusal.LocalizationID}
 				reason = "provider refused the sale request"
 				if p.Token == "" && client.VaultGone(ctx, refusal, p.Instrument.RailCustomerRef) {
-					parked, err := h.database().Gen(ctx).ParkNMIVaultPaymentMethod(ctx, gen.ParkNMIVaultPaymentMethodParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID, PspID: *in.PspID, RailCustomerRef: p.Instrument.RailCustomerRef})
-					if err != nil {
-						h.Log.WarnContext(ctx, "NMI sale: park saved card whose vault is gone", logx.Err(err), "payment_method_id", p.PaymentMethodID)
-					} else if parked > 0 {
-						h.Log.ErrorContext(ctx, "NMI sale: saved card PARKED — its vault is gone at NMI; the customer must add a card", "payment_method_id", p.PaymentMethodID)
+					raw, _ := json.Marshal(map[string]any{"operation_id": in.ID, "payment_method_id": p.PaymentMethodID, "psp_id": in.PspID})
+					action := fmt.Sprintf("NMI answers the saved card %s missing under this PSP's current key, so the customer's payment with it was refused; check the PSP credentials, then ask the customer to add a new card. This closes when a payment with the card succeeds", p.PaymentMethodID)
+					if _, err := findings.Raise(ctx, h.database().Gen(ctx), findings.Observation{
+						MerchantID: in.MerchantID, FindingType: SaleVaultMissingFinding, PspID: in.PspID, SubjectKey: p.PaymentMethodID.String(),
+						Status: "requires_review", RecommendedAction: &action, Evidence: raw,
+					}); err != nil {
+						h.Log.ErrorContext(ctx, "NMI sale: could not record the missing-vault finding", logx.Err(err), "operation_id", in.ID)
 					}
 				}
 			}
@@ -214,7 +216,7 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 			// A declined card is no stored credential: drop a vault the
 			// sale asked for and the gateway made anyway.
 			if params.SaveCard != nil && refusal.CustomerVaultID != "" {
-				if err := intents.DiscardVault(ctx, h.database(), in.MerchantID, uuidOf(in.PspID), refusal.CustomerVaultID, "", h.Sale.now()); err != nil {
+				if err := intents.DiscardVault(ctx, h.database(), in.MerchantID, uuidOf(in.PspID), refusal.CustomerVaultID, h.Sale.now()); err != nil {
 					h.Log.WarnContext(ctx, "queue the declined new card's vault removal", logx.Err(err), "vault_id", refusal.CustomerVaultID)
 				}
 			}
@@ -277,7 +279,7 @@ func (h *NMISaleIntentHandler) proxyOutcome(ctx context.Context, in gen.BillingP
 			return intents.Ambiguous(decodeErr.Error())
 		}
 		if p.Token != "" && p.SavesCard() && refusal.CustomerVaultID != "" {
-			if err := intents.DiscardVault(ctx, h.database(), in.MerchantID, uuidOf(in.PspID), refusal.CustomerVaultID, "", h.Sale.now()); err != nil {
+			if err := intents.DiscardVault(ctx, h.database(), in.MerchantID, uuidOf(in.PspID), refusal.CustomerVaultID, h.Sale.now()); err != nil {
 				h.Log.WarnContext(ctx, "queue the declined new card's vault removal", logx.Err(err), "vault_id", refusal.CustomerVaultID)
 			}
 		}
@@ -420,6 +422,9 @@ const SaleReleasedFinding = "life.sale.released_unconfirmed"
 
 // SaleCardNotSavedFinding records paid access awaiting card storage.
 const SaleCardNotSavedFinding = "life.sale.card_not_saved"
+
+// SaleVaultMissingFinding records a saved card NMI answers missing under the PSP's key.
+const SaleVaultMissingFinding = "life.sale.vault_missing"
 
 // absentSale settles a submitted sale without a qualified receipt. After the
 // observation delay, NMI's definitive decline ends it. An empty order search
@@ -621,6 +626,11 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 		now := h.Sale.now().UTC()
 		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, SaleUnresolvedFinding, in.ID.String()); err != nil {
 			return err
+		}
+		if success && p.Token == "" {
+			if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, SaleVaultMissingFinding, p.PaymentMethodID.String()); err != nil {
+				return err
+			}
 		}
 		if err := h.completeCardSale(ctx, d, in, p, customer, receipt, success, evidence, outcome, now, saved); err != nil {
 			return err

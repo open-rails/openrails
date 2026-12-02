@@ -30,6 +30,7 @@ var providerBillShape = object(map[string]jsonRule{
 	"Total": integerValue, "PeriodStart": textValue, "PeriodEnd": textValue, "DueAt": textValue,
 	"Lines": array(providerLineJSON), "ProviderReference": textValue, "Payment": func(v any) bool { return v == nil },
 	"Settled": booleanValue, "SettlementSource": textValue, "NonCashAmount": integerValue,
+	"execution": solanaExecution,
 })
 
 func providerBillJSON(schedule bool) jsonRule {
@@ -43,6 +44,10 @@ func providerBillJSON(schedule bool) jsonRule {
 		}
 		var bill observed.Bill
 		if json.Unmarshal(raw, &bill) != nil || bill.PSPID == uuid.Nil || bill.CustomerID == uuid.Nil || bill.ExistingInvoiceID != nil || bill.Payment != nil || bill.Settled || bill.SettlementSource != "" || bill.NonCashAmount != 0 || bill.Total < 0 {
+			return false
+		}
+		// A pull's bill names the operation whose signed execution it settled.
+		if e := bill.Execution; e != nil && (bill.Owner != observed.OwnerEngine || bill.SourceKind != solanaPull || bill.SourceKey != e.IntentID.String()) {
 			return false
 		}
 		if bill.CalendarAnchor != nil && (bill.CalendarAnchor.IsZero() || !schedule && bill.CalendarAnchor.After(bill.PeriodStart)) {

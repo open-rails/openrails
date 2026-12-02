@@ -324,7 +324,12 @@ none boots control-plane-only. At boot:
 
 1. The manifest parses strictly: unknown fields, settings and PSP declarations the configuration API would refuse, and secrets for an undeclared PSP refuse boot.
 2. Missing merchants are created and each PSP's and custodian's identity is
-   recorded; PostgreSQL keeps only those identities, never configuration.
+   recorded; PostgreSQL keeps only those identities, never configuration. A
+   name that already belongs to a merchant is bound only when the manifest
+   created or bound that merchant before, or nobody (no user, key or
+   application) holds a role in it. Any other merchant under the name, such as
+   one a user claimed, is refused and reported until an operator renames one of
+   them and restarts, and never receives the manifest's configuration.
 3. A document the merchant still cannot serve is refused alone and reported (`openrails_configuration`); the merchant serves the rest.
 4. Each PSP's environment is verified with its provider in the background
    before it arms; the server never waits on a provider to start.
@@ -607,7 +612,7 @@ TLS ends at your proxy or ingress. Every path goes to the server: the API, the
 console at `/admin`, `/v1/webhooks/{rail}/{account_id}` for provider webhooks and
 the checkout origin. Give one public origin to `public_url`, which is also the server's issuer and resource, and another to `checkout_origin`.
 
-- **Client IP.** The client is the socket peer unless `trusted_proxies` lists the proxy's CIDRs; then `X-Forwarded-For` is walked right to left past trusted hops. Without it rate limits, abuse tracking, request logs, webhook source addresses and the customer address sent to NMI all see the proxy (a private address is never sent to NMI). `trusted_proxies` also decides which sender address a CCBill webhook is checked against: any peer it lists can name any address in `X-Forwarded-For`, CCBill's included. List only the proxy itself, never a pod or node network other workloads share. AuthKit takes the same proxies. Cloudflare's published ranges are built in and trusted like `trusted_proxies`, and their peers alone are believed for `CF-Connecting-IP` (AuthKit's client IP) and `CF-IPCountry` (the checkout's country); Cloudflare overwrites both, so this holds also where it does not front the origin.
+- **Client IP.** The client is the socket peer unless `trusted_proxies` lists the proxy's CIDRs; then `X-Forwarded-For` is walked right to left past trusted hops. Without it rate limits, abuse tracking, request logs, webhook source addresses and the customer address sent to NMI all see the proxy (a private address is never sent to NMI). `trusted_proxies` also decides which sender address a CCBill webhook is checked against: any peer it lists can name any address in `X-Forwarded-For`, CCBill's included. List only the proxy itself, never a pod or node network other workloads share. AuthKit takes the same proxies. Cloudflare's published ranges are built in and trusted like `trusted_proxies`, and their peers alone are believed for `CF-Connecting-IP` and `CF-IPCountry` (the checkout's country). A request Cloudflare relayed is its `CF-Connecting-IP`, for OpenRails and AuthKit alike, never an `X-Forwarded-For` hop: a sender relaying through Cloudflare (a Worker) writes that header, while Cloudflare overwrites `CF-Connecting-IP`, so this holds also where it does not front the origin.
 - **Body size.** Requests are capped at 1 MiB (`413 request_body_too_large`),
   but a billing archive import (`POST /v1/merchant/billing-archive`) streams up
   to 1 GiB: raise the proxy's limit if you import over HTTP.
@@ -621,7 +626,7 @@ the checkout origin. Give one public origin to `public_url`, which is also the s
   request. NMI and Stripe sign; CCBill signs nothing and is accepted only from
   its published ranges, and, when its PSP declares a `webhook_token`, only at
   `/v1/webhooks/ccbill/{account_id}/{token}` ([CCBill](client.md#ccbill)).
-  Request logs show that path's token as `{token}`. Your proxy, ingress and CDN access logs record the full path: mask the token segment there too, since only OpenRails' own request log masks it. Without a token, or with `require_webhook_token: false`, the source-address check is all that stands, and anything that can set `X-Forwarded-For` through a trusted hop can forge it (Cloudflare's published ranges are trusted by default, so a request sent through Cloudflare may name a CCBill address): keep the transition short. Stripe endpoints are registered automatically once
+  Request logs show that path's token as `{token}`. Your proxy, ingress and CDN access logs record the full path: mask the token segment there too, since only OpenRails' own request log masks it. Without a token, or with `require_webhook_token: false`, the source-address check is all that stands, and anything that can set `X-Forwarded-For` through a proxy you list in `trusted_proxies` that passes it on unchanged can forge it (behind Cloudflare the address is the `CF-Connecting-IP` Cloudflare writes, which a sender cannot choose): keep the transition short. Stripe endpoints are registered automatically once
   `public_url` is public https and provider writes are allowed.
   Per-rail setup: [PSPs](client.md#merchant-configuration-and-psps).
 

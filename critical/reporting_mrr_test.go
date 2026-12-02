@@ -613,9 +613,10 @@ func mrrOnFacts(t *testing.T) {
 	// What MRR is read from: the log, and the state at-risk MRR, scheduled
 	// changes and price migrations' moves (their rules, and the pushes a
 	// provider refused) are read from now; checkouts and card testing read
-	// the attempts in their window.
+	// the attempts in their window, each with the first line of the invoice
+	// or checkout session it tried to pay.
 	readable := []string{"mrr_log", "subscriptions", "customers", "money_accounts", "payment_methods", "scheduled_changes", "price_migrations",
-		"prices", "products", "provider_intents", "payment_attempts", "invoice_lines"}
+		"prices", "products", "provider_intents", "payment_attempts", "invoice_lines", "checkout_session_lines"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",
 		"net_new_mrr", "net_new_mrr_at_risk",

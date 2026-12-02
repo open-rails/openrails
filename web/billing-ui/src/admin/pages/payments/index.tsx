@@ -149,23 +149,30 @@ export function PaymentsPage() {
     ...new Set(rows.flatMap((a) => (a.payment_id ? [a.payment_id] : []))),
   ]
   const { data: paid } = useQuery({
-    ...adminQueries.payments({ ids: paymentIds.join(",") }, Math.max(paymentIds.length, 1)),
+    ...adminQueries.paymentsByIds(paymentIds),
     enabled: charges && paymentIds.length > 0,
   })
   const payments = new Map((paid?.data ?? []).map((p) => [p.id, p]))
+  // A checkout's charge names its session: the invoice it paid is its
+  // payment's.
+  const invoiceOf = (r: { invoice_id: string | null; payment_id?: string | null }) =>
+    r.invoice_id ?? (r.payment_id ? payments.get(r.payment_id)?.invoice_id : null) ?? null
   const invoiceIds = [
     ...new Set(
-      [...rows, ...(returned.data?.data ?? [])].flatMap((r) =>
-        r.invoice_id ? [r.invoice_id] : []
-      )
+      [...rows, ...(returned.data?.data ?? [])].flatMap((r) => {
+        const id = invoiceOf(r)
+        return id ? [id] : []
+      })
     ),
   ]
   const { data: invoices } = useQuery(invoiceQueries.byIds(invoiceIds))
   const bought = new Map(
     (invoices?.data ?? []).map((o) => [o.id, o.lines[0]?.description])
   )
-  const describe = (r: { invoice_id: string | null; kind: string }) =>
-    (r.invoice_id && bought.get(r.invoice_id)) || adminText(kindLabel(r.kind))
+  const describe = (r: { invoice_id: string | null; payment_id?: string | null; kind: string }) => {
+    const id = invoiceOf(r)
+    return (id && bought.get(id)) || adminText(kindLabel(r.kind))
+  }
 
   const setFilters = (values: Record<string, string>) => {
     const p = new URLSearchParams(params)

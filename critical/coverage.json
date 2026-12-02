@@ -620,7 +620,7 @@
     {
       "id": "OR-J17-S21",
       "journey": "J17",
-      "name": "A replacement membership of the same product or tier group refunds a canceled subscription's late renewal charge without another period or changes to the replacement"
+      "name": "A replacement membership of the same product or tier group refunds a canceled subscription's late renewal charge without another period or changes to the replacement; an open checkout of the product holds nothing, so the late charge buys its period and that checkout's payment is refused already_owned"
     },
     {
       "id": "OR-J17-S22",
@@ -1258,6 +1258,21 @@
       "name": "A merchant that approved a proposal exports its book and restores it: the approval run stays with the deployment where it ran, and the destination holds only its own restore receipt"
     },
     {
+      "id": "OR-J31-S19",
+      "journey": "J31",
+      "name": "A merchant holding a late checkout payment on an expired session, refunded because the customer already owned what it bought, exports its book and restores it with that payment, its refund and the session they name"
+    },
+    {
+      "id": "OR-J31-S20",
+      "journey": "J31",
+      "name": "A merchant whose customer bought on a CCBill FlexForm exports its book and restores it with the sale's collection attempt intact: the FlexForm, customer, billing interval and provider price it sold"
+    },
+    {
+      "id": "OR-J31-S21",
+      "journey": "J31",
+      "name": "A merchant whose Solana subscription has renewed by a pull exports its book and restores it with the pull's frozen agreement, its fenced execution on the pull, attempt and bill, and the subscription intact, and the destination's next pull renews it again"
+    },
+    {
       "id": "OR-J32-S01",
       "journey": "J32",
       "name": "Provision find list and rename merchant retain stable identity"
@@ -1321,6 +1336,16 @@
       "id": "OR-J32-S11",
       "journey": "J32",
       "name": "Deleting an unused merchant deletes its AuthKit group and records permission_group_deleted_at; a staff-deleted merchant's group is deleted by the pending group deletions, after which it cannot be restored, and one restored first keeps its group"
+    },
+    {
+      "id": "OR-J32-S12",
+      "journey": "J32",
+      "name": "A user renames a merchant only as its owner: a user outside its team is refused and the name stays"
+    },
+    {
+      "id": "OR-J32-S13",
+      "journey": "J32",
+      "name": "A merchant a user claimed under a name the manifest declares never receives the manifest's configuration: the boot reports it without retrying, and binds the operator's merchant no one holds a role in and the one it creates"
     },
     {
       "id": "OR-J34-S01",
@@ -1968,6 +1993,21 @@
       "name": "A proposal is its own finding of one record: approving closes it as approved with its approval run and record, a second approval answers already resolved, and a dismissed one reads ignored and leaves the open list"
     },
     {
+      "id": "OR-J06-S152",
+      "journey": "J06",
+      "name": "A configuration write whose reload fails spends one action that the window ends, not one held for good"
+    },
+    {
+      "id": "OR-J06-S153",
+      "journey": "J06",
+      "name": "Concurrent configuration edits without a revision each merge over the last; one naming a stale revision is refused"
+    },
+    {
+      "id": "OR-J06-S154",
+      "journey": "J06",
+      "name": "On Vault, a duplicate PSP re-keyed or archived clears its duplicate-account finding"
+    },
+    {
       "id": "OR-J06-S14",
       "journey": "J06",
       "name": "A threshold finding flapping within a day alerts once"
@@ -2485,7 +2525,7 @@
     {
       "id": "OR-J12-S14",
       "journey": "J12",
-      "name": "A card number in any field of a card save or invoice payment but the typed card is refused before storage or a provider call; a leading plus exempts only a phone field"
+      "name": "A card number in any field of a card save or checkout payment but the typed card is refused before storage or a provider call; a leading plus exempts only a phone field"
     },
     {
       "id": "OR-J12-S15",
@@ -2970,7 +3010,7 @@
     {
       "id": "OR-J37-S70",
       "journey": "J37",
-      "name": "A transfer landing after its invoice's expiry, before any expiry pass, is held for review as session_closed"
+      "name": "A transfer landing after its checkout session expired, before any expiry pass, for a product granted meanwhile is held on the session for review and delivers nothing"
     },
     {
       "id": "OR-J09-S70",
@@ -4760,7 +4800,7 @@
     {
       "id": "OR-J47-S07",
       "journey": "J47",
-      "name": "Checkout attribution is normalized and bounded, a bad field dropped without refusing the sale, kept first, and the referrer keeps only its host"
+      "name": "Checkout attribution from the customer or the merchant is normalized and bounded, a bad field (a card number too) dropped without refusing the sale, kept first, and the referrer keeps only its host"
     },
     {
       "id": "OR-J47-S09",
@@ -4845,7 +4885,7 @@
     {
       "id": "OR-J09-S79",
       "journey": "J09",
-      "name": "A saved card whose NMI vault is gone is parked by its refused sale: the next payment answers payment_method_stale and its renewal waits for a new card without a charge"
+      "name": "A saved card NMI answers missing (as a wrong key would) is kept, not parked: its refused sale raises a finding naming the PSP, a later sale on it is still sent, and a successful one closes the finding"
     },
     {
       "id": "OR-J09-S80",
@@ -4911,6 +4951,11 @@
       "id": "OR-J28-S23",
       "journey": "J28",
       "name": "Rotating a CCBill webhook token over the API keeps the old one verifying for its overlap only, and a supplied previous token is refused"
+    },
+    {
+      "id": "OR-J28-S24",
+      "journey": "J28",
+      "name": "Through Cloudflare a webhook's source address is the CF-Connecting-IP Cloudflare wrote, never an X-Forwarded-For its sender wrote: a Worker naming CCBill's address is refused, CCBill's own delivery is taken"
     },
     {
       "id": "OR-J37-S72",
@@ -5528,6 +5573,11 @@
       "name": "A canceled subscription whose access ended shows its access-ended notice; restored by the provider's rebill, the notice is withdrawn"
     },
     {
+      "id": "OR-J39-S54",
+      "journey": "J39",
+      "name": "A renewal declined as expired while a refresh of its card runs queues its own refresh after it, which finds no new card and asks for one within the case, emailing nothing more"
+    },
+    {
       "id": "OR-J37-S76",
       "journey": "J37",
       "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"
@@ -5823,6 +5873,11 @@
       "name": "A history or transactions read that records NMI's renewal of a live imported schedule, charged at the end of its paid period, renews it as a verification read does: its period advances a weekly cycle from that end to cover the charge, its access covers the renewed period and its next renewal is due when that ends (renewals_due). A second read of the history and of the same transactions changes nothing, and a charge NMI shows late, dated before the period's end, is the member's payment and renews nothing; nothing is charged"
     },
     {
+      "id": "OR-J60-S43",
+      "journey": "J60",
+      "name": "One run reads a PSP at a time: while a psp_reads run holds the PSP's NMI read of a schedule's record, another run of the PSP's job that begins, even one whose job was queued before it, snoozes rather than reading beside it, and NMI is asked for the record once; once NMI answers, the first run reads the schedule"
+    },
+    {
       "id": "OR-J61-S01",
       "journey": "J61",
       "name": "A book lands customers, card references, provider subscriptions unverified awaiting their provider's read with no start or period, ended ones canceled with no defaulted reason, comps and their access, records each source id, queues a read of what it created, and books no money and no provider write"
@@ -5870,7 +5925,7 @@
     {
       "id": "OR-J61-S10",
       "journey": "J61",
-      "name": "Provider imports count each PSP's catch-up from what imports landed and its daily read's mark, and Read now reads the subscriptions or customers a person names, or a window, refusing what names nothing"
+      "name": "Provider imports count each PSP's catch-up from what imports landed and its daily read's mark, and Read now reads the subscriptions or customers a person names, one named while a catch-up reads included, or a window, refusing what names nothing"
     },
     {
       "id": "OR-J61-S11",

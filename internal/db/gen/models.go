@@ -768,6 +768,8 @@ type BillingMerchant struct {
 	DestructiveArmed bool
 	// When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.
 	FirstPullCompletedAt *time.Time
+	// When the standalone merchant manifest first created or bound this merchant; the manifest configures a merchant found by its name only once it holds this or has no user owner.
+	ManifestBoundAt *time.Time
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
@@ -840,7 +842,7 @@ type BillingMrrLog struct {
 	// The business instant of the change: its writer's, a subscription's start, or a bill's period start in history a read of its provider wrote. Never ahead of the write.
 	OccurredAt time.Time
 	RecordedAt time.Time
-	// One per writing transaction: a customer's rows of one transaction at one instant are one movement.
+	// One per writing transaction: a customer's rows of one transaction at one instant are one movement; imported history joins its other changes at its instant.
 	ChangeID  uuid.UUID
 	Currency  *string
 	ProductID *uuid.UUID

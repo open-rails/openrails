@@ -130,6 +130,8 @@ func TestPaymentMethodContracts(t *testing.T) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.PSPs["second"] = openrails.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-second-nmi-key",
 				WebhookSigningSecret: "critical-second-nmi-webhook", TokenizationKey: "critical-second-collect-key"}.PSPConfig()
+			// Both accounts sell: the rail kind alone names only the account keyed "nmi".
+			m.PSPRouting = &[]billing.PSPRoutingRule{{Prefer: []string{"nmi", "second"}}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		listed, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
@@ -262,17 +264,20 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.True(t, saved.DefaultEligible)
 		require.NotEmpty(t, saved.Mandates)
 
-		// A sale NMI refuses for a vault it no longer holds parks the card.
+		// A removal NMI cannot confirm parks the card until support finishes
+		// it: the vault is already gone, so no retry can.
 		vaults := journal.core.Vaults()
 		require.Len(t, vaults, 1)
 		journal.core.RemoveVault(vaults[0].ID)
-		invoice := nmiCheckoutInvoice(t, a, "parks-the-card", false)
-		status, raw = payMyRenewal(t, a, invoice, saved.ID, invoice.ID.String())
-		require.Contains(t, []int{http.StatusOK, http.StatusPaymentRequired}, status, string(raw))
+		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+saved.ID.String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		removal := readCardRemoval(t, raw)
+		require.Equal(t, billing.PaymentMethodRemovalNeedsSupport, removal.Status)
 		var parkReason *string
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 			a.alpha.MerchantID().UUID(), saved.ID.UUID()).Scan(&parkReason))
-		require.NotNil(t, parkReason, "the refused sale parks the card")
+		require.NotNil(t, parkReason, "the unconfirmed removal parks the card")
+		require.Equal(t, "delete:"+removal.Reference.UUID().String(), *parkReason)
 
 		status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))

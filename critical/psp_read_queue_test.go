@@ -23,7 +23,9 @@ import (
 func TestPSPReadQueue(t *testing.T) {
 	t.Run("OR-J15-S124/verifications-and-a-catch-up-read-fifty-nmi-schedules-to-two-requests", func(t *testing.T) {
 		const members = 120
-		a, p := newNMIWorld(t)
+		// A month further back, so the gap's renewals are dated in the
+		// database's past.
+		a, p := newNMIWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
 		offsets := make([]time.Duration, members)
 		for i := range offsets {
 			offsets[i] = time.Duration(1+i%5) * 24 * time.Hour

@@ -1182,6 +1182,8 @@ func (h *NMISaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, i
 			// A card a custodian could not keep pays without being kept.
 			reuse = p.Reuse && saved != nil
 			if saved != nil {
+				// Saved at the sale's instant, the clock every reader dates it by.
+				saved.CreatedAt, saved.UpdatedAt = now, now
 				if err := paymentmethods.NewPaymentMethodRepo(d).Create(ctx, saved); err != nil {
 					return err
 				}

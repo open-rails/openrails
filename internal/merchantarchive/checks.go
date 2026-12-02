@@ -70,7 +70,7 @@ var excludedColumns = map[string]string{
 	"book_identity":            "singleton system_identifier database_oid schema_oid armed_by armed_at book_id tagging_started_at event_store_id event_store_attached_at",
 	"run_leases":               "key holder expires_at claimed_at",
 	"solana_crankers":          "name public_key pinned_at",
-	"merchants":                "id slug status permission_group_id created_at updated_at deleted_at permission_group_deleted_at catalog_revision tier_rules_revision tier_rules_digest tier_rules_generation tenant_id writes rebills_held destructive_armed first_pull_completed_at",
+	"merchants":                "id slug status permission_group_id created_at updated_at deleted_at permission_group_deleted_at catalog_revision tier_rules_revision tier_rules_digest tier_rules_generation tenant_id writes rebills_held destructive_armed first_pull_completed_at manifest_bound_at",
 	"psp_sync_state":           "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
 	"webhook_health_daily":     "merchant_id psp_id custodian_id day_at rejected drift",
 	"usage_deliveries":         "merchant_id id lease_id customer_ids events created_at",
@@ -343,12 +343,32 @@ var referenceChecks = []rowCheck{
 	{"invoices", `origin = 'checkout' AND NOT EXISTS (
   SELECT 1 FROM billing.checkout_sessions cs WHERE cs.merchant_id=$1 AND cs.id=invoices.checkout_session_id
     AND cs.customer_id=invoices.customer_id AND cs.invoice_id=invoices.id AND cs.status='complete')`},
+	// An expired session that money reached late names the payment it holds.
+	{"checkout_sessions", `status = 'expired' AND payment_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=checkout_sessions.payment_id
+    AND p.customer_id=checkout_sessions.customer_id AND p.checkout_session_id=checkout_sessions.id
+    AND p.currency=checkout_sessions.currency AND p.reversal_kind IS NULL)`},
+	// A payment and its reversals belong to one payable, in its currency: an
+	// invoice, or the expired session holding money that came late.
+	{"payments", `num_nonnulls(invoice_id, checkout_session_id) <> 1
+ OR (invoice_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=payments.invoice_id
+    AND o.customer_id=payments.customer_id AND o.currency=payments.currency))
+ OR (checkout_session_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.checkout_sessions cs WHERE cs.merchant_id=$1 AND cs.id=payments.checkout_session_id
+    AND cs.customer_id=payments.customer_id AND cs.currency=payments.currency
+    AND cs.status='expired' AND cs.payment_id IS NOT NULL))
+ OR (refunded_payment_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=payments.refunded_payment_id
+    AND p.customer_id=payments.customer_id AND p.currency=payments.currency
+    AND p.invoice_id IS NOT DISTINCT FROM payments.invoice_id
+    AND p.checkout_session_id IS NOT DISTINCT FROM payments.checkout_session_id))`},
 
 	// A paid lot keeps its invoice line's promise: the frozen benefit per
 	// unit, and the line's amount as what was paid for it.
 	{"credit_lots", `payment_id IS NOT NULL AND NOT EXISTS (
   SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=credit_lots.payment_id
-    AND p.status='succeeded' AND p.customer_id=credit_lots.customer_id AND p.currency=credit_lots.paid_currency
+    AND p.reversal_kind IS NULL AND p.customer_id=credit_lots.customer_id AND p.currency=credit_lots.paid_currency
     AND EXISTS (SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.invoice_id=p.invoice_id
         AND l.product_id=credit_lots.product_id AND l.credit_grant IS NOT NULL
         AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=credit_lots.units
@@ -400,7 +420,16 @@ var referenceChecks = []rowCheck{
 	 NOT EXISTS(SELECT 1 FROM billing.payments a WHERE a.merchant_id=$1
 	 AND a.id=balance_transactions.payment_id
 	 AND a.customer_id=balance_transactions.customer_id AND a.invoice_id=balance_transactions.invoice_id
-	 AND a.currency=balance_transactions.currency AND a.status='succeeded'))`},
+	 AND a.currency=balance_transactions.currency AND a.reversal_kind IS NULL))`},
+	// A settled Solana pull is one signed transaction: its bill, its
+	// operation and its attempt hold the same fenced execution.
+	{"provider_bills", `snapshot ? 'execution' AND NOT EXISTS (
+ SELECT 1 FROM billing.provider_intents i JOIN billing.collection_attempts a ON a.merchant_id=i.merchant_id
+ AND a.id::text=i.result_evidence->'execution'->>'attempt_id'
+ WHERE i.merchant_id=$1 AND i.id::text=provider_bills.source_key AND i.intent_type='solana_pull' AND i.psp_id=provider_bills.psp_id
+ AND i.result_evidence->'execution'=provider_bills.snapshot->'execution'
+ AND a.rail_state->'solana_execution'=provider_bills.snapshot->'execution'
+ AND a.invoice_id=provider_bills.invoice_id AND a.psp_id=provider_bills.psp_id)`},
 	{"provider_intents", `(subscription_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id=$1 AND s.id=provider_intents.subscription_id))
 	 OR (payment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=provider_intents.payment_id))
 	 OR (price_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=provider_intents.price_id))`},
