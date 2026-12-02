@@ -72,10 +72,3 @@ WHERE current.merchant_id = sqlc.arg(merchant_id)::uuid AND current.customer_id 
    AND access.deleted_at IS NULL AND access.starts_at <= sqlc.arg(at_time)::timestamptz
    AND LEAST(COALESCE(access.ends_at, 'infinity'), COALESCE(access.revoked_at, 'infinity')) > sqlc.arg(at_time)::timestamptz)
 ORDER BY prior.id;
-
--- name: InvoiceAwaitedCustomer :one
--- Whether an attempt on the invoice awaited the customer or failed: durable
--- evidence of an authentication notice a later attempt no longer shows.
-SELECT EXISTS (SELECT 1 FROM billing.collection_attempts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid
-  AND status IN ('requires_action', 'failed'))::boolean AS awaited;
