@@ -17,10 +17,10 @@ import (
 	"github.com/open-rails/openrails/internal/pagination"
 )
 
-// The operator's merchant directory (#721, #1173). Soft delete is directory
-// state only: the merchant leaves the default lists and its credentials
-// resolve nothing, and every record stays. The gated purge (Delete) is the
-// only path that destroys rows.
+// The operator's merchant directory. Soft delete is directory state only: the
+// merchant leaves the default lists, its credentials resolve nothing and its
+// permission group's deletion is pending; every record stays. The gated purge
+// is the only path that destroys rows.
 
 // ListDirectory pages the directory, newest first: active merchants unless
 // params name statuses, Query matching part of the current name.
@@ -86,11 +86,12 @@ func (s *Service) DirectoryEntry(ctx context.Context, id billing.MerchantID) (*b
 }
 
 // SoftDelete tombstones a merchant; deleting a deleted one changes nothing.
-// Once deleted every route refuses it, so its customers could neither cancel,
-// pay nor use what they paid for: a merchant whose billing still runs (a live
-// or pending subscription, subscription access still paid for, an open
-// invoice, an unfinished provider operation) is refused with
-// billing.ErrConflict until it is wound down.
+// A group-bound merchant's permission group deletion is then pending
+// (CompletePendingGroupDeletions). Once deleted every route refuses it, so its
+// customers could neither cancel, pay nor use what they paid for: a merchant
+// whose billing still runs (a live or pending subscription, subscription
+// access still paid for, an open invoice, an unfinished provider operation) is
+// refused with billing.ErrConflict until it is wound down.
 func (s *Service) SoftDelete(ctx context.Context, id billing.MerchantID) (*billing.Merchant, error) {
 	row, err := s.softDeleteIdle(ctx, id)
 	if err != nil {
@@ -103,8 +104,9 @@ func (s *Service) SoftDelete(ctx context.Context, id billing.MerchantID) (*billi
 }
 
 // Restore clears a merchant's tombstone; restoring an active one changes
-// nothing. A retired merchant is billing.ErrConflict, and a name another
-// merchant took meanwhile billing.ErrMerchantNameTaken.
+// nothing. A merchant whose permission group is deleted, or whose rows were
+// purged, is billing.ErrConflict, and a name another merchant took meanwhile
+// billing.ErrMerchantNameTaken.
 func (s *Service) Restore(ctx context.Context, id billing.MerchantID) (*billing.Merchant, error) {
 	q := s.database.GenDirectory()
 	row, err := q.RestorePlatformMerchant(ctx, id.UUID())
@@ -112,7 +114,7 @@ func (s *Service) Restore(ctx context.Context, id billing.MerchantID) (*billing.
 		if exists, xerr := q.MerchantExists(ctx, id.UUID()); xerr != nil {
 			return nil, xerr
 		} else if exists {
-			return nil, fmt.Errorf("%w: a retired or purged merchant cannot be restored", billing.ErrConflict)
+			return nil, fmt.Errorf("%w: a merchant whose permission group is deleted, or whose rows were purged, cannot be restored", billing.ErrConflict)
 		}
 	}
 	if err != nil {
@@ -178,7 +180,7 @@ func (s *Service) softDeleteIdle(ctx context.Context, id billing.MerchantID) (ge
 	var row gen.SoftDeletePlatformMerchantRow
 	err := s.database.MerchantTx(merchant.WithID(ctx, id), func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		state, err := q.LockMerchantRetirementState(ctx, id.UUID())
+		state, err := q.LockMerchantDeletionState(ctx, id.UUID())
 		if err != nil {
 			return directoryError(id, err)
 		}

@@ -15,7 +15,7 @@ import (
 const bindMerchantTenant = `-- name: BindMerchantTenant :execrows
 UPDATE billing.merchants
 SET permission_group_id = id::text, tenant_id = $1::uuid, updated_at = now()
-WHERE id = $2::uuid AND status = 'active' AND deleted_at IS NULL AND retired_at IS NULL
+WHERE id = $2::uuid AND status = 'active' AND deleted_at IS NULL
   AND (permission_group_id IS NULL OR permission_group_id = id::text)
   AND (tenant_id IS NULL OR tenant_id = $1::uuid)
 `
@@ -34,7 +34,7 @@ func (q *Queries) BindMerchantTenant(ctx context.Context, arg BindMerchantTenant
 }
 
 const getMerchantTenantBinding = `-- name: GetMerchantTenantBinding :one
-SELECT id, slug, status, permission_group_id, tenant_id, deleted_at, retired_at
+SELECT id, slug, status, permission_group_id, tenant_id, deleted_at
 FROM billing.merchants WHERE id = $1::uuid
 `
 
@@ -45,7 +45,6 @@ type GetMerchantTenantBindingRow struct {
 	PermissionGroupID *string
 	TenantID          *uuid.UUID
 	DeletedAt         *time.Time
-	RetiredAt         *time.Time
 }
 
 func (q *Queries) GetMerchantTenantBinding(ctx context.Context, id uuid.UUID) (GetMerchantTenantBindingRow, error) {
@@ -58,13 +57,12 @@ func (q *Queries) GetMerchantTenantBinding(ctx context.Context, id uuid.UUID) (G
 		&i.PermissionGroupID,
 		&i.TenantID,
 		&i.DeletedAt,
-		&i.RetiredAt,
 	)
 	return i, err
 }
 
 const lockMerchantTenantBinding = `-- name: LockMerchantTenantBinding :one
-SELECT id, slug, status, permission_group_id, tenant_id, deleted_at, retired_at
+SELECT id, slug, status, permission_group_id, tenant_id, deleted_at
 FROM billing.merchants WHERE id = $1::uuid FOR UPDATE
 `
 
@@ -75,7 +73,6 @@ type LockMerchantTenantBindingRow struct {
 	PermissionGroupID *string
 	TenantID          *uuid.UUID
 	DeletedAt         *time.Time
-	RetiredAt         *time.Time
 }
 
 func (q *Queries) LockMerchantTenantBinding(ctx context.Context, id uuid.UUID) (LockMerchantTenantBindingRow, error) {
@@ -88,7 +85,6 @@ func (q *Queries) LockMerchantTenantBinding(ctx context.Context, id uuid.UUID) (
 		&i.PermissionGroupID,
 		&i.TenantID,
 		&i.DeletedAt,
-		&i.RetiredAt,
 	)
 	return i, err
 }

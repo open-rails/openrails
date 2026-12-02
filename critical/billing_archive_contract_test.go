@@ -281,14 +281,15 @@ func TestBillingArchive(t *testing.T) {
 		require.Empty(t, items.Items)
 		_, err = target.pool.Exec(t.Context(), "DELETE FROM "+imports+" WHERE merchant_id=$1", merchant)
 		require.NoError(t, err)
-		controls := pgx.Identifier{target.schema, "merchant_controls"}.Sanitize()
+		merchants := pgx.Identifier{target.schema, "merchants"}.Sanitize()
 		var writes string
 		var rebillsHeld, destructiveArmed, inboxHeld bool
 		readControls := func() error {
-			return target.pool.QueryRow(t.Context(), "SELECT writes, rebills_held, destructive_armed, inbox_restore_required FROM "+controls+" WHERE merchant_id=$1", merchant).
+			return target.pool.QueryRow(t.Context(), "SELECT writes, rebills_held, destructive_armed, inbox_restore_required FROM "+merchants+" WHERE id=$1", merchant).
 				Scan(&writes, &rebillsHeld, &destructiveArmed, &inboxHeld)
 		}
-		require.ErrorIs(t, readControls(), pgx.ErrNoRows, "the prepared destination has implicit controls")
+		require.NoError(t, readControls())
+		require.False(t, inboxHeld, "the prepared destination has a new merchant's controls")
 		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err, "the same destination emptied takes the restore")
 		require.NoError(t, readControls())

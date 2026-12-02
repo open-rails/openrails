@@ -71,30 +71,39 @@ CREATE TABLE billing.merchants (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     deleted_at timestamptz,
-    retired_at timestamptz,
-    group_release_completed_at timestamptz,
+    permission_group_deleted_at timestamptz,
     catalog_revision bigint NOT NULL DEFAULT 0 CHECK (catalog_revision >= 0),
     tier_rules_revision bigint NOT NULL DEFAULT 0,
     tier_rules_digest text CHECK (tier_rules_digest IS NULL OR length(tier_rules_digest) = 64),
     tier_rules_generation bigint NOT NULL DEFAULT 0 CHECK (tier_rules_generation >= 0),
-    slug_changed_at timestamptz,
     tenant_id uuid,
+    writes text NOT NULL DEFAULT 'readonly' CHECK (writes IN ('full', 'limited', 'readonly')),
+    rebills_held boolean NOT NULL DEFAULT true,
+    destructive_armed boolean NOT NULL DEFAULT false,
+    first_pull_completed_at timestamptz,
+    inbox_restore_required boolean NOT NULL DEFAULT false,
     PRIMARY KEY (id),
-    CONSTRAINT merchants_tenant_group_check CHECK (tenant_id IS NULL OR (permission_group_id IS NOT NULL AND permission_group_id = id::text))
+    CONSTRAINT merchants_tenant_group_check CHECK (tenant_id IS NULL OR (permission_group_id IS NOT NULL AND permission_group_id = id::text)),
+    CONSTRAINT merchants_permission_group_deleted_check CHECK (permission_group_deleted_at IS NULL OR (deleted_at IS NOT NULL AND permission_group_id IS NOT NULL))
 );
-COMMENT ON TABLE billing.merchants IS 'The businesses OpenRails bills for, one row per merchant: its public name (slug), status and the AuthKit group that holds its staff permissions.';
-COMMENT ON COLUMN billing.merchants.slug IS 'Public name, unique among live merchants and unexpired former names (merchant_slug_aliases).';
+COMMENT ON TABLE billing.merchants IS 'The businesses OpenRails bills for, one row per merchant: its public name (slug), status, the AuthKit group that holds its staff permissions and its operator safety switches. A new merchant is readonly, its rebills held and its destructive actions disarmed until an operator changes them; each change is in merchant_config_changes.';
+COMMENT ON COLUMN billing.merchants.slug IS 'Public name, unique among live merchants; a renamed merchant answers only at its new name.';
 COMMENT ON COLUMN billing.merchants.permission_group_id IS 'The merchant''s AuthKit permission group, with no foreign key into the auth schema; NULL for a host-owned merchant without a control plane.';
-COMMENT ON COLUMN billing.merchants.slug_changed_at IS 'Last rename; the rename interval counts from it.';
+COMMENT ON COLUMN billing.merchants.permission_group_deleted_at IS 'When a deleted merchant''s permission group was deleted; a deleted merchant with its group and no time here has that deletion pending, and cannot be restored once it is set.';
 COMMENT ON COLUMN billing.merchants.tenant_id IS 'The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.';
 COMMENT ON COLUMN billing.merchants.tier_rules_revision IS 'The configuration revision whose trust rules are active: an older load cannot publish over them.';
 COMMENT ON COLUMN billing.merchants.tier_rules_digest IS 'The digest of the active trust rules; NULL when there are none.';
 COMMENT ON COLUMN billing.merchants.tier_rules_generation IS 'Counts the changes of the active trust rules: a customer tier computed under an earlier generation awaits recomputation.';
+COMMENT ON COLUMN billing.merchants.writes IS 'Provider writes: limited holds what the system initiates; readonly sends nothing.';
+COMMENT ON COLUMN billing.merchants.rebills_held IS 'While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.';
+COMMENT ON COLUMN billing.merchants.destructive_armed IS 'Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.';
+COMMENT ON COLUMN billing.merchants.first_pull_completed_at IS 'When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.';
+COMMENT ON COLUMN billing.merchants.inbox_restore_required IS 'Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.';
 
 CREATE UNIQUE INDEX merchants_permission_group_id_key ON billing.merchants (permission_group_id)
     WHERE permission_group_id IS NOT NULL;
-CREATE INDEX merchants_retired_at_id_idx ON billing.merchants (retired_at, id)
-    WHERE retired_at IS NOT NULL AND group_release_completed_at IS NULL;
+CREATE INDEX merchants_pending_group_deletion_idx ON billing.merchants (deleted_at, id)
+    WHERE deleted_at IS NOT NULL AND permission_group_id IS NOT NULL AND permission_group_deleted_at IS NULL;
 CREATE UNIQUE INDEX merchants_slug_key ON billing.merchants (slug) WHERE deleted_at IS NULL;
 CREATE UNIQUE INDEX merchants_tenant_id_key ON billing.merchants (tenant_id) WHERE tenant_id IS NOT NULL;
 
@@ -107,50 +116,6 @@ BEGIN
     RETURN NEW;
 END;
 $$;
-
--- One name namespace across live names and aliases. Claims serialize per name
--- on a transaction lock, so a rename's alias and a concurrent claim of the same
--- name cannot both win.
-CREATE FUNCTION billing.guard_merchant_name() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing' AS $$
-BEGIN
-    IF NEW.deleted_at IS NOT NULL THEN
-        IF TG_OP = 'UPDATE' AND OLD.deleted_at IS NULL THEN
-            DELETE FROM billing.merchant_slug_aliases WHERE merchant_id = NEW.id;
-        END IF;
-        RETURN NEW;
-    END IF;
-    IF TG_OP = 'UPDATE' AND OLD.deleted_at IS NULL THEN
-        IF OLD.slug = NEW.slug THEN
-            RETURN NEW;
-        END IF;
-        PERFORM pg_advisory_xact_lock(1106, hashtext(least(OLD.slug, NEW.slug)));
-        PERFORM pg_advisory_xact_lock(1106, hashtext(greatest(OLD.slug, NEW.slug)));
-    ELSE
-        PERFORM pg_advisory_xact_lock(1106, hashtext(NEW.slug));
-    END IF;
-    DELETE FROM billing.merchant_slug_aliases
-     WHERE slug = NEW.slug AND (merchant_id = NEW.id OR expires_at <= now());
-    IF EXISTS (SELECT 1 FROM billing.merchant_slug_aliases WHERE slug = NEW.slug) THEN
-        RAISE EXCEPTION 'merchant name % is another merchant''s former name', NEW.slug
-            USING ERRCODE = '23505', CONSTRAINT = 'merchant_slug_aliases_pkey';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-COMMENT ON FUNCTION billing.guard_merchant_name() IS 'A live merchant name is never another merchant''s unexpired former name; leaving the directory releases a merchant''s former names. Raises 23505 on merchant_slug_aliases_pkey.';
-REVOKE ALL ON FUNCTION billing.guard_merchant_name() FROM PUBLIC;
-
-CREATE FUNCTION billing.guard_merchant_retirement() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing' AS $$
-BEGIN
-    IF OLD.retired_at IS NOT NULL AND NEW.retired_at IS DISTINCT FROM OLD.retired_at THEN
-        RAISE EXCEPTION 'merchant retirement is irreversible' USING ERRCODE='23514';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-REVOKE ALL ON FUNCTION billing.guard_merchant_retirement() FROM PUBLIC;
 
 CREATE FUNCTION billing.guard_merchant_tenant_binding() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -165,52 +130,10 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER guard_merchant_name BEFORE INSERT OR UPDATE OF slug, deleted_at ON billing.merchants
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_name();
-CREATE TRIGGER guard_merchant_retirement BEFORE UPDATE OF retired_at ON billing.merchants
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_retirement();
 CREATE TRIGGER immutable_merchant_group_binding BEFORE UPDATE OF permission_group_id ON billing.merchants
     FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_group_binding();
 CREATE TRIGGER merchants_tenant_binding_immutable BEFORE UPDATE OF tenant_id, permission_group_id ON billing.merchants
     FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_tenant_binding();
-
-CREATE TABLE billing.merchant_slug_aliases (
-    slug text NOT NULL,
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    expires_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (slug)
-);
-COMMENT ON TABLE billing.merchant_slug_aliases IS 'A merchant''s former public names (slugs) after a rename: each still leads to the merchant and stays reserved until it expires.';
-
-CREATE INDEX merchant_slug_aliases_merchant_id_idx ON billing.merchant_slug_aliases (merchant_id);
-
--- One row of operator controls per merchant replaces its write posture, its
--- destructive-action policy, the deployment's destructive switch and the
--- boot-time engine admission hold: how much OpenRails writes to the
--- merchant's providers, whether the charges OpenRails initiates for it wait,
--- and whether its destructive convergence runs. No row is writes readonly,
--- rebills held and destructive actions disarmed: a new merchant writes nothing
--- to a provider until an operator turns its writes on.
-CREATE TABLE billing.merchant_controls (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    writes text NOT NULL CHECK (writes IN ('full', 'limited', 'readonly')),
-    rebills_held boolean NOT NULL,
-    destructive_armed boolean NOT NULL,
-    first_pull_completed_at timestamptz,
-    inbox_restore_required boolean NOT NULL DEFAULT false,
-    changed_by text CHECK (changed_by <> ''),
-    reason text CHECK (reason <> ''),
-    changed_at timestamptz,
-    PRIMARY KEY (merchant_id),
-    CONSTRAINT merchant_controls_change_check CHECK ((changed_by IS NULL) = (reason IS NULL) AND (reason IS NULL) = (changed_at IS NULL))
-);
-COMMENT ON TABLE billing.merchant_controls IS 'A merchant''s three operator safety switches: how much OpenRails may write to its PSPs, whether its automatic charges are held, and whether destructive actions run. No row means all off: readonly, rebills held, destructive disarmed.';
-COMMENT ON COLUMN billing.merchant_controls.writes IS 'Provider writes: limited holds what the system initiates; readonly sends nothing.';
-COMMENT ON COLUMN billing.merchant_controls.rebills_held IS 'While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.';
-COMMENT ON COLUMN billing.merchant_controls.destructive_armed IS 'Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.';
-COMMENT ON COLUMN billing.merchant_controls.first_pull_completed_at IS 'When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.';
-COMMENT ON COLUMN billing.merchant_controls.inbox_restore_required IS 'Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.';
 
 CREATE TABLE billing.merchant_config_changes (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

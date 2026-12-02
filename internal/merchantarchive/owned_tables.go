@@ -38,8 +38,6 @@ var ownedTables = []string{
 	"limit_windows",
 	"maintenance_runs",
 	"mandates",
-	"merchant_controls",
-	"merchant_slug_aliases",
 	"merchants",
 	"money_settings",
 	"mrr_movement_lines",

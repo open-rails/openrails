@@ -91,7 +91,7 @@ The PostgreSQL examples use the default `billing` and `billing_river` schemas. A
 
 | Surface | What OpenRails changes locally | Sources |
 | --- | --- | --- |
-| Merchants and customers | Creates and binds merchants, changes display names and slugs, records aliases, retires or restores merchants, and creates customer identities and contacts. Sets invoice profiles, low-balance lines, account tiers and collection preferences. Provisions and revokes service tokens. | [Merchants](../internal/db/queries/merchants.sql) · [Merchant binding](../internal/db/queries/merchant_binding.sql) · [Customers](../internal/db/queries/customers.sql) · [Contacts](../internal/db/queries/customer_contacts.sql) · [Money settings](../internal/db/queries/money_accounts.sql) · [Provisioning tokens](../internal/db/queries/provisioning_tokens.sql) |
+| Merchants and customers | Creates and binds merchants, changes display names and slugs, deletes or restores merchants and deletes a deleted merchant's permission group, and creates customer identities and contacts. Sets invoice profiles, low-balance lines, account tiers and collection preferences. Provisions and revokes service tokens. | [Merchants](../internal/db/queries/merchants.sql) · [Merchant binding](../internal/db/queries/merchant_binding.sql) · [Customers](../internal/db/queries/customers.sql) · [Contacts](../internal/db/queries/customer_contacts.sql) · [Money settings](../internal/db/queries/money_accounts.sql) · [Provisioning tokens](../internal/db/queries/provisioning_tokens.sql) |
 | Catalog and checkout setup | Creates, revises, archives, or revives products and prices. Records price keys, PSP bindings, entitlement definitions, meters, rate cards, catalog revisions, import receipts, and scheduled price moves. Creates carts, checkout links and invoice ownership claims. | [Catalog contract](client.md#catalog) · [Products](../internal/db/queries/products.sql) · [Prices](../internal/db/queries/prices.sql) · [Catalog applications](../internal/db/queries/catalog_applications.sql) · [Catalog state](../internal/db/queries/catalog_state.sql) · [Carts](../internal/db/queries/carts.sql) · [Invoice pay URLs](../internal/db/queries/invoice_pay_url.sql) |
 | Subscriptions and renewals | Creates or imports subscriptions, records their collector and accepted terms, updates cycle boundaries and stored instruments, schedules or resolves price changes, defers retries, parks unresolved subscriptions as `unverified`, and applies verified renewals, cancellations and resumptions. Tracks status transitions, billing changes, provider cycle receipts, scheduled changes and verification attempts. Triggers record each subscription's MRR, the movements its changes make, scheduled churn and contraction, its at-risk cases and episodes, and their 15-minute rollups; the billing pass dates a period-end cancellation's churn at its end and re-evaluates the risk a card or delinquency change queued. | [Dunning](client.md) · [Provider-managed invoices](client.md) · [Subscriptions](../internal/db/queries/subscriptions.sql) · [MRR](../internal/db/queries/mrr.sql) · [Subscription history](../internal/db/queries/subscription_history.sql) · [Provider schedules and receipts](../internal/db/queries/provider_schedules.sql) · [Rebill cycles](../internal/db/queries/rebill_cycles.sql) |
 | Access and entitlements | Grants customer access windows, one row a grant. Writes new or future access, bounds imported access, ends or revokes existing windows and removes invalid future windows. Purchases, verified renewals, refunds, operator grants, cancellations and reconciliation can all affect access. Effective access comes from the entitlement timeline at a specific time. | [Access model](client.md) · [Access changes](../internal/db/queries/product_access.sql) · [Refund access](../internal/db/queries/refund_access.sql) |
@@ -198,16 +198,16 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [merchant_archive.sql](../internal/db/queries/merchant_archive.sql) | 3 | `maintenance_runs`, `merchants` |
 | [merchant_binding.sql](../internal/db/queries/merchant_binding.sql) | 1 | `merchants` |
 | [merchant_config.sql](../internal/db/queries/merchant_config.sql) | 1 | `operator_findings` |
-| [merchant_controls.sql](../internal/db/queries/merchant_controls.sql) | 3 | `book_identity`, `merchant_controls` |
+| [merchant_controls.sql](../internal/db/queries/merchant_controls.sql) | 3 | `book_identity`, `merchants` |
+| [merchant_deletion.sql](../internal/db/queries/merchant_deletion.sql) | 1 | `merchants` |
 | [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 20 | `customer_tiers`, `customers`, `disputes`, `invoice_attempts`, `mandates`, `money_settings`, `operation_log`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `provisioning_tokens`, `psp_customers`, `rebill_cycles`, `solana_pay_receipts`, `solana_pay_references`, `stripe_fee_reads`, `subscriptions` |
-| [merchant_retirement.sql](../internal/db/queries/merchant_retirement.sql) | 2 | `merchants` |
 | [merchant_secret_cleanup.sql](../internal/db/queries/merchant_secret_cleanup.sql) | 2 | `maintenance_runs` |
-| [merchants.sql](../internal/db/queries/merchants.sql) | 5 | `maintenance_runs`, `merchant_slug_aliases`, `merchants` |
+| [merchants.sql](../internal/db/queries/merchants.sql) | 4 | `maintenance_runs`, `merchants` |
 | [merchants_platform.sql](../internal/db/queries/merchants_platform.sql) | 2 | `merchants` |
 | [metering_catalog.sql](../internal/db/queries/metering_catalog.sql) | 3 | `catalog_meters`, `prices` |
 | [money_accounts.sql](../internal/db/queries/money_accounts.sql) | 7 | `money_settings` |
 | [mrr.sql](../internal/db/queries/mrr.sql) | 12 | `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`, `mrr_risk_episodes`, `subscription_mrr` |
-| [notifications.sql](../internal/db/queries/notifications.sql) | 15 | `eventlog_events`, `merchant_controls`, `notification_issue_revisions`, `product_access`, `subscriptions` |
+| [notifications.sql](../internal/db/queries/notifications.sql) | 15 | `eventlog_events`, `merchants`, `notification_issue_revisions`, `product_access`, `subscriptions` |
 | [operation_log.sql](../internal/db/queries/operation_log.sql) | 2 | `operation_log` |
 | [parking.sql](../internal/db/queries/parking.sql) | 3 | `parked_provider_subscriptions`, `operator_findings` |
 | [payment_attempts.sql](../internal/db/queries/payment_attempts.sql) | 2 | `payment_attempts` |
@@ -267,8 +267,8 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `disputes`, `eventlog_events`, `eventlog_streams`, `operator_finding_records`
 - `idempotency_keys`, `import_records`, `imports`, `invoice_attempts`
 - `invoice_lines`, `invoices`, `lease_in_flight`, `leases`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`
-- `ledger_type_totals`, `ledger_units`, `limit_resets`, `limit_windows`, `maintenance_runs`, `mandates`, `merchant_controls`
-- `merchant_slug_aliases`, `merchants`, `money_settings`, `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`
+- `ledger_type_totals`, `ledger_units`, `limit_resets`, `limit_windows`, `maintenance_runs`, `mandates`
+- `merchants`, `money_settings`, `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`
 - `mrr_risk_episodes`, `notification_issue_revisions`, `operation_log`, `owed_items`
 - `ownership_claims`, `parked_provider_subscriptions`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`
 - `price_keys`, `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `product_entitlements`, `products`

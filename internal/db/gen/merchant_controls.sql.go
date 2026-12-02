@@ -68,20 +68,18 @@ func (q *Queries) GetBookTag(ctx context.Context) (GetBookTagRow, error) {
 }
 
 const getMerchantControls = `-- name: GetMerchantControls :one
-SELECT
-    COALESCE(c.writes, 'readonly')::text AS writes,
-    COALESCE(c.rebills_held, true)::boolean AS rebills_held,
-    COALESCE(c.destructive_armed, false)::boolean AS destructive_armed,
-    c.first_pull_completed_at,
-    c.changed_by,
-    c.reason,
-    c.changed_at,
+SELECT m.writes, m.rebills_held, m.destructive_armed, m.first_pull_completed_at,
+    l.changes #>> '{fields,changed_by,after}' AS changed_by, l.reason, l.occurred_at AS changed_at,
     EXISTS (SELECT 1 FROM billing.book_identity b, pg_control_system() s, pg_database d
         WHERE b.singleton AND b.system_identifier = s.system_identifier::text
           AND d.datname = current_database() AND b.database_oid = d.oid
           AND b.schema_oid = (SELECT c.relnamespace FROM pg_class c WHERE c.oid = 'billing.book_identity'::regclass))::boolean AS book_armed
-FROM (SELECT 1) AS one
-LEFT JOIN billing.merchant_controls c ON c.merchant_id = $1::uuid
+FROM billing.merchants m
+LEFT JOIN billing.merchant_config_changes l ON l.merchant_id = m.id AND l.id = (
+    SELECT e.id FROM billing.merchant_config_changes e
+    WHERE e.merchant_id = m.id AND e.object_type = 'controls' AND e.object_id = m.id::text
+    ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1)
+WHERE m.id = $1::uuid
 `
 
 type GetMerchantControlsRow struct {
@@ -95,9 +93,8 @@ type GetMerchantControlsRow struct {
 	BookArmed            bool
 }
 
-// A merchant's controls (writes readonly, rebills held and destructive
-// actions disarmed when it has no row) and whether this database is the one
-// the billing book was armed in.
+// A merchant's controls, its last recorded change of them, and whether this
+// database is the one the billing book was armed in.
 func (q *Queries) GetMerchantControls(ctx context.Context, merchantID *uuid.UUID) (GetMerchantControlsRow, error) {
 	row := q.db.QueryRow(ctx, getMerchantControls, merchantID)
 	var i GetMerchantControlsRow
@@ -115,16 +112,13 @@ func (q *Queries) GetMerchantControls(ctx context.Context, merchantID *uuid.UUID
 }
 
 const listMerchantControls = `-- name: ListMerchantControls :many
-SELECT m.id AS merchant_id, m.slug,
-    COALESCE(c.writes, 'readonly')::text AS writes,
-    COALESCE(c.rebills_held, true)::boolean AS rebills_held,
-    COALESCE(c.destructive_armed, false)::boolean AS destructive_armed,
-    c.first_pull_completed_at,
-    c.changed_by,
-    c.reason,
-    c.changed_at
+SELECT m.id AS merchant_id, m.slug, m.writes, m.rebills_held, m.destructive_armed, m.first_pull_completed_at,
+    l.changes #>> '{fields,changed_by,after}' AS changed_by, l.reason, l.occurred_at AS changed_at
 FROM billing.merchants m
-LEFT JOIN billing.merchant_controls c ON c.merchant_id = m.id
+LEFT JOIN billing.merchant_config_changes l ON l.merchant_id = m.id AND l.id = (
+    SELECT e.id FROM billing.merchant_config_changes e
+    WHERE e.merchant_id = m.id AND e.object_type = 'controls' AND e.object_id = m.id::text
+    ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1)
 WHERE m.deleted_at IS NULL
 ORDER BY m.slug
 `
@@ -141,7 +135,8 @@ type ListMerchantControlsRow struct {
 	ChangedAt            *time.Time
 }
 
-// CROSS-MERCHANT: every merchant in the directory with its controls, by name.
+// CROSS-MERCHANT: every merchant in the directory with its controls and their
+// last recorded change, by name.
 func (q *Queries) ListMerchantControls(ctx context.Context) ([]ListMerchantControlsRow, error) {
 	rows, err := q.db.Query(ctx, listMerchantControls)
 	if err != nil {
@@ -183,58 +178,41 @@ func (q *Queries) LockMerchantControls(ctx context.Context, merchantID uuid.UUID
 }
 
 const recordFirstPullCompleted = `-- name: RecordFirstPullCompleted :exec
-INSERT INTO billing.merchant_controls (merchant_id, writes, rebills_held, destructive_armed, first_pull_completed_at)
-VALUES ($1::uuid, 'readonly', true, false, $2::timestamptz)
-ON CONFLICT (merchant_id) DO UPDATE SET
-    first_pull_completed_at = COALESCE(billing.merchant_controls.first_pull_completed_at, EXCLUDED.first_pull_completed_at)
+UPDATE billing.merchants SET first_pull_completed_at = $1::timestamptz
+WHERE id = $2::uuid AND first_pull_completed_at IS NULL
 `
 
 type RecordFirstPullCompletedParams struct {
-	MerchantID  uuid.UUID
 	CompletedAt time.Time
+	MerchantID  uuid.UUID
 }
 
 // Stamped by the first completed pull, so an operator can see the merchant
-// has been surveyed and its findings are ready to review. Never overwritten;
-// the controls are left as they are (a merchant without a row keeps the
-// defaults).
+// has been surveyed and its findings are ready to review. Never overwritten.
 func (q *Queries) RecordFirstPullCompleted(ctx context.Context, arg RecordFirstPullCompletedParams) error {
-	_, err := q.db.Exec(ctx, recordFirstPullCompleted, arg.MerchantID, arg.CompletedAt)
+	_, err := q.db.Exec(ctx, recordFirstPullCompleted, arg.CompletedAt, arg.MerchantID)
 	return err
 }
 
 const setMerchantControls = `-- name: SetMerchantControls :exec
-INSERT INTO billing.merchant_controls (merchant_id, writes, rebills_held, destructive_armed, changed_by, reason, changed_at)
-VALUES ($1::uuid, $2::text, $3::boolean, $4::boolean,
-    $5::text, $6::text, $7::timestamptz)
-ON CONFLICT (merchant_id) DO UPDATE SET
-    writes = EXCLUDED.writes,
-    rebills_held = EXCLUDED.rebills_held,
-    destructive_armed = EXCLUDED.destructive_armed,
-    changed_by = EXCLUDED.changed_by,
-    reason = EXCLUDED.reason,
-    changed_at = EXCLUDED.changed_at
+UPDATE billing.merchants SET writes = $1::text, rebills_held = $2::boolean,
+    destructive_armed = $3::boolean
+WHERE id = $4::uuid
 `
 
 type SetMerchantControlsParams struct {
-	MerchantID       uuid.UUID
 	Writes           string
 	RebillsHeld      bool
 	DestructiveArmed bool
-	ChangedBy        string
-	Reason           string
-	ChangedAt        time.Time
+	MerchantID       uuid.UUID
 }
 
 func (q *Queries) SetMerchantControls(ctx context.Context, arg SetMerchantControlsParams) error {
 	_, err := q.db.Exec(ctx, setMerchantControls,
-		arg.MerchantID,
 		arg.Writes,
 		arg.RebillsHeld,
 		arg.DestructiveArmed,
-		arg.ChangedBy,
-		arg.Reason,
-		arg.ChangedAt,
+		arg.MerchantID,
 	)
 	return err
 }

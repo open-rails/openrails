@@ -96,7 +96,7 @@ func ledgerFootprint(t *testing.T, a *authorityWorld) string {
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+" WHERE merchant_id = $1 AND action <> 'parked'", a.alpha.MerchantID().UUID()).Scan(&logged))
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(row_version), 0) FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&versions))
 	var controls string
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT writes || '/' || rebills_held || '/' || destructive_armed FROM "+pgx.Identifier{a.schema, "merchant_controls"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&controls))
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT writes || '/' || rebills_held || '/' || destructive_armed FROM "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" WHERE id = $1", a.alpha.MerchantID().UUID()).Scan(&controls))
 	return strings.Join(append(out, "operation_log="+strconv.FormatInt(logged, 10), "row_versions="+strconv.FormatInt(versions, 10), "controls="+controls), " ")
 }
 

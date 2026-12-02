@@ -145,10 +145,20 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		result, err = srv.DeleteMerchant(t.Context(), mid)
 	case "host-restore":
 		result, err = srv.RestoreMerchant(t.Context(), mid)
-	case "host-retire":
-		result, err = srv.RetireUnusedMerchant(t.Context(), mid, cmd.ID)
-	case "host-complete-retirements":
-		result, err = srv.CompletePendingMerchantRetirements(t.Context(), 100)
+	case "host-unused":
+		var p billing.UnusedMerchantListParams
+		err = json.Unmarshal(cmd.Body, &p)
+		if err == nil {
+			result, err = srv.ListUnusedMerchants(t.Context(), p)
+		}
+	case "host-delete-unused":
+		result, err = srv.DeleteUnusedMerchant(t.Context(), mid, cmd.ID)
+	case "host-complete-group-deletions":
+		result, err = srv.CompletePendingGroupDeletions(t.Context(), 100)
+	case "host-group":
+		// The merchant's AuthKit group as AuthKit holds it, a deleted one
+		// with its deleted_at.
+		result, err = srv.AuthKit().Group(t.Context(), iam.GroupByID(mid.String()))
 	case "host-memberships":
 		result, err = srv.ListUserMerchants(t.Context(), cmd.ID)
 	case "advance":
