@@ -2261,7 +2261,7 @@ CREATE TABLE billing.invoices (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
     customer_id uuid NOT NULL,
-    origin text NOT NULL CHECK (origin IN ('customer', 'merchant', 'subscription', 'usage')),
+    origin text NOT NULL CHECK (origin IN ('customer', 'checkout', 'merchant', 'subscription', 'usage')),
     status text NOT NULL,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     total bigint NOT NULL CHECK (total >= 0),
@@ -2320,12 +2320,14 @@ CREATE TABLE billing.invoices (
     attribution_referrer text,
     attribution_affiliate text,
     checkout_invoice_id uuid,
+    checkout_session_id uuid,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT invoices_customer_id_id_key UNIQUE (merchant_id, customer_id, id),
     CONSTRAINT invoices_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT invoices_payment_method_id_fkey FOREIGN KEY (merchant_id, payment_method_id) REFERENCES billing.payment_methods (merchant_id, id),
     CONSTRAINT invoices_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id),
     CONSTRAINT invoices_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id),
+    CONSTRAINT invoices_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED,
     CONSTRAINT invoices_checkout_invoice_id_fkey FOREIGN KEY (merchant_id, checkout_invoice_id) REFERENCES billing.invoices (merchant_id, id) ON DELETE SET NULL (checkout_invoice_id) DEFERRABLE INITIALLY DEFERRED,
     -- The registry's currencies (internal/currency); every other code is a merchant's unit.
     CONSTRAINT invoices_paid_payment_check CHECK (status <> 'paid' OR total = 0 OR payment_id IS NOT NULL OR origin = 'usage' OR collection_owner <> 'engine'
@@ -2434,6 +2436,8 @@ COMMENT ON CONSTRAINT invoices_paid_payment_check ON billing.invoices IS 'A paid
 -- Checkout measures read checkouts by creation and sales by payment.
 CREATE INDEX invoices_checkout_created_at_idx ON billing.invoices (merchant_id, created_at)
     WHERE purchase_number IS NOT NULL;
+CREATE UNIQUE INDEX invoices_checkout_session_purchase_key ON billing.invoices (merchant_id, checkout_session_id)
+    WHERE origin = 'checkout' AND checkout_session_id IS NOT NULL;
 CREATE INDEX invoices_checkout_invoice_id_idx ON billing.invoices (merchant_id, checkout_invoice_id)
     WHERE checkout_invoice_id IS NOT NULL;
 CREATE INDEX invoices_closed_at_unpaid_idx ON billing.invoices (merchant_id, COALESCE(canceled_at, expired_at))

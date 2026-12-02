@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/abuse"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
@@ -80,7 +81,8 @@ type CollectionAttemptService struct {
 	pspDisarmed func(uuid.UUID) bool
 
 	// invoices settles the invoices collection attempts pay (#1168).
-	invoices *invoices.Service
+	invoices  *invoices.Service
+	checkouts *checkout.Service
 
 	// checkoutOrigin is the payment page's origin, "" without one: its
 	// pages are return URLs too.

@@ -248,7 +248,7 @@ func (s *CollectionAttemptService) SettleInvoiceHosted(ctx context.Context, atte
 	if err != nil {
 		return err
 	}
-	if !hostedAttempt(attempt) || attempt.InvoiceID == nil || railStateText(attempt.RailState, "checkout_session_id") != sessionID {
+	if !hostedAttempt(attempt) || railStateText(attempt.RailState, "checkout_session_id") != sessionID {
 		return fmt.Errorf("checkout session %s does not pay collection attempt %s", sessionID, attemptID)
 	}
 	if attempt.Amount == nil || attempt.Currency == nil || !strings.EqualFold(*attempt.Currency, currency) {
@@ -267,7 +267,7 @@ func (s *CollectionAttemptService) SettleInvoiceHosted(ctx context.Context, atte
 	}
 	payment := uuidutil.DerivedV7(uuidutil.TimeOf(attemptID), uuid.NameSpaceURL, "openrails:order-payment:"+attemptID.String()+":"+transaction)
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := s.invoices.Paid(db.WithPSPID(ctx, attempt.PspID), s.db.NewWithPgxTx(tx), *attempt.InvoiceID, invoices.Charge{PaymentID: payment, AttemptID: attemptID, PSPID: attempt.PspID,
+		_, err := s.settleCollectionAttempt(db.WithPSPID(ctx, attempt.PspID), s.db.NewWithPgxTx(tx), attempt, invoices.Charge{PaymentID: payment, AttemptID: attemptID, PSPID: attempt.PspID,
 			Rail: string(models.RailStripe), TransactionID: transaction, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: s.now().UTC(),
 			Metadata: map[string]any{"stripe_checkout_session_id": sessionID, "stripe_payment_intent_id": paymentIntent, "collection_attempt_id": attemptID.String()}})
 		return err

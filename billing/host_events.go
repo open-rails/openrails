@@ -51,7 +51,9 @@ const (
 	HostEventInvoiceExpired        HostEventType = "invoice.expired"
 	// HostEventInvoiceVoided: a renewal invoice its subscription's end left
 	// unowed.
-	HostEventInvoiceVoided HostEventType = "invoice.voided"
+	HostEventInvoiceVoided     HostEventType = "invoice.voided"
+	HostEventCheckoutCompleted HostEventType = "checkout.session.completed"
+	HostEventCheckoutExpired   HostEventType = "checkout.session.expired"
 	// HostEventMandateRevoked: the customer revoked one of its charge
 	// agreements; the merchant charges nothing more under it.
 	HostEventMandateRevoked HostEventType = "mandate.revoked"

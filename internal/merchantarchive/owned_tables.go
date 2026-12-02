@@ -7,6 +7,8 @@ var ownedTables = []string{
 	"eventlog_streams",
 	"book_identity",
 	"carts",
+	"checkout_sessions",
+	"checkout_session_lines",
 	"catalog_applications",
 	"catalog_meters",
 	"catalog_product_limits",

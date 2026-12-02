@@ -125,3 +125,32 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'open' AND payment_
   AND expires_at <= sqlc.arg(now)::timestamptz
 ORDER BY expires_at, id
 LIMIT sqlc.arg(row_limit)::integer;
+
+-- name: CreateCheckoutInvoice :execrows
+-- An invoice is issued only in the checkout's settlement transaction.
+INSERT INTO billing.invoices (
+    merchant_id, id, customer_id, origin, status, payment_status, currency, total,
+    checkout_session_id, created_at, updated_at
+)
+SELECT merchant_id, sqlc.arg(invoice_id)::uuid, customer_id, 'checkout',
+    'open', 'requires_payment_method', currency, total, id,
+    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+FROM billing.checkout_sessions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(checkout_session_id)::uuid
+  AND status IN ('open', 'expired') AND invoice_id IS NULL;
+
+-- name: CopyCheckoutInvoiceLines :exec
+INSERT INTO billing.invoice_lines (
+    merchant_id, invoice_id, customer_id, "position", price_id, product_id, description,
+    quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours,
+    billing_interval_months, access_duration_hours, credit_grant, provider_access_default, created_at
+)
+SELECT line.merchant_id, sqlc.arg(invoice_id)::uuid, checkout.customer_id,
+    line."position", line.price_id, line.product_id, line.description, line.quantity,
+    line.unit_amount, line.amount, line.ownership, line.claim_key, line.billing_interval_hours,
+    line.billing_interval_months, line.access_duration_hours, line.credit_grant, line.provider_access_default,
+    sqlc.arg(now)::timestamptz
+FROM billing.checkout_session_lines line
+JOIN billing.checkout_sessions checkout ON checkout.merchant_id = line.merchant_id AND checkout.id = line.checkout_session_id
+WHERE line.merchant_id = sqlc.arg(merchant_id)::uuid AND line.checkout_session_id = sqlc.arg(checkout_session_id)::uuid
+ORDER BY line."position";

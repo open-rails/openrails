@@ -141,7 +141,17 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 			return err
 		}
 		id = row.ID
-		return storeLines(ctx, q, row, quote, now)
+		if err := storeLines(ctx, q, row, quote, now); err != nil {
+			return err
+		}
+		if quote.Total == 0 || invoices.InMerchantUnit(quote.Currency) {
+			if quote.Total > 0 && in.Key == "" {
+				return apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "A checkout in a merchant's unit requires the Idempotency-Key header.")
+			}
+			_, err := s.complete(ctx, s.database.NewWithPgxTx(tx), row, nil, now)
+			return err
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, false, err
@@ -284,6 +294,9 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	}
 	if n != 1 {
 		return nil, ErrNotExpirable
+	}
+	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutExpired, nil, now); err != nil {
+		return nil, err
 	}
 	if _, err := q.ReleaseCheckoutClaims(ctx, gen.ReleaseCheckoutClaimsParams{
 		MerchantID: row.MerchantID, CustomerID: row.CustomerID, CheckoutSessionID: row.ID,

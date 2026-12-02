@@ -75,6 +75,8 @@ var Tables = map[string]Table{
 	"parked_provider_subscriptions": {Rows, "released parks are deleted 90 days after released_at."},
 	"invoices":                      {Rows, "unpaid canceled and expired invoices that never started a payment attempt are deleted 397 days after they closed; every other invoice is permanent."},
 	"invoice_lines":                 {Rows, "deleted with their invoice."},
+	"checkout_sessions":             {Rows, "an expired session that never reached a provider and received no payment is deleted 397 days after expiry; all other sessions are permanent."},
+	"checkout_session_lines":        {Rows, "deleted with their checkout session."},
 	"carts":                         {Rows, "carts are deleted 30 days after last_changed_at."},
 	"webhook_events":                {Rows, "completed events are deleted 90 days after completed_at."},
 	"payment_attempts":              {Rows, "rows are deleted 25 months (761 days) after attempted_at."},

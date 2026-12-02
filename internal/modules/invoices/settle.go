@@ -693,3 +693,23 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 	}
 	return payment, created, nil
 }
+
+// SettleCheckoutInvoice applies a checkout's provider charge, funded balance or
+// zero total to the bill made from its frozen lines in this transaction.
+func (s *Service) SettleCheckoutInvoice(ctx context.Context, d *db.DB, id uuid.UUID, charge *Charge) (Outcome, error) {
+	if charge != nil {
+		return s.Paid(ctx, d, id, *charge)
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return "", err
+	}
+	invoice, err := s.load(ctx, d.Gen(ctx), mid.UUID(), id, true)
+	if err != nil {
+		return "", err
+	}
+	if invoice.Total > 0 {
+		return s.payFromBalance(ctx, d, invoice)
+	}
+	return s.settle(ctx, d, invoice, nil)
+}
