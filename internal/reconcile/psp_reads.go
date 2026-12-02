@@ -577,9 +577,14 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		case read.Err != nil:
 		case mode != readFull:
 			// A decision read states no terms: a schedule its provider says
-			// it never held is a finding, and nothing is decided of it.
+			// it never held is a finding, and nothing is decided of it. The
+			// read still settles the row, dating what it holds from its own
+			// evidence.
 			if read.Unheld {
 				read.Err = recordProviderRecordAbsent(ctx, q, sub)
+				if read.Err == nil {
+					read.Err = subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now)
+				}
 			}
 		case provider == ProviderNMI:
 			if read.Unheld && unverified[sub.ID] {
