@@ -174,25 +174,30 @@ func (s *CollectionAttemptService) Clock() clockwork.Clock {
 
 func (s *CollectionAttemptService) requireProviderWrites(ctx context.Context) error {
 	if s == nil {
-		return ProviderWritesDisabled("write posture is unknown (nothing wired)")
+		return ErrProviderWritesDisabled
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	if posture := (controls.View{DB: s.db}).Posture(ctx, mid.UUID()); posture.ReadOnly() {
-		return ProviderWritesDisabled(posture.Reason)
-	}
-	return nil
+	return refuseWhileReadOnly(ctx, s.db, mid.UUID())
 }
 
 // ErrProviderWritesDisabled refuses a payment while the merchant's provider
-// writes are off; ProviderWritesDisabled names why.
-var ErrProviderWritesDisabled = apperr.New(http.StatusServiceUnavailable, billing.CodeProviderWritesDisabled, "provider writes are off")
+// writes are off. Customers see it, so it never carries staff's reason.
+var ErrProviderWritesDisabled = apperr.New(http.StatusServiceUnavailable, billing.CodeProviderWritesDisabled, "the merchant is not taking payments right now")
 
-// ProviderWritesDisabled is ErrProviderWritesDisabled naming its reason.
-func ProviderWritesDisabled(reason string) error {
-	return apperr.New(http.StatusServiceUnavailable, billing.CodeProviderWritesDisabled, "provider writes are off, so the merchant takes no payment: "+reason)
+// refuseWhileReadOnly is ErrProviderWritesDisabled while merchantID's writes
+// are readonly; the posture's reason and fix go to the log, not the customer.
+func refuseWhileReadOnly(ctx context.Context, d *db.DB, merchantID uuid.UUID) error {
+	posture := (controls.View{DB: d}).Posture(ctx, merchantID)
+	if !posture.ReadOnly() {
+		return nil
+	}
+	if d.Log != nil {
+		d.Log.WarnContext(ctx, "payment refused: provider writes are off", "merchant_id", merchantID.String(), "reason", posture.Reason)
+	}
+	return ErrProviderWritesDisabled
 }
 
 // priceHasSolanaRecurring reports whether a price carries a published Solana
