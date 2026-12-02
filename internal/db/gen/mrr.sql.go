@@ -152,6 +152,7 @@ func (q *Queries) FirstLiveMRRLevels(ctx context.Context, arg FirstLiveMRRLevels
 }
 
 const latestMRRLog = `-- name: LatestMRRLog :many
+
 SELECT DISTINCT ON (l.kind) l.kind, l.occurred_at, l.currency, l.product_id, l.price_id, l.mrr, l.action, l.cancel_type, l.decided_at, l.ends_at, l.reason,
        l.risk_reason
 FROM billing.mrr_log l
@@ -179,6 +180,8 @@ type LatestMRRLogRow struct {
 	RiskReason *string
 }
 
+// MRR facts: billing.mrr_log, which internal/modules/mrrhistory alone
+// writes, each change of a subscription in the transaction that made it.
 // A subscription's latest fact of each kind, in the order they were
 // appended: what its next change is measured against, and the instant none
 // of its facts is dated before.
