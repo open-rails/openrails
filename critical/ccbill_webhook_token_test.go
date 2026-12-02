@@ -43,6 +43,17 @@ func ccbillTokenWorld(t *testing.T, declare func(w *world, psp *openrails.CCBill
 // address forwardedFor names ("" the loopback proxy itself).
 func ccbillTokenNotice(t *testing.T, a *authorityWorld, rail, token, forwardedFor, eventType string, fields map[string]any) (int, string) {
 	t.Helper()
+	headers := map[string]string{}
+	if forwardedFor != "" {
+		headers["X-Forwarded-For"] = forwardedFor
+	}
+	return ccbillNoticeWithHeaders(t, a, rail, token, headers, eventType, fields)
+}
+
+// ccbillNoticeWithHeaders is ccbillTokenNotice with the request's proxy
+// headers given whole.
+func ccbillNoticeWithHeaders(t *testing.T, a *authorityWorld, rail, token string, headers map[string]string, eventType string, fields map[string]any) (int, string) {
+	t.Helper()
 	body := map[string]any{"clientAccnum": "999999", "clientSubacc": "0000", "timestamp": a.clock.Now().UTC().Format(time.DateTime)}
 	for k, v := range fields {
 		body[k] = v
@@ -56,8 +67,8 @@ func ccbillTokenNotice(t *testing.T, a *authorityWorld, rail, token, forwardedFo
 	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, a.server.URL+path+"?eventType="+eventType, bytes.NewReader(raw))
 	require.NoError(t, err)
 	r.Header.Set("Content-Type", "application/json")
-	if forwardedFor != "" {
-		r.Header.Set("X-Forwarded-For", forwardedFor)
+	for name, value := range headers {
+		r.Header.Set(name, value)
 	}
 	response, err := a.server.Client().Do(r)
 	require.NoError(t, err)
@@ -178,6 +189,23 @@ func TestCCBillWebhookToken(t *testing.T) {
 		status, body = ccbillTokenNotice(t, a, "ccbill", ccbillToken, fromCCBill, "UserReactivationProbe", nil)
 		require.Equal(t, http.StatusOK, status, body)
 		require.Equal(t, []uuid.UUID{ids["ccbill-live"]}, webhookAccepted(t, a.world))
+	})
+	t.Run("OR-J28-S24/through-cloudflare-the-source-address-is-cf-connecting-ip-never-a-written-x-forwarded-for", func(t *testing.T) {
+		a := ccbillTokenWorld(t, func(w *world, psp *openrails.CCBillPSP) {
+			psp.WebhookToken = ccbillToken
+			w.deps.ProviderEndpoints.CCBillWebhookSources = nil // CCBill's published ranges
+		})
+		const fromCCBill = "64.38.212.10"
+		// A Worker sends through Cloudflare, writing CCBill's address into
+		// X-Forwarded-For; Cloudflare appends its edge and writes the
+		// Worker's own address into CF-Connecting-IP.
+		status, body := ccbillNoticeWithHeaders(t, a, "ccbill", ccbillToken, map[string]string{
+			"X-Forwarded-For": viaCloudflare(fromCCBill), "CF-Connecting-IP": "2a06:98c0:3600::103"}, "UserReactivationProbe", nil)
+		require.Equal(t, http.StatusForbidden, status, "an address the sender wrote is not where the delivery came from: %s", body)
+		require.Empty(t, webhookAccepted(t, a.world))
+		status, body = ccbillNoticeWithHeaders(t, a, "ccbill", ccbillToken, map[string]string{
+			"X-Forwarded-For": viaCloudflare(fromCCBill), "CF-Connecting-IP": fromCCBill}, "UserReactivationProbe", nil)
+		require.Equal(t, http.StatusOK, status, "CCBill's own delivery through Cloudflare is taken: %s", body)
 	})
 	t.Run("OR-J28-S23/rotating-the-webhook-token-over-the-api-keeps-the-old-one-for-its-overlap", func(t *testing.T) {
 		const next = "critical-ccbill-rotated-token-0123456789"
