@@ -41,6 +41,31 @@ async function applied(page: Page, kind: string) {
   return n
 }
 
+test("console-previews-a-book-and-applies-the-reviewed-file", async ({ page }) => {
+  const fx = await fixture<{ book: unknown }>(page)
+  await open(page, "/data/provider-imports")
+  await page.getByRole("button", { name: "Import your data" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByLabel("Billing book").setInputFiles({
+    name: "book.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(fx.book)),
+  })
+  await dialog.getByRole("button", { name: "Preview import" }).click()
+  const count = (label: string) =>
+    dialog.getByText(label, { exact: true }).locator("..").locator("dd")
+  await expect(count("Would create")).toHaveText("1")
+  await expect(count("Blocked")).toHaveText("1")
+  await dialog.getByText("Review blocked items").click()
+  await expect(dialog.getByText("needs-price", { exact: true })).toBeVisible()
+  await expect(dialog.getByText(/price not found/)).toBeVisible()
+  await act(page, "assert-preview-rolled-back")
+
+  await dialog.getByRole("button", { name: "Apply import" }).click()
+  await expect(count("Created")).toHaveText("1")
+  await expect(count("Blocked")).toHaveText("1")
+})
+
 test("console-pull-link-map-apply-lands-once", async ({ page }) => {
   const fx = await fixture<{ carol: string; vault: string; gold: string }>(page)
   await open(page, "/data/provider-imports")

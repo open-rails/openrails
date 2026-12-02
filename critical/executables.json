@@ -3766,6 +3766,21 @@
     ],
     "OR-J61-S34": [
       "TestBookAccess/OR-J61-S34/an-imported-ccbill-cancel-ends-at-ccbills-expiry"
+    ],
+    "OR-J61-S35": [
+      "TestImportBook/OR-J61-S35/exact-subscription-inputs-replay-in-any-order"
+    ],
+    "OR-J61-S36": [
+      "TestImportBook/OR-J61-S36/preview-reports-the-apply-and-rolls-back-every-row"
+    ],
+    "OR-J61-S37": [
+      "TestImportPreviewBrowser/OR-J61-S37/console-previews-a-book-and-applies-the-reviewed-file"
+    ],
+    "OR-J61-S38": [
+      "TestImportBook/OR-J61-S38/an-older-book-fills-only-what-a-newer-declaration-left-unrecorded"
+    ],
+    "OR-J38-S102": [
+      "TestPSPImport/OR-J38-S102/exact-ccbill-identities-stay-in-their-provider-accounts"
     ]
   }
 }

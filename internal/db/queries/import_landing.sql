@@ -58,13 +58,17 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(subscr
 -- What a book owns of ended subscriptions: why they ended, the customer's
 -- feedback and when the cancel was decided, as the book records them; and,
 -- on a row no read of its provider has settled or dated paid through (an
--- access change), when it ended. A decision never lands after the end.
+-- access change), when it ended. A decision never lands after the end. A
+-- book older than the row's latest declaration (older) moves no end and, as
+-- a pending end would, fills only a reason the row lacks (provider, unknown),
+-- missing feedback (the provider-confirmed note is none) and a missing
+-- decision date; a chargeback keeps all its own.
 WITH book AS (
-    SELECT r.id, r.ended_at, r.canceled_at, r.cancel_type, r.cancel_feedback
-    FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
+    SELECT r.id, r.ended_at, r.canceled_at, r.cancel_type, r.cancel_feedback, COALESCE(r.older, false) AS older
+    FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text, older boolean)
 ), ended AS (
-    SELECT s.id, e.cancel_type, e.cancel_feedback, e.canceled_at,
-        CASE WHEN s.provider_read_at IS NULL AND e.ended_at IS NOT NULL AND e.ended_at >= COALESCE(e.canceled_at, s.canceled_at, e.ended_at)
+    SELECT s.id, e.cancel_type, e.cancel_feedback, e.canceled_at, e.older,
+        CASE WHEN NOT e.older AND s.provider_read_at IS NULL AND e.ended_at IS NOT NULL AND e.ended_at >= COALESCE(e.canceled_at, s.canceled_at, e.ended_at)
                 AND NOT EXISTS (SELECT 1 FROM billing.subscription_changes c
                     WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'access')
             THEN e.ended_at ELSE s.ended_at END AS ended_at
@@ -73,10 +77,18 @@ WITH book AS (
 ), n AS (
     SELECT s.id,
         -- A chargeback's end is never another kind's.
-        CASE WHEN x.cancel_type <> '' AND s.cancel_type IS DISTINCT FROM 'chargeback' THEN x.cancel_type ELSE s.cancel_type END AS cancel_type,
-        CASE WHEN x.cancel_feedback <> '' THEN x.cancel_feedback ELSE s.cancel_feedback END AS cancel_feedback,
+        CASE WHEN COALESCE(x.cancel_type, '') = '' OR s.cancel_type = 'chargeback' THEN s.cancel_type
+            WHEN NOT x.older THEN x.cancel_type
+            WHEN x.cancel_type <> 'unknown' AND (s.cancel_type IS NULL OR s.cancel_type IN ('provider', 'unknown')) THEN x.cancel_type
+            ELSE s.cancel_type END AS cancel_type,
+        CASE WHEN COALESCE(x.cancel_feedback, '') = '' THEN s.cancel_feedback
+            WHEN NOT x.older THEN x.cancel_feedback
+            WHEN s.cancel_type IS DISTINCT FROM 'chargeback' AND (s.cancel_feedback IS NULL OR starts_with(s.cancel_feedback, sqlc.arg(note)::text)) THEN x.cancel_feedback
+            ELSE s.cancel_feedback END AS cancel_feedback,
         x.ended_at,
-        CASE WHEN x.canceled_at IS NOT NULL AND x.canceled_at <= COALESCE(x.ended_at, x.canceled_at) THEN x.canceled_at ELSE s.canceled_at END AS canceled_at
+        CASE WHEN x.canceled_at IS NULL OR x.canceled_at > COALESCE(x.ended_at, x.canceled_at) THEN s.canceled_at
+            WHEN NOT x.older OR s.canceled_at IS NULL AND s.cancel_type IS DISTINCT FROM 'chargeback' THEN x.canceled_at
+            ELSE s.canceled_at END AS canceled_at
     FROM billing.subscriptions s JOIN ended x ON x.id = s.id
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 )

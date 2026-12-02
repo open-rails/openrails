@@ -3217,6 +3217,7 @@ CREATE TABLE billing.import_records (
     manual_customer_id uuid,
     manual_price_id uuid,
     pending_end jsonb CHECK (jsonb_typeof(pending_end) = 'object'),
+    applied_as_of timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
@@ -3235,6 +3236,7 @@ CREATE TABLE billing.import_records (
     CONSTRAINT import_records_pending_end_subscription_check CHECK (pending_end IS NULL OR (kind = 'subscription' AND object_id IS NOT NULL))
 );
 COMMENT ON TABLE billing.import_records IS 'One row per imported source record (customer, subscription, card, grant...): what it became in OpenRails and its state, kept across import runs.';
+COMMENT ON COLUMN billing.import_records.applied_as_of IS 'Evidence time of the latest applied declaration of a subscription.';
 COMMENT ON COLUMN billing.import_records.object_id IS 'What the record landed as: a subscription, payment method, access window or customer.';
 COMMENT ON COLUMN billing.import_records.facts IS 'A roster record''s identity facts (email, username, order id, vault ids), read by its rules.';
 COMMENT ON COLUMN billing.import_records.manual_customer_id IS 'The customer the merchant linked a roster record to by hand; it wins over every rule.';

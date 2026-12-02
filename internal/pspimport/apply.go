@@ -225,7 +225,7 @@ func (l *lander) declare(groups []customerGroup) (billing.DeclaredBilling, []uui
 		if err := l.declarePSPCustomer(&book, customer, g.records); err != nil {
 			return book, nil, nil, err
 		}
-		rebills := rebillsOf(g.records)
+		rebills := rebillsOf(l.scope.Rail, g.records)
 		for _, r := range g.records {
 			if r.State != string(billing.PSPImportLinked) {
 				continue
@@ -242,7 +242,7 @@ func (l *lander) declare(groups []customerGroup) (billing.DeclaredBilling, []uui
 				}
 				customers = append(customers, r.ID)
 			case billing.PSPImportSubscription:
-				sub, reason, err := l.subscription(customer, r, rebills[refOf(r)])
+				sub, reason, err := l.subscription(customer, r, rebills[rails.SubscriptionKey(l.scope.Rail, refOf(r))])
 				if err != nil {
 					return book, nil, nil, err
 				}
@@ -380,7 +380,7 @@ type rebills struct {
 }
 
 // rebillsOf is each subscription's latest rebills.
-func rebillsOf(records []gen.BillingImportRecord) map[string]rebills {
+func rebillsOf(rail string, records []gen.BillingImportRecord) map[string]rebills {
 	out := map[string]rebills{}
 	for _, r := range records {
 		if r.Kind != string(billing.PSPImportTransaction) || r.SubscriptionRef == nil {
@@ -390,7 +390,7 @@ func rebillsOf(records []gen.BillingImportRecord) map[string]rebills {
 		if json.Unmarshal(r.Data, &data) != nil || data.Decimal == "" || data.Type != "sale" || !data.Success {
 			continue
 		}
-		ref, at := *r.SubscriptionRef, data.OccurredAt
+		ref, at := rails.SubscriptionKey(rail, *r.SubscriptionRef), data.OccurredAt
 		switch rb := out[ref]; {
 		case at.After(rb.at):
 			out[ref] = rebills{decimal: data.Decimal, at: at, previousAt: rb.at}

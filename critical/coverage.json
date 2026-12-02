@@ -5856,6 +5856,31 @@
       "id": "OR-J61-S34",
       "journey": "J61",
       "name": "An imported CCBill cancel whose book ends far past CCBill's expiry ends at that expiry once DataLink's history lists its cancellation: its access and its own end move there and its churn is dated there once its signup dates its start, the book's end is kept, the change log records it and the read's finding lists it; the same book again moves nothing back, and nothing is written to CCBill"
+    },
+    {
+      "id": "OR-J61-S35",
+      "journey": "J61",
+      "name": "Exact provider subscription identity coalesces aliases and retries, refuses conflicting declarations regardless of order, and an older book leaves the newer facts intact"
+    },
+    {
+      "id": "OR-J61-S36",
+      "journey": "J61",
+      "name": "A book preview reports the apply result, including blocked rows, and leaves billing data and background jobs untouched"
+    },
+    {
+      "id": "OR-J61-S37",
+      "journey": "J61",
+      "name": "The merchant console previews an uploaded billing book without creating subscriptions and applies the exact reviewed file on confirmation"
+    },
+    {
+      "id": "OR-J61-S38",
+      "journey": "J61",
+      "name": "A book older than a subscription's latest applied declaration moves no end and ends nothing: it fills only the reason, feedback and decision date that declaration left unrecorded, keeps its end of a live row pending for its provider's end without a conflict, changes nothing when replayed, and a newer book still replaces what the book owns"
+    },
+    {
+      "id": "OR-J38-S102",
+      "journey": "J38",
+      "name": "The same canonical CCBill subscription ID on two subaccounts lands separately and replay preserves each account's subscription, provider spelling and import record"
     }
   ]
 }

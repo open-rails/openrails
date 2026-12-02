@@ -44,7 +44,7 @@ func TestCCBillAccountingAmountBoundsImportPrice(t *testing.T) {
 		Kind: string(billing.PSPImportTransaction), ProviderRef: new(receipt.TransactionID), ID: uuid.New(), SubscriptionRef: new(subRef),
 		State: string(billing.PSPImportLinked), Data: marshal(receipt),
 	}
-	observed := rebillsOf([]gen.BillingImportRecord{txn})[subRef]
+	observed := rebillsOf("ccbill", []gen.BillingImportRecord{txn})["123"]
 
 	// USD digits never select a EUR price, from a rebill or a signup.
 	l.pspPrices = map[uuid.UUID]priceTerms{us: usd, eu: eur}

@@ -16,6 +16,15 @@ import (
 // is the credential's. A book is a batch keyed by source ids; the body cap
 // bounds a batch.
 func ImportDeclaredBilling(r *httprequest.Request) {
+	importDeclaredBilling(r, false)
+}
+
+// PreviewDeclaredBilling computes the same outcomes and rolls the landing back.
+func PreviewDeclaredBilling(r *httprequest.Request) {
+	importDeclaredBilling(r, true)
+}
+
+func importDeclaredBilling(r *httprequest.Request, preview bool) {
 	var book billingimport.DeclaredBilling
 	if !r.BindJSON(&book) {
 		return
@@ -43,6 +52,7 @@ func ImportDeclaredBilling(r *httprequest.Request) {
 		MerchantID: mid,
 		Book:       book,
 		Clock:      r.Clock,
+		Preview:    preview,
 	})
 	if err != nil {
 		writeRefusal(r, err, "billing import failed")

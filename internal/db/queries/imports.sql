@@ -21,24 +21,36 @@ SELECT * FROM billing.import_records
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = sqlc.arg(kind)::text AND source_id = ANY(sqlc.arg(source_ids)::text[]);
 
 -- name: UpsertImportOutcomes :exec
--- Each source id's outcome in this run. A refused row keeps what an earlier
--- run landed, an unresolved one stays so until a read settles it; a roster
--- record keeps what it staged.
-INSERT INTO billing.import_records AS r (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, pending_end)
+-- A refused row keeps its landed object. A host book leaves a roster record
+-- with the run that staged it. An unresolved row waits for its provider read.
+INSERT INTO billing.import_records AS r (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, pending_end, applied_as_of)
 SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(import_id)::uuid, o.kind, o.source_id, NULLIF(o.psp_id, '00000000-0000-0000-0000-000000000000'::uuid),
     NULLIF(o.provider_ref, ''), NULLIF(o.customer_id, '00000000-0000-0000-0000-000000000000'::uuid),
-    NULLIF(o.object_id, '00000000-0000-0000-0000-000000000000'::uuid), o.state, NULLIF(o.reason, ''), NULLIF(o.pending_end, '')::jsonb
+    NULLIF(o.object_id, '00000000-0000-0000-0000-000000000000'::uuid), o.state, NULLIF(o.reason, ''), NULLIF(o.pending_end, '')::jsonb,
+    NULLIF(o.observed_at, '')::timestamptz
 FROM unnest(sqlc.arg(kinds)::text[], sqlc.arg(source_ids)::text[], sqlc.arg(psp_ids)::uuid[], sqlc.arg(provider_refs)::text[],
-    sqlc.arg(customer_ids)::uuid[], sqlc.arg(object_ids)::uuid[], sqlc.arg(states)::text[], sqlc.arg(reasons)::text[], sqlc.arg(pending_ends)::text[])
-    AS o(kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, pending_end)
-ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id,
+    sqlc.arg(customer_ids)::uuid[], sqlc.arg(object_ids)::uuid[], sqlc.arg(states)::text[], sqlc.arg(reasons)::text[],
+    sqlc.arg(pending_ends)::text[], sqlc.arg(observed_ats)::text[])
+    AS o(kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, pending_end, observed_at)
+ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET
+    import_id = CASE WHEN sqlc.arg(book)::boolean AND r.kind = 'subscription' AND r.data IS NOT NULL THEN r.import_id ELSE EXCLUDED.import_id END,
     psp_id = COALESCE(EXCLUDED.psp_id, r.psp_id), provider_ref = COALESCE(EXCLUDED.provider_ref, r.provider_ref),
     customer_id = COALESCE(EXCLUDED.customer_id, r.customer_id),
     object_id = CASE WHEN EXCLUDED.state = 'blocked' THEN r.object_id ELSE EXCLUDED.object_id END,
     state = CASE WHEN EXCLUDED.state = 'blocked' AND r.object_id IS NOT NULL THEN r.state
         WHEN r.state = 'unresolved' AND EXCLUDED.state IN ('awaiting_schedule', 'awaiting_read') THEN r.state ELSE EXCLUDED.state END,
     reason = CASE WHEN r.state = 'unresolved' AND EXCLUDED.state IN ('awaiting_schedule', 'awaiting_read') THEN COALESCE(EXCLUDED.reason, r.reason) ELSE EXCLUDED.reason END,
-    pending_end = COALESCE(EXCLUDED.pending_end, r.pending_end), updated_at = now();
+    pending_end = COALESCE(EXCLUDED.pending_end, r.pending_end), applied_as_of = GREATEST(EXCLUDED.applied_as_of, r.applied_as_of), updated_at = now()
+WHERE NOT (sqlc.arg(book)::boolean AND EXCLUDED.state = 'blocked' AND r.data IS NOT NULL)
+    AND ROW(r.import_id, r.psp_id, r.provider_ref, r.customer_id, r.object_id, r.state, r.reason, r.pending_end, r.applied_as_of)
+    IS DISTINCT FROM ROW(
+        CASE WHEN sqlc.arg(book)::boolean AND r.kind = 'subscription' AND r.data IS NOT NULL THEN r.import_id ELSE EXCLUDED.import_id END,
+        COALESCE(EXCLUDED.psp_id, r.psp_id), COALESCE(EXCLUDED.provider_ref, r.provider_ref), COALESCE(EXCLUDED.customer_id, r.customer_id),
+        CASE WHEN EXCLUDED.state = 'blocked' THEN r.object_id ELSE EXCLUDED.object_id END,
+        CASE WHEN EXCLUDED.state = 'blocked' AND r.object_id IS NOT NULL THEN r.state
+            WHEN r.state = 'unresolved' AND EXCLUDED.state IN ('awaiting_schedule', 'awaiting_read') THEN r.state ELSE EXCLUDED.state END,
+        CASE WHEN r.state = 'unresolved' AND EXCLUDED.state IN ('awaiting_schedule', 'awaiting_read') THEN COALESCE(EXCLUDED.reason, r.reason) ELSE EXCLUDED.reason END,
+        COALESCE(EXCLUDED.pending_end, r.pending_end), GREATEST(EXCLUDED.applied_as_of, r.applied_as_of));
 
 -- name: CreatePSPImport :one
 INSERT INTO billing.imports (merchant_id, kind, psp_id, rail, status, history_since, rules, imported, updated, skipped, blocked)
@@ -127,24 +139,28 @@ ORDER BY kind, state;
 -- what the provider says and takes the record into this import; links and
 -- outcomes are kept.
 INSERT INTO billing.import_records AS prior (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_ref, subscription_ref, occurred_at, facts, data, state)
-SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(import_id)::uuid, r.kind, sqlc.arg(psp_id)::uuid::text || ':' || r.ref, sqlc.arg(psp_id)::uuid, r.ref,
+SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(import_id)::uuid, r.kind, sqlc.arg(psp_id)::uuid::text || ':' ||
+    CASE WHEN r.kind = 'subscription' THEN billing.rail_subscription_key(p.rail, r.ref) ELSE r.ref END, sqlc.arg(psp_id)::uuid, r.ref,
     NULLIF(r.customer_ref, ''), NULLIF(r.subscription_ref, ''), NULLIF(r.occurred_at, '0001-01-01 00:00:00+00'::timestamptz), r.facts, r.data, 'unmatched'
 FROM unnest(sqlc.arg(kinds)::text[], sqlc.arg(refs)::text[], sqlc.arg(customer_refs)::text[], sqlc.arg(subscription_refs)::text[],
     sqlc.arg(occurred_ats)::timestamptz[], sqlc.arg(facts)::jsonb[], sqlc.arg(data)::jsonb[])
     AS r(kind, ref, customer_ref, subscription_ref, occurred_at, facts, data)
-ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id, customer_ref = EXCLUDED.customer_ref,
+JOIN billing.psps p ON p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(psp_id)::uuid
+ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id, provider_ref = EXCLUDED.provider_ref, customer_ref = EXCLUDED.customer_ref,
     subscription_ref = EXCLUDED.subscription_ref, occurred_at = EXCLUDED.occurred_at, facts = EXCLUDED.facts, data = EXCLUDED.data, updated_at = now();
 
 -- name: MergePSPImportRecords :exec
 -- Facts a provider states across several reads (a CCBill member's signup,
 -- then its end) fill one record: each read's keys replace only their own.
 INSERT INTO billing.import_records AS prior (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_ref, subscription_ref, occurred_at, facts, data, state)
-SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(import_id)::uuid, r.kind, sqlc.arg(psp_id)::uuid::text || ':' || r.ref, sqlc.arg(psp_id)::uuid, r.ref,
+SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(import_id)::uuid, r.kind, sqlc.arg(psp_id)::uuid::text || ':' ||
+    CASE WHEN r.kind = 'subscription' THEN billing.rail_subscription_key(p.rail, r.ref) ELSE r.ref END, sqlc.arg(psp_id)::uuid, r.ref,
     NULLIF(r.customer_ref, ''), NULLIF(r.subscription_ref, ''), NULLIF(r.occurred_at, '0001-01-01 00:00:00+00'::timestamptz), r.facts, r.data, 'unmatched'
 FROM unnest(sqlc.arg(kinds)::text[], sqlc.arg(refs)::text[], sqlc.arg(customer_refs)::text[], sqlc.arg(subscription_refs)::text[],
     sqlc.arg(occurred_ats)::timestamptz[], sqlc.arg(facts)::jsonb[], sqlc.arg(data)::jsonb[])
     AS r(kind, ref, customer_ref, subscription_ref, occurred_at, facts, data)
-ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id,
+JOIN billing.psps p ON p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(psp_id)::uuid
+ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id, provider_ref = EXCLUDED.provider_ref,
     customer_ref = COALESCE(EXCLUDED.customer_ref, prior.customer_ref),
     subscription_ref = COALESCE(EXCLUDED.subscription_ref, prior.subscription_ref),
     occurred_at = COALESCE(EXCLUDED.occurred_at, prior.occurred_at),

@@ -1,5 +1,5 @@
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
-import { useAdminServices } from "#orck/admin/context"
+import { useAdminContext, useAdminServices } from "#orck/admin/context"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Link, useSearchParams } from "#orck/admin/router"
@@ -32,6 +32,7 @@ import { formatDate } from "#orck/admin/lib/format"
 import { pspSubtitle, railName } from "#orck/admin/lib/psp-words"
 import type { PSPImport, ProviderRead } from "#orck/client/generated/wire"
 import { recordCount } from "./progress"
+import { BookImportDialog } from "./book-import"
 import {
   ProgressText,
   RECORD_STATES,
@@ -51,6 +52,7 @@ export function ImportsPage() {
 function Imports() {
   const { text } = useAdminUI()
   const { importQueries } = useAdminServices()
+  const { activeMerchant } = useAdminContext()
   const canUpdate = useMerchantConfigUpdates()
   const [params] = useSearchParams()
   const focus = params.get("psp") ?? undefined
@@ -65,6 +67,7 @@ function Imports() {
     )
   )
   const [reading, setReading] = React.useState<{ psp?: string }>()
+  const [bookImport, setBookImport] = React.useState(false)
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -77,9 +80,14 @@ function Imports() {
           </p>
         </div>
         {canUpdate && (
-          <Button onClick={() => setReading({ psp: focus })}>
-            <AdminMessage id="Read now" />
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setBookImport(true)}>
+              <AdminMessage id="Import your data" />
+            </Button>
+            <Button onClick={() => setReading({ psp: focus })}>
+              <AdminMessage id="Read now" />
+            </Button>
+          </div>
         )}
       </div>
       <section
@@ -167,6 +175,12 @@ function Imports() {
         <ReadNowDialog
           psp={reading.psp}
           onClose={() => setReading(undefined)}
+        />
+      )}
+      {canUpdate && bookImport && (
+        <BookImportDialog
+          key={activeMerchant.id}
+          onClose={() => setBookImport(false)}
         />
       )}
     </div>

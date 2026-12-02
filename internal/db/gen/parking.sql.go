@@ -156,7 +156,7 @@ const getParkBacklog = `-- name: GetParkBacklog :one
 SELECT i.id AS import_id, i.status, COALESCE(r.state, '')::text AS staged_state
 FROM billing.imports i
 LEFT JOIN billing.import_records r ON r.merchant_id = i.merchant_id AND r.import_id = i.id
-    AND r.kind = 'subscription' AND r.source_id = i.psp_id::text || ':' || $1::text
+    AND r.kind = 'subscription' AND r.source_id = i.psp_id::text || ':' || billing.rail_subscription_key(i.rail, $1::text)
 WHERE i.merchant_id = $2::uuid AND i.psp_id = $3::uuid AND i.kind = 'roster'
   AND i.status <> 'failed'
 ORDER BY i.created_at DESC, i.id DESC

@@ -616,7 +616,7 @@ func TestPSPImport(t *testing.T) {
 		member := func(u authtest.User, rebill string) string {
 			id := iw.ccbill.AddMember(ccbillmock.Member{Username: u.Username, Email: u.Email, Signup: signup, Rebill: &next})
 			if rebill != "" {
-				iw.ccbill.AddRebill(ccbillmock.Rebill{SubscriptionID: id, At: rebilled, Amount: rebill})
+				iw.ccbill.AddRebill(ccbillmock.Rebill{SubscriptionID: "0" + id, At: rebilled, Amount: rebill})
 			}
 			return id
 		}
@@ -660,7 +660,7 @@ func TestPSPImport(t *testing.T) {
 		}
 		var rebill billing.PSPImportRecord
 		for _, r := range recs {
-			if r.Kind == billing.PSPImportTransaction && r.SubscriptionRef != nil && *r.SubscriptionRef == m23 {
+			if r.Kind == billing.PSPImportTransaction && r.SubscriptionRef != nil && *r.SubscriptionRef == "0"+m23 {
 				rebill = r
 			}
 		}
@@ -1167,14 +1167,16 @@ func TestPSPImport(t *testing.T) {
 			_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{"member:" + key}})
 			require.NoError(t, err)
 		}
+		prices := map[string]billing.PriceID{}
 		for _, p := range []billing.CreateProviderPriceParams{
 			{ProductKey: "gold", Key: "nmi-gold", PSP: "nmi", PlanID: "gold", Archived: true},
 			{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic", Archived: true},
 			{ProductKey: "premium", Key: "ccbill-23", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023",
 				UnitAmount: ptr(int64(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true},
 		} {
-			_, err := iw.api.CreateProviderPrice(t.Context(), p)
+			price, err := iw.api.CreateProviderPrice(t.Context(), p)
 			require.NoError(t, err)
+			prices[p.PSP] = price.ID
 		}
 		type landed struct{ subscriptions, methods int }
 		members := map[string]billing.CustomerID{"nmi": customerOf(iw.alice), "stripe": customerOf(iw.bob), "ccbill": customerOf(carol)}
@@ -1204,7 +1206,15 @@ func TestPSPImport(t *testing.T) {
 				}
 			}
 		}
+		bookFirst, err := iw.api.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: iw.clock.Now(), Subscriptions: []billing.DeclaredSubscription{
+			{SourceID: "host-first", Customer: members["nmi"], Price: prices["nmi"], Rail: billing.RailNMI,
+				PSP: billing.PSPRef{Key: "nmi"}, RailSubscriptionID: gold},
+		}})
+		require.NoError(t, err)
+		require.Equal(t, []string{"host-first"}, bookFirst.Imported)
+		firstID := onlySubscription(t, iw.alpha, members["nmi"]).ID
 		applyAll(imports)
+		require.Equal(t, firstID, onlySubscription(t, iw.alpha, members["nmi"]).ID, "the roster takes the subscription the host book applied")
 		want := map[string]landed{"nmi": {1, 1}, "stripe": {1, 1}, "ccbill": {1, 0}}
 		require.Equal(t, want, book())
 		iw.settled(t, imports["nmi"], gold)
@@ -1221,6 +1231,49 @@ func TestPSPImport(t *testing.T) {
 			}
 		}
 
+		// A host's source IDs and CCBill's alternate spelling are independent
+		// of the provider key. The same subscriptions keep their staged rows.
+		hostBook := billing.DeclaredBilling{AsOf: iw.clock.Now()}
+		before := map[string]billing.SubscriptionID{}
+		providerRefs := map[string]string{}
+		for _, key := range keys {
+			subscriptions := iw.subscriptions(t, members[key])
+			require.Len(t, subscriptions, 1)
+			sub := subscriptions[0]
+			require.NotNil(t, sub.RailSubscriptionID)
+			before[key] = sub.ID
+			providerRefs[key] = *sub.RailSubscriptionID
+			ref := *sub.RailSubscriptionID
+			if key == "ccbill" {
+				ref = "0" + ref
+			}
+			hostBook.Subscriptions = append(hostBook.Subscriptions, billing.DeclaredSubscription{
+				SourceID: "host-" + key, Customer: members[key], Price: prices[key], Rail: billing.Rail(key),
+				PSP: billing.PSPRef{Key: key}, RailSubscriptionID: ref,
+			})
+		}
+		res, err := iw.api.ImportBilling(t.Context(), hostBook)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"host-nmi", "host-stripe", "host-ccbill"}, res.Skipped)
+		require.Empty(t, res.Imported)
+		require.Empty(t, res.Blocked)
+		assertReceipt := func(runs map[string]billing.PSPImportID) {
+			t.Helper()
+			for _, key := range keys {
+				subs := iw.subscriptions(t, members[key])
+				require.Len(t, subs, 1)
+				require.Equal(t, before[key], subs[0].ID)
+				require.Equal(t, providerRefs[key], *subs[0].RailSubscriptionID)
+				var count, staged int
+				require.NoError(t, iw.pool.QueryRow(t.Context(), "SELECT count(*), count(*) FILTER (WHERE import_id = $3 AND data IS NOT NULL) FROM "+
+					pgx.Identifier{iw.schema, "import_records"}.Sanitize()+" WHERE merchant_id = $1 AND object_id = $2 AND kind = 'subscription'",
+					iw.alpha.MerchantID().UUID(), before[key].UUID(), runs[key].UUID()).Scan(&count, &staged))
+				require.Equal(t, 1, count, "%s has one exact import record", key)
+				require.Equal(t, 1, staged, "%s row retains roster review data and ownership", key)
+			}
+		}
+		assertReceipt(imports)
+
 		applyAll(imports)
 		require.Equal(t, want, book(), "relinking and applying again lands nothing twice")
 		later := map[string]billing.PSPImportID{}
@@ -1229,6 +1282,41 @@ func TestPSPImport(t *testing.T) {
 		}
 		applyAll(later)
 		require.Equal(t, want, book(), "a later import of the same PSP lands nothing it holds")
+		assertReceipt(later)
+	})
+
+	t.Run("OR-J38-S102/exact-ccbill-identities-stay-in-their-provider-accounts", func(t *testing.T) {
+		iw := bootImportWorld(t, "ccbill", "ccbill-two")
+		product, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "legacy-access", DisplayName: "Legacy access"})
+		require.NoError(t, err)
+		rows := []billing.DeclaredSubscription{
+			{SourceID: "first", Customer: customerOf(iw.alice), Product: product.ID,
+				Rail: billing.RailCCBill, PSP: billing.PSPRef{Key: "ccbill"}, RailSubscriptionID: "00000456"},
+			{SourceID: "second", Customer: customerOf(iw.bob), Product: product.ID,
+				Rail: billing.RailCCBill, PSP: billing.PSPRef{Key: "ccbill-two"}, RailSubscriptionID: "0000456"},
+		}
+		book := billing.DeclaredBilling{AsOf: iw.clock.Now(), Subscriptions: rows}
+		res, err := iw.api.ImportBilling(t.Context(), book)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"first", "second"}, res.Imported)
+		first := onlySubscription(t, iw.alpha, rows[0].Customer)
+		second := onlySubscription(t, iw.alpha, rows[1].Customer)
+		require.NotEqual(t, first.ID, second.ID)
+
+		rows[0].SourceID, rows[1].SourceID = "again-first", "again-second"
+		rows[0].RailSubscriptionID, rows[1].RailSubscriptionID = "456", "456"
+		book.Subscriptions = []billing.DeclaredSubscription{rows[1], rows[0]}
+		res, err = iw.api.ImportBilling(t.Context(), book)
+		require.NoError(t, err)
+		require.Empty(t, res.Imported)
+		require.ElementsMatch(t, []string{"again-first", "again-second"}, res.Skipped)
+		require.Equal(t, first, onlySubscription(t, iw.alpha, rows[0].Customer))
+		require.Equal(t, second, onlySubscription(t, iw.alpha, rows[1].Customer))
+		var records int
+		require.NoError(t, iw.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+
+			pgx.Identifier{iw.schema, "import_records"}.Sanitize()+" WHERE merchant_id = $1 AND kind = 'subscription'",
+			iw.alpha.MerchantID().UUID()).Scan(&records))
+		require.Equal(t, 2, records)
 	})
 
 	t.Run("OR-J38-S11/stripe-customer-attribution", func(t *testing.T) {

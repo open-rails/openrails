@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
+	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
@@ -423,6 +425,21 @@ func (im *Importer) stage(ctx context.Context, row gen.BillingImport, recs []sta
 			whole = append(whole, r)
 		}
 	}
+	rail := railOf(row)
+	// A fresh roster can report one CCBill subscription under alternate spellings.
+	// Keep the newest complete observation, with a stable spelling to break ties.
+	slices.SortStableFunc(whole, func(a, b staged) int {
+		if c := strings.Compare(stageRecordKey(rail, string(a.kind), a.ref), stageRecordKey(rail, string(b.kind), b.ref)); c != 0 {
+			return c
+		}
+		if c := b.occurredAt.Compare(a.occurredAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ref, b.ref)
+	})
+	whole = slices.CompactFunc(whole, func(a, b staged) bool {
+		return stageRecordKey(rail, string(a.kind), a.ref) == stageRecordKey(rail, string(b.kind), b.ref)
+	})
 	if err := im.stageBatches(ctx, row, whole, false); err != nil {
 		return err
 	}
@@ -433,14 +450,10 @@ func (im *Importer) stageBatches(ctx context.Context, row gen.BillingImport, rec
 	for start := 0; start < len(recs); start += stageBatch {
 		chunk := recs[start:min(start+stageBatch, len(recs))]
 		p := gen.UpsertPSPImportRecordsParams{MerchantID: row.MerchantID, ImportID: row.ID, PspID: pspOf(row)}
-		seen := map[string]bool{}
 		for _, r := range chunk {
-			key := string(r.kind) + "\x1f" + r.ref
-			// A merged record may take several reads in one batch.
-			if r.ref == "" || seen[key] && !merge {
+			if r.ref == "" {
 				continue
 			}
-			seen[key] = true
 			f, err := json.Marshal(r.facts)
 			if err != nil {
 				return err
@@ -458,7 +471,7 @@ func (im *Importer) stageBatches(ctx context.Context, row gen.BillingImport, rec
 		}
 		var err error
 		if merge {
-			err = im.mergeRecords(ctx, gen.MergePSPImportRecordsParams(p))
+			err = im.mergeRecords(ctx, railOf(row), gen.MergePSPImportRecordsParams(p))
 		} else {
 			err = im.DB.Gen(ctx).UpsertPSPImportRecords(ctx, p)
 		}
@@ -469,13 +482,20 @@ func (im *Importer) stageBatches(ctx context.Context, row gen.BillingImport, rec
 	return nil
 }
 
+func stageRecordKey(rail, kind, ref string) string {
+	if kind == string(billing.PSPImportSubscription) {
+		ref = rails.SubscriptionKey(rail, ref)
+	}
+	return kind + "\x1f" + ref
+}
+
 // mergeRecords merges partial reads one at a time where a batch names a
 // record twice: one INSERT cannot touch a row twice.
-func (im *Importer) mergeRecords(ctx context.Context, p gen.MergePSPImportRecordsParams) error {
+func (im *Importer) mergeRecords(ctx context.Context, rail string, p gen.MergePSPImportRecordsParams) error {
 	for from := 0; from < len(p.Refs); {
 		seen, to := map[string]bool{}, from
 		for ; to < len(p.Refs); to++ {
-			key := p.Kinds[to] + "\x1f" + p.Refs[to]
+			key := stageRecordKey(rail, p.Kinds[to], p.Refs[to])
 			if seen[key] {
 				break
 			}
