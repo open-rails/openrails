@@ -4837,6 +4837,7 @@ pkg openrails/catalog, type Application struct
 pkg openrails/catalog, type Application struct, DefaultEntitlements Field[[]string] `json:"default_entitlements,omitzero"`
 pkg openrails/catalog, type Application struct, EntitlementReplacements []EntitlementReplacement `json:"entitlement_replacements,omitempty"`
 pkg openrails/catalog, type Application struct, ExpectedCatalogRevision *int64 `json:"expected_catalog_revision,omitempty"`
+pkg openrails/catalog, type Application struct, Ignored []string `json:"-"`
 pkg openrails/catalog, type Application struct, Limits map[string]ApplyLimit `json:"limits,omitempty"`
 pkg openrails/catalog, type Application struct, Meters map[string]ApplyMeter `json:"meters,omitempty"`
 pkg openrails/catalog, type Application struct, Products map[string]ApplyProduct `json:"products,omitempty"`
