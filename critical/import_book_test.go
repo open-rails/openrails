@@ -183,7 +183,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, "awaiting_read", c.record(t, "subscription", "sub-live").State)
 		require.Equal(t, "landed", c.record(t, "grant", "comp-1").State)
 		require.Equal(t, 1, c.count(t, "product_access", "customer_id = $2 AND revoked_at IS NULL", comped.UUID()), "the comp grants its product")
-		require.Equal(t, 2, c.count(t, "psp_reads", "true"), "what the book created is read from NMI")
+		require.Equal(t, 2, c.count(t, "psp_reads", "reason = 'import'"), "what the book created is read from NMI")
 		c.noMoney(t)
 	})
 
@@ -957,7 +957,7 @@ func TestImportBook(t *testing.T) {
 		require.False(t, runPass(t, fleet), "the hourly pass retries the unknown schedule")
 		sub := onlySubscription(t, c.a.alpha, live.customer)
 		require.Eventually(t, func() bool {
-			return c.count(t, "subscription_verifications", "subscription_id = $2 AND last_read_at = $3", sub.ID.UUID(), c.a.clock.Now()) == 1 && c.count(t, "psp_reads", "true") == 0
+			return c.count(t, "psp_reads", "subscription_id = $2 AND reason = 'unverified' AND last_read_at = $3", sub.ID.UUID(), c.a.clock.Now()) == 1
 		}, time.Minute, 100*time.Millisecond, "the verifier's due read finishes")
 		s := c.stored(t, live)
 		require.Equal(t, "unverified", s.Status, "provider absence proves no end")

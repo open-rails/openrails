@@ -232,8 +232,8 @@ func renewalRead(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], l
 	}
 	require.NoError(t, rows.Err())
 	var verification string
-	err = a.pool.QueryRow(t.Context(), "SELECT format('unverified at %s, %s reads, last at %s: %s', unverified_at, reads, last_read_at, last_error) FROM "+
-		pgx.Identifier{a.schema, "subscription_verifications"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2", a.alpha.MerchantID().UUID(), live.subs[0].UUID()).Scan(&verification)
+	err = a.pool.QueryRow(t.Context(), "SELECT format('unverified at %s, %s reads, last at %s: %s', created_at, attempts, last_read_at, last_error) FROM "+
+		pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2 AND reason = 'unverified'", a.alpha.MerchantID().UUID(), live.subs[0].UUID()).Scan(&verification)
 	if err != nil {
 		verification = err.Error()
 	}

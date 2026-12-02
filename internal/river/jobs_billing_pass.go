@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	KindBillingPass                   = "openrails.billing_pass"
-	KindSubscriptionVerificationRetry = "openrails.subscription_verification_retry"
+	KindBillingPass  = "openrails.billing_pass"
+	KindPSPReadRetry = "openrails.psp_read_retry"
 	// BillingPassInterval is the pass's cadence: what falls due waits at most
 	// this long, and a renewal's access grace covers two of them.
 	BillingPassInterval = time.Hour
@@ -159,18 +159,18 @@ func BillingPassTimeout() time.Duration {
 
 // billingScanBudgets are the scans' budgets.
 var billingScanBudgets = map[string]time.Duration{
-	KindUsageDeliverySweep:            DefaultTimeout,
-	KindUsagePosting:                  DefaultTimeout,
-	KindDunning:                       DefaultTimeout,
-	KindSubscriptionVerificationRetry: DefaultTimeout,
-	KindCreditExpiry:                  DefaultTimeout,
-	KindDelinquency:                   DefaultTimeout,
-	KindInvoiceExpiry:                 DefaultTimeout,
-	KindRevenueRecognition:            DefaultTimeout,
-	money.KindUsageInvoices:           DefaultTimeout,
-	KindStoredCardRefreshDue:          time.Hour,
-	KindOperationWakes:                DefaultTimeout,
-	KindStripeFees:                    DefaultTimeout,
+	KindUsageDeliverySweep:   DefaultTimeout,
+	KindUsagePosting:         DefaultTimeout,
+	KindDunning:              DefaultTimeout,
+	KindPSPReadRetry:         DefaultTimeout,
+	KindCreditExpiry:         DefaultTimeout,
+	KindDelinquency:          DefaultTimeout,
+	KindInvoiceExpiry:        DefaultTimeout,
+	KindRevenueRecognition:   DefaultTimeout,
+	money.KindUsageInvoices:  DefaultTimeout,
+	KindStoredCardRefreshDue: time.Hour,
+	KindOperationWakes:       DefaultTimeout,
+	KindStripeFees:           DefaultTimeout,
 }
 
 // KindStripeFees is the scan that reads the processor fees of the Stripe

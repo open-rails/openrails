@@ -49,7 +49,6 @@ var excludedTables = map[string]string{
 	"operator_findings":             "operator observations",
 	"operator_finding_records":      "operator observations: the records a finding affects",
 	"destructive_run_before_images": "unsupported byte-exact undo history; any rows refused",
-	"subscription_verifications":    "derived: re-detected from unverified subscriptions",
 	"stored_card_checks":            "derived: re-planned from subscriptions",
 	"psp_reads":                     "transient: reads waiting on a PSP; the destination's imports and reads queue their own",
 	"solana_pay_references":         "transient Solana Pay watch state; pending references refuse the archive",
@@ -94,9 +93,8 @@ var excludedColumns = map[string]string{
 	"provisioning_tokens":           "merchant_id id name declared token_sha256 last_used_at created_at",
 	"notification_issue_revisions":  "merchant_id customer_id issue_key revision withdrawn source_event",
 	"operation_log":                 "merchant_id id occurred_at actor source object_type object_id action changes reason request_id operation_id rail psp_id custodian_id subscription_id",
-	"subscription_verifications":    "merchant_id subscription_id unverified_at reads last_read_at last_error",
 	"stored_card_checks":            "merchant_id payment_method_id due_at",
-	"psp_reads":                     "merchant_id subscription_id psp_id reason due_at attempts last_error created_at updated_at",
+	"psp_reads":                     "merchant_id subscription_id psp_id reason due_at attempts last_read_at last_error created_at updated_at",
 	"imports":                       "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
 	"import_records":                "merchant_id id import_id kind source_id psp_id provider_ref customer_id object_id state reason customer_ref subscription_ref occurred_at facts data linked_via manual_customer_id manual_price_id pending_end created_at updated_at",
 	"solana_pay_references":         "merchant_id reference invoice_attempt_id kind status expires_at watch_ends_at next_poll_at signature seen_until scan_stack scan_below built_transaction built_valid_height created_at updated_at",
@@ -125,7 +123,7 @@ var omittedColumns = map[string]string{
 	// How many transactions a daily read answered is the source's own read;
 	// the destination's first daily read counts its own. page is an
 	// interrupted bulk verification's cursor: its rows stay at the source.
-	"psp_refresh_watermarks": "rows_read page",
+	"psp_refresh_watermarks": "rows_read",
 	// Credential evidence belongs to the source deployment's configuration;
 	// the destination validates and fingerprints its own.
 	// live is generated from environment.

@@ -160,80 +160,8 @@ func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merc
 	if len(byID) == 0 {
 		return nil
 	}
-	var named, vaults []string
-	for _, c := range byID {
-		if s := strings.TrimSpace(c.raw.SubscriptionID); s != "" {
-			named = append(named, s)
-		}
-		if v := c.raw.Vault(); v != "" {
-			vaults = append(vaults, v)
-		}
-	}
-	subOf := map[string]uuid.UUID{}
-	if len(named) > 0 {
-		rows, err := q.ListPSPSubscriptionsByRailID(ctx, gen.ListPSPSubscriptionsByRailIDParams{MerchantID: merchantID, PspID: psp, RailIds: named})
-		if err != nil {
-			return err
-		}
-		for _, r := range rows {
-			subOf[r.RailSubscriptionID] = r.ID
-		}
-	}
-	customerOf := map[string]uuid.UUID{}
-	var customers []uuid.UUID
-	if len(vaults) > 0 {
-		rows, err := q.ListPSPVaultCustomers(ctx, gen.ListPSPVaultCustomersParams{MerchantID: merchantID, PspID: psp, Vaults: vaults})
-		if err != nil {
-			return err
-		}
-		for _, r := range rows {
-			if _, held := customerOf[r.Vault]; !held {
-				customerOf[r.Vault] = r.CustomerID
-				customers = append(customers, r.CustomerID)
-			}
-		}
-	}
-	subsOf := map[uuid.UUID][]gen.ListCustomerPSPSubscriptionsRow{}
-	if len(customers) > 0 {
-		rows, err := q.ListCustomerPSPSubscriptions(ctx, gen.ListCustomerPSPSubscriptionsParams{MerchantID: merchantID, PspID: psp, CustomerIds: customers})
-		if err != nil {
-			return err
-		}
-		for _, r := range rows {
-			subsOf[r.CustomerID] = append(subsOf[r.CustomerID], r)
-		}
-	}
-	unknown := map[string][]string{} // schedule -> its charges, on a known customer's vault
-	unknownCustomer := map[string]uuid.UUID{}
-	var ambiguous []*nmiCharge
-	for _, id := range order {
-		c := byID[id]
-		if c == nil {
-			continue
-		}
-		c.customer = customerOf[c.raw.Vault()]
-		schedule := strings.TrimSpace(c.raw.SubscriptionID)
-		switch {
-		case schedule != "" && subOf[schedule] != uuid.Nil:
-			c.sub = subOf[schedule]
-		case schedule != "" && c.customer != uuid.Nil:
-			unknown[schedule], unknownCustomer[schedule] = append(unknown[schedule], id), c.customer
-		case c.customer != uuid.Nil:
-			for _, s := range subsOf[c.customer] {
-				if spans(s, c.at) {
-					c.candidates = append(c.candidates, s)
-				}
-			}
-			switch len(c.candidates) {
-			case 1:
-				c.sub = c.candidates[0].ID
-			case 0:
-			default:
-				ambiguous = append(ambiguous, c)
-			}
-		}
-	}
-	if err := tieByFilteredReport(ctx, client, ambiguous); err != nil {
+	unknown, unknownCustomer, err := placeNMICharges(ctx, q, client, merchantID, psp, byID, order)
+	if err != nil {
 		return err
 	}
 	bySub := map[uuid.UUID][]RemoteTransaction{}
@@ -304,6 +232,89 @@ func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merc
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return mrrhistory.Restate(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, settled, now)
 	})
+}
+
+// placeNMICharges identifies a charge by its stated schedule, the sole
+// subscription spanning it on its customer's vault, or a filtered report
+// that ties it to a candidate. Callers decide what to record.
+func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmi.NMIClient, merchantID, psp uuid.UUID, byID map[string]*nmiCharge, order []string) (map[string][]string, map[string]uuid.UUID, error) {
+	var named, vaults []string
+	for _, c := range byID {
+		if s := strings.TrimSpace(c.raw.SubscriptionID); s != "" {
+			named = append(named, s)
+		}
+		if v := c.raw.Vault(); v != "" {
+			vaults = append(vaults, v)
+		}
+	}
+	subOf := map[string]uuid.UUID{}
+	if len(named) > 0 {
+		rows, err := q.ListPSPSubscriptionsByRailID(ctx, gen.ListPSPSubscriptionsByRailIDParams{MerchantID: merchantID, PspID: psp, RailIds: named})
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, r := range rows {
+			subOf[r.RailSubscriptionID] = r.ID
+		}
+	}
+	customerOf := map[string]uuid.UUID{}
+	var customers []uuid.UUID
+	if len(vaults) > 0 {
+		rows, err := q.ListPSPVaultCustomers(ctx, gen.ListPSPVaultCustomersParams{MerchantID: merchantID, PspID: psp, Vaults: vaults})
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, r := range rows {
+			if _, held := customerOf[r.Vault]; !held {
+				customerOf[r.Vault] = r.CustomerID
+				customers = append(customers, r.CustomerID)
+			}
+		}
+	}
+	subsOf := map[uuid.UUID][]gen.ListCustomerPSPSubscriptionsRow{}
+	if len(customers) > 0 {
+		rows, err := q.ListCustomerPSPSubscriptions(ctx, gen.ListCustomerPSPSubscriptionsParams{MerchantID: merchantID, PspID: psp, CustomerIds: customers})
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, r := range rows {
+			subsOf[r.CustomerID] = append(subsOf[r.CustomerID], r)
+		}
+	}
+	unknown := map[string][]string{} // schedule -> its charges, on a known customer's vault
+	unknownCustomer := map[string]uuid.UUID{}
+	var ambiguous []*nmiCharge
+	for _, id := range order {
+		c := byID[id]
+		if c == nil {
+			continue
+		}
+		c.customer = customerOf[c.raw.Vault()]
+		schedule := strings.TrimSpace(c.raw.SubscriptionID)
+		switch {
+		case schedule != "" && subOf[schedule] != uuid.Nil:
+			c.sub = subOf[schedule]
+		case schedule != "" && c.customer != uuid.Nil:
+			unknown[schedule], unknownCustomer[schedule] = append(unknown[schedule], id), c.customer
+		case c.customer != uuid.Nil:
+			for _, s := range subsOf[c.customer] {
+				if spans(s, c.at) {
+					c.candidates = append(c.candidates, s)
+				}
+			}
+			switch len(c.candidates) {
+			case 1:
+				c.sub = c.candidates[0].ID
+			case 0:
+			default:
+				ambiguous = append(ambiguous, c)
+			}
+		}
+	}
+	if err := tieByFilteredReport(ctx, client, ambiguous); err != nil {
+		return nil, nil, err
+	}
+	return unknown, unknownCustomer, nil
 }
 
 // landNMISchedule lands a schedule NMI charged on a known customer's vault

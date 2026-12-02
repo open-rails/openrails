@@ -119,7 +119,6 @@ var Tables = map[string]Table{
 	"customer_limit_overrides":   {Class: State},
 	"payment_methods":            {Class: State},
 	"subscriptions":              {Class: State},
-	"subscription_verifications": {Class: State},
 	"stored_card_checks":         {Class: State},
 	"stripe_fee_reads":           {Class: State},
 	"solana_subscriptions":       {Class: State},

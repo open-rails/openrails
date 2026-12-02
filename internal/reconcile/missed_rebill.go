@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -91,7 +92,6 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 	}
 	var counts nmiReadCounts
 	txns, failed := searchSchedules(ctx, client, refs, func(id string) time.Time { return since[id] }, &counts)
-	readonly := (controls.View{DB: database}).Posture(ctx, due[0].MerchantID).ReadOnly()
 	var errs error
 	for _, sub := range due {
 		if err := failed[sub.RailSubscriptionID]; err != nil {
@@ -105,14 +105,26 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 			}
 		}
 		reason := nmiMissReason(sub, snaps[sub.ID], held)
-		if reason == missProviderSkipped && !readonly {
+		if reason == missProviderSkipped {
 			scope := nmi.CycleScope{OrderIDs: []string{sub.ID.String()}, VaultID: vaults[sub.ID]}
 			more, err := client.ReadCycleTransactions(ctx, scope, cycleWindowStart(sub))
 			if err != nil {
 				errs = errors.Join(errs, fmt.Errorf("verify %s: nmi cycle transactions: %w", sub.ID, err))
 				continue
 			}
-			held = append(held, more...)
+			for _, txn := range more {
+				if c, ok := nmi.CycleTransactionOf(txn, cycleWindowStart(sub)); ok {
+					held = append(held, c)
+				}
+			}
+			settled, err := settleOffScheduleNMICharge(ctx, database, lc, client, sub, snaps[sub.ID], more, now)
+			if err != nil {
+				errs = errors.Join(errs, fmt.Errorf("verify %s: off-schedule charge: %w", sub.ID, err))
+				continue
+			}
+			if settled {
+				continue
+			}
 			reason = nmiMissReason(sub, snaps[sub.ID], held)
 		}
 		if err := missCycle(ctx, database, lc, sub, snaps[sub.ID], reason, held, now); err != nil {
@@ -120,6 +132,60 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 		}
 	}
 	return errs
+}
+
+// settleOffScheduleNMICharge applies the same attachment rule as transaction
+// history before a vault search can turn a renewal into a missed cycle.
+func settleOffScheduleNMICharge(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, sub *models.Subscription, snap *RemoteSnapshot, raw []nmi.QueryTransaction, now time.Time) (bool, error) {
+	charges := map[string]*nmiCharge{}
+	var order []string
+	for _, txn := range raw {
+		id := strings.TrimSpace(txn.TransactionID)
+		cycle, ok := nmi.CycleTransactionOf(txn, cycleWindowStart(sub))
+		if !ok || !cycle.Approved || cycle.Reversed || id == "" || strings.TrimSpace(txn.SubscriptionID) != "" || qualifyNMITransaction(txn) != nil {
+			continue
+		}
+		txns := normalizeNMITransaction(txn)
+		charges[id] = &nmiCharge{raw: txn, txns: txns, at: cycle.At}
+		order = append(order, id)
+	}
+	if len(order) == 0 {
+		return false, nil
+	}
+	q := database.Gen(ctx)
+	if _, _, err := placeNMICharges(ctx, q, client, sub.MerchantID, sub.PspID, charges, order); err != nil {
+		return false, err
+	}
+	var attached []RemoteTransaction
+	for _, id := range order {
+		c := charges[id]
+		if c.sub != sub.ID {
+			continue
+		}
+		for _, txn := range c.txns {
+			txn.SubscriptionID = sub.RailSubscriptionID
+			for _, schedule := range snap.Subscriptions {
+				if schedule.RailSubscriptionID == sub.RailSubscriptionID {
+					txn.NextBillingAt = schedule.NextBillingAt
+					break
+				}
+			}
+			attached = append(attached, txn)
+		}
+	}
+	if len(attached) == 0 {
+		return false, nil
+	}
+	current, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, sub.ID)
+	if err != nil {
+		return false, err
+	}
+	evidence := *snap
+	evidence.Transactions = append(append([]RemoteTransaction(nil), snap.Transactions...), attached...)
+	if _, err := ConvergeSubscriptionFromSnapshot(ctx, database.Log, database, lc, current, &evidence, now, 0); err != nil {
+		return false, err
+	}
+	return q.RebillCycleSettled(ctx, gen.RebillCycleSettledParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: sub.CurrentPeriodEndsAt.UTC()})
 }
 
 // nmiMissReason names why no attempt records the cycle, from what NMI holds

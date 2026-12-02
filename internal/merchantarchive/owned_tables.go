@@ -93,7 +93,6 @@ var ownedTables = []string{
 	"solana_subscriptions",
 	"subscription_cancellations",
 	"subscription_changes",
-	"subscription_verifications",
 	"stored_card_checks",
 	"stripe_fee_reads",
 	"subscription_mrr",

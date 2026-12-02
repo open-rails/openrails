@@ -354,7 +354,7 @@ func verificationRead(t *testing.T, a *authorityWorld, id billing.SubscriptionID
 	t.Helper()
 	var reads int
 	var failed *string
-	err := a.pool.QueryRow(t.Context(), "SELECT reads, last_error FROM "+pgx.Identifier{a.schema, "subscription_verifications"}.Sanitize()+" WHERE subscription_id = $1", id.UUID()).Scan(&reads, &failed)
+	err := a.pool.QueryRow(t.Context(), "SELECT attempts, last_error FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE subscription_id = $1 AND reason = 'unverified'", id.UUID()).Scan(&reads, &failed)
 	if err == pgx.ErrNoRows {
 		return 0, ""
 	}
@@ -621,9 +621,7 @@ func TestNMIRecovery(t *testing.T) {
 				a, p, sub := nmiMembership(t)
 				// The import's history is read before the cycle comes due, as
 				// it is once a book lands, and no daily read runs: what NMI
-				// holds of the cycle is the verifier's to read. A daily read
-				// meeting the off-schedule sale first places it on the vault's
-				// one subscription as the cycle's charge.
+				// holds of the cycle is the verifier's to read.
 				fleet := quietFleet(t, a.world)
 				settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up")
 				due := *sub.CurrentPeriodEndsAt
@@ -635,7 +633,7 @@ func TestNMIRecovery(t *testing.T) {
 					net = 1000
 				} else {
 					schedule := p.core.Schedule(*sub.RailSubscriptionID)
-					p.core.AddSale(nmimock.Sale{Vault: schedule.Vault, OrderID: "external-unrecorded-payment", Amount: "10.00", At: due.Add(time.Hour)})
+					p.core.AddSale(nmimock.Sale{Vault: schedule.Vault, ScheduleID: "unrecorded-schedule", OrderID: "external-unrecorded-payment", Amount: "10.00", At: due.Add(time.Hour)})
 				}
 				require.NoError(t, p.persist(t.Context()))
 				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })

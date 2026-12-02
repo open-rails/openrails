@@ -475,10 +475,5 @@ func exportWhere(table string) string {
 	if table == "limit_windows" {
 		where += " AND (t.window_ends_at IS NULL OR t.window_ends_at > now())"
 	}
-	// An interrupted bulk verification is the source's read in progress; the
-	// destination verifies again.
-	if table == "psp_refresh_watermarks" {
-		where += " AND t.event_domain <> 'bulk_verify'"
-	}
 	return where
 }
