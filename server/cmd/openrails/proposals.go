@@ -23,8 +23,7 @@ import (
 //	openrails proposals runs    --merchant M
 //
 // A filtered approve prints the set and applies it only when --expect equals
-// its size; at most 100 a call. Each approve call is one approval run, which
-// `openrails undo-run --run <id>` reverses.
+// its size, at most 100 a call. Each approve call records one approval run.
 func newProposalsCmd() *cobra.Command {
 	var merchantSlug, format, psp, kind, source, notes string
 	var expect, limit int
@@ -127,7 +126,7 @@ func newProposalsCmd() *cobra.Command {
 		})
 
 	runs := &cobra.Command{
-		Use: "runs", Short: "List approval runs, newest first; reverse one with `openrails undo-run`", Args: cobra.NoArgs, SilenceUsage: true,
+		Use: "runs", Short: "List approval runs, newest first", Args: cobra.NoArgs, SilenceUsage: true,
 		RunE: func(c *cobra.Command, _ []string) error {
 			opts, err := options(c)
 			if err != nil {

@@ -62,7 +62,7 @@ Entries are written by the change or the operation they record; nothing scans th
 Does not apply: the history has no entry point of its own; its read routes are staff routes.
 
 ### 9. Destructive-action safeguards
-Nothing deletes configuration history, and `openrails undo-run` restores neither log (`NeverRollbackableTables`).
+Configuration history is permanent. Operations history follows its retention policy.
 
 Checks:
 - `NeverRollbackableTables` lists `change_log` and `operation_log`.

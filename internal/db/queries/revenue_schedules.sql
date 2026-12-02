@@ -228,16 +228,6 @@ SELECT EXISTS (
       AND next_recognition_at IS NOT NULL
 )::boolean AS live;
 
--- name: ResolvePrunedBooksFindings :many
--- A prune undone: the books' findings it raised close.
-UPDATE billing.operator_findings
-   SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
- WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-   AND finding_type IN ('books.payment.pruned', 'books.subscription.pruned')
-   AND cause_key = sqlc.arg(run_id)::text
-   AND status IN ('reconcile_required', 'requires_review')
-RETURNING id;
-
 -- name: SyncSubscriptionScheduleEnds :exec
 -- A subscription's schedules follow its end (books.SyncSubscriptionEnds): one
 -- ended later or not at all is reopened, due at its old end; one it ends
