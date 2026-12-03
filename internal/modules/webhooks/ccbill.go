@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payment"
 
@@ -1070,15 +1071,36 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := s.DB.NewWithPgxTx(tx)
 		svc := payments.NewPaymentService(txdb, s.Clock)
+		// A sale held for refund opened a subscription OpenRails never took:
+		// its payment names it instead (ccbill.SaleSubscriptionKey).
 		sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByPSPSubscriptionID(ctx, string(models.RailCCBill), pSubscriptionID)
-		if err != nil {
+		if err != nil && !db.IsNotFound(err) {
 			return fmt.Errorf("load refunded CCBill subscription: %w", err)
+		}
+		existing, err := svc.GetByPSPTransactionID(ctx, models.RailCCBill, reversalID)
+		var original *models.Payment
+		if identified && err == nil && existing.RefundedPaymentID != nil {
+			original, err = svc.GetByID(ctx, *existing.RefundedPaymentID)
+		} else if !identified || db.IsNotFound(err) {
+			original, err = svc.GetByPSPTransactionID(ctx, models.RailCCBill, refundTransactionID)
+		}
+		if err != nil && !db.IsNotFound(err) {
+			return err
+		}
+		if db.IsNotFound(err) {
+			original = nil
+		}
+		held := original != nil && original.SubscriptionID == nil && ccbill.TransactionID(saleSubscription(original)) == ccbill.TransactionID(pSubscriptionID)
+		if sub == nil && !held {
+			return fmt.Errorf("load refunded CCBill subscription: no subscription %s", pSubscriptionID)
 		}
 		unbooked := func(original *uuid.UUID, reason error) error {
 			repair := incidents.LedgerRepair{
-				Provider: "ccbill", Operation: "refund_reversal", TransactionID: refundTransactionID,
-				CustomerID: sub.CustomerID.String(), OriginalPaymentID: original, SubscriptionID: &sub.ID, Err: reason,
+				Provider: "ccbill", Operation: "refund_reversal", TransactionID: refundTransactionID, OriginalPaymentID: original, Err: reason,
 				Metadata: map[string]any{"rail_subscription_id": pSubscriptionID, "refund_amount_cents": refundAmountCents, "refund_reason": refundReason, "refund_timestamp": data.Timestamp},
+			}
+			if sub != nil {
+				repair.CustomerID, repair.SubscriptionID = sub.CustomerID.String(), &sub.ID
 			}
 			if identified {
 				repair.IdempotencyKey = "ccbill:" + reversalID
@@ -1088,25 +1110,20 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 		if !identified {
 			return unbooked(nil, fmt.Errorf("CCBill refund has no timestamp to tell it from another refund of the transaction"))
 		}
-		existing, err := svc.GetByPSPTransactionID(ctx, models.RailCCBill, reversalID)
-		var original *models.Payment
-		if err == nil && existing.RefundedPaymentID != nil {
-			original, err = svc.GetByID(ctx, *existing.RefundedPaymentID)
-		} else if db.IsNotFound(err) {
-			original, err = svc.GetByPSPTransactionID(ctx, models.RailCCBill, refundTransactionID)
-		}
-		if db.IsNotFound(err) || err == nil && original == nil {
+		if original == nil {
 			// The notice does not prove which paid period was refunded. Never
 			// substitute the latest charge: it may fund unrelated newer access.
 			return unbooked(nil, fmt.Errorf("CCBill refund does not identify a recorded original payment"))
 		}
-		if err != nil {
-			return err
-		}
-		if original.SubscriptionID == nil || *original.SubscriptionID != sub.ID || original.Currency != currency {
+		if !held && (original.SubscriptionID == nil || *original.SubscriptionID != sub.ID) || original.Currency != currency {
 			return fmt.Errorf("CCBill refund original does not match subscription and currency")
 		}
-		_, err = svc.Refund(ctx, original.ID, reversalID, int64(moneyutil.CentsToMicros(moneyutil.Cents(refundAmountCents))), payments.ReversalRefund)
+		amount := int64(moneyutil.CentsToMicros(moneyutil.Cents(refundAmountCents)))
+		// The refund OpenRails sent through DataLink is booked here, once.
+		if booked, err := intents.BookCCBillRefund(ctx, txdb, s.Clock, original, reversalID, amount); err != nil || booked {
+			return err
+		}
+		_, err = svc.Refund(ctx, original.ID, reversalID, amount, payments.ReversalRefund)
 		if errors.Is(err, payments.ErrRefundExceedsPayment) {
 			// More refunded than the named charge took: booking it would
 			// overstate the refund, so a person places it.
@@ -1114,6 +1131,12 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 		}
 		return err
 	})
+}
+
+// saleSubscription is the CCBill subscription a sale's payment names.
+func saleSubscription(p *models.Payment) string {
+	ref, _ := p.Metadata[ccbill.SaleSubscriptionKey].(string)
+	return strings.TrimSpace(ref)
 }
 
 func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {

@@ -31713,7 +31713,7 @@
     "refund_unsupported": {
       "status": 400,
       "type": "invalid_request_error",
-      "meaning": "The payment's rail has no automatic refund."
+      "meaning": "The payment's rail cannot refund it automatically."
     },
     "request_body_too_large": {
       "status": 413,

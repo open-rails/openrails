@@ -4,8 +4,10 @@ var (
 	// ErrRefundRailUnavailable: the payment's rail cannot currently accept a
 	// refund (account not armed or not configured). Nothing was reserved.
 	ErrRefundRailUnavailable error = newCodedError(CodeRefundRailUnavailable, ErrConflict)
-	// ErrRefundUnsupported: the payment's rail has no automatic refund (CCBill,
-	// off-rail channels). Refund it at the provider and record it there.
+	// ErrRefundUnsupported: the payment's rail cannot refund it automatically:
+	// an off-rail payment, or a CCBill charge other than its subscription's
+	// only one, refunded whole. The message says which; refund it at the
+	// provider.
 	ErrRefundUnsupported error = newCodedError(CodeRefundUnsupported, ErrInvalid)
 )
 

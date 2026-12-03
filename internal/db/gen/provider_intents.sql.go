@@ -1242,6 +1242,79 @@ func (q *Queries) GetProviderIntentByIdempotencyKey(ctx context.Context, arg Get
 	return i, err
 }
 
+const getRefundIntentByReservation = `-- name: GetRefundIntentByReservation :one
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token FROM billing.provider_intents
+WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
+  AND intent_type = $3::text AND payload->>'reservation_id' = $4::text
+`
+
+type GetRefundIntentByReservationParams struct {
+	MerchantID    uuid.UUID
+	PaymentID     uuid.UUID
+	IntentType    string
+	ReservationID string
+}
+
+// The refund operation of a payment that reserved reservation_id.
+func (q *Queries) GetRefundIntentByReservation(ctx context.Context, arg GetRefundIntentByReservationParams) (BillingProviderIntent, error) {
+	row := q.db.QueryRow(ctx, getRefundIntentByReservation,
+		arg.MerchantID,
+		arg.PaymentID,
+		arg.IntentType,
+		arg.ReservationID,
+	)
+	var i BillingProviderIntent
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.Rail,
+		&i.IntentType,
+		&i.SubscriptionID,
+		&i.PaymentID,
+		&i.PriceID,
+		&i.Payload,
+		&i.IdempotencyKey,
+		&i.Status,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LeaseExpiresAt,
+		&i.Origin,
+		&i.OriginReason,
+		&i.Actor,
+		&i.LastFailureReason,
+		&i.ExpiresAt,
+		&i.ResultEvidence,
+		&i.CreatedAt,
+		&i.ExecutedAt,
+		&i.UpdatedAt,
+		&i.PspID,
+		&i.CustodianID,
+		&i.Subject,
+		&i.Credential,
+		&i.DestructiveActionID,
+		&i.SentAttempt,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
+		&i.ApprovalReason,
+		&i.CanceledAt,
+		&i.CanceledBy,
+		&i.CancelReason,
+		&i.AdmittedAt,
+		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
+		&i.BoundAt,
+		&i.ClaimToken,
+	)
+	return i, err
+}
+
 const getUnresolvedManualRebill = `-- name: GetUnresolvedManualRebill :one
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token FROM billing.provider_intents
 WHERE merchant_id = $1::uuid

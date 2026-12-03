@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
@@ -59,10 +58,10 @@ type RefundPayload struct {
 	RevokeAccess bool                 `json:"revoke_access"`
 	// ProviderTarget is what the provider refunds against: the Stripe charge /
 	// payment-intent id (ch_/pi_), the NMI transaction id of the original
-	// payment. Existing CCBill payloads retain their subscriptionId for review.
+	// payment, the CCBill subscription whose one charge it is.
 	ProviderTarget string `json:"provider_target"`
-	// ProviderTransactionID preserves the requested charge in existing CCBill
-	// payloads. Its presence never proved the provider honored exact targeting.
+	// ProviderTransactionID is the CCBill charge a subscription refund returns,
+	// as evidence: DataLink's refund names no transaction.
 	ProviderTransactionID string `json:"provider_transaction_id,omitempty"`
 }
 
@@ -830,7 +829,7 @@ func RefundIntentFor(payment *models.Payment, clientKey string) (intentType, pro
 	case models.RailStripe:
 		intentType = TypeStripeRefund
 	case models.RailCCBill:
-		return "", "", "", ccbill.ErrRefundUnsupported
+		intentType = TypeCCBillRefund
 	default:
 		intentType = TypeNMIRefund
 	}

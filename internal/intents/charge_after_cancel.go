@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -145,14 +146,15 @@ func queueFullRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, paymen
 
 // queueRefund reserves and enqueues a refund of payment: all that remains
 // when full, else amount, at most what remains (none for amount <= 0). NMI
-// and Stripe refund any amount; CCBill and Solana refund nothing
-// automatically, and nothing refunds a part the rail's minor unit cannot
-// express.
+// and Stripe refund any amount; CCBill refunds only a late sale, whole, that
+// is its subscription's one charge (CCBillRefundTarget); Solana refunds
+// nothing automatically, and nothing refunds a part the rail's minor unit
+// cannot express.
 func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, full bool, amount int64, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
 	if !full && amount <= 0 {
 		return "", uuid.Nil, nil
 	}
-	if payment.Rail == models.RailCCBill || payment.Rail == models.RailSolana || payment.PspID == nil {
+	if payment.Rail == models.RailCCBill && kind != invoiceLatePaymentRefundKey || payment.Rail == models.RailSolana || payment.PspID == nil {
 		return "", uuid.Nil, nil
 	}
 	svc := payments.NewPaymentService(d, clock)
@@ -174,11 +176,21 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *m
 	if err != nil {
 		return "", uuid.Nil, fmt.Errorf("%s refund amount: %w", kind, err)
 	}
-	target := payment.TransactionID
-	if payment.Rail == models.RailStripe {
+	target, transaction := payment.TransactionID, ""
+	switch payment.Rail {
+	case models.RailStripe:
 		if target, err = subscriptions.ResolveStripeRefundTarget(payment); err != nil {
 			return "", uuid.Nil, err
 		}
+	case models.RailCCBill:
+		target, err = CCBillRefundTarget(ctx, d.Gen(ctx), payment, amount, refunded)
+		if errors.Is(err, ccbill.ErrRefundUnsupported) {
+			return "", uuid.Nil, nil
+		}
+		if err != nil {
+			return "", uuid.Nil, err
+		}
+		transaction = payment.TransactionID
 	}
 	reservation, err := svc.ReserveRefund(ctx, payment.ID, kind+"_refund:"+payment.ID.String(), amount, why, metadata)
 	if err != nil {
@@ -192,7 +204,7 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *m
 		MerchantID: merchantID, Provider: provider, IntentType: intentType,
 		SubscriptionID: payment.SubscriptionID, PaymentID: &payment.ID, PspID: *payment.PspID,
 		Payload: RefundPayload{OriginalPaymentID: payment.ID, ReservationID: reservation.ID, AmountCents: cents,
-			Currency: payment.Currency, Reason: reason, RefundReason: why, ProviderTarget: target},
+			Currency: payment.Currency, Reason: reason, RefundReason: why, ProviderTarget: target, ProviderTransactionID: transaction},
 		IdempotencyKey: key, NextAttemptAt: clock.Now(), Origin: OriginSystem, OriginReason: reason,
 	})
 	if err != nil {

@@ -89,8 +89,7 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
   (`stripeapi.SetIdempotencyKey`). A lost renewal may replay it after
   `LostSubmissionSettle` (5 minutes), at most `MaxLostSubmissionResends` (2)
   times, inside Stripe's 24-hour key retention less margins.
-- **CCBill** writes are DataLink cancels (`ccbill_cancel_subscription`), status
-  read first; refunds are refused (`refund_unsupported`).
+- **CCBill** writes are DataLink cancels (`ccbill_cancel_subscription`), status read first, and refunds of a subscription's one charge (`ccbill_refund`), status read before and after and never resent; CCBill's Refund notice books the refund.
 - **Solana** pulls (`solana_pull`) record the signature and its blockhash's last
   valid height before sending, and are re-signed only once the chain proves the
   pull never landed: the finalized block height is past that last valid height

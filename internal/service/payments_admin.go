@@ -182,7 +182,7 @@ func (s *Service) checkRefundRail(ctx context.Context, paymentID uuid.UUID, idem
 
 	switch {
 	case payment.Rail == models.RailCCBill:
-		return api.Coded(billing.CodeRefundUnsupported, ccbill.ErrRefundUnsupported.Error())
+		// RefundCommand checks what DataLink can refund, then its login.
 	case payment.Rail == models.RailStripe:
 		if _, _, err := subscriptions.RequireStripeSecretKey(ctx, s.rt.RailConfigs); err != nil {
 			return api.Coded(billing.CodeRefundRailUnavailable, "stripe refunds are unavailable: rail is not configured")
@@ -269,8 +269,15 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 		return nil, api.Coded(billing.CodeInvalidParam, err.Error()).WithParam("amount")
 	}
 
+	var ccbillTarget string
 	if payment.Rail == models.RailCCBill {
-		return nil, api.Coded(billing.CodeRefundUnsupported, ccbill.ErrRefundUnsupported.Error())
+		refunded, err := paymentService.GetRefundTotalByPaymentID(ctx, paymentID)
+		if err != nil {
+			return nil, fmt.Errorf("load refunded total: %w", err)
+		}
+		if ccbillTarget, err = intents.CCBillRefundTarget(ctx, txDB.Gen(ctx), payment, req.Amount, refunded); err != nil {
+			return nil, ccbillRefundRefusal(err)
+		}
 	}
 	var stripeRefundTargetID string
 	if payment.Rail == models.RailStripe {
@@ -289,9 +296,12 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 	if payment.PspID == nil {
 		return nil, api.Coded(billing.CodeRefundUnsupported, "payment carries no PSP; it cannot be refunded on a rail")
 	}
-	providerTarget := payment.TransactionID
-	if payment.Rail == models.RailStripe {
+	providerTarget, providerTransaction := payment.TransactionID, ""
+	switch payment.Rail {
+	case models.RailStripe:
 		providerTarget = stripeRefundTargetID
+	case models.RailCCBill:
+		providerTarget, providerTransaction = ccbillTarget, payment.TransactionID
 	}
 	intentType, provider, intentKey, err := intents.RefundIntentFor(payment, idempotencyKey)
 	if err != nil {
@@ -302,7 +312,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 		SubscriptionID: payment.SubscriptionID, PaymentID: &payment.ID, PspID: *payment.PspID,
 		Payload: intents.RefundPayload{OriginalPaymentID: payment.ID, ReservationID: reservation.ID,
 			AmountCents: amountCents, Currency: payment.Currency, Reason: strings.TrimSpace(req.Reason), RevokeAccess: req.RevokeAccess,
-			ProviderTarget: providerTarget},
+			ProviderTarget: providerTarget, ProviderTransactionID: providerTransaction},
 		IdempotencyKey: intentKey, NextAttemptAt: s.rt.Clock.Now(),
 		Origin: intents.OriginAdmin, OriginReason: "admin refund request", Inline: true,
 	})
@@ -310,6 +320,43 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 		return nil, fmt.Errorf("enqueue refund intent: %w", err)
 	}
 	return &adminRefundPrepared{reservationID: reservation.ID, intentID: intent.ID}, nil
+}
+
+// CCBillRefundable is why the full refund of a CCBill payment cannot go
+// through DataLink (refund_unsupported or refund_rail_unavailable); nil when
+// it can.
+func (s *Service) CCBillRefundable(ctx context.Context, paymentID uuid.UUID) error {
+	payment, err := s.rt.PaymentService.GetByID(ctx, paymentID)
+	if err != nil {
+		return api.Coded(billing.CodePaymentNotFound, "")
+	}
+	refunded, err := s.rt.PaymentService.GetRefundTotalByPaymentID(ctx, paymentID)
+	if err != nil {
+		return err
+	}
+	if _, err := intents.CCBillRefundTarget(ctx, s.rt.DB.Gen(ctx), payment, payment.Amount-refunded, refunded); err != nil {
+		return ccbillRefundRefusal(err)
+	}
+	return s.ccbillRefundsReady(ctx, payment)
+}
+
+// ccbillRefundsReady refuses a CCBill refund its PSP cannot send: no armed
+// DataLink login.
+func (s *Service) ccbillRefundsReady(ctx context.Context, payment *models.Payment) error {
+	if err := intents.CCBillRefundsReady(db.WithPSPID(ctx, *payment.PspID), s.rt.RailConfigs); err != nil {
+		s.Log.WarnContext(ctx, "ccbill refund rail unavailable", logx.Err(err), "payment_id", payment.ID)
+		return api.Coded(billing.CodeRefundRailUnavailable, "ccbill refunds are unavailable: the payment's PSP has no armed DataLink login")
+	}
+	return nil
+}
+
+// ccbillRefundRefusal answers a CCBill refund DataLink cannot make as
+// refund_unsupported, saying why.
+func ccbillRefundRefusal(err error) error {
+	if errors.Is(err, ccbill.ErrRefundUnsupported) {
+		return api.Coded(billing.CodeRefundUnsupported, err.Error())
+	}
+	return err
 }
 
 // refundKeyReused refuses a key sent before with other terms, naming the
@@ -419,6 +466,10 @@ func (s *Service) issuePreparedRefund(ctx context.Context, prepared *adminRefund
 	}
 	switch intent.Status {
 	case intents.StatusSucceeded:
+		if intent.IntentType == intents.TypeCCBillRefund {
+			// CCBill refunded it; its Refund notice books the reservation.
+			return refund, false, nil
+		}
 		return nil, false, errors.New("successful refund intent has an incomplete reservation")
 	case intents.StatusFailedTerminal:
 		message := "refund failed"
@@ -507,6 +558,18 @@ func (s *Service) RefundCommand(ctx context.Context, paymentID uuid.UUID, req bi
 		}
 		if payment.PspID == nil {
 			return destructive.Command{}, api.Coded(billing.CodeRefundUnsupported, "payment carries no PSP")
+		}
+		if payment.Rail == models.RailCCBill {
+			refunded, err := svc.GetRefundTotalByPaymentID(ctx, paymentID)
+			if err != nil {
+				return destructive.Command{}, err
+			}
+			if _, err := intents.CCBillRefundTarget(ctx, s.rt.DB.Gen(ctx), payment, amount, refunded); err != nil {
+				return destructive.Command{}, ccbillRefundRefusal(err)
+			}
+			if err := s.ccbillRefundsReady(ctx, payment); err != nil {
+				return destructive.Command{}, err
+			}
 		}
 	}
 	return destructive.CommandFromContextExplicit(ctx, destructive.Refund, paymentID.String(), "refund:"+paymentID.String()+":"+key, req)

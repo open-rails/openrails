@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	billingservice "github.com/open-rails/openrails/internal/service"
@@ -24,9 +23,11 @@ import (
 type duplicatePlan struct {
 	dupID, keptID billing.SubscriptionID
 	dup           *models.Subscription
-	// refunds are the charges re-read settled at their PSPs; CCBill's are
-	// refunded at CCBill, each reported refused.
-	refunds, atCCBill []uuid.UUID
+	// refunds are the charges re-read settled at their PSPs, or a CCBill
+	// subscription's one charge, which DataLink refunds; atCCBill are the
+	// other CCBill charges, each reported refused with why.
+	refunds  []uuid.UUID
+	atCCBill map[uuid.UUID]string
 }
 
 // checkDuplicate re-checks a duplicate subscription's facts, sending
@@ -74,7 +75,18 @@ func checkDuplicate(r *httprequest.Request, params map[string]any) (duplicatePla
 		switch {
 		case c.Amount <= c.Returned:
 		case models.DerefStr(c.Rail) == string(models.RailCCBill):
-			plan.atCCBill = append(plan.atCCBill, c.ID)
+			billingSvc, err := billingservice.New(r.Log, r.State)
+			if err != nil {
+				return plan, err
+			}
+			if why := billingSvc.CCBillRefundable(ctx, c.ID); why != nil {
+				if plan.atCCBill == nil {
+					plan.atCCBill = map[uuid.UUID]string{}
+				}
+				plan.atCCBill[c.ID] = why.Error()
+				continue
+			}
+			plan.refunds = append(plan.refunds, c.ID)
 		default:
 			if err := rereadCharge(r, c.ID); err != nil {
 				return plan, err
@@ -153,9 +165,8 @@ func executeCancelDuplicate(r *httprequest.Request, incident gen.BillingIncident
 	}
 	outcomes := make([]map[string]any, 0, len(refunds)+len(atCCBill))
 	defer func() { result["refunds"] = outcomes }()
-	for _, id := range atCCBill {
-		outcomes = append(outcomes, map[string]any{"payment_id": billing.PaymentID(id).String(), "refund": "refused",
-			"error": "refund it at CCBill: " + ccbill.ErrRefundUnsupported.Error()})
+	for id, why := range atCCBill {
+		outcomes = append(outcomes, map[string]any{"payment_id": billing.PaymentID(id).String(), "refund": "refused", "error": why})
 	}
 	for _, id := range refunds {
 		outcome := map[string]any{"payment_id": billing.PaymentID(id).String()}

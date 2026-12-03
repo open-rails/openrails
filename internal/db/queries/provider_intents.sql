@@ -431,6 +431,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 SELECT * FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND idempotency_key = sqlc.arg(idempotency_key)::text;
 
+-- The refund operation of a payment that reserved reservation_id.
+-- name: GetRefundIntentByReservation :one
+SELECT * FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
+  AND intent_type = sqlc.arg(intent_type)::text AND payload->>'reservation_id' = sqlc.arg(reservation_id)::text;
+
 -- The one unresolved tier change that owns a subscription
 -- (provider_intents_subscription_id_tier_change_subscription_key).
 -- name: GetLiveTierChangeProviderIntent :one

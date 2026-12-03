@@ -15,8 +15,8 @@ import (
 )
 
 func TestCCBillSaleBesideHeldMembership(t *testing.T) {
-	t.Run("OR-J15-S32/a-ccbill-sale-for-a-held-membership-lands-beside-it-and-canceling-the-duplicate-leaves-its-refund-to-ccbill", func(t *testing.T) {
-		a, _, lines, page := ccbillMembership(t)
+	t.Run("OR-J15-S32/a-ccbill-sale-for-a-held-membership-lands-beside-it-and-canceling-the-duplicate-refunds-its-one-charge-through-datalink", func(t *testing.T) {
+		a, dataLink, lines, page := ccbillDataLinkWorld(t)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", lines[0].PriceID)
 		require.NoError(t, err)
 		alice := customerOf(a.alice)
@@ -38,6 +38,7 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 
 		// CCBill's sale of her page lands beside it: CCBill bills it either way.
 		a.clock.Advance(time.Minute)
+		dataLink.SetStatus(oneSale("0778899001122334481", a.clock.Now()))
 		status, body := ccbillNotice(t, a, "NewSaleSuccess", ccbillLateSale(a, reservation, "0778899001122334481", "0812233445566778851"))
 		require.Equal(t, http.StatusOK, status, body)
 		subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: alice})
@@ -71,11 +72,16 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 		require.Equal(t, "queued", res.Done[0].Execution["provider_cancel"], "canceled through CCBill's cancel")
 		refunds := res.Done[0].Execution["refunds"].([]any)
 		require.Len(t, refunds, 1, "its sale")
-		require.Equal(t, "refused", refunds[0].(map[string]any)["refund"])
-		require.Contains(t, refunds[0].(map[string]any)["error"], "refund it at CCBill", "the operator refunds it at CCBill")
+		require.Equal(t, "queued", refunds[0].(map[string]any)["refund"], "CCBill refunded it; its notice books it")
+		require.Equal(t, "10000000", refunds[0].(map[string]any)["amount"])
+		sent := dataLink.Refunds()
+		require.Len(t, sent, 1, "DataLink refunds the subscription's one charge, which cancels it")
+		require.Equal(t, "0778899001122334481", sent[0].SubscriptionID)
+		require.Equal(t, "10.00", sent[0].Amount)
 		require.Equal(t, 1, recoveryCount(t, a.world, "provider_intents", "intent_type = 'ccbill_cancel_subscription'"))
+		require.Equal(t, 1, recoveryCount(t, a.world, "provider_intents", "intent_type = 'ccbill_refund' AND status = 'succeeded'"))
 		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "transaction_id = '812233445566778851' AND refunded_payment_id IS NULL"))
-		require.Zero(t, recoveryCount(t, a.world, "payments", "refunded_payment_id IS NOT NULL"), "nothing is refunded here")
+		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "refunded_payment_id IS NOT NULL AND status = 'pending'"), "its refund awaits CCBill's notice")
 
 		canceled, err := a.alpha.Subscriptions().Get(t.Context(), dup.ID)
 		require.NoError(t, err)

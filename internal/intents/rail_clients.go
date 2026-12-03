@@ -46,11 +46,15 @@ func resolveReceiptNMIClient(ctx context.Context, r railresolve.NMIClientResolve
 	return client, nil
 }
 
+// errNoDataLink: the CCBill PSP declares no DataLink login, so nothing can be
+// read or written at CCBill.
+var errNoDataLink = errors.New("no datalink credentials")
+
 // ccbillDataLinkForMerchant arms the ctx merchant's CCBill DataLink client
 // from the armed rail state; readOnly (the merchant's readonly write posture,
 // or a read) writes nothing. Fail closed: an unarmed rail or missing datalink
-// credentials error (the caller parks/retries). endpointOverride is a test
-// seam for fake DataLink servers.
+// credentials (errNoDataLink) error. endpointOverride is a test seam for fake
+// DataLink servers.
 func ccbillDataLinkForMerchant(ctx context.Context, logger *slog.Logger, readOnly bool, src railresolve.Source, endpointOverride string) (*ccbill.DataLinkClient, error) {
 	if src == nil {
 		return nil, errors.New("ccbill rail resolution is not configured")
@@ -61,7 +65,7 @@ func ccbillDataLinkForMerchant(ctx context.Context, logger *slog.Logger, readOnl
 	}
 	c := proc.ToCCBillConfig()
 	if strings.TrimSpace(c.DataLinkUsername) == "" || strings.TrimSpace(c.DataLinkPassword) == "" {
-		return nil, fmt.Errorf("ccbill account %s has no datalink credentials", proc.EffectiveAccountID())
+		return nil, fmt.Errorf("%w: ccbill account %s", errNoDataLink, proc.EffectiveAccountID())
 	}
 	dl := ccbill.NewDataLinkClient(logger, c)
 	dl.ReadOnly = readOnly

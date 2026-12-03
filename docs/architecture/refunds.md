@@ -12,8 +12,8 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
 - **Reservation**: a pending negative refund row (`PaymentService.ReserveRefund`)
   holding its cash amount until the provider answers. `MarkFailed` releases
   the reservation. The credit adjustment belongs to settlement ([credits](credits.md#refunds-and-chargebacks)).
-- **Refund intent**: a `provider_intents` row of type `nmi_refund` or
-  `stripe_refund` carrying `intents.RefundPayload`, keyed by
+- **Refund intent**: a `provider_intents` row of type `nmi_refund`,
+  `stripe_refund` or `ccbill_refund` carrying `intents.RefundPayload`, keyed by
   `intents.RefundIdempotencyKey`.
 - **Refundable** (`PaymentService.ValidateRefund`): a charge taken at a rail (`channel = 'rail'`) whose non-failed reversals plus this amount stay within it. A usage invoice's payment (one an `owed_payment` names) is refundable and can be charged back: a refund leaves its owed settled, a chargeback owes it again (`owed.SyncUsageReversals`, [revenue and balances](revenue.md)).
 - **Credit line**: the invoice line that bought a credit lot; reversals return its money first ([credits](credits.md)).
@@ -31,8 +31,9 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
 
 1. `POST /v1/admin/payments/{id}/refunds` takes an `Idempotency-Key` and exactly
    one of `amount` or `full`.
-2. `adminRefundCommand` checks the rail (`checkAdminRefundRail`: a configured
-   Stripe rail or an armed NMI account; CCBill and other rails are
+2. `RefundCommand` checks the rail (`checkRefundRail`: a configured Stripe
+   rail, an armed NMI account, or a CCBill charge `intents.CCBillRefundTarget`
+   accepts on a PSP with a DataLink login; other rails are
    `refund_unsupported`), refundability and an exact minor amount;
    `destructive.AdmitCommand` admits a `destructive.Refund`.
 3. One transaction under `LockAdminRefund` (an advisory lock per payment):
@@ -68,14 +69,13 @@ Every gate that can hold a refund (the write posture, the PSP's credential postu
   names the refund and NMI confirms it is a refund of the original sale
   (`Resolve`, `ConfirmRefund`), or attests release when NMI's report shows no
   refund of the sale that OpenRails has not recorded (`ReadRefundTransactions`).
-- **CCBill**: no API refund (`ccbill.ErrRefundUnsupported`); refunds made at
-  CCBill arrive as notices.
+- **CCBill** (`CCBillRefundHandler`): DataLink's `refundTransaction` refunds a subscription's first charge and cancels it, naming no transaction, so only a subscription's one charge is refunded, whole (`intents.CCBillRefundTarget`): the subscription it is the only charge of, or the one a sale held for refund opened. Anything else is `refund_unsupported` with why. A status read must show that one sale (no rebill, refund, void or chargeback) before the send and the refund and cancel after it. The answer books nothing: CCBill's Refund notice completes the reservation (`intents.BookCCBillRefund`), so a staff refund answers `202`. A `-7`, a timeout or an unreadable answer is decided by a status read and never resent; a refusal, or a refund the read never shows, releases or keeps the reservation and raises the sale's `ledger.unbooked` repair, which a notice of the refund clears.
 
 System refunds use the same reservation and intents with `OriginSystem`
 (`queueFullRefund`): a renewal charged after cancellation
 (`queueChargeAfterCancelRefund`; its `charge.unexpected` item clears
 when the refund completes) and an invoice paid after it closed
-(`RefundLateInvoicePayment`).
+(`RefundLatePayment`), a CCBill sale held for refund included.
 
 ### Provider-side reversals
 
@@ -269,6 +269,7 @@ Checks:
 - OR-J20-S09: a full NMI dashboard refund revokes its payment's access and the engine membership renews; redelivery changes nothing, and a partial refund keeps access. OR-J20-S10: an NMI void revokes only its sale's access and the membership renews.
 - OR-J27-S04: a staff refund's `revoke_access` never cancels the membership; OR-J38-S37 (CCBill
   chargeback); OR-J38-S43 (a late CCBill sale held for refund).
+- CCBill refunds through DataLink: OR-J38-S145 a duplicate FlexForm sale refunded and canceled once and booked from CCBill's notice; OR-J38-S146 a rebilled one refused with its repair; OR-J38-S147 a `-7` read back, never resent; OR-J20-S210 a staff refund of a one-charge subscription, a partial or rebilled one unsupported; OR-J15-S32 a duplicate subscription's one charge (`TestCCBillDuplicateRefund`, `TestCCBillAdminRefund`).
 - OR-J20-S211: a refund the posture gate held is released by a chargeback and never sent once armed (`TestRefundSendFence`).
 - No Go package test covers this system; `sqlc vet` prepares its queries.
 

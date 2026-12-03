@@ -57,12 +57,21 @@
 // rewrites the stored id to CCBill's spelling. Transaction ids are kept as
 // numbers (TransactionID): callbacks pad them with a zero, DataLink does not.
 //
-// Refunds are not automated (ErrRefundUnsupported, 400 refund_unsupported):
-// refundTransaction also cancels and takes no transaction id, and neither its
-// success code nor -7 proves the amount. Refund in CCBill's admin; the Refund
-// webhook, keyed by transaction id, timestamp and amount, is booked once and
-// follows provider_refund_access. Cancels are durable intents running
-// DataLink cancelSubscription after a status read. An imported charge with no
+// DataLink's refundTransaction refunds a subscription's initial transaction
+// (the amount sent, never more) and cancels and expires the subscription; it
+// names no transaction. OpenRails refunds through it only a subscription's
+// one charge, whole: a sale held for refund (its payment names the
+// subscription, SaleSubscriptionKey) or a staff refund of a one-charge
+// subscription. Any other is ErrRefundUnsupported (400 refund_unsupported),
+// refunded in CCBill's admin. The refund is a durable intent (ccbill_refund):
+// a status read must show the one sale (no rebill, refund, void or
+// chargeback), then refundTransaction, then a status read confirms the refund
+// and cancel. A -7, a timeout or an unreadable answer is decided by a status
+// read, never resent; a refusal, or a refund the read never shows, raises the
+// sale's ledger repair. CCBill's Refund webhook, keyed by transaction id,
+// timestamp and amount, books every refund once: it completes the refund
+// OpenRails queued, and any other follows provider_refund_access. Cancels are
+// durable intents running DataLink cancelSubscription after a status read. An imported charge with no
 // amount is recorded by the pull when it reads that rebill, else raises
 // life.import.transaction_unverified.
 package ccbill

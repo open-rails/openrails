@@ -2394,7 +2394,7 @@ CREATE INDEX provider_intents_origin_created_at_intent_type_idx ON billing.provi
 -- The destructive-action breaker counts irreversible provider writes no
 -- admitted command owns (intents.IrreversibleIntentTypes).
 CREATE INDEX provider_intents_irreversible_idx ON billing.provider_intents (updated_at, merchant_id)
-    WHERE destructive_action_id IS NULL AND intent_type IN ('ccbill_cancel_subscription', 'hyperswitch_method_delete', 'nmi_delete_subscription', 'nmi_refund', 'nmi_vault_delete', 'nmi_vault_discard', 'platform_method_delete', 'stripe_cancel_subscription', 'stripe_refund');
+    WHERE destructive_action_id IS NULL AND intent_type IN ('ccbill_cancel_subscription', 'ccbill_refund', 'hyperswitch_method_delete', 'nmi_delete_subscription', 'nmi_refund', 'nmi_vault_delete', 'nmi_vault_discard', 'platform_method_delete', 'stripe_cancel_subscription', 'stripe_refund');
 CREATE INDEX provider_intents_admitted_idx ON billing.provider_intents (admitted_at, merchant_id)
     WHERE admitted_at IS NOT NULL;
 -- A holding incident's release reads only what it holds, in creation order.
