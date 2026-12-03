@@ -26,8 +26,8 @@ import (
 )
 
 // The two-level default: a priced card subscription charges its own card,
-// else its customer's default card. The rule is also
-// billing.subscription_payment_method_id, which SQL reads use.
+// else its customer's default card. SQL reads use the card_subscription
+// column, written at insert from CardSubscription.
 
 // FollowsDefault reports whether sub, having no card of its own, charges its
 // customer's default card: an NMI subscription, or a Stripe one OpenRails
@@ -114,7 +114,7 @@ func paymentMethodsOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 }
 
 // followsPricedDefault: sub follows its customer's default and has a price,
-// as billing.subscription_payment_method_id requires.
+// as SQL reads of card_subscription require.
 func followsPricedDefault(sub *models.Subscription) bool {
 	return FollowsDefault(sub) && sub.PriceID != uuid.Nil
 }

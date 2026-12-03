@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -249,7 +251,7 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 					args[i] = *v
 				}
 			}
-			_, err = tx.Exec(ctx, insertQuery(p, strings.Fields(derivedColumns[p.Name])...), append(args, derived...)...)
+			_, err = tx.Exec(ctx, insertQuery(p, derivedColumns[p.Name]...), append(args, derived...)...)
 			return err
 		})
 		if err != nil {
@@ -371,16 +373,13 @@ func scope(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
 	return nil
 }
 
-// insertQuery inserts one archived row, then the derived text columns named.
-func insertQuery(p contract.Profile, derived ...string) string {
-	cols, params := make([]string, 0, len(p.Columns)+len(derived)), make([]string, 0, len(p.Columns)+len(derived))
-	for i, c := range p.Columns {
-		cols = append(cols, pgx.Identifier{c.Name}.Sanitize())
-		params = append(params, fmt.Sprintf("$%d::text::%s", i+1, c.Type))
-	}
-	for i, name := range derived {
-		cols = append(cols, pgx.Identifier{name}.Sanitize())
-		params = append(params, fmt.Sprintf("$%d::text", len(p.Columns)+i+1))
+// insertQuery inserts one archived row, then the derived columns: each value
+// is text, cast to its column's type.
+func insertQuery(p contract.Profile, derived ...contract.Column) string {
+	columns := append(slices.Clone(p.Columns), derived...)
+	cols, params := make([]string, len(columns)), make([]string, len(columns))
+	for i, c := range columns {
+		cols[i], params[i] = pgx.Identifier{c.Name}.Sanitize(), fmt.Sprintf("$%d::text::%s", i+1, c.Type)
 	}
 	return "INSERT INTO billing." + p.Name + " (" + strings.Join(cols, ",") + ") SELECT " + strings.Join(params, ",")
 }
@@ -396,7 +395,7 @@ func derive(p contract.Profile, values []*string) ([]any, error) {
 			reason = string(billing.UnverifiedAwaitingProvider)
 		}
 		card := models.CardSubscription(models.Rail(deref(p.Value(values, "rail"))), models.CollectionPolicy(deref(p.Value(values, "collection_policy"))))
-		return []any{reason, card}, nil
+		return []any{reason, strconv.FormatBool(card)}, nil
 	}
 	return nil, nil
 }

@@ -116,8 +116,8 @@ var omittedColumns = map[string]string{
 
 // derivedColumns are omitted columns a restored row still states, set as
 // their writers set them (derive).
-var derivedColumns = map[string]string{
-	"subscriptions": "unverified_reason card_subscription",
+var derivedColumns = map[string][]contract.Column{
+	"subscriptions": {{Name: "unverified_reason", Type: "text"}, {Name: "card_subscription", Type: "boolean"}},
 }
 
 func checkSchema(ctx context.Context, tx pgx.Tx) error {
@@ -197,20 +197,24 @@ func CheckColumns(table string, columns []SchemaColumn) error {
 	for _, name := range strings.Fields(excludedColumns[table]) {
 		wanted[name] = ""
 	}
-	omitted, derived := strings.Fields(omittedColumns[table]), strings.Fields(derivedColumns[table])
+	omitted, derived := strings.Fields(omittedColumns[table]), map[string]string{}
+	for _, d := range derivedColumns[table] {
+		derived[d.Name] = d.Type
+	}
 	refuse := func(format string, name string) error {
 		return &Error{Code: "unsupported_state", Table: table, Err: fmt.Errorf(format, name)}
 	}
 	for _, c := range columns {
 		typ, decided := wanted[c.Name]
+		dtyp, derives := derived[c.Name]
 		switch {
-		case decided && typ != "" && typ != c.Type:
+		case decided && typ != "" && typ != c.Type, derives && dtyp != c.Type:
 			return refuse("column type changed: %s", c.Name)
 		case decided:
 			delete(wanted, c.Name)
 		case !slices.Contains(omitted, c.Name):
 			return refuse("unclassified column: %s", c.Name)
-		case c.Required && !slices.Contains(derived, c.Name):
+		case c.Required && !derives:
 			return refuse("required column neither archived nor derived: %s", c.Name)
 		}
 	}
