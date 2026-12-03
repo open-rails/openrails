@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,6 +51,44 @@ func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe 
 }
 
 func TestHostDeps(t *testing.T) {
+	t.Run("OR-J04-S120/postgres-loss-fails-readiness-and-river-recovers-with-bounded-logs", func(t *testing.T) {
+		w := newWorld(t)
+		dsn, err := url.Parse(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+		require.True(t, err == nil && dsn.Host != "", "the PostgreSQL fixture uses a URL")
+		target := dsn.Host
+		proxy := newStorageLink(t, target)
+		address := proxy.listener.Addr().String()
+		dsn.Host = address
+		keys := t.TempDir()
+		writeSigningKeys(t, keys)
+		writeTOTPKey(t, keys)
+		serverURL, log, _ := runServer(t, w, keys, map[string]any{
+			"database":   map[string]string{"url": dsn.String(), "schema": w.schema},
+			"clickhouse": map[string]string{"url": "clickhouse://" + os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR") + "/" + w.schema},
+		})
+		client := &http.Client{Timeout: 5 * time.Second}
+		status := func(path string) int {
+			response, err := client.Get(serverURL + path)
+			if err != nil {
+				return 0
+			}
+			response.Body.Close()
+			return response.StatusCode
+		}
+		require.Eventually(t, func() bool { return status("/health/ready") == http.StatusOK }, 90*time.Second, 200*time.Millisecond)
+
+		proxy.cut()
+		require.Eventually(t, func() bool { return status("/health/ready") == http.StatusServiceUnavailable }, 15*time.Second, 200*time.Millisecond)
+		require.Equal(t, http.StatusOK, status("/health/live"))
+		// River normally polls each queue on a one-second interval.
+		time.Sleep(4 * time.Second)
+		outageLogs := log.String()
+		require.LessOrEqual(t, strings.Count(outageLogs, "producer: Error fetching jobs"), 1, "the same outage is reported once across queues")
+		require.Equal(t, 1, strings.Count(outageLogs, "PostgreSQL unavailable. River will retry"))
+
+		newStorageLink(t, target, address)
+		require.Eventually(t, func() bool { return status("/health/ready") == http.StatusOK }, 45*time.Second, 200*time.Millisecond)
+	})
 	t.Run("OR-J04-S119/a-readiness-probe-that-is-refused-and-an-unreachable-Redis-log-nothing-but-structured-lines-and-no-error-per-probe", func(t *testing.T) {
 		w := newWorld(t)
 		t.Cleanup(func() {
