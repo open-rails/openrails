@@ -6986,6 +6986,11 @@
       "id": "OR-J12-S201",
       "journey": "J12",
       "name": "An account update held by readonly writes past the vault's 24-hour idempotency window ends unsent when writes return: the vault never hears its key again"
+    },
+    {
+      "id": "OR-J12-S202",
+      "journey": "J12",
+      "name": "A second card change of an NMI subscription while the first is held at NMI is refused resource_conflict: one schedule update reaches NMI, and NMI and the subscription agree on the first change's card"
     }
   ]
 }

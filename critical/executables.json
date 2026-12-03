@@ -4473,6 +4473,9 @@
     ],
     "OR-J12-S201": [
       "TestConcurrency/OR-J12-S201/an-account-update-held-past-the-vaults-key-window-is-never-sent-again"
+    ],
+    "OR-J12-S202": [
+      "TestConcurrency/OR-J12-S202/a-second-card-change-waits-for-the-first-to-reach-nmi"
     ]
   }
 }

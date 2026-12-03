@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,6 +84,7 @@ func TestConcurrency(t *testing.T) {
 	t.Run("OR-J18-S201/nmi-schedule-writers-run-one-at-a-time", nmiScheduleWritersSerialize)
 	t.Run("OR-J17-S201/a-resume-waits-out-an-nmi-delete-already-underway", resumeWaitsOutDelete)
 	t.Run("OR-J12-S201/an-account-update-held-past-the-vaults-key-window-is-never-sent-again", accountUpdateHeldPastWindow)
+	t.Run("OR-J12-S202/a-second-card-change-waits-for-the-first-to-reach-nmi", cardSwapsOneAtATime)
 	t.Run("OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released", stripeRefundKeyInUse)
 	t.Run("OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent", chargebackReleasesHeldRefund)
 }
@@ -569,4 +571,68 @@ func accountUpdateHeldPastWindow(t *testing.T) {
 		return state == intents.StatusFailedTerminal
 	}, 20*time.Second, 50*time.Millisecond, "the request ends past its window")
 	require.Equal(t, 1, v.vendor.throttledAt(request.String()), "the key is never sent past the vault's window")
+}
+
+// Alice's NMI schedule moves to card B, and NMI holds the update. A second
+// change, to card C, is refused while the first is unresolved: two swaps
+// racing at NMI would leave the local card apart from the vault NMI bills.
+// The first completes; NMI and the subscription agree on B.
+func cardSwapsOneAtATime(t *testing.T) {
+	a, p := newNMIWorld(t)
+	sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
+	psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	require.NoError(t, err)
+	require.Len(t, psps.Items, 1)
+	save := func(last4 string) billing.PaymentMethod {
+		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID,
+			Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4, Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var method billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &method))
+		return method
+	}
+	cardB, cardC := save("1881"), save("1111")
+	vaultOf := func(last4 string) string {
+		for _, v := range p.core.Vaults() {
+			if v.Card.Last4 == last4 {
+				return v.ID
+			}
+		}
+		t.Fatalf("no vault holds %s", last4)
+		return ""
+	}
+	path := "/v1/me/subscriptions/" + sub.ID.String() + "/payment-method"
+	var updates atomic.Int32
+	held := p.core.Hold(func(r *http.Request) bool {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		return strings.Contains(string(body), "recurring=update_subscription") && updates.Add(1) == 1
+	}, nmimock.HoldRequest)
+	first := make(chan int, 1)
+	go func() {
+		status, _, _ := a.do(context.WithoutCancel(t.Context()), http.MethodPut, path, a.aliceToken, billing.SetSubscriptionPaymentMethodParams{PaymentMethodID: &cardB.ID})
+		first <- status
+	}()
+	select {
+	case <-held.Arrived():
+	case <-time.After(15 * time.Second):
+		t.Fatal("the first card change never reached NMI")
+	}
+	status, raw := a.request(t, http.MethodPut, path, a.aliceToken, billing.SetSubscriptionPaymentMethodParams{PaymentMethodID: &cardC.ID})
+	require.Equal(t, http.StatusConflict, status, string(raw))
+	require.Contains(t, string(raw), `"code":"resource_conflict"`)
+
+	held.Release()
+	select {
+	case status = <-first:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the first card change never answered")
+	}
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, vaultOf("1881"), p.core.Schedule(*sub.RailSubscriptionID).Vault, "NMI bills B")
+	current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+	require.NoError(t, err)
+	require.Equal(t, &cardB.ID, current.PaymentMethodID, "and so does the subscription")
+	require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", func(v url.Values) bool { return v.Get("recurring") == "update_subscription" }), 1,
+		"one schedule update reached NMI")
 }

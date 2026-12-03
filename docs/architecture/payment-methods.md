@@ -86,6 +86,8 @@ A card that still expires before its subscription's renewal a week before it (`s
 
 A card's `default_eligible` and `SetDefaultPaymentMethod` apply one rule: the card can be charged now (active and not parked), its rail charges saved cards, one PSP routes it, and an active agreement on that PSP carries the references a default cites.
 
+An NMI subscription has one card change (`nmi_payment_source_update`) unresolved at a time (`provider_intents_open_payment_source_update_key`): another, from either route, is refused `resource_conflict` until it resolves, so two never race at NMI and leave the subscription's card apart from the vault NMI bills (OR-J12-S202).
+
 When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new default stands, but the subscription keeps its previous card as its own, protecting it from removal. The request answers 502 `payment_method_update_failed` so the customer knows the subscription did not move.
 
 ### Removal
