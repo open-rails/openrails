@@ -418,8 +418,12 @@ func ResolveIncident(root RootCan, can StaffCan, hold HoldCan) func(r *httpreque
 		case item != "":
 			err = incidents.ClearItemByPerson(ctx, q, mid, row.ID, item, actor, reason)
 			if errors.Is(err, pgx.ErrNoRows) {
-				r.APIError(api.Coded(billing.CodeInvalidParam, "the incident holds no open item "+item).WithParam("item"))
-				return
+				if execution == nil {
+					r.APIError(api.Coded(billing.CodeInvalidParam, "the incident holds no open item "+item).WithParam("item"))
+					return
+				}
+				// The approved work cleared its item itself.
+				err = nil
 			}
 		case execution != nil:
 			err = resolveApproved(ctx, q, mid, row.ID, actor, reason, execution)
