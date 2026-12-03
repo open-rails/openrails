@@ -467,9 +467,11 @@ products:
 		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
 		require.NoError(t, err)
 		merchant := a.alpha.MerchantID().UUID()
+		otherMerchant := a.beta.MerchantID().UUID()
 		customer, method, checkout := uuid.New(), uuid.New(), uuid.New()
+		keptCheckout, keptInvoice, otherCheckout := uuid.New(), uuid.New(), uuid.New()
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "customers"}.Sanitize()+
-			" (merchant_id, id) VALUES ($1, $2)", merchant, customer)
+			" (merchant_id, id) VALUES ($1, $3), ($2, $3)", merchant, otherMerchant, customer)
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+`
 			(merchant_id, id, customer_id, rail, psp_id, custodian, custodian_id, charge_via, status, rail_method_ref)
@@ -478,12 +480,47 @@ products:
 			merchant, method, customer, psp.ID.UUID())
 		require.NoError(t, err)
 		checkouts := pgx.Identifier{a.schema, "checkout_sessions"}.Sanitize()
+		lines := pgx.Identifier{a.schema, "checkout_session_lines"}.Sanitize()
+		invoices := pgx.Identifier{a.schema, "invoices"}.Sanitize()
+		prices := pgx.Identifier{a.schema, "prices"}.Sanitize()
+		paidPrice := hostProduct(t, a.alpha, "purge-checkout")
+		freePrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{
+			ProductID: paidPrice.ProductID, Key: "free", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{},
+		})
+		require.NoError(t, err)
 		expiredAt := a.clock.Now().Add(-time.Hour)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+checkouts+`
-			(merchant_id, id, customer_id, origin, status, currency, total, payment_method_id, payment_status, expires_at, expired_at)
-			VALUES ($1, $2, $3, 'customer', 'expired', 'USD', 1000000, $4, 'requires_payment_method', $5, $5)`,
-			merchant, checkout, customer, method, expiredAt)
+			(merchant_id, id, customer_id, origin, status, currency, total, payment_method_id, payment_status, expires_at, expired_at, attribution_source)
+			VALUES ($1, $2, $3, 'customer', 'expired', 'USD', $4, $5, 'requires_payment_method', $6, $6, 'discarded'),
+			       ($7, $8, $3, 'customer', 'expired', 'USD', $4, NULL, 'requires_payment_method', $6, $6, 'other merchant')`,
+			merchant, checkout, customer, paidPrice.UnitAmount, method, expiredAt, otherMerchant, otherCheckout)
 		require.NoError(t, err)
+		// A zero-total purchase preserves both receipt links without creating a
+		// payment that would exercise the separate retained-history refusal.
+		_, err = a.pool.Exec(t.Context(), "WITH completed AS (INSERT INTO "+checkouts+`
+			(merchant_id, id, customer_id, origin, status, currency, total, invoice_id, payment_method_id, payment_status, expires_at, completed_at,
+			 last_payment_error, idempotency_key, request_digest, lines_digest, customer_type, purchase_number, opened_at, submitted_at,
+			 pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, billing_country, ip_country, language,
+			 attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate)
+			VALUES ($1, $2, $3, 'merchant', 'complete', 'USD', 0, $4, $5, 'succeeded', $6, $7,
+			        '{"message":"prior attempt"}', 'checkout-purge', repeat('b', 32)::bytea, repeat('c', 32)::bytea, 'new', 1, $7, $7,
+			        repeat('a', 32)::bytea, 'https://example.com/paid', 'https://example.com/canceled', true, false, 'US', 'CA', 'en',
+			        'email', 'online', 'promotion', 'term', 'content', 'referrer', 'affiliate')
+			RETURNING merchant_id, id, customer_id, invoice_id, completed_at
+			) INSERT INTO `+invoices+`
+			(merchant_id, id, customer_id, origin, status, currency, total, number, payment_status, completed_at, checkout_session_id)
+			SELECT merchant_id, invoice_id, customer_id, 'checkout', 'paid', 'USD', 0, 1001, 'succeeded', completed_at, id FROM completed`,
+			merchant, keptCheckout, customer, keptInvoice, method, a.clock.Now(), expiredAt)
+		require.NoError(t, err)
+		inserted, err := a.pool.Exec(t.Context(), "INSERT INTO "+lines+`
+			(merchant_id, checkout_session_id, "position", price_id, product_id, description, unit_amount, amount, ownership)
+			SELECT p.merchant_id, fixture.checkout_id, 0, p.id, p.product_id, p.key, p.amount, p.amount, 'consumable'
+			FROM `+prices+` p
+			JOIN (VALUES ($2::uuid, $3::text), ($4::uuid, $5::text)) AS fixture(checkout_id, price_id) ON fixture.price_id = p.public_id
+			WHERE p.merchant_id = $1`, merchant, checkout, string(paidPrice.ID), keptCheckout, string(freePrice.ID))
+		require.NoError(t, err)
+		require.EqualValues(t, 2, inserted.RowsAffected())
 		documents := func() []any {
 			listed, err := a.deps.Vault.Logical().ListWithContext(t.Context(), a.cfg.Vault.KVMount+"/metadata/openrails/merchants/"+merchant.String()+"/psps")
 			require.NoError(t, err)
@@ -513,6 +550,8 @@ products:
 		require.Equal(t, "alpha", inventory.Name)
 		require.Contains(t, inventory.Documents, "psps/stripe")
 		require.Equal(t, "purge merchant alpha permanently, no backup exists", inventory.ConfirmPhrase)
+		require.Equal(t, 2, inventory.RowCounts["checkout_sessions"])
+		require.Equal(t, 1, inventory.RowCounts["checkout_session_lines"])
 		confirm := []string{"--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase}
 		require.ErrorContains(t, purge(nil, append(confirm, "--expect-rows", strconv.Itoa(inventory.TotalRows+1))...), "refusing to purge")
 		var purged billing.MerchantPurge
@@ -520,10 +559,29 @@ products:
 		require.True(t, purged.CleanupQueued)
 		require.Equal(t, inventory.TotalRows, purged.Rows)
 		require.Equal(t, 1, inventory.RowCounts["payment_methods"])
-		var unlinked bool
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payment_method_id IS NULL FROM "+checkouts+
-			" WHERE merchant_id=$1 AND id=$2", merchant, checkout).Scan(&unlinked))
-		require.True(t, unlinked, "the abandoned checkout survives without the purged card")
+		var discardedSessions, discardedLines int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM "+checkouts+" WHERE merchant_id=$1 AND id=$2), "+
+			"(SELECT count(*) FROM "+lines+" WHERE merchant_id=$1 AND checkout_session_id=$2)", merchant, checkout).Scan(&discardedSessions, &discardedLines))
+		require.Zero(t, discardedSessions, "an abandoned checkout is removed")
+		require.Zero(t, discardedLines, "the abandoned checkout's line is removed")
+		var keptReceipt, scrubbed, keptLine bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), `
+			SELECT s.status = 'complete' AND i.status = 'paid' AND i.number = 1001 AND i.total = s.total,
+			       num_nonnulls(s.payment_method_id, s.pay_url_secret_hash, s.success_url, s.cancel_url, s.saved_payment_methods, s.embedded,
+			                    s.last_payment_error, s.idempotency_key, s.request_digest, s.lines_digest, s.customer_type, s.purchase_number, s.opened_at, s.submitted_at,
+			                    s.billing_country, s.ip_country, s.language, s.attribution_source, s.attribution_medium, s.attribution_campaign,
+			                    s.attribution_term, s.attribution_content, s.attribution_referrer, s.attribution_affiliate) = 0,
+			       EXISTS (SELECT 1 FROM `+lines+` l WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id AND l.amount = 0)
+			FROM `+checkouts+` s
+			JOIN `+invoices+` i ON i.merchant_id = s.merchant_id AND i.id = s.invoice_id AND i.checkout_session_id = s.id
+			WHERE s.merchant_id = $1 AND s.id = $2 AND i.id = $3`, merchant, keptCheckout, keptInvoice).Scan(&keptReceipt, &scrubbed, &keptLine))
+		require.True(t, keptReceipt, "the linked paid invoice and checkout survive")
+		require.True(t, scrubbed, "personal fields, the pay link and stored-card reference are cleared")
+		require.True(t, keptLine, "the retained checkout keeps its frozen line")
+		var otherAttribution string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT attribution_source FROM "+checkouts+" WHERE merchant_id=$1 AND id=$2",
+			otherMerchant, otherCheckout).Scan(&otherAttribution))
+		require.Equal(t, "other merchant", otherAttribution)
 		var deleted bool
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT deleted_at IS NOT NULL FROM "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" WHERE id=$1", merchant).Scan(&deleted))
 		require.True(t, deleted, "the purge tombstones the merchant")
