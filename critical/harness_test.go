@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
 
@@ -27,7 +28,6 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/stretchr/testify/require"
 )
 
@@ -181,16 +181,16 @@ func setControl(t *testing.T, w *world, column string, value any, merchants ...b
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
 	}
-	var lifted []blocks.Cause
+	var lifted []string
 	switch {
 	case column == "writes" && value == "limited":
-		lifted = []blocks.Cause{blocks.MerchantReadonly}
+		lifted = []string{incidents.ControlReadonly}
 	case column == "writes" && value == "full":
-		lifted = []blocks.Cause{blocks.MerchantReadonly, blocks.MerchantLimited}
+		lifted = []string{incidents.ControlReadonly, incidents.ControlLimited}
 	case column == "rebills_held" && value == false:
-		lifted = []blocks.Cause{blocks.MerchantRebills}
+		lifted = []string{incidents.ControlRebills}
 	case column == "destructive_armed" && value == true:
-		lifted = []blocks.Cause{blocks.MerchantDestructive}
+		lifted = []string{incidents.ControlDisarmed}
 	default:
 		return
 	}
@@ -198,8 +198,8 @@ func setControl(t *testing.T, w *world, column string, value any, merchants ...b
 	require.NoError(t, err)
 	for _, id := range merchants {
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), id), func(ctx context.Context, tx pgx.Tx) error {
-			for _, cause := range lifted {
-				if _, err := blocks.Release(ctx, database.NewWithPgxTx(tx).Gen(ctx), id.UUID(), cause, w.clock.Now()); err != nil {
+			for _, control := range lifted {
+				if _, err := incidents.Resolve(ctx, database.NewWithPgxTx(tx).Gen(ctx), id.UUID(), incidents.HoldControls, nil, control); err != nil {
 					return err
 				}
 			}

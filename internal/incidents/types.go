@@ -30,11 +30,11 @@ const (
 	// HoldPSPCredentials: work waits for a PSP's credentials.
 	HoldPSPCredentials = "hold.psp_credentials"
 	// PSPUnavailable: a PSP has not answered for an hour.
-	PSPUnavailable = "psp.unavailable"
+	PSPUnavailable = "hold.psp_unavailable"
 	// SolanaPlanOwner: no listed Solana cranker holds the key that owns a
 	// plan (removed, or rotated away), so its pulls cannot be signed. Subject:
 	// the key.
-	SolanaPlanOwner = "solana.plan_owner"
+	SolanaPlanOwner = "hold.solana_plan_owner"
 	// SolanaCranker: a Solana cranker cannot pay its fees (low on SOL).
 	SolanaCranker = "solana.cranker"
 	// PSPWebhooks: a PSP's webhooks are silent, its Stripe endpoint is not

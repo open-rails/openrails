@@ -124,12 +124,13 @@ func queuedReads(t *testing.T, w *world) int {
 }
 
 // blockedReads counts alpha's subscriptions whose queued PSP read waits on
-// cause.
-func blockedReads(t *testing.T, w *world, cause string) int {
+// psp's open hold.psp_credentials incident.
+func blockedReads(t *testing.T, w *world, psp billing.PSPID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND blocked_by = $2",
-		w.alpha.MerchantID().UUID(), cause).Scan(&n))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "psp_reads"}.Sanitize()+" r JOIN "+pgx.Identifier{w.schema, "incidents"}.Sanitize()+
+		" h ON h.id = r.blocked_by WHERE r.merchant_id = $1 AND h.type = 'hold.psp_credentials' AND h.psp_id = $2 AND h.state = 'open'",
+		w.alpha.MerchantID().UUID(), psp.UUID()).Scan(&n))
 	return n
 }
 
@@ -181,11 +182,11 @@ func TestPSPHolds(t *testing.T) {
 		// already going when it was queued.
 		require.Equal(t, 1, queuedReads(t, c.a.world), "the import queues one read")
 
-		// The read waits on the PSP's credentials: its row names the cause
-		// and its job ends, with no error, no retry and no attempt left to
-		// poll it.
-		cause := "psp.credentials:" + pspIDOf(t, c.a.alpha, "nmi").UUID().String()
-		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, cause) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
+		// The read waits on the PSP's credentials: its row names their
+		// incident and its job ends, with no error, no retry and no attempt
+		// left to poll it.
+		psp := pspIDOf(t, c.a.alpha, "nmi")
+		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, psp) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads"))
 		require.NoError(t, err)
 		require.NotEmpty(t, jobs.Jobs)

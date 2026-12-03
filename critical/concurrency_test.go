@@ -22,7 +22,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
@@ -150,7 +150,9 @@ func staleClaimFenced(t *testing.T) {
 	require.ErrorIs(t, store.MarkFailedRetryable(ctx, stale, at, "stale: retry"), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.MarkUnknown(ctx, stale, at, "stale: unknown", nil), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.Park(ctx, stale, at, "stale: park"), intents.ErrClaimFenced)
-	require.ErrorIs(t, store.Block(ctx, stale, blocks.MerchantReadonly, "stale: block", nil, false, at), intents.ErrClaimFenced)
+	hold, err := incidents.Raise(ctx, embedded.Graph(w.engine).Runtime.DB.Gen(ctx), incidents.Incident{Merchant: s.a.alpha.MerchantID().UUID(), Type: incidents.HoldControls, Subject: incidents.ControlReadonly})
+	require.NoError(t, err)
+	require.ErrorIs(t, store.Block(ctx, stale, hold.ID, "stale: block", nil, false, at), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.MarkSuperseded(ctx, stale, "stale: supersede"), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.MarkSucceeded(ctx, stale, at, map[string]any{"provider_refund_id": "re_stale_answer"}), intents.ErrClaimFenced)
 	renewed, err := store.RenewClaim(ctx, id, stale.Status, stale.ClaimToken, time.Minute)
@@ -757,7 +759,7 @@ func resumedBudgetAcrossRuns(t *testing.T) {
 	n.a.clock.advanceTo(start.Add(36*24*time.Hour + 2*time.Hour))
 	merchantID := n.a.alpha.MerchantID().UUID()
 	var runs []int64
-	for _, args := range []blocks.DueArgs{{MerchantID: merchantID}, {MerchantID: merchantID, After: 1}} {
+	for _, args := range []controls.DueArgs{{MerchantID: merchantID}, {MerchantID: merchantID, After: 1}} {
 		job, err := fleet.Insert(t.Context(), args, nil)
 		require.NoError(t, err)
 		runs = append(runs, job.Job.ID)

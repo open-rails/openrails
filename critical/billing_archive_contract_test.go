@@ -820,7 +820,8 @@ func TestBillingArchive(t *testing.T) {
 		operations := pgx.Identifier{target.schema, "provider_intents"}.Sanitize()
 		eventually(t, func() bool {
 			var reason string
-			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND blocked_by = 'merchant.readonly'").Scan(&reason)
+			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND blocked_by IN (SELECT id FROM "+
+				pgx.Identifier{target.schema, "incidents"}.Sanitize()+" WHERE type = 'hold.controls' AND subject = 'readonly' AND state = 'open')").Scan(&reason)
 			return err == nil && strings.Contains(reason, "writes are readonly")
 		}, 20*time.Second, 20*time.Millisecond, "the due pull waits on the restored merchant's writes, not a retry")
 		require.NoError(t, fleet.Stop(t.Context()))

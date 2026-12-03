@@ -72,7 +72,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		// one incident.
 		held := incidentsOf(t, a.alpha, incidents.HoldControls, "", "")
 		require.Len(t, held, 1)
-		require.Equal(t, "merchant.destructive", held[0].Subject)
+		require.Equal(t, incidents.ControlDisarmed, held[0].Subject)
 		require.Equal(t, map[string]any{"nmi_delete_subscription": float64(1)}, held[0].Evidence["by_type"])
 		// This documented operator SQL changes only the owned fixture's
 		// deployment switch, and releases what waited on it. The retained

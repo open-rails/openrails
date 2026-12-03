@@ -659,8 +659,6 @@ pkg openrails/billing, const HostEventCheckoutSessionExpired HostEventType = "ch
 pkg openrails/billing, const HostEventDelinquencyCleared HostEventType = "delinquency.cleared"
 pkg openrails/billing, const HostEventDelinquencyEntered HostEventType = "delinquency.entered"
 pkg openrails/billing, const HostEventDelinquencyGrace HostEventType = "delinquency.grace"
-pkg openrails/billing, const HostEventDestructiveHoldCleared HostEventType = "destructive.hold_cleared"
-pkg openrails/billing, const HostEventDestructiveHoldOpened HostEventType = "destructive.hold_opened"
 pkg openrails/billing, const HostEventIncidentOpened HostEventType = "incident.opened"
 pkg openrails/billing, const HostEventIncidentResolved HostEventType = "incident.resolved"
 pkg openrails/billing, const HostEventIncidentUpdated HostEventType = "incident.updated"
@@ -1039,7 +1037,6 @@ pkg openrails/billing, func ParseCheckoutSessionID(string) (CheckoutSessionID, e
 pkg openrails/billing, func ParseConsumptionID(string) (ConsumptionID, error)
 pkg openrails/billing, func ParseCreditGrantID(string) (CreditGrantID, error)
 pkg openrails/billing, func ParseCustomerID(string) (CustomerID, error)
-pkg openrails/billing, func ParseDestructiveHoldID(string) (DestructiveHoldID, error)
 pkg openrails/billing, func ParseDisputeID(string) (DisputeID, error)
 pkg openrails/billing, func ParseHostEventID(string) (HostEventID, error)
 pkg openrails/billing, func ParseIncidentID(string) (IncidentID, error)
@@ -1088,7 +1085,6 @@ pkg openrails/billing, method (*ConsumptionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CreateProductParams) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*CreditGrantID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CustomerID) UnmarshalText([]byte) error
-pkg openrails/billing, method (*DestructiveHoldID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*DisputeID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*HostEventID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*IncidentID) UnmarshalText([]byte) error
@@ -1152,10 +1148,6 @@ pkg openrails/billing, method (CustomerID) UUID() uuid.UUID
 pkg openrails/billing, method (DeclineCause) Outcome() AttemptOutcome
 pkg openrails/billing, method (DeclineReason) Failure() PaymentFailure
 pkg openrails/billing, method (DeclineReason) FraudSignal() bool
-pkg openrails/billing, method (DestructiveHoldID) IsZero() bool
-pkg openrails/billing, method (DestructiveHoldID) MarshalText() ([]byte, error)
-pkg openrails/billing, method (DestructiveHoldID) String() string
-pkg openrails/billing, method (DestructiveHoldID) UUID() uuid.UUID
 pkg openrails/billing, method (DisputeID) IsZero() bool
 pkg openrails/billing, method (DisputeID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (DisputeID) String() string
@@ -1594,8 +1586,6 @@ pkg openrails/billing, type CheckoutSessionListParams struct, Status CheckoutSes
 pkg openrails/billing, type CheckoutSessionListParams struct, embedded PageRequest
 pkg openrails/billing, type CheckoutSessionOrigin string
 pkg openrails/billing, type CheckoutSessionStatus string
-pkg openrails/billing, type ClearDestructiveHoldParams struct
-pkg openrails/billing, type ClearDestructiveHoldParams struct, Reason string `json:"reason"`
 pkg openrails/billing, type ClickHouseConfig struct
 pkg openrails/billing, type ClickHouseConfig struct, Database string `yaml:"-"`
 pkg openrails/billing, type ClickHouseConfig struct, EventsKeptDays int `yaml:"-"`
@@ -2000,31 +1990,6 @@ pkg openrails/billing, type DelinquencyHostEvent struct, OverdueInvoices int64 `
 pkg openrails/billing, type DelinquencyHostEvent struct, OverdueStartedAt *time.Time `json:"overdue_started_at,omitempty"`
 pkg openrails/billing, type DelinquencyHostEvent struct, ToState string `json:"to_state"`
 pkg openrails/billing, type DenyCode string
-pkg openrails/billing, type DestructiveHold struct
-pkg openrails/billing, type DestructiveHold struct, Action string `json:"action"`
-pkg openrails/billing, type DestructiveHold struct, Ceiling int64 `json:"ceiling"`
-pkg openrails/billing, type DestructiveHold struct, ClearedAt *time.Time `json:"cleared_at"`
-pkg openrails/billing, type DestructiveHold struct, EndsAt *time.Time `json:"ends_at"`
-pkg openrails/billing, type DestructiveHold struct, ID DestructiveHoldID `json:"id"`
-pkg openrails/billing, type DestructiveHold struct, MerchantID MerchantID `json:"merchant_id"`
-pkg openrails/billing, type DestructiveHold struct, Observed int64 `json:"observed"`
-pkg openrails/billing, type DestructiveHold struct, OpenedAt time.Time `json:"opened_at"`
-pkg openrails/billing, type DestructiveHold struct, Requested int64 `json:"requested"`
-pkg openrails/billing, type DestructiveHold struct, Scope string `json:"scope"`
-pkg openrails/billing, type DestructiveHold struct, Window string `json:"window"`
-pkg openrails/billing, type DestructiveHoldEvent struct
-pkg openrails/billing, type DestructiveHoldEvent struct, HoldID DestructiveHoldID `json:"hold_id"`
-pkg openrails/billing, type DestructiveHoldEvent struct, Scope string `json:"scope"`
-pkg openrails/billing, type DestructiveHoldID [16]byte
-pkg openrails/billing, type DestructiveHoldListParams struct
-pkg openrails/billing, type DestructiveHoldListParams struct, IDs []DestructiveHoldID `form:"ids,comma"`
-pkg openrails/billing, type DestructiveHoldListParams struct, embedded PageRequest
-pkg openrails/billing, type DestructiveHoldReview struct
-pkg openrails/billing, type DestructiveHoldReview struct, ClearReason string `json:"clear_reason,omitempty"`
-pkg openrails/billing, type DestructiveHoldReview struct, ClearedBy *auth.Invoker `json:"cleared_by"`
-pkg openrails/billing, type DestructiveHoldReview struct, Hold DestructiveHold `json:"hold"`
-pkg openrails/billing, type DestructiveHoldReview struct, Target string `json:"target"`
-pkg openrails/billing, type DestructiveHoldReview struct, TriggerActor auth.Invoker `json:"trigger_actor"`
 pkg openrails/billing, type DismissIncidentParams struct
 pkg openrails/billing, type DismissIncidentParams struct, Item string `json:"item,omitzero"`
 pkg openrails/billing, type DismissIncidentParams struct, Reason string `json:"reason"`
@@ -2314,7 +2279,6 @@ pkg openrails/billing, type HeldEntitlements struct, Truncated bool `json:"trunc
 pkg openrails/billing, type HostEvent struct
 pkg openrails/billing, type HostEvent struct, Balance *BalanceHostEvent `json:"balance"`
 pkg openrails/billing, type HostEvent struct, Delinquency *DelinquencyHostEvent `json:"delinquency"`
-pkg openrails/billing, type HostEvent struct, DestructiveHold *DestructiveHoldEvent `json:"destructive_hold"`
 pkg openrails/billing, type HostEvent struct, ID HostEventID `json:"id"`
 pkg openrails/billing, type HostEvent struct, Incident *IncidentHostEvent `json:"incident"`
 pkg openrails/billing, type HostEvent struct, Invoice *InvoiceHostEvent `json:"invoice"`
@@ -2341,7 +2305,9 @@ pkg openrails/billing, type Incident struct, CreatedAt time.Time `json:"created_
 pkg openrails/billing, type Incident struct, Deployment bool `json:"deployment"`
 pkg openrails/billing, type Incident struct, Episode int32 `json:"episode"`
 pkg openrails/billing, type Incident struct, Evidence map[string]any `json:"evidence"`
+pkg openrails/billing, type Incident struct, ExpiresAt *time.Time `json:"expires_at"`
 pkg openrails/billing, type Incident struct, Fix string `json:"fix"`
+pkg openrails/billing, type Incident struct, Hold *string `json:"hold"`
 pkg openrails/billing, type Incident struct, ID IncidentID `json:"id"`
 pkg openrails/billing, type Incident struct, Import *PSPImportID `json:"import_id"`
 pkg openrails/billing, type Incident struct, ItemKey string `json:"item_key"`
@@ -3585,7 +3551,7 @@ pkg openrails/billing, type ProviderDailyRead struct, NextAt *time.Time `json:"n
 pkg openrails/billing, type ProviderDailyRead struct, Through *time.Time `json:"through"`
 pkg openrails/billing, type ProviderDailyRead struct, Transactions *int64 `json:"transactions"`
 pkg openrails/billing, type ProviderIntent struct
-pkg openrails/billing, type ProviderIntent struct, BlockedBy *string `json:"blocked_by"`
+pkg openrails/billing, type ProviderIntent struct, BlockedBy *IncidentID `json:"blocked_by"`
 pkg openrails/billing, type ProviderIntent struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type ProviderIntent struct, ID ProviderIntentID `json:"id"`
 pkg openrails/billing, type ProviderIntent struct, LastFailureReason *string `json:"last_failure_reason"`
@@ -4762,7 +4728,6 @@ pkg openrails/server, method (*Server) ListActiveMerchantIDs(context.Context, bi
 pkg openrails/server, method (*Server) ListEvents(context.Context, billing.MerchantID, billing.EventListParams) (*billing.EventPage, error)
 pkg openrails/server, method (*Server) ListMerchants(context.Context, billing.MerchantListParams) (*billing.ListPage[billing.Merchant], error)
 pkg openrails/server, method (*Server) ListMerchantsForSubject(context.Context, string) ([]billing.MerchantRef, error)
-pkg openrails/server, method (*Server) ListOpenDestructiveHolds(context.Context, billing.PageRequest) (*billing.ListPage[billing.DestructiveHoldReview], error)
 pkg openrails/server, method (*Server) ListPSPs(context.Context, billing.MerchantID, billing.PSPListParams) (*billing.ListPage[billing.PSP], error)
 pkg openrails/server, method (*Server) ListUnusedMerchants(context.Context, billing.UnusedMerchantListParams) (billing.UnusedMerchantPage, error)
 pkg openrails/server, method (*Server) ListUserMerchants(context.Context, string) ([]billing.UserMerchant, error)

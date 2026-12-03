@@ -85,7 +85,7 @@ var opsRoutes = []Route{
 			"merchant:config:manage, for its erasure hold merchant:customer:manage too, for any root:admin-rate-limits:unlock, " +
 			"which alone resolves the deployment's trip. Over HTTP a self-acting human's own credential; in process the handle " +
 			"ActingFor names them.",
-		Request: billing.ResolveIncidentParams{}, Responses: []Reply{{200, billing.IncidentResolution{}}}, Errors: codes("idempotency_key_reused", "incident_action_failed", "incident_is_proposal", "incident_not_actionable", "invalid_param", "payment_not_found", "payment_not_refundable", "permission_required", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"),
+		Request: billing.ResolveIncidentParams{}, Responses: []Reply{{200, billing.IncidentResolution{}}}, Errors: codes("authorization_unavailable", "idempotency_key_reused", "incident_action_failed", "incident_is_proposal", "incident_not_actionable", "invalid_param", "payment_not_found", "payment_not_refundable", "permission_required", "person_required", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"),
 		Bind: func(e *Env) router.Handler { return h(handlers.ResolveIncident(e.rootCan, e.staffCan, e.holdCan)) }},
 	{Method: POST, Path: "/v1/merchant/provider-intents/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderIntents", Level: LevelUpdate, Person: true,
 		Doc: "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, " +

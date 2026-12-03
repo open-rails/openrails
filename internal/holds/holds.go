@@ -16,10 +16,12 @@ package holds
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
@@ -237,11 +239,24 @@ func Check(ctx context.Context, q *gen.Queries, c controls.Controls, w Work, now
 	return Hold{}, nil
 }
 
-// Park opens h's incident unless h names one, or sees it again, in q's
+// Park opens h's incident unless h names one or it is open, in q's
 // transaction, and answers it share-locked while that transaction lasts:
 // work q parks on it is then seen by its release. pgx.ErrNoRows when the
 // incident h names is no longer open.
 func Park(ctx context.Context, q *gen.Queries, h Hold) (uuid.UUID, error) {
+	if h.ID == uuid.Nil {
+		var merchant *uuid.UUID
+		if h.Merchant != uuid.Nil {
+			merchant = &h.Merchant
+		}
+		f, err := q.GetIncidentByIdentity(ctx, gen.GetIncidentByIdentityParams{Type: h.Type, Subject: h.Subject, MerchantID: merchant, PspID: h.PSP})
+		switch {
+		case err == nil && f.State == incidents.StateOpen:
+			h.ID = f.ID
+		case err != nil && !errors.Is(err, pgx.ErrNoRows):
+			return uuid.Nil, err
+		}
+	}
 	if h.ID == uuid.Nil {
 		evidence, err := json.Marshal(h.Evidence)
 		if err != nil {

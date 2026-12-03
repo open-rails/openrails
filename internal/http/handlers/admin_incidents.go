@@ -614,7 +614,7 @@ func resolveHold(r *httprequest.Request, row gen.BillingIncident, req billing.Re
 		r.ErrorCode(billing.CodePermissionRequired, "")
 		return
 	}
-	reset, err := r.State.DestructiveAdmissions.Reset(ctx, bound.UUID(), row, actor, resolveActorIdentity(r), reason)
+	reset, err := r.State.DestructiveAdmissions.Reset(ctx, bound.UUID(), row, actor, reason)
 	switch {
 	case errors.Is(err, destructive.ErrSelfClear):
 		r.ErrorCode(billing.CodePermissionRequired, "the person whose action opened a hold cannot resolve it")

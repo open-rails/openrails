@@ -32,7 +32,7 @@ func (e *Env) holdCan(r *httprequest.Request, row gen.BillingIncident) bool {
 	staff, ok := r.Staff()
 	v, verified := billingauth.VerifiedFrom(r.Request.Context())
 	if !ok || !verified || !billingauth.Interactive(staff.Identity) && !hostNamedPerson(r, staff.Identity) {
-		r.ErrorCode(billing.CodePermissionRequired, "a hold is resolved only by a self-acting person")
+		r.ErrorCode(billing.CodePersonRequired, "a hold is resolved only by a self-acting person")
 		return false
 	}
 	root, err := rootScope(r.Request.Context(), e.Auth)

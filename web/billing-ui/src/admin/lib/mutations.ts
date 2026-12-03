@@ -114,7 +114,6 @@ export function createMutations(
     acknowledgeIncident,
     snoozeIncident,
     dismissIncident,
-    clearDestructiveHold,
     decidePendingActions,
     resumeSubscription,
     revokeProductAccess,
@@ -270,15 +269,6 @@ export function createMutations(
           item?: string
         }) => dismissIncident(id, reason, item),
         onSuccess: incidentsChanged(queryClient, keys),
-      })
-    },
-    clearDestructiveHold: (queryClient: QueryClient) => {
-      const opsKey = merchantQueryKeys().ops()
-      return mutationOptions({
-        mutationKey: [...opsKey, "destructive-holds", "clear"],
-        mutationFn: ({ id, reason }: { id: string; reason: string }) =>
-          clearDestructiveHold(id, reason),
-        onSuccess: invalidateTreeOnSuccess(queryClient, opsKey),
       })
     },
     // A decision changes the forecast, the queue and its proposals; a count

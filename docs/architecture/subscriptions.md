@@ -175,7 +175,7 @@ Checks:
 
 ### 9. Destructive-action safeguards
 
-Staff cancels run in `destructive.RunLocal` (`CancellationCommand`, keyed by the `row_version` it was decided on; it runs only while the lifecycle state is the one staff saw). A staff cancel needing a provider stop cancels locally at once; while destructive actions are disarmed its stop waits on `merchant.destructive` and arming releases it. A customer's own cancel is never held by the arming: its NMI delete or CCBill cancel runs disarmed. Past the destructive-action breaker's quota it is refused `429`, and while its scope is tripped its provider stop waits on the trip (`breaker:<scope>`). A due end (`EndDue`) holds under `mode=limited` or a closed gate, under that cause's incident.
+Staff cancels run in `destructive.RunLocal` (`CancellationCommand`, keyed by the `row_version` it was decided on; it runs only while the lifecycle state is the one staff saw). A staff cancel needing a provider stop cancels locally at once; while destructive actions are disarmed its stop waits on the `disarmed` control's hold and arming releases it. A customer's own cancel is never held by the arming: its NMI delete or CCBill cancel runs disarmed. Past the destructive-action breaker's quota it is refused `429`, and while its scope is tripped its provider stop waits on the trip's `hold.breaker` incident. A due end (`EndDue`) holds under `mode=limited` or a closed gate, under that cause's incident.
 
 Checks:
 - The runner's kill switch passes `isAcceptedCustomerCancel` intents; the breaker holds them while tripped but counts them only at the cancel.

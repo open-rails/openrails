@@ -54,6 +54,10 @@ func View(row gen.BillingIncident, tally gen.TallyIncidentItemsRow, now time.Tim
 		Episode: row.Episode, OpenedAt: row.OpenedAt, LastSeenAt: row.LastSeenAt, AcknowledgedAt: row.AcknowledgedAt, AcknowledgedBy: row.AcknowledgedBy,
 		Action: row.Action, Evidence: map[string]any{}, ResolvedAt: row.ResolvedAt, ResolvedBy: row.ResolvedBy, Reason: row.Reason, ExpiresAt: row.ExpiresAt,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+	if t.Hold != "" {
+		hold := string(t.Hold)
+		v.Hold = &hold
+	}
 	if row.SnoozedUntil != nil && row.SnoozedUntil.After(now) {
 		v.SnoozedUntil = row.SnoozedUntil
 	}

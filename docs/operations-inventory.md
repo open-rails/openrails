@@ -179,11 +179,11 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [customers.sql](../internal/db/queries/customers.sql) | 5 | `customers` |
 | [dashboard_configs.sql](../internal/db/queries/dashboard_configs.sql) | 1 | `dashboard_configs` |
 | [delinquency.sql](../internal/db/queries/delinquency.sql) | 5 | `customers`, `invoices`, `merchants`, `money_accounts` |
-| [destructive_actions.sql](../internal/db/queries/destructive_actions.sql) | 6 | `destructive_actions`, `destructive_holds`, `incidents` |
-| [destructive_breaker.sql](../internal/db/queries/destructive_breaker.sql) | 1 | `destructive_holds` |
+| [destructive_actions.sql](../internal/db/queries/destructive_actions.sql) | 4 | `destructive_actions`, `incidents` |
 | [disputes.sql](../internal/db/queries/disputes.sql) | 12 | `disputes`, `payment_methods` |
 | [event_log.sql](../internal/db/queries/event_log.sql) | 16 | `customers`, `eventlog_events`, `eventlog_streams`, `payments` |
 | [event_store.sql](../internal/db/queries/event_store.sql) | 2 | `book_identity`, `prices` |
+| [holds.sql](../internal/db/queries/holds.sql) | 2 | `provider_intents`, `psp_reads` |
 | [incidents.sql](../internal/db/queries/incidents.sql) | 35 | `incident_items`, `incidents` |
 | [idempotency_keys.sql](../internal/db/queries/idempotency_keys.sql) | 6 | `idempotency_keys` |
 | [import_landing.sql](../internal/db/queries/import_landing.sql) | 8 | `customers`, `import_records`, `subscriptions` |
@@ -250,7 +250,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 
 - `balance_transactions`, `book_identity`, `carts`
 - `catalog_meters`, `catalog_limits`, `catalog_grants`, `consumptions`, `merchant_config_changes`, `credit_lots`
-- `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
+- `customers`, `dashboard_configs`, `destructive_actions`
 - `disputes`, `eventlog_events`, `eventlog_streams`, `incident_items`, `incidents`
 - `idempotency_keys`, `import_records`, `imports`
 - `invoice_lines`, `invoices`, `usage_streams`

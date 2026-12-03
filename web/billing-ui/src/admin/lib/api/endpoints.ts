@@ -13,7 +13,6 @@ import type {
   CreatePriceParams,
   Customer,
   CustomerSettingsResult,
-  DestructiveHold,
   Forecast,
   Incident,
   IncidentItem,
@@ -686,21 +685,6 @@ export function createEndpoints(client: AdminClient) {
       { method: "POST", body }
     )
 
-  // listDestructiveHolds reads the holds the destructive-action limit opened.
-  const listDestructiveHolds = (cursor?: string, signal?: AbortSignal) =>
-    api<ListPage<DestructiveHold>>("/merchant/destructive-holds", {
-      query: { limit: 100, cursor },
-      signal,
-    })
-
-  // clearDestructiveHold lifts a hold. The server requires a different person
-  // from the one the hold stopped, holding the unlock permission.
-  const clearDestructiveHold = (id: string, reason: string) =>
-    api<DestructiveHold>(
-      `/merchant/destructive-holds/${encodeURIComponent(id)}/clear`,
-      { method: "POST", body: { reason } }
-    )
-
   // --- Forecast and pending actions ---
 
   // getForecast is what the merchant's controls hold now, computed as if they
@@ -886,8 +870,6 @@ export function createEndpoints(client: AdminClient) {
     snoozeIncident,
     dismissIncident,
     resolveIncident,
-    listDestructiveHolds,
-    clearDestructiveHold,
     getForecast,
     listPendingActions,
     decidePendingActions,

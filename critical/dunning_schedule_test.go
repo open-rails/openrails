@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
@@ -106,7 +105,7 @@ func TestDunningSchedule(t *testing.T) {
 					}
 				}
 				held := func(state billing.IncidentState) billing.Incident {
-					found := incidentsOf(t, a.alpha, incidents.HoldControls, string(blocks.MerchantDestructive), state)
+					found := incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, state)
 					require.Len(t, found, 1)
 					require.Equal(t, state == "", found[0].NeedsPerson)
 					items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{IncludeCleared: true})

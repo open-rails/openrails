@@ -86,7 +86,7 @@ windows or budget, and runs what waited. Over HTTP it is ResolveIncident.`}
 			}
 			defer runtime.Close(context.WithoutCancel(ctx))
 			by := destructive.Actor{Issuer: issuer, ID: actor, Credential: "trusted-operator"}
-			reset, err := runtime.DestructiveAdmissions.Reset(ctx, scope, row, by, issuer+":"+actor, reason)
+			reset, err := runtime.DestructiveAdmissions.Reset(ctx, scope, row, by, reason)
 			if err != nil {
 				return err
 			}

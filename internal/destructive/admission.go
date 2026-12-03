@@ -369,15 +369,15 @@ func actionOf(r gen.BillingDestructiveAction) Action {
 	return Action{Origin: r.Origin, ID: r.ID, MerchantID: r.MerchantID, Kind: Kind(r.Kind), Target: r.Target, Key: r.ActionKey, Digest: r.RequestDigest, Units: r.Units, Actor: Actor{Issuer: r.ActorIssuer, ID: r.ActorID, Credential: text(r.Credential)}, State: State(r.State), AdmittedAt: r.AdmittedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Result: text(r.Result)}
 }
 
-// Reset is a person's resolution of an open breaker trip or erasure hold f,
-// as by (who, as incidents record them; actor whose allowance they are), with
-// why, called only after the boundary proves their authority over it: the
-// merchant's configuration manager for its trip, one who also manages its
-// customers for its erasure hold, root for any; mid is the merchant the
-// request acts on. It refuses the person whose action opened it. A reset
-// restarts a breaker scope's windows, or the erasure budget, and what the
-// hold held runs: its operations, and its waiting erasures.
-func (a *Admissions) Reset(ctx context.Context, mid uuid.UUID, f gen.BillingIncident, actor Actor, by, reason string) (gen.BillingIncident, error) {
+// Reset is actor's resolution of an open breaker trip or erasure hold f,
+// with why, recorded as theirs (issuer|id), called only after the boundary
+// proves their authority over it: the merchant's configuration manager for
+// its trip, one who also manages its customers for its erasure hold, root
+// for any; mid is the merchant the request acts on. It refuses the person
+// whose action opened it. A reset restarts a breaker scope's windows, or the
+// erasure budget, and what the hold held runs: its operations, and its
+// waiting erasures.
+func (a *Admissions) Reset(ctx context.Context, mid uuid.UUID, f gen.BillingIncident, actor Actor, reason string) (gen.BillingIncident, error) {
 	if err := actor.validate(); err != nil {
 		return gen.BillingIncident{}, err
 	}
@@ -408,7 +408,7 @@ func (a *Admissions) Reset(ctx context.Context, mid uuid.UUID, f gen.BillingInci
 			}
 		}
 		var err error
-		out, err = incidents.CloseAt(ctx, q, scope, f.ID, incidents.StateResolved, by, reason, a.clock.Now())
+		out, err = incidents.CloseAt(ctx, q, scope, f.ID, incidents.StateResolved, actor.Issuer+"|"+actor.ID, reason, a.clock.Now())
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrHoldEnded
 		}

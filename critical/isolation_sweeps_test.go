@@ -56,7 +56,6 @@ var collectionKinds = map[string]string{
 	"credit-grants": "CreditGrantID", "consumptions": "ConsumptionID", "payments": "PaymentID",
 	"payment-attempts": "PaymentAttemptID", "disputes": "DisputeID", "renewals": "RenewalID",
 	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "incidents": "IncidentID",
-	"destructive-holds": "DestructiveHoldID", "erasure-holds": "DestructiveHoldID",
 	"agreements": "MandateID", "meters": "meter", "limits": "limit", "custodians": "custodian", "running-charges": "reference",
 }
 
@@ -73,7 +72,7 @@ var idTypes = func() map[string]reflect.Type {
 	out := map[string]reflect.Type{}
 	for _, id := range []any{billing.CustomerID{}, billing.ProductID{}, billing.SubscriptionID{}, billing.PaymentID{}, billing.PaymentMethodID{},
 		billing.MandateID{}, billing.PaymentAttemptID{}, billing.PSPID{}, billing.InvoiceID{}, billing.CheckoutSessionID{}, billing.ConsumptionID{},
-		billing.CreditGrantID{}, billing.DestructiveHoldID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
+		billing.CreditGrantID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
 		billing.ProductAccessID{}, billing.ProviderIntentID{}, billing.PSPImportID{}, billing.UsageStreamID{}} {
 		t := reflect.TypeOf(id)
 		out[t.Name()] = t

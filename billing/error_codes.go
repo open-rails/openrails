@@ -494,7 +494,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePurchaseReviewResolved, 409, invalid, "The purchase review was already resolved."},
 
 	// Incidents.
-	{CodeIncidentNotActionable, 422, invalid, "The incident carries no recommendation to approve, or holds kept provider facts that only fixing their cause places; dismiss one with why."},
+	{CodeIncidentNotActionable, 422, invalid, "The incident carries no recommendation to approve, holds kept provider facts that only fixing their cause places (dismiss one with why), or holds work that its cause clearing releases."},
 	{CodeIncidentActionFailed, 502, fault, "Running the incident's recommendation failed; the incident stays open with the error as its reason."},
 	{CodeIncidentIsProposal, 409, invalid, "The incident is a pull.* proposal: it is approved or dismissed as a proposal."},
 	{CodeDestructiveActionsHeld, 409, invalid, "The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open."},

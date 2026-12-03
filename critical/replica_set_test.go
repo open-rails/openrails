@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -342,7 +341,7 @@ func TestReplicaSet(t *testing.T) {
 			errs := make([]error, len(set.replicas))
 			set.atOnce(t, func(i int, r *replica) {
 				if _, errs[i] = r.river.Insert(context.Background(), billingPass{}, nil); errs[i] == nil {
-					_, errs[i] = r.river.Insert(context.Background(), blocks.DueArgs{MerchantID: a.alpha.MerchantID().UUID()}, nil)
+					_, errs[i] = r.river.Insert(context.Background(), controls.DueArgs{MerchantID: a.alpha.MerchantID().UUID()}, nil)
 				}
 			})
 			require.NoError(t, errors.Join(errs...))

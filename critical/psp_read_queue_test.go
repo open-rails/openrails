@@ -262,11 +262,11 @@ func TestPSPReadRows(t *testing.T) {
 		h.announce(t)
 		eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
 		sub := threeReasons(t, c, m)
-		cause := "psp.credentials:" + pspIDOf(t, c.a.alpha, "nmi").UUID().String()
+		psp := pspIDOf(t, c.a.alpha, "nmi")
 
 		fleet := quietFleet(t, c.a.world)
-		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, cause) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
-		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND blocked_by = $3 AND reasons @> '{import,requested,unverified}'", sub.ID.UUID(), cause),
+		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, psp) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND blocked_by IS NOT NULL AND reasons @> '{import,requested,unverified}'", sub.ID.UUID()),
 			"one blocked row holds all three")
 		f := onlyIncident(t, c.a.world, incidents.HoldPSPCredentials)
 		require.EqualValues(t, 1, f.Evidence["reads"], "its incident counts one read")
