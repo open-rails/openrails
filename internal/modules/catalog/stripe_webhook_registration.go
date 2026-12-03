@@ -176,7 +176,7 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 	}
 
 	rails := railresolve.FixedSet{"stripe": &config.ResolvedPSP{Rail: models.RailStripe, Stripe: &config.StripeRailConfig{SecretKey: secretKey}}}
-	svc := &StripeCatalogService{StripeClients: p.StripeClients, Config: p.Config, Rails: rails, Log: logger}
+	svc := &StripeCatalogService{StripeClients: p.StripeClients, Rails: rails, Log: logger}
 	var publish func(context.Context, string, string) error
 	if writable {
 		publish = p.Publication.Publish

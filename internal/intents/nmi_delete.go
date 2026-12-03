@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -72,8 +71,7 @@ func acceptedNMIDeleteTarget(in gen.BillingProviderIntent) (NMIDeletePayload, er
 //   - success clears the DeletionScheduledAt marker (the cancellation becomes
 //     final).
 type NMIDeleteHandler struct {
-	DB     *db.DB
-	Config *billing.Config
+	DB *db.DB
 	// Resolver arms the intent merchant's NMI client from the armed rail
 	// state at drain time.
 	Resolver railresolve.NMIClientResolver
@@ -81,8 +79,8 @@ type NMIDeleteHandler struct {
 	Policy   BackoffPolicy
 }
 
-func NewNMIDeleteHandler(d *db.DB, cfg *billing.Config, resolver railresolve.NMIClientResolver, clock clockwork.Clock) *NMIDeleteHandler {
-	return &NMIDeleteHandler{DB: d, Config: cfg, Resolver: resolver, Clock: clock, Policy: DefaultBackoff}
+func NewNMIDeleteHandler(d *db.DB, resolver railresolve.NMIClientResolver, clock clockwork.Clock) *NMIDeleteHandler {
+	return &NMIDeleteHandler{DB: d, Resolver: resolver, Clock: clock, Policy: DefaultBackoff}
 }
 
 func (h *NMIDeleteHandler) Type() string { return TypeNMIDeleteSubscription }

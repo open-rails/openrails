@@ -14,9 +14,8 @@ through `host-four`; these are placeholders, not customer or repository names.
   runtime implementation, and User Intelligence's beyond its `notify` contract, from the
   embedded package graph; hosts opt into those implementations themselves. There is no separate contract module or version.
 - `server/` is its own module, `github.com/open-rails/openrails/server`: package `server`,
-  the binary `server/cmd/openrails`, everything AuthKit-backed under `server/internal/`
-  (controlplane, operator, hostconfig, …) and `server/ci/paymentpage`, a payment-page
-  fixture server nothing runs. It may
+  the binary `server/cmd/openrails`, and everything AuthKit-backed under `server/internal/`
+  (controlplane, operator, hostconfig, …). It may
   import the root's `internal/` packages; the root never imports it. In the repo it builds
   against the root's source (`replace … => ../`).
 - `web/` is the browser code, in the root module: `web/billing-ui` (the npm library

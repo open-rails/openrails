@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -55,8 +54,8 @@ type StripeResumeHandler struct {
 	StripeCancelHandler
 }
 
-func NewStripeResumeHandler(d *db.DB, cfg *billing.Config, rails railresolve.Source, clients *stripeapi.Factory, clock clockwork.Clock) *StripeResumeHandler {
-	return &StripeResumeHandler{StripeCancelHandler{DB: d, Config: cfg, Rails: rails, Clients: clients, Clock: clock, Policy: DefaultBackoff}}
+func NewStripeResumeHandler(d *db.DB, rails railresolve.Source, clients *stripeapi.Factory, clock clockwork.Clock) *StripeResumeHandler {
+	return &StripeResumeHandler{StripeCancelHandler{DB: d, Rails: rails, Clients: clients, Clock: clock, Policy: DefaultBackoff}}
 }
 
 func (h *StripeResumeHandler) Type() string { return TypeStripeResumeSubscription }

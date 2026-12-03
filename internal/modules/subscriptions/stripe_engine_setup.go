@@ -34,7 +34,7 @@ func (p StripeEngineSetupParams) metadata() map[string]string {
 	return map[string]string{"openrails_setup_session": p.SessionID.String(), "openrails_merchant": p.MerchantID.String(), "openrails_psp": p.PSPID.String(), "openrails_customer": p.CustomerID.String()}
 }
 func (s *StripeService) checkEngineSetup(p StripeEngineSetupParams) error {
-	if s == nil || s.Config == nil || p.MerchantID == uuid.Nil || p.PSPID == uuid.Nil || s.accountMerchantID != p.MerchantID || s.accountPSPID != p.PSPID || s.accountSecret == "" || p.CustomerID == uuid.Nil || p.SessionID == uuid.Nil || !stripeEngineID(p.CustomerRef, "cus_") {
+	if s == nil || p.MerchantID == uuid.Nil || p.PSPID == uuid.Nil || s.accountMerchantID != p.MerchantID || s.accountPSPID != p.PSPID || s.accountSecret == "" || p.CustomerID == uuid.Nil || p.SessionID == uuid.Nil || !stripeEngineID(p.CustomerRef, "cus_") {
 		return errors.New("Stripe setup account binding is incomplete")
 	}
 	return nil

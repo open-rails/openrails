@@ -60,11 +60,6 @@ func (s *AdminSubscriptionService) SetProviderCancelScheduler(c ProviderCancelSc
 	s.providerCancel = c
 }
 
-// SetClock sets the clock for this service. Used for testing.
-func (s *AdminSubscriptionService) SetClock(c clockwork.Clock) {
-	s.clock = timeutil.FirstClock(c)
-}
-
 func (s *AdminSubscriptionService) Clock() clockwork.Clock {
 	return s.clock
 }

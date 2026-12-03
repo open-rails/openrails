@@ -53,7 +53,7 @@ func (h *HyperSwitchMethodDeleteHandler) admit(ctx context.Context, store *Store
 	if err != nil {
 		return operation, err
 	}
-	if pm == nil || pm.CustomerID == uuid.Nil || pm.Custodian != models.CustodianHyperSwitch || pm.CustodianID == uuid.Nil || pm.RailCustomerRef == "" || pm.RailMethodRef == "" || h.Rails == nil {
+	if pm == nil || pm.CustomerID == uuid.Nil || pm.Custodian != models.CustodianHyperSwitch || pm.CustodianID == uuid.Nil || pm.RailCustomerRef == "" || pm.RailMethodRef == "" || h.Config == nil {
 		return operation, paymentmethods.ErrPaymentMethodDeleteUnsafe
 	}
 	origin, actor := paymentMethodDeleteAuthority(ctx, pm.CustomerID)
@@ -118,7 +118,7 @@ func (h *HyperSwitchMethodDeleteHandler) admit(ctx context.Context, store *Store
 		if !ok {
 			return paymentmethods.ErrPaymentMethodDeleteUnsafe
 		}
-		binding, err := deletionBinding(account, h.Rails.Config)
+		binding, err := deletionBinding(account, h.Config)
 		if err != nil {
 			return errors.Join(paymentmethods.ErrPaymentMethodProviderUnavailable, err)
 		}

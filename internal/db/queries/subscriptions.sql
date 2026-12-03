@@ -192,18 +192,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid
   AND deleted_at IS NULL
 RETURNING *;
 
--- name: CountSubscriptionsByCustomer :one
-SELECT count(*) FROM billing.subscriptions sub
-WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.customer_id = $1
-  AND sub.deleted_at IS NULL;
-
--- name: ListSubscriptionsByCustomerPaged :many
-SELECT * FROM billing.subscriptions sub
-WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.customer_id = $1
-  AND sub.deleted_at IS NULL
-ORDER BY sub.created_at DESC
-LIMIT sqlc.arg(page_limit)::int OFFSET sqlc.arg(page_offset)::int;
-
 -- One page of a subscription list, newest first; after_at/after_id is the
 -- last row of the previous page.
 -- name: ListSubscriptionsPage :many

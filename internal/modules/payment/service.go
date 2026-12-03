@@ -115,7 +115,7 @@ func NewPurchaseService(logger *slog.Logger,
 		EntitlementService:       entitlementService,
 		RailPaymentMethodService: railPMService,
 		RailCustomerService:      railCustomerService,
-		StripeService:            &subscriptions.StripeService{Config: cfg, Rails: railSet},
+		StripeService:            &subscriptions.StripeService{Rails: railSet},
 		clock:                    clock,
 		Config:                   cfg,
 		Rails:                    railSet,
@@ -126,10 +126,9 @@ func NewPurchaseService(logger *slog.Logger,
 	// SetMerchantSecretStore wires the merchant secret store.
 	service.NMISaleService.ResolveNMIClient = service.resolveNMIClient
 	service.CustodianSaleService = &CustodianSaleService{
-		clock:  clock,
-		Rails:  railSet,
-		Config: cfg,
-		Log:    logger,
+		clock: clock,
+		Rails: railSet,
+		Log:   logger,
 	}
 	if railPMService != nil {
 		service.CustodianSaleService.DB = railPMService.DB
@@ -513,7 +512,7 @@ func (s *PurchaseService) processTierChangeStripe(
 	// The Stripe object is read once before anything is frozen: the item the
 	// change targets, and proof that Stripe bills the price the local
 	// subscription says it does. Nothing is written here.
-	stripeService := &subscriptions.StripeService{StripeClients: s.StripeClients, Config: s.Config, Rails: s.Rails}
+	stripeService := &subscriptions.StripeService{StripeClients: s.StripeClients, Rails: s.Rails}
 	state, found, err := stripeService.GetSubscriptionState(ctx, existingSub.RailSubscriptionID)
 	if err != nil {
 		return nil, &TierChangeError{Code: billing.CodeServiceUnavailable, Message: err.Error()}

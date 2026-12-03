@@ -30,11 +30,10 @@ type NMIClientResolver interface {
 // time, from the armed rail state. Nothing is cached, so a rotated credential
 // takes effect on the next call. MerchantsFn is late-bound.
 type NMIArmer struct {
-	Config      *billing.Config
 	DB          *db.DB
 	MerchantsFn func() *merchants.Service
 	// Factory, when set, is the runtime's shared NMI factory (it carries the
-	// runtime's seams); otherwise one is built from Config.
+	// runtime's seams); otherwise a default factory is used.
 	Factory *NMIFactory
 	Log     *slog.Logger
 }

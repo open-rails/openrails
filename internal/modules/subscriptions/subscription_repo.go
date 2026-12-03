@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	safecast "github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -630,40 +629,6 @@ func (r *SubscriptionRepo) GetByProviderOrderRef(ctx context.Context, orderRef s
 	return r.oneWithDetails(ctx, row)
 }
 
-// GetPaginatedByUserID is one page of the customer's subscriptions with their
-// details, and how many they hold.
-func (r *SubscriptionRepo) GetPaginatedByUserID(ctx context.Context, userID string, page, pageSize int) ([]models.Subscription, int, error) {
-	tsid, err := db.ResolveCustomerID(userID)
-	if err != nil {
-		return nil, 0, err
-	}
-	q := r.db.Gen(ctx)
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return nil, 0, scopeErr
-	}
-	total, err := q.CountSubscriptionsByCustomer(ctx, gen.CountSubscriptionsByCustomerParams{MerchantID: scopeMerchantID.UUID(), CustomerID: tsid})
-	if err != nil {
-		return nil, 0, err
-	}
-	pageSize32, _ := safecast.Convert[int32](pageSize)
-	pageOffset32, _ := safecast.Convert[int32]((page - 1) * pageSize)
-	rows, err := q.ListSubscriptionsByCustomerPaged(ctx, gen.ListSubscriptionsByCustomerPagedParams{
-		MerchantID: scopeMerchantID.UUID(),
-		CustomerID: tsid,
-		PageLimit:  pageSize32,
-		PageOffset: pageOffset32,
-	})
-	if err != nil {
-		return nil, 0, err
-	}
-	subs, err := r.manyWithDetails(ctx, rows)
-	if err != nil {
-		return nil, 0, err
-	}
-	return derefSubs(subs), int(total), nil
-}
-
 // filterArgs are a list's filters as query arguments.
 func (r *SubscriptionRepo) filterArgs(f SubscriptionFilters) (customer *uuid.UUID, status, rail *string, price *uuid.UUID, err error) {
 	if f.UserID != "" {
@@ -825,14 +790,6 @@ func (r *SubscriptionRepo) ListByIDs(ctx context.Context, ids []uuid.UUID) ([]*m
 		return nil, err
 	}
 	return r.manyWithDetails(ctx, rows)
-}
-
-func derefSubs(subs []*models.Subscription) []models.Subscription {
-	out := make([]models.Subscription, 0, len(subs))
-	for _, s := range subs {
-		out = append(out, *s)
-	}
-	return out
 }
 
 // DueDunningBatch is one page of a merchant's dunning pass: each row can

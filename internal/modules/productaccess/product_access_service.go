@@ -51,9 +51,6 @@ func NewService(database *db.DB, clocks ...clockwork.Clock) *Service {
 	return &Service{db: database, clock: timeutil.FirstClock(clocks...)}
 }
 
-// SetClock overrides the service clock (tests).
-func (s *Service) SetClock(c clockwork.Clock) { s.clock = timeutil.FirstClock(c) }
-
 func (s *Service) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // Grant is one free product grant. Exactly one of EndsAt and Hours, or

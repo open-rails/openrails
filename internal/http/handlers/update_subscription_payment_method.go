@@ -113,7 +113,7 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 	}
 
 	if enforceOwnership {
-		handler := intents.NewNMIRecurringConfirmationHandler(r.State.DB, r.State.Config, r.State.CollectionResolver, r.State.Clock)
+		handler := intents.NewNMIRecurringConfirmationHandler(r.State.DB, r.State.CollectionResolver, r.State.Clock)
 		accepted, err := handler.EnqueueCustomer(ctx, subscription.ID, subscription.CustomerID, methodID)
 		if err != nil {
 			writeMoveRefusal(r, err, "Failed to confirm payment method")

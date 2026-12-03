@@ -67,9 +67,7 @@ type SubscriptionLifecycleService struct {
 }
 
 func (s *SubscriptionLifecycleService) newLifecycleEntitlementService(dbb *db.DB) *entitlements.EntitlementService {
-	entSvc := entitlements.NewEntitlementService(dbb, s.Clock())
-	entSvc.SetClock(s.Clock())
-	return entSvc
+	return entitlements.NewEntitlementService(dbb, s.Clock())
 }
 
 func (s *SubscriptionLifecycleService) assertActiveTransitionAllowed(ctx context.Context, subscription *models.Subscription, trigger string, allowOverride bool) error {
@@ -314,7 +312,6 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 
 	priceService := catalog.NewPriceService(dbb)
 	entitlementService := entitlements.NewEntitlementService(dbb, s.Clock())
-	entitlementService.SetClock(s.Clock()) // Propagate clock for testing
 	notificationRepo := NewNotificationService(dbb)
 	subRepo := NewSubscriptionRepo(dbb, s.Clock())
 
@@ -1280,7 +1277,6 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		subRepo := NewSubscriptionRepo(txdb, s.Clock())
 		entitlementService := entitlements.NewEntitlementService(txdb, s.Clock())
-		entitlementService.SetClock(s.Clock())
 
 		subscription, err := subRepo.GetByPSPSubscriptionIDForUpdate(ctx, string(params.Rail), railSubID)
 		if err != nil {

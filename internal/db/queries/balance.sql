@@ -94,17 +94,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid
   AND customer_id = sqlc.arg(customer_id)::uuid
 ORDER BY created_at DESC, id DESC;
 
--- name: GetLatestBalanceTransactionAtKey :one
--- The latest movement of a type at an operation's key: operation keeps a
--- capture and a wasted-spend usage charge sharing one (source, source_id)
--- apart.
-SELECT * FROM billing.balance_transactions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND currency = sqlc.arg(currency)::text AND type = sqlc.arg(type)::text
-  AND operation = sqlc.arg(operation)::text AND source = sqlc.arg(source)::text AND source_id = sqlc.arg(source_id)::text
-ORDER BY created_at DESC, id DESC
-LIMIT 1;
-
 -- name: ListBalanceTransactionsAtKey :many
 -- An operation's movements of a type at its key, whatever lots they drew: a
 -- replay finds them before it chooses lots.
@@ -131,19 +120,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 SELECT * FROM billing.balance_transactions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND source = sqlc.arg(source)::text
 ORDER BY created_at, id;
-
--- name: ListPaymentBalanceTransactions :many
--- The movements a payment records: the owed a usage invoice payment paid, or
--- the units a reversal's adjustment withdrew.
-SELECT * FROM billing.balance_transactions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
-ORDER BY created_at, id;
-
--- name: CustomerEverFunded :one
--- Whether anything was ever added to the customer's balance in the currency.
-SELECT EXISTS (SELECT 1 FROM billing.balance_transactions
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-      AND currency = sqlc.arg(currency)::text AND amount > 0)::boolean AS funded;
 
 -- name: ListLotUnitScales :many
 -- The scale each of the merchant's own units' lots were written at.

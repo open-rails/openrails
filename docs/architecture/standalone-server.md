@@ -206,5 +206,4 @@ Checks:
   `ci/full-values.yaml`.
 - Gaps: no test runs the `openrails run-server` binary with a merchant manifest (OR-J04-S121 runs its composition), or
   `hostconfig.Load` beyond the smoke's environment; the console's browser case covers
-  its first run alone; `server/ci/paymentpage` is run by no script or
-  workflow.
+  its first run alone.

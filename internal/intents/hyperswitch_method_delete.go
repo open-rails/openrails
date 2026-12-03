@@ -55,13 +55,13 @@ func DecodeHyperSwitchMethodDelete(in gen.BillingProviderIntent) (HyperSwitchMet
 // The native DELETE contract alone permits exact retries after uncertainty.
 // Only a later explicit request can repeat it through the mutation gates.
 type HyperSwitchMethodDeleteHandler struct {
-	DB    *db.DB
-	Rails *paymentmethods.RailPaymentMethodService
-	Clock clockwork.Clock
+	DB     *db.DB
+	Config *billing.Config
+	Clock  clockwork.Clock
 }
 
-func NewHyperSwitchMethodDeleteHandler(d *db.DB, rails *paymentmethods.RailPaymentMethodService, clock clockwork.Clock) *HyperSwitchMethodDeleteHandler {
-	return &HyperSwitchMethodDeleteHandler{DB: d, Rails: rails, Clock: timeutil.FirstClock(clock)}
+func NewHyperSwitchMethodDeleteHandler(d *db.DB, cfg *billing.Config, clock clockwork.Clock) *HyperSwitchMethodDeleteHandler {
+	return &HyperSwitchMethodDeleteHandler{DB: d, Config: cfg, Clock: timeutil.FirstClock(clock)}
 }
 func (*HyperSwitchMethodDeleteHandler) Type() string                  { return TypeHyperSwitchMethodDelete }
 func (*HyperSwitchMethodDeleteHandler) Backoff(n int32) time.Duration { return DefaultBackoff.Delay(n) }
@@ -113,7 +113,7 @@ func (h *HyperSwitchMethodDeleteHandler) Execute(ctx context.Context, in gen.Bil
 	if current.Status != StatusInFlight && current.Status != StatusUnknownNeedsVerify {
 		return Ambiguous("deletion is not claimed")
 	}
-	if h.Rails == nil {
+	if h.Config == nil {
 		return parkedBeforeEffect("custodian deletion is unavailable")
 	}
 	if err := h.checkRemoval(ctx, current, p); err != nil {
@@ -137,11 +137,11 @@ func (h *HyperSwitchMethodDeleteHandler) Execute(ctx context.Context, in gen.Bil
 	if err != nil || !ok || row.Environment != p.Environment {
 		return parkedBeforeEffect("accepted custodian account is unavailable")
 	}
-	binding, err := deletionBinding(row, h.Rails.Config)
+	binding, err := deletionBinding(row, h.Config)
 	if err != nil || binding != p.Binding {
 		return parkedBeforeEffect("accepted custodian binding changed")
 	}
-	client, err := railresolve.HyperSwitchClient(ctx, h.Rails.Config, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), row)
+	client, err := railresolve.HyperSwitchClient(ctx, h.Config, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), row)
 	if err != nil {
 		return parkedBeforeEffect("accepted custodian credentials are unavailable")
 	}

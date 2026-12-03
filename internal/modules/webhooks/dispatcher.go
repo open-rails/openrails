@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 
 	"github.com/jonboulle/clockwork"
@@ -53,7 +52,6 @@ type WebhookMessage struct {
 // WebhookDispatcher routes persisted webhook events to rail-specific handlers.
 type WebhookDispatcher struct {
 	StripeClients                *stripeapi.Factory
-	Config                       *billing.Config
 	DB                           *db.DB
 	Clock                        clockwork.Clock
 	PriceService                 *catalog.PriceService

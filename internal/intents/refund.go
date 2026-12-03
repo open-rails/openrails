@@ -541,18 +541,16 @@ func (h *NMIRefundHandler) Resolve(ctx context.Context, intent gen.BillingProvid
 // that key and can settle them after the safe replay window closes.
 type StripeRefundHandler struct {
 	refundReservations
-	Config *billing.Config
 	Rails  railresolve.Source
 	Stripe *subscriptions.StripeRefundService
 	Policy BackoffPolicy
 }
 
-func NewStripeRefundHandler(d *db.DB, cfg *billing.Config, rails railresolve.Source, clock clockwork.Clock, clients *stripeapi.Factory) *StripeRefundHandler {
+func NewStripeRefundHandler(d *db.DB, rails railresolve.Source, clock clockwork.Clock, clients *stripeapi.Factory) *StripeRefundHandler {
 	return &StripeRefundHandler{
 		refundReservations: refundReservations{DB: d, Clock: clock},
-		Config:             cfg,
 		Rails:              rails,
-		Stripe:             &subscriptions.StripeRefundService{StripeClients: clients, Config: cfg, Rails: rails},
+		Stripe:             &subscriptions.StripeRefundService{StripeClients: clients, Rails: rails},
 		Policy:             DefaultBackoff,
 	}
 }
