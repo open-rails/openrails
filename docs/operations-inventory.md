@@ -250,7 +250,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 
 - `balance_transactions`, `book_identity`, `carts`
 - `catalog_meters`, `catalog_limits`, `catalog_grants`, `consumptions`, `merchant_config_changes`, `credit_lots`
-- `customers`, `dashboard_configs`, `delivery_receipts`, `destructive_actions`, `destructive_holds`
+- `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
 - `disputes`, `eventlog_events`, `eventlog_streams`, `operator_finding_records`
 - `idempotency_keys`, `import_records`, `imports`
 - `invoice_lines`, `invoices`, `usage_streams`

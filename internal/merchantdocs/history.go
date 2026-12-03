@@ -65,14 +65,11 @@ func DocumentOf(name string, value any, revision int64) Document {
 		v.AlertWebhooks, v.Notifications, v.EventNotices = nil, nil, nil
 		fields = objectFields(v)
 	case billing.MessageSettings:
-		// One field per event type and per layout language.
+		// One field per event type.
 		for event, settings := range v.Events {
 			d.Fields["events."+event] = jsonValue(settings)
 		}
-		for language, layout := range v.Layouts {
-			d.Fields["layouts."+language] = jsonValue(layout)
-		}
-		v.Events, v.Layouts = nil, nil
+		v.Events = nil
 		fields = objectFields(v)
 	case PSP:
 		fields, secrets = config.PSPDocument(v).Fields(), v.Secrets

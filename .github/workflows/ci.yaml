@@ -341,9 +341,9 @@ jobs:
       - name: Build and link every module
         if: ${{ needs.scope.outputs.tier == 'push' || needs.scope.outputs.tier == 'full' }}
         run: task check:build
-      - name: The embedded library links no AuthKit runtime
+      - name: The embedded library links no AuthKit or User Intelligence runtime
         if: ${{ needs.scope.outputs.tier != 'push' && needs.scope.outputs.tier != 'full' }}
-        run: go -C tools run ./lint -authboundary
+        run: go -C tools run ./lint -boundary
       - run: task check:vet
       - run: task check:unit
       - uses: ./.github/actions/go-cache

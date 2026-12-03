@@ -19,7 +19,7 @@ func TestAnalyzers(t *testing.T) {
 		{logging.analyzer(), []string{root + "internal/notify", root + "internal/logx", root + "cmd/tool"}},
 		{logrus.analyzer(), []string{root + "internal/legacy"}},
 		{session, []string{root + "internal/sessions", root + "internal/db/gen"}},
-		{authboundary, []string{root + "internal/boundary"}},
+		{boundary, []string{root + "internal/boundary"}},
 		{directive, []string{root + "internal/marks"}},
 	} {
 		t.Run(c.analyzer.Name, func(t *testing.T) {

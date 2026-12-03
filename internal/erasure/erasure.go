@@ -74,9 +74,6 @@ func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destru
 		if err := q.EraseCustomerContact(ctx, gen.EraseCustomerContactParams{MerchantID: action.MerchantID, CustomerID: customer, ErasedAt: action.AdmittedAt}); err != nil {
 			return err
 		}
-		if err := db.MessageReceipts(q).DeleteSubject(ctx, tx, action.MerchantID, customer); err != nil {
-			return err
-		}
 		if err := q.EraseCustomerCheckoutAttribution(ctx, gen.EraseCustomerCheckoutAttributionParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
 			return err
 		}

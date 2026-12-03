@@ -3081,32 +3081,6 @@ CREATE INDEX usage_totals_closed_idx ON billing.usage_totals (merchant_id, perio
 -- Notifications and events
 -- ---------------------------------------------------------------------------
 
-CREATE TABLE billing.delivery_receipts (
-    scope_id uuid NOT NULL,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    subject_id uuid NOT NULL,
-    source_id uuid NOT NULL,
-    category text NOT NULL CHECK (octet_length(category) BETWEEN 1 AND 255),
-    channel text NOT NULL CHECK (octet_length(channel) BETWEEN 1 AND 64),
-    status text NOT NULL CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'rate_limited', 'no_contact', 'disabled', 'read_only', 'test_environment')),
-    attempts integer NOT NULL CHECK (attempts >= 0),
-    last_error_code text CHECK (last_error_code ~ '^[a-z][a-z0-9_]{0,63}$'),
-    address text CHECK (octet_length(address) BETWEEN 1 AND 320),
-    sent_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (scope_id, id),
-    UNIQUE (scope_id, source_id, channel),
-    CHECK ((status = 'sent') = (sent_at IS NOT NULL)),
-    CHECK (status NOT IN ('sending', 'sent') OR address IS NOT NULL),
-    CONSTRAINT delivery_receipts_merchant_fkey FOREIGN KEY (scope_id) REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    CONSTRAINT delivery_receipts_customer_fkey FOREIGN KEY (scope_id, subject_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT delivery_receipts_email_check CHECK (channel = 'email')
-);
-COMMENT ON TABLE billing.delivery_receipts IS 'CRM delivery outcomes for billing email. Retention: rows are deleted two years (731 days) after created_at.';
-CREATE INDEX delivery_receipts_subject_idx ON billing.delivery_receipts (scope_id, subject_id, created_at, id);
-CREATE INDEX delivery_receipts_created_at_idx ON billing.delivery_receipts (scope_id, created_at, id);
-
 CREATE TABLE billing.eventlog_streams (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,
     epoch uuid NOT NULL DEFAULT uuidv7(),

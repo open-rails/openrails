@@ -351,15 +351,12 @@ func (r *run) messages(ctx context.Context, sub *models.Subscription, notices []
 		item := r.item(billing.ForecastMessage, string(n.EventType), "a message to the customer", r.at, sub)
 		item.Blockers = blockers
 		if r.f.Messages != nil {
-			status, code, err := r.f.Messages.Fate(ctx, r.mid, n.CustomerID, string(n.EventType), n.Data)
+			skip, err := r.f.Messages.Fate(ctx, r.mid, n.CustomerID, string(n.EventType), n.Data)
 			if err != nil {
 				return err
 			}
-			if status != "" {
-				why := "not sent: " + string(status)
-				if code != "" {
-					why += " (" + code + ")"
-				}
+			if skip != "" {
+				why := "not sent: " + skip
 				item.Held = &why
 			}
 		}

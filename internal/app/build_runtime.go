@@ -6,6 +6,8 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/helpers/message"
+
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -34,6 +36,7 @@ import (
 	redis "github.com/redis/go-redis/v9"
 
 	"github.com/jonboulle/clockwork"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/captcha"
@@ -99,8 +102,7 @@ type runtimeOverrides struct {
 	DB                   *db.DB
 	Redis                redis.UniversalClient
 	Clock                clockwork.Clock
-	EmailSender          config.EmailSender
-	MessageRenderer      func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)
+	Email                message.Sender
 	UserInfo             userinfo.Lookup
 	Notifications        config.NotificationChannels
 	Migrations           fs.FS
@@ -300,13 +302,11 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	}
 	database.SetUsageLedger(serviceInstances.MoneyService)
 
-	// One sender for all of OpenRails' email: the host's.
-	var sender config.EmailSender
-	var renderer func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)
+	// One sender for all of OpenRails' messages: the host's.
+	var sender message.Sender
 	if overrides != nil {
-		sender, renderer = overrides.EmailSender, overrides.MessageRenderer
+		sender = overrides.Email
 	}
-	// Operator alerts and AuthKit still use the deployment's sender.
 	alertEmailSender := alerting.NewMailSender(sender, merchantconfig.NewStore(database))
 	alertService := alerting.NewService(alerting.Deps{
 		DB:    database,
@@ -368,7 +368,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		CustomerSubscriptionService:  serviceInstances.CustomerSubscriptionService,
 		AdminSubscriptionService:     serviceInstances.AdminSubscriptionService,
 		PriceMigrationService:        serviceInstances.PriceMigrationService,
-		EmailSender:                  sender,
 		SubscriptionLifecycleService: serviceInstances.SubscriptionLifecycleService,
 		WebhookDispatcher:            serviceInstances.WebhookDispatcher,
 		DeduplicationService:         serviceInstances.DeduplicationService,
@@ -540,7 +539,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
 	runtime.Contacts = directory
 	runtime.Messages = &messages.Service{DB: database, Email: sender, Contacts: directory,
-		Profiles: merchantconfig.NewStore(database), Renderer: renderer, Abuse: abuseState, Clock: clock, Log: logger}
+		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}
 
 	// Every instance paces each NMI account on one schedule, in Redis.
 	if abuseState.UsesRedis() {

@@ -141,8 +141,7 @@ and closes none.
 | `Redis` | Abuse state (rate limits, lockouts, captcha, card-testing declines, spent DPoP proofs) and each NMI account's request pace, shared across instances. Without it each process counts alone: right for one instance. No money path needs Redis. |
 | `Vault` | A logged-in `*vaultapi.Client` (`helpers/vault`'s session); you keep it logged in, and `Config.Vault` names its mounts. Until your session's first login sets its token, OpenRails' Vault calls (and so its probes) wait for it, up to 30 seconds after `New`. |
 | `ClickHouse` | The event store usage needs, a `driver.Conn` from `github.com/ClickHouse/clickhouse-go/v2` (native protocol). Nil turns usage off ([event store](#event-store)). |
-| `Email` | Your `EmailSender` for [customer messages](guide.md#customer-messages) and operator alerts; `smtpmail.EmailSender(s)` (package `adapters/smtpmail`) wraps a `helpers/smtp` sender, whose `From` is the default sender. nil sends none. Messages go to the customer's address from `UserInfo`, else from your import or the verified email its credential claims. |
-| `MessageRenderer` | Renders customer messages in your code: content it returns true for is sent instead of the merchant's templates, and an error is retried. Nil renders every message from the templates. |
+| `Email` | A `message.Sender` (`github.com/open-rails/helpers/message`) for [customer messages](guide.md#customer-messages) and operator alerts: `message/email` over `helpers/smtp` (below), your own, or User Intelligence's outbox, which queues and records each message. Nil sends none. Messages go to the customer's address from `UserInfo`, else from your import or the verified email its credential claims. OpenRails keeps no record of what it sent. |
 | `Logger` | A `*slog.Logger`; nil is `slog.Default()`, read once in `New`. OpenRails never changes your logger or the default, and never logs secrets, card data or SQL arguments. At info it logs a standing state once per change and a loop's failures as one line; requests log at debug. |
 | `UserInfo` | Your directory, for customer contacts and staff search: `ak.UserInfo()`, or your own `Get` and `Search`. Without it, OpenRails knows only what your import declared and customers' verified token claims; a host without a directory implements `userinfo.Lookup` or runs AuthKit's, whose SCIM endpoint other systems push to ([customers](client.md#customers)). |
 | `Notifications` | The host's inbox channels: where each merchant's customer notices go ([account inbox](#account-inbox)). |
@@ -150,6 +149,20 @@ and closes none.
 | `CheckoutAssets` | The built payment page (`web/pay`) as an `fs.FS`. |
 | `StripeTransport`, `NMITransport`, `BasisTheoryTransport`, `FXTransport`, `Clock` | Test seams; refused beside a live PSP. |
 | `ProviderEndpoints` | Test seam: loopback fakes the provider clients reach instead of NMI, Stripe, Solana RPC and CCBill DataLink, and extra CCBill webhook source CIDRs for accounts that move no money. Each URL's host is a loopback IP literal; refused beside a live PSP. |
+
+A direct email sender: helpers' one built-in layout, headed by your app's name; a message's `From` (the merchant profile's `from_email`) replaces the transport's.
+
+```go guide:embedded-email
+transport, err := smtp.New(smtp.Config{Host: "smtp.example.com", Port: 587, Username: user, Password: pass, From: "Shop <billing@shop.example>"})
+if err != nil {
+	return err
+}
+sender, err := email.New(email.Config{Transport: transport, AppName: "Shop"})
+if err != nil {
+	return err
+}
+deps.Email = sender
+```
 
 `Deps` holds no auth: your `Routes.Auth` guards what you mount.
 

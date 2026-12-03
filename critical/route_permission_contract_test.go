@@ -412,16 +412,13 @@ func TestRoutePermissions(t *testing.T) {
 }
 
 func TestDirectoryAuthority(t *testing.T) {
-	t.Run("OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log", func(t *testing.T) {
+	t.Run("OR-J07-S18/a-hosts-erase-customer-erases-its-contact", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		customer := keptCustomer(t, a, "kept")
 		paidExternally(t, a, customer, messageSale(t, a), "host-erased-receipt")
 		startFleet(t, a.world)
-		log := settledMessages(t, a.world, customer, 1)
-		require.Equal(t, billing.MessageSent, log[0].Status)
-		require.Equal(t, "kept@directory.invalid", deref(log[0].Recipient))
-		require.Len(t, mail.to("kept@directory.invalid"), 1)
+		require.Eventually(t, func() bool { return len(mail.to("kept@directory.invalid")) == 1 }, 30*time.Second, 20*time.Millisecond, "its receipt is sent")
 		before, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, before.Items, 1)
@@ -443,9 +440,6 @@ func TestDirectoryAuthority(t *testing.T) {
 
 		require.NoError(t, a.alpha.Customers().Delete(t.Context(), customer))
 		contactErased()
-		log, err = customerMessages(t, a.alpha, customer)
-		require.NoError(t, err)
-		require.Empty(t, log, "erasure removes the message log and its recipient")
 		invoiceKept()
 		// A customer the merchant has no record of has nothing to erase.
 		require.NoError(t, a.alpha.Customers().Delete(t.Context(), billing.CustomerID(uuid.New())))

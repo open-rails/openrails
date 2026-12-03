@@ -20,6 +20,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/helpers/message"
+	"github.com/open-rails/helpers/message/email"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -830,11 +832,12 @@ func alertsSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	}, 20*time.Second, 20*time.Millisecond, "every operator alert job settles")
 }
 
-// alertMailbox records the email OpenRails sends, refusing the first refuse.
-// Reading it first runs sweep, the finding alert sweep with no digest window.
+// alertMailbox is a message.Sender that records what OpenRails sends,
+// refusing the first refuse. Reading it first runs sweep, the finding alert
+// sweep with no digest window.
 type alertMailbox struct {
 	mu      sync.Mutex
-	sent    []openrails.Email
+	sent    []message.Message
 	refuse  int
 	refused int
 	sweep   func()
@@ -846,14 +849,17 @@ func (m *alertMailbox) sweepWith(sweep func()) {
 	m.sweep = sweep
 }
 
-func (m *alertMailbox) Send(_ context.Context, email openrails.Email) error {
+func (m *alertMailbox) Send(_ context.Context, msg message.Message) error {
+	if err := msg.Validate(); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.refused < m.refuse {
 		m.refused++
 		return errors.New("critical mailbox refused the message")
 	}
-	m.sent = append(m.sent, email)
+	m.sent = append(m.sent, msg)
 	return nil
 }
 
@@ -875,12 +881,41 @@ func (m *alertMailbox) count(text string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0
-	for _, email := range m.sent {
-		if strings.Contains(email.Subject+email.Text, text) {
+	for _, msg := range m.sent {
+		if strings.Contains(mailText(msg), text) {
 			n++
 		}
 	}
 	return n
+}
+
+// to is what the mailbox took for address.
+func (m *alertMailbox) to(address string) []message.Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []message.Message
+	for _, msg := range m.sent {
+		if msg.To.Email == address {
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
+// all is everything the mailbox took.
+func (m *alertMailbox) all() []message.Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]message.Message(nil), m.sent...)
+}
+
+// mailText is msg's plain-text email, as helpers' email sender writes it.
+func mailText(msg message.Message) string {
+	content, err := email.Render(email.Config{AppName: "Critical"}, msg)
+	if err != nil {
+		panic(err)
+	}
+	return content.Text
 }
 
 // refusals is how many sends it refused.

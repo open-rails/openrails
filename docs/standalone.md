@@ -268,7 +268,9 @@ A renamed merchant answers only at its new name: its former name resolves nothin
 |---|---|
 | `email_smtp.host`, `email_smtp.port` | any SMTP server; port 465 is implicit TLS, others STARTTLS. An empty host sends no mail |
 | `email_smtp.username`, `email_smtp.password` | credentials (`EMAIL_SMTP_PASSWORD` from a secret) |
-| `email_smtp.from` | the deployment's own mailbox (`Billing <billing@example.com>`); billing mail uses the merchant's `profile.from_email` when set |
+| `email_smtp.from` | the deployment's own mailbox (`Billing <billing@example.com>`), whose name heads every email; billing mail uses the merchant's `profile.from_email` when set |
+
+The server sends customer messages, merchant alerts and account email through `helpers/message/email` over this SMTP server, in its one built-in layout. It sends no text messages: OpenRails' messages carry no phone number. To queue, retry and record messages, or to send texts, embed OpenRails and wire User Intelligence's outbox as `Deps.Email`.
 
 **Vault, card vault and Solana**
 
@@ -972,7 +974,6 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `carts` | 30 days after `last_changed_at` |
 | the event log | 90 days |
 | `webhook_events` | 90 days after completion |
-| `delivery_receipts` | two years (731 days) after created |
 | `idempotency_keys` | at expiry |
 | `limit_windows` | a first-use window a day after `window_ends_at`; a staff reset 61 days after it |
 | `consumptions` | a day after `window_ends_at`, when the row stops counting; a lifetime limit's with the customer |

@@ -291,23 +291,6 @@ type BillingDashboardConfig struct {
 	UpdatedBy  *string
 }
 
-// CRM delivery outcomes for billing email. Retention: rows are deleted two years (731 days) after created_at.
-type BillingDeliveryReceipt struct {
-	ScopeID       uuid.UUID
-	ID            uuid.UUID
-	SubjectID     uuid.UUID
-	SourceID      uuid.UUID
-	Category      string
-	Channel       string
-	Status        string
-	Attempts      int32
-	LastErrorCode *string
-	Address       *string
-	SentAt        *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-}
-
 // The record of each destructive command admitted (refund, cancellation, card removal, revocation, write-off, catalog change...): who asked, on what, and how it ended. Retention: permanent, never pruned.
 type BillingDestructiveAction struct {
 	MerchantID        uuid.UUID
