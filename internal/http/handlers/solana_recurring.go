@@ -346,7 +346,10 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 		Amount: resolved.newPrice.Amount, Currency: resolved.newPrice.Currency,
 		Upgrade: resolved.isUpgrade, FirstChargeBaseUnits: resolved.firstChargeBaseUnits, FirstChargeMicros: resolved.firstChargeMicros,
 		PreparedAt: now,
-	}); err != nil {
+	}); errors.Is(err, solanasubs.ErrChangeRefused) {
+		r.APIError(api.Coded(billing.CodeSubscriptionChangeProviderConflict, err.Error()))
+		return
+	} else if err != nil {
 		r.InternalError("record the pending plan change", err)
 		return
 	}

@@ -416,15 +416,15 @@ func (l *PGLocalStateLoader) PaymentsByTransactionIDs(ctx context.Context, provi
 	return out, nil
 }
 
-// SolanaSubscriptionSourceFromDB adapts billing.solana_subscriptions into the
-// SolanaFetcher's subscription source.
+// SolanaSubscriptionSourceFromDB adapts the merchant's Solana subscriptions
+// into the SolanaFetcher's subscription source.
 func SolanaSubscriptionSourceFromDB(d *db.DB) SolanaSubscriptionSource {
 	return func(ctx context.Context) ([]SolanaSubscriptionRef, error) {
 		scopeMerchantID, scopeErr := merchant.Require(ctx)
 		if scopeErr != nil {
 			return nil, scopeErr
 		}
-		rows, err := d.Gen(ctx).ReconcileListSolanaSubscriptionRefs(ctx, scopeMerchantID.UUID())
+		rows, err := d.Gen(ctx).ListSolanaSubscriptionRefs(ctx, scopeMerchantID.UUID())
 		if err != nil {
 			return nil, err
 		}
@@ -450,7 +450,7 @@ func SolanaPlanSourceFromDB(d *db.DB) SolanaPlanSource {
 		if scopeErr != nil {
 			return nil, scopeErr
 		}
-		refs, err := d.Gen(ctx).ReconcileListSolanaSubscriptionRefs(ctx, scopeMerchantID.UUID())
+		refs, err := d.Gen(ctx).ListSolanaSubscriptionRefs(ctx, scopeMerchantID.UUID())
 		if err != nil {
 			return nil, err
 		}
@@ -485,9 +485,9 @@ func SolanaPlanSourceFromDB(d *db.DB) SolanaPlanSource {
 	}
 }
 
-// SolanaDueSubscriptionSourceFromDB is the due-window source: subscription_pda
-// values whose next_pull_at is at or before `before`, filtered server-side so
-// the read is due-proportional. SolanaSubscriptionSourceFromDB stays
+// SolanaDueSubscriptionSourceFromDB is the due-window source: the program
+// accounts of live subscriptions whose next pull is due at or before
+// `before`, filtered server-side so the read is due-proportional. SolanaSubscriptionSourceFromDB stays
 // exhaustive on purpose: narrowed probes and the discovery de-dup set need
 // every locally-known ref.
 func SolanaDueSubscriptionSourceFromDB(d *db.DB) SolanaDueSubscriptionSource {
@@ -496,16 +496,16 @@ func SolanaDueSubscriptionSourceFromDB(d *db.DB) SolanaDueSubscriptionSource {
 		if scopeErr != nil {
 			return nil, scopeErr
 		}
-		rows, err := d.Gen(ctx).ListDueSolanaSubscriptions(ctx, gen.ListDueSolanaSubscriptionsParams{
+		pdas, err := d.Gen(ctx).ListDueSolanaSubscriptionPDAs(ctx, gen.ListDueSolanaSubscriptionPDAsParams{
 			MerchantID: scopeMerchantID.UUID(),
-			Now:        before.UTC(),
+			Before:     before.UTC(),
 		})
 		if err != nil {
 			return nil, err
 		}
-		out := make(map[string]struct{}, len(rows))
-		for _, r := range rows {
-			out[r.BillingSolanaSubscription.SubscriptionPda] = struct{}{}
+		out := make(map[string]struct{}, len(pdas))
+		for _, pda := range pdas {
+			out[pda] = struct{}{}
 		}
 		return out, nil
 	}

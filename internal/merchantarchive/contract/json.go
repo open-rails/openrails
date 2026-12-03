@@ -474,6 +474,7 @@ var jsonRules = map[string]jsonRule{
 	// The model's legacy gateway_response column stores arbitrary subscription metadata.
 	"subscriptions.gateway_response":       metadataJSON,
 	"subscriptions.dunning_policy":         dunningPolicyJSON,
+	"subscriptions.rail_state":             nullable(object(map[string]jsonRule{"subscriber_wallet": solanaAddress, "plan_created_at": unsignedText})),
 	"checkout_sessions.last_payment_error": object(map[string]jsonRule{"reason": textValue, "message": textValue, "field": textValue}),
 	"checkout_session_lines.credit_grant":  nullable(object(map[string]jsonRule{"amount": moneyStringValue, "currency": textValue, "expires_after_days": integerValue})),
 	"invoices.last_payment_error":          object(map[string]jsonRule{"reason": textValue, "message": textValue, "field": textValue}),
@@ -498,6 +499,9 @@ var jsonRules = map[string]jsonRule{
 		"token_price_usd": numberValue, "fx_rate": numberValue, "fx_currency": textValue, "quoted_at": textValue, "quote_expires_at": textValue,
 		"plan_id": solanaPlanIDValue, "mint_symbol": textValue, "amount_base_units": moneyStringValue, "period_hours": textValue, "plan_created_at": textValue,
 		"payer": textValue, "subscriber_wallet": textValue, "subscription_pda": textValue, "plan_owner": textValue, "treasury": textValue,
+		// A Solana Pay collection's watch of its reference.
+		"watch_ends_at": instantValue, "seen_until": textValue, "scan_stack": array(textValue), "scan_below": textValue,
+		"built_transaction": textValue, "built_valid_height": unsignedText,
 	})),
 	"provider_intents.solana_pull.payload":         solanaPullPayloadJSON,
 	"provider_intents.solana_pull.result_evidence": solanaPullEvidenceJSON,

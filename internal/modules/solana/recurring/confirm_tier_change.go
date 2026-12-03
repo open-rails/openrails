@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
-	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	submod "github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -29,8 +28,8 @@ type tierChangeTransactor interface {
 }
 
 // ConfirmTierChangeInput describes a finalized on-chain tier change to mirror.
-// The OLD on-chain identifiers are loaded from the stored solana_subscriptions
-// row; the NEW terms are the canonical server-resolved values from the new
+// The OLD on-chain identifiers are read from the old subscription and its
+// price's plan; the NEW terms are the canonical server-resolved values from the new
 // price's plan config (never client-supplied).
 type ConfirmTierChangeInput struct {
 	Signature string // the wallet's atomic tier-change tx signature
@@ -186,7 +185,7 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 		return nil, fmt.Errorf("recurring: tier-change transaction manager is required")
 	}
 
-	// The old row is canceled and carries its identity onto the new row.
+	// The old subscription is canceled and carries its wallet onto the new.
 	oldRow, err := s.store.GetBySubscriptionID(ctx, in.OldSubscriptionID)
 	if err != nil {
 		return nil, fmt.Errorf("recurring: load old solana subscription: %w", err)
@@ -323,28 +322,14 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 		if cancelErr != nil {
 			return fmt.Errorf("recurring: mirror old-membership cancel: %w", cancelErr)
 		}
-		if oldRow.ID != uuid.Nil {
-			if err := s.store.SetStatusTx(ctx, txDB, oldRow.ID, models.SolanaSubscriptionCanceled); err != nil {
-				return fmt.Errorf("recurring: mark old solana subscription canceled: %w", err)
-			}
-		}
-
 		newSub, createNotifications, err := s.lifecycle.CreateMembershipTx(ctx, txDB, createParams)
 		if err != nil {
 			return fmt.Errorf("recurring: create new membership: %w", err)
 		}
 
-		// Subscriber + merchant + authority are unchanged. The new plan and
-		// subscription PDAs identify the newly mirrored on-chain membership.
-		newRow, buildErr := s.buildNewRow(ctx, oldRow, newSub.ID, in, newPDA, newPeriodEnd)
-		if buildErr != nil {
-			return buildErr
-		}
-		if in.IsUpgrade {
-			newRow.LastSignature = &in.Signature
-			newRow.LastPulledPeriodStartsAt = &newPeriodStart
-		}
-		if err := s.store.UpsertTx(ctx, txDB, newRow); err != nil {
+		// The subscriber is unchanged; the new subscription's program account
+		// (newPDA) is on the new price's plan.
+		if err := solanasubs.Enroll(ctx, txDB, newSub.ID, oldRow.SubscriberWallet, in.NewPlanCreatedAt, now); err != nil {
 			return fmt.Errorf("recurring: persist new solana subscription: %w", err)
 		}
 		receipt := &models.SolanaTierChangeReceipt{
@@ -447,34 +432,4 @@ func (s *ConfirmTierChangeService) newMint(ctx context.Context, oldRow *models.S
 		return resolved
 	}
 	return oldRow.Mint
-}
-
-// buildNewRow assembles the NEW solana_subscriptions row: the new plan, its
-// owner and the treasury it pays.
-func (s *ConfirmTierChangeService) buildNewRow(ctx context.Context, oldRow *models.SolanaSubscription, newSubID uuid.UUID, in ConfirmTierChangeInput, newPDA string, nextPullAt time.Time) (*models.SolanaSubscription, error) {
-	mintStr := s.newMint(ctx, oldRow, in.NewMintSymbol)
-
-	owner, err := parseKey("new plan owner", in.NewPlanOwner)
-	if err != nil {
-		return nil, err
-	}
-	newPlanPDA, _, err := subscriptions.DerivePlanPDA(owner, in.NewPlanID)
-	if err != nil {
-		return nil, err
-	}
-
-	return &models.SolanaSubscription{
-		SubscriptionID:           newSubID,
-		MerchantID:               oldRow.MerchantID,
-		SubscriberWallet:         oldRow.SubscriberWallet,
-		AuthorityPDA:             oldRow.AuthorityPDA,
-		SubscriptionPDA:          newPDA,
-		PlanPDA:                  newPlanPDA.String(),
-		MerchantAddress:          in.NewPlanOwner,
-		Treasury:                 in.NewTreasury,
-		Mint:                     mintStr,
-		PlanCreatedAtFingerprint: in.NewPlanCreatedAt,
-		NextPullAt:               nextPullAt,
-		Status:                   models.SolanaSubscriptionActive,
-	}, nil
 }

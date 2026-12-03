@@ -260,12 +260,8 @@ func (s *CollectionService) solanaPlanOwned(ctx context.Context, terms solanaPla
 		return fmt.Errorf("%w: %v", ErrCollectionValidation, recurring.ErrNoCranker)
 	}
 	err := s.solanaPrepareSubscribe.Holds(ctx, terms.owner)
-	var changed *recurring.CrankerKeyChangedError
-	switch {
-	case errors.Is(err, recurring.ErrUnheldPlan):
+	if errors.Is(err, recurring.ErrUnheldPlan) {
 		return fmt.Errorf("%w: the price's Solana plan is owned by %s, which no listed cranker holds; it is not sold", ErrCollectionValidation, terms.owner)
-	case errors.As(err, &changed):
-		return fmt.Errorf("%w: the price's Solana plan is not sold: %v", ErrCollectionValidation, changed)
 	}
 	return err
 }
@@ -429,7 +425,7 @@ func (s *CollectionService) BuildSolanaPayTransaction(ctx context.Context, sessi
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.registerSolanaReference(ctx, solanamodule.ReferenceSubscribe, session); err != nil {
+		if err := s.watchSolanaReference(ctx, solanamodule.ReferenceSubscribe, session); err != nil {
 			return nil, err
 		}
 		return resp, nil
@@ -457,18 +453,17 @@ func (s *CollectionService) BuildSolanaPayTransaction(ctx context.Context, sessi
 		session.Reference = &reference
 	}
 	session.RailState["payer"] = account
-	if err := s.repo.BindSolanaTransactionRequest(ctx, session, account, s.now()); err != nil {
+	if err := s.repo.BindSolanaTransactionRequest(ctx, session, map[string]any{"payer": account}, s.now()); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCollectionConflict, err)
 	}
 	buildReq, err := solanaBuildRequestFromSession(session, account, tokenSymbol)
 	if err != nil {
 		return nil, err
 	}
-	ref, err := s.registerSolanaReference(ctx, solanamodule.ReferencePurchase, session)
-	if err != nil {
+	if err := s.watchSolanaReference(ctx, solanamodule.ReferencePurchase, session); err != nil {
 		return nil, err
 	}
-	tx, err := s.offerSolanaTransaction(ctx, ref, buildReq)
+	tx, err := s.offerSolanaTransaction(ctx, session.ID, buildReq)
 	if err != nil {
 		return nil, err
 	}
@@ -481,21 +476,25 @@ func (s *CollectionService) BuildSolanaPayTransaction(ctx context.Context, sessi
 // offerSolanaTransaction returns the one transaction a collection may
 // be paid with. While its blockhash can still land, every request gets the
 // same transaction back, so a wallet cannot be handed a second payable one.
-// A new one is built only once the chain can no longer include the previous
-// one and nothing has landed on the reference.
-func (s *CollectionService) offerSolanaTransaction(ctx context.Context, ref gen.BillingSolanaPayReference, req *solanamodule.PaymentTransactionBuildRequest) (string, error) {
-	if ref.Status != solanamodule.ReferencePending {
+// A new one is built only once the finalized chain is past the previous
+// one's last valid block and nothing has landed on the reference.
+func (s *CollectionService) offerSolanaTransaction(ctx context.Context, collectionID uuid.UUID, req *solanamodule.PaymentTransactionBuildRequest) (string, error) {
+	w, err := s.solanaWatch(ctx, collectionID)
+	if err != nil {
+		return "", err
+	}
+	if w.Paid() {
 		return "", ErrCollectionAlreadyCompleted
 	}
-	if ref.BuiltTransaction != nil {
-		height, err := s.solanaTransactionService.BlockHeight(ctx)
+	if w.Built != "" {
+		height, err := s.solanaTransactionService.FinalizedBlockHeight(ctx)
 		if err != nil {
 			return "", err
 		}
-		if height <= uint64(max(*ref.BuiltValidHeight, 0)) {
-			return *ref.BuiltTransaction, nil
+		if height <= uint64(max(*w.BuiltValidHeight, 0)) {
+			return w.Built, nil
 		}
-		landed, err := s.solanaTransactionService.ReferenceHasOurTransfer(ctx, ref.Reference, req.Recipient, req.TokenMint, req.SessionID)
+		landed, err := s.solanaTransactionService.ReferenceHasOurTransfer(ctx, w.Reference, req.Recipient, req.TokenMint, req.SessionID)
 		if errors.Is(err, solanamodule.ErrReferenceUndetermined) {
 			return "", fmt.Errorf("%w: a transfer for this checkout may be in flight; try again shortly", ErrCollectionConflict)
 		}
@@ -510,40 +509,46 @@ func (s *CollectionService) offerSolanaTransaction(ctx context.Context, ref gen.
 	if err != nil {
 		return "", err
 	}
-	ledger := solanamodule.NewPayLedger(s.db)
-	stored, err := ledger.StoreBuilt(ctx, ref.Reference, built.TransactionBase64, built.LastValidBlockHeight, ref.BuiltValidHeight, s.now())
+	stored, err := solanamodule.StoreBuilt(ctx, s.db, collectionID, built.TransactionBase64, built.LastValidBlockHeight, w.BuiltValidHeight, s.now())
 	if err != nil {
 		return "", err
 	}
 	if stored {
 		return built.TransactionBase64, nil
 	}
-	current, err := ledger.Get(ctx, ref.Reference)
+	current, err := s.solanaWatch(ctx, collectionID)
 	if err != nil {
 		return "", err
 	}
-	if current.Status != solanamodule.ReferencePending || current.BuiltTransaction == nil {
+	if current.Paid() || current.Built == "" {
 		return "", ErrCollectionAlreadyCompleted
 	}
-	return *current.BuiltTransaction, nil
+	return current.Built, nil
 }
 
-// registerSolanaReference puts the session's bound reference under watch.
-func (s *CollectionService) registerSolanaReference(ctx context.Context, kind solanamodule.ReferenceKind, session *models.Collection) (gen.BillingSolanaPayReference, error) {
-	if s.solanaPayService == nil || session.Reference == nil {
-		return gen.BillingSolanaPayReference{}, fmt.Errorf("%w: solana pay service unavailable", ErrCollectionValidation)
-	}
-	expires := s.now().Add(defaultCollectionTTL)
-	if quote, ok := solanaQuoteExpiresAt(session); ok {
-		expires = quote
-	} else if session.ExpiresAt != nil {
-		expires = *session.ExpiresAt
-	}
-	ref, err := s.solanaPayService.RegisterReference(ctx, kind, session.ID, *session.Reference, expires)
+// solanaWatch is the Solana Pay collection's watch as it stands.
+func (s *CollectionService) solanaWatch(ctx context.Context, collectionID uuid.UUID) (solanamodule.Watch, error) {
+	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return ref, fmt.Errorf("%w: register solana pay reference: %v", ErrCollectionConflict, err)
+		return solanamodule.Watch{}, err
 	}
-	return ref, nil
+	row, err := s.db.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: collectionID})
+	if err != nil {
+		return solanamodule.Watch{}, err
+	}
+	return solanamodule.WatchOf(row)
+}
+
+// watchSolanaReference puts the session's bound reference under watch from
+// its credit deadline.
+func (s *CollectionService) watchSolanaReference(ctx context.Context, kind solanamodule.ReferenceKind, session *models.Collection) error {
+	if s.solanaPayService == nil || session.Reference == nil || session.ExpiresAt == nil {
+		return fmt.Errorf("%w: solana pay service unavailable", ErrCollectionValidation)
+	}
+	if err := s.solanaPayService.WatchReference(ctx, kind, session.ID, *session.Reference, *session.ExpiresAt); err != nil {
+		return fmt.Errorf("%w: watch solana pay reference: %v", ErrCollectionConflict, err)
+	}
+	return nil
 }
 
 func solanaBuildRequestFromSession(session *models.Collection, account, tokenSymbol string) (*solanamodule.PaymentTransactionBuildRequest, error) {
@@ -611,7 +616,7 @@ func (s *CollectionService) buildSolanaSubscribeTransaction(ctx context.Context,
 	reference := strings.TrimSpace(*session.Reference)
 	session.RailState["payer"] = account
 	session.RailState["subscriber_wallet"] = account
-	if err := s.repo.BindSolanaTransactionRequest(ctx, session, account, s.now()); err != nil {
+	if err := s.repo.BindSolanaTransactionRequest(ctx, session, map[string]any{"payer": account, "subscriber_wallet": account}, s.now()); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCollectionConflict, err)
 	}
 

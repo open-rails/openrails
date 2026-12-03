@@ -56,18 +56,6 @@ SELECT count(*) FROM billing.payment_attempts WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsPaymentAttempts :exec
 DELETE FROM billing.payment_attempts WHERE merchant_id = $1;
 
--- name: CountMerchantRowsSolanaPayReceipts :one
-SELECT count(*) FROM billing.solana_pay_receipts WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsSolanaPayReceipts :exec
-DELETE FROM billing.solana_pay_receipts WHERE merchant_id = $1;
-
--- name: CountMerchantRowsSolanaPayReferences :one
-SELECT count(*) FROM billing.solana_pay_references WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsSolanaPayReferences :exec
-DELETE FROM billing.solana_pay_references WHERE merchant_id = $1;
-
 
 
 -- name: CountMerchantRowsRailCustomers :one

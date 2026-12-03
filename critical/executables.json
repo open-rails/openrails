@@ -1380,7 +1380,7 @@
       "TestSolanaPlanChanges/OR-J37-S67/a-confirm-that-arrives-and-the-chain-read-record-one-change"
     ],
     "OR-J37-S68": [
-      "TestSolanaPlanChanges/OR-J37-S68/a-pull-the-old-subscription-refuses-while-its-change-is-pending-cancels-nothing"
+      "TestSolanaPlanChanges/OR-J37-S68/a-pull-due-while-its-change-is-pending-waits-for-it-and-cancels-nothing"
     ],
     "OR-J37-S79": [
       "TestSolanaPlanChanges/OR-J37-S79/an-upgrade-after-a-pulled-renewal-credits-what-the-pull-paid"
@@ -4327,6 +4327,29 @@
     ],
     "OR-J15-S136": [
       "TestPSPReadRows/OR-J15-S136/a-held-psps-read-queued-for-three-reasons-counts-once"
+    ],
+    "OR-J37-S80": [
+      "TestSolanaContracts/OR-J37-S80/a-transfer-the-poll-reads-twice-is-credited-once"
+    ],
+    "OR-J37-S81": [
+      "TestSolanaContracts/OR-J37-S81/money-a-transfer-brings-uncredited-is-kept-under-the-transfer-and-grants-nothing"
+    ],
+    "OR-J37-S82": [
+      "TestSolanaContracts/OR-J37-S82/a-second-transfer-to-a-paid-reference-is-kept-and-credits-nothing"
+    ],
+    "OR-J37-S83": [
+      "TestSolanaPulls/OR-J37-S83/a-renewal-is-pulled-once-from-the-subscription-and-its-prices-plan"
+    ],
+    "OR-J37-S84": [
+      "TestSolanaPulls/OR-J37-S84/a-plan-whose-owner-no-listed-cranker-holds-waits-on-its-finding-unpulled"
+    ],
+    "OR-J37-S85": [
+      "TestSolanaPlanChanges/OR-J37-S85/a-plan-change-and-the-renewal-pull-never-both-take-a-period",
+      "TestSolanaPlanChanges/OR-J37-S85/a-plan-change-and-the-renewal-pull-never-both-take-a-period/a-change-prepared-before-the-pull",
+      "TestSolanaPlanChanges/OR-J37-S85/a-plan-change-and-the-renewal-pull-never-both-take-a-period/a-change-asked-while-the-pull-is-signed"
+    ],
+    "OR-J37-S86": [
+      "TestSolanaContracts/OR-J37-S86/an-expired-quote-offers-its-transaction-again-until-it-can-no-longer-land"
     ]
   }
 }

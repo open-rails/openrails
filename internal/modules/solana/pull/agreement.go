@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
@@ -44,7 +45,7 @@ type Agreement struct {
 }
 
 func (a *Agreement) validate(in gen.BillingProviderIntent, p Payload) error {
-	if a == nil || in.SubscriptionID == nil || a.Row.SubscriptionID != *in.SubscriptionID || a.Row.MerchantID != in.MerchantID || in.PspID == nil || a.Row.PspID != *in.PspID || a.Row.ID != p.RowID || a.Row.SubscriptionPDA != p.SubscriptionPDA || !a.EpisodeAt.Equal(p.NextPullAt) || !a.Row.NextPullAt.Equal(p.NextPullAt) || a.PriceID == uuid.Nil || a.ProductID == uuid.Nil || a.CustomerID == uuid.Nil || a.PreviousPeriodEnd == nil || a.Amount <= 0 || a.TokenAmount == 0 || a.PeriodHours == 0 || a.PeriodHours > 24*366 {
+	if a == nil || in.SubscriptionID == nil || a.Row.SubscriptionID != *in.SubscriptionID || a.Row.MerchantID != in.MerchantID || in.PspID == nil || a.Row.PspID != *in.PspID || a.Row.SubscriptionPDA != p.SubscriptionPDA || !a.EpisodeAt.Equal(p.NextPullAt) || !a.Row.NextPullAt.Equal(p.NextPullAt) || a.PriceID == uuid.Nil || a.ProductID == uuid.Nil || a.CustomerID == uuid.Nil || a.PreviousPeriodEnd == nil || a.Amount <= 0 || a.TokenAmount == 0 || a.PeriodHours == 0 || a.PeriodHours > 24*366 {
 		return errors.New("accepted Solana pull agreement does not own this episode")
 	}
 	units, ok := moneyutil.LookupCurrency(a.Currency)
@@ -93,21 +94,42 @@ func (a *Agreement) plan() resolvedPlan {
 }
 
 // errPullEpisodeOver: the subscription no longer owns this pull episode
-// (canceled, collected elsewhere, or its mirror moved on); nothing is pulled.
+// (canceled, collected elsewhere, or its period moved on); nothing is pulled.
 var errPullEpisodeOver = errors.New("Solana pull superseded before submission")
 
 // errPullTermsMoved: the subscription's terms changed after the agreement was
 // frozen; the next attempt freezes them again.
 var errPullTermsMoved = errors.New("Solana pull terms changed before submission")
 
-// pullEpisodeState says whether sub and its mirror still own the episode at
-// nextPullAt, and whether agreement still matches the subscription's terms.
-func pullEpisodeState(sub *models.Subscription, current *models.SolanaSubscription, nextPullAt time.Time, agreement *Agreement) error {
-	if sub.Status == models.StatusCanceled || sub.CollectionPolicy != models.CollectionPolicyEngine || current.Status != models.SolanaSubscriptionActive || current.NextPullAt.UTC().Unix() != nextPullAt.UTC().Unix() {
+// errPullChangePending: a plan change of the subscription awaits its chain
+// outcome; it may take this period, so the pull waits for it.
+var errPullChangePending = errors.New("Solana pull waits for the subscription's pending plan change")
+
+// pullEpisodeState says, under the subscription's lock, whether sub still
+// owns the episode at nextPullAt on the program account agreement names,
+// whether agreement still matches its terms, and whether a plan change is
+// pending. A plan change is prepared under the same lock and refused while
+// a pull is due or signed, so only one of them takes money for a period.
+func pullEpisodeState(ctx context.Context, d *db.DB, sub *models.Subscription, nextPullAt time.Time, agreement *Agreement) error {
+	if sub.Status == models.StatusCanceled || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.RailSubscriptionID != agreement.Row.SubscriptionPDA {
+		return errPullEpisodeOver
+	}
+	due := sub.CurrentPeriodEndsAt
+	if sub.NextRetryAt != nil {
+		due = sub.NextRetryAt
+	}
+	if due == nil || due.UTC().Unix() != nextPullAt.UTC().Unix() {
 		return errPullEpisodeOver
 	}
 	if sub.PriceID != agreement.PriceID || sub.ProductID != agreement.ProductID || sub.CustomerID != agreement.CustomerID || sub.PspID != agreement.Row.PspID {
 		return errPullTermsMoved
+	}
+	changing, err := solanasubs.PendingChanges(ctx, d, sub.ID)
+	if err != nil {
+		return err
+	}
+	if len(changing) > 0 {
+		return errPullChangePending
 	}
 	return nil
 }
@@ -138,11 +160,7 @@ func (h *Handler) freezeAgreement(ctx context.Context, in gen.BillingProviderInt
 		if err != nil {
 			return err
 		}
-		current, err := solanasubs.NewSolanaSubscriptionRepo(d).GetBySubscriptionPDA(ctx, p.SubscriptionPDA)
-		if err != nil {
-			return err
-		}
-		if err := pullEpisodeState(sub, current, p.NextPullAt, agreement); err != nil {
+		if err := pullEpisodeState(ctx, d, sub, p.NextPullAt, agreement); err != nil {
 			return err
 		}
 		changed, err := d.Gen(ctx).FreezeSolanaPullAgreement(ctx, gen.FreezeSolanaPullAgreementParams{MerchantID: in.MerchantID, ID: in.ID, Attempts: in.Attempts, Agreement: encoded, Now: h.now()})

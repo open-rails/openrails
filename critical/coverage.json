@@ -2745,7 +2745,7 @@
     {
       "id": "OR-J37-S68",
       "journey": "J37",
-      "name": "A pull the old Solana subscription refuses while its plan change is pending cancels nothing"
+      "name": "A Solana pull due while its plan change is pending waits for it: nothing is signed or canceled"
     },
     {
       "id": "OR-J37-S79",
@@ -6746,6 +6746,41 @@
       "id": "OR-J15-S136",
       "journey": "J15",
       "name": "A held PSP's read of one subscription queued for three reasons is one blocked row: its life.block.psp_credentials finding, its connection and its catch-up each count it once"
+    },
+    {
+      "id": "OR-J37-S80",
+      "journey": "J37",
+      "name": "A Solana Pay transfer the poll reads twice is credited once and raises nothing"
+    },
+    {
+      "id": "OR-J37-S81",
+      "journey": "J37",
+      "name": "Money a Solana Pay transfer brings uncredited (underpaid, late) is a record of the unbooked finding under the transfer, keeping what a refund needs; it grants nothing, and a record a person dismissed is not raised again"
+    },
+    {
+      "id": "OR-J37-S82",
+      "journey": "J37",
+      "name": "A second transfer to a paid Solana Pay reference is a record under it and credits nothing more"
+    },
+    {
+      "id": "OR-J37-S83",
+      "journey": "J37",
+      "name": "A Solana renewal is pulled once, its chain accounts read from the subscription and its price's plan"
+    },
+    {
+      "id": "OR-J37-S84",
+      "journey": "J37",
+      "name": "A Solana plan whose owner no listed cranker holds is not pulled: its pull waits on its high-severity finding"
+    },
+    {
+      "id": "OR-J37-S85",
+      "journey": "J37",
+      "name": "A Solana plan change and the renewal pull never both take a period: a pull waits for a change prepared first, and a change is refused while the pull is signed"
+    },
+    {
+      "id": "OR-J37-S86",
+      "journey": "J37",
+      "name": "An expired Solana Pay quote offers its transaction again until the chain can no longer include it, then a fresh quote"
     }
   ]
 }

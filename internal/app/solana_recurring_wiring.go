@@ -12,8 +12,6 @@ import (
 
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
@@ -31,7 +29,7 @@ func (r *Runtime) ArmSolanaRecurringServices(transit solanaint.TransitClient) {
 	if r == nil || r.DB == nil || r.Config == nil || r.SolanaRPCResolver == nil {
 		return
 	}
-	crankers, err := recurring.BuildCrankers(config.SolanaCrankers(r.Config), transit, CrankerPins{DB: r.DB}, controls.View{DB: r.DB})
+	crankers, err := recurring.BuildCrankers(config.SolanaCrankers(r.Config), transit, controls.View{DB: r.DB})
 	if err != nil {
 		r.Log.Error("solana: the crankers are not armed; Solana rebilling is off", logx.Err(err))
 		return
@@ -50,11 +48,10 @@ func (r *Runtime) ArmSolanaRecurringServices(transit solanaint.TransitClient) {
 		return
 	}
 	chainReader := r.SolanaRPCResolver.ChainReader()
-	subscriptions := solanasubs.NewSolanaSubscriptionRepo(r.DB)
 	plan := recurring.NewPlanServiceWithReader(submitter, chainReader, tokens, r.SolanaRPCResolver.Treasury)
 	enroll := recurring.NewEnrollService(chainReader, tokens)
 	r.SetSolanaPlanService(plan)
-	r.SetSolanaPrepareCancelService(recurring.NewPrepareCancelService(subscriptions, chainReader))
+	r.SetSolanaPrepareCancelService(recurring.NewPrepareCancelService(solanasubs.NewSolanaSubscriptionRepo(r.DB), chainReader))
 	r.SetSolanaPrepareTierChangeService(recurring.NewPrepareTierChangeService(submitter, chainReader, tokens))
 
 	if r.CollectionService == nil {
@@ -79,17 +76,21 @@ func (r *Runtime) SolanaPlanChanges(clock clockwork.Clock) *change.Handler {
 	return h
 }
 
-// CrankerPins pins each listed cranker in billing.solana_crankers.
-type CrankerPins struct{ DB *db.DB }
-
-// Pin records key for the named cranker unless it is pinned, and answers its
-// pin.
-func (p CrankerPins) Pin(ctx context.Context, name string, key solanago.PublicKey) (solanago.PublicKey, error) {
-	pinned, err := p.DB.Gen(ctx).PinSolanaCranker(ctx, gen.PinSolanaCrankerParams{Name: name, PublicKey: key.String()})
+// solanaPlanOwnerUnheld reports whether no listed cranker holds a plan
+// owner's key now: the truth of its block's cause.
+func (r *Runtime) solanaPlanOwnerUnheld(ctx context.Context, owner string) (bool, error) {
+	key, err := solanago.PublicKeyFromBase58(owner)
 	if err != nil {
-		return solanago.PublicKey{}, err
+		return true, nil
 	}
-	return solanago.PublicKeyFromBase58(pinned)
+	if r.SolanaCrankers.Len() == 0 {
+		return true, nil
+	}
+	_, err = r.SolanaCrankers.Owner(ctx, key)
+	if errors.Is(err, recurring.ErrUnheldPlan) {
+		return true, nil
+	}
+	return err != nil, err
 }
 
 // SolanaCrankersCheck reports signer, ownership and funding warnings.
@@ -110,21 +111,11 @@ func (r *Runtime) solanaCrankerOwnershipCheck(ctx context.Context) error {
 	if r == nil || r.DB == nil {
 		return nil
 	}
-	// A cranker whose key changed is not served until restored.
-	for name, err := range r.SolanaCrankers.Changed(ctx) {
-		if err != nil {
-			r.Refuse("solana.crankers."+name, err)
-		} else {
-			r.Unrefuse("solana.crankers." + name)
-		}
-	}
-	var held []solanago.PublicKey
-	if r.SolanaCrankers != nil {
-		keys, err := r.SolanaCrankers.Keys(ctx)
-		if err != nil {
-			return err
-		}
-		held = keys
+	// Every plan with live subscriptions must be owned by a key a listed
+	// cranker holds now; those of any other key wait, blocked on it.
+	held, err := r.SolanaCrankers.Keys(ctx)
+	if err != nil {
+		return err
 	}
 	owners, err := solanasubs.NewSolanaSubscriptionRepo(r.DB).ListActiveMerchantWallets(ctx)
 	if err != nil {

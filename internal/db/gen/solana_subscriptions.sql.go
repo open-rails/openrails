@@ -12,178 +12,156 @@ import (
 	"github.com/google/uuid"
 )
 
-const advanceSolanaSubscriptionAfterPull = `-- name: AdvanceSolanaSubscriptionAfterPull :exec
-UPDATE billing.solana_subscriptions SET
-    last_pulled_period_starts_at = $2,
-    last_signature = $3,
-    next_pull_at = $4,
-    updated_at = $5
-WHERE solana_subscriptions.merchant_id = $6::uuid AND id = $1
-  AND subscription_id = $7::uuid
-  AND (next_pull_at = $8::timestamptz OR last_signature = $3)
-  AND (last_pulled_period_starts_at IS NULL OR last_pulled_period_starts_at <= $2)
+const getSolanaPullDue = `-- name: GetSolanaPullDue :one
+SELECT s.id, s.psp_id, s.rail_subscription_id::text AS subscription_pda, COALESCE(s.next_retry_at, s.current_period_ends_at)::timestamptz AS due_at
+FROM billing.subscriptions s
+WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.rail = 'solana' AND s.collection_policy = 'engine'
+  AND s.status <> 'canceled' AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL AND s.rail_state IS NOT NULL
+  AND s.current_period_ends_at IS NOT NULL
 `
 
-type AdvanceSolanaSubscriptionAfterPullParams struct {
-	ID                       uuid.UUID
-	LastPulledPeriodStartsAt *time.Time
-	LastSignature            *string
-	NextPullAt               time.Time
-	UpdatedAt                time.Time
-	MerchantID               uuid.UUID
-	SubscriptionID           uuid.UUID
-	EpisodeAt                time.Time
-}
-
-func (q *Queries) AdvanceSolanaSubscriptionAfterPull(ctx context.Context, arg AdvanceSolanaSubscriptionAfterPullParams) error {
-	_, err := q.db.Exec(ctx, advanceSolanaSubscriptionAfterPull,
-		arg.ID,
-		arg.LastPulledPeriodStartsAt,
-		arg.LastSignature,
-		arg.NextPullAt,
-		arg.UpdatedAt,
-		arg.MerchantID,
-		arg.SubscriptionID,
-		arg.EpisodeAt,
-	)
-	return err
-}
-
-const getSolanaPullEpisode = `-- name: GetSolanaPullEpisode :one
-SELECT s.id, s.subscription_id, s.subscription_pda, s.next_pull_at, sub.psp_id
-FROM billing.solana_subscriptions s
-JOIN billing.subscriptions sub ON sub.merchant_id = s.merchant_id AND sub.id = s.subscription_id
-WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.status = 'active'
-  AND sub.deleted_at IS NULL AND sub.status <> 'canceled'
-`
-
-type GetSolanaPullEpisodeParams struct {
+type GetSolanaPullDueParams struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-type GetSolanaPullEpisodeRow struct {
+type GetSolanaPullDueRow struct {
 	ID              uuid.UUID
-	SubscriptionID  uuid.UUID
-	SubscriptionPda string
-	NextPullAt      time.Time
 	PspID           uuid.UUID
+	SubscriptionPda string
+	DueAt           time.Time
 }
 
-// The row's due pull episode and the PSP it pulls on: an active row whose
-// subscription is live. None is no pull to schedule.
-func (q *Queries) GetSolanaPullEpisode(ctx context.Context, arg GetSolanaPullEpisodeParams) (GetSolanaPullEpisodeRow, error) {
-	row := q.db.QueryRow(ctx, getSolanaPullEpisode, arg.MerchantID, arg.ID)
-	var i GetSolanaPullEpisodeRow
+// A live Solana subscription's next pull. None: nothing to pull.
+func (q *Queries) GetSolanaPullDue(ctx context.Context, arg GetSolanaPullDueParams) (GetSolanaPullDueRow, error) {
+	row := q.db.QueryRow(ctx, getSolanaPullDue, arg.MerchantID, arg.ID)
+	var i GetSolanaPullDueRow
 	err := row.Scan(
 		&i.ID,
-		&i.SubscriptionID,
-		&i.SubscriptionPda,
-		&i.NextPullAt,
 		&i.PspID,
+		&i.SubscriptionPda,
+		&i.DueAt,
 	)
 	return i, err
 }
 
-const getSolanaSubscriptionByPDA = `-- name: GetSolanaSubscriptionByPDA :one
-SELECT id, merchant_id, subscription_id, subscriber_wallet, authority_pda, subscription_pda, plan_pda, merchant_address, mint, plan_created_at_fingerprint, last_pulled_period_starts_at, last_signature, next_pull_at, status, created_at, updated_at, treasury FROM billing.solana_subscriptions WHERE solana_subscriptions.merchant_id = $2::uuid AND subscription_pda = $1
+const getSolanaSubscriptionChain = `-- name: GetSolanaSubscriptionChain :one
+
+SELECT s.id, s.merchant_id, s.psp_id, s.status, s.collection_policy, s.rail_subscription_id, s.rail_state,
+       s.current_period_ends_at, s.next_retry_at, b.plan_pda, b.configuration
+FROM billing.subscriptions s
+JOIN billing.price_psp_bindings b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id AND b.rail = 'solana'
+WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.rail = 'solana'
 `
 
-type GetSolanaSubscriptionByPDAParams struct {
-	SubscriptionPda string
-	MerchantID      uuid.UUID
+type GetSolanaSubscriptionChainParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
 }
 
-func (q *Queries) GetSolanaSubscriptionByPDA(ctx context.Context, arg GetSolanaSubscriptionByPDAParams) (BillingSolanaSubscription, error) {
-	row := q.db.QueryRow(ctx, getSolanaSubscriptionByPDA, arg.SubscriptionPda, arg.MerchantID)
-	var i BillingSolanaSubscription
+type GetSolanaSubscriptionChainRow struct {
+	ID                  uuid.UUID
+	MerchantID          uuid.UUID
+	PspID               uuid.UUID
+	Status              string
+	CollectionPolicy    string
+	RailSubscriptionID  *string
+	RailState           []byte
+	CurrentPeriodEndsAt *time.Time
+	NextRetryAt         *time.Time
+	PlanPda             *string
+	Configuration       []byte
+}
+
+// A Solana subscription is a subscriptions row on rail solana: its program
+// account is rail_subscription_id, its wallet and its plan's creation time
+// at subscribe are rail_state, and its plan is its price's Solana binding on
+// its PSP.
+// The subscription's chain identity and when its next pull is due: its
+// dunning retry, else its period end.
+func (q *Queries) GetSolanaSubscriptionChain(ctx context.Context, arg GetSolanaSubscriptionChainParams) (GetSolanaSubscriptionChainRow, error) {
+	row := q.db.QueryRow(ctx, getSolanaSubscriptionChain, arg.MerchantID, arg.ID)
+	var i GetSolanaSubscriptionChainRow
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
-		&i.SubscriptionID,
-		&i.SubscriberWallet,
-		&i.AuthorityPda,
-		&i.SubscriptionPda,
-		&i.PlanPda,
-		&i.MerchantAddress,
-		&i.Mint,
-		&i.PlanCreatedAtFingerprint,
-		&i.LastPulledPeriodStartsAt,
-		&i.LastSignature,
-		&i.NextPullAt,
+		&i.PspID,
 		&i.Status,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Treasury,
+		&i.CollectionPolicy,
+		&i.RailSubscriptionID,
+		&i.RailState,
+		&i.CurrentPeriodEndsAt,
+		&i.NextRetryAt,
+		&i.PlanPda,
+		&i.Configuration,
 	)
 	return i, err
 }
 
-const getSolanaSubscriptionBySubscriptionID = `-- name: GetSolanaSubscriptionBySubscriptionID :one
-SELECT id, merchant_id, subscription_id, subscriber_wallet, authority_pda, subscription_pda, plan_pda, merchant_address, mint, plan_created_at_fingerprint, last_pulled_period_starts_at, last_signature, next_pull_at, status, created_at, updated_at, treasury FROM billing.solana_subscriptions WHERE solana_subscriptions.merchant_id = $2::uuid AND subscription_id = $1
+const listDueSolanaSubscriptionPDAs = `-- name: ListDueSolanaSubscriptionPDAs :many
+SELECT s.rail_subscription_id::text AS subscription_pda
+FROM billing.subscriptions s
+WHERE s.merchant_id = $1::uuid AND s.collection_policy = 'engine' AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL
+  AND s.rail = 'solana' AND s.rail_subscription_id IS NOT NULL
+  AND s.current_period_ends_at <= $2::timestamptz
+  AND COALESCE(s.next_retry_at, s.current_period_ends_at) <= $2::timestamptz
 `
 
-type GetSolanaSubscriptionBySubscriptionIDParams struct {
-	SubscriptionID uuid.UUID
-	MerchantID     uuid.UUID
+type ListDueSolanaSubscriptionPDAsParams struct {
+	MerchantID uuid.UUID
+	Before     time.Time
 }
 
-func (q *Queries) GetSolanaSubscriptionBySubscriptionID(ctx context.Context, arg GetSolanaSubscriptionBySubscriptionIDParams) (BillingSolanaSubscription, error) {
-	row := q.db.QueryRow(ctx, getSolanaSubscriptionBySubscriptionID, arg.SubscriptionID, arg.MerchantID)
-	var i BillingSolanaSubscription
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.SubscriptionID,
-		&i.SubscriberWallet,
-		&i.AuthorityPda,
-		&i.SubscriptionPda,
-		&i.PlanPda,
-		&i.MerchantAddress,
-		&i.Mint,
-		&i.PlanCreatedAtFingerprint,
-		&i.LastPulledPeriodStartsAt,
-		&i.LastSignature,
-		&i.NextPullAt,
-		&i.Status,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Treasury,
-	)
-	return i, err
-}
-
-const listActiveSolanaMerchantWallets = `-- name: ListActiveSolanaMerchantWallets :many
-SELECT s.merchant_id, sub.psp_id, s.merchant_address, count(*)::bigint AS subscriptions, count(DISTINCT s.plan_pda)::bigint AS plans
-FROM billing.solana_subscriptions s
-JOIN billing.subscriptions sub ON sub.id = s.subscription_id AND sub.merchant_id = s.merchant_id
-WHERE s.merchant_id = $1::uuid AND s.status = 'active'
-  AND sub.deleted_at IS NULL AND sub.status <> 'canceled'
-GROUP BY s.merchant_id, sub.psp_id, s.merchant_address
-`
-
-type ListActiveSolanaMerchantWalletsRow struct {
-	MerchantID      uuid.UUID
-	PspID           uuid.UUID
-	MerchantAddress string
-	Subscriptions   int64
-	Plans           int64
-}
-
-// Each plan owner with active subscriptions: how many, on how many plans.
-func (q *Queries) ListActiveSolanaMerchantWallets(ctx context.Context, merchantID uuid.UUID) ([]ListActiveSolanaMerchantWalletsRow, error) {
-	rows, err := q.db.Query(ctx, listActiveSolanaMerchantWallets, merchantID)
+// The merchant's live Solana subscriptions due a pull by before.
+func (q *Queries) ListDueSolanaSubscriptionPDAs(ctx context.Context, arg ListDueSolanaSubscriptionPDAsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listDueSolanaSubscriptionPDAs, arg.MerchantID, arg.Before)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListActiveSolanaMerchantWalletsRow
+	var items []string
 	for rows.Next() {
-		var i ListActiveSolanaMerchantWalletsRow
+		var subscription_pda string
+		if err := rows.Scan(&subscription_pda); err != nil {
+			return nil, err
+		}
+		items = append(items, subscription_pda)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSolanaPlanOwners = `-- name: ListSolanaPlanOwners :many
+SELECT s.psp_id, (b.configuration ->> 'merchant_address')::text AS owner, count(*)::bigint AS subscriptions, count(DISTINCT b.plan_pda)::bigint AS plans
+FROM billing.subscriptions s
+JOIN billing.price_psp_bindings b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id AND b.rail = 'solana'
+WHERE s.merchant_id = $1::uuid AND s.rail = 'solana' AND s.collection_policy = 'engine'
+  AND s.status <> 'canceled' AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL
+GROUP BY s.psp_id, b.configuration ->> 'merchant_address'
+`
+
+type ListSolanaPlanOwnersRow struct {
+	PspID         uuid.UUID
+	Owner         string
+	Subscriptions int64
+	Plans         int64
+}
+
+// Each plan owner with live subscriptions: how many, on how many plans.
+func (q *Queries) ListSolanaPlanOwners(ctx context.Context, merchantID uuid.UUID) ([]ListSolanaPlanOwnersRow, error) {
+	rows, err := q.db.Query(ctx, listSolanaPlanOwners, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSolanaPlanOwnersRow
+	for rows.Next() {
+		var i ListSolanaPlanOwnersRow
 		if err := rows.Scan(
-			&i.MerchantID,
 			&i.PspID,
-			&i.MerchantAddress,
+			&i.Owner,
 			&i.Subscriptions,
 			&i.Plans,
 		); err != nil {
@@ -197,61 +175,32 @@ func (q *Queries) ListActiveSolanaMerchantWallets(ctx context.Context, merchantI
 	return items, nil
 }
 
-const listDueSolanaSubscriptions = `-- name: ListDueSolanaSubscriptions :many
-SELECT s.id, s.merchant_id, s.subscription_id, s.subscriber_wallet, s.authority_pda, s.subscription_pda, s.plan_pda, s.merchant_address, s.mint, s.plan_created_at_fingerprint, s.last_pulled_period_starts_at, s.last_signature, s.next_pull_at, s.status, s.created_at, s.updated_at, s.treasury, sub.psp_id
-FROM billing.solana_subscriptions s
-JOIN billing.subscriptions sub ON sub.id = s.subscription_id
-WHERE s.merchant_id = $1::uuid AND sub.merchant_id = $1::uuid AND s.status = 'active' AND s.next_pull_at <= $2::timestamptz
-  AND sub.deleted_at IS NULL
-  AND sub.status <> 'canceled'
-ORDER BY s.merchant_id ASC, s.next_pull_at ASC
-LIMIT NULLIF($3::int, 0)
+const listSolanaSubscriptionRefs = `-- name: ListSolanaSubscriptionRefs :many
+SELECT s.rail_subscription_id::text AS subscription_pda, COALESCE(s.rail_state ->> 'subscriber_wallet', '')::text AS subscriber_wallet,
+       COALESCE(b.plan_pda, '')::text AS plan_pda
+FROM billing.subscriptions s
+LEFT JOIN billing.price_psp_bindings b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id AND b.rail = 'solana'
+WHERE s.merchant_id = $1::uuid AND s.rail = 'solana' AND s.rail_subscription_id IS NOT NULL
 `
 
-type ListDueSolanaSubscriptionsParams struct {
-	MerchantID uuid.UUID
-	Now        time.Time
-	PageLimit  int32
+type ListSolanaSubscriptionRefsRow struct {
+	SubscriptionPda  string
+	SubscriberWallet string
+	PlanPda          string
 }
 
-type ListDueSolanaSubscriptionsRow struct {
-	BillingSolanaSubscription BillingSolanaSubscription
-	PspID                     uuid.UUID
-}
-
-// The merchant's subscriptions due a pull, each with the PSP it pulls on.
-// A subscription a prune tombstoned is not due: the join is a live read. The
-// parent terminal guard is defence in depth should a cascade leave its mirror
-// active.
-func (q *Queries) ListDueSolanaSubscriptions(ctx context.Context, arg ListDueSolanaSubscriptionsParams) ([]ListDueSolanaSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, listDueSolanaSubscriptions, arg.MerchantID, arg.Now, arg.PageLimit)
+// Every Solana subscription the merchant holds: its program account, wallet
+// and plan.
+func (q *Queries) ListSolanaSubscriptionRefs(ctx context.Context, merchantID uuid.UUID) ([]ListSolanaSubscriptionRefsRow, error) {
+	rows, err := q.db.Query(ctx, listSolanaSubscriptionRefs, merchantID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListDueSolanaSubscriptionsRow
+	var items []ListSolanaSubscriptionRefsRow
 	for rows.Next() {
-		var i ListDueSolanaSubscriptionsRow
-		if err := rows.Scan(
-			&i.BillingSolanaSubscription.ID,
-			&i.BillingSolanaSubscription.MerchantID,
-			&i.BillingSolanaSubscription.SubscriptionID,
-			&i.BillingSolanaSubscription.SubscriberWallet,
-			&i.BillingSolanaSubscription.AuthorityPda,
-			&i.BillingSolanaSubscription.SubscriptionPda,
-			&i.BillingSolanaSubscription.PlanPda,
-			&i.BillingSolanaSubscription.MerchantAddress,
-			&i.BillingSolanaSubscription.Mint,
-			&i.BillingSolanaSubscription.PlanCreatedAtFingerprint,
-			&i.BillingSolanaSubscription.LastPulledPeriodStartsAt,
-			&i.BillingSolanaSubscription.LastSignature,
-			&i.BillingSolanaSubscription.NextPullAt,
-			&i.BillingSolanaSubscription.Status,
-			&i.BillingSolanaSubscription.CreatedAt,
-			&i.BillingSolanaSubscription.UpdatedAt,
-			&i.BillingSolanaSubscription.Treasury,
-			&i.PspID,
-		); err != nil {
+		var i ListSolanaSubscriptionRefsRow
+		if err := rows.Scan(&i.SubscriptionPda, &i.SubscriberWallet, &i.PlanPda); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -262,117 +211,51 @@ func (q *Queries) ListDueSolanaSubscriptions(ctx context.Context, arg ListDueSol
 	return items, nil
 }
 
-const setSolanaSubscriptionNextPullAt = `-- name: SetSolanaSubscriptionNextPullAt :exec
-UPDATE billing.solana_subscriptions SET
-    next_pull_at = $2,
-    updated_at = $3
-WHERE solana_subscriptions.merchant_id = $4::uuid AND id = $1
+const setSolanaSubscriptionState = `-- name: SetSolanaSubscriptionState :execrows
+UPDATE billing.subscriptions SET rail_state = $1::jsonb, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND rail = 'solana'
 `
 
-type SetSolanaSubscriptionNextPullAtParams struct {
-	ID         uuid.UUID
-	NextPullAt time.Time
-	UpdatedAt  time.Time
+type SetSolanaSubscriptionStateParams struct {
+	RailState  []byte
+	Now        time.Time
 	MerchantID uuid.UUID
-}
-
-func (q *Queries) SetSolanaSubscriptionNextPullAt(ctx context.Context, arg SetSolanaSubscriptionNextPullAtParams) error {
-	_, err := q.db.Exec(ctx, setSolanaSubscriptionNextPullAt,
-		arg.ID,
-		arg.NextPullAt,
-		arg.UpdatedAt,
-		arg.MerchantID,
-	)
-	return err
-}
-
-const setSolanaSubscriptionStatus = `-- name: SetSolanaSubscriptionStatus :exec
-UPDATE billing.solana_subscriptions SET
-    status = $2,
-    updated_at = $3
-WHERE solana_subscriptions.merchant_id = $4::uuid AND id = $1
-`
-
-type SetSolanaSubscriptionStatusParams struct {
 	ID         uuid.UUID
-	Status     string
-	UpdatedAt  time.Time
-	MerchantID uuid.UUID
 }
 
-func (q *Queries) SetSolanaSubscriptionStatus(ctx context.Context, arg SetSolanaSubscriptionStatusParams) error {
-	_, err := q.db.Exec(ctx, setSolanaSubscriptionStatus,
-		arg.ID,
-		arg.Status,
-		arg.UpdatedAt,
+func (q *Queries) SetSolanaSubscriptionState(ctx context.Context, arg SetSolanaSubscriptionStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setSolanaSubscriptionState,
+		arg.RailState,
+		arg.Now,
 		arg.MerchantID,
+		arg.ID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const upsertSolanaSubscription = `-- name: UpsertSolanaSubscription :exec
-
-INSERT INTO billing.solana_subscriptions (
-    id, merchant_id, subscription_id, subscriber_wallet, authority_pda,
-    subscription_pda, plan_pda, merchant_address, mint,
-    plan_created_at_fingerprint, last_pulled_period_starts_at, last_signature,
-    next_pull_at, status, created_at, updated_at, treasury
-) VALUES (
-    $1,
-    $14::uuid,
-    $2, $3, $4, $5, $6, $7, $8, $9,
-    $15, $16,
-    $10, $11, $12, $13, $17::text
-)
-ON CONFLICT (subscription_pda) DO UPDATE SET
-    subscription_id = EXCLUDED.subscription_id,
-    next_pull_at = EXCLUDED.next_pull_at,
-    status = EXCLUDED.status,
-    plan_created_at_fingerprint = EXCLUDED.plan_created_at_fingerprint,
-    updated_at = EXCLUDED.updated_at
-WHERE billing.solana_subscriptions.merchant_id = EXCLUDED.merchant_id
+const solanaPullLive = `-- name: SolanaPullLive :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.provider_intents p
+    WHERE p.merchant_id = $1::uuid AND p.subscription_id = $2::uuid AND p.intent_type = 'solana_pull'
+      AND (p.status IN ('in_flight', 'unknown_needs_verify')
+           OR (p.status IN ('pending', 'failed_retryable') AND (p.next_attempt_at <= $3::timestamptz OR p.result_evidence ? 'transaction_id')))
+)::boolean AS live
 `
 
-type UpsertSolanaSubscriptionParams struct {
-	ID                       uuid.UUID
-	SubscriptionID           uuid.UUID
-	SubscriberWallet         string
-	AuthorityPda             string
-	SubscriptionPda          string
-	PlanPda                  string
-	MerchantAddress          string
-	Mint                     string
-	PlanCreatedAtFingerprint int64
-	NextPullAt               time.Time
-	Status                   string
-	CreatedAt                time.Time
-	UpdatedAt                time.Time
-	MerchantID               uuid.UUID
-	LastPulledPeriodStartsAt *time.Time
-	LastSignature            *string
-	Treasury                 string
+type SolanaPullLiveParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	Now            time.Time
 }
 
-// billing.solana_subscriptions: on-chain recurring subscription state.
-func (q *Queries) UpsertSolanaSubscription(ctx context.Context, arg UpsertSolanaSubscriptionParams) error {
-	_, err := q.db.Exec(ctx, upsertSolanaSubscription,
-		arg.ID,
-		arg.SubscriptionID,
-		arg.SubscriberWallet,
-		arg.AuthorityPda,
-		arg.SubscriptionPda,
-		arg.PlanPda,
-		arg.MerchantAddress,
-		arg.Mint,
-		arg.PlanCreatedAtFingerprint,
-		arg.NextPullAt,
-		arg.Status,
-		arg.CreatedAt,
-		arg.UpdatedAt,
-		arg.MerchantID,
-		arg.LastPulledPeriodStartsAt,
-		arg.LastSignature,
-		arg.Treasury,
-	)
-	return err
+// Whether the subscription's renewal pull is signed and unresolved, or due
+// by now: a plan change then waits for it.
+func (q *Queries) SolanaPullLive(ctx context.Context, arg SolanaPullLiveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, solanaPullLive, arg.MerchantID, arg.SubscriptionID, arg.Now)
+	var live bool
+	err := row.Scan(&live)
+	return live, err
 }

@@ -30,8 +30,7 @@ FROM (
         AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
         AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
         AND ca.expires_at < sqlc.arg(abandoned_collection_cutoff)::timestamptz
-        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.operation_id = ca.id)
-        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.operation_id = ca.id)
+        AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT c.merchant_id AS mid
@@ -142,8 +141,9 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 );
 
 -- A Stripe Checkout page or Solana Pay collection that expired with nothing
--- paid: no payment or provider transaction, and no Solana Pay reference or
--- receipt names it. Its invoice or checkout session stays and forgets it. A
+-- paid: no payment or provider transaction, and no longer watched. Money a
+-- transfer brought it uncredited is its finding record's. Its invoice or
+-- checkout session stays and forgets it. A
 -- CCBill FlexForm link never expires: a sale on it can come any time, so its
 -- collection is kept for it.
 -- name: DeleteAbandonedCollectionsBefore :execrows
@@ -155,8 +155,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
       AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
       AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
       AND ca.expires_at < sqlc.arg(cutoff)::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.operation_id = ca.id)
-      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.operation_id = ca.id)
+      AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
     ORDER BY ca.expires_at
     LIMIT sqlc.arg(row_limit)::int
 );

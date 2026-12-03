@@ -77,11 +77,6 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 			if err := ents.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, revokeReason(sub, opts), sources...); err != nil {
 				return nil, fmt.Errorf("end access %s: %w", sub.ID, err)
 			}
-			if sub.Rail == models.RailSolana {
-				if err := cancelSolanaSubscriptionCascade(ctx, d, sub.ID); err != nil {
-					return nil, fmt.Errorf("end access %s: cancel Solana subscription: %w", sub.ID, err)
-				}
-			}
 		case lifecycle.QueueProviderCancel:
 			if err := s.queueProviderCancel(ctx, d, sub, now); err != nil {
 				return nil, err

@@ -41,7 +41,6 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 var merchantOwnedTables = []string{
 	delivery.Table, "usage_deliveries",
 	"payment_attempts", "mandates",
-	"solana_pay_receipts", "solana_pay_references",
 	"provider_intents",
 	"product_access", "consumptions", "disputes", "payments", "subscriptions",
 	// money_accounts: its settings and earned tier; the balance stays.
@@ -88,10 +87,6 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsPaymentAttempts(ctx, id)
 	case "mandates":
 		return q.CountMerchantRowsMandates(ctx, id)
-	case "solana_pay_receipts":
-		return q.CountMerchantRowsSolanaPayReceipts(ctx, id)
-	case "solana_pay_references":
-		return q.CountMerchantRowsSolanaPayReferences(ctx, id)
 	case "psp_customers":
 		return q.CountMerchantRowsRailCustomers(ctx, id)
 	case "provider_intents":
@@ -138,10 +133,6 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
 	case "mandates":
 		return q.PurgeMerchantRowsMandates(ctx, id)
-	case "solana_pay_receipts":
-		return q.PurgeMerchantRowsSolanaPayReceipts(ctx, id)
-	case "solana_pay_references":
-		return q.PurgeMerchantRowsSolanaPayReferences(ctx, id)
 	case "psp_customers":
 		return q.PurgeMerchantRowsRailCustomers(ctx, id)
 	case "provider_intents":

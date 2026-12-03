@@ -638,13 +638,14 @@ func TestBillingArchive(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
 		due := *sub.CurrentPeriodEndsAt
-		// The source's poller settles the subscribe's reference: a pending one
-		// stays with the deployment that watches the chain.
+		// The source's poller settles the subscribe's collection, which ends
+		// its watch: a pending one stays with the deployment that watches the
+		// chain.
 		quietFleet(t, s.world)
 		require.Eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			var pending int
-			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "solana_pay_references"}.Sanitize()+" WHERE status = 'pending'").Scan(&pending)
+			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
 			return err == nil && pending == 0
 		}, 20*time.Second, 100*time.Millisecond, "the poller confirms the landed subscribe")
 		target, client := restoreSolanaBook(t, s, archiveBytes(t, s.alpha))
@@ -693,7 +694,7 @@ func TestBillingArchive(t *testing.T) {
 		require.Eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			var pending int
-			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "solana_pay_references"}.Sanitize()+" WHERE status = 'pending'").Scan(&pending)
+			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
 			return err == nil && pending == 0
 		}, 20*time.Second, 100*time.Millisecond, "the poller confirms the landed subscribe")
 
@@ -716,11 +717,10 @@ func TestBillingArchive(t *testing.T) {
 			" WHERE merchant_id = $1 AND intent_type = 'solana_pull' AND status = 'succeeded'", merchant.UUID()).Scan(&pull))
 		book := func(w *world) map[string]map[string]any {
 			return map[string]map[string]any{
-				"pull":               archivedRow(t, w, merchant, "provider_intents", "id = $2", pull),
-				"next pull":          archivedRow(t, w, merchant, "provider_intents", "intent_type = 'solana_pull' AND status = 'pending'"),
-				"bill":               archivedRow(t, w, merchant, "invoices", "source_kind = 'solana_pull' AND source_key = $2", pull),
-				"subscription":       archivedRow(t, w, merchant, "subscriptions", "id = $2", sub.ID.UUID()),
-				"chain subscription": archivedRow(t, w, merchant, "solana_subscriptions", "subscription_id = $2", sub.ID.UUID()),
+				"pull":         archivedRow(t, w, merchant, "provider_intents", "id = $2", pull),
+				"next pull":    archivedRow(t, w, merchant, "provider_intents", "intent_type = 'solana_pull' AND status = 'pending'"),
+				"bill":         archivedRow(t, w, merchant, "invoices", "source_kind = 'solana_pull' AND source_key = $2", pull),
+				"subscription": archivedRow(t, w, merchant, "subscriptions", "id = $2", sub.ID.UUID()),
 			}
 		}
 		renewed := book(s.world)
@@ -731,6 +731,10 @@ func TestBillingArchive(t *testing.T) {
 		require.NotEmpty(t, evidence["execution"])
 		require.Equal(t, renewed["bill"]["id"], renewed["pull"]["invoice_id"])
 		require.Equal(t, evidence["transaction_id"], renewed["pull"]["transaction_id"])
+		chain, ok := renewed["subscription"]["rail_state"].(map[string]any)
+		require.True(t, ok, "the subscription carries its chain state: %v", renewed["subscription"])
+		require.Equal(t, s.payer.PublicKey().String(), chain["subscriber_wallet"])
+		require.Contains(t, chain, "plan_created_at")
 		require.NotEmpty(t, renewed["pull"]["payment_id"])
 
 		// The merchant exports its book and restores it: the pull, its bill

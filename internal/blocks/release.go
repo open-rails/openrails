@@ -278,6 +278,8 @@ func Remedy(cause Cause) string {
 		return "Destructive actions tripped their breaker: new ones are refused and irreversible provider writes held, a day from the trip unless an authorized operator resets it sooner; held writes then run at once."
 	case KindPSPCredentials:
 		return "Operations and reads of this PSP wait for credentials it can use: add or correct its credentials; they then run at once."
+	case KindSolanaPlanOwner:
+		return fmt.Sprintf("Renewal pulls of the Solana plans owned by %s wait, signing nothing: no listed cranker holds that key (removed, or its Transit key rotated). A plan's owner is fixed when it is published: list a cranker holding that key in solana.crankers again; they then run at once.", cause.arg())
 	case KindPriceUnmapped:
 		return fmt.Sprintf("Provider price %s maps to no price, so what bills it cannot land: map it with a provider price and they land, or ignore this finding if it is not ours.", cause.ref())
 	case KindCustomerUnlinked:

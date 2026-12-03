@@ -64,7 +64,7 @@ const (
 	crankUnqualifiedPaid                  // paid on-chain without a qualified accepted receipt
 	crankCanceled                         // delegate revoked → membership canceled (no dunning)
 	crankDunned                           // recoverable decline → FailMembership + rescheduled
-	crankGhostExpired                     // ghost plan → row expired
+	crankGhostExpired                     // ghost plan: never pulled
 	crankNotDue                           // not yet: the chain's clock is short of the period end, or a plan change is pending
 )
 
@@ -79,7 +79,7 @@ type crankOutcome struct {
 	retryAt time.Time
 }
 
-// crankOne runs the pull state machine for one row. presubmit
+// crankOne runs the pull state machine for one subscription. presubmit
 // durably records the signed tx signature before submission. memoLocalID (the
 // pull intent id; Nil = unstamped) is stamped on the pull tx as its SPL Memo,
 // so a chain reader can resolve the tx to the intent with no local send
@@ -89,12 +89,12 @@ type crankOutcome struct {
 // retryNoted is the reason each pull last warned it retries for.
 var retryNoted logx.States
 
-func (h *Handler) crankOne(ctx context.Context, repo *solanasubs.SolanaSubscriptionRepo, row *models.SolanaSubscription, plan resolvedPlan, memoLocalID uuid.UUID, presubmit func(signature string, terminal solanaint.ChainTerminal) error) (out crankOutcome, err error) {
+func (h *Handler) crankOne(ctx context.Context, row *models.SolanaSubscription, plan resolvedPlan, memoLocalID uuid.UUID, presubmit func(signature string, terminal solanaint.ChainTerminal) error) (out crankOutcome, err error) {
 	merchantID := billing.MerchantID(row.MerchantID)
 	// A pull retried for one reason warns once; a resolved one forgets it.
 	retryKey := memoLocalID
 	if retryKey == uuid.Nil {
-		retryKey = row.ID
+		retryKey = row.SubscriptionID
 	}
 	retryLevel := func(why string) slog.Level {
 		if retryNoted.Changed(retryKey, why) {
@@ -116,13 +116,10 @@ func (h *Handler) crankOne(ctx context.Context, repo *solanasubs.SolanaSubscript
 	fingerprint := plan.fingerprint
 
 	// Ghost-plan guard: the plan was deleted + recreated at the same PDA. The
-	// on-chain pull would fail PlanTermsMismatch; terminate this record.
+	// on-chain pull would fail PlanTermsMismatch; this episode ends unpulled.
 	if fingerprint != 0 && row.PlanCreatedAtFingerprint != 0 && fingerprint != row.PlanCreatedAtFingerprint {
-		h.Log.WarnContext(ctx, "Solana cranker: plan created_at fingerprint mismatch (ghost plan); expiring", "subscription_pda", row.SubscriptionPDA)
-		if err := repo.SetStatus(ctx, row.ID, models.SolanaSubscriptionExpired); err != nil {
-			return crankOutcome{}, err
-		}
-		return crankOutcome{kind: crankGhostExpired, reason: "plan fingerprint mismatch (ghost plan); subscription expired"}, nil
+		h.Log.WarnContext(ctx, "Solana cranker: plan created_at fingerprint mismatch (ghost plan); not pulled", "subscription_pda", row.SubscriptionPDA)
+		return crankOutcome{kind: crankGhostExpired, reason: "plan fingerprint mismatch (ghost plan); not pulled"}, nil
 	}
 
 	if presubmit == nil {
@@ -217,9 +214,6 @@ func (h *Handler) crankOne(ctx context.Context, repo *solanasubs.SolanaSubscript
 			if err := h.recordPullAttempt(ctx, row, plan, memoLocalID, string(cf.Code), crankErr.Error()); err != nil {
 				return crankOutcome{}, err
 			}
-			if err := repo.SetStatus(ctx, row.ID, models.SolanaSubscriptionCanceled); err != nil {
-				return crankOutcome{}, fmt.Errorf("solana crank: set canceled status: %w", err)
-			}
 			subID := row.SubscriptionID
 			proc := models.RailSolana
 			reason := fmt.Sprintf("%s (%s)", crankErr.Error(), cf.Code)
@@ -275,22 +269,8 @@ func (h *Handler) crankOne(ctx context.Context, repo *solanasubs.SolanaSubscript
 			}
 			// The next pull is the membership's next retry, which FailMembership
 			// set from the case's dunning policy. None means that failure ended
-			// it; one period on keeps this record from hot-looping meanwhile.
-			failed, err := subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, subID)
-			if err != nil {
-				return crankOutcome{}, fmt.Errorf("solana crank: reload membership: %w", err)
-			}
-			var nextRetry time.Time
-			if failed.NextRetryAt != nil {
-				nextRetry = failed.NextRetryAt.UTC()
-			} else {
-				periodHoursI64, err := safecast.Convert[int64](periodHours)
-				if err != nil {
-					return crankOutcome{}, fmt.Errorf("solana crank: period hours overflow: %w", err)
-				}
-				nextRetry = h.now().Add(time.Duration(periodHoursI64) * time.Hour)
-			}
-			if err := repo.SetNextPullAt(ctx, row.ID, nextRetry); err != nil {
+			// it, or it waits past due for a person: nothing more is pulled.
+			if err := solanasubs.SchedulePull(ctx, h.DB, subID); err != nil {
 				return crankOutcome{}, err
 			}
 			return crankOutcome{
@@ -306,9 +286,9 @@ func (h *Handler) crankOne(ctx context.Context, repo *solanasubs.SolanaSubscript
 
 // finalizePull is the renewal repair for a finalized on-chain pull: renew the
 // membership window (payment row, period advance, notifications; idempotent
-// on the tx signature) and advance the row past the pulled period. Shared by
-// the inline success path and the recorded-signature verify leg.
-func (h *Handler) finalizePull(ctx context.Context, repo *solanasubs.SolanaSubscriptionRepo, agreement *Agreement, receipt *recurring.PullReceipt, execution *observed.Execution) error {
+// on the tx signature) and schedule the next period's pull. Shared by the
+// inline success path and the recorded-signature verify leg.
+func (h *Handler) finalizePull(ctx context.Context, agreement *Agreement, receipt *recurring.PullReceipt, execution *observed.Execution) error {
 	row := &agreement.Row
 	ctx = db.WithPSPID(ctx, row.PspID)
 	hours, err := safecast.Convert[int](agreement.PeriodHours)
@@ -332,7 +312,7 @@ func (h *Handler) finalizePull(ctx context.Context, repo *solanasubs.SolanaSubsc
 		CurrentPeriodStartsAt: &receipt.PeriodStart, CurrentPeriodEndsAt: &receipt.PeriodEnd, PurchasedAt: &receipt.PeriodStart}); err != nil {
 		return fmt.Errorf("solana crank: settle verified pull: %w", err)
 	}
-	return repo.AdvanceAfterPull(ctx, row.ID, row.SubscriptionID, agreement.EpisodeAt, receipt.PeriodStart, receipt.Signature, receipt.PeriodEnd)
+	return solanasubs.SchedulePull(ctx, h.DB, row.SubscriptionID)
 }
 
 // recordPullAttempt records a refused on-chain pull as its cycle's attempt:

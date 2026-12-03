@@ -251,8 +251,7 @@ func (s *CollectionService) enrollSolanaInvoice(ctx context.Context, attempt *mo
 		if paid.SubscriptionID == nil {
 			return fmt.Errorf("collection %s names no subscription", attempt.ID)
 		}
-		sub.SubscriptionID = *paid.SubscriptionID
-		return solanasubs.NewSolanaSubscriptionRepo(d).Upsert(ctx, &sub)
+		return solanasubs.Enroll(ctx, d, *paid.SubscriptionID, sub.SubscriberWallet, sub.PlanCreatedAtFingerprint, s.now().UTC())
 	})
 	if subscriptions.IsMembershipSlotTaken(err) || errors.Is(err, errSolanaInvoiceClosed) {
 		return errors.Join(err, solanamodule.RecordOrphanedFirstPull(ctx, s.db, s.now().UTC(), enrolled.Signature, review))

@@ -42,13 +42,13 @@ func NewPrepareTierChangeService(submitter Submitter, rpc solanaint.ChainReader,
 
 // PrepareTierChangeInput describes the old subscription + the new plan. New-plan
 // terms are the canonical, server-resolved values from the new price's config;
-// the old on-chain identifiers come from the stored solana_subscriptions row.
+// the old on-chain identifiers come from the old subscription and its plan.
 type PrepareTierChangeInput struct {
 	MerchantID       billing.MerchantID
 	SubscriberWallet string
 	MintSymbol       string
 
-	// Old subscription on-chain identifiers (from the solana_subscriptions row).
+	// Old subscription on-chain identifiers.
 	OldPlanPDA         string
 	OldSubscriptionPDA string
 	// New plan: its owner, the listed cranker that co-signs an upgrade's

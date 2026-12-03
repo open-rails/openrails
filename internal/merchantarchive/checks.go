@@ -32,7 +32,6 @@ var excludedTables = map[string]string{
 	"maintenance_runs":    "the deployment's maintenance receipts: a restore writes its own, and prunes, approvals and purges stay where they ran",
 	"merchants":           "destination identity is explicitly provisioned; its operator controls are never moved: export sets the source's writes readonly, restore the destination's",
 	"run_leases":          "deployment-wide leases on running work; the destination's runs take their own",
-	"solana_crankers":     "the deployment's Solana cranker pins",
 	"book_identity":       "the deployment's database and event store identity",
 	"psp_sync_state":      "the source's reads and webhooks: a restore opens a stale episode until the destination reads", "webhook_health_daily": "telemetry",
 	"usage_deliveries":         "outstanding event-store delivery: an archive requires a complete usage snapshot",
@@ -47,8 +46,6 @@ var excludedTables = map[string]string{
 	"operator_finding_records": "operator observations: the records a finding affects",
 	"stored_card_checks":       "derived: re-planned from subscriptions",
 	"psp_reads":                "transient: reads waiting on a PSP; the destination's imports and reads queue their own",
-	"solana_pay_references":    "transient Solana Pay watch state; pending references refuse the archive",
-	"solana_pay_receipts":      "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
 	"imports":        "import working state: the destination imports its book and pulls its PSPs again",
 	"import_records": "import working state: what each source id landed as; the destination imports again",
@@ -64,7 +61,6 @@ var excludedColumns = map[string]string{
 	"maintenance_runs":         "merchant_id id kind actor psp_id started_at finished_at status coverage expected_rows affected note summary inventory_manifest inventory_total_rows",
 	"book_identity":            "singleton system_identifier database_oid schema_oid armed_by armed_at book_id tagging_started_at event_store_id event_store_attached_at",
 	"run_leases":               "key holder expires_at claimed_at",
-	"solana_crankers":          "name public_key pinned_at",
 	"merchants":                "id slug status permission_group_id created_at updated_at deleted_at permission_group_deleted_at catalog_revision tier_rules_revision tier_rules_digest tier_rules_generation tenant_id writes rebills_held destructive_armed first_pull_completed_at manifest_bound_at",
 	"psp_sync_state":           "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
 	"webhook_health_daily":     "merchant_id psp_id custodian_id day_at rejected drift",
@@ -80,8 +76,6 @@ var excludedColumns = map[string]string{
 	"psp_reads":                "merchant_id subscription_id psp_id reasons due_at attempts last_read_at last_error blocked_by created_at updated_at",
 	"imports":                  "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
 	"import_records":           "merchant_id id import_id kind source_id psp_id provider_ref customer_id object_id state reason customer_ref subscription_ref occurred_at facts data linked_via manual_customer_id manual_price_id pending_end applied_as_of created_at updated_at",
-	"solana_pay_references":    "merchant_id reference operation_id kind status expires_at watch_ends_at next_poll_at signature seen_until scan_stack scan_below built_transaction built_valid_height created_at updated_at",
-	"solana_pay_receipts":      "merchant_id reference signature operation_id disposition review_reason recipient token_mint expected_amount received_amount payer landed_at payment_id resolved_at resolution created_at",
 	"operator_findings":        "id merchant_id finding_type rail psp_id cause_key severity requires_review recommended_action last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id import_id episode opened_at previous_resolved_at alert_pending_at notified_episode acknowledged_episode acknowledged_at acknowledged_by snoozed_until snoozed_episode snoozed_severity snoozed_by",
 	"operator_finding_records": "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
 }
@@ -274,10 +268,10 @@ var preflightChecks = []rowCheck{
 	// A request still running under a live claim has an outcome the archive
 	// would miss; settled, failed and lapsed claims are not moved (#1099).
 	{"idempotency_keys", "status='processing' AND lease_expires_at > now()"},
-	// Money awaiting a transfer, or received and not yet refunded or
-	// resolved, stays with the deployment that watches the chain (#1086).
-	{"solana_pay_references", "status='pending'"},
-	{"solana_pay_receipts", "review_reason IS NOT NULL AND disposition <> 'duplicate' AND resolved_at IS NULL"},
+	// Solana Pay money received and not credited, until a person settles it,
+	// stays with the deployment that watches the chain; money awaited is a
+	// waiting collection (below).
+	{"operator_finding_records", "cleared_at IS NULL AND finding_type = 'consistency.ledger.unbooked' AND subject_key LIKE 'solana-pay:%'"},
 	// A Solana pull scheduled ahead and never attempted moves with its
 	// subscription; restore queues its wake.
 	{"provider_intents", "status IN ('pending','in_flight','requires_action','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
