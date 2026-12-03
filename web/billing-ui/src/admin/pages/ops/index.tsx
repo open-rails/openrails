@@ -440,12 +440,11 @@ function IncidentDetail({
 }
 
 // IncidentActions is what a person does with an incident. Each open one is
-// acknowledged or snoozed. A pull's proposal is approved or dismissed in the
-// inbox, never here; kept provider facts are reviewed, and an unmapped
-// provider price mapped in the catalog: fixing their cause places them, and
-// only an item is dismissed; a duplicate subscription is decided item by
-// item; a breaker's trip clears with its hold. Any other is dismissed with
-// why or resolved.
+// acknowledged or snoozed, or acted on through its type's actions; kept
+// provider facts are reviewed, and an unmapped provider price mapped in the
+// catalog: fixing their cause places them, and only an item is dismissed; a
+// duplicate subscription is decided item by item; a breaker's trip clears
+// with its hold. Any other is dismissed with why or resolved.
 function IncidentActions({
   incident: f,
   canUpdate,

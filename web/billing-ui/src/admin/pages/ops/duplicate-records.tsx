@@ -118,6 +118,8 @@ function writesNote(controls?: MerchantControls): string {
 // two actions: cancel the duplicate and refund it (cancel_and_refund), or
 // dismiss the item. canUpdate (merchant configuration's manage) dismisses;
 // approving cancels and refunds, which also need customer support's manage.
+// An approved item is decided: it stays open only until its refunds and
+// provider cancel have run, and is counted, not offered again.
 export function DuplicateRecords({
   incident,
   canUpdate,
@@ -139,7 +141,9 @@ export function DuplicateRecords({
     ...adminQueries.merchantControls(),
     enabled: canApprove,
   })
-  const rows = data?.data ?? []
+  const items = data?.data ?? []
+  const rows = items.filter((item) => !item.action)
+  const approved = items.length - rows.length
   if (isPending)
     return (
       <p className="text-sm text-muted-foreground">
@@ -175,9 +179,22 @@ export function DuplicateRecords({
           )
         })
       )}
+      {approved > 0 && (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="duplicate-approved"
+        >
+          {approved}{" "}
+          <AdminMessage
+            id={
+              "approved: each clears once its refunds and provider cancel have run."
+            }
+          />
+        </p>
+      )}
       <CursorPager
         pages={pages}
-        rows={rows.length}
+        rows={items.length}
         nextCursor={data?.next_cursor}
         busy={isFetching}
       />
