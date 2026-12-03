@@ -1145,9 +1145,6 @@ export const billingAdminMessages = {
   "Review provider writes": "Review provider writes",
   "Controls changed": "Controls changed",
   "Load the merchant's controls": "Load the merchant's controls",
-  "Pending actions": "Pending actions",
-  "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.":
-    "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.",
   "Proposed changes": "Proposed changes",
   "Controls now": "Controls now",
   Rebills: "Rebills",
@@ -1464,14 +1461,10 @@ export const billingAdminMessages = {
   "Use the default": "Use the default",
   "Credit limit back to the default": "Credit limit back to the default",
   "Credit limit updated": "Credit limit updated",
-  "Show every incident": "Show every incident",
-  "No incidents.": "No incidents.",
   "Show snoozed": "Show snoozed",
   "Hide snoozed": "Hide snoozed",
   Incident: "Incident",
-  Fix: "Fix",
   Affected: "Affected",
-  "not kept": "not kept",
   Opened: "Opened",
   Repairing: "Repairing",
   "Episode ": "Episode ",
@@ -1485,53 +1478,16 @@ export const billingAdminMessages = {
   Snooze: "Snooze",
   "Lifts when its cause clears": "Lifts when its cause clears",
   "Map in catalog": "Map in catalog",
-  "Affected records": "Affected records",
   "No open records.": "No open records.",
-  affected: "affected",
   "Mark resolved": "Mark resolved",
   Select: "Select",
-  "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and is told again.":
-    "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and is told again.",
   "Incident resolved": "Incident resolved",
   "Dismiss incident": "Dismiss incident",
   "Dismiss record": "Dismiss record",
   "Incident dismissed": "Incident dismissed",
-  "it is told no more, and resolves when its records clear.":
-    "it is told no more, and resolves when its records clear.",
-  "it clears and is never raised again.":
-    "it clears and is never raised again.",
-  "Duplicate subscriptions": "Duplicate subscriptions",
-  "approved: each clears once its refunds and provider cancel have run.":
-    "approved: each clears once its refunds and provider cancel have run.",
-  "Cancel the duplicate and refund it?": "Cancel the duplicate and refund it?",
-  "Cancels ": "Cancels ",
-  " now, at its provider and in OpenRails, and refunds ":
-    " now, at its provider and in OpenRails, and refunds ",
-  " charges since the kept subscription began":
-    " charges since the kept subscription began",
-  "Access continues through the kept subscription.":
-    "Access continues through the kept subscription.",
-  "charges cannot be refunded here: already returned, or on a provider OpenRails does not refund.":
-    "charges cannot be refunded here: already returned, or on a provider OpenRails does not refund.",
-  "This merchant is read-only: the approval is recorded and the subscription is canceled in OpenRails, but its refunds and its cancel at the provider are held until writes are turned on.":
-    "This merchant is read-only: the approval is recorded and the subscription is canceled in OpenRails, but its refunds and its cancel at the provider are held until writes are turned on.",
-  "Destructive actions are off: the refunds run, and the cancel at the provider waits until they are armed. While a merchant is read-only, the refunds and the provider cancel are held.":
-    "Destructive actions are off: the refunds run, and the cancel at the provider waits until they are armed. While a merchant is read-only, the refunds and the provider cancel are held.",
-  "While a merchant is read-only, the refunds and the cancel at the provider are held until writes are turned on.":
-    "While a merchant is read-only, the refunds and the cancel at the provider are held until writes are turned on.",
-  "Cancel duplicate and refund": "Cancel duplicate and refund",
-  "Keep both": "Keep both",
   "Record dismissed": "Record dismissed",
-  "Same email": "Same email",
-  "Same customer": "Same customer",
-  "Dismiss: not a duplicate": "Dismiss: not a duplicate",
-  "Last charge": "Last charge",
   "Duplicate": "Duplicate",
-  "Kept": "Kept",
-  "To refund: ": "To refund: ",
   "charge": "charge",
-  "charges": "charges",
-  "not refundable here": "not refundable here",
   "Shared cards": "Shared cards",
   "Cards that two or more customers with a live subscription hold. Separate accounts are allowed; one may also be a person paying twice without knowing it.":
     "Cards that two or more customers with a live subscription hold. Separate accounts are allowed; one may also be a person paying twice without knowing it.",
@@ -1554,4 +1510,66 @@ export const billingAdminMessages = {
   "Deferred revenue": "Deferred revenue",
   "Unspent credit": "Unspent credit",
   "Credits sold": "Credits sold",
+  "All severities": "All severities",
+  "Any type, or a prefix like pull.*": "Any type, or a prefix like pull.*",
+  "Refund the charge": "Refund the charge",
+  "Re-reads the charge at its PSP, then refunds it. Nothing is sent if it was refunded, voided or charged back there.":
+    "Re-reads the charge at its PSP, then refunds it. Nothing is sent if it was refunded, voided or charged back there.",
+  "Cancel and refund": "Cancel and refund",
+  "Cancels the subscription this record names, at its provider and in OpenRails, and refunds the charges it names, after re-reading them.":
+    "Cancels the subscription this record names, at its provider and in OpenRails, and refunds the charges it names, after re-reading them.",
+  "Stop the provider's schedule": "Stop the provider's schedule",
+  "Re-reads the schedule at its provider, then stops it.":
+    "Re-reads the schedule at its provider, then stops it.",
+  "Revoke access": "Revoke access",
+  "Ends the access this record names.": "Ends the access this record names.",
+  "Grant access": "Grant access",
+  "Grants the product this record names, free.":
+    "Grants the product this record names, free.",
+  "Cancel the operation": "Cancel the operation",
+  "Cancels the provider operations this record names that never reached their provider.":
+    "Cancels the provider operations this record names that never reached their provider.",
+  "Release what it holds": "Release what it holds",
+  "Releases every operation this hold holds: each runs as your request. Nothing is released if it holds another number by then.":
+    "Releases every operation this hold holds: each runs as your request. Nothing is released if it holds another number by then.",
+  "Deliver": "Deliver",
+  "Delivers the parked usage.": "Delivers the parked usage.",
+  "Discard": "Discard",
+  "Discards the parked usage.": "Discards the parked usage.",
+  "Scope": "Scope",
+  "This merchant": "This merchant",
+  "Deployment": "Deployment",
+  "Needs a person": "Needs a person",
+  "No incidents match these filters.": "No incidents match these filters.",
+  "Incident not found": "Incident not found",
+  "← Incidents": "← Incidents",
+  "Ends by itself": "Ends by itself",
+  "Holds": "Holds",
+  "Not kept past its cap": "Not kept past its cap",
+  "Snoozed until": "Snoozed until",
+  "What OpenRails saw": "What OpenRails saw",
+  "Open records": "Open records",
+  "First seen ": "First seen ",
+  " · last seen ": " · last seen ",
+  "Dismissed by ": "Dismissed by ",
+  " approved by ": " approved by ",
+  ": it clears once its operations have run.":
+    ": it clears once its operations have run.",
+  "Cleared ": "Cleared ",
+  "It clears and is never raised again.":
+    "It clears and is never raised again.",
+  "It is told no more, and resolves when its records clear.":
+    "It is told no more, and resolves when its records clear.",
+  "Resolving it releases what it holds.":
+    "Resolving it releases what it holds.",
+  "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew.":
+    "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew.",
+  "It holds ": "It holds ",
+  " operation.": " operation.",
+  " operations.": " operations.",
+  "This merchant is read-only: its provider writes wait until writes are turned on.":
+    "This merchant is read-only: its provider writes wait until writes are turned on.",
+  "What OpenRails would do were this merchant's controls open, and the provider operations waiting for them. A hold's incident releases what waits.":
+    "What OpenRails would do were this merchant's controls open, and the provider operations waiting for them. A hold's incident releases what waits.",
+  "What would happen": "What would happen",
 } as const

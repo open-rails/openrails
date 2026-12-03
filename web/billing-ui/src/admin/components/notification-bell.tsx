@@ -24,9 +24,9 @@ import { useMerchantConfig } from "#orck/admin/lib/capabilities"
 const BELL_ITEMS = 10
 
 // The bell is the open incidents that need a person, neither acknowledged nor
-// snoozed. One leaves it when it closes, by an operator or by itself, or is
-// acknowledged or snoozed. It is read when the bell opens, on return to the
-// page and on navigation, never on a timer.
+// snoozed, as the server filters them. One leaves it when it closes, by an
+// operator or by itself, or is acknowledged or snoozed. It is read when the
+// bell opens, on return to the page and on navigation, never on a timer.
 export function NotificationBell() {
   const { text: adminText } = useAdminUI()
 
@@ -37,10 +37,12 @@ export function NotificationBell() {
   const { pathname } = useLocation()
   const [open, setOpen] = React.useState(false)
   const merchantConfig = useMerchantConfig()
-  const { data: incidents = [], isPending: loading } = useQuery(
+  const { data, isPending: loading } = useQuery(
     adminQueries.notifications(merchantConfig)
   )
+  const incidents = data?.data ?? []
   const count = incidents.length
+  const more = Boolean(data?.next_cursor)
   const reread = React.useCallback(
     () =>
       void queryClient.invalidateQueries({
@@ -60,7 +62,7 @@ export function NotificationBell() {
 
   const onItemClick = (f: Incident) => {
     setOpen(false)
-    navigate(`/ops?incident=${encodeURIComponent(f.id)}`)
+    navigate(`/ops/incidents/${encodeURIComponent(f.id)}`)
   }
 
   return (
@@ -82,7 +84,7 @@ export function NotificationBell() {
             <HugeiconsIcon icon={Notification01Icon} className="size-4" />
             {count > 0 && (
               <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-medium text-white">
-                {count > 9 ? "9+" : count}
+                {count > 9 || more ? "9+" : count}
               </span>
             )}
           </Button>
@@ -93,18 +95,19 @@ export function NotificationBell() {
           <span className="text-sm font-medium">
             <AdminMessage id={"Needs attention"} />
           </span>
-          {count > items.length && (
+          {(count > items.length || more) && (
             <Button
               variant="ghost"
               size="sm"
               className="h-6 px-2 text-xs"
               onClick={() => {
                 setOpen(false)
-                navigate("/ops")
+                navigate("/ops/incidents?needs_person=1")
               }}
             >
               <AdminMessage id={"View all "} />
               {count}
+              {more ? "+" : ""}
             </Button>
           )}
         </div>

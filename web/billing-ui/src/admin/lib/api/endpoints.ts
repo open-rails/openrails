@@ -12,6 +12,7 @@ import type {
   CreatePriceParams,
   Customer,
   CustomerSettingsResult,
+  DismissIncidentParams,
   Forecast,
   Incident,
   IncidentActionParams,
@@ -31,6 +32,7 @@ import type {
   PublicConfig,
   Renewal,
   RefundPaymentParams,
+  ResolveIncidentParams,
   SharedCard,
   SubscriptionChangeOption,
   SubscriptionHistory,
@@ -64,19 +66,17 @@ export interface ProductGrant {
 }
 
 // IncidentFilter narrows the incidents: the open ones unless state names
-// another; a snoozed one only with include_snoozed. ids alone reads those
-// incidents, open or closed, in one page.
+// another; a snoozed one only with include_snoozed; needs_person the open
+// ones that need a person, acknowledged those a person did or did not
+// acknowledge; scope deployment the deployment's own (root's alone).
 export interface IncidentFilter {
-  ids?: string
+  scope?: "deployment"
   state?: Incident["state"]
+  severity?: string
   type?: string
+  needs_person?: boolean
+  acknowledged?: boolean
   include_snoozed?: boolean
-}
-
-// ResolveIncident resolves an incident, or one item of it.
-export interface ResolveIncident {
-  reason?: string
-  item?: string
 }
 
 // --- Customers ---
@@ -620,10 +620,16 @@ export function createEndpoints(client: AdminClient) {
       signal,
     })
 
-  // listIncidentItems pages the records an incident is about: the open ones.
+  // getIncident reads one incident: the merchant's, or with root the
+  // deployment's.
+  const getIncident = (id: string, signal?: AbortSignal) =>
+    api<Incident>(`/merchant/incidents/${encodeURIComponent(id)}`, { signal })
+
+  // listIncidentItems pages the records an incident is about: the open ones,
+  // or every one with includeCleared.
   const listIncidentItems = (
     id: string,
-    page: PageRequest,
+    page: PageRequest & { include_cleared?: boolean },
     signal?: AbortSignal
   ) =>
     api<ListPage<IncidentItem>>(
@@ -645,13 +651,13 @@ export function createEndpoints(client: AdminClient) {
 
   // dismissIncident accepts an incident with why, or dismisses one item of
   // it, never raised again.
-  const dismissIncident = (id: string, reason: string, item?: string) =>
+  const dismissIncident = (id: string, body: DismissIncidentParams) =>
     api<Incident>(`/merchant/incidents/${encodeURIComponent(id)}/dismiss`, {
       method: "POST",
-      body: { reason, ...(item ? { item } : {}) },
+      body,
     })
 
-  const resolveIncident = (id: string, body: ResolveIncident) =>
+  const resolveIncident = (id: string, body: ResolveIncidentParams) =>
     api<Incident>(`/merchant/incidents/${encodeURIComponent(id)}/resolve`, {
       method: "POST",
       body,
@@ -815,6 +821,7 @@ export function createEndpoints(client: AdminClient) {
     cancelPriceMigration,
     getCatalogDocument,
     listIncidents,
+    getIncident,
     listIncidentItems,
     acknowledgeIncident,
     snoozeIncident,
