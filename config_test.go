@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/userinfo"
 	"github.com/open-rails/helpers/message"
-	"github.com/open-rails/user-intelligence/notify"
+	"github.com/open-rails/helpers/notify"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/open-rails/openrails/billing"

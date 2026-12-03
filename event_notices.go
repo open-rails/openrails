@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/user-intelligence/notify/webhook"
+	"github.com/open-rails/helpers/notify/webhook"
 )
 
 // VerifyEventNotice checks an event notice's Standard Webhooks headers and
