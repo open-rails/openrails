@@ -39,6 +39,9 @@ func fail(what string, err error) error {
 
 // query runs a read on the context's merchant, scanning each row.
 func (s *Store) query(ctx context.Context, what, sql string, scan func(rows interface{ Scan(...any) error }) error) error {
+	if err := s.Availability(); err != nil {
+		return err
+	}
 	rows, err := s.conn.Query(ctx, s.resolve(sql))
 	if err != nil {
 		return fail(what, err)

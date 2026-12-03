@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/retry"
 )
 
@@ -24,7 +25,7 @@ type ReadinessDependency struct {
 
 // Ready is the readiness shared by the standalone /readyz and embedded
 // Runtime.Ready. Postgres, River (the host's fleet bound to RiverJobs, or
-// OpenRails' own running) are required. Redis, Vault, PSP posture and what
+// OpenRails' own running) are required. Redis, ClickHouse, Vault, PSP posture and what
 // the configuration does not serve (Refusals) are reported from cached state
 // as optional (degraded) entries; Ready never contacts them.
 func (r *Runtime) Ready(ctx context.Context) ([]ReadinessDependency, error) {
@@ -126,13 +127,38 @@ func (r *Runtime) PostureState() error {
 // hears it answer again. The runtime waits for it to stop before closing
 // Redis.
 func (r *Runtime) startRedisMonitor() {
-	if !r.AbuseState.UsesRedis() {
+	if r.AbuseState.UsesRedis() {
+		r.monitorDependency("redis", r.AbuseState.Probe)
+	}
+}
+
+func (r *Runtime) startEventStoreMonitor() {
+	store := r.EventStore
+	if store == nil {
 		return
 	}
-	r.Go("redis health", func(ctx context.Context) {
+	r.ReportDependency("clickhouse", store.Availability)
+	r.monitorDependency("clickhouse", func(ctx context.Context) error {
+		wasUp := store.Availability() == nil
+		err := store.Ping(ctx)
+		if ctx.Err() == context.Canceled {
+			return err
+		}
+		switch {
+		case wasUp && err != nil:
+			r.Log.WarnContext(ctx, "ClickHouse unavailable. Usage requests will ask callers to retry", logx.Err(err))
+		case !wasUp && err == nil:
+			r.Log.InfoContext(ctx, "ClickHouse recovered")
+		}
+		return err
+	})
+}
+
+func (r *Runtime) monitorDependency(name string, probe func(context.Context) error) {
+	r.Go(name+" health", func(ctx context.Context) {
 		for attempt := 0; ; {
 			pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			err := r.AbuseState.Probe(pingCtx)
+			err := probe(pingCtx)
 			cancel()
 			if ctx.Err() != nil {
 				return

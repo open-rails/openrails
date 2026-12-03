@@ -88,6 +88,9 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
+	if err := s.Availability(); err != nil {
+		return err
+	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -114,9 +117,20 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 	return fail("insert usage", batch.Send())
 }
 
-// Ping reports whether the store answers now.
+// Ping probes the store even during an outage and records its health.
 func (s *Store) Ping(ctx context.Context) error {
-	return fail("ping", s.conn.Ping(ctx))
+	err := s.conn.Ping(ctx)
+	if err == nil && s.down.Load() {
+		var id uuid.UUID
+		id, err = s.identity(ctx)
+		if err == nil && id != s.id {
+			err = fmt.Errorf("connected to event store %s, expected %s", id, s.id)
+		}
+	}
+	if ctx.Err() != context.Canceled {
+		s.down.Store(err != nil)
+	}
+	return fail("ping", err)
 }
 
 type charges struct {

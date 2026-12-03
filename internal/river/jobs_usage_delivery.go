@@ -2,6 +2,7 @@ package riverjobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/usagedelivery"
 )
@@ -28,7 +30,11 @@ type UsageDeliveryWorker struct {
 func (UsageDeliveryWorker) Kind() string { return usagedelivery.Kind }
 
 func (w UsageDeliveryWorker) Work(ctx context.Context, job *river.Job[usagedelivery.Args]) error {
-	return w.deliver(ctx, job.Args)
+	err := w.deliver(ctx, job.Args)
+	if errors.Is(err, eventstore.ErrUnavailable) {
+		return river.JobSnooze(30 * time.Second)
+	}
+	return err
 }
 
 func (w UsageDeliveryWorker) deliver(ctx context.Context, args usagedelivery.Args) error {
@@ -44,6 +50,9 @@ func (w UsageDeliveryWorker) DueBy(ctx context.Context, before time.Time) (bool,
 }
 
 func (w UsageDeliveryWorker) Pass(ctx context.Context) error {
+	if store := w.DB.EventStore(); store != nil && store.Availability() != nil {
+		return nil
+	}
 	const batch = 100
 	q := w.DB.GenDirectory()
 	args := gen.ListDueUsageDeliveriesParams{Before: workerNow(w.Clock).Add(-time.Minute), RowLimit: batch}

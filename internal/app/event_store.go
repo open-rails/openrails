@@ -48,11 +48,10 @@ func attachEventStore(ctx context.Context, cfg *billing.Config, database *db.DB,
 	return store, nil
 }
 
-// RequireEventStore refuses what needs the event store, named by what, on a
-// deployment without one: 409 event_store_required.
+// RequireEventStore distinguishes an unconfigured store from an outage.
 func (r *Runtime) RequireEventStore(what string) error {
 	if r != nil && r.EventStore != nil {
-		return nil
+		return r.EventStore.Availability()
 	}
 	return eventstore.Required(what)
 }

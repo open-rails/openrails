@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/pgsession"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
 
@@ -149,10 +150,10 @@ func (o *Opened) degrade(field string, err error) {
 }
 
 // Report reports to rt's readiness what Open left out and the optional
-// Vault session and ClickHouse health, which a supervisor probes until Close.
+// Vault session health, which a supervisor probes until Close.
 func (o *Opened) Report(ctx context.Context, rt *app.Runtime) {
 	rt.RefuseDegraded(o.Degraded)
-	if o.vault == nil && o.Deps.ClickHouse == nil {
+	if o.vault == nil {
 		return
 	}
 	ctx, stop := context.WithCancel(ctx)
@@ -167,12 +168,7 @@ func (o *Opened) Report(ctx context.Context, rt *app.Runtime) {
 			return nil
 		})
 	}
-	if o.vault != nil {
-		report("vault_login", o.vault.Probe)
-	}
-	if o.Deps.ClickHouse != nil {
-		report("clickhouse", o.Deps.ClickHouse.Ping)
-	}
+	report("vault_login", o.vault.Probe)
 	sup.Start(ctx)
 }
 
@@ -211,6 +207,9 @@ func openPool(ctx context.Context, logger *slog.Logger, dsn string, pooled, retr
 	if pooled {
 		pc.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheDescribe
 	}
+	if retry {
+		pgsession.PaceReconnects(pc)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, pc)
 	if err != nil {
 		return nil, fmt.Errorf("create pgx pool: %w", err)
@@ -238,6 +237,7 @@ func Session(cfg *hostconfig.Config) (*pgxpool.Config, error) {
 		return nil, fmt.Errorf("parse database.session_url: %w", err)
 	}
 	pc.MaxConns, pc.MaxConnLifetime, pc.MaxConnIdleTime = maxConns, maxConnLifetime, maxConnIdleTime
+	pgsession.PaceReconnects(pc)
 	return pc, nil
 }
 

@@ -239,17 +239,24 @@ func TestHostDeps(t *testing.T) {
 			status, body := get(fmt.Sprintf("http://127.0.0.1:%d/metrics", metricsPort))
 			return status == http.StatusOK && strings.Contains(body, fmt.Sprintf("openrails_dependency_up{dependency=\"clickhouse\",class=\"optional\"} %d\n", value))
 		}
+		usage := func(want bool) bool {
+			status, raw := get(serverURL + "/v1/config")
+			var doc billing.PublicConfig
+			return status == http.StatusOK && json.Unmarshal([]byte(raw), &doc) == nil && doc.Usage == want
+		}
 		require.Eventually(t, func() bool { return metric(1) }, 30*time.Second, 200*time.Millisecond, "the event store is reported up as optional: %s", log)
+		require.True(t, usage(true))
 		proxy.cut()
 		require.Eventually(t, func() bool {
 			assert.True(t, ready(), "an event store outage never fails readiness: %s", log)
 			return metric(0)
 		}, 30*time.Second, 200*time.Millisecond, "the event store is reported down: %s", log)
 		require.True(t, ready(), "the server stays ready while the event store is down: %s", log)
+		require.True(t, usage(false), "the public configuration pauses usage with ClickHouse down")
 		newStorageLink(t, os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR"), address)
 		require.Eventually(t, func() bool {
 			assert.True(t, ready(), "the server stays ready during recovery: %s", log)
-			return metric(1)
+			return metric(1) && usage(true)
 		}, 45*time.Second, 200*time.Millisecond, "the event store is reported up again: %s", log)
 	})
 	t.Run("OR-J04-S115/a-config-file-the-operator-names-that-does-not-exist-refuses-boot", func(t *testing.T) {

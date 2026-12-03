@@ -289,13 +289,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if err != nil {
 		return nil, err
 	}
-	// MRR and revenue-runoff reads are cached for metrics.CacheTTL (10
-	// minutes), in Redis when configured.
-	if nilRedis(redisClient) {
-		serviceInstances.MetricsService.Cache(nil, clock.Now)
-	} else {
-		serviceInstances.MetricsService.Cache(redisClient, clock.Now)
-	}
 	database.SetUsageLedger(serviceInstances.MoneyService)
 
 	// One sender for all of OpenRails' email: the host's.
@@ -316,6 +309,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// It needs a captcha to solve; nil (safe no-op) otherwise, and the
 	// ledger's blocks are the whole policy.
 	abuseState := abusestate.New(logger, redisClient)
+	serviceInstances.MetricsService.Cache(redisClient, clock.Now, func() bool { return abuseState.RedisErr() == nil })
 	captchaStore := captcha.NewChallengeStore(logger, abuseState)
 	var cardAbuseGuard *abuse.CardAbuseGuard
 	if config.CaptchaEnabled(cfg.Captcha) {

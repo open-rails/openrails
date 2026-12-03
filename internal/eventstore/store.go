@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -106,6 +107,15 @@ type Store struct {
 	conn     driver.Conn
 	database string
 	id       uuid.UUID
+	down     atomic.Bool
+}
+
+// Availability is the last health probe's view of the attached store.
+func (s *Store) Availability() error {
+	if s.down.Load() {
+		return ErrUnavailable
+	}
+	return nil
 }
 
 // Options is how Open prepares the database.

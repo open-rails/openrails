@@ -126,6 +126,7 @@ func BootstrapWithOptions(ctx context.Context, cfg *billing.Config, opts *Bootst
 	}
 	runtime.RefuseDegraded(degraded)
 	runtime.startRedisMonitor()
+	runtime.startEventStoreMonitor()
 
 	app := &App{
 		Config:      cfg,
