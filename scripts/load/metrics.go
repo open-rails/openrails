@@ -76,14 +76,24 @@ type meter struct {
 	from     pgCounters
 	stored   int64
 	load     *StepLoad
+	cpErr    error
 }
 
 type pgCounters struct {
 	commits, rollbacks, inserted, updated, deleted, xid, wal, walRecords, walFPI int64
 }
 
+// checkpoint starts a step with a Postgres checkpoint: no timed one lands
+// in its window, and every step writes its first page images alike.
+func (m *meter) checkpoint(ctx context.Context) {
+	_, m.cpErr = m.e.pool.Exec(ctx, "CHECKPOINT")
+}
+
 func (m *meter) begin(ctx context.Context) {
 	m.load = &StepLoad{PGLockWaits: -1}
+	if m.cpErr != nil {
+		m.load.note("checkpoint: %v", m.cpErr)
+	}
 	var err error
 	if m.from, err = m.e.pgCounters(ctx); err != nil {
 		m.load.note("postgres counters: %v", err)

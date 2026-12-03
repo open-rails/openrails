@@ -37,6 +37,8 @@ type Step struct {
 	Cores          map[string]float64 `json:"cores"`
 	Saturated      bool               `json:"saturated"`
 	Reasons        []string           `json:"reasons"`
+	// HotStored is the hot merchant's events stored a second.
+	HotStored float64 `json:"hot_stored"`
 	// WarmP99US is the p99 of the hot merchant's decisions made on a view
 	// without waiting over the whole step, from the processes' final
 	// results; Warm is their count.
@@ -52,15 +54,21 @@ func (e *env) rampStep(ctx context.Context, f *fleet, w *WorldResult, schema str
 	f.rates(float64(rate))
 	st := Step{Rate: rate, Customers: f.active(f.ms[0], float64(rate)), Offered: f.offered(float64(rate))}
 	secs := max(f.stepSeconds, 8)
-	sleepCtx(ctx, time.Duration(secs/4)*time.Second)
-	backlog := func() int64 {
+	settled := time.Now().Add(time.Duration(secs/4) * time.Second)
+	if f.meter != nil {
+		f.meter.checkpoint(ctx)
+	}
+	sleepCtx(ctx, time.Until(settled))
+	// hotStored is the hot merchant's stored events and its backlog.
+	hotStored := func() (int64, int64) {
 		stored, err := e.countEvents(ctx, schema, hot)
 		if err != nil {
-			return -1
+			return -1, -1
 		}
-		return f.totals().Captured[hotSlug] - stored
+		return stored, f.totals().Captured[hotSlug] - stored
 	}
-	t0, b0, start := f.totals(), backlog(), time.Now()
+	t0, start := f.totals(), time.Now()
+	s0, b0 := hotStored()
 	st.From = start.UTC()
 	if f.meter != nil {
 		f.meter.begin(ctx)
@@ -81,8 +89,12 @@ func (e *env) rampStep(ctx context.Context, f *fleet, w *WorldResult, schema str
 			c50s, c99s = append(c50s, c50), append(c99s, l.MissP99)
 		}
 	}
-	t1, b1 := f.totals(), backlog()
+	t1 := f.totals()
+	s1, b1 := hotStored()
 	el := time.Since(start).Seconds()
+	if s0 >= 0 && s1 >= 0 {
+		st.HotStored = float64(s1-s0) / el
+	}
 	st.To, st.Seconds = time.Now().UTC(), el
 	if f.meter != nil {
 		st.Load = f.meter.end(ctx, el)
@@ -111,8 +123,8 @@ func (e *env) rampStep(ctx context.Context, f *fleet, w *WorldResult, schema str
 	if st.MachineBusy >= 0.9 {
 		st.Reasons = append(st.Reasons, fmt.Sprintf("machine CPU at %.0f%%", 100*st.MachineBusy))
 	}
-	if float64(st.Shed+st.Lagged) > 0.005*st.Offered*el {
-		st.Reasons = append(st.Reasons, fmt.Sprintf("driver could not keep up: %d shed, %d late", st.Shed, st.Lagged))
+	if r := st.unoffered(); r != "" {
+		st.Reasons = append(st.Reasons, r)
 	}
 	if decided > 0 && float64(st.Unavailable+st.Errors) > 0.01*decided {
 		st.Reasons = append(st.Reasons, fmt.Sprintf("%d unavailable and %d errors", st.Unavailable, st.Errors))
@@ -121,6 +133,23 @@ func (e *env) rampStep(ctx context.Context, f *fleet, w *WorldResult, schema str
 	logf("[%s] step %d/s from %d customers: decided %.0f/s, warm hot p99 %.2f ms, miss %.1f%% p99 %.1f ms, sync p99 %.1f ms, backlog %d→%d, machine %.0f%% %v",
 		w.Name, rate, st.Customers, st.Achieved, float64(st.HotP99US)/1000, 100*st.MissRate, float64(st.MissP99US)/1000, float64(st.SyncP99US)/1000, b0, b1, 100*st.MachineBusy, st.Reasons)
 	return st
+}
+
+// unoffered is why the step's rate was not offered in full: requests shed
+// at maxInflight in a process, which happens when decisions wait long, or
+// the driver falling behind its schedule, which happens when it lacks CPU.
+func (st Step) unoffered() string {
+	if float64(st.Shed+st.Lagged) <= 0.005*st.Offered*st.Seconds {
+		return ""
+	}
+	var why []string
+	if st.Shed > 0 {
+		why = append(why, fmt.Sprintf("%d requests shed with %d in flight in a process (decisions waiting)", st.Shed, maxInflight))
+	}
+	if st.Lagged > 0 {
+		why = append(why, fmt.Sprintf("the driver fell over a second behind %d times", st.Lagged))
+	}
+	return fmt.Sprintf("%.0f/s not offered in full: %s", st.Offered, strings.Join(why, "; "))
 }
 
 func stepPhase(rate int) string { return fmt.Sprintf("ramp-%d", rate) }

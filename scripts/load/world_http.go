@@ -113,7 +113,7 @@ func (e *env) runHTTP(ctx context.Context) *WorldResult {
 	f.rates(plan.Hot.Rate)
 	f.setPhase("cooldown")
 	w.CooldownSeconds = f.cooldown(ctx, schema, mains, time.Duration(plan.CooldownSeconds)*time.Second)
-	logf("[http] backlog settled %.0fs after the ramp", w.CooldownSeconds)
+	f.cooled()
 
 	f.setPhase("lost-replies")
 	f.send(control{Op: "drop", Rate: plan.LostReplyShare})
@@ -127,6 +127,7 @@ func (e *env) runHTTP(ctx context.Context) *WorldResult {
 	w.Outage = e.outage(ctx, f, schema, mains)
 	f.setPhase("recovery")
 	sleepCtx(ctx, time.Duration(plan.RecoverySeconds)*time.Second)
+	w.SettleSeconds = f.settle(ctx, schema, mains)
 	f.endPhase()
 
 	logf("[http] stopping gate processes")

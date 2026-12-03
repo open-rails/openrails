@@ -131,7 +131,8 @@ func (e *env) runScale(ctx context.Context) *WorldResult {
 	f.rates(sp.Hot.Rate)
 	f.setPhase("cooldown")
 	w.CooldownSeconds = f.cooldown(ctx, schema, ids, time.Duration(plan.CooldownSeconds)*time.Second)
-	logf("[scale] backlog settled %.0fs after the ramp", w.CooldownSeconds)
+	f.cooled()
+	w.SettleSeconds = f.settle(ctx, schema, ids)
 	f.endPhase()
 
 	logf("[scale] stopping gate processes")
@@ -148,12 +149,12 @@ func (e *env) runScale(ctx context.Context) *WorldResult {
 	return w
 }
 
-// rampStop is why the ramp should not go on to next after st: the driver
-// could not offer st's rate, or the hot merchant's unsettled events, which
+// rampStop is why the ramp should not go on to next after st: st's rate
+// was not offered in full, or the hot merchant's unsettled events, which
 // its gates hold in memory, could pass MaxBacklog.
 func rampStop(st Step, sp ScalePlan, next int) string {
-	if float64(st.Shed+st.Lagged) > 0.005*st.Offered*st.Seconds {
-		return fmt.Sprintf("the driver could not offer %d events/s: %d shed, %d late", st.Rate, st.Shed, st.Lagged)
+	if r := st.unoffered(); r != "" {
+		return r
 	}
 	if projected := st.BacklogEnd + int64(next*sp.StepSeconds); sp.MaxBacklog > 0 && projected > sp.MaxBacklog {
 		return fmt.Sprintf("%d unsettled events after it, up to %d after the next step, past the %d the gates may hold", st.BacklogEnd, projected, sp.MaxBacklog)

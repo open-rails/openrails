@@ -152,8 +152,12 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 				amountGap += got.amount
 			}
 		}
+		// What gates closed holding is named by their Close; anything missing
+		// beyond it was lost without a word.
+		unsent := w.Counters["unsent_at_close|"+slug]
 		w.check("stored-once/"+slug, missing == 0 && extra == 0 && raw[slug] == kept && amountGap == 0,
-			"captured %d, stored %d under FINAL (%d raw); missing %d, extra %d, amount difference %d micros", captured, kept, raw[slug], missing, extra, amountGap)
+			"captured %d, stored %d under FINAL (%d raw); missing %d, extra %d, amount difference %d micros; gates closed with %d unsent, %d missing beyond them",
+			captured, kept, raw[slug], missing, extra, amountGap, unsent, max(0, missing-unsent))
 	}
 	e.checkRollups(ctx, w, schema, bySlug, final)
 	e.checkDrains(ctx, w, seeds, admin)
@@ -614,7 +618,7 @@ func checkScale(w *WorldResult, sp ScalePlan, stopped string) {
 		ran[st.Rate] = true
 		name := func(check string) string { return fmt.Sprintf("step-%d/%s", st.Rate, check) }
 		w.check(name("settles"), st.BacklogStart >= 0 && st.BacklogEnd >= 0 && !st.backlogGrew(),
-			"hot backlog %d → %d events over %.0f s; stored %.0f events/s of %.0f decided", st.BacklogStart, st.BacklogEnd, st.Seconds, loadOf(st).Stored, st.Achieved)
+			"hot backlog %d → %d events over %.0f s; hot stored %.0f events/s (every merchant %.0f) of %.0f decided", st.BacklogStart, st.BacklogEnd, st.Seconds, st.HotStored, loadOf(st).Stored, st.Achieved)
 		w.check(name("warm-p99"), st.Warm > 0 && st.WarmP99US <= maxWarmP99US, "%d warm hot decisions, p99 %s ms (at most %s)", st.Warm, ms(st.WarmP99US), ms(maxWarmP99US))
 		l := st.Load
 		if l == nil {
