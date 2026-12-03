@@ -80,11 +80,18 @@ func checkAfterCommit(ctx context.Context, q *gen.Queries, args UsageBalancesArg
 // path that normally does it.
 const balanceCheckDelay = 10 * time.Second
 
-// checkNow checks balances in a transaction of its own, then deletes the
-// queued job that would have; when the check fails the job stays.
+// checkNowBudget bounds the fast path: a request it runs in never waits
+// longer on an account a posting holds; the queued job checks instead.
+const checkNowBudget = 2 * time.Second
+
+// checkNow checks balances in a transaction of its own, within
+// checkNowBudget, then deletes the queued job that would have; when the
+// check fails the job stays.
 func (s *MoneyService) checkNow(ctx context.Context, args UsageBalancesArgs, job int64) {
 	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
-	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	check, cancel := context.WithTimeout(ctx, checkNowBudget)
+	defer cancel()
+	err := s.db.MerchantTx(check, func(ctx context.Context, tx pgx.Tx) error {
 		return s.CheckUsageBalances(ctx, s.db.NewWithPgxTx(tx), args)
 	})
 	if err != nil {
