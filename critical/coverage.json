@@ -6946,6 +6946,11 @@
       "id": "OR-J17-S201",
       "journey": "J17",
       "name": "A resume while the deferred NMI delete is held at NMI is refused, so the subscription ends canceled with its schedule deleted, never active with no schedule billing it"
+    },
+    {
+      "id": "OR-J29-S301",
+      "journey": "J29",
+      "name": "A convergence grant stopped before its repair while another replica revokes the membership grants from the revoked period: no live window remains"
     }
   ]
 }

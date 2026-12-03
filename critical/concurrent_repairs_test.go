@@ -1,0 +1,86 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/reconcile/converge"
+)
+
+// Repairs and provider facts that race another replica's write of the same
+// record: each decides from the record as it stands under its lock.
+func TestConcurrentRepairs(t *testing.T) {
+	t.Run("OR-J29-S301/a-convergence-grant-held-before-its-repair-grants-from-the-revoke-that-committed-meanwhile", func(t *testing.T) {
+		a, _, sub := nmiMembership(t)
+		customer := billing.CustomerID(uuid.New())
+		now := a.clock.Now().UTC().Truncate(time.Microsecond)
+		database, err := producerDB(a.pool, a.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		// Drift no writer makes: a member whose grant is missing, written as found.
+		var drift uuid.UUID
+		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)", a.alpha.MerchantID().UUID(), customer.UUID()); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id,"+
+				" started_at, current_period_starts_at, current_period_ends_at, access_duration_hours_snapshot, provider_access_default_snapshot, created_at, updated_at)"+
+				" SELECT merchant_id, $3, product_id, price_id, 'active', rail, collection_policy, 'grant-drift', psp_id, $4, $4, $5, access_duration_hours_snapshot, provider_access_default_snapshot, $4, $4"+
+				" FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2 RETURNING id",
+				a.alpha.MerchantID().UUID(), sub.ID.UUID(), customer.UUID(), now.Add(-time.Hour), now.Add(30*24*time.Hour)).Scan(&drift)
+		}))
+
+		// Replica one's convergence detects the missing grant and stops before
+		// its repair.
+		arrived, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.BeforeRepair && site.Kind == "derive.subscription.missing" && site.Subscription == drift {
+				once.Do(func() { close(arrived) })
+				<-release
+			}
+			return nil
+		}))
+		converged := make(chan error, 1)
+		go func() {
+			id := customer.UUID()
+			_, err := converge.NewConvergeEngine(database, a.clock).Converge(context.WithoutCancel(ctx), converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &id})
+			converged <- err
+		}()
+		select {
+		case <-arrived:
+		case <-time.After(20 * time.Second):
+			t.Fatal("convergence never reached the grant's repair")
+		}
+		// Replica two's staff cancel revokes the membership now.
+		_, err = a.alpha.CancelSubscription(t.Context(), billing.SubscriptionID(drift), billing.CancelSubscriptionParams{Reason: "account under review", RevokeAccess: true})
+		require.NoError(t, err)
+		close(release)
+		select {
+		case err := <-converged:
+			require.NoError(t, err)
+		case <-time.After(20 * time.Second):
+			t.Fatal("convergence did not finish")
+		}
+
+		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:member"}})
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["nmi:member"], "the repair grants from the revoked period, not the scanned one")
+		var live int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+
+			" WHERE merchant_id = $1 AND source_type = 'subscription' AND source_id = $2 AND deleted_at IS NULL AND revoked_at IS NULL AND (ends_at IS NULL OR ends_at > $3)",
+			a.alpha.MerchantID().UUID(), drift.String(), a.clock.Now()).Scan(&live))
+		require.Zero(t, live, "no live window of the revoked membership")
+	})
+}

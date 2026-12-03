@@ -4449,6 +4449,9 @@
     ],
     "OR-J17-S201": [
       "TestConcurrency/OR-J17-S201/a-resume-waits-out-an-nmi-delete-already-underway"
+    ],
+    "OR-J29-S301": [
+      "TestConcurrentRepairs/OR-J29-S301/a-convergence-grant-held-before-its-repair-grants-from-the-revoke-that-committed-meanwhile"
     ]
   }
 }
