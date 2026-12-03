@@ -134,12 +134,12 @@ type IncidentItem struct {
 	DismissedAt *time.Time `json:"dismissed_at"`
 	DismissedBy *string    `json:"dismissed_by"`
 	// Action is the action a person approved on it (ActedBy, ActedAt);
-	// Operation the provider operation it queued, on whose success the item
-	// clears.
-	Action    *string           `json:"action"`
-	ActedBy   *string           `json:"acted_by"`
-	ActedAt   *time.Time        `json:"acted_at"`
-	Operation *ProviderIntentID `json:"operation_id"`
+	// Operations the provider operations it queued: the item clears once
+	// every one succeeded.
+	Action     *string            `json:"action"`
+	ActedBy    *string            `json:"acted_by"`
+	ActedAt    *time.Time         `json:"acted_at"`
+	Operations []ProviderIntentID `json:"operation_ids"`
 }
 
 // IncidentItemListParams pages an incident's items in key order: the open
@@ -191,14 +191,15 @@ type IncidentActionResult struct {
 
 // IncidentActionDone is what an action did to one item or operation: Key is
 // the item's key or the operation's id; Outcome completed (its item
-// cleared), queued (its item clears when Operation succeeds) or skipped
-// (Detail says why); Execution what it did.
+// cleared), queued (its item clears once its Operations succeeded) or
+// skipped (Detail says why); Execution what it did. An item acted on before
+// with the action answers what its record states, with an empty Execution.
 type IncidentActionDone struct {
-	Key       string                `json:"key"`
-	Outcome   IncidentActionOutcome `json:"outcome"`
-	Operation *ProviderIntentID     `json:"operation_id"`
-	Detail    *string               `json:"detail"`
-	Execution map[string]any        `json:"execution"`
+	Key        string                `json:"key"`
+	Outcome    IncidentActionOutcome `json:"outcome"`
+	Operations []ProviderIntentID    `json:"operation_ids"`
+	Detail     *string               `json:"detail"`
+	Execution  map[string]any        `json:"execution"`
 }
 
 // IncidentActionOutcome is what an action did to one item or operation.

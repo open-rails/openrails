@@ -20977,15 +20977,11 @@
               "skipped"
             ]
           },
-          "operation_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "operation_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "detail": {
             "oneOf": [
@@ -21012,7 +21008,7 @@
         "required": [
           "key",
           "outcome",
-          "operation_id",
+          "operation_ids",
           "detail",
           "execution"
         ]
@@ -21146,15 +21142,11 @@
               }
             ]
           },
-          "operation_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "operation_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -21168,7 +21160,7 @@
           "action",
           "acted_by",
           "acted_at",
-          "operation_id"
+          "operation_ids"
         ]
       },
       "Invoice": {

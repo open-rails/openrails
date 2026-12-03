@@ -356,10 +356,10 @@ WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.type = 'import.review' A
 
 -- name: ActOnIncidentItem :one
 -- A person approved an action on an open item of a locked incident: who,
--- when, and the provider operation it queued (none when it completed).
+-- when, and the provider operations it queued (none when it completed).
 UPDATE billing.incident_items
 SET action = sqlc.arg(action)::text, acted_by = sqlc.arg(actor)::text, acted_at = now(),
-    intent_id = sqlc.narg(intent_id)::uuid, updated_at = now()
+    intent_ids = sqlc.narg(intent_ids)::uuid[], updated_at = now()
 WHERE incident_id = sqlc.arg(incident_id)::uuid AND key = sqlc.arg(key)::text AND cleared_at IS NULL
   AND merchant_id = sqlc.arg(merchant_id)::uuid
 RETURNING *;
@@ -367,4 +367,17 @@ RETURNING *;
 -- name: ListItemsOfIntent :many
 -- The open items whose approved action queued a provider operation.
 SELECT * FROM billing.incident_items
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND intent_id = sqlc.arg(intent_id)::uuid AND cleared_at IS NULL;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND intent_ids @> ARRAY[sqlc.arg(intent_id)::uuid] AND cleared_at IS NULL;
+
+-- name: IntentStatuses :many
+-- The statuses of the merchant's operations ids names.
+SELECT id, status FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: ShareIntentStatuses :many
+-- IntentStatuses, each row locked against its outcome until the transaction
+-- ends: an outcome recorded before is seen, one recorded after waits.
+SELECT id, status FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
+ORDER BY id
+FOR SHARE;

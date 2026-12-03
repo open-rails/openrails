@@ -265,8 +265,8 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Len(t, open, 1)
 		require.NotNil(t, records[0].Action)
 		require.NotNil(t, records[0].ActedBy)
-		require.NotNil(t, records[0].Operation)
-		require.Nil(t, records[0].ClearedAt, "it clears once its refund runs")
+		require.Len(t, records[0].Operations, len(w.secondSales)+1, "it waits on each refund and the delete")
+		require.Nil(t, records[0].ClearedAt, "it clears once its refunds and delete ran")
 		require.Nil(t, records[0].DismissedAt)
 
 		// Each held operation sleeps until the writes change.

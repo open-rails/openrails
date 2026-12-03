@@ -107,10 +107,11 @@ var IncidentActionRoutes = map[incidents.Action]string{
 }
 
 // actionDone is what an action did to one item: its execution, and the
-// provider operation it queued (nil: the work completed), or why it left it.
+// provider operations it queued (none: the work completed), or why it left
+// it.
 type actionDone struct {
 	execution map[string]any
-	intent    *uuid.UUID
+	intents   []uuid.UUID
 	skipped   string
 }
 
@@ -185,7 +186,7 @@ func actOnItems(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, 
 			r.APIError(incidentActionRefusal(err))
 			return nil, false
 		}
-		d := billing.IncidentActionDone{Key: item.Key, Outcome: billing.IncidentActionCompleted, Execution: out.execution}
+		d := billing.IncidentActionDone{Key: item.Key, Outcome: billing.IncidentActionCompleted, Operations: []billing.ProviderIntentID{}, Execution: out.execution}
 		if d.Execution == nil {
 			d.Execution = map[string]any{}
 		}
@@ -194,13 +195,12 @@ func actOnItems(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, 
 			done = append(done, d)
 			continue
 		}
-		if err := incidents.Acted(ctx, q, mid, row.ID, item.Key, action, actor, reason, out.intent); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := incidents.Acted(ctx, q, mid, row.ID, item.Key, action, actor, reason, out.intents); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			r.InternalError("the action ran but could not be recorded", err)
 			return nil, false
 		}
-		if out.intent != nil {
-			id := billing.ProviderIntentID(*out.intent)
-			d.Outcome, d.Operation = billing.IncidentActionQueued, &id
+		if len(out.intents) > 0 {
+			d.Outcome, d.Operations = billing.IncidentActionQueued, incidents.Operations(out.intents)
 		}
 		done = append(done, d)
 	}
@@ -288,9 +288,9 @@ func refundCharge(r *httprequest.Request, row gen.BillingIncident, _ gen.Billing
 		return actionDone{}, err
 	}
 	if err := refundPaymentForIncident(r, row, payID.UUID(), params, reason, result); err != nil {
-		return actionDone{result, nil, ""}, err
+		return actionDone{execution: result}, err
 	}
-	return actionDone{execution: result, intent: queuedRefund(r, row, payID.UUID(), result)}, nil
+	return actionDone{execution: result, intents: queuedRefund(r, row, payID.UUID(), result)}, nil
 }
 
 // rereadCharge refuses a charge its PSP no longer holds settled, or that was
@@ -370,9 +370,9 @@ func admitRefunds(r *httprequest.Request, row gen.BillingIncident, payments []uu
 	return nil
 }
 
-// queuedRefund is the refund operation of payment an action queued, nil
+// queuedRefund is the refund operation of payment an action queued, none
 // when its refund completed or none was asked.
-func queuedRefund(r *httprequest.Request, row gen.BillingIncident, payment uuid.UUID, result map[string]any) *uuid.UUID {
+func queuedRefund(r *httprequest.Request, row gen.BillingIncident, payment uuid.UUID, result map[string]any) []uuid.UUID {
 	if result["refund"] != "queued" {
 		return nil
 	}
@@ -386,7 +386,34 @@ func queuedRefund(r *httprequest.Request, row gen.BillingIncident, payment uuid.
 	if err != nil {
 		return nil
 	}
-	return &in.ID
+	return []uuid.UUID{in.ID}
+}
+
+// queuedCancel is the provider cancel of subscription an action's cancel
+// queued, none when it queued none.
+func queuedCancel(r *httprequest.Request, subscription string, result map[string]any) []uuid.UUID {
+	id, err := billing.ParseSubscriptionID(subscription)
+	if result["provider_cancel"] != "queued" || err != nil {
+		return nil
+	}
+	ctx := r.Request.Context()
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil
+	}
+	sub, err := r.State.SubscriptionRepo.GetByID(ctx, id.UUID())
+	if err != nil {
+		return nil
+	}
+	typ, ok := intents.ProviderCancelType(sub)
+	if !ok {
+		return nil
+	}
+	in, err := r.State.DB.Gen(ctx).LatestSubscriptionIntent(ctx, gen.LatestSubscriptionIntentParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID, IntentType: typ})
+	if err != nil {
+		return nil
+	}
+	return []uuid.UUID{in}
 }
 
 // cancelAndRefund cancels a subscription and refunds: a duplicate of the
@@ -396,7 +423,7 @@ func cancelAndRefund(r *httprequest.Request, row gen.BillingIncident, _ gen.Bill
 	result := map[string]any{}
 	if _, kept := params["kept_subscription_id"]; kept {
 		err := executeCancelDuplicate(r, row, params, reason, result)
-		return actionDone{execution: result, intent: queuedDuplicateRefund(r, row, result)}, err
+		return actionDone{execution: result, intents: queuedDuplicate(r, row, result)}, err
 	}
 	pay, hasRefund, err := paramOptionalTypedID(params, "refund_payment_id", billing.ParsePaymentID)
 	if err != nil {
@@ -408,25 +435,25 @@ func cancelAndRefund(r *httprequest.Request, row gen.BillingIncident, _ gen.Bill
 		}
 	}
 	if err := executeCancelAndRefund(r, row, params, reason, result); err != nil {
-		return actionDone{result, nil, ""}, err
+		return actionDone{execution: result}, err
 	}
-	return actionDone{execution: result, intent: queuedRefund(r, row, pay.UUID(), result)}, nil
+	subscription, _ := result["subscription_id"].(string)
+	return actionDone{execution: result, intents: append(queuedRefund(r, row, pay.UUID(), result), queuedCancel(r, subscription, result)...)}, nil
 }
 
-// queuedDuplicateRefund is the first refund a duplicate's cancel queued.
-func queuedDuplicateRefund(r *httprequest.Request, row gen.BillingIncident, result map[string]any) *uuid.UUID {
+// queuedDuplicate is every operation a duplicate's cancel queued: its
+// refunds and its provider cancel.
+func queuedDuplicate(r *httprequest.Request, row gen.BillingIncident, result map[string]any) []uuid.UUID {
+	subscription, _ := result["subscription_id"].(string)
+	out := queuedCancel(r, subscription, result)
 	refunds, _ := result["refunds"].([]map[string]any)
 	for _, o := range refunds {
-		if o["refund"] != "queued" {
-			continue
-		}
-		id, ok := o["payment_id"].(string)
-		pay, err := billing.ParsePaymentID(id)
-		if ok && err == nil {
-			return queuedRefund(r, row, pay.UUID(), map[string]any{"refund": "queued"})
+		id, _ := o["payment_id"].(string)
+		if pay, err := billing.ParsePaymentID(id); err == nil {
+			out = append(out, queuedRefund(r, row, pay.UUID(), o)...)
 		}
 	}
-	return nil
+	return out
 }
 
 // cancelProviderSchedule re-reads the ended subscription's schedule at its
@@ -495,7 +522,7 @@ func cancelProviderSchedule(r *httprequest.Request, row gen.BillingIncident, ite
 	if err != nil {
 		return actionDone{}, err
 	}
-	return actionDone{execution: map[string]any{"subscription_id": target, "provider_cancel": "queued"}, intent: &intent}, nil
+	return actionDone{execution: map[string]any{"subscription_id": target, "provider_cancel": "queued"}, intents: []uuid.UUID{intent}}, nil
 }
 
 // itemSubscription is the subscription an item names: its params', else its
@@ -623,7 +650,7 @@ func actOnHeld(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, a
 		}
 		if in.BlockedBy == nil || *in.BlockedBy != row.ID {
 			detail := "the incident does not hold it"
-			done = append(done, billing.IncidentActionDone{Key: op.String(), Outcome: billing.IncidentActionSkipped, Operation: &op, Detail: &detail, Execution: map[string]any{}})
+			done = append(done, billing.IncidentActionDone{Key: op.String(), Outcome: billing.IncidentActionSkipped, Operations: []billing.ProviderIntentID{op}, Detail: &detail, Execution: map[string]any{}})
 			continue
 		}
 		ids = append(ids, op.UUID())
@@ -659,7 +686,7 @@ func actOnHeld(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, a
 	}
 	for _, id := range ids {
 		op := billing.ProviderIntentID(id)
-		d := billing.IncidentActionDone{Key: op.String(), Outcome: billing.IncidentActionCompleted, Operation: &op, Execution: map[string]any{}}
+		d := billing.IncidentActionDone{Key: op.String(), Outcome: billing.IncidentActionCompleted, Operations: []billing.ProviderIntentID{op}, Execution: map[string]any{}}
 		if !decided[id] {
 			why := skipped[id]
 			if why == "" {

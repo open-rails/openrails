@@ -80,13 +80,18 @@ func View(row gen.BillingIncident, tally gen.TallyIncidentItemsRow, now time.Tim
 // ItemView is an item as the API answers it.
 func ItemView(row gen.BillingIncidentItem) billing.IncidentItem {
 	v := billing.IncidentItem{Key: row.Key, Body: map[string]any{}, FirstSeenAt: row.CreatedAt, LastSeenAt: row.LastSeenAt, ClearedAt: row.ClearedAt,
-		DismissedAt: row.DismissedAt, DismissedBy: row.DismissedBy, Action: row.Action, ActedBy: row.ActedBy, ActedAt: row.ActedAt}
-	if row.IntentID != nil {
-		op := billing.ProviderIntentID(*row.IntentID)
-		v.Operation = &op
-	}
+		DismissedAt: row.DismissedAt, DismissedBy: row.DismissedBy, Action: row.Action, ActedBy: row.ActedBy, ActedAt: row.ActedAt, Operations: Operations(row.IntentIds)}
 	if len(row.Body) > 0 {
 		_ = json.Unmarshal(row.Body, &v.Body)
 	}
 	return v
+}
+
+// Operations are ids as the API names provider operations.
+func Operations(ids []uuid.UUID) []billing.ProviderIntentID {
+	out := make([]billing.ProviderIntentID, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, billing.ProviderIntentID(id))
+	}
+	return out
 }

@@ -43,7 +43,7 @@ func (q *Queries) CausePlaceable(ctx context.Context, arg CausePlaceableParams) 
 }
 
 const getIncidentItem = `-- name: GetIncidentItem :one
-SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_id, created_at, updated_at FROM billing.incident_items
+SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_ids, created_at, updated_at FROM billing.incident_items
 WHERE incident_id = $1::uuid AND key = $2::text
 `
 
@@ -69,7 +69,7 @@ func (q *Queries) GetIncidentItem(ctx context.Context, arg GetIncidentItemParams
 		&i.Action,
 		&i.ActedBy,
 		&i.ActedAt,
-		&i.IntentID,
+		&i.IntentIds,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -138,7 +138,7 @@ func (q *Queries) IncidentOpen(ctx context.Context, arg IncidentOpenParams) (boo
 }
 
 const listCauseRecords = `-- name: ListCauseRecords :many
-SELECT r.incident_id, r.merchant_id, r.type, r.key, r.body, r.last_seen_at, r.cleared_at, r.dismissed_at, r.dismissed_by, r.action, r.acted_by, r.acted_at, r.intent_id, r.created_at, r.updated_at FROM billing.incident_items r
+SELECT r.incident_id, r.merchant_id, r.type, r.key, r.body, r.last_seen_at, r.cleared_at, r.dismissed_at, r.dismissed_by, r.action, r.acted_by, r.acted_at, r.intent_ids, r.created_at, r.updated_at FROM billing.incident_items r
 JOIN billing.incidents f ON f.id = r.incident_id
 WHERE f.merchant_id = $1::uuid AND f.type = $2::text
   AND f.psp_id = $3::uuid AND f.subject = $4::text
@@ -187,7 +187,7 @@ func (q *Queries) ListCauseRecords(ctx context.Context, arg ListCauseRecordsPara
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -250,7 +250,7 @@ func (q *Queries) ListOpenCauseIncidents(ctx context.Context, arg ListOpenCauseI
 }
 
 const listOrphanRecords = `-- name: ListOrphanRecords :many
-SELECT r.incident_id, r.merchant_id, r.type, r.key, r.body, r.last_seen_at, r.cleared_at, r.dismissed_at, r.dismissed_by, r.action, r.acted_by, r.acted_at, r.intent_id, r.created_at, r.updated_at FROM billing.incident_items r
+SELECT r.incident_id, r.merchant_id, r.type, r.key, r.body, r.last_seen_at, r.cleared_at, r.dismissed_at, r.dismissed_by, r.action, r.acted_by, r.acted_at, r.intent_ids, r.created_at, r.updated_at FROM billing.incident_items r
 JOIN billing.incidents f ON f.id = r.incident_id
 WHERE r.merchant_id = $1::uuid AND r.type = ANY($2::text[])
   AND r.key = $3::text AND r.cleared_at IS NULL
@@ -295,7 +295,7 @@ func (q *Queries) ListOrphanRecords(ctx context.Context, arg ListOrphanRecordsPa
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {

@@ -1163,7 +1163,7 @@ export type Incident = {
 export type IncidentActionDone = {
   key: string
   outcome: "completed" | "queued" | "skipped"
-  operation_id: string | null
+  operation_ids: string[]
   detail: string | null
   execution: Record<string, unknown> | null
 }
@@ -1191,7 +1191,7 @@ export type IncidentItem = {
   action: string | null
   acted_by: string | null
   acted_at: string | null
-  operation_id: string | null
+  operation_ids: string[]
 }
 
 export type Invoice = {

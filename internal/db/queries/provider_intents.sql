@@ -948,3 +948,11 @@ SELECT EXISTS (
       AND intent_type = sqlc.arg(intent_type)::text
       AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
 );
+
+-- name: LatestSubscriptionIntent :one
+-- The subscription's newest operation of a type.
+SELECT id FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND intent_type = sqlc.arg(intent_type)::text
+ORDER BY id DESC
+LIMIT 1;
