@@ -1294,6 +1294,11 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 		if err := s.assertActiveTransitionAllowed(ctx, subscription, "reactivation", params.AllowTerminalReactivation); err != nil {
 			return err
 		}
+		if params.Guard != nil {
+			if err := params.Guard(ctx, txdb, subscription); err != nil {
+				return err
+			}
+		}
 
 		// Reactivation buys no period: the paid period keeps its start, which
 		// stays unknown when no source recorded it.

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
@@ -153,13 +154,24 @@ func (h *NMIDeleteHandler) Execute(ctx context.Context, intent gen.BillingProvid
 	}
 
 	// Readback may have waited while the local binding or undo state changed.
-	// Revalidate before the destructive request, still using the captured target.
-	current, err := h.loadSubscription(ctx, intent)
-	if err != nil {
+	// Revalidate before the destructive request, still using the captured
+	// target, under the subscription lock a resume takes: a resume committed
+	// first parks this delete, and one after it sees the delete underway
+	// (this claim) and refuses.
+	if err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		current, err := subscriptions.NewSubscriptionRepo(h.DB.NewWithPgxTx(tx)).GetByIDForUpdate(ctx, *intent.SubscriptionID)
+		if err != nil {
+			return err
+		}
+		if current.MerchantID != intent.MerchantID || current.PspID != *intent.PspID || current.RailSubscriptionID != psid {
+			return errNMIDeleteTargetChanged
+		}
+		if current.Status != models.StatusCanceled || current.DeletionScheduledAt == nil {
+			return errors.New("subscription is no longer awaiting this deletion")
+		}
+		return nil
+	}); err != nil {
 		return parkedBeforeEffect(err.Error())
-	}
-	if current.Status != models.StatusCanceled || current.DeletionScheduledAt == nil {
-		return parkedBeforeEffect("subscription is no longer awaiting this deletion")
 	}
 	ctx, err = startProtectedEffect(ctx, h.DB, intent, h.Clock)
 	if err != nil {

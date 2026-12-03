@@ -6941,6 +6941,11 @@
       "id": "OR-J18-S201",
       "journey": "J18",
       "name": "NMI schedule writers run one at a time: a price migration push waits while an upgrade whose proration is paid still moves the schedule, the upgrade applies and the push no longer does, and an upgrade is refused before any charge while a push holds the schedule"
+    },
+    {
+      "id": "OR-J17-S201",
+      "journey": "J17",
+      "name": "A resume while the deferred NMI delete is held at NMI is refused, so the subscription ends canceled with its schedule deleted, never active with no schedule billing it"
     }
   ]
 }

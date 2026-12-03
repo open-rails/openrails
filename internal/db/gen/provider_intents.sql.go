@@ -3447,6 +3447,31 @@ func (q *Queries) RetainProviderIntentRebillPreparation(ctx context.Context, arg
 	return result.RowsAffected(), nil
 }
 
+const subscriptionNMIDeleteUnderway = `-- name: SubscriptionNMIDeleteUnderway :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+      AND intent_type = 'nmi_delete_subscription' AND status IN ('in_flight', 'unknown_needs_verify')
+      AND payload->>'rail_subscription_id' = $3::text
+)::boolean
+`
+
+type SubscriptionNMIDeleteUnderwayParams struct {
+	MerchantID         uuid.UUID
+	SubscriptionID     uuid.UUID
+	RailSubscriptionID string
+}
+
+// An NMI delete of the subscription's schedule rail_subscription_id that may
+// have reached NMI: claimed, or lapsed and not yet read back. A resume
+// waits for it. Call under the subscription lock.
+func (q *Queries) SubscriptionNMIDeleteUnderway(ctx context.Context, arg SubscriptionNMIDeleteUnderwayParams) (bool, error) {
+	row := q.db.QueryRow(ctx, subscriptionNMIDeleteUnderway, arg.MerchantID, arg.SubscriptionID, arg.RailSubscriptionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const subscriptionSchedulePushInFlight = `-- name: SubscriptionSchedulePushInFlight :one
 SELECT EXISTS (
     SELECT 1 FROM billing.provider_intents

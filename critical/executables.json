@@ -4446,6 +4446,9 @@
     ],
     "OR-J18-S201": [
       "TestConcurrency/OR-J18-S201/nmi-schedule-writers-run-one-at-a-time"
+    ],
+    "OR-J17-S201": [
+      "TestConcurrency/OR-J17-S201/a-resume-waits-out-an-nmi-delete-already-underway"
     ]
   }
 }

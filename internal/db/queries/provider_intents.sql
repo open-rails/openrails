@@ -848,6 +848,17 @@ SELECT EXISTS (
       AND id < sqlc.arg(before_id)::uuid
 )::boolean;
 
+-- An NMI delete of the subscription's schedule rail_subscription_id that may
+-- have reached NMI: claimed, or lapsed and not yet read back. A resume
+-- waits for it. Call under the subscription lock.
+-- name: SubscriptionNMIDeleteUnderway :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+      AND intent_type = 'nmi_delete_subscription' AND status IN ('in_flight', 'unknown_needs_verify')
+      AND payload->>'rail_subscription_id' = sqlc.arg(rail_subscription_id)::text
+)::boolean;
+
 -- name: ProviderIntentClaimHeld :one
 SELECT EXISTS (
     SELECT 1 FROM billing.provider_intents

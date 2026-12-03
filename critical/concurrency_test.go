@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -80,6 +81,7 @@ func TestConcurrency(t *testing.T) {
 	t.Run("OR-J29-S202/a-lapsed-claim-is-read-back-before-any-new-claim-executes-it", lapsedClaimReadBack)
 	t.Run("OR-J15-S201/an-nmi-read-leaves-a-sale-its-operation-is-completing-to-that-operation", nmiReadDefersInFlightSale)
 	t.Run("OR-J18-S201/nmi-schedule-writers-run-one-at-a-time", nmiScheduleWritersSerialize)
+	t.Run("OR-J17-S201/a-resume-waits-out-an-nmi-delete-already-underway", resumeWaitsOutDelete)
 	t.Run("OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released", stripeRefundKeyInUse)
 	t.Run("OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent", chargebackReleasesHeldRefund)
 }
@@ -480,4 +482,55 @@ func nmiScheduleWritersSerialize(t *testing.T) {
 	require.Equal(t, http.StatusConflict, status, string(raw))
 	require.Len(t, p.core.Sales(), sales, "no proration is charged while a push holds the schedule")
 	require.Equal(t, "20.00", p.core.Schedule(schedule).Amount)
+}
+
+// An NMI member cancels inside the paid period; the deferred delete is
+// claimed and NMI holds its delete_subscription request. The member resumes
+// meanwhile: the resume waits out a delete that may have reached NMI and is
+// refused, so when NMI deletes the schedule the subscription ends canceled
+// rather than active with no schedule billing it.
+func resumeWaitsOutDelete(t *testing.T) {
+	a, p, sub := nmiMembershipWithAccess(t, catalog.Value(168))
+	enableLifecycleMaintenance(t, a)
+	runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+	schedule := *sub.RailSubscriptionID
+	path := "/v1/me/subscriptions/" + sub.ID.String()
+	a.clock.Advance(24 * time.Hour)
+	status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	deletion := subscriptionOperation(t, a.world, intents.TypeNMIDeleteSubscription, sub.ID)
+
+	held := p.core.Hold(func(r *http.Request) bool {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		return strings.Contains(string(body), "recurring=delete_subscription")
+	}, nmimock.HoldRequest)
+	done := make(chan gen.BillingProviderIntent, 1)
+	go func() {
+		row, _ := runner.ExecuteNowByID(context.WithoutCancel(ctx), deletion)
+		done <- row
+	}()
+	select {
+	case <-held.Arrived():
+	case <-time.After(15 * time.Second):
+		t.Fatal("the delete never reached NMI")
+	}
+	status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
+	require.Equal(t, http.StatusBadRequest, status, "a resume waits out a delete that may have reached NMI: %s", raw)
+	subscriptionState(t, a, sub.ID, "canceled")
+
+	held.Release()
+	select {
+	case row := <-done:
+		require.Equal(t, intents.StatusSucceeded, row.Status)
+	case <-time.After(15 * time.Second):
+		t.Fatal("the delete never finished")
+	}
+	require.False(t, p.core.ScheduleLive(schedule), "NMI deleted the schedule")
+	ended := subscriptionState(t, a, sub.ID, "canceled")
+	require.False(t, ended.Resumable, "its cancellation is final")
+	status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	subscriptionState(t, a, sub.ID, "canceled")
 }
