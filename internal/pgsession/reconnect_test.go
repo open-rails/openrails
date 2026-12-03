@@ -8,10 +8,49 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails/internal/retry"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPaceReconnectsAfterStartupRefusal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1/database?sslmode=disable")
+		require.NoError(t, err)
+		calls := 0
+		cfg.ConnConfig.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+			calls++
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				backend := pgproto3.NewBackend(server, server)
+				if _, err := backend.ReceiveStartupMessage(); err != nil {
+					return
+				}
+				backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "57P03", Message: "the database system is starting up"})
+				_ = backend.Flush()
+			}()
+			return client, nil
+		}
+		PaceReconnects(cfg)
+		connect := func() {
+			conn, err := pgx.ConnectConfig(t.Context(), cfg.Copy().ConnConfig)
+			require.Nil(t, conn)
+			var rejected *pgconn.PgError
+			require.ErrorAs(t, err, &rejected)
+			require.Equal(t, "57P03", rejected.Code)
+		}
+		connect()
+		connect()
+		require.Equal(t, 1, calls, "an immediate retry uses the last startup failure")
+		time.Sleep(retry.Base)
+		connect()
+		require.Equal(t, 2, calls, "the next probe reaches PostgreSQL again")
+	})
+}
 
 func TestPaceReconnects(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

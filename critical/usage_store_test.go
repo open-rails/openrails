@@ -301,7 +301,12 @@ func TestUsageStore(t *testing.T) {
 		balance(t, w.alpha, other, 1500, 0, 1500)
 
 		conn.down.Store(false)
-		out := settleUsage(t, w.alpha, stream, numbered(2, usageInput(user, "during", 2))...)
+		var out *billing.SyncUsageResult
+		require.Eventually(t, func() bool {
+			out, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: numbered(2, usageInput(user, "during", 2))})
+			return err == nil
+		}, 45*time.Second, 200*time.Millisecond, "usage resumes after the event store's next successful probe")
+		require.Empty(t, out.Usage.Refused)
 		require.EqualValues(t, 2, out.Usage.ThroughN)
 		balance(t, w.alpha, user, 1200, 300, 1500)
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "every item settled once")

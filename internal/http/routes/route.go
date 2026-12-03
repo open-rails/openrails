@@ -543,7 +543,7 @@ func ErrorSet(name string) []billing.ErrorCode {
 	case "request":
 		return requestShapeErrors
 	case "event_store":
-		return []billing.ErrorCode{billing.CodeEventStoreRequired}
+		return []billing.ErrorCode{billing.CodeEventStoreRequired, billing.CodeServiceUnavailable}
 	}
 	if tier, ok := strings.CutPrefix(name, "tier:"); ok {
 		return TierErrors(Tier(tier))

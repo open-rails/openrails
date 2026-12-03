@@ -117,8 +117,14 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 	return fail("insert usage", batch.Send())
 }
 
-// Ping probes the store even during an outage and records its health.
+// Ping checks the connection for a caller without changing shared health.
 func (s *Store) Ping(ctx context.Context) error {
+	return fail("ping", s.conn.Ping(ctx))
+}
+
+// ProbeAvailability records the health monitor's probe and verifies the
+// identity of a recovering store before usage can resume.
+func (s *Store) ProbeAvailability(ctx context.Context) error {
 	err := s.conn.Ping(ctx)
 	if err == nil && s.down.Load() {
 		var id uuid.UUID

@@ -140,7 +140,7 @@ func (r *Runtime) startEventStoreMonitor() {
 	r.ReportDependency("clickhouse", store.Availability)
 	r.monitorDependency("clickhouse", func(ctx context.Context) error {
 		wasUp := store.Availability() == nil
-		err := store.Ping(ctx)
+		err := store.ProbeAvailability(ctx)
 		if ctx.Err() == context.Canceled {
 			return err
 		}

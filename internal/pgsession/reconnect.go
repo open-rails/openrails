@@ -2,10 +2,14 @@ package pgsession
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails/internal/retry"
 )
@@ -18,15 +22,23 @@ type dialFailure struct {
 }
 
 // PaceReconnects applies to a pool before it opens. Clones share the same
-// backoff per address, including the worker and listener connections. While
-// an address is down, one caller dials again and the others fail promptly.
+// backoff for failed TCP dials and for PostgreSQL refusing startup connections.
 func PaceReconnects(cfg *pgxpool.Config) {
 	dial := cfg.ConnConfig.DialFunc
+	tracer := &multitracer.Tracer{}
+	if cfg.ConnConfig.Tracer != nil {
+		tracer = multitracer.New(cfg.ConnConfig.Tracer)
+	}
+	tracer.ConnectTracers = append(tracer.ConnectTracers, &startupBackoff{})
+	cfg.ConnConfig.Tracer = tracer
 	var mu sync.Mutex
 	failed := map[string]*dialFailure{}
 	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if attempt, _ := ctx.Value(startupAttemptKey{}).(*startupAttempt); attempt != nil && attempt.refusal != nil {
+			return nil, attempt.refusal
 		}
 		mu.Lock()
 		previous := failed[address]
@@ -52,13 +64,64 @@ func PaceReconnects(cfg *pgxpool.Config) {
 				previous.probing = false
 			}
 		default:
-			attempt := 0
-			if previous != nil {
-				attempt = previous.attempt
-			}
-			delay := retry.Backoff(attempt, retry.Base, retry.Max)
-			failed[address] = &dialFailure{err: err, next: time.Now().Add(max(delay, retry.Base)), attempt: attempt + 1}
+			failed[address] = nextFailure(err, previous)
 		}
 		return conn, err
+	}
+}
+func nextFailure(err error, previous *dialFailure) *dialFailure {
+	attempt := 0
+	if previous != nil {
+		attempt = previous.attempt
+	}
+	delay := retry.Backoff(attempt, retry.Base, retry.Max)
+	return &dialFailure{err: err, next: time.Now().Add(max(delay, retry.Base)), attempt: attempt + 1}
+}
+
+type startupAttemptKey struct{}
+
+type startupAttempt struct {
+	previous *dialFailure
+	refusal  error
+}
+
+// A PostgreSQL server in recovery can accept TCP and reject the startup
+// handshake. Track that result across clones of the same connection config.
+type startupBackoff struct {
+	mu     sync.Mutex
+	failed *dialFailure
+}
+
+func (b *startupBackoff) TraceConnectStart(ctx context.Context, _ pgx.TraceConnectStartData) context.Context {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	a := &startupAttempt{previous: b.failed}
+	if a.previous != nil {
+		if a.previous.probing || time.Now().Before(a.previous.next) {
+			a.refusal = a.previous.err
+		} else {
+			a.previous.probing = true
+		}
+	}
+	return context.WithValue(ctx, startupAttemptKey{}, a)
+}
+
+func (b *startupBackoff) TraceConnectEnd(ctx context.Context, result pgx.TraceConnectEndData) {
+	a, _ := ctx.Value(startupAttemptKey{}).(*startupAttempt)
+	if a == nil || a.refusal != nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var pgErr *pgconn.PgError
+	switch {
+	case result.Err == nil:
+		b.failed = nil
+	case b.failed != a.previous:
+		// Another connection already recorded the new state.
+	case errors.As(result.Err, &pgErr) && pgErr.Code == "57P03":
+		b.failed = nextFailure(pgErr, a.previous)
+	case a.previous != nil:
+		a.previous.probing = false
 	}
 }

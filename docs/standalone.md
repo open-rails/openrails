@@ -646,7 +646,7 @@ plus `run-worker` processes if you want workers apart, and embedded engines in o
 
 - **Shared through PostgreSQL:** every record, OpenRails' River queue (`<schema>_river`) and its leader
   election and unique jobs, idempotency claims, webhook deduplication and charge admission.
-- **PostgreSQL outages:** the standalone server waits at startup and retries its connections with backoff. After startup, `/health/ready` returns 503 while PostgreSQL is unreachable, and `/health/live` still reports that the process is running. Failed TCP dials share a reconnect schedule per address, and River logs a single warning across queues at most every 30 seconds during the outage.
+- **PostgreSQL outages:** the standalone server waits at startup and retries its connections with backoff. After startup, `/health/ready` returns 503 while PostgreSQL is unreachable, and `/health/live` still reports that the process is running. Failed TCP dials and startup refusals during PostgreSQL recovery share reconnect backoff. River logs a warning across queues at most every 30 seconds.
 - **Shared through Redis:** the abuse state above. A declared Redis that stops
   answering costs sharing, not service: each instance falls back to memory,
   logs, counts `openrails_abuse_state_fallbacks_total` and reports Redis
