@@ -6938,6 +6938,11 @@
       "name": "A readiness probe that is refused and an unreachable Redis log nothing but structured lines, and no error per probe"
     },
     {
+      "id": "OR-J04-S120",
+      "journey": "J04",
+      "name": "a database that refuses the server's password or names no database fails boot at once"
+    },
+    {
       "id": "OR-J04-S121",
       "journey": "J04",
       "name": "A PostgreSQL outage fails readiness, reports one River outage across queues, and recovers without restarting the server"
