@@ -175,16 +175,20 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 	if err := e.settleTables(ctx, schema); err != nil {
 		w.fail("merge: %v", err)
 	}
-	var events, requests uint64
+	var events, requests, periods uint64
 	if err := e.ch.QueryRow(ctx, "SELECT count() FROM `"+schema+"`.usage_events FINAL").Scan(&events); err != nil {
 		w.fail("events: %v", err)
 	}
 	if err := e.ch.QueryRow(ctx, "SELECT toUInt64(sum(requests)) FROM `"+schema+"`.usage_history WHERE meter = ''").Scan(&requests); err != nil {
 		w.fail("history: %v", err)
 	}
+	if err := e.ch.QueryRow(ctx, "SELECT toUInt64(sum(requests)) FROM `"+schema+"`.usage_periods WHERE meter = ''").Scan(&periods); err != nil {
+		w.fail("periods: %v", err)
+	}
 	w.Events = int64(events)
 	w.check("stored-once", w.Events == w.Sent, "%d sent, %d under FINAL", w.Sent, w.Events)
 	w.check("history-counts-each-once", int64(requests) == w.Sent, "%d events in usage history", requests)
+	w.check("periods-count-each-once", int64(periods) == w.Sent, "%d events in usage periods", periods)
 	if w.Tables, err = e.storage(ctx, schema); err != nil {
 		w.fail("storage: %v", err)
 	}
