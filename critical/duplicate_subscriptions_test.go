@@ -195,7 +195,9 @@ func TestDuplicateSubscriptions(t *testing.T) {
 			require.Equal(t, true, c.(map[string]any)["refundable"])
 		}
 		require.Equal(t, map[string]any{"USD": "20000000"}, local["refundable_totals"])
-		require.Equal(t, "cancel_duplicate_and_refund", local["recommendation"].(map[string]any)["action"])
+		rec := local["recommendation"].(map[string]any)
+		require.Equal(t, "cancel_and_refund", rec["action"], "a duplicate subscription is canceled and refunded")
+		require.Equal(t, map[string]any{"subscription_id": w.dupSub.String(), "kept_subscription_id": w.keptSub.String()}, rec["params"])
 
 		// A read that finds the duplicate ended raises nothing more; its end
 		// is a cancellation, which waits for arming.

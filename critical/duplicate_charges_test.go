@@ -80,8 +80,8 @@ func (w *chargedTwice) record(t *testing.T) (billing.Incident, billing.IncidentI
 	require.Equal(t, w.payment(t, w.second).String(), local["kept"].(map[string]any)["payment_id"])
 	require.Equal(t, "10000000", local["refund_amount"])
 	rec := local["recommendation"].(map[string]any)
-	require.Equal(t, "cancel_and_refund", rec["action"])
-	require.Equal(t, map[string]any{"refund_payment_id": extra.String()}, rec["params"], "refund-only: the subscription stays")
+	require.Equal(t, "refund_charge", rec["action"], "a refund: the subscription stays")
+	require.Equal(t, map[string]any{"refund_payment_id": extra.String(), "refund_reason": "duplicate"}, rec["params"])
 	return found[0], items.Items[0]
 }
 

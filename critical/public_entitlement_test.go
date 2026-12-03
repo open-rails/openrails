@@ -137,8 +137,8 @@ func TestPublicEntitlements(t *testing.T) {
 			}
 		}
 
-		// A dated revoke from an incident also revokes the grant, names
-		// its staff member, and stays revoked through re-projection.
+		// A dated revoke from an incident also revokes the grant, names the
+		// person who approved it, and stays revoked through re-projection.
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
@@ -158,7 +158,7 @@ func TestPublicEntitlements(t *testing.T) {
 			t.Helper()
 			granter, revoker := accessRevoker(t, a, second.ID.UUID())
 			require.NotNil(t, granter)
-			require.Equal(t, *granter, revoker, "the dated revoke's destructive action names the staff member who made it")
+			require.Equal(t, a.alice.ID, revoker, "the dated revoke's destructive action names the person who approved it, not the grant's maker")
 			var revokedAt time.Time
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT revoked_at FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 				a.alpha.MerchantID().UUID(), second.ID.UUID()).Scan(&revokedAt))
