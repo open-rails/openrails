@@ -1375,6 +1375,7 @@ func disputeOtherCardCredits(t *testing.T) {
 	paymentB, lotB := buy("credits-on-card-b", 8_000_000, cardB)
 	balance(t, a.alpha, s.customer, 14_000_000, 0, 14_000_000)
 
+	quietFleet(t, w) // the dispute jobs run on it
 	dispute, reversal := s.chargeback(t, paymentA, "dp_card_a_credits", 1000)
 	waitDisputeJobs(t, a)
 	require.EqualValues(t, 10_000_000, creditAdjustmentUnits(t, w, reversal))
@@ -1428,6 +1429,7 @@ func disputeCreditsOneBalance(t *testing.T) {
 	require.NoError(t, err)
 	balance(t, a.alpha, s.customer, 13_000_000, 0, 13_000_000)
 
+	quietFleet(t, w) // the dispute jobs run on it
 	_, first := s.chargeback(t, paymentA, "dp_one_balance_a", 1000)
 	waitDisputeJobs(t, a)
 	require.EqualValues(t, 10_000_000, creditAdjustmentUnits(t, w, first))

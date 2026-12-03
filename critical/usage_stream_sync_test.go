@@ -257,7 +257,9 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.EqualValues(t, 500, owed(t, w.alpha, customer))
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 2, "the lot's spend and the owed accrual")
-		require.Equal(t, deductions[0].SourceID, deductions[1].SourceID, "one posting took it all")
+		// The owed leg's id adds its share (meter and period) to the posting's.
+		posting := func(id string) string { p, _, _ := strings.Cut(id, "/"); return p }
+		require.Equal(t, posting(deductions[0].SourceID), posting(deductions[1].SourceID), "one posting took it all")
 		require.ElementsMatch(t, []int64{-1000, 500}, []int64{deductions[0].Amount, deductions[1].Amount})
 		invoice := postedOn(t, w.alpha, deductions[0])
 		require.Equal(t, [3]any{int64(1500), billing.InvoiceOpen, int64(500)}, [3]any{invoice.Total, invoice.Status, invoice.Usage.AmountDue})

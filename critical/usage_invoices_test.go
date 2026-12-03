@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -69,6 +70,22 @@ func meteredLines(t *testing.T, invoice billing.Invoice) []meteredLine {
 			amount: l.Amount, forgiven: l.Usage.Forgiven})
 	}
 	return out
+}
+
+// invoicePaidAmount is the amount the invoice's invoice.paid event states.
+func invoicePaidAmount(t *testing.T, client *openrails.Client, invoice billing.InvoiceID) int64 {
+	t.Helper()
+	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventInvoicePaid)}, Limit: 100})
+	require.NoError(t, err)
+	for _, e := range page.Events {
+		var data billing.InvoiceHostEvent
+		require.NoError(t, json.Unmarshal(e.Data, &data))
+		if data.InvoiceID == invoice {
+			return data.Amount
+		}
+	}
+	t.Fatalf("no invoice.paid for %s", invoice)
+	return 0
 }
 
 // invoiceLegs are the customer's balance movements in currency that name the
@@ -326,6 +343,7 @@ func lateFallLine(t *testing.T) {
 	require.Equal(t, [4]any{"storage", november, int64(5), int64(15)}, [4]any{lines[1].meter, lines[1].period, lines[1].quantity, lines[1].amount})
 	require.EqualValues(t, -5, second.Total, "the fall exceeds the rise")
 	require.Equal(t, billing.InvoicePaid, second.Status, "nothing is due")
+	require.Equal(t, int64(-5), invoicePaidAmount(t, w.alpha, second.ID), "invoice.paid tells the host the credit")
 	require.Equal(t, []int64{5}, invoiceLegs(t, w.alpha, customer, "USD", second.ID), "the net fall is credited")
 	balance(t, w.alpha, customer, 925, 0, 925)
 }
