@@ -28,7 +28,7 @@ import (
 )
 
 // poolerServers is the pool size PgBouncer keeps for the critical database
-// (scripts/ci-services.sh): that many concurrent transactions reach every
+// (ci.yaml's PgBouncer step): that many concurrent transactions reach every
 // server connection it hands out.
 const poolerServers = 4
 

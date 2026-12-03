@@ -299,12 +299,39 @@ jobs:
     if: ${{ needs.scope.outputs.runtime == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71 # 18-alpine
+        env:
+          POSTGRES_DB: openrails_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          # Public recovery cases open several independent engines. Bound WAL for
+          # this disposable tmpfs; PostgreSQL's default 1 GiB target can exhaust
+          # it. initdb -c writes each setting into postgresql.conf: a service
+          # container takes no command line.
+          POSTGRES_INITDB_ARGS: -c max_connections=500 -c max_locks_per_transaction=256 -c max_wal_size=256MB -c min_wal_size=32MB -c checkpoint_timeout=30s
+        ports: ["5432:5432"]
+        options: >-
+          --tmpfs /var/lib/postgresql:rw,size=2g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d openrails_test"
+          --health-interval 2s --health-timeout 5s --health-retries 60
+      # The event store: the default user without a password. Each critical
+      # world creates its own database. Port 19000, not 9000: the server's
+      # default clickhouse.url must find nothing there.
+      clickhouse:
+        image: mirror.gcr.io/clickhouse/clickhouse-server@sha256:d426d2f612e1e189c90f9a3f8dcd85a03c6851273833817a296bb327e63aa7a7 # 26.8.36.3
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: "1"
+        ports: ["19000:9000"]
+        options: >-
+          --tmpfs /var/lib/clickhouse:rw,size=2g --ulimit nofile=262144:262144
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 2s --health-timeout 5s --health-retries 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Start PostgreSQL and ClickHouse
-        run: bash scripts/ci-services.sh start postgres clickhouse
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -315,8 +342,6 @@ jobs:
       - uses: ./.github/actions/go-cache
         with:
           family: plain
-      - name: PostgreSQL and ClickHouse are ready
-        run: bash scripts/ci-services.sh ready
       - name: Generated SQL bindings match the queries
         env:
           SQLC_ADMIN_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/openrails_test?sslmode=disable
@@ -410,6 +435,52 @@ jobs:
       OPENRAILS_CRITICAL_CLICKHOUSE_ADDR: 127.0.0.1:19000
       OPENRAILS_CRITICAL_PGBOUNCER_DSN: postgres://postgres:postgres@127.0.0.1:6440/openrails_test?sslmode=disable
       OPENRAILS_CRITICAL_PAYMENT_ASSETS: ${{ github.workspace }}/web/pay/dist
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71 # 18-alpine
+        env:
+          POSTGRES_DB: openrails_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          # Public recovery cases open several independent engines. Bound WAL for
+          # this disposable tmpfs; PostgreSQL's default 1 GiB target can exhaust
+          # it. initdb -c writes each setting into postgresql.conf: a service
+          # container takes no command line.
+          POSTGRES_INITDB_ARGS: -c max_connections=500 -c max_locks_per_transaction=256 -c max_wal_size=256MB -c min_wal_size=32MB -c checkpoint_timeout=30s
+        ports: ["5432:5432"]
+        options: >-
+          --tmpfs /var/lib/postgresql:rw,size=2g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d openrails_test"
+          --health-interval 2s --health-timeout 5s --health-retries 60
+      # The event store: the default user without a password. Each critical
+      # world creates its own database. Port 19000, not 9000: the server's
+      # default clickhouse.url must find nothing there.
+      clickhouse:
+        image: mirror.gcr.io/clickhouse/clickhouse-server@sha256:d426d2f612e1e189c90f9a3f8dcd85a03c6851273833817a296bb327e63aa7a7 # 26.8.36.3
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: "1"
+        ports: ["19000:9000"]
+        options: >-
+          --tmpfs /var/lib/clickhouse:rw,size=2g --ulimit nofile=262144:262144
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 2s --health-timeout 5s --health-retries 60
+      # Redis, the same image docker-compose.yaml runs.
+      redis:
+        image: mirror.gcr.io/valkey/valkey@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc # 8-alpine (8.1.12)
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 2s --health-timeout 5s --health-retries 60
+      # A dev server: in memory, unsealed, its root token
+      # OPENRAILS_CRITICAL_VAULT_TOKEN's. Each test mounts its own KV v2 engine.
+      vault:
+        image: mirror.gcr.io/hashicorp/vault@sha256:47f14a6acb98f48d798a07df7c83f23a6e636e1cf724c5f8ff165cb32667a1e2 # 2.1.1
+        env:
+          VAULT_DEV_ROOT_TOKEN_ID: critical-fixture-only
+        ports: ["8200:8200"]
+        options: >-
+          --health-cmd "vault status -address=http://127.0.0.1:8200"
+          --health-interval 2s --health-timeout 5s --health-retries 60
     steps:
       - name: Set owned fixture paths
         run: |
@@ -417,8 +488,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Start owned PostgreSQL, PgBouncer, Redis, Vault and ClickHouse
-        run: bash scripts/ci-services.sh start postgres pgbouncer redis vault clickhouse
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -443,9 +512,36 @@ jobs:
       # The browser job checks them; the journeys load the builds.
       - name: Build the browser artifacts
         run: bash scripts/check.sh browser-build
-      # PgBouncer and browser dependencies both use the runner package manager.
-      - name: Services are ready
-        run: bash scripts/ci-services.sh ready
+      # PgBouncer in transaction mode before PostgreSQL, as production runs
+      # it: server-side prepared statements off, four server connections for
+      # the critical database (OPENRAILS_CRITICAL_PGBOUNCER_DSN), so its
+      # scenarios reach every one. 6440: the Debian package starts its own
+      # instance on 6432. Before the browser install: both use apt.
+      - name: Start PgBouncer
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends pgbouncer
+          dir="$RUNNER_TEMP/pgbouncer"
+          mkdir -p "$dir"
+          printf '"postgres" "postgres"\n' > "$dir/userlist.txt"
+          cat > "$dir/pgbouncer.ini" <<INI
+          [databases]
+          openrails_test = host=127.0.0.1 port=5432 dbname=openrails_test pool_size=4
+
+          [pgbouncer]
+          listen_addr = 127.0.0.1
+          listen_port = 6440
+          unix_socket_dir =
+          auth_type = scram-sha-256
+          auth_file = $dir/userlist.txt
+          pool_mode = transaction
+          max_prepared_statements = 0
+          max_client_conn = 500
+          logfile = $dir/pgbouncer.log
+          pidfile = $dir/pgbouncer.pid
+          INI
+          /usr/sbin/pgbouncer -d "$dir/pgbouncer.ini"
+          timeout 60 bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/6440) 2>/dev/null; do sleep 1; done'
       - name: Install the browser used by public client cases
         run: pnpm --dir web/billing-ui exec playwright install --with-deps chromium
       - name: Build the real standalone fixture once

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Every image CI pulls is pinned by @sha256 digest, so a moved tag cannot change
 # what a job runs: workflow and action image: keys and image= options (an
-# ${{ env.NAME }} through NAME's definition in the same file), docker:// actions,
-# and the images scripts/ci-services.sh pulls.
+# ${{ env.NAME }} through NAME's definition in the same file) and docker://
+# actions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 status=0
@@ -27,5 +27,4 @@ for file in .github/workflows/*.y*ml .github/actions/*/action.y*ml; do
     grep -oP '\buses:\s*docker://\K\S+' "$file" || true
   )
 done
-while IFS= read -r ref; do check scripts/ci-services.sh "$ref"; done < <(grep -oP 'ci-pull-image\.sh\s+\K[^)\s]+' scripts/ci-services.sh || true)
 exit "$status"
