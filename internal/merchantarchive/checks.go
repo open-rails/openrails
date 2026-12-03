@@ -488,7 +488,7 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, n
 	// must still agree with its product, as required by the ordinary tier
 	// derivation and product-update guards. Include remaining paid access.
 	if err := refuseRows(ctx, tx, id, "subscriptions", `deleted_at IS NULL
-	 AND (status IN ('active','pending','past_due','unknown') OR COALESCE(current_period_ends_at,ended_at)>$2::timestamptz)
+	 AND (status IN ('active','pending','past_due','awaiting_method','unverified') OR COALESCE(current_period_ends_at,ended_at)>$2::timestamptz)
 	 AND EXISTS(SELECT 1 FROM billing.products p WHERE p.merchant_id=$1 AND p.id=subscriptions.product_id AND p.tier_group IS DISTINCT FROM subscriptions.tier_group)`, now); err != nil {
 		return err
 	}

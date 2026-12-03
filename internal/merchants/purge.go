@@ -47,8 +47,11 @@ var merchantOwnedTables = []string{
 	"checkout_session_lines", "checkout_sessions",
 	// money_accounts: its settings and earned tier; the balance stays.
 	"money_accounts", "payment_methods", "psp_customers",
-	// The kept copy of the merchant's customers' contacts.
+	// The kept copy of the merchant's customers' contacts, invoice billing
+	// contacts, and imported roster contact facts.
 	"customer_contacts",
+	"invoice_billing_contacts",
+	"import_record_contacts",
 	// The provider events and charges orphan records keep (their bodies;
 	// the records stay with their findings).
 	"kept_provider_facts",
@@ -99,6 +102,10 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsMoneyAccounts(ctx, id)
 	case "customer_contacts":
 		return q.CountMerchantRowsCustomerContacts(ctx, id)
+	case "invoice_billing_contacts":
+		return q.CountMerchantRowsInvoiceBillingContacts(ctx, id)
+	case "import_record_contacts":
+		return q.CountMerchantRowsImportRecordContacts(ctx, id)
 	case "kept_provider_facts":
 		return q.CountMerchantKeptProviderFacts(ctx, id)
 	default:
@@ -159,6 +166,10 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsMoneyAccounts(ctx, id)
 	case "customer_contacts":
 		return q.PurgeMerchantRowsCustomerContacts(ctx, id)
+	case "invoice_billing_contacts":
+		return q.PurgeMerchantRowsInvoiceBillingContacts(ctx, id)
+	case "import_record_contacts":
+		return q.PurgeMerchantRowsImportRecordContacts(ctx, id)
 	case "kept_provider_facts":
 		return q.PurgeMerchantKeptProviderFacts(ctx, id)
 	default:
@@ -280,21 +291,30 @@ func (s *Service) TakePurgeInventory(ctx context.Context, id billing.MerchantID)
 // countMerchantOwnedRows counts the rows each table's purge operation changes.
 // Tables that are hard-deleted include their soft-deleted rows.
 func (s *Service) countMerchantOwnedRows(ctx context.Context, id billing.MerchantID, tables []string) (map[string]int, int, error) {
-	counts := make(map[string]int, len(tables))
-	total := 0
+	var (
+		counts map[string]int
+		total  int
+	)
 	if err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
-		for _, tbl := range tables {
-			n, err := countMerchantRows(ctx, q, tbl, id.UUID())
-			if err != nil {
-				return fmt.Errorf("merchants: count %s: %w", tbl, err)
-			}
-			counts[tbl] = int(n)
-			total += int(n)
-		}
-		return nil
+		var err error
+		counts, total, err = countMerchantOwnedRowsTx(ctx, gen.New(tx), id, tables)
+		return err
 	}); err != nil {
 		return nil, 0, err
+	}
+	return counts, total, nil
+}
+
+func countMerchantOwnedRowsTx(ctx context.Context, q *gen.Queries, id billing.MerchantID, tables []string) (map[string]int, int, error) {
+	counts := make(map[string]int, len(tables))
+	total := 0
+	for _, tbl := range tables {
+		n, err := countMerchantRows(ctx, q, tbl, id.UUID())
+		if err != nil {
+			return nil, 0, fmt.Errorf("merchants: count %s: %w", tbl, err)
+		}
+		counts[tbl] = int(n)
+		total += int(n)
 	}
 	return counts, total, nil
 }
@@ -409,7 +429,7 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 
 	// The true blast radius, measured before any confirmation is judged, so every
 	// refusal below can state it.
-	counts, total, err := s.countMerchantOwnedRows(ctx, id, tables)
+	_, total, err := s.countMerchantOwnedRows(ctx, id, tables)
 	if err != nil {
 		return billing.MerchantPurge{}, err
 	}
@@ -447,44 +467,54 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 		return billing.MerchantPurge{}, fmt.Errorf("merchants: refusing to purge merchant %s: no job queue for its event store deletion", m.Slug)
 	}
 	runID := uuidutil.NewV7()
-	expected := int64(total)
-	note := fmt.Sprintf("merchant purge %s (%d rows) — one-way; restore path is PITR only", m.Slug, total)
-	proof := map[string]any{
-		"kind":       "merchant_purge",
-		"is_backup":  false,
-		"row_counts": counts,
-		"total_rows": total,
-	}
-	if cleanupPlan != nil {
-		proof["secret_cleanup"] = cleanupPlan
-	}
-	inventoryProof, err := json.Marshal(proof)
-	if err != nil {
-		return billing.MerchantPurge{}, fmt.Errorf("merchants: marshal purge proof: %w", err)
-	}
 
 	if err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := gen.New(tx).LockLiveMerchantForSecretWrite(ctx, id.UUID()); err != nil {
+		txq := gen.New(tx)
+		if _, err := txq.LockLiveMerchantForSecretWrite(ctx, id.UUID()); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return billing.ErrMerchantNotFound
 			}
 			return err
 		}
+		// Recount under the merchant lock so concurrent writes or usage
+		// posting cannot slip past inventory verification.
+		lockedCounts, lockedTotal, err := countMerchantOwnedRowsTx(ctx, txq, id, tables)
+		if err != nil {
+			return err
+		}
+		if params.ExpectRows != lockedTotal {
+			return &ErrPurgeRowCountMismatch{Expected: params.ExpectRows, Found: lockedTotal}
+		}
 		// inventory-before-purge: an inventory for the merchant's CURRENT row
 		// count. A stale one proves nothing about what is about to be destroyed.
-		countsJSON, err := json.Marshal(counts)
+		countsJSON, err := json.Marshal(lockedCounts)
 		if err != nil {
 			return fmt.Errorf("merchants: marshal current purge counts: %w", err)
 		}
-		txq := gen.New(tx)
 		matching, err := txq.CountMatchingPurgeInventories(ctx, gen.CountMatchingPurgeInventoriesParams{
-			ID: params.InventoryID.UUID(), MerchantID: id.UUID(), TotalRows: int64(total), RowCounts: countsJSON,
+			ID: params.InventoryID.UUID(), MerchantID: id.UUID(), TotalRows: int64(lockedTotal), RowCounts: countsJSON,
 		})
 		if err != nil {
 			return fmt.Errorf("merchants: check inventory-before-purge: %w", err)
 		}
 		if matching == 0 {
-			return &ErrPurgeInventoryStale{Slug: m.Slug, TotalRows: total}
+			return &ErrPurgeInventoryStale{Slug: m.Slug, TotalRows: lockedTotal}
+		}
+
+		expected := int64(lockedTotal)
+		note := fmt.Sprintf("merchant purge %s (%d rows) — one-way; restore path is PITR only", m.Slug, lockedTotal)
+		proof := map[string]any{
+			"kind":       "merchant_purge",
+			"is_backup":  false,
+			"row_counts": lockedCounts,
+			"total_rows": lockedTotal,
+		}
+		if cleanupPlan != nil {
+			proof["secret_cleanup"] = cleanupPlan
+		}
+		inventoryProof, err := json.Marshal(proof)
+		if err != nil {
+			return fmt.Errorf("merchants: marshal purge proof: %w", err)
 		}
 
 		if _, err := txq.CreateDestructiveRun(ctx, gen.CreateDestructiveRunParams{
@@ -506,8 +536,8 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 			return fmt.Errorf("merchants: tombstone merchant: %w", err)
 		}
 
-		completionCounts := make(map[string]any, len(counts)+1)
-		for table, count := range counts {
+		completionCounts := make(map[string]any, len(lockedCounts)+1)
+		for table, count := range lockedCounts {
 			completionCounts[table] = count
 		}
 		completionCounts["database_purged"] = true
@@ -532,6 +562,7 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 		}); err != nil {
 			return fmt.Errorf("merchants: close destructive run %s: %w", runID, err)
 		}
+		total = lockedTotal
 		return nil
 	}); err != nil {
 		var pgErr *pgconn.PgError
@@ -561,7 +592,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	rows, err := s.pool.Query(ctx, `
 		SELECT table_name FROM information_schema.tables
 		 WHERE table_schema = $1 AND table_name = ANY($2)
-	`, s.pool.Schema(), append([]string{"customers", "incident_items"}, merchantOwnedTables...))
+	`, s.pool.Schema(), append([]string{"customers", "invoices", "import_records", "incident_items"}, merchantOwnedTables...))
 	if err != nil {
 		return nil, fmt.Errorf("merchants: list existing merchant tables: %w", err)
 	}
@@ -578,6 +609,8 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 		return nil, err
 	}
 	present["customer_contacts"] = present["customers"]
+	present["invoice_billing_contacts"] = present["invoices"]
+	present["import_record_contacts"] = present["import_records"]
 	present["kept_provider_facts"] = present["incident_items"]
 	// Preserve the canonical order from merchantOwnedTables.
 	out := make([]string, 0, len(present))

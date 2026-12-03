@@ -14,11 +14,15 @@ import (
 
 const fleetMRRByCurrency = `-- name: FleetMRRByCurrency :many
 SELECT m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS monthly_amount
-FROM (SELECT DISTINCT ON (l.merchant_id, l.subscription_id) l.merchant_id, l.subscription_id, l.currency, l.mrr
-      FROM billing.mrr_log l WHERE l.kind = 'level'
-      ORDER BY l.merchant_id, l.subscription_id, l.occurred_at DESC, l.id DESC) m
-JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
+FROM billing.subscriptions s
 JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+JOIN LATERAL (
+    SELECT l.currency, l.mrr
+    FROM billing.mrr_log l
+    WHERE l.merchant_id = s.merchant_id AND l.subscription_id = s.id AND l.kind = 'level'
+    ORDER BY l.occurred_at DESC, l.id DESC
+    LIMIT 1
+) m ON true
 WHERE s.status = 'active' AND s.deleted_at IS NULL AND (pr.billing_interval_hours > 0 OR pr.billing_interval_months > 0)
   AND ($1::uuid IS NULL OR s.merchant_id <> $1::uuid)
 GROUP BY 1

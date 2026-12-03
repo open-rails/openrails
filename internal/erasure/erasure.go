@@ -77,6 +77,15 @@ func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destru
 		if err := q.EraseCustomerCheckoutAttribution(ctx, gen.EraseCustomerCheckoutAttributionParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
 			return err
 		}
+		if err := q.EraseCustomerPaymentMethodBillingDetails(ctx, gen.EraseCustomerPaymentMethodBillingDetailsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
+			return err
+		}
+		if err := q.EraseCustomerInvoiceBillingContacts(ctx, gen.EraseCustomerInvoiceBillingContactsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
+			return err
+		}
+		if err := q.EraseCustomerImportRecordContacts(ctx, gen.EraseCustomerImportRecordContactsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
+			return err
+		}
 		if err := eraseUsage(ctx, q, action.MerchantID, customer); err != nil {
 			return err
 		}

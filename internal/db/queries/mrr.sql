@@ -34,7 +34,7 @@ SELECT sqlc.arg(merchant_id)::uuid, r.subscription_id, r.customer_id, r.kind, r.
                OR EXISTS (SELECT 1 FROM billing.checkout_sessions k WHERE k.merchant_id = s.merchant_id AND k.id = s.checkout_session_id
                           AND k.status = 'complete' AND k.total > 0)
                OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = s.merchant_id AND y.subscription_id = s.id
-                          AND y.reversal_kind IS NULL AND y.amount > 0)
+                          AND y.reversal_kind IS NULL AND y.amount > 0 AND y.deleted_at IS NULL)
                OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.outcome = 'approved'))))
     END,
     r.action, r.cancel_type, r.decided_at, r.ends_at, r.reason, r.actor, r.origin, r.risk_reason

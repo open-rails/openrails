@@ -62,7 +62,8 @@ func (q *Queries) CountMerchantRowsConsumptions(ctx context.Context, merchantID 
 }
 
 const countMerchantRowsCustomerContacts = `-- name: CountMerchantRowsCustomerContacts :one
-SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL
+SELECT count(*) FROM billing.customers
+WHERE merchant_id = $1 AND (contact_updated_at IS NOT NULL OR invoice_billing_contacts IS NOT NULL)
 `
 
 func (q *Queries) CountMerchantRowsCustomerContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
@@ -78,6 +79,30 @@ SELECT count(*) FROM billing.disputes WHERE merchant_id = $1
 
 func (q *Queries) CountMerchantRowsDisputes(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsDisputes, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsImportRecordContacts = `-- name: CountMerchantRowsImportRecordContacts :one
+SELECT count(*) FROM billing.import_records
+WHERE merchant_id = $1 AND (facts ? 'email' OR facts ? 'username')
+`
+
+func (q *Queries) CountMerchantRowsImportRecordContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsImportRecordContacts, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsInvoiceBillingContacts = `-- name: CountMerchantRowsInvoiceBillingContacts :one
+SELECT count(*) FROM billing.invoices
+WHERE merchant_id = $1 AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb
+`
+
+func (q *Queries) CountMerchantRowsInvoiceBillingContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsInvoiceBillingContacts, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -256,8 +281,8 @@ func (q *Queries) PurgeMerchantRowsConsumptions(ctx context.Context, merchantID 
 
 const purgeMerchantRowsCustomerContacts = `-- name: PurgeMerchantRowsCustomerContacts :exec
 UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-    contact_directory_updated_at = NULL, contact_updated_at = NULL
-WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL
+    contact_directory_updated_at = NULL, contact_updated_at = NULL, invoice_billing_contacts = NULL
+WHERE merchant_id = $1 AND (contact_updated_at IS NOT NULL OR invoice_billing_contacts IS NOT NULL)
 `
 
 func (q *Queries) PurgeMerchantRowsCustomerContacts(ctx context.Context, merchantID uuid.UUID) error {
@@ -271,6 +296,28 @@ DELETE FROM billing.disputes WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsDisputes(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsDisputes, merchantID)
+	return err
+}
+
+const purgeMerchantRowsImportRecordContacts = `-- name: PurgeMerchantRowsImportRecordContacts :exec
+UPDATE billing.import_records
+SET facts = facts - 'email' - 'username', updated_at = now()
+WHERE merchant_id = $1 AND (facts ? 'email' OR facts ? 'username')
+`
+
+func (q *Queries) PurgeMerchantRowsImportRecordContacts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsImportRecordContacts, merchantID)
+	return err
+}
+
+const purgeMerchantRowsInvoiceBillingContacts = `-- name: PurgeMerchantRowsInvoiceBillingContacts :exec
+UPDATE billing.invoices
+SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END, updated_at = now()
+WHERE merchant_id = $1 AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb
+`
+
+func (q *Queries) PurgeMerchantRowsInvoiceBillingContacts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsInvoiceBillingContacts, merchantID)
 	return err
 }
 

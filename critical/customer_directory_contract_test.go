@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/helpers/message"
@@ -206,6 +207,38 @@ func TestCustomerDirectory(t *testing.T) {
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, receiptEvent, "Your receipt from Alpha")
 		require.Equal(t, message.Recipient{UserID: alice.String(), Email: a.alice.Email}, receipt.To)
+	})
+	t.Run("OR-J07-S24/an-erasure-tombstones-a-contact-never-kept-and-clears-the-customers-billing-details", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
+		require.NoError(t, err)
+		merchant := a.alpha.MerchantID().UUID()
+		customer, method := uuid.New(), uuid.New()
+		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
+		// OpenRails never kept this customer's contact; the merchant invoices
+		// its accounts payable, and its card carries the holder's details.
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("customers")+`
+			(merchant_id, id, invoice_collection_method, invoice_net_terms_days, invoice_billing_contacts)
+			VALUES ($1, $2, 'send_invoice', 30, '[{"name":"Accounts payable","email":"ap@customer.invalid"}]')`, merchant, customer)
+		require.NoError(t, err)
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("payment_methods")+`
+			(merchant_id, id, customer_id, rail, psp_id, custodian, custodian_id, charge_via, status, rail_method_ref, billing_details)
+			SELECT $1, $2, $3, 'stripe', c.psp_id, c.kind, c.id, 'pan_proxy', 'active', 'pm_erased_holder', '{"name":"Card Holder","email":"holder@customer.invalid"}'
+			FROM `+table("custodians")+` c WHERE c.merchant_id = $1 AND c.psp_id = $4`, merchant, method, customer, psp.ID.UUID())
+		require.NoError(t, err)
+
+		require.NoError(t, a.alpha.Customers().Delete(t.Context(), billing.CustomerID(customer)))
+		var contacts, details bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT c.invoice_billing_contacts IS NULL, m.billing_details IS NULL FROM "+table("customers")+" c JOIN "+
+			table("payment_methods")+" m ON m.merchant_id = c.merchant_id AND m.customer_id = c.id WHERE c.merchant_id = $1 AND c.id = $2",
+			merchant, customer).Scan(&contacts, &details))
+		require.True(t, contacts, "the invoice profile's contacts are erased")
+		require.True(t, details, "the card's billing details are erased")
+		// A book reporting a contact afterwards restores nothing.
+		declareContact(t, a.alpha, billing.CustomerID(customer), "late-report", "late@directory.invalid")
+		read, err := a.alpha.Customers().Get(t.Context(), billing.CustomerID(customer))
+		require.NoError(t, err)
+		require.True(t, read.Contact == nil || read.Contact.Email == nil && read.Contact.Username == nil, "an erased customer keeps no contact: %+v", read.Contact)
 	})
 	t.Run("OR-J07-S13/token-claims-never-undo-an-imports-report-or-an-erasure", func(t *testing.T) {
 		mail := &alertMailbox{}
