@@ -624,7 +624,9 @@ func methodDeleteOutcome(row gen.BillingProviderIntent) paymentmethods.PaymentMe
 	case StatusFailedTerminal, StatusExpired:
 		out.Terminal = true
 	default:
-		if row.IntentType == TypeNMIPaymentMethodDelete {
+		// Any custodian's pending removal names its operation: the customer
+		// retries it, support finds it.
+		if row.ID != uuid.Nil {
 			out.Processing = &paymentmethods.PaymentMethodDeleteProcessingError{Reference: row.ID, NeedsSupport: RemovalNeedsSupport(row)}
 		}
 	}
