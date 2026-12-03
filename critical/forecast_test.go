@@ -104,29 +104,6 @@ func providerWrites(p *nmiJournal, schedule string) int {
 	return len(p.core.Sales()) + p.core.ScheduleDeletes(schedule) + len(p.core.ScheduleUpdates(schedule))
 }
 
-// dunToEnd declines every one of the NMI schedule's dunning retries until its
-// dunning fails and the subscription ends.
-func dunToEnd(t *testing.T, n *nmiEnds, fleet *river.Client[pgx.Tx]) {
-	t.Helper()
-	for range 12 {
-		cur, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
-		require.NoError(t, err)
-		if cur.Status == billing.SubscriptionCanceled {
-			return
-		}
-		require.NotNil(t, cur.Dunning, "status %s", cur.Status)
-		require.NotNil(t, cur.Dunning.NextRetryAt)
-		n.a.clock.advanceTo(cur.Dunning.NextRetryAt.Add(time.Minute))
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		wakeOperations(t, fleet)
-		eventually(t, func() bool {
-			next, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
-			return err == nil && (next.Status == billing.SubscriptionCanceled || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
-		}, 20*time.Second, 20*time.Millisecond, "the retry is counted")
-	}
-	t.Fatal("dunning never ended the schedule")
-}
-
 // unheld are the forecast's items that would happen but its messages, as
 // category/kind/subject.
 func unheld(f *billing.Forecast) []string {
@@ -169,7 +146,7 @@ func TestForecast(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		n.declineRenewal(t, fleet, "202")
 		subscriptionState(t, a, n.sub.ID, "past_due")
-		dunToEnd(t, n, fleet)
+		n.dunToEnd(t, fleet)
 		armDestructive(t, a, false)
 		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", "pending"), "the ended schedule's delete is queued")
 

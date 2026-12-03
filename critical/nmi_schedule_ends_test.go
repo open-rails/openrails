@@ -62,7 +62,11 @@ func (n *nmiEnds) dunToEnd(t *testing.T, fleet *river.Client[pgx.Tx]) {
 		}
 		require.NotNil(t, cur.Dunning, "status %s", cur.Status)
 		require.NotNil(t, cur.Dunning.NextRetryAt)
-		n.a.clock.advanceTo(cur.Dunning.NextRetryAt.Add(time.Minute))
+		// NMI's decline is read past its rebill deadline, after the first
+		// retry fell due: that one runs at once.
+		if at := cur.Dunning.NextRetryAt.Add(time.Minute); at.After(n.a.clock.Now()) {
+			n.a.clock.advanceTo(at)
+		}
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		eventually(t, func() bool {

@@ -1635,8 +1635,7 @@ func absorbedRefund(t *testing.T, a *authorityWorld, dispute string) string {
 }
 
 func disputeNMIAttach(t *testing.T) {
-	// The host CLI timestamps revocation with its own wall clock.
-	a, p, sub := nmiEngineMembership(t, func(w *world) { w.clock.Advance(time.Since(w.clock.Now())) })
+	a, p, sub := nmiEngineMembership(t, behindWall(time.Second, "the host CLI stamps the attach's revocation with its own wall clock"))
 	paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)

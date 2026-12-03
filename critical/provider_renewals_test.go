@@ -92,7 +92,9 @@ func TestProviderRenewals(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, cur.Dunning)
 		require.NotNil(t, cur.Dunning.NextRetryAt)
-		n.a.clock.advanceTo(cur.Dunning.NextRetryAt.Add(time.Minute))
+		if at := cur.Dunning.NextRetryAt.Add(time.Minute); at.After(n.a.clock.Now()) {
+			n.a.clock.advanceTo(at)
+		}
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		recovered := subscriptionState(t, n.a, n.sub.ID, "active")
