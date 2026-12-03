@@ -87,6 +87,18 @@ func runToEnd(t *testing.T, w *world, id uuid.UUID, want string) {
 	}
 }
 
+// holds checks cond on the test's goroutine every 100ms for d: unlike
+// require.Never, no check outlives the test and its context.
+func holds(t *testing.T, d time.Duration, cond func() bool, msg string) {
+	t.Helper()
+	for deadline := time.Now().Add(d); ; time.Sleep(100 * time.Millisecond) {
+		require.True(t, cond(), msg)
+		if time.Now().After(deadline) {
+			return
+		}
+	}
+}
+
 func wireErrorCode(t *testing.T, raw []byte) billing.ErrorCode {
 	t.Helper()
 	var body struct {
@@ -431,6 +443,6 @@ func TestOneOperationsTable(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, current.Payment.PaymentID, "nothing is granted for it")
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
-		require.Never(t, func() bool { return repairs() > 1 }, time.Second, 100*time.Millisecond, "a replay raises it once")
+		holds(t, time.Second, func() bool { return repairs() == 1 }, "a replay raises it once")
 	})
 }
