@@ -237,13 +237,13 @@ func TestResumedCollection(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool {
-			cur, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+			cur, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 			return err == nil && cur.Dunning != nil && cur.Dunning.Attempts == 1
 		}, 20*time.Second, 20*time.Millisecond, "the first own attempt declines")
 		require.ErrorIs(t, owned(), subscriptions.ErrRebillTermsCommitted, "the declined quote owns the change it quoted")
 
 		n.card("")
-		declined, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		declined, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
 		n.a.clock.Advance(declined.Dunning.NextRetryAt.Sub(n.a.clock.Now()) + time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)

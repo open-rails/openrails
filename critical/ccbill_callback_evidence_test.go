@@ -203,7 +203,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		require.Len(t, paid, 2, "the sale and the rebill, each once: %v", paid)
 		require.EqualValues(t, 10_000_000, paid[genuine[1:]])
 		require.Empty(t, c.unconfirmed(t), "the listing confirms the callback")
-		findings, err := c.alpha.ListFindings(t.Context(), billing.FindingListParams{})
+		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), c.alpha, "ListFindings", billing.FindingListParams{})
 		require.NoError(t, err)
 		for _, f := range findings.Items {
 			require.NotEqual(t, "consistency.duplicate.provider_charge", f.Type, "no second charge: %+v", f)
