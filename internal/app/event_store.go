@@ -124,9 +124,10 @@ func recordDormantUsage(ctx context.Context, q *gen.Queries, mid billing.Merchan
 }
 
 // AttachEventStore records store as the database's event store in place of
-// the one it recorded: an empty or different ClickHouse. Postings read only
-// PostgreSQL, so usage the ledger has not taken stays and posts; the new
-// store has none of the old one's history or limit counts.
+// the one it recorded: an empty or different ClickHouse. The new store has
+// none of the old one's history, limit counts or usage not yet posted, and a
+// period that posted usage reads as behind until its totals pass the
+// positions (usage.store_behind_postings).
 func AttachEventStore(ctx context.Context, database *db.DB, store *eventstore.Store) error {
 	return database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := database.NewWithPgxTx(tx).Gen(ctx)

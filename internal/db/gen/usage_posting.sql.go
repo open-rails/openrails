@@ -316,18 +316,18 @@ func (q *Queries) LockUsagePosting(ctx context.Context, arg LockUsagePostingPara
 const queueUsagePosting = `-- name: QueueUsagePosting :exec
 
 INSERT INTO billing.money_accounts AS u (merchant_id, customer_id, currency, usage_post_due_at, created_at, updated_at)
-SELECT $1::uuid, m.customer_id, $2::text, m.due_at, $3::timestamptz, $3::timestamptz
-FROM unnest($4::uuid[], $5::timestamptz[]) AS m(customer_id, due_at)
-ORDER BY m.customer_id
+SELECT $1::uuid, m.customer_id, m.currency, m.due_at, $2::timestamptz, $2::timestamptz
+FROM unnest($3::uuid[], $4::text[], $5::timestamptz[]) AS m(customer_id, currency, due_at)
+ORDER BY m.customer_id, m.currency
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
     usage_post_due_at = LEAST(u.usage_post_due_at, EXCLUDED.usage_post_due_at), usage_post_checked_at = NULL, updated_at = EXCLUDED.updated_at
 `
 
 type QueueUsagePostingParams struct {
 	MerchantID  uuid.UUID
-	Currency    string
 	Now         time.Time
 	CustomerIds []uuid.UUID
+	Currencies  []string
 	DueAts      []time.Time
 }
 
@@ -337,15 +337,16 @@ type QueueUsagePostingParams struct {
 // that price them.
 // What a posting takes is billed on the period's usage invoice
 // (usage_invoices.sql).
-// Customers' usage in a currency is queued for posting by the transaction
-// that saw the event store take it, in customer order, and a running
-// charge's start its customer: the earliest due date wins.
+// Accounts' usage is queued for posting by the transaction that saw the
+// event store take it, and a running charge's start its account, in
+// (customer, currency) order, the one every transaction locks money accounts
+// in: the earliest due date wins.
 func (q *Queries) QueueUsagePosting(ctx context.Context, arg QueueUsagePostingParams) error {
 	_, err := q.db.Exec(ctx, queueUsagePosting,
 		arg.MerchantID,
-		arg.Currency,
 		arg.Now,
 		arg.CustomerIds,
+		arg.Currencies,
 		arg.DueAts,
 	)
 	return err
@@ -445,33 +446,35 @@ func (q *Queries) ShareUsageEventTypes(ctx context.Context, arg ShareUsageEventT
 }
 
 const shareUsagePosting = `-- name: ShareUsagePosting :many
-SELECT customer_id, usage_post_due_at::timestamptz AS due_at, (usage_post_checked_at IS NOT NULL)::boolean AS checked FROM billing.money_accounts
-WHERE merchant_id = $1::uuid AND currency = $2::text
-  AND customer_id = ANY($3::uuid[]) AND usage_post_due_at IS NOT NULL
-ORDER BY customer_id
-FOR KEY SHARE
+SELECT a.customer_id, a.currency, a.usage_post_due_at::timestamptz AS due_at, (a.usage_post_checked_at IS NOT NULL)::boolean AS checked
+FROM billing.money_accounts a
+JOIN unnest($1::uuid[], $2::text[]) AS m(customer_id, currency) ON a.customer_id = m.customer_id AND a.currency = m.currency
+WHERE a.merchant_id = $3::uuid AND a.usage_post_due_at IS NOT NULL
+ORDER BY a.customer_id, a.currency
+FOR KEY SHARE OF a
 `
 
 type ShareUsagePostingParams struct {
-	MerchantID  uuid.UUID
-	Currency    string
 	CustomerIds []uuid.UUID
+	Currencies  []string
+	MerchantID  uuid.UUID
 }
 
 type ShareUsagePostingRow struct {
 	CustomerID uuid.UUID
+	Currency   string
 	DueAt      time.Time
 	Checked    bool
 }
 
-// A delivery's hold on the queued accounts of its customers in a currency,
-// taken before the event store takes its usage and kept until it commits: a
+// A delivery's hold on its queued accounts, taken in (customer, currency)
+// order before the event store takes its usage and kept until it commits: a
 // posting, which locks the account FOR UPDATE, waits for every delivery that
 // may have stored usage, and later deliveries store theirs after it commits,
 // then queue the account again. Deliveries and spends never wait on each
 // other here.
 func (q *Queries) ShareUsagePosting(ctx context.Context, arg ShareUsagePostingParams) ([]ShareUsagePostingRow, error) {
-	rows, err := q.db.Query(ctx, shareUsagePosting, arg.MerchantID, arg.Currency, arg.CustomerIds)
+	rows, err := q.db.Query(ctx, shareUsagePosting, arg.CustomerIds, arg.Currencies, arg.MerchantID)
 	if err != nil {
 		return nil, err
 	}
@@ -479,7 +482,12 @@ func (q *Queries) ShareUsagePosting(ctx context.Context, arg ShareUsagePostingPa
 	var items []ShareUsagePostingRow
 	for rows.Next() {
 		var i ShareUsagePostingRow
-		if err := rows.Scan(&i.CustomerID, &i.DueAt, &i.Checked); err != nil {
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.DueAt,
+			&i.Checked,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

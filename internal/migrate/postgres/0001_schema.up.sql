@@ -3063,7 +3063,7 @@ CREATE TABLE billing.usage_totals (
     CONSTRAINT usage_totals_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id),
     CONSTRAINT usage_totals_period_check CHECK (period_ends_at > period_starts_at)
 );
-COMMENT ON TABLE billing.usage_totals IS 'Posted usage positions per customer, currency, pricing period (its start), meter cell and price version: the quantity and stated amount postings took of the event store''s running totals (usage_periods); written only by postings. Retention: rows are deleted once no usage can reach their period, 111 days after period_starts_at.';
+COMMENT ON TABLE billing.usage_totals IS 'Posted usage positions per customer, currency, pricing period (its start), meter cell and price version: the quantity and stated amount postings took of the event store''s running totals (usage_periods); written only by postings. Retention: rows are deleted two days after their period is last read, 113 days after period_starts_at.';
 COMMENT ON COLUMN billing.usage_totals.cell IS 'The meter''s matrix cell; empty without one.';
 COMMENT ON COLUMN billing.usage_totals.price_id IS 'The immutable price version in force for the usage: posting prices the period''s quantity with its terms, so a later version never re-rates it.';
 COMMENT ON COLUMN billing.usage_totals.quantity IS 'The running total the postings took: the next takes the event store''s total less it.';

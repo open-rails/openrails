@@ -198,7 +198,10 @@ func TestUsageStore(t *testing.T) {
 		failAfterCommit(t, stream)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Error(t, err)
-		balance(t, w.alpha, customer, 997, 3, 1000)
+		// Its usage awaits delivery: the balance waits rather than read less.
+		_, err = invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		requireUnavailable(t, err)
+		balance(t, w.alpha, other, 1000, 0, 1000)
 		require.Equal(t, [4]uint64{}, storeCounts(t, w))
 
 		// A separate stream cannot read an incomplete allowance. Its other
@@ -269,7 +272,8 @@ func TestUsageStore(t *testing.T) {
 		conn.refuse.Store(1 << 20)
 		retry := unitItems(customer, 4, 2)
 		settleUsage(t, w.alpha, stream, retry...)
-		balance(t, w.alpha, customer, 995, 5, 1000)
+		_, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		requireUnavailable(t, err)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 		conn.refuse.Store(0)
 		settleUsage(t, w.alpha, stream, retry...)
@@ -642,7 +646,7 @@ products:
 		require.Zero(t, customerLimit(t, w.alpha, customer, "rolling").Used, "the rolling window passed")
 	})
 
-	t.Run("OR-J24-S52/a-database-with-pending-usage-starts-without-its-store-and-posts-it", func(t *testing.T) {
+	t.Run("OR-J24-S52/a-database-starts-without-its-store-and-its-usage-waits-for-the-store-to-post-once", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
@@ -654,7 +658,8 @@ products:
 		w.engine = nil
 
 		// Without its store the deployment starts: new usage is refused, and
-		// the pending usage is PostgreSQL's: it reads and posts as before.
+		// usage not yet posted is the store's alone, so its customer's
+		// balance and posting wait for it; another balance reads as before.
 		without := w.deps
 		without.ClickHouse = nil
 		degraded, err := openrails.New(ctx, w.cfg, without)
@@ -672,20 +677,38 @@ products:
 		require.Equal(t, 1, applied.ProductsChanged)
 		_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, usageInput(other, "metered", 1))})
 		requireNoStore(t, err)
-		balance(t, client, customer, 800, 200, 1000)
+		_, err = invoke[*billing.Balance](ctx, client, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		requireNoStore(t, err)
 		balance(t, client, other, 500, 0, 500)
-		// The period's end posting needs only PostgreSQL.
 		w.engine = degraded
 		fleet := quietFleet(t, w)
 		nextDay(w)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		require.True(t, runPass(t, fleet), "the period's posting needs the store")
+		require.Empty(t, usageDeductions(t, client, customer))
+		var queued bool
+		require.NoError(t, w.pool.QueryRow(ctx, "SELECT usage_post_due_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+
+			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&queued))
+		require.True(t, queued, "the account stays queued")
+		_, err = client.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: "USD", RatePerHour: 3600})
+		require.NoError(t, err, "running charges need only PostgreSQL")
+		require.NoError(t, fleet.Stop(ctx))
+		require.NoError(t, degraded.Close(context.Background()))
+		w.engine = nil
+
+		// Back with its store, the usage posts once.
+		restored, err := openrails.New(ctx, w.cfg, w.deps)
+		require.NoError(t, err)
+		w.engine = restored
+		client, err = declaredMerchant(restored, "alpha")
+		require.NoError(t, err)
+		fleet = quietFleet(t, w)
+		require.False(t, runPass(t, fleet))
 		balance(t, client, customer, 800, 0, 800)
 		deductions := usageDeductions(t, client, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -200, deductions[0].Amount)
-		_, err = client.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: "USD", RatePerHour: 3600})
-		require.NoError(t, err, "running charges need only PostgreSQL")
-		require.NoError(t, degraded.Close(context.Background()))
+		require.NoError(t, fleet.Stop(ctx))
+		require.NoError(t, restored.Close(context.Background()))
 		w.engine = nil
 
 		// A lost store: an empty one is refused until usage attach records it.
@@ -728,7 +751,8 @@ products:
 		failAfterCommit(t, stream)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: queued})
 		require.Error(t, err)
-		balance(t, a.alpha, customer, 700, 300, 1000)
+		_, err = invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		requireUnavailable(t, err)
 		envelope, delayed := pendingDelivery(t, w, stream)
 		require.Len(t, delayed, 1)
 

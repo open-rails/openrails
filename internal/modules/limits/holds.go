@@ -75,9 +75,10 @@ type Standing struct {
 // Remaining is Capacity - Settled - Held, saturating.
 func (s Standing) Remaining() int64 { return subSat(subSat(s.Capacity, s.Settled), s.Held) }
 
-// SpendFunc is what a customer's usage that occurred in [from, to) cost, in
-// unit (a currency): its charges priced from history, converted.
-type SpendFunc func(ctx context.Context, unit string, from, to time.Time) (int64, error)
+// SpendFunc is what a customer's usage that occurred in each span between
+// consecutive edges cost, in unit (a currency): its charges priced, exactly
+// at each edge while the raw events are kept, converted.
+type SpendFunc func(ctx context.Context, unit string, edges []time.Time) ([]int64, error)
 
 // Holder reads where one customer's limits stand. What usage took of a
 // window is its consumptions' and the event store's (Events, else the one
@@ -181,17 +182,67 @@ func (h Holder) spent(ctx context.Context, c Claim) (int64, error) {
 	if h.Spend == nil {
 		return 0, eventstore.Required("rated spend")
 	}
-	from, to := c.Window.StartsAt, h.Now.Add(SpendSkew)
+	// Usage awaiting delivery is not in the store yet: a read outside intake
+	// waits for it, as Units does.
+	if !h.Exact {
+		if err := usagedelivery.RequireVisible(ctx, h.Q, h.MerchantID, []uuid.UUID{h.CustomerID}); err != nil {
+			return 0, err
+		}
+	}
 	switch c.Reset.Kind {
 	case catalog.ResetRolling:
-		from = RollingFrom(c.Reset.WindowSeconds, h.Now)
+		spans, err := h.Spend(ctx, c.Unit, []time.Time{RollingFrom(c.Reset.WindowSeconds, h.Now), h.Now.Add(SpendSkew)})
+		if err != nil {
+			return 0, err
+		}
+		return spans[0], nil
 	case catalog.ResetRate:
-		from = RateFrom(c.Reset.WindowSeconds, h.Now)
+		// A rate limit drains: its level is read from its buckets' spend.
+		buckets, err := h.spentBuckets(ctx, c, RateFrom(c.Reset.WindowSeconds, h.Now))
+		if err != nil {
+			return 0, err
+		}
+		return RateLevelOf(buckets, c.Capacity, c.Reset.WindowSeconds, h.Now), nil
 	}
+	to := h.Now.Add(SpendSkew)
 	if c.Window.EndsAt != nil && c.Window.EndsAt.Before(to) {
 		to = *c.Window.EndsAt
 	}
-	return h.Spend(ctx, c.Unit, from, to)
+	if !to.After(c.Window.StartsAt) {
+		return 0, nil
+	}
+	spans, err := h.Spend(ctx, c.Unit, []time.Time{c.Window.StartsAt, to})
+	if err != nil {
+		return 0, err
+	}
+	return spans[0], nil
+}
+
+// spentBuckets is what usage cost in each of a rolling or rate claim's
+// buckets from from through now's, the last also taking usage dated up to
+// SpendSkew ahead.
+func (h Holder) spentBuckets(ctx context.Context, c Claim, from time.Time) ([]eventstore.LimitRow, error) {
+	width := BucketWidth(c.Reset.WindowSeconds)
+	edges := []time.Time{from}
+	for at := from.Add(width); !at.After(h.Now); at = at.Add(width) {
+		edges = append(edges, at)
+	}
+	last := edges[len(edges)-1].Add(width)
+	if ahead := h.Now.Add(SpendSkew); ahead.After(last) {
+		last = ahead
+	}
+	edges = append(edges, last)
+	spans, err := h.Spend(ctx, c.Unit, edges)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]eventstore.LimitRow, 0, len(spans))
+	for i, spent := range spans {
+		if spent != 0 {
+			out = append(out, eventstore.LimitRow{CustomerID: billing.CustomerID(h.CustomerID), Key: c.Key, WindowStartsAt: edges[i], Units: spent})
+		}
+	}
+	return out, nil
 }
 
 // SpendSkew is how far past now rated spend reads usage dated ahead.
@@ -305,7 +356,13 @@ func (h Holder) resetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
 // its window; nil when none has usage.
 func (h Holder) rollingResetsAt(ctx context.Context, c Claim) *time.Time {
 	reset := c.Reset
-	buckets, err := h.groupUnits(ctx, c, RollingFrom(reset.WindowSeconds, h.Now), h.Now)
+	var buckets []eventstore.LimitRow
+	var err error
+	if c.Rated {
+		buckets, err = h.spentBuckets(ctx, c, RollingFrom(reset.WindowSeconds, h.Now))
+	} else {
+		buckets, err = h.groupUnits(ctx, c, RollingFrom(reset.WindowSeconds, h.Now), h.Now)
+	}
 	if err != nil {
 		return nil
 	}

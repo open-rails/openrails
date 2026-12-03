@@ -78,22 +78,25 @@ func TestBalanceActions(t *testing.T) {
 		return billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, item)}
 	}
 	t.Run("OR-J25-S40", func(t *testing.T) {
-		t.Run("usage-and-its-alert-commit-together-before-clickhouse", func(t *testing.T) {
+		t.Run("usage-awaiting-delivery-alerts-once-it-is-delivered", func(t *testing.T) {
 			w := setup(t)
 			customer, _ := fundForBalance(t, w, 1000, nil)
 			request := usage(customer, "crossing-usage", 500)
 			failAfterCommit(t, request.StreamID)
 			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", request)
 			require.Error(t, err)
-			balance(t, w.alpha, customer, 500, 500, 1000)
-			checkLowActions(t, w, customer, 1)
+			// Its usage is not in the store yet: the balance waits, and the
+			// alert waits for the delivery.
+			_, err = invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+			requireUnavailable(t, err)
+			checkLowActions(t, w, customer, 0)
 			pendingDelivery := func() bool {
 				var pending bool
 				require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+booksTable(w, "usage_deliveries")+
 					" WHERE merchant_id=$1 AND stream_id=$2)", w.alpha.MerchantID().UUID(), request.StreamID.UUID()).Scan(&pending))
 				return pending
 			}
-			require.True(t, pendingDelivery(), "the delivery commits with settlement and the alert")
+			require.True(t, pendingDelivery(), "the delivery commits with settlement")
 			settleUsage(t, w.alpha, request.StreamID, request.Usage...)
 			require.False(t, pendingDelivery(), "retry delivers the original envelope")
 			balance(t, w.alpha, customer, 500, 500, 1000)

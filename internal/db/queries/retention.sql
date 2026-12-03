@@ -224,8 +224,8 @@ WHERE (s.merchant_id, s.id) IN (
     FOR UPDATE SKIP LOCKED
 );
 
--- A period's posted positions once no usage can reach it
--- (retention.UsageTotals after its start): nothing reads it after.
+-- A period's posted positions two days after it is last read
+-- (retention.UsageTotals after its start).
 -- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
 WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (

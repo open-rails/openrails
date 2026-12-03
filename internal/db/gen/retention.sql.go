@@ -81,8 +81,8 @@ type DeleteClosedUsageTotalsParams struct {
 	RowLimit   int32
 }
 
-// A period's posted positions once no usage can reach it
-// (retention.UsageTotals after its start): nothing reads it after.
+// A period's posted positions two days after it is last read
+// (retention.UsageTotals after its start).
 func (q *Queries) DeleteClosedUsageTotals(ctx context.Context, arg DeleteClosedUsageTotalsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteClosedUsageTotals, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {

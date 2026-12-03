@@ -1565,7 +1565,7 @@ type BillingUsageStream struct {
 	Receipts []byte
 }
 
-// Posted usage positions per customer, currency, pricing period (its start), meter cell and price version: the quantity and stated amount postings took of the event store's running totals (usage_periods); written only by postings. Retention: rows are deleted once no usage can reach their period, 111 days after period_starts_at.
+// Posted usage positions per customer, currency, pricing period (its start), meter cell and price version: the quantity and stated amount postings took of the event store's running totals (usage_periods); written only by postings. Retention: rows are deleted two days after their period is last read, 113 days after period_starts_at.
 type BillingUsageTotal struct {
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID

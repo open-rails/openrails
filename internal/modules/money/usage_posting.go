@@ -31,6 +31,7 @@ import (
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Usage and running charges reach the balance in postings, and are billed on
@@ -142,8 +143,12 @@ type usageAccount struct {
 
 // lockUsage takes the customer's lock and its queued account's (every
 // delivery of the customer's usage finished, and later ones wait), then its
-// draft.
+// draft. Usage awaiting delivery is not in the store yet: a posting would
+// miss it, so it waits (usagedelivery.ErrPending) and retries.
 func (s *MoneyService) lockUsage(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (*usageAccount, error) {
+	if err := usagedelivery.RequireVisible(ctx, q, merchantID, []uuid.UUID{customer}); err != nil {
+		return nil, err
+	}
 	a := &usageAccount{merchant: merchantID, customer: customer, currency: currency, now: s.now()}
 	// The merchant's configuration is read before the balance moves: a first
 	// read loads it on its own connection, which must not wait for this
@@ -179,7 +184,8 @@ func (s *MoneyService) lockUsage(ctx context.Context, q *gen.Queries, merchantID
 // periods that began before it.
 func (s *MoneyService) postUsageTx(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, cut, through time.Time) (bool, error) {
 	if _, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}); errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		// Nothing queued, unless usage awaits delivery: the posting waits.
+		return false, usagedelivery.RequireVisible(ctx, q, merchantID, []uuid.UUID{customer})
 	} else if err != nil {
 		return false, err
 	}
@@ -504,6 +510,12 @@ func (s *MoneyService) usageBefore(ctx context.Context, q *gen.Queries, a *usage
 	store := s.eventStore(q)
 	if store == nil {
 		return out, eventstore.Required("usage posting")
+	}
+	// The raw events of cut's quarter hour are kept EventsKept after they
+	// arrived: a cut older than that takes its quarter hour from its start,
+	// and the rest of it posts after.
+	if bucket := cut.Truncate(eventstore.HistoryBucket); bucket.Before(a.now.Add(-store.EventsKept())) {
+		cut = bucket
 	}
 	rows, err := store.UsageBefore(merchant.WithID(ctx, billing.MerchantID(a.merchant)), billing.CustomerID(a.customer), a.currency, from, cut)
 	if err != nil {

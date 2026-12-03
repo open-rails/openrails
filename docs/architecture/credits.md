@@ -113,7 +113,7 @@ Checks:
 - OR-J22-S62 verifies the current staff grant and read routes and the removal of the manual lot actions.
 
 ### 6. Data lifecycle
-`credit_lots` and `invoices` are permanent. `usage_totals` are deleted after their late usage window closes. Low-balance thresholds live on `customers`, which is state alongside `money_accounts`.
+`credit_lots` and `invoices` are permanent. `usage_totals` are deleted two days after their period is last read (`retention.UsageTotals`). Low-balance thresholds live on `customers`, which is state alongside `money_accounts`.
 
 Checks:
 - Those classes are in `internal/retention/tables.go` and the table comments.

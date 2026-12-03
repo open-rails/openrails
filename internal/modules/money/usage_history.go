@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
@@ -170,18 +171,34 @@ func (s *MoneyService) priceBuckets(ctx context.Context, store *eventstore.Store
 			if err != nil {
 				return err
 			}
-			var delta int64
-			for v, amount := range now {
-				delta = addSat(delta, amount-was[v])
+			// Each version's rows share what its price moved, by quantity (by
+			// stated amount under a dynamic price); what moved of a version
+			// with no row in the bucket (a later version's tiers, as an
+			// earlier one grew) is shared across all of them.
+			bucket := idx[i:j]
+			byVersion := map[uuid.UUID][]int{}
+			for _, n := range bucket {
+				byVersion[rows[n].PriceID] = append(byVersion[rows[n].PriceID], n)
 			}
-			members := idx[i:j]
-			weights := make([]int64, len(members))
-			for m, n := range members {
-				weights[m] = max(rows[n].Quantity, rows[n].Stated)
+			parts := make(map[int]int64, len(bucket))
+			for _, v := range slices.SortedFunc(maps.Keys(now), compareUUID) {
+				members := byVersion[v]
+				if members == nil {
+					members = bucket
+				}
+				weights := make([]int64, len(members))
+				for m, n := range members {
+					weights[m] = rows[n].Quantity
+					if versions.dynamic(rows[n].PriceID) {
+						weights[m] = rows[n].Stated
+					}
+				}
+				for m, part := range share(now[v]-was[v], weights) {
+					parts[members[m]] = addSat(parts[members[m]], part)
+				}
 			}
-			for m, part := range share(delta, weights) {
-				r := &rows[members[m]]
-				r.Amount, r.Discount = max(part, 0), max(-part, 0)
+			for _, n := range bucket {
+				rows[n].Amount, rows[n].Discount = max(parts[n], 0), max(-parts[n], 0)
 			}
 			i = j
 		}
@@ -255,44 +272,111 @@ func LocalDays(zone *time.Location, from, to time.Time) (time.Time, time.Time) {
 }
 
 // RatedSpend prices a customer's usage for its rated-spend limits: what its
-// charges that occurred in [from, to) cost (priced from history by quarter
-// hour, the quarter hour from falls in included), each currency converted
-// into the limit's at rates' quote. A merchant's unit is never rated spend.
+// charges that occurred in each span between consecutive edges cost, each
+// currency converted into the limit's at rates' quote. A merchant's unit is
+// never rated spend.
 func (s *MoneyService) RatedSpend(customer uuid.UUID, rates *fx.Rates) limits.SpendFunc {
-	type span struct{ from, to time.Time }
-	read := map[span]map[string]int64{}
-	return func(ctx context.Context, unit string, from, to time.Time) (int64, error) {
-		k := span{from.UTC().Truncate(eventstore.HistoryBucket), to.UTC()}
-		spent, ok := read[k]
-		if !ok {
-			rows, err := s.UsageBuckets(ctx, eventstore.HistoryFilter{CustomerID: billing.CustomerID(customer), From: k.from, To: k.to})
-			if err != nil {
-				return 0, err
-			}
-			spent = map[string]int64{}
-			for _, r := range rows {
-				if r.Meter != "" && moneyutil.ValidateCurrency(r.Currency) == nil {
-					spent[r.Currency] = addSat(spent[r.Currency], r.Amount)
-				}
-			}
-			read[k] = spent
+	return func(ctx context.Context, unit string, edges []time.Time) ([]int64, error) {
+		spent, err := s.spendSpans(ctx, billing.CustomerID(customer), edges)
+		if err != nil {
+			return nil, err
 		}
-		var out int64
-		for currency, amount := range spent {
-			if currency != unit {
-				if rates == nil {
-					return 0, fmt.Errorf("FX conversion required for %s -> %s", currency, unit)
+		out := make([]int64, len(edges)-1)
+		for currency, amounts := range spent {
+			for i, amount := range amounts {
+				if amount != 0 && currency != unit {
+					if rates == nil {
+						return nil, fmt.Errorf("FX conversion required for %s -> %s", currency, unit)
+					}
+					quote, err := rates.Quote(ctx, currency, unit)
+					if err != nil {
+						return nil, err
+					}
+					if amount, err = fx.ConvertAtRate(currency, unit, amount, quote.Rate); err != nil {
+						return nil, err
+					}
 				}
-				quote, err := rates.Quote(ctx, currency, unit)
-				if err != nil {
-					return 0, err
-				}
-				if amount, err = fx.ConvertAtRate(currency, unit, amount, quote.Rate); err != nil {
-					return 0, err
-				}
+				out[i] = addSat(out[i], amount)
 			}
-			out = addSat(out, amount)
 		}
 		return out, nil
 	}
+}
+
+// spendSpans is what a customer's charges cost in each span between
+// consecutive edges, by currency. History prices whole quarter hours; a
+// quarter hour an edge falls inside is priced from its raw events, span by
+// span, while they are kept (Store.EventsKept). An older edge falls back to
+// its quarter hour's start.
+func (s *MoneyService) spendSpans(ctx context.Context, customer billing.CustomerID, edges []time.Time) (map[string][]int64, error) {
+	if len(edges) < 2 {
+		return nil, fmt.Errorf("rated spend needs a span: %d edges", len(edges))
+	}
+	if _, err := merchant.Require(ctx); err != nil {
+		return nil, err
+	}
+	store := s.db.EventStore()
+	if store == nil {
+		return nil, eventstore.Required("rated spend")
+	}
+	kept := s.now().Add(-store.EventsKept())
+	edges = slices.Clone(edges)
+	var quarters []time.Time
+	for i, e := range edges {
+		e = e.UTC()
+		switch q := e.Truncate(eventstore.HistoryBucket); {
+		case q.Equal(e):
+		case q.Before(kept):
+			e = q
+		case len(quarters) == 0 || !quarters[len(quarters)-1].Equal(q):
+			quarters = append(quarters, q)
+		}
+		edges[i] = e
+	}
+	f := eventstore.HistoryFilter{CustomerID: customer, From: edges[0].Truncate(eventstore.HistoryBucket), To: ceilQuarter(edges[len(edges)-1])}
+	rows, err := store.UsageHistory(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	inside := func(at time.Time) bool { return slices.ContainsFunc(quarters, at.Equal) }
+	rows = slices.DeleteFunc(rows, func(r eventstore.UsageBucket) bool { return inside(r.BucketAt) })
+	raw, err := store.ChargeSpans(ctx, customer, quarters, edges)
+	if err != nil {
+		return nil, err
+	}
+	rows = append(rows, raw...)
+	if err := s.priceBuckets(ctx, store, f, rows); err != nil {
+		return nil, err
+	}
+	out := map[string][]int64{}
+	for _, r := range rows {
+		if r.Meter == "" || r.Amount == 0 || moneyutil.ValidateCurrency(r.Currency) != nil {
+			continue
+		}
+		// The span a row falls in: the last edge at or before it.
+		i, found := slices.BinarySearchFunc(edges, r.BucketAt, time.Time.Compare)
+		if !found {
+			i--
+		}
+		for found && i+1 < len(edges) && edges[i+1].Equal(r.BucketAt) {
+			i++
+		}
+		if i < 0 || i >= len(edges)-1 {
+			continue
+		}
+		if out[r.Currency] == nil {
+			out[r.Currency] = make([]int64, len(edges)-1)
+		}
+		out[r.Currency][i] = addSat(out[r.Currency][i], r.Amount)
+	}
+	return out, nil
+}
+
+// ceilQuarter is the first quarter hour's start at or after at.
+func ceilQuarter(at time.Time) time.Time {
+	q := at.UTC().Truncate(eventstore.HistoryBucket)
+	if q.Before(at) {
+		q = q.Add(eventstore.HistoryBucket)
+	}
+	return q
 }

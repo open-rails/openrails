@@ -584,7 +584,8 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 			}
 			p.limits = append(p.limits, eventstore.UsageLimit{Key: key, WindowStartsAt: w.StartsAt.UTC(), WindowEndsAt: w.EndsAt, Units: units})
 		}
-		if len(defs) == 0 || len(p.units) == 0 {
+		priced := len(p.charges) > 0 && moneyutil.ValidateCurrency(it.Currency) == nil
+		if len(defs) == 0 || len(p.units) == 0 && !priced {
 			continue
 		}
 		// Cache the customer's windows and grants by second. Calendar reset
@@ -607,14 +608,19 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 			windows[k] = current
 		}
 		// Every named-unit limit Windows places takes the usage in its
-		// window; rated spend is priced from history when read.
+		// window. Rated spend counts no units, its usage priced when read,
+		// but priced usage opens its session or first-use window.
 		for _, def := range defs {
 			c, ok := current[def.Key]
-			if !ok || def.Restriction() {
+			if !ok {
 				continue
 			}
 			units := p.units[def.Key]
-			if units == 0 {
+			if def.Restriction() {
+				if units = 0; !priced || !c.Opens && !limits.FirstUse(def.Reset) {
+					continue
+				}
+			} else if units == 0 {
 				continue
 			}
 			if def.Reset.Kind.Calendar() {
@@ -833,9 +839,12 @@ func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *Usa
 			}
 		}
 	}
+	// A failed item's charge reads pending usage as the store holds it:
+	// intake never waits for usage awaiting delivery.
+	stored := s.asStored()
 	for _, f := range b.failed {
 		it := b.items[f.item]
-		if _, _, _, err := s.spendBalanceThenOwedTx(ctx, q, it.Customer, it.Invoker, it.Currency, it.FailedKey, f.amount, true); err != nil {
+		if _, _, _, err := stored.spendBalanceThenOwedTx(ctx, q, it.Customer, it.Invoker, it.Currency, it.FailedKey, f.amount, true); err != nil {
 			return err
 		}
 		if c := (UsageAccount{Customer: it.Customer.UUID(), Currency: it.Currency}); !slices.Contains(b.settled.changed, c) {

@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
@@ -235,6 +236,97 @@ func TestUsageCounting(t *testing.T) {
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 		balance(t, w.alpha, customer, 997, 3, 1000)
 		require.Empty(t, incidentsOf(t, w.alpha, incidents.UsageDeliveryParked, "", ""))
+	})
+
+	t.Run("OR-J24-S110/usage-awaiting-delivery-makes-its-customers-balance-and-lot-expiry-wait-then-counts-once", func(t *testing.T) {
+		w, conn := exactlyOnceWorld(t)
+		customer := billing.CustomerID(uuid.New())
+		expiring, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000,
+			Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
+		require.NoError(t, err)
+		// The store refuses the envelope: its usage awaits delivery.
+		conn.refuse.Store(1 << 20)
+		args, _ := pendingDelivery(t, w, committedStream(t, w, unitItems(customer, 1, 3)))
+		_, err = invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		requireUnavailable(t, err)
+		// At the lapse the expiry would post the usage before it first: it
+		// waits, and the lot stays.
+		fleet := quietFleet(t, w)
+		w.clock.Advance(time.Hour)
+		require.True(t, runPass(t, fleet), "the lapse's posting waits for the usage")
+		grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", expiring[0].ID)
+		require.NoError(t, err)
+		require.Zero(t, grant.ExpiredAmount)
+		// Delivered, the expiry draws the lapsing lot for it, then the rest
+		// expires.
+		conn.refuse.Store(0)
+		require.NoError(t, deliver(t.Context(), w, args))
+		require.False(t, runPass(t, fleet))
+		grant, err = invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", expiring[0].ID)
+		require.NoError(t, err)
+		require.EqualValues(t, 3, grant.SpentAmount)
+		require.EqualValues(t, 997, grant.ExpiredAmount)
+		balance(t, w.alpha, customer, 0, 0, 0)
+	})
+
+	t.Run("OR-J24-S111/posted-positions-outlive-their-periods-read-window-by-a-margin-and-nothing-bills-it-again", func(t *testing.T) {
+		w := newWorld(t, calendarMonthsAtMonthEnd)
+		usageMeter(t, w.alpha, 100)
+		customer, _ := fundedCustomer(t, w)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "posted", 3))...)
+		fleet := startFleet(t, w)
+		nextDay(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 700, 0, 700)
+		positions := func() (n int, start time.Time) {
+			t.Helper()
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*), coalesce(min(period_starts_at), 'epoch') FROM "+pgx.Identifier{w.schema, "usage_totals"}.Sanitize()+
+				" WHERE merchant_id = $1", w.alpha.MerchantID().UUID()).Scan(&n, &start))
+			return n, start
+		}
+		n, start := positions()
+		require.Equal(t, 1, n)
+		// Past the period's read window its total, still in the store, is
+		// read by nothing, and its positions stay the margin longer: a read
+		// on a clock behind the cleanup's never finds the total alone.
+		w.clock.advanceTo(start.Add(retention.UsageReadWindow + time.Hour))
+		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
+		n, _ = positions()
+		require.Equal(t, 1, n, "kept through the margin")
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 700, 0, 700)
+		w.clock.advanceTo(start.Add(retention.UsageTotals + time.Hour))
+		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
+		n, _ = positions()
+		require.Zero(t, n, "deleted past the margin")
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 700, 0, 700)
+		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "the period posted once")
+	})
+
+	t.Run("OR-J24-S112/usage-under-two-price-versions-in-one-bucket-is-priced-each-at-its-own", func(t *testing.T) {
+		w := newWorld(t, earlyInMonth, calendarMonths)
+		_, params := usageMeter(t, w.alpha, 100)
+		customer, _ := fundedCustomer(t, w)
+		stream := newStream()
+		old := usageInput(customer, "old-card", 2)
+		old.Invoker = "old"
+		settleUsage(t, w.alpha, stream, numbered(1, old)...)
+		params.Metered.Pricing.PerUnit.UnitAmount = 300
+		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
+		require.NoError(t, err)
+		next := usageInput(customer, "new-card", 1)
+		next.Invoker = "new"
+		settleUsage(t, w.alpha, stream, numbered(2, next)...)
+		now := w.clock.Now()
+		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker,
+			From: now.Add(-time.Hour), To: now.Add(time.Hour)})
+		require.NoError(t, err)
+		amounts := map[string]int64{}
+		for _, r := range report.Rows {
+			amounts[r.Key] = r.Amount
+		}
+		require.Equal(t, map[string]int64{"old": 200, "new": 300}, amounts, "each invoker's usage at its own version's price")
 	})
 
 	t.Run("OR-J26-S85/an-anchor-moved-again-and-again-ends-its-period-within-62-days-of-its-start", func(t *testing.T) {

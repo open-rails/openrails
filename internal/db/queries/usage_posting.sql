@@ -6,28 +6,30 @@
 -- (usage_invoices.sql).
 
 -- name: QueueUsagePosting :exec
--- Customers' usage in a currency is queued for posting by the transaction
--- that saw the event store take it, in customer order, and a running
--- charge's start its customer: the earliest due date wins.
+-- Accounts' usage is queued for posting by the transaction that saw the
+-- event store take it, and a running charge's start its account, in
+-- (customer, currency) order, the one every transaction locks money accounts
+-- in: the earliest due date wins.
 INSERT INTO billing.money_accounts AS u (merchant_id, customer_id, currency, usage_post_due_at, created_at, updated_at)
-SELECT sqlc.arg(merchant_id)::uuid, m.customer_id, sqlc.arg(currency)::text, m.due_at, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
-FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(due_ats)::timestamptz[]) AS m(customer_id, due_at)
-ORDER BY m.customer_id
+SELECT sqlc.arg(merchant_id)::uuid, m.customer_id, m.currency, m.due_at, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[], sqlc.arg(due_ats)::timestamptz[]) AS m(customer_id, currency, due_at)
+ORDER BY m.customer_id, m.currency
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
     usage_post_due_at = LEAST(u.usage_post_due_at, EXCLUDED.usage_post_due_at), usage_post_checked_at = NULL, updated_at = EXCLUDED.updated_at;
 
 -- name: ShareUsagePosting :many
--- A delivery's hold on the queued accounts of its customers in a currency,
--- taken before the event store takes its usage and kept until it commits: a
+-- A delivery's hold on its queued accounts, taken in (customer, currency)
+-- order before the event store takes its usage and kept until it commits: a
 -- posting, which locks the account FOR UPDATE, waits for every delivery that
 -- may have stored usage, and later deliveries store theirs after it commits,
 -- then queue the account again. Deliveries and spends never wait on each
 -- other here.
-SELECT customer_id, usage_post_due_at::timestamptz AS due_at, (usage_post_checked_at IS NOT NULL)::boolean AS checked FROM billing.money_accounts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND usage_post_due_at IS NOT NULL
-ORDER BY customer_id
-FOR KEY SHARE;
+SELECT a.customer_id, a.currency, a.usage_post_due_at::timestamptz AS due_at, (a.usage_post_checked_at IS NOT NULL)::boolean AS checked
+FROM billing.money_accounts a
+JOIN unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[]) AS m(customer_id, currency) ON a.customer_id = m.customer_id AND a.currency = m.currency
+WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.usage_post_due_at IS NOT NULL
+ORDER BY a.customer_id, a.currency
+FOR KEY SHARE OF a;
 
 -- name: LockUsagePosting :one
 -- FOR UPDATE: it waits for the deliveries holding the account by key share.

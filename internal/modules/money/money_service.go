@@ -71,6 +71,11 @@ type MoneyService struct {
 	clock                 clockwork.Clock
 	// posting is set on the service a usage posting's ledger write runs on.
 	posting *ledgerPosting
+	// known is pending usage a batch already read, by account.
+	known map[UsageAccount]int64
+	// stored reads pending usage as the store holds it, without waiting for
+	// usage awaiting delivery (asStored).
+	stored bool
 }
 
 func NewMoneyService(database *db.DB, clocks ...clockwork.Clock) *MoneyService {

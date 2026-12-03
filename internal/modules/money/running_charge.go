@@ -199,8 +199,8 @@ func queueRunningCharge(ctx context.Context, q *gen.Queries, merchantID, custome
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
-	return q.QueueUsagePosting(ctx, gen.QueueUsagePostingParams{MerchantID: merchantID, Currency: currency, Now: now,
-		CustomerIds: []uuid.UUID{customer}, DueAts: []time.Time{due}})
+	return q.QueueUsagePosting(ctx, gen.QueueUsagePostingParams{MerchantID: merchantID, Now: now,
+		CustomerIds: []uuid.UUID{customer}, Currencies: []string{currency}, DueAts: []time.Time{due}})
 }
 
 // replayRunningChargeStart answers a repeated start with the charge as it

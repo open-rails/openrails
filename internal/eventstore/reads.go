@@ -237,13 +237,13 @@ func (s *Store) UsageEvents(ctx context.Context, f HistoryFilter) ([]UsageBucket
 	}
 	at := "toDateTime(occurred_at, 'UTC')"
 	sql := `SELECT customer_id, ` + f.bucket(at) + ` AS b, currency, event_type, '' AS meter, '' AS cell, toUUID('00000000-0000-0000-0000-000000000000') AS price_id,
-       toDateTime64(0, 6, 'UTC') AS period, invoker, toInt64(count()), toInt128(0), toInt128(sum(ifNull(stated, 0))), toInt64(countIf(outcome = 'failed')),
+       toDateTime64(0, 6, 'UTC') AS period, invoker, toInt64(count()), toInt128(0), sum(toInt128(ifNull(stated, 0))), toInt64(countIf(outcome = 'failed')),
        sum(charged), sum(forgiven)
 FROM {database}.usage_events FINAL WHERE ` + f.where(mid, "occurred_at") + `
 GROUP BY customer_id, b, currency, event_type, invoker
 UNION ALL
 SELECT customer_id, ` + f.bucket(at) + ` AS b, currency, event_type, charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id,
-       period_starts_at AS period, invoker, toInt64(count()), toInt128(sum(charges.quantity)), toInt128(sum(charges.stated)), toInt64(0), toInt64(0), toInt64(0)
+       period_starts_at AS period, invoker, toInt64(count()), sum(toInt128(charges.quantity)), sum(toInt128(charges.stated)), toInt64(0), toInt64(0), toInt64(0)
 FROM {database}.usage_events FINAL ARRAY JOIN charges WHERE ` + f.where(mid, "occurred_at") + `
 GROUP BY customer_id, b, currency, event_type, meter, cell, price_id, period, invoker`
 	return s.buckets(ctx, "read usage events", f, sql)
@@ -298,10 +298,43 @@ GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`,
 	return s.periodRows(ctx, "read usage periods", sql)
 }
 
+// ChargeSpans are one customer's charges in the raw usage events of the
+// quarter hours starting at quarters, deduplicated, summed by quarter hour,
+// span between edges (sorted) and meter cell, price version and pricing
+// period: what a read prices within a quarter hour, back EventsKept. A row's
+// BucketAt is the later of its quarter hour's start and its span's first
+// edge.
+func (s *Store) ChargeSpans(ctx context.Context, customer billing.CustomerID, quarters, edges []time.Time) ([]UsageBucket, error) {
+	if len(quarters) == 0 || len(edges) == 0 {
+		return nil, nil
+	}
+	mid, err := s.merchant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list := func(ts []time.Time) string {
+		out := make([]string, len(ts))
+		for i, t := range ts {
+			out[i] = timeLiteral(t)
+		}
+		return strings.Join(out, ", ")
+	}
+	quarter, e := "toDateTime64(toStartOfFifteenMinutes(occurred_at), 6, 'UTC')", "["+list(edges)+"]"
+	sql := fmt.Sprintf(`SELECT customer_id, greatest(%[1]s, arrayElement(%[2]s, arrayCount(x -> x <= occurred_at, %[2]s))) AS b, currency, '',
+       charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id, period_starts_at, '', toInt64(count()),
+       sum(toInt128(charges.quantity)), sum(toInt128(charges.stated)), toInt64(0), toInt64(0), toInt64(0)
+FROM {database}.usage_events FINAL ARRAY JOIN charges
+WHERE merchant_id = %[3]s AND customer_id = %[4]s AND occurred_at >= %[5]s AND occurred_at < %[6]s AND %[1]s IN (%[7]s)
+GROUP BY customer_id, b, currency, meter, cell, price_id, period_starts_at`,
+		quarter, e, mid, uuidLiteral(uuid.UUID(customer)), timeLiteral(quarters[0]), timeLiteral(quarters[len(quarters)-1].Add(HistoryBucket)), list(quarters))
+	return s.buckets(ctx, "read usage charges", HistoryFilter{}, sql)
+}
+
 // UsageBefore is what of one customer's usage in a currency, in the pricing
 // periods that start at or after periodsFrom, occurred before at: history's
-// quarter hours before at's, and raw events of the quarter hour at falls in
-// (which must still be kept).
+// quarter hours before at's, and raw events of the quarter hour at falls in,
+// which must still be kept (EventsKept): a caller cuts an older at to its
+// quarter hour.
 func (s *Store) UsageBefore(ctx context.Context, customer billing.CustomerID, currency string, periodsFrom, at time.Time) ([]PeriodUsage, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
@@ -320,7 +353,7 @@ GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`, where,
 		return out, err
 	}
 	sql = fmt.Sprintf(`SELECT customer_id, currency, period_starts_at, charges.meter AS meter, charges.cell AS cell,
-       charges.price_id AS price_id, toInt128(sum(charges.quantity)), toInt128(sum(charges.stated))
+       charges.price_id AS price_id, sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
 FROM {database}.usage_events FINAL ARRAY JOIN charges
 WHERE %s AND occurred_at >= %s AND occurred_at < %s
 GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`, where, timeLiteral(bucket), timeLiteral(at))
