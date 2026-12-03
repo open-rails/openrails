@@ -6966,6 +6966,11 @@
       "id": "OR-J22-S301",
       "journey": "J22",
       "name": "A spend replayed at its key after the lot it drew emptied is that spend: it draws no other lot, and the balance moves once"
+    },
+    {
+      "id": "OR-J15-S302",
+      "journey": "J15",
+      "name": "A Stripe subscription paid and canceled before its first converge lands with its paid charge recorded once, then ends as Stripe ended it"
     }
   ]
 }

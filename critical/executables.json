@@ -4461,6 +4461,9 @@
     ],
     "OR-J22-S301": [
       "TestConcurrentRepairs/OR-J22-S301/a-spend-replayed-at-its-key-after-its-lot-emptied-draws-nothing-more"
+    ],
+    "OR-J15-S302": [
+      "TestConcurrentRepairs/OR-J15-S302/a-stripe-signup-canceled-before-its-first-converge-keeps-its-paid-charge"
     ]
   }
 }

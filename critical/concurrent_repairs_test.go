@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	riverjobs "github.com/open-rails/openrails/internal/river"
+	"github.com/open-rails/openrails/internal/stripemock"
 )
 
 // Repairs and provider facts that race another replica's write of the same
@@ -178,5 +179,28 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "balance_transactions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND customer_id = $2 AND type = 'spend' AND source_id = $3", w.alpha.MerchantID().UUID(), customer.UUID(), key.SourceID).Scan(&legs))
 		require.Equal(t, 1, legs, "one leg, from the lot the spend drew")
+	})
+	t.Run("OR-J15-S302/a-stripe-signup-canceled-before-its-first-converge-keeps-its-paid-charge", func(t *testing.T) {
+		tw := newTrailWorld(t, "stripe")
+		tw.stripe.AddProduct("prod_gold", "Gold")
+		tw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
+		tw.mapStripe(t, tw.stripeProduct(t, "gold", "member:gold"), "stripe-gold", "price_gold")
+		start := tw.clock.Now().Add(-time.Hour)
+		customer := tw.stripe.AddCustomer(tw.alice.Email, "Alice", nil)
+		sub := tw.stripe.AddSubscription(customer, "pm_alice", "price_gold", 1500, start, start.AddDate(0, 1, 0))
+		tw.stripe.TagSubscription(sub, "user_id", tw.alice.ID, start)
+		// She cancels at Stripe inside the debounce of her paid signup's
+		// converge: its first read sees it paid and already canceled.
+		tw.stripe.CancelSubscription(sub)
+		tw.invoicePaid(t, sub)
+		completedOnce(t, tw.fleet, kindConverge)
+
+		payments, err := tw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
+		require.NoError(t, err)
+		require.Len(t, payments.Items, 1, "the charge she paid is recorded")
+		require.EqualValues(t, 15_000_000, payments.Items[0].Amount)
+		subs := tw.subscriptions(t, customerOf(tw.alice))
+		require.Len(t, subs, 1, "her subscription is recorded")
+		require.Equal(t, billing.SubscriptionCanceled, subs[0].Status, "as Stripe ended it")
 	})
 }
