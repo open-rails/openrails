@@ -160,9 +160,9 @@ func (g *Gate) admitStrict(ctx context.Context, p billing.AdmitParams) (*Ticket,
 	if err != nil {
 		return nil, err
 	}
-	if out.ReleasedAt != nil {
+	if out.ReversedAt != nil {
 		return nil, &billing.StatusError{Status: http.StatusConflict, ErrorDetails: billing.ErrorDetails{Type: billing.ErrorTypeInvalidRequest, Code: billing.CodeResourceConflict,
-			Message: "this request's units were released: admit a retry under a new request id"}}
+			Message: "this request's consumption was reversed: admit a retry under a new request id"}}
 	}
 	t := &Ticket{gate: g, params: p, consumption: out.ID}
 	if out.Refusal != nil {

@@ -259,8 +259,8 @@ func (e *env) syncAll(ctx context.Context, c *openrails.Client, stream billing.U
 	for len(items) > 0 {
 		batch := items[:min(len(items), billing.MaxSyncUsageItems)]
 		start := time.Now()
-		var res billing.SyncLeasesResult
-		err := engine.Send(ctx, c, "POST /v1/app/leases/sync", nil, "", billing.SyncLeasesParams{LeaseID: lease, Usage: batch}, &res)
+		var res billing.SyncUsageResult
+		err := engine.Send(ctx, c, "POST /v1/app/usage/sync", nil, "", billing.SyncUsageParams{StreamID: stream, Usage: batch}, &res)
 		if err != nil {
 			return err
 		}
