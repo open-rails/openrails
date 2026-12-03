@@ -4713,6 +4713,12 @@
     ],
     "OR-J64-S07": [
       "TestTimeConsistency/OR-J64-S07/a-ccbill-voids-reversal-is-dated-by-the-business-clock"
+    ],
+    "OR-J28-S26": [
+      "TestWebhookAccountClasses/OR-J28-S26/a-ccbill-account-another-merchant-holds-in-the-other-class-is-refused-archived-or-superseded/archived",
+      "TestWebhookAccountClasses/OR-J28-S26/a-ccbill-account-another-merchant-holds-in-the-other-class-is-refused-archived-or-superseded/superseded",
+      "TestWebhookAccountClasses/OR-J28-S26/a-ccbill-account-another-merchant-holds-in-the-other-class-is-refused-archived-or-superseded/undeclared",
+      "TestWebhookAccountClasses/OR-J28-S26/a-ccbill-account-another-merchant-holds-in-the-other-class-is-refused-archived-or-superseded"
     ]
   }
 }

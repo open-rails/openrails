@@ -481,10 +481,9 @@ func PspID(rail, environment, accountID string) uuid.UUID {
 // is unclaimed or already this merchant's.
 //
 // A webhook names an account in neither money class, so a new claim is also
-// refused while another merchant's current PSP holds the account in the other
-// class. A superseded or archived one does not hold it: rows are never
-// deleted, and a squatted or retired account must not block its owner for
-// good. A merchant's own live and non-live PSPs may share an account.
+// refused while another merchant's PSP holds the account in the other class
+// (holdsOtherClass). A merchant's own live and non-live PSPs may share an
+// account.
 //
 // The ownership question is global by definition, so it goes through the
 // cross-merchant directory lookup (resolvePSPOwner). Reading psps directly on
@@ -517,14 +516,28 @@ func (s *Service) AssertPSPUnowned(ctx context.Context, q *gen.Queries, merchant
 	if err != nil || !found || uuid.UUID(other.MerchantID) == merchantID {
 		return err
 	}
-	current, err := s.pspCurrent(ctx, other)
+	held, err := s.holdsOtherClass(ctx, other)
 	if err != nil {
 		return err
 	}
-	if current {
+	if held {
 		return fmt.Errorf("PSP %s:%s (%s): %w", other.Rail, other.AccountID, other.Environment, ErrPSPOwnedByAnotherMerchant)
 	}
 	return nil
+}
+
+// holdsOtherClass reports whether another merchant's PSP in the other money
+// class holds its account. A signed rail's delivery verifies only under its
+// own PSP's secret, so there only a current PSP holds it: a squatted or
+// retired account must not block its owner for good. A CCBill postback is
+// signed by nothing and names no class, and every PSP of the account,
+// archived and superseded ones included, is a candidate for its
+// subscriptions' postbacks, so any of them holds it.
+func (s *Service) holdsOtherClass(ctx context.Context, p PSPIdentity) (bool, error) {
+	if p.Rail == string(models.RailCCBill) {
+		return true, nil
+	}
+	return s.pspCurrent(ctx, p)
 }
 
 // pspCurrent reports whether another merchant's PSP takes work: not

@@ -3470,7 +3470,7 @@
     {
       "id": "OR-J28-S13",
       "journey": "J28",
-      "name": "A CCBill account another merchant archived, or holds only in the other money class, is declarable: only a current PSP of an unretired merchant in the same class holds it"
+      "name": "Another subaccount of a CCBill account another merchant archived, or holds only in the other money class, is declarable: only a current PSP of an unretired merchant in the same class holds the client account"
     },
     {
       "id": "OR-J28-S14",
@@ -7376,6 +7376,11 @@
       "id": "OR-J64-S07",
       "journey": "J64",
       "name": "A CCBill void's reversal is dated by the business clock, not the wall clock"
+    },
+    {
+      "id": "OR-J28-S26",
+      "journey": "J28",
+      "name": "A CCBill account another merchant's PSP holds in the other money class is refused whether that PSP is current, archived, superseded or undeclared: a CCBill postback is signed by nothing and names no class, so the draining owner keeps taking its tokenless postbacks and no other merchant takes them"
     }
   ]
 }
