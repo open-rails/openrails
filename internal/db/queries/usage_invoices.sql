@@ -366,7 +366,7 @@ LIMIT sqlc.arg(page_size)::int;
 SELECT p.* FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id AND o.origin = 'usage'
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid
-  AND p.transaction_id = sqlc.arg(transaction_id)::text
+  AND p.transaction_id = sqlc.arg(transaction_id)::text AND p.deleted_at IS NULL
 LIMIT 2;
 
 -- name: UsageRecoveryHasOtherPayment :one
