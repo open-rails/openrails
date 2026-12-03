@@ -280,7 +280,7 @@ func TestCardGuard(t *testing.T) {
 		}
 		require.ElementsMatch(t, references, found)
 		require.NotEmpty(t, archiveBytes(t, iw.alphaRemote), "archive validation must accept the same provider references")
-		for _, field := range []string{"typed-reference", "cancel-type", "contact"} {
+		for _, field := range []string{"typed-reference", "cancel-type", "contact", "method-source"} {
 			t.Run(field, func(t *testing.T) {
 				refused := book
 				refused.Subscriptions = []billing.DeclaredSubscription{book.Subscriptions[0]}
@@ -294,6 +294,8 @@ func TestCardGuard(t *testing.T) {
 					refused.Subscriptions[0].End.CancelType = "5200-0000-0000-0007"
 				case "contact":
 					refused.Customers = []billing.DeclaredCustomer{{Customer: customer, Contact: &billing.DeclaredContact{Name: "card 5200 0000 0000 0007"}}}
+				case "method-source":
+					refused.PaymentMethods = []billing.DeclaredPaymentMethod{{SourceID: "5200000000000007", Customer: customer, Rail: billing.RailCCBill, RailCustomerRef: "not-a-card", RailMethodRef: "not-a-card"}}
 				}
 				_, err := iw.alphaRemote.Merchant().Import(t.Context(), refused)
 				require.Error(t, err)

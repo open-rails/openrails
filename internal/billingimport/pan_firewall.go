@@ -51,7 +51,7 @@ func rejectDeclaredPANs(book DeclaredBilling) error {
 		}
 	}
 	for i, method := range book.PaymentMethods {
-		if err := scan(fmt.Sprintf("payment_methods[%d]", i), string(method.Rail), method.PSP.Key, method.RailCustomerRef, method.RailMethodRef); err != nil {
+		if err := scan(fmt.Sprintf("payment_methods[%d]", i), method.SourceID, string(method.Rail), method.PSP.Key, method.RailCustomerRef, method.RailMethodRef); err != nil {
 			return err
 		}
 	}
