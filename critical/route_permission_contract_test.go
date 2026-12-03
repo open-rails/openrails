@@ -559,6 +559,15 @@ func TestDirectoryAuthority(t *testing.T) {
 				a.alpha.MerchantID().UUID(), target.String()).Scan(&issuer, &actor, &state))
 			return issuer, actor, state
 		}
+		// The key an erasure names: audit only, beside the principal whose
+		// allowance it spends.
+		credential := func(target billing.CustomerID) string {
+			t.Helper()
+			var key string
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT credential FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE merchant_id = $1 AND kind = 'erase_contact' AND target = $2 ORDER BY admission_sequence DESC LIMIT 1",
+				a.alpha.MerchantID().UUID(), target.String()).Scan(&key))
+			return key
+		}
 		contact := func(id billing.CustomerID) *billing.CustomerContact {
 			t.Helper()
 			customer, err := a.alpha.GetCustomer(t.Context(), id)
@@ -603,13 +612,16 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.Equal(t, issuer, trigger.Issuer)
 		require.Equal(t, actor, trigger.ID)
 		require.Equal(t, users[2].String(), target)
-		// Another application is under the same merchant hold: its erasure
-		// waits too.
+		// Another key is under the same merchant hold: its erasure waits too.
+		// A merchant's keys are one principal; each erasure names the key
+		// that asked.
 		other := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "other-erasure", billing.MerchantCustomerManage))
 		require.NoError(t, other.EraseCustomer(t.Context(), users[3]))
 		_, otherActor, state := erasure(users[3])
 		require.Equal(t, "reserved", state)
-		require.NotEqual(t, actor, otherActor)
+		require.Equal(t, actor, otherActor, "a merchant's keys are one principal")
+		otherKey := credential(users[3])
+		require.NotEqual(t, credential(users[2]), otherKey, "each erasure names its own key")
 
 		// Two actors' access revocations fit the merchant's quota, which
 		// erasures do not spend. The third trips its breaker.
@@ -647,8 +659,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		}, 30*time.Second, 100*time.Millisecond, "the queue drains once the hold is cleared")
 		require.Nil(t, contact(users[2]))
 		require.Nil(t, contact(users[3]))
-		_, ranAs, _ := erasure(users[3])
-		require.Equal(t, otherActor, ranAs)
+		require.Equal(t, otherKey, credential(users[3]), "the drained erasure keeps the key that asked")
 		stored, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
 		require.NoError(t, err)
 		require.NotNil(t, stored.Items[0].ClearedAt)
