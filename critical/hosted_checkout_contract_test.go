@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -283,4 +284,42 @@ func TestHostedCheckout(t *testing.T) {
 		_, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 	})
+	t.Run("OR-J03-S10/a-checkout-pay-urls-limit-is-its-own", func(t *testing.T) {
+		var page *httptest.Server
+		a, _ := newPaymentWorld(t, func(w *world) {
+			// The address limit is off; each pay URL's own limit stays on.
+			w.cfg.RateLimits.Purchase = &billing.RateLimit{}
+			page = declareCheckoutPage(t, &w.cfg, &w.deps)
+		})
+		serveCheckoutPage(t, page, a.engine)
+		busy, busySecret := checkoutPayURL(t, a, "busy-link", customerOf(a.alice), hostProduct(t, a.alpha, "busy-link"))
+		quiet, quietSecret := checkoutPayURL(t, a, "quiet-link", customerOf(a.bob), hostProduct(t, a.alpha, "quiet-link"))
+		confirm := func(id billing.CheckoutSessionID, secret string) (int, []byte) {
+			status, _, raw := hostPageRequest(t, page, http.MethodPost, "/v1/me/checkout-sessions/"+id.String()+"/confirm", secret, map[string]any{})
+			return status, raw
+		}
+		for i := range middleware.PayURLPaysPerMinute {
+			status, raw := confirm(busy, busySecret)
+			require.NotEqual(t, http.StatusTooManyRequests, status, "request %d: %s", i+1, raw)
+		}
+		status, raw := confirm(busy, busySecret)
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
+		status, raw = confirm(quiet, quietSecret)
+		require.NotEqual(t, http.StatusTooManyRequests, status, "another buyer's link counts on its own: %s", raw)
+	})
+}
+
+// checkoutPayURL is a checkout of price for customer that alpha's backend
+// made with a pay URL, and the URL's secret.
+func checkoutPayURL(t *testing.T, a *authorityWorld, key string, customer billing.CustomerID, price *billing.Price) (billing.CheckoutSessionID, string) {
+	t.Helper()
+	session, err := a.alphaRemote.Checkouts().Create(t.Context(), key, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
+		PayURL: &billing.CheckoutPayURLParams{SuccessURL: alphaSite + "/done?session={CHECKOUT_SESSION_ID}"}})
+	require.NoError(t, err)
+	require.NotNil(t, session.PayURL)
+	address, err := url.Parse(*session.PayURL)
+	require.NoError(t, err)
+	require.NotEmpty(t, address.Fragment)
+	return session.ID, address.Fragment
 }
