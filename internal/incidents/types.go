@@ -157,7 +157,7 @@ var registry = []Type{
 		Fix: operator + "read the provider's terms for the subscriptions named and correct the price or the provider's schedule."},
 	{Name: ImportReview, Label: "Imported subscriptions to review", Severity: Medium, Resolver: ByCondition, Exclusive: true,
 		Fix: operator + "review the import's records: place what no read can, decide each conflict, then apply."},
-	{Name: ChargeUnexpected, Label: "Customer charged more than owed", Severity: Critical, Resolver: ByPerson,
+	{Name: ChargeUnexpected, Label: "Customer charged more than owed", Severity: High, Resolver: ByPerson,
 		Fix:     operator + "refund the excess or keep it on the customer's balance, then resolve it.",
 		Actions: []Action{ActionRefundCharge}},
 	{Name: BillingDuplicate, Label: "Customer billed twice", Severity: Critical, Resolver: ByCondition,

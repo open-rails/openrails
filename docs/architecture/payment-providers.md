@@ -360,7 +360,7 @@ Checks:
 
 Critical scenarios:
 
-- J06: OR-J06-S01 to S05, S09, S30, S31, S60 to S64 (`TestPSPControls`, `TestStripeWebhookDueWork`), S07 (`TestBackgroundJobs`), S08 (`TestPSPPostureArming`), S65 (`TestDueWork`).
+- J06: OR-J06-S01 to S05, S09, S30, S31, S60 to S63 (`TestPSPControls`, `TestStripeWebhookDueWork`), S07 (`TestBackgroundJobs`), S08 (`TestPSPPostureArming`), S65 (`TestDueWork`).
 - J10: OR-J10-S01, S03, S04 (`TestPaymentReplay`), S02 (`TestCheckoutBoundaries`), S05 (`TestInvoicePaymentReceipts`).
 - J11: OR-J11-S01, S02 (`TestProviderRecovery`), S04 (`TestUnresolvedRouting`).
 - J15: OR-J15-S99 (`TestPSPHolds`): a recovery read of a PSP without credentials waits on them, logs once and runs when the key is added; OR-J15-S01 to S04, S76 (`TestNMIRecovery`), S06, S07 (`TestVerificationBinding`), S08 to S15, S17 to S21 (`TestProviderTrailing`), S30 (`TestBackgroundJobs`), S70, S72 (`TestDueWork`), S71 (`TestNMIRoster`), S81, S82 (`TestNMIPacing`), S122 (`TestRecordedRenewals`).

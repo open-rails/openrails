@@ -121,7 +121,7 @@ func refundLate(ctx context.Context, d *db.DB, payment *models.Payment, lines []
 	if err != nil {
 		return err
 	}
-	_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: mid.UUID(), Type: incidents.ChargeUnexpected, Subject: subject,
+	_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: mid.UUID(), Type: incidents.ChargeUnexpected, Subject: subject, Severity: incidents.Critical,
 		Action: action, Evidence: raw}, incidents.Item{Key: payment.ID.String(), Body: raw})
 	return err
 }
