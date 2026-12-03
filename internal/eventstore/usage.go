@@ -94,6 +94,9 @@ func (s *Store) InsertUsage(ctx context.Context, token string, events []UsageEve
 	if token == "" {
 		return errors.New("eventstore: a usage insert needs its deduplication token")
 	}
+	if err := s.Availability(); err != nil {
+		return err
+	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -105,7 +108,7 @@ func (s *Store) InsertUsage(ctx context.Context, token string, events []UsageEve
 	}))
 	batch, err := s.conn.PrepareBatch(ctx, s.resolve(insertUsage))
 	if err != nil {
-		return fail("prepare usage insert", err)
+		return s.fail(ctx, "prepare usage insert", err)
 	}
 	defer func() { _ = batch.Abort() }()
 	for _, e := range events {
@@ -122,12 +125,29 @@ func (s *Store) InsertUsage(ctx context.Context, token string, events []UsageEve
 			return fmt.Errorf("eventstore: usage event %s: %w", e.EventID, err)
 		}
 	}
-	return fail("insert usage", batch.Send())
+	return s.fail(ctx, "insert usage", batch.Send())
 }
 
-// Ping reports whether the store answers now.
+// Ping checks the connection for a caller without changing shared health.
 func (s *Store) Ping(ctx context.Context) error {
 	return fail("ping", s.conn.Ping(ctx))
+}
+
+// ProbeAvailability records the health monitor's probe and verifies the
+// identity of a recovering store before usage can resume.
+func (s *Store) ProbeAvailability(ctx context.Context) error {
+	err := s.conn.Ping(ctx)
+	if err == nil && s.down.Load() {
+		var id uuid.UUID
+		id, err = s.identity(ctx)
+		if err == nil && id != s.id {
+			err = fmt.Errorf("connected to event store %s, expected %s", id, s.id)
+		}
+	}
+	if ctx.Err() != context.Canceled {
+		s.down.Store(err != nil)
+	}
+	return fail("ping", err)
 }
 
 type charges struct {

@@ -37,19 +37,30 @@ func fail(what string, err error) error {
 	return errors.Join(ErrUnavailable, fmt.Errorf("eventstore: %s: %w", what, err))
 }
 
+func (s *Store) fail(ctx context.Context, what string, err error) error {
+	wrapped := fail(what, err)
+	if errors.Is(wrapped, ErrUnavailable) && ctx.Err() == nil {
+		s.markDown()
+	}
+	return wrapped
+}
+
 // query runs a read on the context's merchant, scanning each row.
 func (s *Store) query(ctx context.Context, what, sql string, scan func(rows interface{ Scan(...any) error }) error) error {
+	if err := s.Availability(); err != nil {
+		return err
+	}
 	rows, err := s.conn.Query(ctx, s.resolve(sql))
 	if err != nil {
-		return fail(what, err)
+		return s.fail(ctx, what, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		if err := scan(rows); err != nil {
-			return fail(what, err)
+			return s.fail(ctx, what, err)
 		}
 	}
-	return fail(what, rows.Err())
+	return s.fail(ctx, what, rows.Err())
 }
 
 func (s *Store) merchant(ctx context.Context) (string, error) {
