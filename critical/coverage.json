@@ -6981,6 +6981,11 @@
       "id": "OR-J34-S301",
       "journey": "J34",
       "name": "Read batches on two replicas within one hour, each within one pass's cancellation cap, share the merchant's hourly cap: the second is held with pull.cancellation.capped and the next hour admits it"
+    },
+    {
+      "id": "OR-J12-S201",
+      "journey": "J12",
+      "name": "An account update held by readonly writes past the vault's 24-hour idempotency window ends unsent when writes return: the vault never hears its key again"
     }
   ]
 }

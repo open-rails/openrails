@@ -40,6 +40,10 @@ const TypeAccountUpdater = "account_updater"
 // would be a second billed request, so the intent expires instead.
 const accountUpdaterWindow = 24 * time.Hour
 
+// accountUpdaterSendMargin keeps a send clear of the window's end: the call
+// and its retries take time.
+const accountUpdaterSendMargin = 10 * time.Minute
+
 // Operator findings the account updater raises.
 const (
 	// FindingAccountUpdaterUnauthorized: the vault refused the merchant's
@@ -257,6 +261,13 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	p, err := decodeAccountUpdaterPayload(in)
 	if err != nil {
 		return intents.Terminal(err.Error())
+	}
+	// The vault holds the request's key 24 hours from its first send, which
+	// is no earlier than the request: past that the key is a new, billed
+	// request. An attempt held past it (a hold keeps the attempt, so expiry
+	// does not end it) ends unsent; the card's next request asks again.
+	if !workerNow(h.Clock).Before(in.CreatedAt.Add(accountUpdaterWindow - accountUpdaterSendMargin)) {
+		return intents.Terminal("the vault's idempotency window for this request has closed; nothing was sent")
 	}
 	m, ok, err := h.method(ctx, p)
 	if err != nil {

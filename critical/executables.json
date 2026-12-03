@@ -4470,6 +4470,9 @@
     ],
     "OR-J34-S301": [
       "TestConcurrentRepairs/OR-J34-S301/read-batches-on-two-replicas-in-one-hour-share-the-merchants-cancellation-cap"
+    ],
+    "OR-J12-S201": [
+      "TestConcurrency/OR-J12-S201/an-account-update-held-past-the-vaults-key-window-is-never-sent-again"
     ]
   }
 }

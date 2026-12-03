@@ -82,6 +82,7 @@ func TestConcurrency(t *testing.T) {
 	t.Run("OR-J15-S201/an-nmi-read-leaves-a-sale-its-operation-is-completing-to-that-operation", nmiReadDefersInFlightSale)
 	t.Run("OR-J18-S201/nmi-schedule-writers-run-one-at-a-time", nmiScheduleWritersSerialize)
 	t.Run("OR-J17-S201/a-resume-waits-out-an-nmi-delete-already-underway", resumeWaitsOutDelete)
+	t.Run("OR-J12-S201/an-account-update-held-past-the-vaults-key-window-is-never-sent-again", accountUpdateHeldPastWindow)
 	t.Run("OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released", stripeRefundKeyInUse)
 	t.Run("OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent", chargebackReleasesHeldRefund)
 }
@@ -533,4 +534,39 @@ func resumeWaitsOutDelete(t *testing.T) {
 	status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	subscriptionState(t, a, sub.ID, "canceled")
+}
+
+// An ahead-of-renewal account update is throttled by the vault, then held by
+// readonly writes, which keep its attempt. Writes return a day later: past
+// the vault's 24-hour key window the same key would be a new billed request,
+// so the operation ends unsent and the vault never hears that key again.
+func accountUpdateHeldPastWindow(t *testing.T) {
+	v := newVaultCards(t, false, true)
+	card := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
+	v.subscribe(t, v.aliceToken, "daily", 24, 23_000_000, card)
+	v.vendor.setThrottle(true)
+	fleet := startVaultFleet(t, v)
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	require.Eventually(t, func() bool { return v.vendor.throttledCalls() == 1 && operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
+	var request uuid.UUID
+	require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{v.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND intent_type = 'account_updater' ORDER BY created_at LIMIT 1", v.alpha.MerchantID().UUID()).Scan(&request))
+	require.Equal(t, 1, v.vendor.throttledAt(request.String()))
+
+	setWritePosture(t, v.world, "readonly", v.alpha.MerchantID())
+	v.clock.Advance(3 * time.Hour)
+	driveOperations(t, fleet)
+	require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
+	require.Equal(t, 1, v.vendor.throttledAt(request.String()), "a held attempt sends nothing")
+
+	v.clock.Advance(25 * time.Hour)
+	setWritePosture(t, v.world, "full", v.alpha.MerchantID())
+	var state string
+	require.Eventually(t, func() bool {
+		driveOperations(t, fleet)
+		require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{v.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND id = $2", v.alpha.MerchantID().UUID(), request).Scan(&state))
+		return state == intents.StatusFailedTerminal
+	}, 20*time.Second, 50*time.Millisecond, "the request ends past its window")
+	require.Equal(t, 1, v.vendor.throttledAt(request.String()), "the key is never sent past the vault's window")
 }

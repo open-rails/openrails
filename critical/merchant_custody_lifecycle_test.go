@@ -49,9 +49,11 @@ type merchantBT struct {
 	// idempotency key; replies replay a repeated key.
 	updaterCalls []string
 	replies      map[string][]byte
-	// throttle answers every Account Updater call 429; throttled counts them.
-	throttle  bool
-	throttled int
+	// throttle answers every Account Updater call 429; throttled counts them
+	// and throttledKeys are their idempotency keys.
+	throttle      bool
+	throttled     int
+	throttledKeys []string
 	// webhookKey signs webhook deliveries; its public half is the CDN's key.
 	webhookKey *rsa.PrivateKey
 }
@@ -125,6 +127,19 @@ func (b *merchantBT) throttledCalls() int {
 	return b.throttled
 }
 
+// throttledAt counts the throttled calls under idempotency key.
+func (b *merchantBT) throttledAt(key string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, k := range b.throttledKeys {
+		if k == key {
+			n++
+		}
+	}
+	return n
+}
+
 // accountUpdate is the real-time Account Updater: a reissue mints a token in
 // the same tenant and container; the number never leaves the vault.
 func (b *merchantBT) accountUpdate(w http.ResponseWriter, r *http.Request) {
@@ -139,6 +154,7 @@ func (b *merchantBT) accountUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if b.throttle {
 		b.throttled++
+		b.throttledKeys = append(b.throttledKeys, key)
 		w.WriteHeader(429)
 		_, _ = w.Write([]byte(`{"title":"Too Many Requests"}`))
 		return
