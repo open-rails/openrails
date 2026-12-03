@@ -123,7 +123,7 @@ products:
 
 		// The dashboard takes the catalog over and edits it: Bronze archived,
 		// Gold described, Weekly at a new amount, Launch moved to a second
-		// version and archived, the pass archived.
+		// version and archived.
 		catalogFromDashboard(t, iw.world)
 		products, err := invoke[*billing.ListPage[billing.Product]](ctx, api, "ListProducts", billing.ProductListParams{Keys: []string{"gold", "bronze"}})
 		require.NoError(t, err)
@@ -140,11 +140,6 @@ products:
 		launch, err := invoke[*billing.Price](ctx, api, "CreatePrice", billing.CreatePriceParams{ProductID: ids["gold"], Key: "launch", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Price](ctx, api, "UpdatePrice", launch.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
-		require.NoError(t, err)
-		passes, err := invoke[*billing.ListPage[billing.Price]](ctx, api, "ListPrices", billing.PriceListParams{ProductKey: "gold", Key: "ccbill-pass"})
-		require.NoError(t, err)
-		require.Len(t, passes.Items, 1)
-		_, err = invoke[*billing.Price](ctx, api, "UpdatePrice", passes.Items[0].ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
 		prices := func() map[billing.PriceID]bool {
 			t.Helper()
@@ -168,7 +163,7 @@ products:
 		require.Equal(t, catalog.Value(2), gold.TierRank)
 		require.Equal(t, catalog.Value([]string{"member:gold"}), gold.Entitlements)
 		require.False(t, gold.Archived.Set, "a live product leaves archived out")
-		require.Equal(t, catalog.Value(true), exported.Products["bronze"].Archived)
+		require.NotContains(t, exported.Products, "bronze", "an archived product is no part of a file")
 		monthly := gold.Prices["monthly"]
 		require.Equal(t, catalog.Value(int64(20_000_000)), monthly.UnitAmount)
 		require.Equal(t, catalog.Value(catalog.Currency("USD")), monthly.Currency)
@@ -179,17 +174,13 @@ products:
 		require.Equal(t, catalog.Value(int64(7_000_000)), weekly.UnitAmount)
 		require.Equal(t, catalog.Value(168), weekly.BillingIntervalHours)
 		require.Equal(t, catalog.Value(192), weekly.AccessDurationHours)
-		archived := gold.Prices["launch"]
-		require.Equal(t, string(launch.ID), archived.ID, "an archived key with two versions names its newest")
-		require.Equal(t, catalog.Value(true), archived.Archived)
-		require.Equal(t, catalog.Value(int64(12_000_000)), archived.UnitAmount)
+		require.NotContains(t, gold.Prices, "launch", "nor is an archived price key")
 		require.Equal(t, catalog.ApplyProviderPrice{
 			PSP: "ccbill", FlexID: flex, RecurringBillingOptionID: "0000000020", Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720),
 		}, gold.ProviderPrices["ccbill-monthly"], "CCBill cannot be asked: its terms are declared")
 		pass := gold.ProviderPrices["ccbill-pass"]
 		require.True(t, pass.OneOff)
 		require.Equal(t, ptr(48), pass.BillingIntervalHours, "a one-off's interval is the access CCBill sells")
-		require.Equal(t, catalog.Value(true), pass.Archived)
 		day := exported.Products["pass"].Prices["day"]
 		require.Equal(t, catalog.Value(24), day.AccessDurationHours)
 		require.False(t, day.BillingIntervalHours.Set)

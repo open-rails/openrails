@@ -1653,7 +1653,7 @@ test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
   )
   await expect(page.locator("h2", { hasText: fx.monthly })).toBeVisible()
 
-  // YAML is the document openrails catalog apply takes, live items first.
+  // YAML is the live catalog as the document openrails catalog apply takes.
   await open(page, "/catalog")
   await page.getByRole("tab", { name: "YAML" }).click()
   const yaml = page.getByTestId("catalog-yaml")
@@ -1662,13 +1662,12 @@ test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
   await expect(yaml).toContainText("display_name: Gold")
   await expect(yaml).toContainText(`flex_id: "${fx.flex}"`)
   await expect(yaml).toContainText('unit_amount: "20000000"')
-  await expect(yaml).toContainText("archived: true")
+  // A file holds what is live: archived Bronze and Launch are no part of it.
+  await expect(yaml).not.toContainText("archived:")
+  await expect(yaml).not.toContainText("bronze:")
+  await expect(yaml).not.toContainText("launch:")
   const text = (await yaml.textContent()) ?? ""
   expect(text.indexOf("\n  gold:")).toBeGreaterThan(0)
-  expect(text.indexOf("\n  gold:")).toBeLessThan(text.indexOf("\n  bronze:"))
-  expect(text.indexOf("\n      monthly:")).toBeLessThan(
-    text.indexOf("\n      launch:")
-  )
   await expect(page).toHaveURL((url) => url.searchParams.get("view") === "yaml")
 
   // A catalog that comes from a file is read-only here.

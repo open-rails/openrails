@@ -423,6 +423,27 @@ products:
 		require.NoError(t, err)
 		require.Empty(t, again.Changes)
 		require.Empty(t, again.Failed)
+
+		// The catalog read back as a file is its live products, the archived
+		// ones and the essay left out, and applies back unchanged.
+		exported, err := invoke[*catalog.Application](ctx, a.alphaRemote, "GetCatalogDocument")
+		require.NoError(t, err)
+		require.ElementsMatch(t, slices.Collect(maps.Keys(next.Products)), slices.Collect(maps.Keys(exported.Products)))
+		back, err := a.alphaRemote.Catalog().Apply(ctx, exported)
+		require.NoError(t, err)
+		require.Empty(t, back.Changes)
+
+		// The dashboard puts the essay back on sale: the live catalog is past
+		// what a document may declare, and holds a text none may hold. It
+		// still reads back whole.
+		catalogFrom(t, a.alpha, billing.CatalogSourceDashboard)
+		essay := productByKey(t, a.alphaRemote, "essay")
+		_, err = invoke[*billing.Product](ctx, a.alphaRemote, "UpdateProduct", essay.ID, billing.UpdateProductParams{Archived: catalog.Value(false), ExpectedRevision: &essay.Revision})
+		require.NoError(t, err)
+		whole, err := invoke[*catalog.Application](ctx, a.alphaRemote, "GetCatalogDocument")
+		require.NoError(t, err)
+		require.Len(t, whole.Products, catalog.MaxApplicationItems+1)
+		require.Equal(t, essay.Description, whole.Products["essay"].Description.Value)
 	})
 
 	t.Run("OR-J05-S32/a-document-whose-product-grants-a-key-it-replaces-is-refused", func(t *testing.T) {
