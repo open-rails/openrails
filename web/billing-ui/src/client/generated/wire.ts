@@ -567,6 +567,7 @@ export type CreateInvoiceParams = {
   customer_id?: string
   lines?: LineParams[]
   pay_url?: InvoicePayURLParams
+  collection_method?: "charge_automatically" | "send_invoice"
 }
 
 export type CreateMyCheckoutSessionParams = {
@@ -1305,6 +1306,7 @@ export type Invoice = {
   origin: "checkout" | "merchant" | "subscription" | "usage"
   status: "open" | "paid" | "uncollectible" | "void"
   collection_owner: "engine" | "nmi_schedule" | "provider"
+  collection_method: "charge_automatically" | "send_invoice"
   collection_psp_id: string | null
   source: InvoiceSource | null
   number: number | null

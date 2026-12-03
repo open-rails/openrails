@@ -16,13 +16,15 @@ const createInvoice = `-- name: CreateInvoice :exec
 
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    idempotency_key, request_digest, created_at, updated_at, collection_method
-) VALUES (
+    idempotency_key, request_digest, created_at, updated_at, collection_method,
+    dunning_declines, dunning_transient_declines, next_collection_attempt_at
+) SELECT
     $1::uuid, $2::uuid, $3::uuid, $4::text,
     'open', 'requires_payment_method', $5::text, $6::bigint,
     $7::text, $8::bytea, $9::timestamptz, $9::timestamptz,
-    $10::text
-)
+    $10::text,
+    CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN $9::timestamptz END
+FROM (SELECT $4::text = 'merchant' AND $10::text = 'charge_automatically' AS dunned) c
 `
 
 type CreateInvoiceParams struct {
@@ -39,6 +41,8 @@ type CreateInvoiceParams struct {
 }
 
 // Invoices: bills, their lines, what a customer holds and numbers.
+// A merchant invoice charged automatically opens its dunning case, its first
+// charge due at once.
 func (q *Queries) CreateInvoice(ctx context.Context, arg CreateInvoiceParams) error {
 	_, err := q.db.Exec(ctx, createInvoice,
 		arg.MerchantID,
@@ -1252,7 +1256,8 @@ func (q *Queries) SetInvoiceLineProduced(ctx context.Context, arg SetInvoiceLine
 const setInvoicePaid = `-- name: SetInvoicePaid :execrows
 UPDATE billing.invoices
 SET status = 'paid', payment_status = 'succeeded', number = $1::bigint, payment_id = $2::uuid,
-    completed_at = $3::timestamptz, last_payment_error = NULL, updated_at = $3::timestamptz
+    completed_at = $3::timestamptz, last_payment_error = NULL,
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL, updated_at = $3::timestamptz
 WHERE merchant_id = $4::uuid AND id = $5::uuid AND status NOT IN ('paid', 'void')
 `
 
@@ -1264,6 +1269,7 @@ type SetInvoicePaidParams struct {
 	ID         uuid.UUID
 }
 
+// Paid, its dunning schedule ends; the counts stay as evidence.
 func (q *Queries) SetInvoicePaid(ctx context.Context, arg SetInvoicePaidParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setInvoicePaid,
 		arg.Number,
@@ -1480,7 +1486,8 @@ func (q *Queries) StartInvoiceCollection(ctx context.Context, arg StartInvoiceCo
 
 const voidEndedRenewalInvoices = `-- name: VoidEndedRenewalInvoices :many
 UPDATE billing.invoices o
-SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
+SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now(),
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
 WHERE o.merchant_id = $1::uuid AND o.subscription_id = $2::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
 RETURNING o.id, o.customer_id, o.total, o.currency, o.voided_at
@@ -1530,6 +1537,7 @@ func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRen
 const voidInvoice = `-- name: VoidInvoice :execrows
 UPDATE billing.invoices
 SET status = 'void', payment_status = 'requires_payment_method', voided_at = $1::timestamptz,
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL,
     updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid
   AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing'
@@ -1541,6 +1549,7 @@ type VoidInvoiceParams struct {
 	ID         uuid.UUID
 }
 
+// Void, its dunning schedule ends; the counts stay as evidence.
 func (q *Queries) VoidInvoice(ctx context.Context, arg VoidInvoiceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, voidInvoice, arg.Now, arg.MerchantID, arg.ID)
 	if err != nil {
@@ -1552,6 +1561,7 @@ func (q *Queries) VoidInvoice(ctx context.Context, arg VoidInvoiceParams) (int64
 const voidOwnedInvoice = `-- name: VoidOwnedInvoice :execrows
 UPDATE billing.invoices
 SET status = 'void', payment_status = 'succeeded', payment_id = $1::uuid,
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL,
     voided_at = $2::timestamptz, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
   AND collection_owner = 'engine' AND status = 'open' AND payment_id IS NULL
@@ -1581,7 +1591,8 @@ func (q *Queries) VoidOwnedInvoice(ctx context.Context, arg VoidOwnedInvoicePara
 
 const voidPassedOverRenewals = `-- name: VoidPassedOverRenewals :execrows
 UPDATE billing.invoices
-SET status = 'void', voided_at = $1::timestamptz, updated_at = $1::timestamptz, payment_status = 'requires_payment_method'
+SET status = 'void', voided_at = $1::timestamptz, updated_at = $1::timestamptz, payment_status = 'requires_payment_method',
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
 WHERE merchant_id = $2::uuid AND subscription_id = $3::uuid
   AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open' AND payment_status <> 'processing'
   AND period_starts_at < $4::timestamptz
@@ -1612,6 +1623,7 @@ func (q *Queries) VoidPassedOverRenewals(ctx context.Context, arg VoidPassedOver
 const voidRenewalInvoice = `-- name: VoidRenewalInvoice :execrows
 UPDATE billing.invoices
 SET status = 'void', voided_at = $1::timestamptz, updated_at = $1::timestamptz,
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL,
     payment_id = $2::uuid,
     payment_status = CASE WHEN $2::uuid IS NULL THEN 'requires_payment_method' ELSE 'succeeded' END
 WHERE merchant_id = $3::uuid AND id = $4::uuid

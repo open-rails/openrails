@@ -12,7 +12,7 @@ An invoice records an issued bill and its frozen line items. A merchant can issu
 
 ## How it works
 
-**Issue.** `Invoices.Create` quotes requested lines and freezes the total under the customer lock. Repeating its creation key returns the same bill. Card collection begins when the customer pays it. An invoice in a merchant's own unit can draw from the customer's balance as it is issued.
+**Issue.** `Invoices.Create` quotes requested lines and freezes the total under the customer lock. Repeating its creation key returns the same bill. Its `collection_method` says how it is collected: `send_invoice` (the default) waits for the customer to pay it; `charge_automatically` charges their default card at once and retries a decline on the merchant's dunning policy ([dunning](dunning.md)). One charged automatically is in a card currency, in whole minor units, and sells no recurring price. An invoice in a merchant's own unit can draw from the customer's balance as it is issued.
 
 **Collect.** The customer pays the bill in person on the merchant's site or through an invoice pay link. The payment carries the amount the customer saw and its own idempotency key. After a lost response the application can read the attempt by that key. A challenge asks the customer to authenticate or use a provider's page or wallet before confirming. OpenRails uses provider evidence to finish the attempt. An open bill holds nothing: its payment's start and its settlement follow the [ownership](checkout.md#ownership) rules, and money that lands after the customer owns every line closes the bill `void` holding it for refund.
 

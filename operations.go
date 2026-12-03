@@ -259,8 +259,10 @@ type Invoices struct{ c *Client }
 func (c *Client) Invoices() Invoices { return Invoices{c} }
 
 // Create creates an unpaid invoice for one customer, paid later on the
-// host's site; one in the merchant's own units is paid from the balance at
-// once. It never charges a card. A retry with idempotencyKey answers it.
+// host's site, or with CollectionMethod charge_automatically charged to their
+// default card and retried on the dunning policy; one in the merchant's own
+// units is paid from the balance at once. A retry with idempotencyKey answers
+// it.
 func (g Invoices) Create(ctx context.Context, idempotencyKey string, params billing.CreateInvoiceParams) (*billing.Invoice, error) {
 	return call(ctx, g.c, "POST /v1/app/invoices", nil, idempotencyKey, params, func(ctx context.Context, s *service.Service) (*billing.Invoice, error) {
 		out, _, err := s.CreateMerchantInvoice(ctx, params, idempotencyKey)

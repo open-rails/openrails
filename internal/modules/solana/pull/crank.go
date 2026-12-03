@@ -321,8 +321,9 @@ func (h *Handler) finalizePull(ctx context.Context, agreement *Agreement, receip
 		Lines: []observed.Line{{PriceID: &agreement.PriceID, ProductID: &agreement.ProductID, Description: agreement.Description,
 			UnitAmount: unit, Amount: agreement.Amount, Quantity: agreement.Quantity, BillingIntervalHours: &hours, AccessDurationHours: agreement.AccessDurationHours, ProviderAccessDefault: agreement.ProviderAccessDefault}},
 	}
-	// A period a declined pull dunned settles on its renewal invoice.
-	if open, err := h.DB.Gen(ctx).LockSubscriptionCase(ctx, gen.LockSubscriptionCaseParams{MerchantID: row.MerchantID, SubscriptionID: row.SubscriptionID, DueAt: receipt.PeriodStart}); err == nil {
+	// A period a declined pull dunned settles on its renewal invoice, keyed by
+	// the due the agreement froze, not the instant the pull landed.
+	if open, err := h.DB.Gen(ctx).LockSubscriptionCase(ctx, gen.LockSubscriptionCaseParams{MerchantID: row.MerchantID, SubscriptionID: row.SubscriptionID, DueAt: agreement.PreviousPeriodEnd.UTC()}); err == nil {
 		bill.ExistingInvoiceID = &open.ID
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err

@@ -1737,9 +1737,12 @@ CREATE TABLE billing.invoices (
         AND (status <> 'paid' OR amount_paid IS NULL OR amount_paid = total)
     ),
     -- The dunning case of a bill OpenRails collects on a schedule: a usage
-    -- invoice, or a renewal OpenRails charges or duns (engine, nmi_schedule).
+    -- invoice, a merchant invoice it charges automatically, or a renewal
+    -- OpenRails charges or duns (engine, nmi_schedule).
     CONSTRAINT invoices_dunning_check CHECK (
-        (dunning_declines IS NOT NULL) = (origin = 'usage' OR (origin = 'subscription' AND subscription_bill_kind = 'renewal' AND collection_owner IN ('engine', 'nmi_schedule')))
+        (dunning_declines IS NOT NULL) = (origin = 'usage'
+            OR (origin = 'merchant' AND collection_owner = 'engine' AND collection_method = 'charge_automatically')
+            OR (origin = 'subscription' AND subscription_bill_kind = 'renewal' AND collection_owner IN ('engine', 'nmi_schedule')))
         AND (dunning_declines IS NULL) = (dunning_transient_declines IS NULL)
         AND dunning_declines >= 0 AND dunning_transient_declines >= 0
         AND (dunning_declines IS NOT NULL OR num_nonnulls(next_collection_attempt_at, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at) = 0)
@@ -1747,7 +1750,7 @@ CREATE TABLE billing.invoices (
         AND (dunning_wait IS NULL OR next_collection_attempt_at IS NULL)
         AND (dunning_wait IS NOT NULL OR dunning_ends_at IS NULL)
         AND (dunning_wait <> 'advice' OR dunning_advised_at IS NOT NULL)
-        AND (dunning_wait IS NULL OR dunning_ends_at IS NOT NULL OR (dunning_wait = 'payment_method' AND origin = 'usage'))
+        AND (dunning_wait IS NULL OR dunning_ends_at IS NOT NULL OR (dunning_wait = 'payment_method' AND origin IN ('usage', 'merchant')))
         AND (dunning_wait NOT IN ('advice', 'held', 'provider') OR origin = 'subscription')
         AND (dunning_wait <> 'provider' OR collection_owner = 'nmi_schedule')
         AND (dunning_resumed_at IS NULL OR collection_owner = 'nmi_schedule')
@@ -1783,8 +1786,8 @@ COMMENT ON COLUMN billing.invoices.success_url IS 'Where a merchant invoice''s p
 COMMENT ON COLUMN billing.invoices.due_at IS 'When a renewal is owed: its period''s start. An open invoice past it is overdue.';
 COMMENT ON COLUMN billing.invoices.amount_paid IS 'A usage invoice''s paid part: its payments, remittances and the funded balance that repaid it. Complete once it is the total.';
 COMMENT ON COLUMN billing.invoices.owed_through_at IS 'A usage invoice''s cutoff: it bills the customer''s owed transactions in its currency stored after the previous usage invoice''s cutoff, through this one (their created_at).';
-COMMENT ON COLUMN billing.invoices.collection_method IS 'How every bill is collected, whatever its origin: charge_automatically (OpenRails, or the provider that bills it, charges the card on file when it is due, then retries on the merchant''s current dunning policy) or send_invoice (the customer pays it by its due-by, its case''s end for a renewal; nothing is charged automatically). Set at issue: a renewal charge_automatically when its card can be charged, else send_invoice until a card is supplied; a checkout''s and a provider''s bill charge_automatically; a usage invoice by its billing policy; a merchant''s invoice as the merchant sends it.';
-COMMENT ON COLUMN billing.invoices.next_collection_attempt_at IS 'When OpenRails next charges the bill: a usage invoice''s due date, a renewal its PSP refused for the merchant re-sent after a backoff, a resumed case''s budget day, or the next dunning retry, which the dunning decision (collection.Decline) sets from the merchant''s current policy, network advice and the case''s cap. NULL while none is scheduled (dunning_wait says why) or for a renewal before its first charge, which its subscription''s period end makes due.';
+COMMENT ON COLUMN billing.invoices.collection_method IS 'How every bill is collected, whatever its origin: charge_automatically (OpenRails, or the provider that bills it, charges the card on file when it is due, then retries on the merchant''s current dunning policy) or send_invoice (the customer pays it by its due-by, its case''s end for a renewal; nothing is charged automatically). Set at issue: a renewal charge_automatically when its card can be charged, else send_invoice until a card is supplied; a checkout''s and a provider''s bill charge_automatically; a usage invoice by its customer''s invoice profile, which an open one follows when it changes; a merchant''s invoice as the merchant sends it.';
+COMMENT ON COLUMN billing.invoices.next_collection_attempt_at IS 'When OpenRails next charges the bill: a usage invoice''s due date, a merchant invoice''s creation, a renewal its PSP refused for the merchant re-sent after a backoff, a resumed case''s budget day, or the next dunning retry, which the dunning decision (collection.Decline) sets from the merchant''s current policy, network advice and the case''s cap. NULL while none is scheduled (dunning_wait says why) or for a renewal before its first charge, or after one that moved no money, which its subscription''s period end makes due.';
 COMMENT ON COLUMN billing.invoices.dunning_declines IS 'Declines charged against the dunning case''s retry budget: the merchant''s current policy allows its cycle''s retries plus the first charge. Only the dunning decision counts one: a stale completion, a refusal for the merchant, the customer''s own attempt, a fix-card or non-recoverable decline and a try-again answer on the quick ladder are recorded in payment_attempts but not charged, so this is not derived from them. Non-null exactly on bills OpenRails collects on a schedule.';
 COMMENT ON COLUMN billing.invoices.dunning_transient_declines IS 'Try-again answers retried on the policy''s quick transient ladder, which charge nothing against the retry budget.';
 COMMENT ON COLUMN billing.invoices.dunning_declined_at IS 'When the latest charged decline was made, as its provider dated it; the next retry is spaced from it by the current policy.';

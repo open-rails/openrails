@@ -565,13 +565,13 @@ type BillingInvoice struct {
 	// A usage invoice's paid part: its payments, remittances and the funded balance that repaid it. Complete once it is the total.
 	AmountPaid      *int64
 	UncollectibleAt *time.Time
-	// How every bill is collected, whatever its origin: charge_automatically (OpenRails, or the provider that bills it, charges the card on file when it is due, then retries on the merchant's current dunning policy) or send_invoice (the customer pays it by its due-by, its case's end for a renewal; nothing is charged automatically). Set at issue: a renewal charge_automatically when its card can be charged, else send_invoice until a card is supplied; a checkout's and a provider's bill charge_automatically; a usage invoice by its billing policy; a merchant's invoice as the merchant sends it.
+	// How every bill is collected, whatever its origin: charge_automatically (OpenRails, or the provider that bills it, charges the card on file when it is due, then retries on the merchant's current dunning policy) or send_invoice (the customer pays it by its due-by, its case's end for a renewal; nothing is charged automatically). Set at issue: a renewal charge_automatically when its card can be charged, else send_invoice until a card is supplied; a checkout's and a provider's bill charge_automatically; a usage invoice by its customer's invoice profile, which an open one follows when it changes; a merchant's invoice as the merchant sends it.
 	CollectionMethod string
 	PoNumber         *string
 	Memo             *string
 	Tax              []byte
 	BillingContacts  []byte
-	// When OpenRails next charges the bill: a usage invoice's due date, a renewal its PSP refused for the merchant re-sent after a backoff, a resumed case's budget day, or the next dunning retry, which the dunning decision (collection.Decline) sets from the merchant's current policy, network advice and the case's cap. NULL while none is scheduled (dunning_wait says why) or for a renewal before its first charge, which its subscription's period end makes due.
+	// When OpenRails next charges the bill: a usage invoice's due date, a merchant invoice's creation, a renewal its PSP refused for the merchant re-sent after a backoff, a resumed case's budget day, or the next dunning retry, which the dunning decision (collection.Decline) sets from the merchant's current policy, network advice and the case's cap. NULL while none is scheduled (dunning_wait says why) or for a renewal before its first charge, or after one that moved no money, which its subscription's period end makes due.
 	NextCollectionAttemptAt *time.Time
 	// Declines charged against the dunning case's retry budget: the merchant's current policy allows its cycle's retries plus the first charge. Only the dunning decision counts one: a stale completion, a refusal for the merchant, the customer's own attempt, a fix-card or non-recoverable decline and a try-again answer on the quick ladder are recorded in payment_attempts but not charged, so this is not derived from them. Non-null exactly on bills OpenRails collects on a schedule.
 	DunningDeclines *int32

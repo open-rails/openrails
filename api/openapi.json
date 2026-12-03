@@ -799,7 +799,7 @@
           "app"
         ],
         "operationId": "CreateInvoice",
-        "description": "CreateInvoice creates a merchant invoice: an unpaid invoice for one customer, which they pay on your site (POST /v1/me/invoices/{id}/pay, or billing-ui's InvoicePayURL). It never charges a card. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (insufficient_credits when the balance does not cover it). idempotencyKey is required: a retry with it answers the same invoice.",
+        "description": "CreateInvoice creates a merchant invoice: an unpaid invoice for one customer, which they pay on your site (POST /v1/me/invoices/{id}/pay, or billing-ui's InvoicePayURL). With collection_method charge_automatically the customer's default card is charged at once, and a decline retried on your dunning policy; it waits for a card while they have none, and stays open, charged no more, once the policy is spent. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (insufficient_credits when the balance does not cover it). idempotencyKey is required: a retry with it answers the same invoice.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -19171,6 +19171,13 @@
           },
           "pay_url": {
             "$ref": "#/components/schemas/InvoicePayURLParams"
+          },
+          "collection_method": {
+            "type": "string",
+            "enum": [
+              "charge_automatically",
+              "send_invoice"
+            ]
           }
         }
       },
@@ -22951,6 +22958,13 @@
               "provider"
             ]
           },
+          "collection_method": {
+            "type": "string",
+            "enum": [
+              "charge_automatically",
+              "send_invoice"
+            ]
+          },
           "collection_psp_id": {
             "oneOf": [
               {
@@ -23115,6 +23129,7 @@
           "origin",
           "status",
           "collection_owner",
+          "collection_method",
           "collection_psp_id",
           "source",
           "number",

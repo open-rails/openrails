@@ -30,9 +30,11 @@ import (
 // transition it made there. The delinquency module installs it.
 var Changed func(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, now time.Time) error
 
-// changed runs Changed.
+// changed runs Changed for a usage invoice; the collection functions here
+// also run a merchant invoice's automatic collection, which no delinquency
+// counts.
 func changed(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, now time.Time) error {
-	if Changed == nil {
+	if Changed == nil || after.Origin != string(billing.InvoiceOriginUsage) {
 		return nil
 	}
 	return Changed(ctx, d, before, after, now)

@@ -367,6 +367,16 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		if err := money.PutInvoiceProfileTx(ctx, q, mid, c.customer, c.invoiceProfile); err != nil {
 			return err
 		}
+		// How an open usage invoice is collected follows the profile from its
+		// next step; what it bills stays as issued. No profile is charged
+		// automatically.
+		method := money.CollectionChargeAutomatically
+		if c.invoiceProfile != nil {
+			method = c.invoiceProfile.CollectionMethod
+		}
+		if _, err := q.FollowUsageCollectionMethod(ctx, gen.FollowUsageCollectionMethodParams{MerchantID: mid, CustomerID: c.customer, CollectionMethod: method, Now: now}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

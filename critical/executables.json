@@ -4581,6 +4581,15 @@
     ],
     "OR-J04-S122": [
       "TestReplicaSetWithStandalone/OR-J04-S122/a-standalone-server-declaring-a-merchant-differently-from-the-embedded-hosts-holds-its-writes"
+    ],
+    "OR-J16-S212": [
+      "TestInvoiceCollectionMethod/OR-J16-S212/a-send-invoice-renewal-is-never-charged-and-ends-unpaid-at-its-due-by"
+    ],
+    "OR-J16-S213": [
+      "TestInvoiceCollectionMethod/OR-J16-S213/a-merchant-invoice-charged-automatically-is-charged-on-the-default-card-and-retried-on-the-policy"
+    ],
+    "OR-J26-S81": [
+      "TestInvoiceCollectionMethod/OR-J26-S81/an-open-usage-invoice-is-collected-as-its-customers-profile-now-says"
     ]
   }
 }

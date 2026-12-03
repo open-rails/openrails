@@ -7166,6 +7166,21 @@
       "id": "OR-J04-S122",
       "journey": "J04",
       "name": "A standalone server whose boot manifest declares a merchant differently from the embedded hosts beside it holds that merchant's writes once the difference settles: the finding is critical, the hosts' probes fail and the due renewal is not charged; a merchant all declare alike writes on"
+    },
+    {
+      "id": "OR-J16-S212",
+      "journey": "J16",
+      "name": "A renewal its card cannot pay is sent for the customer to pay: never charged automatically, it ends unpaid at its due-by"
+    },
+    {
+      "id": "OR-J16-S213",
+      "journey": "J16",
+      "name": "A merchant invoice charged automatically is charged on the customer's default card, retried on the dunning policy after a decline, and paid and fulfilled by the retry"
+    },
+    {
+      "id": "OR-J26-S81",
+      "journey": "J26",
+      "name": "An open usage invoice is collected as its customer's invoice profile now says, its content as issued"
     }
   ]
 }

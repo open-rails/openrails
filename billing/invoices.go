@@ -51,6 +51,12 @@ type CreateInvoiceParams struct {
 	// PayURL asks for the invoice's pay URL (Invoice.PayURL), where the
 	// customer pays. The deployment must serve a checkout origin.
 	PayURL *InvoicePayURLParams `json:"pay_url,omitempty"`
+	// CollectionMethod is how the invoice is collected: send_invoice (the
+	// default) waits for the customer to pay it; charge_automatically charges
+	// their default card at once, then retries a decline on the merchant's
+	// dunning policy. An invoice charged automatically is in a card currency,
+	// in whole minor units, and sells no recurring price.
+	CollectionMethod InvoiceCollectionMethod `json:"collection_method,omitempty"`
 }
 
 // InvoiceCollectionOwner names the authority allowed to collect an invoice.
@@ -98,6 +104,12 @@ type Invoice struct {
 	// CollectionOwner is frozen when the bill is accepted. Only engine
 	// invoices accept generic pay, confirm and remittance commands.
 	CollectionOwner InvoiceCollectionOwner `json:"collection_owner"`
+	// CollectionMethod is how the invoice is collected: charge_automatically
+	// (charged when due, then retried on the dunning policy, or paid by its
+	// provider) or send_invoice (the customer pays it by its due date). It is
+	// how the invoice is paid, not its content: an open usage invoice follows
+	// its customer's current invoice profile.
+	CollectionMethod InvoiceCollectionMethod `json:"collection_method"`
 	// CollectionPSPID is the account responsible for collection, when known.
 	CollectionPSPID *PSPID `json:"collection_psp_id"`
 	// Source is the provider bill the invoice records, null on one OpenRails
@@ -167,14 +179,15 @@ type InvoiceUsage struct {
 	DueAt          time.Time `json:"due_at"`
 	AmountPaid     int64     `json:"amount_paid,string"`
 	AmountDue      int64     `json:"amount_due,string"`
-	// CollectionMethod is charge_automatically (the currency's collection
-	// card is charged) or send_invoice (the customer remits).
-	CollectionMethod        InvoiceCollectionMethod `json:"collection_method"`
-	NextCollectionAttemptAt *time.Time              `json:"next_collection_attempt_at"`
-	PONumber                *string                 `json:"po_number"`
-	Memo                    *string                 `json:"memo"`
-	Tax                     map[string]any          `json:"tax"`
-	BillingContacts         []InvoiceContact        `json:"billing_contacts"`
+	// CollectionMethod is the invoice's (Invoice.CollectionMethod).
+	CollectionMethod InvoiceCollectionMethod `json:"collection_method"`
+	// NextCollectionAttemptAt is when the customer's collection card is
+	// charged next; null when none is scheduled.
+	NextCollectionAttemptAt *time.Time       `json:"next_collection_attempt_at"`
+	PONumber                *string          `json:"po_number"`
+	Memo                    *string          `json:"memo"`
+	Tax                     map[string]any   `json:"tax"`
+	BillingContacts         []InvoiceContact `json:"billing_contacts"`
 	// Delinquent: the invoice is overdue and its customer's grace has run out,
 	// so their new usage in its currency is refused.
 	Delinquent bool `json:"delinquent"`
