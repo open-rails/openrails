@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -140,17 +141,47 @@ func (s *Store) Cancel(ctx context.Context, req CancelRequest) (CancelResult, er
 	}
 }
 
+// cancelFences are result_evidence keys written before or after a provider
+// mutation: an intent carrying any of them may have reached its provider and
+// cannot be canceled generically.
+var cancelFences = []string{
+	"initial_submitted",
+	"sale_submitted",
+	"submitted_at",
+	"refund_sent_at",
+	"proration",
+	"schedule_update",
+	"qualified_receipt",
+	"update",
+	"schedule",
+	"phases",
+	"confirmation_submitted_at",
+	"transaction_id",
+	"stripe_payment_intent_id",
+}
+
 // Cancelable reports an intent an operator may cancel: waiting, never past a
-// submission fence, never a collection.
+// submission fence, and not an operation whose generic supersede leaves local
+// payment, reservation, or invoice state wedged.
 func Cancelable(in gen.BillingProviderIntent) bool {
-	if in.Status != StatusPending && in.Status != StatusFailedRetryable || in.IntentType == subscriptions.TypeSubscriptionCollection {
+	if in.Status != StatusPending && in.Status != StatusFailedRetryable {
+		return false
+	}
+	switch in.IntentType {
+	case subscriptions.TypeSubscriptionCollection,
+		TypeInvoiceCollection,
+		payments.TypeNMISale,
+		TypeNMIRefund,
+		TypeStripeRefund,
+		subscriptions.TypeNMIUpgrade,
+		"stripe_tier_change":
 		return false
 	}
 	var evidence map[string]json.RawMessage
 	if len(in.ResultEvidence) > 0 && json.Unmarshal(in.ResultEvidence, &evidence) != nil {
 		return false
 	}
-	for _, fence := range []string{"initial_submitted", "sale_submitted", "submitted_at"} {
+	for _, fence := range cancelFences {
 		if _, ok := evidence[fence]; ok {
 			return false
 		}

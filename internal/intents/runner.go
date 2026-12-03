@@ -794,6 +794,9 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 	ctx = history.WithAttribution(ctx, intentHistoryAttribution(in, "verification"))
 	ctx, err = r.bindIntentAction(ctx, in)
 	if err != nil {
+		releaseCtx, cancel := LedgerWriteContext(ctx)
+		defer cancel()
+		_, _ = r.Store.ReleaseUnknownClaim(releaseCtx, in)
 		return in, err
 	}
 	h := r.Registry.Lookup(in.IntentType)

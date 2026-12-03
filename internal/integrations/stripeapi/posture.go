@@ -157,6 +157,29 @@ func (f *Factory) PostureCheckFor(secretKey, declared string) providerposture.Ch
 	return PostureCheck(http.DefaultTransport, secretKey, declared)
 }
 
+// RequireWrite runs the transport's pre-send write gates (readonly posture,
+// merchant scope, and key posture) without sending a mutating Stripe request.
+func (f *Factory) RequireWrite(ctx context.Context, secretKey string) error {
+	if f == nil || f.postures == nil {
+		return ErrProviderReadOnly
+	}
+	mid, ok := merchant.FromContext(ctx)
+	if !ok || mid.UUID() == uuid.Nil {
+		return fmt.Errorf("%w: the request names no merchant", ErrProviderReadOnly)
+	}
+	if p := f.postures.Posture(ctx, mid.UUID()); p.ReadOnly() {
+		return fmt.Errorf("%w: %s", ErrProviderReadOnly, p.Reason)
+	}
+	fixture := f.base != nil && !f.wired
+	if fixture {
+		if liveSecretKey(secretKey) {
+			return fmt.Errorf("%w: stripe live key to a fake provider", providerposture.ErrDisarmed)
+		}
+		return nil
+	}
+	return providerposture.Process().RequireCredential(ctx, "stripe", APIBase, providerposture.Fingerprint(secretKey), mid.UUID())
+}
+
 // WriteDisarmed is the refusal a write with secretKey for ctx's merchant would
 // meet at the transport, from what is known without asking Stripe: a live key
 // to a fake provider, a key no loaded PSP of the merchant declares, or one

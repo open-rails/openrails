@@ -9,7 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/providerposture"
 )
 
@@ -48,5 +50,34 @@ func TestWriteDisarmedFollowsTheTransportGate(t *testing.T) {
 	_ = providerposture.Process().RequireCredential(ctx, key.Rail, key.Endpoint, key.Credential, uuid.Nil) // waits for the check
 	if err := direct.WriteDisarmed(ctx, refused); !errors.Is(err, providerposture.ErrDisarmed) {
 		t.Fatalf("a key whose verdict refuses writes: %v", err)
+	}
+}
+
+func TestFactoryRequireWrite(t *testing.T) {
+	mid := billing.MerchantID(uuid.New())
+	ctx := merchant.WithID(context.Background(), mid)
+
+	var nilFactory *Factory
+	if err := nilFactory.RequireWrite(ctx, "sk_test_nil"); !errors.Is(err, ErrProviderReadOnly) {
+		t.Fatalf("nil factory: %v, want ErrProviderReadOnly", err)
+	}
+	noMerchant := NewFactory(http.DefaultTransport, controls.Fixed(controls.Full))
+	if err := noMerchant.RequireWrite(context.Background(), "sk_test_fixture"); !errors.Is(err, ErrProviderReadOnly) {
+		t.Fatalf("no merchant in ctx: %v, want ErrProviderReadOnly", err)
+	}
+	readOnly := NewFactory(http.DefaultTransport, controls.Fixed(controls.ReadOnly))
+	if err := readOnly.RequireWrite(ctx, "sk_test_fixture"); !errors.Is(err, ErrProviderReadOnly) {
+		t.Fatalf("readonly merchant: %v, want ErrProviderReadOnly", err)
+	}
+	fake := NewFactory(http.DefaultTransport, controls.Fixed(controls.Full))
+	if err := fake.RequireWrite(ctx, "sk_live_fixture"); !errors.Is(err, providerposture.ErrDisarmed) {
+		t.Fatalf("live key to fake provider: %v, want ErrDisarmed", err)
+	}
+	if err := fake.RequireWrite(ctx, "sk_test_fixture"); err != nil {
+		t.Fatalf("test key to fake provider: %v, want nil", err)
+	}
+	wired := NewWiredFactory(http.DefaultTransport, controls.Fixed(controls.Full))
+	if err := wired.RequireWrite(ctx, "sk_test_undeclared_"+uuid.NewString()); !errors.Is(err, providerposture.ErrDisarmed) {
+		t.Fatalf("undeclared key on wired factory: %v, want ErrDisarmed", err)
 	}
 }

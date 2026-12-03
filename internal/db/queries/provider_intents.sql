@@ -335,8 +335,9 @@ ORDER BY id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- An operator's cancel of intents that are not executing and never reached
--- their provider: pending or failed_retryable, no submission fence, never a
--- collection.
+-- their provider: pending or failed_retryable, no submission fence, and never
+-- an operation whose generic supersede leaves payment, reservation, or invoice
+-- state wedged.
 -- name: CancelProviderIntents :many
 -- canceled_* is the person's cancel, which a revive keeps.
 UPDATE billing.provider_intents
@@ -350,8 +351,16 @@ SET status = 'superseded',
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
   AND status IN ('pending', 'failed_retryable')
-  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| ARRAY['initial_submitted', 'sale_submitted', 'submitted_at'])
-  AND intent_type <> 'subscription_collection'
+  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| ARRAY[
+    'initial_submitted', 'sale_submitted', 'submitted_at', 'refund_sent_at',
+    'proration', 'schedule_update', 'qualified_receipt',
+    'update', 'schedule', 'phases',
+    'confirmation_submitted_at', 'transaction_id', 'stripe_payment_intent_id'
+  ])
+  AND intent_type NOT IN (
+    'subscription_collection', 'invoice_collection', 'nmi_sale',
+    'nmi_refund', 'stripe_refund', 'nmi_upgrade', 'stripe_tier_change'
+  )
 RETURNING *;
 
 -- Supersedes every live intent of one type for one subscription (e.g. a

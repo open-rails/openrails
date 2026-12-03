@@ -147,6 +147,9 @@ func (r *Runner) Resolve(ctx context.Context, id uuid.UUID, resolution Resolutio
 	ctx = pinIntentAddress(ctx, claimed)
 	ctx, err = r.bindIntentAction(ctx, claimed)
 	if err != nil {
+		releaseCtx, cancel := LedgerWriteContext(ctx)
+		defer cancel()
+		_, _ = r.Store.ReleaseUnknownClaim(releaseCtx, claimed)
 		return claimed, err
 	}
 	ctx = context.WithValue(ctx, operatorResolutionContextKey{}, resolution.Record(now))
@@ -183,6 +186,9 @@ func (r *Runner) resolveUnsent(ctx context.Context, row gen.BillingProviderInten
 	ctx = pinIntentAddress(ctx, claimed)
 	ctx, err = r.bindIntentAction(ctx, claimed)
 	if err != nil {
+		releaseCtx, cancel := LedgerWriteContext(ctx)
+		defer cancel()
+		_ = r.Store.Park(releaseCtx, claimed, now.Add(ParkRetryInterval), "operator resolution bind failed: "+err.Error())
 		return claimed, err
 	}
 	ctx = context.WithValue(ctx, operatorResolutionContextKey{}, resolution.Record(now))

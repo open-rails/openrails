@@ -126,8 +126,16 @@ SET status = 'superseded',
     updated_at = now()
 WHERE provider_intents.merchant_id = $4::uuid AND id = ANY($5::uuid[])
   AND status IN ('pending', 'failed_retryable')
-  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| ARRAY['initial_submitted', 'sale_submitted', 'submitted_at'])
-  AND intent_type <> 'subscription_collection'
+  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| ARRAY[
+    'initial_submitted', 'sale_submitted', 'submitted_at', 'refund_sent_at',
+    'proration', 'schedule_update', 'qualified_receipt',
+    'update', 'schedule', 'phases',
+    'confirmation_submitted_at', 'transaction_id', 'stripe_payment_intent_id'
+  ])
+  AND intent_type NOT IN (
+    'subscription_collection', 'invoice_collection', 'nmi_sale',
+    'nmi_refund', 'stripe_refund', 'nmi_upgrade', 'stripe_tier_change'
+  )
 RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token
 `
 
@@ -140,8 +148,9 @@ type CancelProviderIntentsParams struct {
 }
 
 // An operator's cancel of intents that are not executing and never reached
-// their provider: pending or failed_retryable, no submission fence, never a
-// collection.
+// their provider: pending or failed_retryable, no submission fence, and never
+// an operation whose generic supersede leaves payment, reservation, or invoice
+// state wedged.
 // canceled_* is the person's cancel, which a revive keeps.
 func (q *Queries) CancelProviderIntents(ctx context.Context, arg CancelProviderIntentsParams) ([]BillingProviderIntent, error) {
 	rows, err := q.db.Query(ctx, cancelProviderIntents,

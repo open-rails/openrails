@@ -429,4 +429,36 @@ func TestSingleOwnership(t *testing.T) {
 		lateFinding(t, a, "life.invoice.late_payment", *closed.Payment.PaymentID)
 		require.Equal(t, 1, windows(t, a, product))
 	})
+
+	t.Run("OR-J08-S101/a-free-owned-line-alongside-a-paid-line-delivers-the-paid-line-without-refunding", func(t *testing.T) {
+		a, p := ownershipWorld(t)
+		freeProduct, freePrice := soleProduct(t, a, "free-perk", 0, nil, nil)
+		paidProduct, paidPrice := soleProduct(t, a, "paid-pack", 5_000_000, nil, nil)
+		cart := newCheckout(t, a, "phone", freePrice, paidPrice)
+		page := startHosted(t, a, cart, "phone-pay")
+		a.clock.Advance(16 * time.Minute)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: linesOf(freePrice), ExpectedTotal: ptr(int64(0)),
+		}, map[string]string{"Idempotency-Key": "laptop"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status, string(raw))
+
+		_, err := p.core.CompleteCheckoutSession(t.Context(), page)
+		require.NoError(t, err)
+		settled, err := a.alpha.Checkouts().Get(t.Context(), cart.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionComplete, settled.Status)
+		invoice, err := a.alpha.Invoices().Get(t.Context(), *settled.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
+		require.EqualValues(t, 5_000_000, invoice.Total)
+		require.Equal(t, 1, windows(t, a, freeProduct), "the free product is not delivered twice")
+		require.Equal(t, 1, windows(t, a, paidProduct), "the paid product is delivered")
+		require.True(t, entitledTo(t, a.alpha, customerOf(a.alice), "paid-pack:owned"))
+
+		require.Never(t, func() bool { return len(stripeRefunds(t, p)) > 0 }, time.Second, 100*time.Millisecond, "a $0 owned line must never queue or send a refund")
+		late, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.invoice.late_payment"})
+		require.NoError(t, err)
+		require.Empty(t, late.Items, "a $0 owned line raises no late-payment refund finding")
+	})
 }
