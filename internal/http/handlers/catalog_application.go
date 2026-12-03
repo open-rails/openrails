@@ -16,7 +16,7 @@ import (
 )
 
 // applyCatalogOperation names catalog applies in the idempotency store.
-const applyCatalogOperation = "catalog.apply"
+const applyCatalogOperation = "catalog_documents.apply"
 
 // ApplyCatalog applies a catalog document, JSON or YAML. A retry under the
 // first request's Idempotency-Key answers its receipt; without a key, applying
