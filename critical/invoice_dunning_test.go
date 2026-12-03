@@ -86,11 +86,13 @@ func TestInvoiceDunning(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 
 		// At the renewal, usage reaches the credit line: both bills are due on
-		// one pass, and the processor answers both "try again".
+		// one pass, and the issuer answers both "re-enter transaction" (ISO 19)
+		// behind NMI's catch-all 200, which only the Query API names.
 		a.clock.Advance(due.Sub(a.clock.Now()))
 		oneUsage(t, a.alpha, usageInput(customer, "at-the-renewal", 3))
 		a.clock.Advance(time.Second)
-		p.core.SetDecline("4242", "400")
+		p.core.SetDecline("4242", "200")
+		p.core.SetIssuerCode("4242", "19")
 		fleet := startFleet(t, a.world)
 		cases := func(ctx context.Context) (renewal, usage invoiceCase, err error) {
 			var rid, uid uuid.UUID
@@ -135,6 +137,7 @@ func TestInvoiceDunning(t *testing.T) {
 		// budget and space the next retry 12 hours from it.
 		a.clock.Advance(renewal.next.Sub(a.clock.Now()))
 		p.core.SetDecline("4242", "202")
+		p.core.SetIssuerCode("4242", "")
 		declined := a.clock.Now()
 		renewal, usage = pass(1, 1, "one pass retries both and both charge the decline")
 		for _, c := range []invoiceCase{renewal, usage} {

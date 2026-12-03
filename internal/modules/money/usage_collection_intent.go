@@ -241,6 +241,12 @@ func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.Bill
 	}
 	if res.Declined {
 		answer := decline.Evidence{Rail: rail, Code: derefStr(res.FailureCode), Text: derefStr(res.FailureMessage), Advice: res.Advice, NetworkAdvice: res.NetworkAdvice, IssuerCode: res.IssuerCode}
+		if rail == string(models.RailNMI) && answer.IssuerCode == "" && h.Verifier != nil {
+			// Direct Post names no issuer code: NMI's 200 can hide a try-again
+			// or a never-retry. Renewals read it the same way.
+			issuer := intents.ReadNMIIssuerAnswer(ctx, h.Log, intent, h.Verifier, res.TransactionID, p.Initiator == charge.InitiatorCustomer)
+			answer.IssuerCode, answer.IssuerText, answer.CardBIN = issuer.IssuerCode, issuer.IssuerText, issuer.CardBIN
+		}
 		return h.finalizeRefusal(ctx, intent, p, answer, res.TransactionID)
 	}
 	if strings.TrimSpace(res.TransactionID) == "" {

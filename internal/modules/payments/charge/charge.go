@@ -152,6 +152,7 @@ const (
 // decline. Transport failures and transient gateway errors return an error
 // (callers classify ambiguity rail-side, e.g. nmi.IsTransportAmbiguous).
 type Result struct {
+	// TransactionID is the gateway's id of the approval or the parsed decline.
 	TransactionID string
 
 	// TokenType is the credential form presented (TokenType* consts), set on
