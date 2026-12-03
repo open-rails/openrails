@@ -377,10 +377,10 @@ func TestCustomerBindingContracts(t *testing.T) {
 			require.Equal(t, http.StatusUnauthorized, status, mutation.method+" "+mutation.path+": "+string(raw))
 			require.Contains(t, string(raw), "step_up_required")
 		}
-		status, raw = a.request(t, http.MethodPost, subPath+"/cancel", stale, map[string]any{"reason": "Stop future renewal"})
+		status, raw = a.request(t, http.MethodPost, subPath+"/cancel", stale, map[string]any{})
 		require.Equal(t, http.StatusUnauthorized, status, string(raw))
 		require.Contains(t, string(raw), "step_up_required")
-		status, raw = a.request(t, http.MethodPost, subPath+"/cancel", fresh, map[string]any{"reason": "Stop future renewal"})
+		status, raw = a.request(t, http.MethodPost, subPath+"/cancel", fresh, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))

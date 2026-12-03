@@ -58,6 +58,8 @@ func pendingChangeKept(t *testing.T) {
 	require.Equal(t, 1, old("pending_change"), "a pending change is permanent")
 	require.Zero(t, old("card_selection"), "a routine change past 25 months is deleted")
 
+	// An hour on: the purchase's MRR lies before the range's end.
+	a.clock.Advance(time.Hour)
 	now := a.clock.Now()
 	row := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr", "cmrr"}, Filters: map[string][]string{"currency": {"USD"}},
 		Range: &billing.MetricsRange{From: now.Add(-time.Hour).Format(time.RFC3339), To: now.Format(time.RFC3339)}}))
