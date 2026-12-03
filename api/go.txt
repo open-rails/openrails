@@ -2892,6 +2892,7 @@ pkg openrails/billing, type MerchantDocument struct, Messages *MessageSettings `
 pkg openrails/billing, type MerchantDocument struct, Notifications *NotificationsConfig `yaml:"notifications,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, PSPs PSPs `yaml:"psps,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, Slug string `yaml:"slug,omitempty"`
+pkg openrails/billing, type MerchantDocument struct, SourceDigest string `yaml:"-"`
 pkg openrails/billing, type MerchantDocument struct, embedded MerchantSettings
 pkg openrails/billing, type MerchantGroup struct
 pkg openrails/billing, type MerchantGroup struct, Deleted bool

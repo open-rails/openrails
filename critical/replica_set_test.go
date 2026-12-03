@@ -104,7 +104,7 @@ func otherRedis(t *testing.T) redis.UniversalClient {
 }
 
 func TestReplicaSet(t *testing.T) {
-	t.Run("OR-J04-S102/replicas-share-one-queue-the-periodic-billing-pass-runs-once-and-host-jobs-stay-in-each-host", func(t *testing.T) {
+	t.Run("OR-J04-S103/replicas-share-one-queue-the-periodic-billing-pass-runs-once-and-host-jobs-stay-in-each-host", func(t *testing.T) {
 		w := newWorld(t)
 		set := newReplicaSet(t, w, 3, nil)
 		set.start(t, false)
@@ -149,7 +149,7 @@ func TestReplicaSet(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J04-S103/a-due-renewal-queued-by-every-replica-is-charged-once", func(t *testing.T) {
+	t.Run("OR-J04-S104/a-due-renewal-queued-by-every-replica-is-charged-once", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		set := newReplicaSet(t, a.world, 3, nil)
@@ -159,7 +159,7 @@ func TestReplicaSet(t *testing.T) {
 		renewalSettled(t, a, p, sub, due)
 	})
 
-	t.Run("OR-J04-S104/a-provider-write-woken-on-every-replica-at-once-is-sent-once", func(t *testing.T) {
+	t.Run("OR-J04-S105/a-provider-write-woken-on-every-replica-at-once-is-sent-once", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		bought := stripeWritesByKey(p.core)
@@ -185,7 +185,7 @@ func TestReplicaSet(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J04-S105/a-webhook-delivered-to-every-replica-is-applied-once", func(t *testing.T) {
+	t.Run("OR-J04-S106/a-webhook-delivered-to-every-replica-is-applied-once", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		set := newReplicaSet(t, tw.world, 3, nil)
 		set.mount(t, openrails.Routes{Auth: tw.auth.Authenticator()})
@@ -202,7 +202,7 @@ func TestReplicaSet(t *testing.T) {
 		require.Len(t, tw.orphans(t), 1, "applied once")
 	})
 
-	t.Run("OR-J04-S106/a-replica-declaring-a-merchant-differently-raises-the-finding-and-sends-no-provider-write", func(t *testing.T) {
+	t.Run("OR-J04-S107/a-replica-declaring-a-merchant-differently-raises-the-finding-and-sends-no-provider-write", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
@@ -252,7 +252,7 @@ func TestReplicaSet(t *testing.T) {
 		renewalSettled(t, a, p, sub, due)
 	})
 
-	t.Run("OR-J04-S107/a-replica-on-another-redis-raises-the-finding-and-sends-no-provider-write", func(t *testing.T) {
+	t.Run("OR-J04-S108/a-replica-on-another-redis-raises-the-finding-and-sends-no-provider-write", func(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 24, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		due := *sub.CurrentPeriodEndsAt
 		set := newReplicaSet(t, a.world, 2, func(_ int, _ *openrails.Config, deps *openrails.Deps) { deps.Redis = otherRedis(t) })
@@ -275,7 +275,7 @@ func TestReplicaSet(t *testing.T) {
 		require.Len(t, p.effects(t), charged, "no renewal is charged")
 	})
 
-	t.Run("OR-J04-S109/replicas-whose-clocks-differ-by-five-minutes-never-take-each-others-live-claim", func(t *testing.T) {
+	t.Run("OR-J04-S110/replicas-whose-clocks-differ-by-five-minutes-never-take-each-others-live-claim", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		ahead := clockwork.NewFakeClockAt(a.clock.Now().Add(5 * time.Minute))
 		set := newReplicaSet(t, a.world, 2, func(_ int, _ *openrails.Config, deps *openrails.Deps) { deps.Clock = ahead })
@@ -315,7 +315,7 @@ func TestReplicaSet(t *testing.T) {
 		require.Equal(t, intents.StatusUnknownNeedsVerify, got.Status)
 	})
 
-	t.Run("OR-J04-S110/the-pass-and-a-merchants-due-run-on-every-replica-ask-nmi-once-and-retry-once", func(t *testing.T) {
+	t.Run("OR-J04-S111/the-pass-and-a-merchants-due-run-on-every-replica-ask-nmi-once-and-retry-once", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
@@ -344,7 +344,7 @@ func TestReplicaSet(t *testing.T) {
 		nmiRenewalReadback(t, a, p, sub)
 	})
 
-	t.Run("OR-J04-S111/replicas-of-different-versions-raise-the-finding-hold-nothing-and-leave-a-newer-kind-to-the-newer-build", func(t *testing.T) {
+	t.Run("OR-J04-S112/replicas-of-different-versions-raise-the-finding-hold-nothing-and-leave-a-newer-kind-to-the-newer-build", func(t *testing.T) {
 		w := newWorld(t)
 		set := newReplicaSet(t, w, 2, nil)
 		set.start(t, true)
@@ -378,7 +378,7 @@ func TestReplicaSet(t *testing.T) {
 		}, 5*time.Second, 100*time.Millisecond)
 	})
 
-	t.Run("OR-J04-S112/replicas-with-different-public-urls-keep-one-stripe-endpoint", func(t *testing.T) {
+	t.Run("OR-J04-S113/replicas-with-different-public-urls-keep-one-stripe-endpoint", func(t *testing.T) {
 		a, p := newPSPWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
 		const otherBase = "https://billing-other-host.example.test"
 		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) { cfg.PublicURL = otherBase })
@@ -405,7 +405,49 @@ func TestReplicaSet(t *testing.T) {
 		require.Len(t, p.provider.core.Mutations(""), writes, "nothing is written to Stripe")
 	})
 
-	t.Run("OR-J04-S108/a-replica-running-openrails-alone-joins-the-set-and-agrees", func(t *testing.T) {
+	t.Run("OR-J04-S114/replicas-of-different-builds-reading-one-declaration-agree-and-a-changed-value-holds", func(t *testing.T) {
+		declared := func(raw string) billing.MerchantDeclaration {
+			doc, _, err := openrails.ParseMerchantDocument([]byte(raw))
+			require.NoError(t, err)
+			return billing.MerchantDeclaration{MerchantDocument: doc}
+		}
+		const shared = "slug: alpha\ndisplay_name: Alpha\n"
+		w := newWorld(t, func(w *world) { setCfgMerchant(&w.cfg, "alpha", declared(shared)) })
+		set := newReplicaSet(t, w, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
+			// Another build reads the same document into what it knows: here
+			// a setting its decoding fills.
+			alpha, days := declared(shared), 30
+			alpha.RepriceNoticeWindowDays = &days
+			setCfgMerchant(cfg, "alpha", alpha)
+		})
+		set.start(t, true)
+		replicas := pgx.Identifier{w.schema, "replicas"}.Sanitize()
+		_, err := w.pool.Exec(t.Context(), "UPDATE "+replicas+" SET version = 'v9.9.9-newer' WHERE id = (SELECT id FROM "+replicas+" ORDER BY started_at DESC, id DESC LIMIT 1)")
+		require.NoError(t, err)
+		backdateReplicas(t, w, 10*time.Minute)
+		var fingerprints int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(DISTINCT merchant_configs->>'alpha') FROM "+replicas).Scan(&fingerprints))
+		require.Equal(t, 1, fingerprints, "one document, one fingerprint, whichever build read it")
+		posture := func(m billing.MerchantID) controls.Posture {
+			return controls.View{DB: worldDB(t, w)}.Posture(t.Context(), m.UUID())
+		}
+		require.False(t, posture(w.alpha.MerchantID()).ReadOnly(), "no hold")
+
+		// A host whose declaration says something else holds the merchant.
+		cfg := w.cfg
+		cfg.Merchants = append(cfg.Merchants[:0:0], w.cfg.Merchants...)
+		setCfgMerchant(&cfg, "alpha", declared("slug: alpha\ndisplay_name: Alpha, renamed\n"))
+		changed, err := openrails.New(t.Context(), cfg, w.deps)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, changed.Close(context.Background())) })
+		backdateReplicas(t, w, 10*time.Minute)
+		held := posture(w.alpha.MerchantID())
+		require.True(t, held.ReadOnly())
+		require.Contains(t, held.Reason, "merchant configuration")
+		require.False(t, posture(w.beta.MerchantID()).ReadOnly(), "a merchant every host declares alike writes on")
+	})
+
+	t.Run("OR-J04-S109/a-replica-running-openrails-alone-joins-the-set-and-agrees", func(t *testing.T) {
 		w := newWorld(t)
 		set := newReplicaSet(t, w, 2, nil)
 		set.start(t, false)

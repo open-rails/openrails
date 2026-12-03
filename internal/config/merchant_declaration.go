@@ -1,6 +1,9 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -167,6 +170,14 @@ func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []st
 	if err := yaml.Unmarshal(raw, &tree); err != nil {
 		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 	}
+	// As declared, before this build strips or decodes it; the slug is the
+	// document's key.
+	declared := maps.Clone(tree)
+	delete(declared, "slug")
+	digest, err := DocumentDigest(declared)
+	if err != nil {
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+	}
 	if tree != nil {
 		w := configdocument.Walker{Tag: "yaml", Retired: documentRetired, Flat: DocumentKeys, Guarded: GuardedTypes}
 		fields := w.Strip(tree, reflect.TypeFor[billing.MerchantDocument]())
@@ -208,7 +219,45 @@ func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []st
 		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 	}
 	m.Slug = billing.NormalizeMerchantSlug(m.Slug)
+	m.SourceDigest = digest
 	return m, ignored, nil
+}
+
+// DocumentDigest is a SHA-256 of a decoded document's canonical JSON: its
+// mappings' keys sorted, so equal documents digest alike whatever their
+// order or which build reads them.
+func DocumentDigest(tree any) (string, error) {
+	raw, err := json.Marshal(canonical(tree))
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// canonical turns every mapping into one keyed by strings, which JSON sorts.
+func canonical(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[k] = canonical(e)
+		}
+		return out
+	case map[any]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[fmt.Sprint(k)] = canonical(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = canonical(e)
+		}
+		return out
+	}
+	return v
 }
 
 // ConfigurationFields names what m sets beyond its merchant's slug: what

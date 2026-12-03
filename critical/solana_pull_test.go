@@ -11,7 +11,6 @@ import (
 
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/solanafake"
@@ -350,7 +349,7 @@ func TestSolanaPulls(t *testing.T) {
 		fleet := startFleet(t, s.world)
 		// Two wakes of the period's pull run at once.
 		for _, job := range operationJobs(t, fleet) {
-			_, err := fleet.Insert(t.Context(), replayedOperation{Payload: job.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+			_, err := fleet.Insert(t.Context(), replayedOperation{Payload: job.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 			require.NoError(t, err)
 		}
 		wakeOperations(t, fleet)

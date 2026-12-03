@@ -1643,11 +1643,6 @@
       "name": "Admitted merchant card removal preserves customer scope and provider write posture"
     },
     {
-      "id": "OR-J04-S07",
-      "journey": "J04",
-      "name": "Host workers on a composed fleet keep River's job timeout and crash rescue"
-    },
-    {
       "id": "OR-J23-S07",
       "journey": "J23",
       "name": "Limits declare in documents and edits with field ownership and refuse invalid terms"
@@ -2310,7 +2305,7 @@
     {
       "id": "OR-J29-S08",
       "journey": "J29",
-      "name": "Retention cleanup alone ages out unpaid invoices, stale gate leases and orphan state; invoice expiry alone expires abandoned attempts"
+      "name": "Retention cleanup alone ages out unpaid invoices and stale gate leases; invoice expiry alone expires abandoned attempts"
     },
     {
       "id": "OR-J19-S05",
@@ -3045,7 +3040,7 @@
     {
       "id": "OR-J04-S38",
       "journey": "J04",
-      "name": "A billing pass that starts while another still runs exits without running a scan; the running pass takes what is due"
+      "name": "A billing pass queued while another runs is that one, not a second; the running pass takes what is due"
     },
     {
       "id": "OR-J04-S72",
@@ -4365,22 +4360,17 @@
     {
       "id": "OR-J04-S80",
       "journey": "J04",
-      "name": "Two billing passes started together: one runs its scans and the other exits without a report; the running pass holds a lease row, not a database session"
+      "name": "Two billing passes queued together are one pass: it scans, holds no database session and takes what is due"
     },
     {
       "id": "OR-J04-S81",
       "journey": "J04",
-      "name": "A billing pass whose holder died leaves a lease that lapses on its own; a pass started meanwhile exits, and the next takes what is due"
+      "name": "A billing pass whose process was killed stays running, so no other is queued, until River's leader rescues it past its timeout; the next pass then takes what is due"
     },
     {
       "id": "OR-J04-S82",
       "journey": "J04",
       "name": "Deps.ProviderEndpoints sends provider clients only to loopback fakes: a hostname, a non-loopback address, userinfo or a source matching every address refuses New, and so does any endpoint beside a live PSP"
-    },
-    {
-      "id": "OR-J04-S84",
-      "journey": "J04",
-      "name": "Two fleets on one database: neither fails job progress while the other queues the billing pass, its lease live or lapsed; the fleet whose queued pass never runs reports it, and once no fleet has queued one for a day every fleet does"
     },
     {
       "id": "OR-J04-S85",
@@ -4406,16 +4396,6 @@
       "id": "OR-J04-S89",
       "journey": "J04",
       "name": "Behind PgBouncer with server-side prepared statements off, many concurrent reads of two merchants over four server connections fail none, and New refuses a pooled pool whose statements would be prepared"
-    },
-    {
-      "id": "OR-J38-S83",
-      "journey": "J38",
-      "name": "Of concurrent pulls of one merchant one runs and the others skip, another merchant's pull runs beside it, and a provider refresh waits for the running pull; the pull holds a lease row, not a database session"
-    },
-    {
-      "id": "OR-J38-S84",
-      "journey": "J38",
-      "name": "A pull that runs past one lease period keeps its lease and others still skip; a dead holder's lease lapses on its own and the next pull takes it"
     },
     {
       "id": "OR-J06-S74",
@@ -6781,6 +6761,76 @@
       "id": "OR-J37-S86",
       "journey": "J37",
       "name": "An expired Solana Pay quote offers its transaction again until the chain can no longer include it, then a fresh quote"
+    },
+    {
+      "id": "OR-J04-S103",
+      "journey": "J04",
+      "name": "Three replicas on one billing database share one River queue: one leader queues the periodic billing pass once, and each host's own jobs stay in its own River schema"
+    },
+    {
+      "id": "OR-J04-S104",
+      "journey": "J04",
+      "name": "A due renewal whose billing pass every replica queues at once is one pass and is charged once at the PSP"
+    },
+    {
+      "id": "OR-J04-S105",
+      "journey": "J04",
+      "name": "A provider operation handed to every replica's free workers at once is sent to the PSP once per idempotency key"
+    },
+    {
+      "id": "OR-J04-S106",
+      "journey": "J04",
+      "name": "A provider webhook delivered to every replica at once is applied once"
+    },
+    {
+      "id": "OR-J04-S107",
+      "journey": "J04",
+      "name": "A replica declaring a merchant differently, once it has for five minutes, holds that merchant's provider writes readonly on every replica, raises a critical finding and fails the replicas probe; when it stops the finding resolves and the renewal is charged once"
+    },
+    {
+      "id": "OR-J04-S108",
+      "journey": "J04",
+      "name": "A replica on another Redis holds every merchant's provider writes readonly and raises a critical finding on each declared merchant"
+    },
+    {
+      "id": "OR-J04-S109",
+      "journey": "J04",
+      "name": "A process running OpenRails alone joins a running replica set on the same database, Redis and configuration: it agrees, raises no finding and queues no second pass"
+    },
+    {
+      "id": "OR-J04-S110",
+      "journey": "J04",
+      "name": "Two replicas whose clocks differ by five minutes never take each other's live claim: a provider operation's lease runs on the database's clock, so the replica ahead neither recovers nor claims it while its holder renews, and recovers it to verify once it lapses"
+    },
+    {
+      "id": "OR-J04-S111",
+      "journey": "J04",
+      "name": "With the billing pass and the merchant's due run queued on every replica at once, the pass's overdue-renewal step and the due run act side by side: NMI is asked about a skipped renewal once and the retry collects once"
+    },
+    {
+      "id": "OR-J04-S112",
+      "journey": "J04",
+      "name": "Replicas of different OpenRails versions raise a high life.replica_set finding naming them and hold no write; a job kind only the newer build knows is never taken by the older, its attempts untouched"
+    },
+    {
+      "id": "OR-J04-S113",
+      "journey": "J04",
+      "name": "Replicas with different public URLs and one Stripe PSP register one webhook endpoint, at the callback of the replica that ran first, and each replica's registration run again changes nothing at Stripe"
+    },
+    {
+      "id": "OR-J04-S114",
+      "journey": "J04",
+      "name": "Replicas of different builds that read one merchant declaration report one fingerprint, the digest of the document as declared, and hold nothing; a host declaring a value differently holds that merchant's writes"
+    },
+    {
+      "id": "OR-J15-S137",
+      "journey": "J15",
+      "name": "A prune never removes a row that landed while it read the provider: a receipt created during the read is no excess, and the next prune, reading after it, finds it"
+    },
+    {
+      "id": "OR-J38-S135",
+      "journey": "J38",
+      "name": "A paced refresh of a CCBill account no longer paced reads nothing from DataLink, and the merchant's refresh reads the account"
     }
   ]
 }

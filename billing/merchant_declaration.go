@@ -35,6 +35,11 @@ type MerchantDocument struct {
 	// EventNotices is where the merchant's host is told its event log has new
 	// facts. Nil tells no one; the host polls.
 	EventNotices *EventNoticesConfig `yaml:"event_notices,omitempty"`
+	// SourceDigest is a SHA-256 of the document as its source declared it,
+	// before any build decoded it (ParseMerchantDocument sets it): replicas
+	// of different builds reading one document agree on it. Clear it when
+	// changing a parsed document in code.
+	SourceDigest string `yaml:"-"`
 }
 
 // MerchantDeclaration declares one merchant of an engine's Config.Merchants:

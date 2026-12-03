@@ -10,22 +10,23 @@ package replicaset
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/goccy/go-yaml"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -133,16 +134,64 @@ func Version() string {
 	return mod.Version
 }
 
-// Fingerprint is a SHA-256 of a merchant's declared document, its secrets
-// included.
+// Fingerprint is what replicas compare of a merchant's declared document,
+// independent of the build that reads it: the digest of the document as its
+// source declared it, or for one built in code, of its declared form, every
+// unset field left out, so a field another build adds unset changes nothing.
+// Credentials are included.
 func Fingerprint(doc billing.MerchantDocument) string {
-	doc.Slug = billing.NormalizeMerchantSlug(doc.Slug)
-	raw, err := json.Marshal(doc)
+	if doc.SourceDigest != "" {
+		return doc.SourceDigest
+	}
+	raw, err := yaml.Marshal(doc)
 	if err != nil {
 		return "unencodable"
 	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	var tree map[string]any
+	if err := yaml.Unmarshal(raw, &tree); err != nil {
+		return "unencodable"
+	}
+	delete(tree, "slug")
+	digest, err := config.DocumentDigest(declaredOnly(tree))
+	if err != nil {
+		return "unencodable"
+	}
+	return digest
+}
+
+// declaredOnly is v without its unset values: zeros, empty mappings and
+// lists.
+func declaredOnly(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for k, e := range t {
+			if e = declaredOnly(e); e != nil {
+				out[k] = e
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	case []any:
+		var out []any
+		for _, e := range t {
+			if e = declaredOnly(e); e != nil {
+				out = append(out, e)
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	case nil:
+		return nil
+	}
+	if reflect.ValueOf(v).IsZero() {
+		return nil
+	}
+	return v
 }
 
 // Beat renews this member's row: its Redis's id read again (set when the
@@ -248,7 +297,7 @@ func (m *Member) Differences(live []gen.BillingReplica) []string {
 		var theirs map[string]string
 		_ = json.Unmarshal(r.MerchantConfigs, &theirs)
 		for _, slug := range slugs(m.MerchantConfigs, theirs) {
-			if config(m.MerchantConfigs, m.MerchantConfigDefault, slug) != config(theirs, r.MerchantConfigDefault, slug) {
+			if configOf(m.MerchantConfigs, m.MerchantConfigDefault, slug) != configOf(theirs, r.MerchantConfigDefault, slug) {
 				add("merchant " + slug + "'s configuration")
 			}
 		}
@@ -256,7 +305,7 @@ func (m *Member) Differences(live []gen.BillingReplica) []string {
 	return out
 }
 
-func config(configs map[string]string, fallback, slug string) string {
+func configOf(configs map[string]string, fallback, slug string) string {
 	if c, ok := configs[slug]; ok {
 		return c
 	}
@@ -291,7 +340,7 @@ func Report(live []gen.BillingReplica, slug string) []map[string]any {
 			redisID = *r.Redis
 		}
 		out = append(out, map[string]any{"replica": r.ID.String(), "version": r.Version, "redis": redisID, "event_store": r.EventStore,
-			"merchant_configuration": config(configs, r.MerchantConfigDefault, slug), "started_at": r.StartedAt.UTC(), "seen_at": r.SeenAt.UTC()})
+			"merchant_configuration": configOf(configs, r.MerchantConfigDefault, slug), "started_at": r.StartedAt.UTC(), "seen_at": r.SeenAt.UTC()})
 	}
 	return out
 }
