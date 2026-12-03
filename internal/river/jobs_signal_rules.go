@@ -11,7 +11,6 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
@@ -52,7 +51,6 @@ func (SignalRulesWorker) Kind() string { return KindSignalRules }
 
 func (w SignalRulesWorker) Work(ctx context.Context, _ *river.Job[SignalRulesArgs]) error {
 	now := timeutil.FirstClock(w.Clock).Now()
-	postures := controls.View{DB: w.DB}
 	failed := failures.New("merchants")
 	after := uuid.Nil
 	for {
@@ -63,10 +61,9 @@ func (w SignalRulesWorker) Work(ctx context.Context, _ *river.Job[SignalRulesArg
 			return errors.Join(failed.Err(), fmt.Errorf("signal rules: list merchants: %w", err))
 		}
 		for _, mid := range page {
+			// A readonly merchant's are evaluated too: rules write nothing to a
+			// provider, and a new merchant's webhooks are set up while it is.
 			if err := w.DB.RunInMerchantConn(merchant.WithID(ctx, billing.MerchantID(mid)), func(ctx context.Context) error {
-				if postures.Posture(ctx, mid).ReadOnly() {
-					return nil
-				}
 				return signals.Evaluate(ctx, w.DB, mid, now)
 			}); err != nil {
 				failed.Add(mid.String(), fmt.Errorf("signal rules: %w", err))
