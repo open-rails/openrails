@@ -517,12 +517,7 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 	case OutcomeAmbiguous:
 		delay := VerifyDelay
 		if verifying {
-			// Verification age starts at submission, or creation before submission.
-			started := intent.CreatedAt
-			if submitted, err := time.Parse(time.RFC3339Nano, EvidenceString(intent, "submitted_at")); err == nil {
-				started = submitted
-			}
-			delay = max(handler.Backoff(intent.Attempts), min(now.Sub(started)/2, DefaultBackoff.Cap))
+			delay = max(handler.Backoff(intent.Attempts), min(now.Sub(submittedAt(handler, intent))/2, DefaultBackoff.Cap))
 		}
 		err = r.Store.MarkUnknown(ctx, intent, now.Add(delay), outcome.Reason, outcome.Evidence)
 	case OutcomeTerminal:
@@ -590,6 +585,26 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 			}
 		}
 	}
+}
+
+// submissionDater is a handler that records its operation's submission
+// itself rather than as evidence's submitted_at.
+type submissionDater interface {
+	SubmittedAt(gen.BillingProviderIntent) (time.Time, bool)
+}
+
+// submittedAt is when intent was last sent, on the business clock, from which
+// its verification ages; before any record of a send, its creation.
+func submittedAt(handler Handler, intent gen.BillingProviderIntent) time.Time {
+	if d, ok := handler.(submissionDater); ok {
+		if at, ok := d.SubmittedAt(intent); ok {
+			return at
+		}
+	}
+	if at, err := time.Parse(time.RFC3339Nano, EvidenceString(intent, "submitted_at")); err == nil {
+		return at
+	}
+	return intent.CreatedAt
 }
 
 // prunePolicy lets a handler keep the heavy columns the prune would otherwise
