@@ -63,8 +63,9 @@ func (c *NMIClient) ConfirmLiveSubscription(ctx context.Context, subscriptionID,
 }
 
 // ConfirmRefund reads the refund transaction by its exact id and requires an
-// approved refund of exactly amount and currency of the original transaction, on its vault. A
-// zero amount means a full refund of the original sale.
+// approved refund of exactly amount and currency of the original transaction,
+// on its vault, or on none when it used none (a one-time token or a
+// custodian's proxy). A zero amount means a full refund of the original sale.
 func (c *NMIClient) ConfirmRefund(ctx context.Context, originalTransactionID, refundTransactionID string, amount moneyutil.Cents, currency string) error {
 	original, found, err := c.GetPayment(ctx, originalTransactionID)
 	if err != nil {
@@ -94,7 +95,7 @@ func (c *NMIClient) ConfirmRefund(ctx context.Context, originalTransactionID, re
 		return receiptMismatch("refund %s is not in %s", refundTransactionID, currency)
 	case !refund.approved():
 		return receiptMismatch("refund %s is not approved", refundTransactionID)
-	case strings.TrimSpace(original.CustomerVaultID) == "" || strings.TrimSpace(refund.CustomerVaultID) != strings.TrimSpace(original.CustomerVaultID):
+	case strings.TrimSpace(refund.CustomerVaultID) != strings.TrimSpace(original.CustomerVaultID):
 		return receiptMismatch("refund %s is not on the original transaction's customer vault", refundTransactionID)
 	case !successfulAction(refund, "refund", amount):
 		return receiptMismatch("refund %s has no successful refund of %d minor units", refundTransactionID, amount)

@@ -648,20 +648,36 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 	return match, meta, nil
 }
 
+// unreadableChargebackBatch records a chargeback batch OpenRails cannot read
+// as an event the ledger could not book, then answers it done: a redelivery
+// reads the same. Until the record lands the delivery is retried.
+func (s *NMIWebhookService) unreadableChargebackBatch(ctx context.Context, rail string, parseErr error) error {
+	batch := strings.TrimSpace(s.Data.EventID)
+	key := ""
+	if batch != "" {
+		key = rail + ":chargeback_batch:" + batch
+	}
+	if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
+		Provider: rail, Operation: "chargeback_batch", IdempotencyKey: key, Err: parseErr,
+		Metadata: map[string]any{"batch_id": batch, "event_type": s.Data.EventType},
+	}); err != nil {
+		return fmt.Errorf("record unreadable NMI chargeback batch: %w", err)
+	}
+	s.Log.ErrorContext(ctx, "Unreadable NMI chargeback batch recorded", logx.Err(parseErr), "batch_id", batch)
+	return MarkWebhookErrorNonRetryable(parseErr)
+}
+
 func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error {
 	s.Log.InfoContext(ctx, "Processing NMI chargeback batch notification", "eventType", s.Data.EventType)
-
-	body, err := s.parseChargebackBatchEventBody()
-	if err != nil {
-		// Fall back to basic logging if parsing fails
-		s.Log.WarnContext(ctx, "Failed to parse chargeback batch body; logging basic event", logx.Err(err))
-		return nil
-	}
 
 	batchID := s.Data.EventID
 	rail, err := s.normalizedRail()
 	if err != nil {
 		return err
+	}
+	body, err := s.parseChargebackBatchEventBody()
+	if err != nil {
+		return s.unreadableChargebackBatch(ctx, rail, err)
 	}
 
 	chargebackCount := len(body.Chargebacks)

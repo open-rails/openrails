@@ -72,6 +72,23 @@ const (
 	nmiReadTimeout     = 10 * time.Second
 )
 
+// The most a response may hold: a Direct Post answer is a short form, a
+// Query API page a thousand transactions, a v5 answer one object or page.
+const (
+	maxDirectResponse = 1 << 20
+	maxQueryResponse  = 64 << 20
+	maxV5Response     = 32 << 20
+)
+
+// readBounded reads r whole, refusing more than limit bytes.
+func readBounded(r io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err == nil && int64(len(raw)) > limit {
+		err = fmt.Errorf("response exceeds %d bytes", limit)
+	}
+	return raw, err
+}
+
 type CustomerVaultError struct {
 	Message        string
 	ResponseCode   int
@@ -397,7 +414,7 @@ func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body
 		return "", ambiguous(fmt.Errorf("unexpected status code: %d", resp.StatusCode))
 	}
 
-	answer, err := io.ReadAll(resp.Body)
+	answer, err := readBounded(resp.Body, maxDirectResponse)
 	if err != nil {
 		return "", ambiguous(fmt.Errorf("failed to read response: %w", err))
 	}
@@ -494,7 +511,7 @@ func (c *NMIClient) queryOnce(ctx context.Context, pace *pacer, body string) (_ 
 		return "", nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readBounded(resp.Body, maxQueryResponse)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to read query response: %w", err)
 	}
