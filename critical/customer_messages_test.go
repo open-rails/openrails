@@ -403,8 +403,11 @@ func TestCustomerMessages(t *testing.T) {
 		require.Equal(t, &message.Address{Name: "Alpha", Email: "billing@alpha.example"}, receipt.From)
 		require.Equal(t, "en", receipt.Locale)
 		require.False(t, receipt.Sensitive)
-		require.Contains(t, receipt.Fields, message.Field{Label: "Purchased", Value: "receipt-item"})
-		require.Contains(t, receipt.Fields, message.Field{Label: "Amount paid", Value: "10.00 USD"})
+		same(t, []string{"product_name=Purchased", "amount=Amount paid", "invoice_number=Invoice", "occurred_at=Date"}, shownFields(receipt))
+		for key, want := range map[string]string{"product_name": "receipt-item", "amount": "10.00 USD", "currency": "USD", "merchant_name": "Alpha",
+			"support_url": "https://alpha.example/help", "invoice_id": invoice.ID.String(), "payment_id": first.ID.String()} {
+			same(t, want, receipt.Value(key), key)
+		}
 		require.Equal(t, &message.Link{Label: "Your account", URL: "https://alpha.example/billing"}, receipt.Link)
 		require.Contains(t, mailText(receipt), "Thank you for your purchase.")
 	})
@@ -517,7 +520,10 @@ func TestCustomerMessages(t *testing.T) {
 		liveMoney(t, a.world)
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, "premium_renewed", "Your subscription to Alpha has renewed")
-		require.Contains(t, receipt.Fields, message.Field{Label: "Amount", Value: "10.00 USD"})
+		same(t, []string{"amount=Amount"}, shownFields(receipt))
+		for key, want := range map[string]string{"amount": "10.00 USD", "currency": "USD", "product_name": "Membership", "subscription_id": sub.ID.String()} {
+			same(t, want, receipt.Value(key), key)
+		}
 	})
 	t.Run("OR-J39-S44/access-ended-notices-are-deduplicated-per-product", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
@@ -906,8 +912,12 @@ func TestCustomerMessages(t *testing.T) {
 		receipt := sentAbout(t, a, mail, "premium_started", "Your subscription to Alpha has started")
 		day := func(at *time.Time) string { return at.UTC().Format("January 2, 2006") }
 		require.Contains(t, mailText(receipt), "Thank you for subscribing to Membership.")
-		require.Contains(t, receipt.Fields, message.Field{Label: "Amount paid", Value: "10.00 USD"})
-		require.Contains(t, receipt.Fields, message.Field{Label: "Billing period", Value: day(sub.CurrentPeriodStartsAt) + " to " + day(sub.CurrentPeriodEndsAt)})
+		same(t, []string{"amount=Amount paid", "billing_period=Billing period", "occurred_at=Date"}, shownFields(receipt))
+		for key, want := range map[string]string{"amount": "10.00 USD", "billing_period": day(sub.CurrentPeriodStartsAt) + " to " + day(sub.CurrentPeriodEndsAt),
+			"period_starts_at": day(sub.CurrentPeriodStartsAt), "period_ends_at": day(sub.CurrentPeriodEndsAt), "product_name": "Membership",
+			"subscription_id": sub.ID.String(), "card_last4": "4242"} {
+			same(t, want, receipt.Value(key), key)
+		}
 	})
 	t.Run("OR-J39-S25/a-staff-refund-completed-a-week-late-sends-its-receipt", func(t *testing.T) {
 		mail := &alertMailbox{}
@@ -1046,6 +1056,16 @@ func sentAbout(t *testing.T, a *authorityWorld, mail *alertMailbox, eventType, t
 	require.Len(t, about, 1, "one message per fact")
 	require.Equal(t, title, about[0].Title)
 	return about[0]
+}
+
+// shownFields is m's shown fields as key=label, in order: the keys a host
+// template reads (docs/architecture/customer-messages.md).
+func shownFields(m message.Message) []string {
+	var out []string
+	for _, f := range m.Shown() {
+		out = append(out, f.Key+"="+f.Label)
+	}
+	return out
 }
 
 // ofCategory is the messages about eventType.
