@@ -314,7 +314,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 	entitlementService := entitlements.NewEntitlementService(dbb, s.Clock())
 	entitlementService.SetClock(s.Clock()) // Propagate clock for testing
 	notificationRepo := NewNotificationService(dbb)
-	subService := NewSubscriptionService(dbb, priceService, productService, nil, s.Clock())
+	subService := NewSubscriptionService(dbb, priceService, productService, s.Clock())
 
 	var price *models.Price
 	var err error
@@ -1278,7 +1278,7 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		priceService := catalog.NewPriceService(txdb)
 		productService := catalog.NewProductService(txdb)
-		subService := NewSubscriptionService(txdb, priceService, productService, nil, s.Clock())
+		subService := NewSubscriptionService(txdb, priceService, productService, s.Clock())
 		entitlementService := entitlements.NewEntitlementService(txdb, s.Clock())
 		entitlementService.SetClock(s.Clock())
 
@@ -1388,7 +1388,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	priceService := catalog.NewPriceService(txDB)
 	productService := catalog.NewProductService(txDB)
 	notificationRepo := NewNotificationService(txDB)
-	subService := NewSubscriptionService(txDB, priceService, productService, nil, s.Clock())
+	subService := NewSubscriptionService(txDB, priceService, productService, s.Clock())
 
 	var observed *models.Subscription
 	var err error
@@ -1814,7 +1814,7 @@ func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, sub
 		priceService := catalog.NewPriceService(db)
 		productService := catalog.NewProductService(db)
 		notificationRepo := NewNotificationService(db)
-		subService := NewSubscriptionService(db, priceService, productService, nil, s.Clock())
+		subService := NewSubscriptionService(db, priceService, productService, s.Clock())
 		entSvc := s.newLifecycleEntitlementService(db)
 
 		subscription, err := subService.subscriptionRepo.GetByIDForUpdate(ctx, subscriptionID)
@@ -1920,7 +1920,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		priceService := catalog.NewPriceService(db)
 		productService := catalog.NewProductService(db)
 		notificationRepo := NewNotificationService(db)
-		subService := NewSubscriptionService(db, priceService, productService, nil, s.Clock())
+		subService := NewSubscriptionService(db, priceService, productService, s.Clock())
 		entSvc := s.newLifecycleEntitlementService(db)
 
 		subscription, err := subService.subscriptionRepo.GetByIDForUpdate(ctx, *params.SubscriptionID)

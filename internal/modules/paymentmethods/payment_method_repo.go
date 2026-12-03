@@ -270,6 +270,9 @@ func (r *PaymentMethodRepo) GetByUserID(ctx context.Context, userID string) ([]*
 
 // ListPage is one page of a customer's methods, newest first.
 func (r *PaymentMethodRepo) ListPage(ctx context.Context, customerID uuid.UUID, page billing.PageRequest) (billing.ListPage[*models.PaymentMethod], error) {
+	if customerID == uuid.Nil {
+		return billing.ListPage[*models.PaymentMethod]{}, errors.New("customer ID is required")
+	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return billing.ListPage[*models.PaymentMethod]{}, err
@@ -396,6 +399,32 @@ func (r *PaymentMethodRepo) Update(ctx context.Context, method *models.PaymentMe
 	return nil
 }
 
+// ValidatePaymentMethodOperation reads payment method id, refusing it unless
+// it belongs to userID.
+func (r *PaymentMethodRepo) ValidatePaymentMethodOperation(ctx context.Context, id uuid.UUID, userID string) (*models.PaymentMethod, error) {
+	if id == uuid.Nil {
+		return nil, errors.New("invalid payment method ID")
+	}
+	if userID == "" {
+		return nil, errors.New("user ID is required")
+	}
+	paymentMethod, err := r.GetByID(ctx, id)
+	if errors.Is(err, ErrPaymentMethodNotFound) {
+		return nil, ErrPaymentMethodNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get payment method: %w", err)
+	}
+	exists, err := r.ExistsForUser(ctx, id, userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to validate ownership: %w", err)
+	}
+	if !exists {
+		return nil, ErrPaymentMethodAccessDenied
+	}
+	return paymentMethod, nil
+}
+
 func (r *PaymentMethodRepo) ExistsForUser(ctx context.Context, id uuid.UUID, userID string) (bool, error) {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
@@ -420,15 +449,19 @@ func (r *PaymentMethodRepo) WithTx(txdb *db.DB) *PaymentMethodRepo {
 	return NewPaymentMethodRepo(txdb)
 }
 
-// LatestChargeByMethodIDs returns the most recent charge (time and raw status)
-// per payment method id, derived via the subscription link. Methods with no
-// charge history are absent.
-func (r *PaymentMethodRepo) LatestChargeByMethodIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]models.PaymentMethodCharge, error) {
+// LatestCharges returns the last-charge health of each method, keyed by id,
+// derived via the subscription link. Methods with no charge history are absent.
+func (r *PaymentMethodRepo) LatestCharges(ctx context.Context, methods []*models.PaymentMethod) (map[uuid.UUID]models.PaymentMethodCharge, error) {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return nil, queryScopeErr
 	}
-
+	ids := make([]uuid.UUID, 0, len(methods))
+	for _, m := range methods {
+		if m != nil {
+			ids = append(ids, m.ID)
+		}
+	}
 	out := make(map[uuid.UUID]models.PaymentMethodCharge, len(ids))
 	if len(ids) == 0 {
 		return out, nil

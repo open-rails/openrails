@@ -131,7 +131,6 @@ type Runtime struct {
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
 	NotificationService      *subscriptions.NotificationService
-	PaymentMethodService     *paymentmethods.PaymentMethodService
 	PaymentService           *payments.PaymentService
 	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
 	// PriceMigrationService moves subscribers to another price at their

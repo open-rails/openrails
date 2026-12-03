@@ -26,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -48,11 +47,10 @@ const (
 )
 
 type CollectionService struct {
-	db                   *db.DB
-	repo                 *CollectionRepo
-	priceService         *catalog.PriceService
-	productService       *catalog.ProductService
-	paymentMethodService *paymentmethods.PaymentMethodService
+	db             *db.DB
+	repo           *CollectionRepo
+	priceService   *catalog.PriceService
+	productService *catalog.ProductService
 	// purchaseService resolves a wire selector (a PSP key or a bare rail kind)
 	// to the armed account. Required: every collection lands on a real PSP
 	// (provider_intents_collection_check).
@@ -119,7 +117,6 @@ func NewCollectionService(
 	db *db.DB,
 	priceService *catalog.PriceService,
 	productService *catalog.ProductService,
-	paymentMethodService *paymentmethods.PaymentMethodService,
 	purchaseService *PurchaseService,
 	solanaPayService *solanamodule.SolanaPayService,
 	solanaTransactionService *solanamodule.SolanaTransactionService,
@@ -134,7 +131,6 @@ func NewCollectionService(
 		repo:                     NewCollectionRepo(db),
 		priceService:             priceService,
 		productService:           productService,
-		paymentMethodService:     paymentMethodService,
 		purchaseService:          purchaseService,
 		solanaPayService:         solanaPayService,
 		solanaTransactionService: solanaTransactionService,

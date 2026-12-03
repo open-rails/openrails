@@ -180,9 +180,6 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 	if deps.Runtime.AdminSubscriptionService == nil {
 		return nil, fmt.Errorf("server runtime admin subscription service is required")
 	}
-	if deps.Runtime.PaymentMethodService == nil {
-		return nil, fmt.Errorf("server runtime payment method service is required")
-	}
 	if deps.Runtime.RailPaymentMethodService == nil {
 		return nil, fmt.Errorf("server runtime payment method service is required")
 	}

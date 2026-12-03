@@ -351,7 +351,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		ProductService:           serviceInstances.ProductService,
 		PriceService:             serviceInstances.PriceService,
 		NotificationService:      serviceInstances.NotificationService,
-		PaymentMethodService:     serviceInstances.PaymentMethodService,
 		PaymentService:           serviceInstances.PaymentService,
 		EntitlementService:       serviceInstances.EntitlementService,
 		ProductAccessService:     serviceInstances.ProductAccessService,
@@ -575,7 +574,6 @@ type servicesInstances struct {
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
 	NotificationService      *subscriptions.NotificationService
-	PaymentMethodService     *paymentmethods.PaymentMethodService
 	PaymentService           *payments.PaymentService
 	EntitlementService       *entitlements.EntitlementService
 	ProductAccessService     *productaccess.Service
@@ -611,7 +609,6 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	priceService := catalog.NewPriceService(database)
 	// Domain services record immutable notification facts; customer messages and applications read them.
 	notificationService := subscriptions.NewNotificationService(database)
-	paymentMethodService := paymentmethods.NewPaymentMethodService(database)
 	paymentService := payments.NewPaymentService(database, clock)
 	entitlementService := entitlements.NewEntitlementService(database, clock)
 	productAccessService := productaccess.NewService(database, clock)
@@ -650,7 +647,6 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		database,
 		priceService,
 		productService,
-		paymentMethodService,
 		clock,
 	)
 
@@ -659,7 +655,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	priceMigrationService := subscriptions.NewPriceMigrationService(database, priceService, subscriptionService, merchantconfig.NewStore(database),
 		&subscriptions.StripeService{StripeClients: stripeClients, Config: cfg, Rails: railConfigs}, subscriptions.NewNMIPlanPusher(collectionResolver), clock)
 
-	railPMService := paymentmethods.NewRailPaymentMethodService(paymentMethodService, subscriptionService, database, cfg, clock)
+	railPMService := paymentmethods.NewRailPaymentMethodService(subscriptionService, database, cfg, clock)
 	subscriptionService.RailPaymentMethodService = railPMService
 	idempotencyService, err := idempotency.NewStore(database.Log, database, leaseDB, payment.IdempotencyTTL, payment.IdempotencyLease)
 	if err != nil {
@@ -727,7 +723,6 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		priceService,
 		paymentService,
 		entitlementService,
-		paymentMethodService,
 		railPMService,
 		railCustomerService,
 		cfg,
@@ -741,7 +736,6 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		database,
 		priceService,
 		productService,
-		paymentMethodService,
 		purchaseService,
 		solanaPayService,
 		solanaTransactionService,
@@ -763,7 +757,6 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		ProductService:               productService,
 		PriceService:                 priceService,
 		NotificationService:          notificationService,
-		PaymentMethodService:         paymentMethodService,
 		PaymentService:               paymentService,
 		EntitlementService:           entitlementService,
 		ProductAccessService:         productAccessService,

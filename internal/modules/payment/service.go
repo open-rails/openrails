@@ -55,7 +55,6 @@ type PurchaseService struct {
 	EntitlementService       *entitlements.EntitlementService
 	NMISaleService           *NMISaleService
 	CustodianSaleService     *CustodianSaleService
-	PaymentMethodService     *paymentmethods.PaymentMethodService
 	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
 	MerchantSecrets          merchants.MerchantSecretReader
 	ProviderSecrets          *merchants.Service
@@ -106,7 +105,6 @@ func NewPurchaseService(logger *slog.Logger,
 	priceService *catalog.PriceService,
 	paymentService *payments.PaymentService,
 	entitlementService *entitlements.EntitlementService,
-	paymentMethodService *paymentmethods.PaymentMethodService,
 	railPMService *paymentmethods.RailPaymentMethodService,
 	railCustomerService *payments.RailCustomerService,
 	cfg *billing.Config,
@@ -120,7 +118,6 @@ func NewPurchaseService(logger *slog.Logger,
 		PriceService:             priceService,
 		PaymentService:           paymentService,
 		EntitlementService:       entitlementService,
-		PaymentMethodService:     paymentMethodService,
 		RailPaymentMethodService: railPMService,
 		RailCustomerService:      railCustomerService,
 		StripeService:            &subscriptions.StripeService{Config: cfg, Rails: railSet},

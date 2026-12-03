@@ -37,7 +37,6 @@ import (
 
 type RailPaymentMethodService struct {
 	BasisTheoryTransport http.RoundTripper
-	PaymentMethodService paymentMethodStore
 	SubscriptionService  subscriptionReader
 	MerchantSecrets      merchants.MerchantSecretReader
 	// NMIClients is the runtime's single PSP-scoped NMI factory; nil builds
@@ -59,13 +58,6 @@ type RailPaymentMethodService struct {
 
 type subscriptionReader interface {
 	GetPaginatedByUserID(ctx context.Context, userID string, page, pageSize int) ([]models.Subscription, int, error)
-}
-
-type paymentMethodStore interface {
-	Create(ctx context.Context, method *models.PaymentMethod) error
-	CreateStored(ctx context.Context, method *models.PaymentMethod, storing charge.Mandate, at time.Time) error
-	Update(ctx context.Context, method *models.PaymentMethod) error
-	GetByUserID(ctx context.Context, userID string) ([]*models.PaymentMethod, error)
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
@@ -168,14 +160,13 @@ func (e *PaymentMethodError) Unwrap() error {
 	return e.Err
 }
 
-func NewRailPaymentMethodService(pm *PaymentMethodService, sub subscriptionReader, dbx *db.DB, cfg *billing.Config, clocks ...clockwork.Clock) *RailPaymentMethodService {
+func NewRailPaymentMethodService(sub subscriptionReader, dbx *db.DB, cfg *billing.Config, clocks ...clockwork.Clock) *RailPaymentMethodService {
 	return &RailPaymentMethodService{
-		PaymentMethodService: pm,
-		SubscriptionService:  sub,
-		Config:               cfg,
-		DB:                   dbx,
-		clock:                timeutil.FirstClock(clocks...),
-		Log:                  dbx.Log,
+		SubscriptionService: sub,
+		Config:              cfg,
+		DB:                  dbx,
+		clock:               timeutil.FirstClock(clocks...),
+		Log:                 dbx.Log,
 	}
 }
 
@@ -337,7 +328,7 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 	}
 
 	databaseStartedAt := time.Now() //openrails:clock elapsed duration
-	if err := s.PaymentMethodService.CreateStored(ctx, pm, charge.Mandate{Kind: charge.AgreementCardOnFile, InitialTransactionID: agreementRef}, s.now()); err != nil {
+	if err := NewPaymentMethodRepo(s.DB).CreateStored(ctx, pm, charge.Mandate{Kind: charge.AgreementCardOnFile, InitialTransactionID: agreementRef}, s.now()); err != nil {
 		databaseDuration = time.Since(databaseStartedAt)
 		s.Log.ErrorContext(ctx, "Failed to store payment method locally", logx.Err(err), "user_id", userID, "vault_id", nmiResponse.CustomerVaultID)
 		// Best-effort direct remote cleanup — deliberately NOT intent-routed:
@@ -769,11 +760,6 @@ func (s *RailPaymentMethodService) ResolveClientForPaymentMethod(ctx context.Con
 	}
 	client, _, err := s.resolveNMIClient(ctx, rail, pm.PspID)
 	return client, err
-}
-
-// GetUserPaymentMethods lists all vaults for a user
-func (s *RailPaymentMethodService) GetUserPaymentMethods(ctx context.Context, userID string) ([]*models.PaymentMethod, error) {
-	return s.PaymentMethodService.GetByUserID(ctx, userID)
 }
 
 // recordVerification records the new card's verification answer. The

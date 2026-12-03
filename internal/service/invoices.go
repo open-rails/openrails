@@ -613,7 +613,7 @@ func (s *Service) invoiceRuntime() (*invoiceRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	if rt.Invoices == nil || rt.CollectionService == nil || rt.Idempotency == nil || rt.DB == nil || rt.PriceService == nil || rt.ProductService == nil || rt.PaymentMethodService == nil {
+	if rt.Invoices == nil || rt.CollectionService == nil || rt.Idempotency == nil || rt.DB == nil || rt.PriceService == nil || rt.ProductService == nil {
 		return nil, errors.New("billing service: invoices unavailable")
 	}
 	return &invoiceRuntime{Invoices: rt.Invoices, Attempts: rt.CollectionService, Idempotency: rt.Idempotency, DB: rt.DB}, nil

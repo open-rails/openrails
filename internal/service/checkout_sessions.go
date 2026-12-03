@@ -188,7 +188,7 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		}
 		return nil
 	}
-	pm, err := s.rt.PaymentMethodService.ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
+	pm, err := paymentmethods.NewPaymentMethodRepo(s.rt.DB).ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
 	if err != nil {
 		return fmt.Errorf("%w: %w", payment.ErrPaymentMethodStale, err)
 	}

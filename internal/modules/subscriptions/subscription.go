@@ -58,7 +58,6 @@ type SubscriptionService struct {
 	clock                    clockwork.Clock
 	PriceService             *catalog.PriceService
 	ProductService           *catalog.ProductService
-	PaymentMethodService     *paymentmethods.PaymentMethodService
 	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
 	Log                      *slog.Logger
 }
@@ -132,18 +131,16 @@ func NewSubscriptionService(
 	db *db.DB,
 	priceService *catalog.PriceService,
 	productService *catalog.ProductService,
-	paymentMethodService *paymentmethods.PaymentMethodService,
 	clocks ...clockwork.Clock,
 ) *SubscriptionService {
 	return &SubscriptionService{
-		db:                   db,
-		subscriptionRepo:     NewSubscriptionRepo(db),
-		notificationRepo:     NewNotificationService(db),
-		clock:                timeutil.FirstClock(clocks...),
-		PriceService:         priceService,
-		ProductService:       productService,
-		PaymentMethodService: paymentMethodService,
-		Log:                  db.Log,
+		db:               db,
+		subscriptionRepo: NewSubscriptionRepo(db),
+		notificationRepo: NewNotificationService(db),
+		clock:            timeutil.FirstClock(clocks...),
+		PriceService:     priceService,
+		ProductService:   productService,
+		Log:              db.Log,
 	}
 }
 

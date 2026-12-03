@@ -568,7 +568,7 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 		}
 	}
 	if card == nil {
-		method, err := s.paymentMethodService.ValidatePaymentMethodOperation(ctx, methodID, in.User.ID)
+		method, err := paymentmethods.NewPaymentMethodRepo(s.db).ValidatePaymentMethodOperation(ctx, methodID, in.User.ID)
 		if err != nil {
 			if errors.Is(err, paymentmethods.ErrPaymentMethodNotFound) || errors.Is(err, paymentmethods.ErrPaymentMethodAccessDenied) {
 				return InvoiceCharge{}, fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)

@@ -68,7 +68,7 @@ func ListCustomerPaymentMethods(r *httprequest.Request) {
 		listPaymentMethods(r, customer, true)
 		return
 	}
-	methods, err := r.State.PaymentMethodService.ListByIDs(r.Request.Context(), customer.UUID(), uuidutil.Of(ids))
+	methods, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ListByIDs(r.Request.Context(), customer.UUID(), uuidutil.Of(ids))
 	if err != nil {
 		writeRefusal(r, err, "failed to list payment methods")
 		return
@@ -88,7 +88,7 @@ func listPaymentMethods(r *httprequest.Request, customer billing.CustomerID, end
 	if !ok {
 		return
 	}
-	methods, err := r.State.PaymentMethodService.ListPage(r.Request.Context(), customer.UUID(), page)
+	methods, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ListPage(r.Request.Context(), customer.UUID(), page)
 	if err != nil {
 		writeRefusal(r, err, "failed to list payment methods")
 		return
@@ -517,7 +517,7 @@ func deletePaymentMethodForCustomer(r *httprequest.Request, customerID string) {
 // ownedPaymentMethod loads a method the customer owns; another customer's is
 // indistinguishable from a missing one.
 func ownedPaymentMethod(r *httprequest.Request, id uuid.UUID, customerID string) (*models.PaymentMethod, bool) {
-	pm, err := r.State.PaymentMethodService.ValidatePaymentMethodOperation(r.Request.Context(), id, customerID)
+	pm, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ValidatePaymentMethodOperation(r.Request.Context(), id, customerID)
 	switch {
 	case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound), errors.Is(err, paymentmethods.ErrPaymentMethodAccessDenied):
 		r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
@@ -626,7 +626,7 @@ func paymentMethodsView(r *httprequest.Request, customer billing.CustomerID, met
 		return out, nil
 	}
 	ctx := r.Request.Context()
-	charges, err := r.State.PaymentMethodService.LatestCharges(ctx, methods)
+	charges, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).LatestCharges(ctx, methods)
 	if err != nil {
 		return nil, err
 	}

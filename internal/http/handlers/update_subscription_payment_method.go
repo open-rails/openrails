@@ -162,7 +162,7 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 	}
 	paymentMethodID := move.Target
 
-	paymentMethod, err := r.State.PaymentMethodService.ValidatePaymentMethodOperation(ctx, paymentMethodID, targetUserID)
+	paymentMethod, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ValidatePaymentMethodOperation(ctx, paymentMethodID, targetUserID)
 	if err != nil {
 		switch {
 		case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound):

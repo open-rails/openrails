@@ -16,6 +16,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
@@ -380,7 +381,7 @@ func payURLPayment(r *httprequest.Request, body billing.PayParams) bool {
 	if pm := body.Payment.PaymentMethodID; pm != nil {
 		offered := false
 		if c.SavedPaymentMethods {
-			methods, err := r.State.PaymentMethodService.ListByIDs(ctx, c.CustomerID.UUID(), []uuid.UUID{pm.UUID()})
+			methods, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ListByIDs(ctx, c.CustomerID.UUID(), []uuid.UUID{pm.UUID()})
 			if err != nil {
 				r.InternalError("failed to read the payment method", err)
 				return false
