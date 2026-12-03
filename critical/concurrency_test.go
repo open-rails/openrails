@@ -548,7 +548,7 @@ func resumeWaitsOutDelete(t *testing.T) {
 // An ahead-of-renewal account update is throttled by the vault, then held by
 // readonly writes, which keep its attempt. Writes return a day later: past
 // the vault's 24-hour key window the same key would be a new billed request,
-// so the operation ends unsent and the vault never hears that key again.
+// so the operation expires unsent and the vault never hears that key again.
 func accountUpdateHeldPastWindow(t *testing.T) {
 	v := newVaultCards(t, false, true)
 	card := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
@@ -575,8 +575,8 @@ func accountUpdateHeldPastWindow(t *testing.T) {
 		driveOperations(t, fleet)
 		require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{v.schema, "provider_intents"}.Sanitize()+
 			" WHERE merchant_id = $1 AND id = $2", v.alpha.MerchantID().UUID(), request).Scan(&state))
-		return state == intents.StatusFailedTerminal
-	}, 20*time.Second, 50*time.Millisecond, "the request ends past its window")
+		return state == intents.StatusExpired
+	}, 20*time.Second, 50*time.Millisecond, "the request expires past its window")
 	require.Equal(t, 1, v.vendor.throttledAt(request.String()), "the key is never sent past the vault's window")
 }
 
